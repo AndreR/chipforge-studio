@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 
@@ -12,7 +13,7 @@ public sealed class Loc : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private string _language = "en";
+    private string _language;
     private readonly Dictionary<string, Dictionary<string, string>> _tables = new(StringComparer.OrdinalIgnoreCase);
 
     public string CurrentLanguage => _language;
@@ -47,6 +48,7 @@ public sealed class Loc : INotifyPropertyChanged
             ["InputPlaceholder"] = "Select a .mid/.midi file or a batch folder...",
             ["BrowseMidi"] = "Browse MIDI...",
             ["BatchFolder"] = "Batch Folder...",
+            ["Recursive"] = "Recursive",
             ["OutputSngPath"] = "Output .sng Path",
             ["SngPlaceholder"] = "Auto-derived from input if left blank (or output folder in batch mode)",
             ["Browse"] = "Browse...",
@@ -56,24 +58,38 @@ public sealed class Loc : INotifyPropertyChanged
             ["AuthorPlaceholder"] = "Auto from MIDI metadata",
             ["Copyright"] = "Copyright",
             ["CopyrightPlaceholder"] = "Auto from MIDI metadata",
-            ["SectionHardware"] = "HARDWARE & ENGINE OPTIONS",
-            ["SidModel"] = "SID Model",
+            ["SectionHardware"] = "HARDWARE & ARRANGEMENT",
+            ["SidModel"] = "SID 1 Model",
+            ["Sid2Model"] = "SID 2 Model",
+            ["Sid3Model"] = "SID 3 Model",
+            ["Sid2Addr"] = "SID 2 Addr",
+            ["StereoStage"] = "Stereo Stage",
             ["NumSids"] = "Num SIDs",
             ["Multispeed"] = "Multispeed",
             ["MaxRamBytes"] = "Max RAM (Bytes)",
+            ["TempoOverride"] = "Tempo (3–127)",
+            ["VoiceAlloc"] = "Voice Alloc",
+            ["Reverb"] = "Reverb",
+            ["AudibilityMode"] = "Audibility",
             ["AccompanyMode"] = "Accompaniment",
             ["AccompanyStyle"] = "Accompaniment Style",
             ["Options"] = "Options",
             ["Autotune"] = "Autotune",
+            ["Brightness"] = "Brightness",
+            ["FilterRouting"] = "Filter Routing",
             ["QualityScore"] = "Quality Score",
             ["NoMasterVol"] = "No Master Vol",
+            ["Layering"] = "Multi-SID Layering",
             ["SoundFontLabel"] = "SoundFont (.sf2)",
             ["SoundFontPlaceholder"] = "Optional .sf2 path for Autotune (in-memory via rustysynth)",
             ["BrowseSf2"] = "Browse .sf2...",
-            ["SectionTools"] = "EXTERNAL TOOLS (PERSISTED IN APPDATA)",
+            ["SectionTools"] = "EXTERNAL TOOLS & CLI PREVIEW",
             ["ToolsHint"] = "Leave blank to auto-detect from PATH",
+            ["CliPreview"] = "CLI Preview",
+            ["CopyCli"] = "Copy CLI",
             ["Convert"] = "Convert",
             ["Converting"] = "Converting...",
+            ["Cancel"] = "Cancel",
             ["OpenOutputFolder"] = "Open Output Folder",
             ["PlayInVsid"] = "Play in vsid",
             ["LogPlaceholder"] = "Conversion output and diagnostics will appear here...",
@@ -98,6 +114,7 @@ public sealed class Loc : INotifyPropertyChanged
             ["InputPlaceholder"] = ".mid/.midi-Datei oder Batch-Ordner wählen...",
             ["BrowseMidi"] = "MIDI wählen...",
             ["BatchFolder"] = "Batch-Ordner...",
+            ["Recursive"] = "Rekursiv",
             ["OutputSngPath"] = "Ziel-.sng-Pfad",
             ["SngPlaceholder"] = "Leer lassen für automatischen Pfad (oder Zielordner im Batch-Modus)",
             ["Browse"] = "Durchsuchen...",
@@ -107,24 +124,38 @@ public sealed class Loc : INotifyPropertyChanged
             ["AuthorPlaceholder"] = "Auto aus MIDI-Metadaten",
             ["Copyright"] = "Copyright",
             ["CopyrightPlaceholder"] = "Auto aus MIDI-Metadaten",
-            ["SectionHardware"] = "HARDWARE- & ENGINE-OPTIONEN",
-            ["SidModel"] = "SID-Modell",
+            ["SectionHardware"] = "HARDWARE & ARRANGEMENT",
+            ["SidModel"] = "SID 1 Modell",
+            ["Sid2Model"] = "SID 2 Modell",
+            ["Sid3Model"] = "SID 3 Modell",
+            ["Sid2Addr"] = "SID 2 Adr.",
+            ["StereoStage"] = "Stereo-Bühne",
             ["NumSids"] = "Anzahl SIDs",
             ["Multispeed"] = "Multispeed",
             ["MaxRamBytes"] = "Max. RAM (Bytes)",
+            ["TempoOverride"] = "Tempo (3–127)",
+            ["VoiceAlloc"] = "Stimmen-Allok.",
+            ["Reverb"] = "Hall (Reverb)",
+            ["AudibilityMode"] = "Hörbarkeit",
             ["AccompanyMode"] = "Begleitung",
             ["AccompanyStyle"] = "Begleitstil",
             ["Options"] = "Optionen",
             ["Autotune"] = "Autotune",
+            ["Brightness"] = "Helligkeit",
+            ["FilterRouting"] = "Filter-Routing",
             ["QualityScore"] = "Qualitäts-Score",
             ["NoMasterVol"] = "Kein Master-Vol",
+            ["Layering"] = "Multi-SID Layering",
             ["SoundFontLabel"] = "SoundFont (.sf2)",
             ["SoundFontPlaceholder"] = "Optionaler .sf2-Pfad für Autotune (direkt im RAM via rustysynth)",
             ["BrowseSf2"] = ".sf2 wählen...",
-            ["SectionTools"] = "EXTERNE TOOLS (GESPEICHERT IN APPDATA)",
+            ["SectionTools"] = "EXTERNE TOOLS & CLI-VORSCHAU",
             ["ToolsHint"] = "Leer lassen für automatische Suche über PATH",
+            ["CliPreview"] = "CLI-Befehl",
+            ["CopyCli"] = "CLI kopieren",
             ["Convert"] = "Konvertieren",
             ["Converting"] = "Konvertiere...",
+            ["Cancel"] = "Abbrechen",
             ["OpenOutputFolder"] = "Ausgabeordner öffnen",
             ["PlayInVsid"] = "In vsid abspielen",
             ["LogPlaceholder"] = "Konvertierungsausgabe und Diagnose erscheinen hier...",
@@ -134,6 +165,10 @@ public sealed class Loc : INotifyPropertyChanged
         };
 
         LoadExternalLocales();
+
+        // Auto-detect OS UI language on startup
+        string sysLang = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
+        _language = _tables.ContainsKey(sysLang) ? sysLang : "en";
     }
 
     public IReadOnlyList<string> AvailableLanguages => [.. _tables.Keys];

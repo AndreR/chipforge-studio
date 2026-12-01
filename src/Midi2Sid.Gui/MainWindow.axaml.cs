@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -30,6 +34,8 @@ public partial class MainWindow : Window
 {
     private readonly List<AccompanimentStyleOption> _styleOptions = [];
     private readonly StringBuilder _logBuilder = new();
+    private CancellationTokenSource? _cts;
+    private bool _isInitializing = true;
     private bool _isBatchFolder;
     private bool _isConverting;
     private string? _lastOutputDir;
@@ -46,13 +52,23 @@ public partial class MainWindow : Window
         PopulateLanguages();
         PopulateAccompanimentStyles();
         LoadToolSettings();
-        Closing += (_, _) => SaveToolSettings();
+        _isInitializing = false;
+        UpdateNumSidsDependentControls();
+        OnAutotuneCheckedChanged(null, new RoutedEventArgs());
+        UpdateCliPreview();
+        Closing += (_, _) =>
+        {
+            _cts?.Cancel();
+            SaveToolSettings();
+        };
     }
 
     private void PopulateLanguages()
     {
-        LanguageCombo.ItemsSource = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
-        LanguageCombo.SelectedIndex = 0;
+        var langs = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
+        LanguageCombo.ItemsSource = langs;
+        var currentIdx = langs.IndexOf(Loc.Instance.CurrentLanguage.ToUpperInvariant());
+        LanguageCombo.SelectedIndex = currentIdx >= 0 ? currentIdx : 0;
     }
 
     private void OnLanguageSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -66,7 +82,8 @@ public partial class MainWindow : Window
                 AccompanyStyleCombo.SelectedIndex = prevIdx;
             ModeIndicatorText.Text = _isBatchFolder ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
             ConvertButton.Content = _isConverting ? Loc.Instance["Converting"] : Loc.Instance["Convert"];
-            SaveToolSettings();
+            if (!_isInitializing)
+                SaveToolSettings();
         }
     }
 
@@ -203,8 +220,9 @@ public partial class MainWindow : Window
     {
         var path = InputPathBox.Text?.Trim() ?? "";
         _isBatchFolder = !string.IsNullOrEmpty(path) && Directory.Exists(path);
-        ModeIndicatorText.Text = _isBatchFolder ? "Batch Folder Mode" : "Single File Mode";
+        ModeIndicatorText.Text = _isBatchFolder ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
         BrowseSngButton.Content = _isBatchFolder ? "Out Folder..." : "Browse...";
+        UpdateCliPreview();
     }
 
     private async void OnBrowseMidiClick(object? sender, RoutedEventArgs e)
@@ -286,6 +304,62 @@ public partial class MainWindow : Window
         bool enabled = AutotuneCheck.IsChecked == true;
         SoundFontPathBox.IsEnabled = enabled;
         BrowseSoundFontBtn.IsEnabled = enabled;
+        BrightnessSlider.IsEnabled = enabled;
+        FilterRoutingCombo.IsEnabled = enabled;
+        UpdateCliPreview();
+    }
+
+    private void OnNumSidsChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        UpdateNumSidsDependentControls();
+        UpdateCliPreview();
+    }
+
+    private void OnAnySelectionChanged(object? sender, SelectionChangedEventArgs e) => UpdateCliPreview();
+
+    private void OnAnyTextOptionChanged(object? sender, TextChangedEventArgs e) => UpdateCliPreview();
+
+    private void OnAnyOptionChanged(object? sender, RoutedEventArgs e) => UpdateCliPreview();
+
+    private void OnMultispeedChanged(object? sender, NumericUpDownValueChangedEventArgs e) => UpdateCliPreview();
+
+    private void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        ToolTip.SetTip(BrightnessSlider, $"{BrightnessSlider.Value:+0.00;-0.00;0.00}");
+        UpdateCliPreview();
+    }
+
+    private void UpdateNumSidsDependentControls()
+    {
+        if (_isInitializing)
+            return;
+        int numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
+        Sid2ModelCombo.IsEnabled = numSids >= 2;
+        Sid3ModelCombo.IsEnabled = numSids >= 3;
+        Sid2AddrBox.IsEnabled = numSids >= 2;
+        StereoStageCombo.IsEnabled = numSids >= 2;
+    }
+
+    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
+    {
+        var text = CliPreviewBox.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+        {
+            await clipboard.SetTextAsync(text);
+            AppendLog("[UI] CLI command copied to clipboard.");
+        }
+    }
+
+    private void OnCancelClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_isConverting || _cts is null)
+            return;
+        _cts.Cancel();
+        CancelButton.IsEnabled = false;
+        AppendLog("[UI] Cancellation requested...");
     }
 
     private async void OnBrowseSoundFontClick(object? sender, RoutedEventArgs e)
@@ -368,56 +442,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        int? maxRamBytes = null;
-        var maxRamText = MaxRamBytesBox.Text?.Trim();
-        if (!string.IsNullOrWhiteSpace(maxRamText))
+        if (!TryBuildBaseOptions(out var baseOptions, out var optError) || baseOptions is null)
         {
-            if (!int.TryParse(maxRamText, out int parsedMaxRam) || parsedMaxRam <= 0)
-            {
-                AppendLog($"ERROR: Invalid Max RAM Bytes value '{maxRamText}'.");
-                return;
-            }
-            maxRamBytes = parsedMaxRam;
+            AppendLog($"ERROR: {optError}");
+            return;
         }
-
-        var sidModel = OptionEnumExtensions.ParseSidChipModel((SidModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
-        var numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
-        var multispeed = (int)(MultispeedInput.Value ?? 1);
-        var accompanyMode = AccompanyModeCombo.SelectedIndex switch
-        {
-            1 => AccompanimentMode.On,
-            2 => AccompanimentMode.Off,
-            _ => AccompanimentMode.Auto
-        };
-        var accompanyStyle = (AccompanyStyleCombo.SelectedItem as AccompanimentStyleOption)?.Id ?? "auto";
-
-        var baseOptions = new ConversionOptions
-        {
-            SongTitle = NullIfBlank(SongTitleBox.Text),
-            Author = NullIfBlank(AuthorBox.Text),
-            Copyright = NullIfBlank(CopyrightBox.Text),
-            SidModel = sidModel,
-            NumSids = numSids,
-            Sid2Address = 0xD420,
-            Multispeed = multispeed,
-            Accompany = accompanyMode,
-            AccompanyStyle = accompanyStyle,
-            Autotune = AutotuneCheck.IsChecked == true,
-            SoundFontPath = NullIfBlank(SoundFontPathBox.Text),
-            MaxRamBytes = maxRamBytes,
-            NoMasterVol = NoMasterVolCheck.IsChecked == true,
-            Score = ScoreCheck.IsChecked == true,
-            Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
-            Zx02Path = NullIfBlank(Zx02PathBox.Text),
-        };
 
         List<(string MidiPath, string? SngPath)> jobs = [];
         if (Directory.Exists(inputPath))
         {
             var outDir = NullIfBlank(SngPathBox.Text) ?? inputPath;
             Directory.CreateDirectory(outDir);
-            var midiFiles = Directory.EnumerateFiles(inputPath, "*.mid", SearchOption.TopDirectoryOnly)
-                .Concat(Directory.EnumerateFiles(inputPath, "*.midi", SearchOption.TopDirectoryOnly))
+            var searchOpt = RecursiveCheck.IsChecked == true ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+            var midiFiles = Directory.EnumerateFiles(inputPath, "*.mid", searchOpt)
+                .Concat(Directory.EnumerateFiles(inputPath, "*.midi", searchOpt))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -429,7 +467,10 @@ public partial class MainWindow : Window
 
             foreach (var mf in midiFiles)
             {
-                var outSng = Path.Combine(outDir, Path.GetFileNameWithoutExtension(mf) + ".sng");
+                var relDir = Path.GetDirectoryName(Path.GetRelativePath(inputPath, mf)) ?? "";
+                var targetSubDir = string.IsNullOrEmpty(relDir) || relDir == "." ? outDir : Path.Combine(outDir, relDir);
+                Directory.CreateDirectory(targetSubDir);
+                var outSng = Path.Combine(targetSubDir, Path.GetFileNameWithoutExtension(mf) + ".sng");
                 jobs.Add((mf, outSng));
             }
         }
@@ -443,9 +484,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
         _isConverting = true;
         ConvertButton.IsEnabled = false;
-        ConvertButton.Content = "Converting...";
+        ConvertButton.Content = Loc.Instance["Converting"];
+        CancelButton.IsEnabled = true;
+        ConversionProgressBar.IsVisible = true;
+        ConversionProgressBar.Maximum = jobs.Count;
+        ConversionProgressBar.Value = 0;
+        ConversionProgressBar.IsIndeterminate = jobs.Count == 1;
         OpenOutputFolderButton.IsEnabled = false;
         PlayVsidButton.IsEnabled = false;
         ScoreBadgeBorder.IsVisible = false;
@@ -466,6 +516,12 @@ public partial class MainWindow : Window
                 var pipeline = new ConversionPipeline();
                 for (int i = 0; i < jobs.Count; i++)
                 {
+                    if (ct.IsCancellationRequested)
+                    {
+                        PostLog("[UI] Conversion cancelled by user.");
+                        break;
+                    }
+
                     var (midi, sng) = jobs[i];
                     if (jobs.Count > 1)
                         PostLog($"\n=== [{i + 1}/{jobs.Count}] {Path.GetFileName(midi)} ===");
@@ -492,8 +548,13 @@ public partial class MainWindow : Window
                     {
                         PostLog($"  -> ERROR converting '{Path.GetFileName(midi)}': {ex.Message}");
                     }
+                    finally
+                    {
+                        int doneCount = i + 1;
+                        Dispatcher.UIThread.Post(() => ConversionProgressBar.Value = doneCount);
+                    }
                 }
-            });
+            }, ct);
 
             if (jobs.Count > 1)
                 AppendLog($"\nBatch complete: {succeeded}/{jobs.Count} succeeded.");
@@ -514,7 +575,12 @@ public partial class MainWindow : Window
         {
             _isConverting = false;
             ConvertButton.IsEnabled = true;
-            ConvertButton.Content = "Convert";
+            ConvertButton.Content = Loc.Instance["Convert"];
+            CancelButton.IsEnabled = false;
+            ConversionProgressBar.IsVisible = false;
+            ConversionProgressBar.IsIndeterminate = false;
+            _cts?.Dispose();
+            _cts = null;
         }
     }
 
@@ -612,6 +678,229 @@ public partial class MainWindow : Window
         LogTextBox.CaretIndex = LogTextBox.Text.Length;
     }
 
+    private bool TryBuildBaseOptions(out ConversionOptions? options, out string? error)
+    {
+        options = null;
+        error = null;
+
+        int? maxRamBytes = null;
+        var maxRamText = MaxRamBytesBox.Text?.Trim();
+        if (!string.IsNullOrWhiteSpace(maxRamText))
+        {
+            if (!int.TryParse(maxRamText, out int parsedMaxRam) || parsedMaxRam <= 0)
+            {
+                error = $"Invalid Max RAM Bytes value '{maxRamText}'.";
+                return false;
+            }
+            maxRamBytes = parsedMaxRam;
+        }
+
+        int? trackerTempo = null;
+        var tempoText = TempoBox.Text?.Trim();
+        if (!string.IsNullOrWhiteSpace(tempoText))
+        {
+            if (!int.TryParse(tempoText, out int parsedTempo) || parsedTempo <= 0)
+            {
+                error = $"Invalid Tempo Override value '{tempoText}'.";
+                return false;
+            }
+            trackerTempo = parsedTempo;
+        }
+
+        int sid2Addr = 0xD420;
+        var sid2AddrText = Sid2AddrBox.Text?.Trim();
+        if (!string.IsNullOrWhiteSpace(sid2AddrText))
+        {
+            if (!TryParseHexOrDec(sid2AddrText, out sid2Addr) || sid2Addr < 0xD400 || sid2Addr > 0xD7E0)
+            {
+                error = $"Invalid SID 2 Address '{sid2AddrText}' (expected e.g. 0xD420).";
+                return false;
+            }
+        }
+
+        var sid1 = OptionEnumExtensions.ParseSidChipModel((SidModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        var sid2 = OptionEnumExtensions.ParseSidChipModel((Sid2ModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        var sid3 = OptionEnumExtensions.ParseSidChipModel((Sid3ModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        var numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
+        SidChipModel[]? sidModels = numSids switch
+        {
+            2 => [sid1, sid2],
+            3 => [sid1, sid2, sid3],
+            _ => null
+        };
+
+        var multispeed = (int)(MultispeedInput.Value ?? 1);
+        var stereoStage = OptionEnumExtensions.ParseStereoStageMode((StereoStageCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        var voiceAlloc = OptionEnumExtensions.ParseVoiceAllocationMode((VoiceAllocCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        bool? reverb = ReverbCombo.SelectedIndex switch
+        {
+            1 => true,
+            2 => false,
+            _ => null
+        };
+        var audibility = OptionEnumExtensions.ParseAudibilityMode((AudibilityCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+        var filterRouting = OptionEnumExtensions.ParseFilterRoutingMode((FilterRoutingCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+
+        var accompanyMode = (AccompanyModeCombo.SelectedIndex) switch
+        {
+            1 => AccompanimentMode.On,
+            2 => AccompanimentMode.Off,
+            _ => AccompanimentMode.Auto
+        };
+        var accompanyStyle = (AccompanyStyleCombo.SelectedItem as AccompanimentStyleOption)?.Id ?? "auto";
+
+        options = new ConversionOptions
+        {
+            SongTitle = NullIfBlank(SongTitleBox.Text),
+            Author = NullIfBlank(AuthorBox.Text),
+            Copyright = NullIfBlank(CopyrightBox.Text),
+            SidModel = sid1,
+            SidModels = sidModels,
+            NumSids = numSids,
+            Sid2Address = sid2Addr,
+            StereoStage = stereoStage,
+            Multispeed = multispeed,
+            TrackerTempo = trackerTempo,
+            VoiceAlloc = voiceAlloc,
+            Reverb = reverb,
+            AudibilityMode = audibility,
+            Accompany = accompanyMode,
+            AccompanyStyle = accompanyStyle,
+            Autotune = AutotuneCheck.IsChecked == true,
+            SoundFontPath = NullIfBlank(SoundFontPathBox.Text),
+            Brightness = Math.Round(BrightnessSlider.Value, 2),
+            FilterRouting = filterRouting,
+            Layering = LayeringCheck.IsChecked == true,
+            MaxRamBytes = maxRamBytes,
+            NoMasterVol = NoMasterVolCheck.IsChecked == true,
+            Score = ScoreCheck.IsChecked == true,
+            Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
+            Zx02Path = NullIfBlank(Zx02PathBox.Text),
+        };
+        return true;
+    }
+
+    private void UpdateCliPreview()
+    {
+        if (_isInitializing)
+            return;
+
+        var args = new List<string> { "midi2sid" };
+        var inputPath = NullIfBlank(InputPathBox.Text) ?? "<input.mid>";
+        args.Add(QuoteArg(inputPath));
+
+        var sngPath = NullIfBlank(SngPathBox.Text);
+        if (sngPath is not null && !_isBatchFolder)
+        {
+            args.Add("-o");
+            args.Add(QuoteArg(sngPath));
+        }
+        else if (_isBatchFolder && sngPath is not null)
+        {
+            args.Add("--out-dir");
+            args.Add(QuoteArg(sngPath));
+        }
+
+        if (_isBatchFolder && RecursiveCheck.IsChecked == true)
+            args.Add("--recursive");
+
+        int numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
+        if (numSids > 1)
+            args.Add($"--num-sids {numSids}");
+
+        var sid1 = (SidModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "8580";
+        if (numSids > 1)
+        {
+            var sid2 = (Sid2ModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? sid1;
+            var sid3 = (Sid3ModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? sid1;
+            args.Add(numSids == 2 ? $"--sid-models {sid1},{sid2}" : $"--sid-models {sid1},{sid2},{sid3}");
+            var addr = NullIfBlank(Sid2AddrBox.Text);
+            if (addr is not null && !addr.Equals("0xD420", StringComparison.OrdinalIgnoreCase))
+                args.Add($"--sid2-addr {addr}");
+            var stage = (StereoStageCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
+            if (!string.IsNullOrEmpty(stage) && !stage.Equals("orchestral", StringComparison.OrdinalIgnoreCase))
+                args.Add($"--stereo-stage {stage}");
+        }
+        else if (!sid1.Equals("8580", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add($"--sid-model {sid1}");
+        }
+
+        int ms = (int)(MultispeedInput.Value ?? 1);
+        if (ms > 1)
+            args.Add($"--multispeed {ms}");
+
+        if (NullIfBlank(TempoBox.Text) is { } tempo)
+            args.Add($"--tempo {tempo}");
+
+        var voiceAlloc = (VoiceAllocCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
+        if (!string.IsNullOrEmpty(voiceAlloc) && !voiceAlloc.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            args.Add($"--voice-alloc {voiceAlloc}");
+
+        if (ReverbCombo.SelectedIndex == 1)
+            args.Add("--reverb");
+        else if (ReverbCombo.SelectedIndex == 2)
+            args.Add("--no-reverb");
+
+        var audibility = (AudibilityCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
+        if (!string.IsNullOrEmpty(audibility) && !audibility.Equals("conservative", StringComparison.OrdinalIgnoreCase))
+            args.Add($"--audibility-mode {audibility}");
+
+        if (AccompanyModeCombo.SelectedIndex == 1)
+            args.Add("--accompany always");
+        else if (AccompanyModeCombo.SelectedIndex == 2)
+            args.Add("--accompany off");
+
+        var styleId = (AccompanyStyleCombo.SelectedItem as AccompanimentStyleOption)?.Id;
+        if (!string.IsNullOrEmpty(styleId) && !styleId.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            args.Add($"--accompany-style {styleId}");
+
+        if (LayeringCheck.IsChecked == false)
+            args.Add("--no-layering");
+        if (NoMasterVolCheck.IsChecked == true)
+            args.Add("--no-master-vol");
+        if (ScoreCheck.IsChecked == true)
+            args.Add("--score");
+
+        if (NullIfBlank(MaxRamBytesBox.Text) is { } maxRam)
+            args.Add($"--max-ram-bytes {maxRam}");
+
+        if (AutotuneCheck.IsChecked == true)
+        {
+            args.Add("--autotune");
+            if (NullIfBlank(SoundFontPathBox.Text) is { } sf2)
+                args.Add($"--soundfont {QuoteArg(sf2)}");
+            double bright = Math.Round(BrightnessSlider.Value, 2);
+            if (Math.Abs(bright) > 0.001)
+                args.Add($"--brightness {bright.ToString("0.##", CultureInfo.InvariantCulture)}");
+            var fr = (FilterRoutingCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
+            if (!string.IsNullOrEmpty(fr) && !fr.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                args.Add($"--filter-routing {fr}");
+        }
+
+        if (NullIfBlank(SongTitleBox.Text) is { } title)
+            args.Add($"--title {QuoteArg(title)}");
+        if (NullIfBlank(AuthorBox.Text) is { } author)
+            args.Add($"--author {QuoteArg(author)}");
+        if (NullIfBlank(CopyrightBox.Text) is { } copy)
+            args.Add($"--copyright {QuoteArg(copy)}");
+
+        CliPreviewBox.Text = string.Join(' ', args);
+    }
+
+    private static string QuoteArg(string val) =>
+        val.Contains(' ') ? $"\"{val}\"" : val;
+
+    private static bool TryParseHexOrDec(string raw, out int value)
+    {
+        var s = raw.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        if (s.StartsWith('$'))
+            return int.TryParse(s[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+    }
+
     private static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) => new()
     {
         MidiPath = midiPath,
@@ -620,13 +909,22 @@ public partial class MainWindow : Window
         Author = src.Author,
         Copyright = src.Copyright,
         SidModel = src.SidModel,
+        SidModels = src.SidModels,
         NumSids = src.NumSids,
         Sid2Address = src.Sid2Address,
+        StereoStage = src.StereoStage,
         Multispeed = src.Multispeed,
+        TrackerTempo = src.TrackerTempo,
+        VoiceAlloc = src.VoiceAlloc,
+        Reverb = src.Reverb,
+        AudibilityMode = src.AudibilityMode,
         Accompany = src.Accompany,
         AccompanyStyle = src.AccompanyStyle,
         Autotune = src.Autotune,
         SoundFontPath = src.SoundFontPath,
+        Brightness = src.Brightness,
+        FilterRouting = src.FilterRouting,
+        Layering = src.Layering,
         MaxRamBytes = src.MaxRamBytes,
         NoMasterVol = src.NoMasterVol,
         Score = src.Score,
