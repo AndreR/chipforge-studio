@@ -9,15 +9,18 @@
         MinHeight="720"
         Background="{DynamicResource WindowBgBrush}"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="44"
+        ExtendClientAreaTitleBarHeightHint="34"
         TransparencyLevelHint="Mica,AcrylicBlur,None"
         DragDrop.AllowDrop="True"
         WindowStartupLocation="CenterOwner">
 
-  <Grid RowDefinitions="Auto,*,Auto" Margin="14,12,14,14">
+  <Grid RowDefinitions="34,Auto,*,Auto" Margin="14,0,14,14">
 
-    <!-- Row 0: Studio Toolbar -->
-    <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10" PointerPressed="OnHeaderPointerPressed">
+    <!-- Row 0: System Titlebar Drag Area -->
+    <Border Grid.Row="0" Background="Transparent" PointerPressed="OnHeaderPointerPressed" />
+
+    <!-- Row 1: Studio Toolbar -->
+    <Border Grid.Row="1" Classes="card" Padding="14,10" Margin="0,0,0,10">
       <DockPanel>
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <TextBlock x:Name="MidiFileTitleText" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,4,0" />
@@ -38,14 +41,14 @@
           <Button Content="{ReflectionBinding [RegenerateAutoPlan], Source={x:Static local:Loc.Instance}}" Click="OnRegenerateAutoPlanClick" />
         </StackPanel>
 
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,0,136,0">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
           <Button Classes="primary" Content="{ReflectionBinding [ApplyClose], Source={x:Static local:Loc.Instance}}" Click="OnApplyCloseClick" />
         </StackPanel>
       </DockPanel>
     </Border>
 
-    <!-- Row 1: Main Studio Tabs -->
-    <Border Grid.Row="1" Classes="card" Padding="10,6,10,12" Margin="0,0,0,10">
+    <!-- Row 2: Main Studio Tabs -->
+    <Border Grid.Row="2" Classes="card" Padding="10,6,10,12" Margin="0,0,0,10">
       <TabControl>
 
         <!-- Tab 1: MIDI Tracks -->
@@ -92,8 +95,8 @@
       </TabControl>
     </Border>
 
-    <!-- Row 2: Dual Audio Preview Player (MIDI & SID) + SID2Video Visualizer -->
-    <Border Grid.Row="2" Classes="card" Padding="14,10">
+    <!-- Row 3: Dual Audio Preview Player (MIDI & SID) + SID2Video Visualizer -->
+    <Border Grid.Row="3" Classes="card" Padding="14,10">
       <StackPanel Spacing="8">
         <local:SidVisualizerControl x:Name="SidVisualizer" Height="150" />
 

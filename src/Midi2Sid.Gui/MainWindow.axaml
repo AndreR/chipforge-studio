@@ -9,16 +9,19 @@
         MinHeight="720"
         Background="{DynamicResource WindowBgBrush}"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="44"
+        ExtendClientAreaTitleBarHeightHint="34"
         TransparencyLevelHint="Mica,AcrylicBlur,None"
         DragDrop.AllowDrop="True"
         KeyDown="OnWindowKeyDown"
         WindowStartupLocation="CenterScreen">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="14,12,14,14">
+  <Grid RowDefinitions="34,Auto,Auto,Auto,*" Margin="14,0,14,14">
 
-    <!-- Row 0: Header & Preset Cards -->
-    <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10" PointerPressed="OnHeaderPointerPressed">
+    <!-- Row 0: System Titlebar Drag Area -->
+    <Border Grid.Row="0" Background="Transparent" PointerPressed="OnHeaderPointerPressed" />
+
+    <!-- Row 1: Header & Preset Cards -->
+    <Border Grid.Row="1" Classes="card" Padding="14,10" Margin="0,0,0,10">
       <StackPanel Spacing="10">
         <DockPanel>
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -39,7 +42,7 @@
             </Border>
           </StackPanel>
 
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,136,0">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
             <Button x:Name="AdvancedStudioButton"
                     Content="{ReflectionBinding [AdvancedStudio], Source={x:Static local:Loc.Instance}}"
                     Padding="10,5"
@@ -76,26 +79,26 @@
         <Grid ColumnDefinitions="*,*,*,*,Auto">
           <Button x:Name="PresetStandard1SidBtn" Grid.Column="0" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetStandard1SidClick">
             <StackPanel Spacing="1">
-              <TextBlock Text="{ReflectionBinding [PresetStandard1Sid], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
-              <TextBlock Text="{ReflectionBinding [PresetStandardDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+              <TextBlock Text="{ReflectionBinding [PresetStandard1Sid], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{ReflectionBinding [PresetStandardDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Button>
           <Button x:Name="PresetMultiSid2Btn" Grid.Column="1" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetMultiSid2Click">
             <StackPanel Spacing="1">
-              <TextBlock Text="{ReflectionBinding [PresetMultiSid2], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
-              <TextBlock Text="{ReflectionBinding [PresetMulti2Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+              <TextBlock Text="{ReflectionBinding [PresetMultiSid2], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{ReflectionBinding [PresetMulti2Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Button>
           <Button x:Name="PresetMultiSid3Btn" Grid.Column="2" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetMultiSid3Click">
             <StackPanel Spacing="1">
-              <TextBlock Text="{ReflectionBinding [PresetMultiSid3], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
-              <TextBlock Text="{ReflectionBinding [PresetMulti3Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+              <TextBlock Text="{ReflectionBinding [PresetMultiSid3], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{ReflectionBinding [PresetMulti3Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Button>
           <Button x:Name="PresetKontor1364Btn" Grid.Column="3" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetKontor1364Click">
             <StackPanel Spacing="1">
-              <TextBlock Text="{ReflectionBinding [PresetRomBudget], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
-              <TextBlock Text="{ReflectionBinding [PresetRomDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+              <TextBlock Text="{ReflectionBinding [PresetRomBudget], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{ReflectionBinding [PresetRomDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Button>
           <Border x:Name="PresetCustomBadge"
@@ -115,8 +118,8 @@
       </StackPanel>
     </Border>
 
-    <!-- Row 1: Input / Output + Live MIDI Info Strip -->
-    <Border Grid.Row="1" Classes="card" Padding="14,10" Margin="0,0,0,10">
+    <!-- Row 2: Input / Output + Live MIDI Info Strip -->
+    <Border Grid.Row="2" Classes="card" Padding="14,10" Margin="0,0,0,10">
       <StackPanel Spacing="8">
         <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="135,*,Auto,Auto,Auto">
           <TextBlock Grid.Row="0" Grid.Column="0" Text="{ReflectionBinding [MidiInputFolder], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,8" />
@@ -142,8 +145,8 @@
       </StackPanel>
     </Border>
 
-    <!-- Row 2: Tabbed Configuration -->
-    <Border Grid.Row="2" Classes="card" Padding="10,6,10,12" Margin="0,0,0,10">
+    <!-- Row 3: Tabbed Configuration -->
+    <Border Grid.Row="3" Classes="card" Padding="10,6,10,12" Margin="0,0,0,10">
       <TabControl>
 
         <!-- Tab 1: Basic & Metadata -->
@@ -407,8 +410,8 @@
       </TabControl>
     </Border>
 
-    <!-- Row 3: Actions, Score Breakdown, RAM Advisor, Batch Results & Log -->
-    <Border Grid.Row="3" Classes="card">
+    <!-- Row 4: Actions, Score Breakdown, RAM Advisor, Batch Results & Log -->
+    <Border Grid.Row="4" Classes="card">
       <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,*">
 
         <!-- Action Bar -->
