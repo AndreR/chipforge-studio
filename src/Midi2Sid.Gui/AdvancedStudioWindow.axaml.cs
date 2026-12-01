@@ -149,6 +149,12 @@ public partial class AdvancedStudioWindow : Window
         RebuildPreviewMutePills();
     }
 
+    private void OnHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
+
     private async void OnBrowseMidiStudioClick(object? sender, RoutedEventArgs e)
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions

@@ -8,14 +8,17 @@
         MinWidth="860"
         MinHeight="720"
         Background="{DynamicResource WindowBgBrush}"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="44"
+        TransparencyLevelHint="Mica,AcrylicBlur,None"
         DragDrop.AllowDrop="True"
         KeyDown="OnWindowKeyDown"
         WindowStartupLocation="CenterScreen">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="14">
+  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="14,12,14,14">
 
     <!-- Row 0: Header & Preset Cards -->
-    <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10">
+    <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10" PointerPressed="OnHeaderPointerPressed">
       <StackPanel Spacing="10">
         <DockPanel>
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -36,7 +39,7 @@
             </Border>
           </StackPanel>
 
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,136,0">
             <Button x:Name="AdvancedStudioButton"
                     Content="{ReflectionBinding [AdvancedStudio], Source={x:Static local:Loc.Instance}}"
                     Padding="10,5"
@@ -396,7 +399,7 @@
             <Button x:Name="PlayVsidButton" Content="{ReflectionBinding [PlayInVsid], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayVsidClick" />
           </StackPanel>
 
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,136,0">
             <Border x:Name="RamBudgetBorder"
                     Background="#1E293B"
                     BorderBrush="#334155"

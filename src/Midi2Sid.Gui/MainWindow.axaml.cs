@@ -219,6 +219,12 @@ public partial class MainWindow : Window
         studio.Show(this);
     }
 
+    private void OnHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
+
     private void OnThemeToggleClick(object? sender, RoutedEventArgs e)
     {
         _themeMode = _themeMode switch
