@@ -158,8 +158,11 @@
               </StackPanel>
 
               <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,10,0">
-                <TextBlock Text="{ReflectionBinding [Multispeed], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-                <NumericUpDown x:Name="MultispeedInput" Minimum="0" Maximum="16" Value="1" Increment="1" FormatString="0" HorizontalAlignment="Stretch" ValueChanged="OnMultispeedChanged" />
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [Multispeed], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                  <TextBlock DockPanel.Dock="Right" x:Name="MultispeedHzText" Text="1× · 50 Hz" FontSize="11" Foreground="{DynamicResource SectionHeaderBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </DockPanel>
+                <NumericUpDown x:Name="MultispeedInput" Minimum="0" Maximum="16" Value="1" Increment="1" FormatString="0" HorizontalAlignment="Stretch" ValueChanged="OnMultispeedChanged" ToolTip.Tip="0 = 0.5× (25 Hz), 1 = 1× (50 Hz), 2 = 2× (100 Hz) .. 16 = 800 Hz" />
               </StackPanel>
 
               <StackPanel Grid.Column="3" Spacing="4">

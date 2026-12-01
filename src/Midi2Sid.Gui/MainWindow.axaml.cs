@@ -522,8 +522,17 @@ public partial class MainWindow : Window
 
     private void OnMultispeedChanged(object? sender, NumericUpDownValueChangedEventArgs e)
     {
+        UpdateMultispeedLabel();
         MarkCustomPreset();
         UpdateCliPreview();
+    }
+
+    private void UpdateMultispeedLabel()
+    {
+        int ms = (int)(MultispeedInput.Value ?? 1);
+        MultispeedHzText.Text = ms == 0
+            ? "0.5× · 25 Hz"
+            : $"{ms}× · {ms * 50} Hz";
     }
 
     private void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
@@ -1117,7 +1126,7 @@ public partial class MainWindow : Window
         }
 
         int ms = (int)(MultispeedInput.Value ?? 1);
-        if (ms > 1)
+        if (ms != 1)
             args.Add($"--multispeed {ms}");
 
         if (NullIfBlank(TempoBox.Text) is { } tempo)
