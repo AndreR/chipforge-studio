@@ -1,0 +1,207 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             x:Class="Midi2Sid.Gui.Shell.HeaderBar"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <!-- Container queries: the header collapses labels progressively as its own width shrinks. -->
+    <ContainerQuery Name="header" Query="max-width:1360">
+      <Style Selector="TextBlock.hdrLabel">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+    </ContainerQuery>
+    <ContainerQuery Name="header" Query="max-width:1180">
+      <Style Selector=":is(Control).hdrOptional">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+      <Style Selector="ComboBox.preset">
+        <Setter Property="Width" Value="150" />
+      </Style>
+    </ContainerQuery>
+
+    <Style Selector="Button.hdrChip">
+      <Setter Property="Background" Value="{DynamicResource BgPanelBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="CornerRadius" Value="5" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Name="HeaderRoot"
+          Container.Name="header" Container.Sizing="Width"
+          Background="{DynamicResource BgBaseBrush}"
+          PointerPressed="OnHeaderPointerPressed"
+          DoubleTapped="OnHeaderDoubleTapped">
+    <Grid ColumnDefinitions="92,Auto,*,Auto,192">
+
+      <!-- Column 0 reserves room for the native OS window title ("Midi2Sid") -->
+
+      <!-- Project context -->
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <Button Classes="hdrChip" ToolTip.Tip="{l:T ProjectChipTip}" MaxWidth="320">
+          <StackPanel Orientation="Horizontal" Spacing="7">
+            <PathIcon Data="{StaticResource IconNote}" Foreground="{DynamicResource AccentBrush}" />
+            <TextBlock Name="ProjectNameText" Classes="mono" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="240" />
+            <PathIcon Classes="sm" Data="{StaticResource IconChevronDown}" Foreground="{DynamicResource TextMutedBrush}" />
+          </StackPanel>
+          <Button.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+              <MenuItem Header="{l:T BrowseMidi}" InputGesture="Ctrl+O" Click="OnOpenMidiClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconNote}" /></MenuItem.Icon>
+              </MenuItem>
+              <MenuItem Header="{l:T BatchFolder}" Click="OnOpenBatchClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconFolder}" /></MenuItem.Icon>
+              </MenuItem>
+              <Separator />
+              <MenuItem Header="{l:T LoadProject}" InputGesture="Ctrl+Shift+O" Click="OnLoadProjectClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconImport}" /></MenuItem.Icon>
+              </MenuItem>
+              <MenuItem Header="{l:T SaveProject}" InputGesture="Ctrl+S" Click="OnSaveProjectClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconSave}" /></MenuItem.Icon>
+              </MenuItem>
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+
+        <Border Classes="badge" Name="ModeBadge" ToolTip.Tip="{l:T ModeTip}">
+          <TextBlock Name="ModeText" FontSize="10.5" FontWeight="SemiBold" />
+        </Border>
+
+        <Button Classes="hdrChip hdrOptional" ToolTip.Tip="{l:T HardwareChipTip}">
+          <StackPanel Orientation="Horizontal" Spacing="7">
+            <PathIcon Data="{StaticResource IconChip}" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBlock Classes="mono" FontSize="11" Text="{Binding Session.HardwareSummary}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedLeft">
+              <StackPanel Spacing="10" Width="260" Margin="4">
+                <TextBlock Classes="section" Text="{l:T SectionHardwareQuick}" />
+                <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+                  <TextBlock Classes="label" Text="{l:T NumSids}" />
+                  <Border Grid.Column="1" Classes="segGroup">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="1" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="2" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="3" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Grid.Row="1" Classes="label" Text="{l:T SidModel}" />
+                  <Border Grid.Row="1" Grid.Column="1" Classes="segGroup">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Classes="seg" GroupName="hdrModel" Content="8580" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrModel" Content="6581" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Grid.Row="2" Classes="label" Text="{l:T VideoStandard}" />
+                  <Border Grid.Row="2" Grid.Column="1" Classes="segGroup">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Classes="seg" GroupName="hdrTv" Content="PAL" IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrTv" Content="NTSC" IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Grid.Row="3" Classes="label" Text="{l:T Multispeed}" />
+                  <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <NumericUpDown Value="{Binding Session.Multispeed}" Minimum="0" Maximum="16" Increment="1" FormatString="0" Width="96" />
+                    <TextBlock Classes="value" Text="{Binding Session.MultispeedLabel}" />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+
+        <Border Classes="badge hdrOptional" Name="RamBadge" ToolTip.Tip="{l:T RamChipTip}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <PathIcon Classes="sm" Data="{StaticResource IconRam}" />
+            <TextBlock Name="RamText" Classes="mono" FontSize="10.5" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <!-- Actions -->
+      <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,8,0">
+        <ComboBox Classes="preset dense" Width="210" ItemsSource="{Binding PresetNames}" SelectedIndex="{Binding PresetIndex}"
+                  ToolTip.Tip="{l:T PresetTip}" />
+        <Separator Classes="v" />
+        <Button Classes="ghost icon" Click="OnLoadProjectClick" ToolTip.Tip="{l:T LoadProjectTip}">
+          <PathIcon Data="{StaticResource IconImport}" />
+        </Button>
+        <Button Classes="ghost icon" Click="OnSaveProjectClick" ToolTip.Tip="{l:T SaveProjectTip}">
+          <PathIcon Data="{StaticResource IconSave}" />
+        </Button>
+        <Separator Classes="v" />
+
+        <Button Classes="primary" Name="ConvertButton" Click="OnConvertClick" ToolTip.Tip="F5" MinWidth="40">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <PathIcon Data="{StaticResource IconBolt}" />
+            <TextBlock Classes="hdrLabel" Name="ConvertText" Text="{l:T Convert}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+        <Button Classes="danger" Click="OnCancelClick" IsVisible="{Binding Conversion.IsConverting}" ToolTip.Tip="Esc">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <PathIcon Data="{StaticResource IconStop}" />
+            <TextBlock Classes="hdrLabel" Text="{l:T Cancel}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button IsEnabled="{Binding Conversion.CanPlayAny}" ToolTip.Tip="{l:T PlayMenuTip}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <PathIcon Data="{StaticResource IconPlay}" />
+            <TextBlock Classes="hdrLabel" Text="{l:T ActionPlay}" VerticalAlignment="Center" />
+            <PathIcon Classes="sm" Data="{StaticResource IconChevronDown}" />
+          </StackPanel>
+          <Button.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedRight">
+              <MenuItem Header="{l:T PlayInVsid}" IsEnabled="{Binding Conversion.CanPlayVsid}" Click="OnPlayVsidClick" />
+              <MenuItem Header="{l:T OpenInGt2}" IsEnabled="{Binding Conversion.CanOpenGt2}" Click="OnOpenGt2Click" />
+              <MenuItem Header="{l:T PlayOnU64}" IsEnabled="{Binding Conversion.CanPlayU64}" Click="OnPlayU64Click" />
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+
+        <Button ToolTip.Tip="{l:T ExportMenuTip}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <PathIcon Data="{StaticResource IconExport}" />
+            <TextBlock Classes="hdrLabel" Text="{l:T ActionExport}" VerticalAlignment="Center" />
+            <PathIcon Classes="sm" Data="{StaticResource IconChevronDown}" />
+          </StackPanel>
+          <Button.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedRight">
+              <MenuItem Header="{l:T ExportPrg}" IsEnabled="{Binding Conversion.CanExportPrg}" Click="OnExportPrgClick" />
+              <MenuItem Header="{l:T OpenOutputFolder}" IsEnabled="{Binding Conversion.CanOpenFolder}" Click="OnOpenFolderClick" />
+              <Separator />
+              <MenuItem Header="{l:T ExportWav}" IsEnabled="{Binding Session.HasMidi}" Click="OnExportWavClick" />
+              <MenuItem Header="{l:T ExportMp4}" IsEnabled="{Binding Session.HasMidi}" Click="OnExportMp4Click" />
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+
+        <Button Classes="ghost icon" ToolTip.Tip="{l:T SettingsTip}">
+          <PathIcon Data="{StaticResource IconSliders}" />
+          <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedRight">
+              <StackPanel Spacing="10" Width="230" Margin="4">
+                <TextBlock Classes="section" Text="{l:T SectionAppearance}" />
+                <Grid ColumnDefinitions="80,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                  <TextBlock Classes="label" Text="{l:T Theme}" />
+                  <Border Grid.Column="1" Classes="segGroup">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Classes="seg" GroupName="hdrTheme" Content="{l:T ThemeDark}" IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrTheme" Content="{l:T ThemeLight}" IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      <RadioButton Classes="seg" GroupName="hdrTheme" Content="{l:T ThemeSystem}" IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                    </StackPanel>
+                  </Border>
+                  <TextBlock Grid.Row="1" Classes="label" Text="{l:T LanguageLabel}" />
+                  <ComboBox Grid.Row="1" Grid.Column="1" Classes="dense" Width="80" ItemsSource="{Binding Languages}" SelectedIndex="{Binding LanguageIndex}" />
+                </Grid>
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+      </StackPanel>
+      <!-- Column 4 reserves room for the OS caption buttons -->
+    </Grid>
+  </Border>
+</UserControl>

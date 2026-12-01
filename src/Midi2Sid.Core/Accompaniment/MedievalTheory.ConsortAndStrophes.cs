@@ -746,7 +746,7 @@ public static partial class MedievalTheory
         }
 
         int numStrophes = hasCustomPlan
-            ? Math.Clamp(strophePlan!.Count, 1, 8)
+            ? (forcedStrophes == 1 ? 1 : Math.Clamp(strophePlan!.Count, 1, 8))
             : forcedStrophes is >= 2
                 ? Math.Clamp(forcedStrophes.Value, 2, 8)
                 : (totalRows <= 330 ? 3 : 2);
@@ -775,6 +775,7 @@ public static partial class MedievalTheory
             int rOff = sIdx * stropheStride;
             bool isFinalStrophe = sIdx == numStrophes - 1;
             var planEntry = (hasCustomPlan && sIdx < strophePlan!.Count) ? strophePlan[sIdx] : null;
+            var fedSlots = new HashSet<StropheAccompanimentSlot>();
 
             foreach (var ev in melEvs)
             {
@@ -791,11 +792,14 @@ public static partial class MedievalTheory
                 bool isLead = (ev.Trk == leadTrk || ev.PrefCh == 0) && !hasHigherOnTrk;
                 bool isBass = ev.PrefCh == 2 || (bassTrk is int bt && ev.Trk == bt && (byTrk.Count >= 3 || trkAvgP.GetValueOrDefault(ev.Trk, 60.0) < 57.0));
 
-                StropheAccompanimentSlot? matchedSlot = null;
+                if (planEntry is { LeadMuted: true } && isLead)
+                    continue;
+
+                List<StropheAccompanimentSlot>? matchedSlots = null;
                 if (planEntry is not null && !isLead)
                 {
-                    matchedSlot = FindMatchingAccompanimentSlot(planEntry, ev, isBass);
-                    if (matchedSlot is { Muted: true })
+                    matchedSlots = FindMatchingAccompanimentSlots(planEntry, ev, isBass);
+                    if (matchedSlots.Count > 0 && matchedSlots.All(s => s.Muted))
                         continue;
                 }
 
@@ -805,6 +809,7 @@ public static partial class MedievalTheory
                 if (!isFinalStrophe && ne.R1 >= rOff + stropheStride)
                     ne.R1 = Math.Max(ne.R0 + 1, rOff + stropheStride - 1);
 
+                bool leadHandledByPlan = false;
                 if (planEntry is not null)
                 {
                     if (isLead)
@@ -823,31 +828,39 @@ public static partial class MedievalTheory
                         if (planEntry.LeadOctaveShift != 0)
                             ne.Pitch = Math.Clamp(ne.Pitch + planEntry.LeadOctaveShift * 12, 24, 108);
                         ne.Dyn = MusicMath.Clamp(ev.Dyn * planEntry.LeadDynamicsScale, 0.20, 1.0);
-                        expanded.Add(ne);
-                        continue;
+                        leadHandledByPlan = true;
                     }
-                    if (matchedSlot is not null)
+                    else if (matchedSlots is { Count: > 0 })
                     {
-                        if (matchedSlot.SidInstrumentId is { } aSid)
-                            ne.ForcedInst = aSid;
-                        if (matchedSlot.ProgramOverride is { } aProg)
+                        foreach (var slot in matchedSlots)
                         {
-                            ne.Prog = aProg;
-                            ne.Progs = [aProg];
+                            if (slot.Muted) continue;
+                            fedSlots.Add(slot);
+                            var slotEv = ne.Clone();
+                            if (slot.SidInstrumentId is { } aSid)
+                                slotEv.ForcedInst = aSid;
+                            if (slot.ProgramOverride is { } aProg)
+                            {
+                                slotEv.Prog = aProg;
+                                slotEv.Progs = [aProg];
+                            }
+                            else
+                            {
+                                slotEv.Progs = new HashSet<int>(EffectiveProgs(ev));
+                            }
+                            if (slot.OctaveShift != 0)
+                                slotEv.Pitch = Math.Clamp(slotEv.Pitch + slot.OctaveShift * 12, 24, 108);
+                            slotEv.Dyn = MusicMath.Clamp(ev.Dyn * slot.DynamicsScale, 0.20, 1.0);
+                            EmitAccompanimentWithActivity(
+                                expanded, slotEv, ev, slot,
+                                firstR0, barRows, beatRows, rOff, stropheStride, isFinalStrophe,
+                                scaleSet, melEvs);
                         }
-                        else
-                        {
-                            ne.Progs = new HashSet<int>(EffectiveProgs(ev));
-                        }
-                        if (matchedSlot.OctaveShift != 0)
-                            ne.Pitch = Math.Clamp(ne.Pitch + matchedSlot.OctaveShift * 12, 24, 108);
-                        ne.Dyn = MusicMath.Clamp(ev.Dyn * matchedSlot.DynamicsScale, 0.20, 1.0);
-                        expanded.Add(ne);
                         continue;
                     }
                 }
 
-                if (IsSynthAccompany(ev) && ev.Trk is 93 or 94 or 95 or 96)
+                if (!leadHandledByPlan && IsSynthAccompany(ev) && ev.Trk is 93 or 94 or 95 or 96)
                 {
                     ne.Progs = new HashSet<int>(EffectiveProgs(ev));
                     double dynScale = sIdx == 0 ? 0.86 : (!isFinalStrophe ? 0.96 : 1.05);
@@ -856,46 +869,49 @@ public static partial class MedievalTheory
                     continue;
                 }
 
-                int effProg = (!isLead && !isBass && ev.Trk == leadTrk) ? 24 : ev.Prog;
+                if (!leadHandledByPlan)
+                {
+                    int effProg = (!isLead && !isBass && ev.Trk == leadTrk) ? 24 : ev.Prog;
 
-                if (sIdx == 0)
-                {
-                    int p1 = Strophe1ConsortProg(effProg, isLead, isBass);
-                    ne.Prog = p1;
-                    ne.Progs = isHomogeneousMel ? [p1] : new HashSet<int>(EffectiveProgs(ev));
-                    ne.Dyn = Math.Min(1.0, ev.Dyn * 0.94);
-                }
-                else if (sIdx == 1 && !isFinalStrophe)
-                {
-                    int newP = SwapStrophe2Prog(effProg, isLead, isBass);
-                    ne.Prog = newP;
-                    ne.Progs = [newP];
-                    ne.Dyn = Math.Min(1.0, Math.Max(0.75, ev.Dyn * 1.00));
-                }
-                else
-                {
-                    if (numStrophes == 2)
+                    if (sIdx == 0)
                     {
-                        if (isLead)
-                        {
-                            var tProgs = TuttiStrophe3Progs(effProg, true, false);
-                            ne.Progs = tProgs;
-                            ne.Prog = PrimaryNonPercProg(tProgs);
-                        }
-                        else
-                        {
-                            int newP = SwapStrophe2Prog(effProg, false, isBass);
-                            ne.Prog = newP;
-                            ne.Progs = [newP];
-                        }
+                        int p1 = Strophe1ConsortProg(effProg, isLead, isBass);
+                        ne.Prog = p1;
+                        ne.Progs = isHomogeneousMel ? [p1] : new HashSet<int>(EffectiveProgs(ev));
+                        ne.Dyn = Math.Min(1.0, ev.Dyn * 0.94);
+                    }
+                    else if (sIdx == 1 && !isFinalStrophe)
+                    {
+                        int newP = SwapStrophe2Prog(effProg, isLead, isBass);
+                        ne.Prog = newP;
+                        ne.Progs = [newP];
+                        ne.Dyn = Math.Min(1.0, Math.Max(0.75, ev.Dyn * 1.00));
                     }
                     else
                     {
-                        var tProgs = TuttiStrophe3Progs(effProg, isLead, isBass);
-                        ne.Progs = tProgs;
-                        ne.Prog = PrimaryNonPercProg(tProgs);
+                        if (numStrophes == 2)
+                        {
+                            if (isLead)
+                            {
+                                var tProgs = TuttiStrophe3Progs(effProg, true, false);
+                                ne.Progs = tProgs;
+                                ne.Prog = PrimaryNonPercProg(tProgs);
+                            }
+                            else
+                            {
+                                int newP = SwapStrophe2Prog(effProg, false, isBass);
+                                ne.Prog = newP;
+                                ne.Progs = [newP];
+                            }
+                        }
+                        else
+                        {
+                            var tProgs = TuttiStrophe3Progs(effProg, isLead, isBass);
+                            ne.Progs = tProgs;
+                            ne.Prog = PrimaryNonPercProg(tProgs);
+                        }
+                        ne.Dyn = Math.Min(1.0, Math.Max(0.85, ev.Dyn * 1.06));
                     }
-                    ne.Dyn = Math.Min(1.0, Math.Max(0.85, ev.Dyn * 1.06));
                 }
 
                 if (ev.IsStrumOvertone && SidTables.GetInstrumentFamily(ne.Progs) != InstrumentFamily.Pluck)
@@ -904,19 +920,33 @@ public static partial class MedievalTheory
                 int durR = ne.R1 - ne.R0;
                 nextLeadEv.TryGetValue((ev.Trk, ev.R0, ev.Pitch), out var nxtLe);
                 int? nxtP = nxtLe?.Pitch;
-                bool canOrnS2 =
-                    sIdx == 1 && isLead && !isSacred
-                    && durR >= Math.Max(4, beatRows)
-                    && ev.R1 < maxMelR1 - barRows
-                    && nxtP is int np2 && Math.Abs(np2 - ev.Pitch) is 3 or 4;
                 bool isPenultLandini =
                     nxtP is int npL && (npL - ev.Pitch) is 1 or 2
                     && durR >= Math.Max(4, beatRows);
-                bool canOrnS3 =
-                    sIdx == 2 && numStrophes == 3 && isLead && !isSacred
-                    && nxtP is int np3
-                    && ev.R1 <= maxMelR1 - barRows
-                    && (durR >= barRows || isPenultLandini || (durR >= Math.Max(4, beatRows) && Math.Abs(np3 - ev.Pitch) is 3 or 4));
+                bool canOrnS2;
+                bool canOrnS3;
+                if (planEntry is not null)
+                {
+                    canOrnS2 = false;
+                    canOrnS3 =
+                        planEntry.EnableOrnament && isLead
+                        && nxtP is int npP
+                        && ev.R1 <= maxMelR1 - barRows
+                        && (durR >= barRows || isPenultLandini || (durR >= Math.Max(4, beatRows) && Math.Abs(npP - ev.Pitch) is 3 or 4));
+                }
+                else
+                {
+                    canOrnS2 =
+                        sIdx == 1 && isLead && !isSacred
+                        && durR >= Math.Max(4, beatRows)
+                        && ev.R1 < maxMelR1 - barRows
+                        && nxtP is int np2 && Math.Abs(np2 - ev.Pitch) is 3 or 4;
+                    canOrnS3 =
+                        sIdx == 2 && numStrophes == 3 && isLead && !isSacred
+                        && nxtP is int np3
+                        && ev.R1 <= maxMelR1 - barRows
+                        && (durR >= barRows || isPenultLandini || (durR >= Math.Max(4, beatRows) && Math.Abs(np3 - ev.Pitch) is 3 or 4));
+                }
 
                 if ((canOrnS2 || canOrnS3) && nxtLe is not null && nxtP is int nxtPVal)
                 {
@@ -985,10 +1015,11 @@ public static partial class MedievalTheory
 
                         if (passP is int pp)
                         {
+                            int octDelta = ne.Pitch - ev.Pitch;
                             var ornEv = ne.Clone();
                             ne.R1 = splitRow;
                             ornEv.R0 = splitRow;
-                            ornEv.Pitch = pp;
+                            ornEv.Pitch = Math.Clamp(pp + octDelta, 24, 108);
                             ornEv.Progs = new HashSet<int>(ne.Progs);
                             ornEv.Dyn = Math.Max(0.65, ne.Dyn * 0.92);
                             expanded.Add(ne);
@@ -1001,38 +1032,80 @@ public static partial class MedievalTheory
                 expanded.Add(ne);
             }
 
+            // Synthesize fallback accompaniment for any active (non-muted) synthetic slot that had no
+            // matching events from the style generator (eliminates silent "ghost slots").
+            if (planEntry is not null)
+            {
+                foreach (var slot in planEntry.AccompanimentSlots)
+                {
+                    if (slot.Muted || slot.SourceTrackIndex.HasValue || fedSlots.Contains(slot))
+                        continue;
+                    string role = (slot.RoleId ?? string.Empty).ToLowerInvariant();
+                    if (role == "percussion")
+                        continue;
+                    SynthesizeUnfedSlot(
+                        expanded, slot, role,
+                        firstR0, pickupRows, maxMelR1, barRows, beatRows, rOff, stropheStride, isFinalStrophe,
+                        finalisPc, scaleSet, melEvs, leadSorted);
+                }
+            }
+
             // Percussion Accompaniment
             var percSlot = planEntry?.AccompanimentSlots.FirstOrDefault(s =>
-                string.Equals(s.RoleId, "percussion", StringComparison.OrdinalIgnoreCase));
+                               string.Equals(s.RoleId, "percussion", StringComparison.OrdinalIgnoreCase) && !s.Muted)
+                           ?? planEntry?.AccompanimentSlots.FirstOrDefault(s =>
+                               string.Equals(s.RoleId, "percussion", StringComparison.OrdinalIgnoreCase));
             if (percSlot is { Muted: true })
                 continue;
+
+            bool percExplicitlyEnabled = percSlot is { Muted: false };
+            double percAct = percSlot?.ActivityScale ?? 1.0;
+            double percDynScale = percSlot?.DynamicsScale ?? 1.0;
+            int? percSidInst = percSlot?.SidInstrumentId;
+            bool percOrnament = percSlot?.EnableOrnament ?? false;
+            bool percSparse = percAct < 0.55;
+            bool percCalm = percAct < 0.85;
+            bool percLively = percAct > 1.15;
+
+            QuantizedEvent ApplyPercSlot(QuantizedEvent pev)
+            {
+                if (percSlot is not null)
+                {
+                    pev.Dyn = MusicMath.Clamp(pev.Dyn * percDynScale, 0.20, 1.0);
+                    if (percSidInst is { } pSid)
+                        pev.ForcedInst = pSid;
+                }
+                return pev;
+            }
 
             if (hasOrigPerc)
             {
                 foreach (var pev in percEvs)
                 {
                     if (!isFinalStrophe && pev.R0 >= stropheStride) continue;
+                    if (percSparse && barRows > 0 && MusicMath.Mod(pev.R0 - firstR0, barRows) >= Math.Max(2, beatRows / 2))
+                        continue;
                     var npEv = pev.Clone();
                     npEv.R0 = pev.R0 + rOff;
                     npEv.R1 = pev.R1 + rOff;
                     if (!isFinalStrophe && npEv.R1 >= rOff + stropheStride)
                         npEv.R1 = Math.Max(npEv.R0 + 1, rOff + stropheStride - 1);
                     npEv.Progs = new HashSet<int>(EffectiveProgs(pev));
-                    expanded.Add(npEv);
+                    expanded.Add(ApplyPercSlot(npEv));
                 }
-                if (isFinalStrophe && isDanceEligible && !percEvs.Any(p => GmPrograms.Tambourine.Contains(p.Prog) || GmPrograms.Shaker.Contains(p.Prog)))
+                if ((isFinalStrophe || percLively) && !percCalm && isDanceEligible && !percEvs.Any(p => GmPrograms.Tambourine.Contains(p.Prog) || GmPrograms.Shaker.Contains(p.Prog)))
                 {
                     for (int bStart = firstR0 + pickupRows; bStart < maxMelR1 - beatRows; bStart += barRows)
                     {
                         int tRow = rOff + bStart + (isTriple ? 2 * beatRows : beatRows);
                         if (tRow < rOff + maxMelR1 - 2 && melEvs.Any(e => e.R0 <= bStart && bStart < e.R1))
-                            expanded.Add(MakePercEv(tRow, tRow + 1, 62, 80, GmPrograms.PercTambourine, 0.78, 5));
+                            expanded.Add(ApplyPercSlot(MakePercEv(tRow, tRow + 1, 62, 80, GmPrograms.PercTambourine, 0.78, 5)));
                     }
                 }
             }
-            else if ((sIdx >= 1 || accompanyStyle == "estampie") && isDanceEligible)
+            else if ((sIdx >= 1 || accompanyStyle == "estampie" || percLively || percExplicitlyEnabled) && (isDanceEligible || percLively || percExplicitlyEnabled))
             {
-                bool isEst = accompanyStyle == "estampie";
+                bool isEst = accompanyStyle == "estampie" || percLively;
                 int qStep = (!isTriple && !isCompoundDuple && barRows >= 12 && barRows % 4 == 0)
                     ? barRows / 4
                     : Math.Max(2, beatRows / 2);
@@ -1044,8 +1117,10 @@ public static partial class MedievalTheory
                     bool isOuvertCadBar = ouvertBars.Any(or0 => bStart <= or0 && or0 < bStart + barRows);
                     int barIdx = (bStart - (firstR0 + pickupRows)) / Math.Max(1, barRows);
 
-                    if (isEst || isFinalStrophe || numStrophes == 2 || barIdx % 2 == 0)
-                        expanded.Add(MakePercEv(rOff + bStart, rOff + bStart + 2, taborPitch, isEst ? 84 : 82, 47, isEst ? 0.80 : 0.78, 7));
+                    if (isEst || isFinalStrophe || numStrophes == 2 || percExplicitlyEnabled || barIdx % 2 == 0)
+                        expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart, rOff + bStart + 2, taborPitch, isEst ? 84 : 82, 47, isEst ? 0.80 : 0.78, 7)));
+
+                    if (percSparse) continue;
 
                     if (!isLastBar || isOuvertCadBar)
                     {
@@ -1057,57 +1132,57 @@ public static partial class MedievalTheory
                             {
                                 int bOff = cdB * beatRows;
                                 if ((isEst || isFinalStrophe || barIdx % 2 == 0) && bStart + bOff < maxMelR1 - 2)
-                                    expanded.Add(MakePercEv(rOff + bStart + bOff, rOff + bStart + bOff + 2, taborPitch, 72, 47, 0.70, 6));
+                                    expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + bOff, rOff + bStart + bOff + 2, taborPitch, 72, 47, 0.70, 6)));
                             }
-                            if ((isFinalStrophe || (isEst && sIdx >= 1)) && bStart + beatRows + 2 * sub < maxMelR1 - 2)
+                            if (!percCalm && (isFinalStrophe || (isEst && (sIdx >= 1 || percLively))) && bStart + beatRows + 2 * sub < maxMelR1 - 2)
                             {
                                 int pId = barIdx % 2 == 0 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
-                                expanded.Add(MakePercEv(rOff + bStart + beatRows + 2 * sub, rOff + bStart + beatRows + 2 * sub + 1, 62, 76, pId, 0.73, 5));
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + beatRows + 2 * sub, rOff + bStart + beatRows + 2 * sub + 1, 62, 76, pId, 0.73, 5)));
                             }
                         }
                         else if (isTriple)
                         {
                             if ((isEst || isFinalStrophe || barIdx % 2 == 1) && bStart + 2 * beatRows < maxMelR1 - 2)
-                                expanded.Add(MakePercEv(rOff + bStart + 2 * beatRows, rOff + bStart + 2 * beatRows + 2, taborPitch, 72, 47, 0.70, 6));
-                            if ((isFinalStrophe || (isEst && sIdx >= 1)) && (isEst || barIdx % 2 == 1) && bStart + beatRows < maxMelR1 - 2)
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + 2 * beatRows, rOff + bStart + 2 * beatRows + 2, taborPitch, 72, 47, 0.70, 6)));
+                            if (!percCalm && (isFinalStrophe || (isEst && (sIdx >= 1 || percLively))) && (isEst || barIdx % 2 == 1) && bStart + beatRows < maxMelR1 - 2)
                             {
                                 int pId = barIdx % 2 == 0 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
-                                expanded.Add(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 74, pId, 0.72, 5));
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 74, pId, 0.72, 5)));
                             }
                         }
                         else if (isEst)
                         {
                             if (bStart + 2 * qStep < maxMelR1 - 2)
-                                expanded.Add(MakePercEv(rOff + bStart + 2 * qStep, rOff + bStart + 2 * qStep + 2, taborPitch, 74, 47, 0.72, 6));
-                            if (sIdx >= 1)
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + 2 * qStep, rOff + bStart + 2 * qStep + 2, taborPitch, 74, 47, 0.72, 6)));
+                            if (!percCalm && (sIdx >= 1 || percLively))
                             {
                                 int pB2 = (barIdx % 2 == 0 || !isFinalStrophe) ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
                                 if (bStart + qStep < maxMelR1 - 1)
-                                    expanded.Add(MakePercEv(rOff + bStart + qStep, rOff + bStart + qStep + 1, 62, 76, pB2, 0.73, 5));
-                                if ((isFinalStrophe || barIdx % 2 == 1) && bStart + 3 * qStep < maxMelR1 - 1)
+                                    expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + qStep, rOff + bStart + qStep + 1, 62, 76, pB2, 0.73, 5)));
+                                if ((isFinalStrophe || barIdx % 2 == 1 || percAct >= 1.35) && bStart + 3 * qStep < maxMelR1 - 1)
                                 {
                                     int pB4 = isFinalStrophe ? GmPrograms.PercShaker : GmPrograms.PercTambourine;
-                                    expanded.Add(MakePercEv(rOff + bStart + 3 * qStep, rOff + bStart + 3 * qStep + 1, 62, 74, pB4, 0.71, 5));
+                                    expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + 3 * qStep, rOff + bStart + 3 * qStep + 1, 62, 74, pB4, 0.71, 5)));
                                 }
                             }
-                            if (barIdx % 2 == 1 && qStep >= 4 && bStart + barRows - (qStep / 2) < maxMelR1 - 1)
+                            if ((barIdx % 2 == 1 || percAct >= 1.35) && qStep >= 4 && bStart + barRows - (qStep / 2) < maxMelR1 - 1)
                             {
                                 int pickupR = rOff + bStart + barRows - (qStep / 2);
-                                expanded.Add(MakePercEv(pickupR, pickupR + 1, taborPitch, 70, 47, 0.68, 6));
+                                expanded.Add(ApplyPercSlot(MakePercEv(pickupR, pickupR + 1, taborPitch, 70, 47, 0.68, 6)));
                             }
                         }
                         else
                         {
-                            if (barIdx % 2 == 1 && beatRows >= 4)
+                            if ((barIdx % 2 == 1 || percOrnament) && beatRows >= 4)
                             {
                                 int pickupR = rOff + bStart + barRows - (beatRows / 2);
                                 if (pickupR < rOff + maxMelR1 - 2)
-                                    expanded.Add(MakePercEv(pickupR, pickupR + 2, taborPitch, 70, 47, 0.68, 6));
+                                    expanded.Add(ApplyPercSlot(MakePercEv(pickupR, pickupR + 2, taborPitch, 70, 47, 0.68, 6)));
                             }
-                            if (isFinalStrophe && barIdx % 4 == 2 && bStart + beatRows < maxMelR1 - 1)
+                            if (!percCalm && (isFinalStrophe || percOrnament) && barIdx % 4 == 2 && bStart + beatRows < maxMelR1 - 1)
                             {
                                 int pId = barIdx % 8 == 2 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
-                                expanded.Add(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 72, pId, 0.70, 5));
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 72, pId, 0.70, 5)));
                             }
                         }
                     }
@@ -1119,14 +1194,263 @@ public static partial class MedievalTheory
         return (expanded, newTotalRows, stropheStride);
     }
 
-    private static StropheAccompanimentSlot? FindMatchingAccompanimentSlot(
+    private static void EmitAccompanimentWithActivity(
+        List<QuantizedEvent> expanded,
+        QuantizedEvent ne,
+        QuantizedEvent origEv,
+        StropheAccompanimentSlot slot,
+        int firstR0,
+        int barRows,
+        int beatRows,
+        int rOff,
+        int stropheStride,
+        bool isFinalStrophe,
+        HashSet<int> scaleSet,
+        List<QuantizedEvent> melEvs)
+    {
+        double act = Math.Clamp(slot.ActivityScale, 0.25, 1.50);
+        int relRow = Math.Max(0, origEv.R0 - firstR0);
+        int barPos = barRows > 0 ? relRow % barRows : 0;
+        int durR = ne.R1 - ne.R0;
+        int maxEnd = isFinalStrophe ? ne.R1 : Math.Max(ne.R0 + 1, rOff + stropheStride - 1);
+
+        // Low activity: thin off-beat accompaniment notes and sustain downbeat anchors gently.
+        if (act < 0.85 && barRows >= 4)
+        {
+            int tol = Math.Max(1, beatRows / 2);
+            if (act < 0.55)
+            {
+                if (barPos >= tol)
+                    return;
+                ne.R1 = Math.Min(maxEnd, Math.Max(ne.R1, ne.R0 + barRows));
+                expanded.Add(ne);
+                return;
+            }
+
+            int halfBar = Math.Max(beatRows, barRows / 2);
+            bool onDownbeat = barPos < tol;
+            bool onHalfBar = Math.Abs(barPos - halfBar) < tol;
+            if (!onDownbeat && !onHalfBar)
+                return;
+            expanded.Add(ne);
+            return;
+        }
+
+        // High activity: animate long accompaniment notes musically by role.
+        if (act > 1.15 && durR >= Math.Max(4, beatRows))
+        {
+            string role = (slot.RoleId ?? string.Empty).ToLowerInvariant();
+            if (role is "bordun" or "arpeggio")
+            {
+                int step = act >= 1.35 ? Math.Max(2, beatRows / 2) : Math.Max(2, beatRows);
+                if (durR >= step * 2)
+                {
+                    int fifth = ne.Pitch + 7;
+                    bool fifthOk = fifth <= 84 && scaleSet.Contains(MusicMath.Mod(fifth, 12));
+                    int idx = 0;
+                    for (int r = ne.R0; r < ne.R1; r += step, idx++)
+                    {
+                        var seg = ne.Clone();
+                        seg.R0 = r;
+                        seg.R1 = Math.Min(ne.R1, r + step);
+                        seg.Progs = new HashSet<int>(ne.Progs);
+                        if (fifthOk && (idx % 2 == 1))
+                            seg.Pitch = fifth;
+                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.35, ne.Dyn * 0.90);
+                        expanded.Add(seg);
+                    }
+                    return;
+                }
+            }
+            else if (role == "bass" && durR >= Math.Max(6, barRows))
+            {
+                int split = ne.R0 + Math.Max(2, durR / 2);
+                int altPitch = ne.Pitch + 7;
+                if (!scaleSet.Contains(MusicMath.Mod(altPitch, 12)) || altPitch > 64)
+                    altPitch = ne.Pitch + 12 <= 64 ? ne.Pitch + 12 : ne.Pitch;
+                if (altPitch != ne.Pitch && split > ne.R0 + 1 && split < ne.R1 - 1)
+                {
+                    var second = ne.Clone();
+                    ne.R1 = split;
+                    second.R0 = split;
+                    second.Pitch = altPitch;
+                    second.Progs = new HashSet<int>(ne.Progs);
+                    second.Dyn = Math.Max(0.40, ne.Dyn * 0.92);
+                    expanded.Add(ne);
+                    expanded.Add(second);
+                    return;
+                }
+            }
+        }
+
+        string roleForOrn = (slot.RoleId ?? string.Empty).ToLowerInvariant();
+        bool wantOrn = slot.EnableOrnament || (act > 1.15 && roleForOrn is "discantus" or "organum");
+        if (wantOrn && durR >= Math.Max(4, beatRows))
+        {
+            int ornLen = Math.Max(1, Math.Min(2, durR / 3));
+            int split = ne.R1 - ornLen;
+            if (split > ne.R0 + 1)
+            {
+                int origSplit = split - rOff;
+                int origEnd = ne.R1 - rOff;
+                int[] stepCandidates = roleForOrn switch
+                {
+                    "bass" => [2, -2, 7, 1, -1],
+                    "bordun" or "arpeggio" => [2, 7, -2, 1],
+                    _ => [2, 1, -1, -2]
+                };
+                int? passP = null;
+                foreach (int d in stepCandidates)
+                {
+                    int cand = ne.Pitch + d;
+                    if (cand is < 24 or > 108 || !scaleSet.Contains(MusicMath.Mod(cand, 12))) continue;
+                    bool dissonant = melEvs.Any(o =>
+                        !ReferenceEquals(o, origEv) && o.R0 < origEnd && o.R1 > origSplit &&
+                        MusicMath.Mod(Math.Abs(cand - o.Pitch), 12) is 1 or 6 or 11);
+                    if (!dissonant)
+                    {
+                        passP = cand;
+                        break;
+                    }
+                }
+                if (passP is int pp)
+                {
+                    var orn = ne.Clone();
+                    ne.R1 = split;
+                    orn.R0 = split;
+                    orn.Pitch = pp;
+                    orn.Progs = new HashSet<int>(ne.Progs);
+                    orn.Dyn = Math.Max(0.45, ne.Dyn * 0.92);
+                    expanded.Add(ne);
+                    expanded.Add(orn);
+                    return;
+                }
+            }
+        }
+
+        expanded.Add(ne);
+    }
+
+    private static void SynthesizeUnfedSlot(
+        List<QuantizedEvent> expanded,
+        StropheAccompanimentSlot slot,
+        string role,
+        int firstR0,
+        int pickupRows,
+        int maxMelR1,
+        int barRows,
+        int beatRows,
+        int rOff,
+        int stropheStride,
+        bool isFinalStrophe,
+        int finalisPc,
+        HashSet<int> scaleSet,
+        List<QuantizedEvent> melEvs,
+        List<QuantizedEvent> leadSorted)
+    {
+        int prog = slot.ProgramOverride ?? role switch
+        {
+            "bordun" => 46,
+            "arpeggio" => 24,
+            "bass" => 42,
+            "discantus" => 73,
+            "organum" => 19,
+            _ => 46
+        };
+        int trkId = role switch
+        {
+            "arpeggio" => 93,
+            "discantus" => 94,
+            "bordun" => 95,
+            "organum" => 98,
+            "bass" => 99,
+            _ => 95
+        };
+        int prefCh = role == "bass" ? 2 : 1;
+        int basePitch = role switch
+        {
+            "bass" => 36 + finalisPc,
+            "bordun" or "arpeggio" => 48 + finalisPc,
+            _ => 60 + finalisPc
+        };
+        int stepBars = Math.Max(4, barRows);
+        int maxEnd = isFinalStrophe ? rOff + maxMelR1 : rOff + stropheStride - 1;
+
+        for (int bStart = firstR0 + pickupRows; bStart < maxMelR1; bStart += stepBars)
+        {
+            int bEnd = Math.Min(maxMelR1, bStart + stepBars);
+            if (!melEvs.Any(e => e.R0 < bEnd && e.R1 > bStart))
+                continue;
+            int r0 = rOff + bStart;
+            int r1 = Math.Min(maxEnd, rOff + bEnd);
+            if (r1 <= r0) continue;
+
+            int pitch = basePitch;
+            if (role is "discantus" or "organum")
+            {
+                var refLead = leadSorted.FirstOrDefault(e => e.R0 < bEnd && e.R1 > bStart);
+                if (refLead is not null)
+                {
+                    int target = role == "discantus" ? refLead.Pitch - 5 : refLead.Pitch - 7;
+                    foreach (int d in new[] { 0, 1, -1, 2, -2, 3, -3 })
+                    {
+                        int c = target + d;
+                        if (scaleSet.Contains(MusicMath.Mod(c, 12)))
+                        {
+                            pitch = c;
+                            break;
+                        }
+                    }
+                }
+            }
+            pitch = Math.Clamp(pitch + slot.OctaveShift * 12, 24, 108);
+
+            var synthEv = new QuantizedEvent
+            {
+                R0 = r0,
+                R1 = r1,
+                Pitch = pitch,
+                Vel = 82,
+                Dyn = MusicMath.Clamp(0.76 * slot.DynamicsScale, 0.20, 1.0),
+                Prog = prog,
+                Progs = [prog],
+                ForcedInst = slot.SidInstrumentId,
+                Trk = trkId,
+                Prio = role == "bass" ? 6 : 5,
+                PrefCh = prefCh,
+                IsAccompaniment = true
+            };
+            var origRef = synthEv.Clone();
+            origRef.R0 = bStart;
+            origRef.R1 = bEnd;
+
+            EmitAccompanimentWithActivity(
+                expanded, synthEv, origRef, slot,
+                firstR0, barRows, beatRows, rOff, stropheStride, isFinalStrophe,
+                scaleSet, melEvs);
+        }
+    }
+
+    private static List<StropheAccompanimentSlot> FindMatchingAccompanimentSlots(
         StrophePlanEntry planEntry,
         QuantizedEvent ev,
         bool isBass)
     {
-        var byTrack = planEntry.AccompanimentSlots.FirstOrDefault(s => s.SourceTrackIndex == ev.Trk);
-        if (byTrack is not null)
+        // Explicit SourceTrackIndex slots always take priority and support multi-slot layering.
+        var byTrack = planEntry.AccompanimentSlots.Where(s => s.SourceTrackIndex == ev.Trk).ToList();
+        if (byTrack.Count > 0)
             return byTrack;
+
+        // Only consider auto-source slots (SourceTrackIndex == null) from here on.
+        var autoSlots = planEntry.AccompanimentSlots.Where(s => s.SourceTrackIndex is null).ToList();
+        if (autoSlots.Count == 0)
+            return [];
+
+        if (GmPrograms.AllPercProgs.Contains(ev.Prog))
+        {
+            return autoSlots.Where(s =>
+                string.Equals(s.RoleId, "percussion", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
 
         string role = ev.Trk switch
         {
@@ -1136,8 +1460,24 @@ public static partial class MedievalTheory
             99 => "bass",
             _ => isBass ? "bass" : "organum"
         };
-        return planEntry.AccompanimentSlots.FirstOrDefault(s =>
-            string.Equals(s.RoleId, role, StringComparison.OrdinalIgnoreCase));
+        var exact = autoSlots.Where(s =>
+            string.Equals(s.RoleId, role, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exact.Count > 0)
+            return exact;
+
+        if (role == "arpeggio")
+        {
+            var fb = autoSlots.Where(s => string.Equals(s.RoleId, "bordun", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (fb.Count > 0) return fb;
+            return autoSlots.Where(s => string.Equals(s.RoleId, "discantus", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        if (role == "organum")
+        {
+            var fb = autoSlots.Where(s => string.Equals(s.RoleId, "discantus", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (fb.Count > 0) return fb;
+            return autoSlots.Where(s => string.Equals(s.RoleId, "bordun", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        return [];
     }
 
     public static List<StrophePlanEntry> BuildDefaultStrophePlan(
@@ -1149,17 +1489,54 @@ public static partial class MedievalTheory
             ? Math.Clamp(forcedStrophes.Value, 1, 8)
             : (totalRows <= 330 ? 3 : 2);
 
-        int defaultLeadProg = quantizedEvents
+        var origMel = quantizedEvents
             .Where(e => !GmPrograms.AllPercProgs.Contains(e.Prog) && e.Trk < 90)
-            .Select(e => (int?)e.Prog)
-            .FirstOrDefault() ?? 73;
+            .ToList();
+        var byOrigTrk = origMel.GroupBy(e => e.Trk).ToDictionary(g => g.Key, g => g.ToList());
+        int? leadTrk = null;
+        if (byOrigTrk.Count > 0)
+        {
+            int maxLen = byOrigTrk.Values.Max(v => v.Count);
+            leadTrk = byOrigTrk.Keys.MaxBy(t =>
+                (byOrigTrk[t].Any(x => x.PrefCh == 0) ? 100.0 : 0.0)
+                + byOrigTrk[t].Average(x => x.Pitch)
+                + (byOrigTrk[t].Count >= 0.4 * maxLen ? 12.0 : -24.0));
+        }
+
+        int defaultLeadProg = (leadTrk is { } lt && byOrigTrk.TryGetValue(lt, out var ltEvs) && ltEvs.Count > 0)
+            ? ltEvs[0].Prog
+            : origMel.Select(e => (int?)e.Prog).FirstOrDefault() ?? 73;
+
+        var extraOrigTracks = byOrigTrk.Keys
+            .Where(t => t != leadTrk)
+            .OrderBy(t => t)
+            .ToList();
 
         var plan = new List<StrophePlanEntry>(count);
         for (int sIdx = 0; sIdx < count; sIdx++)
         {
             bool isFinal = sIdx == count - 1;
-            var slots = new List<StropheAccompanimentSlot>
+            var slots = new List<StropheAccompanimentSlot>();
+
+            // Dedicated explicit slots for additional original MIDI tracks so they stay
+            // clearly separated from synthetic accompaniment roles (e.g., Track 1 Recorder).
+            foreach (int oTrk in extraOrigTracks)
             {
+                var oEvs = byOrigTrk[oTrk];
+                bool isOrigBass = oEvs.Any(e => e.PrefCh == 2) || oEvs.Average(e => e.Pitch) < 57.0;
+                slots.Add(new StropheAccompanimentSlot
+                {
+                    RoleId = isOrigBass ? "bass" : "discantus",
+                    SourceTrackIndex = oTrk,
+                    ProgramOverride = oEvs[0].Prog,
+                    DynamicsScale = 1.0,
+                    ActivityScale = 1.0,
+                    Muted = false
+                });
+            }
+
+            slots.AddRange(
+            [
                 new()
                 {
                     RoleId = "bordun",
@@ -1188,7 +1565,7 @@ public static partial class MedievalTheory
                     DynamicsScale = isFinal ? 1.0 : 0.85,
                     Muted = sIdx == 0
                 }
-            };
+            ]);
 
             plan.Add(new StrophePlanEntry
             {

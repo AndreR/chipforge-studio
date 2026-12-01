@@ -1,0 +1,51 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:svc="using:Midi2Sid.Gui.Services"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Shell.MonitorDock"
+             x:DataType="vm:MainViewModel">
+  <Border Background="{DynamicResource BgBaseBrush}"
+          BorderBrush="{DynamicResource LineSubtleBrush}"
+          BorderThickness="0,0,0,1"
+          Padding="10,6">
+    <Grid RowDefinitions="Auto,*" RowSpacing="5">
+
+      <!-- Monitor header: voice/track solo-mute chips + view toggles -->
+      <DockPanel Grid.Row="0">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Classes="section" Text="{l:T SectionMonitor}" />
+          <ItemsControl ItemsSource="{Binding Preview.Channels}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" ItemSpacing="4" LineSpacing="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="svc:MonitorChannel">
+                <ToggleButton Classes="chip" MinHeight="20" Padding="7,0" FontSize="10.5"
+                              IsChecked="{Binding IsEnabled}"
+                              ToolTip.Tip="{l:T MonitorChannelTip}">
+                  <TextBlock Classes="mono" Text="{Binding Label}" />
+                </ToggleButton>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <ToggleButton Classes="chip" Name="RollToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
+                        IsChecked="True" Content="{l:T MonitorRoll}" />
+          <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
+                        IsChecked="True" Content="{l:T MonitorSpectrum}" />
+        </StackPanel>
+      </DockPanel>
+
+      <!-- Multi-voice Skia scope strip -->
+      <c:VoiceScopeStrip Grid.Row="1" Name="ScopeStrip" Height="96"
+                         ShowRoll="{Binding #RollToggle.IsChecked}"
+                         ShowSpectrum="{Binding #SpecToggle.IsChecked}" />
+    </Grid>
+  </Border>
+</UserControl>

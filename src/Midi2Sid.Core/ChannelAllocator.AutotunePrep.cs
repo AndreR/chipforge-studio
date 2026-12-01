@@ -179,6 +179,9 @@ public static partial class ChannelAllocator
         double secPerRow,
         bool homogeneousEnsemble)
     {
+        if (evCand.ForcedInst is { } forcedId && forcedId >= 1)
+            return (forcedId, forcedId);
+
         string pkC = MakeProgKey(evCand.Progs);
         int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
         string stC = dbC <= 3 ? "short" : "long";

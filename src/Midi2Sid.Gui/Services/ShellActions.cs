@@ -1,0 +1,298 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
+using Midi2Sid.Gui.State;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Services;
+
+public enum ToolKind { Gt2Reloc, Zx02, Vsid, Gt2Exe }
+
+/// <summary>
+/// UI-level actions that need the window (file pickers, clipboard, drag &amp; drop).
+/// Shared by header, views and keyboard shortcuts so every entry point behaves identically.
+/// </summary>
+public sealed class ShellActions
+{
+    private readonly TopLevel _top;
+    private readonly MainViewModel _vm;
+
+    public ShellActions(TopLevel top, MainViewModel vm)
+    {
+        _top = top;
+        _vm = vm;
+    }
+
+    private IStorageProvider Storage => _top.StorageProvider;
+    private ProjectSession Session => _vm.Session;
+
+    // ───────────────────────────── Input / output ─────────────────────────────
+
+    public async Task OpenMidiAsync()
+    {
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["DlgSelectMidi"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "midi", Session.InputPath),
+            FileTypeFilter = [new FilePickerFileType("MIDI") { Patterns = ["*.mid", "*.midi"] }, FilePickerFileTypes.All],
+        });
+        var file = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(file)) return;
+        PickerFolderHelper.Remember("midi", file);
+        Session.SetMidiInput(file);
+    }
+
+    public async Task OpenBatchFolderAsync()
+    {
+        var folders = await Storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = Loc.Instance["DlgSelectBatch"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "batch", Session.InputPath),
+        });
+        var folder = folders.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(folder)) return;
+        PickerFolderHelper.Remember("batch", folder, isFolder: true);
+        Session.SetBatchInput(folder);
+    }
+
+    public async Task BrowseOutputAsync()
+    {
+        if (Session.IsBatch)
+        {
+            var folders = await Storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = Loc.Instance["DlgSelectOutFolder"],
+                AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "sng", Session.OutputPath),
+            });
+            var folder = folders.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                PickerFolderHelper.Remember("sng", folder, isFolder: true);
+                Session.OutputPath = folder;
+            }
+            return;
+        }
+
+        var suggestedName = !string.IsNullOrWhiteSpace(Session.InputPath)
+            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".sng"
+            : "output.sng";
+        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgSaveSng"],
+            SuggestedFileName = suggestedName,
+            DefaultExtension = "sng",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "sng", Session.OutputPath),
+            FileTypeChoices = [new FilePickerFileType("GoatTracker2 Song") { Patterns = ["*.sng"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            PickerFolderHelper.Remember("sng", path);
+            Session.OutputPath = path;
+        }
+    }
+
+    public async Task BrowseSoundFontAsync()
+    {
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["DlgSelectSf2"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "sf2", Session.SoundFontPath),
+            FileTypeFilter = [new FilePickerFileType("SoundFont 2") { Patterns = ["*.sf2"] }, FilePickerFileTypes.All],
+        });
+        var file = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(file)) return;
+        PickerFolderHelper.Remember("sf2", file);
+        Session.SoundFontPath = file;
+        _vm.SaveSettings();
+    }
+
+    public async Task BrowseToolAsync(ToolKind kind)
+    {
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["DlgSelectTool"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "tools"),
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Executables") { Patterns = OperatingSystem.IsWindows() ? ["*.exe"] : ["*"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var picked = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(picked)) return;
+        PickerFolderHelper.Remember("tools", picked);
+        switch (kind)
+        {
+            case ToolKind.Gt2Reloc: Session.Gt2RelocPath = picked; break;
+            case ToolKind.Zx02: Session.Zx02Path = picked; break;
+            case ToolKind.Vsid: Session.VsidPath = picked; break;
+            case ToolKind.Gt2Exe: Session.Gt2ExePath = picked; break;
+        }
+        _vm.SaveSettings();
+        _vm.Conversion.RefreshActionStates();
+    }
+
+    // ───────────────────────────── Project files ─────────────────────────────
+
+    public async Task LoadProjectAsync()
+    {
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["DlgLoadProject"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
+            FileTypeFilter = [new FilePickerFileType("Midi2Sid Project") { Patterns = ["*.m2s.json", "*.json"] }, FilePickerFileTypes.All],
+        });
+        var path = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("project", path);
+        try
+        {
+            Session.LoadProject(path);
+            _vm.Log.Append($"[Project] Loaded: {path}");
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR loading project: {ex.Message}");
+        }
+    }
+
+    public async Task SaveProjectAsync()
+    {
+        var suggested = Session.HasMidi
+            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".m2s.json"
+            : "arrangement.m2s.json";
+        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgSaveProject"],
+            SuggestedFileName = suggested,
+            DefaultExtension = "m2s.json",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("project", path);
+        try
+        {
+            Session.SaveProject(path);
+            _vm.Log.Append($"[Project] Saved: {path}");
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR saving project: {ex.Message}");
+        }
+    }
+
+    // ───────────────────────────── Export ─────────────────────────────
+
+    public async Task ExportPrgAsync()
+    {
+        var sid = _vm.Conversion.LastSidPath;
+        if (string.IsNullOrWhiteSpace(sid) || !File.Exists(sid)) return;
+        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgExportPrg"],
+            SuggestedFileName = Path.GetFileNameWithoutExtension(sid) + ".prg",
+            DefaultExtension = "prg",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "export", sid),
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("export", path);
+        _vm.Conversion.ExportPrg(path);
+    }
+
+    public async Task ExportWavAsync()
+    {
+        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgExportWav"],
+            SuggestedFileName = _vm.Preview.SuggestedExportName("wav"),
+            DefaultExtension = "wav",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "export", Session.InputPath),
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("export", path);
+        await _vm.Preview.ExportWavAsync(path);
+    }
+
+    public async Task ExportMp4Async()
+    {
+        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgExportMp4"],
+            SuggestedFileName = _vm.Preview.SuggestedExportName("mp4"),
+            DefaultExtension = "mp4",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "export", Session.InputPath),
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("export", path);
+        await _vm.Preview.ExportMp4Async(path);
+    }
+
+    // ───────────────────────────── Clipboard ─────────────────────────────
+
+    public async Task CopyTextAsync(string? text, string? logMessage = null)
+    {
+        if (string.IsNullOrWhiteSpace(text) || _top.Clipboard is not { } clipboard) return;
+        await clipboard.SetTextAsync(text);
+        if (logMessage is not null) _vm.Log.Append(logMessage);
+    }
+
+    // ───────────────────────────── Drag & drop ─────────────────────────────
+
+    public static void OnDragOver(DragEventArgs e) =>
+        e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
+
+    public void OnDrop(DragEventArgs e)
+    {
+        var path = e.DataTransfer.TryGetFiles()?.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        if (Directory.Exists(path))
+        {
+            Session.SetBatchInput(path);
+            _vm.Log.Append($"[Drop] Batch folder: {path}");
+            _vm.ActiveWorkspace = Workspace.Project;
+            return;
+        }
+        if (!File.Exists(path)) return;
+        var ext = Path.GetExtension(path);
+        if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
+        {
+            Session.Autotune = true;
+            Session.SoundFontPath = path;
+            _vm.Log.Append($"[Drop] SoundFont: {Path.GetFileName(path)}");
+        }
+        else if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
+        {
+            Session.SetMidiInput(path);
+            _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
+        }
+        else if (path.EndsWith(".m2s.json", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Session.LoadProject(path);
+                _vm.Log.Append($"[Drop] Project: {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                _vm.Log.Append($"ERROR loading project: {ex.Message}");
+            }
+        }
+    }
+}

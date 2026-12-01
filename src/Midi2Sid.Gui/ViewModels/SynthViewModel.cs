@@ -1,0 +1,535 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.ViewModels;
+
+public sealed record InstrumentItem(InstrumentDef Def)
+{
+    public int Id => Def.Id;
+    public string IdText => $"#{Def.Id:D2}";
+    public string Name => Def.Name;
+    public string AdsrText => $"{Def.Ad:X2}·{Def.Sr:X2}";
+}
+
+/// <summary>One row of the wavetable / arpeggio sequencer.</summary>
+public sealed partial class WtStepVm : ObservableObject
+{
+    private readonly SynthViewModel _owner;
+
+    public WtStepVm(SynthViewModel owner, int index, byte wave, byte note)
+    {
+        _owner = owner;
+        Index = index;
+        Wave = wave;
+        Note = note;
+        WaveChoices = SynthViewModel.WaveChoices.ToList();
+        if (!WaveChoices.Any(w => w.Wave == wave))
+            WaveChoices.Add((wave is >= 0x01 and <= 0x0F ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})" : $"Spezial (${wave:X2})", wave));
+        NoteChoices = SynthViewModel.NoteChoices.ToList();
+        if (!NoteChoices.Any(n => n.Note == note))
+            NoteChoices.Add(($"Raw (${note:X2})", note));
+    }
+
+    public int Index { get; }
+    public string IndexText => $"{Index + 1:D2}";
+    public List<(string Label, byte Wave)> WaveChoices { get; }
+    public List<(string Label, byte Note)> NoteChoices { get; }
+    public List<string> WaveLabels => WaveChoices.Select(w => w.Label).ToList();
+    public List<string> NoteLabels => NoteChoices.Select(n => n.Label).ToList();
+    public byte Wave { get; private set; }
+    public byte Note { get; private set; }
+    public string WaveHex => $"${Wave:X2}";
+    public bool CanMoveUp => Index > 0;
+    public bool CanMoveDown => Index + 1 < _owner.WtSteps.Count;
+    public bool CanDelete => _owner.WtSteps.Count > 1;
+    [ObservableProperty] private bool _isLoopTarget;
+
+    public int WaveIndex
+    {
+        get => WaveChoices.FindIndex(w => w.Wave == Wave);
+        set
+        {
+            if (value < 0 || value >= WaveChoices.Count || WaveChoices[value].Wave == Wave) return;
+            Wave = WaveChoices[value].Wave;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(WaveHex));
+            _owner.CommitSteps();
+        }
+    }
+
+    public int NoteIndex
+    {
+        get => NoteChoices.FindIndex(n => n.Note == Note);
+        set
+        {
+            if (value < 0 || value >= NoteChoices.Count || NoteChoices[value].Note == Note) return;
+            Note = NoteChoices[value].Note;
+            OnPropertyChanged();
+            _owner.CommitSteps();
+        }
+    }
+
+    internal void RefreshNav()
+    {
+        OnPropertyChanged(nameof(CanMoveUp));
+        OnPropertyChanged(nameof(CanMoveDown));
+        OnPropertyChanged(nameof(CanDelete));
+    }
+}
+
+/// <summary>
+/// View model of the "Synth" workspace: SID instrument browser, ADSR / filter / pulse / vibrato rack,
+/// wavetable sequencer, GT2 expert registers, SF2 layer builder and keyboard audition.
+/// All edits are written straight into the live instrument definitions held by <see cref="PreviewAudioService"/>.
+/// </summary>
+public sealed partial class SynthViewModel : ObservableObject
+{
+    private readonly ProjectSession _session;
+    private bool _loading;
+
+    public SynthViewModel(ProjectSession session)
+    {
+        _session = session;
+        _session.MidiLoaded += RefreshInstruments;
+        Sf2Programs = [.. Catalog.GmNames];
+        Sf2ProgramsOptional = ["(None)", .. Catalog.GmNames];
+        RefreshInstruments();
+    }
+
+    /// <summary>Raised after the instrument list changed (names, new instruments) so dependent views can refresh.</summary>
+    public event Action? InstrumentsChanged;
+
+    public ObservableCollection<InstrumentItem> Instruments { get; } = [];
+    public ObservableCollection<InstrumentItem> FilteredInstruments { get; } = [];
+    public ObservableCollection<WtStepVm> WtSteps { get; } = [];
+    public List<string> Sf2Programs { get; }
+    public List<string> Sf2ProgramsOptional { get; }
+
+    [ObservableProperty] private string _searchText = "";
+    [ObservableProperty] private InstrumentItem? _selected;
+    [ObservableProperty] private bool _hasSelection;
+    [ObservableProperty] private string _idText = "";
+    [ObservableProperty] private string _instName = "";
+    [ObservableProperty] private string _registerHex = "";
+    [ObservableProperty] private int _attack;
+    [ObservableProperty] private int _decay;
+    [ObservableProperty] private int _sustain;
+    [ObservableProperty] private int _release;
+    [ObservableProperty] private bool _filterEnabled;
+    [ObservableProperty] private int _filterModeIndex;
+    [ObservableProperty] private double _cutoff = 128;
+    [ObservableProperty] private double _resonance;
+    [ObservableProperty] private double _pulseWidth = 2048;
+    [ObservableProperty] private double _pulseLfo;
+    [ObservableProperty] private bool _vibratoEnabled;
+    [ObservableProperty] private double _vibratoDelay = 18;
+    [ObservableProperty] private double _vibratoDepth = 32;
+    [ObservableProperty] private string _firstWaveText = "0x09";
+    [ObservableProperty] private string _gateTimerText = "0x02";
+    [ObservableProperty] private string _vibDelayText = "0x00";
+    [ObservableProperty] private string _pointersText = "";
+    [ObservableProperty] private List<string> _loopItems = ["0 (Aus)"];
+    [ObservableProperty] private int _loopIndex;
+    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private int _sf2Prog1 = 73;
+    [ObservableProperty] private int _sf2Prog2;
+    [ObservableProperty] private int _sf2Prog3;
+    [ObservableProperty] private bool _isBuildingSf2;
+
+    public bool HasInstruments => Instruments.Count > 0;
+    public bool CanAddStep => WtSteps.Count < 15;
+    public InstrumentDef? Current => Selected?.Def;
+
+    // ───────────────────────────── Instrument list ─────────────────────────────
+
+    public void RefreshInstruments()
+    {
+        var insts = PreviewAudioService.LastSidInstruments;
+        int? prevId = Selected?.Id;
+        Instruments.Clear();
+        foreach (var i in insts) Instruments.Add(new InstrumentItem(i));
+        ApplyFilter();
+        OnPropertyChanged(nameof(HasInstruments));
+        var keep = Instruments.FirstOrDefault(i => i.Id == prevId) ?? Instruments.FirstOrDefault();
+        Selected = null;
+        Selected = keep;
+        InstrumentsChanged?.Invoke();
+    }
+
+    partial void OnSearchTextChanged(string value) => ApplyFilter();
+
+    private void ApplyFilter()
+    {
+        var sel = Selected;
+        FilteredInstruments.Clear();
+        string q = SearchText?.Trim() ?? "";
+        foreach (var i in Instruments)
+        {
+            if (q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || i.IdText.Contains(q, StringComparison.OrdinalIgnoreCase))
+                FilteredInstruments.Add(i);
+        }
+        if (sel is not null && FilteredInstruments.Contains(sel))
+            Selected = sel;
+    }
+
+    public void Select(int? id)
+    {
+        if (id is { } v && Instruments.FirstOrDefault(i => i.Id == v) is { } item)
+        {
+            if (!FilteredInstruments.Contains(item)) SearchText = "";
+            Selected = item;
+        }
+    }
+
+    partial void OnSelectedChanged(InstrumentItem? value)
+    {
+        HasSelection = value is not null;
+        if (value is not null)
+            LoadEditor(value.Def);
+    }
+
+    public void CreateFreeInstrument()
+    {
+        var created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
+        RefreshInstruments();
+        Select(created.Id);
+    }
+
+    public async Task BuildFromSf2Async()
+    {
+        var progs = new List<int>();
+        if (Sf2Prog1 >= 0) progs.Add(Sf2Prog1);
+        if (Sf2Prog2 > 0) progs.Add(Sf2Prog2 - 1);
+        if (Sf2Prog3 > 0) progs.Add(Sf2Prog3 - 1);
+        if (progs.Count == 0) progs.Add(73);
+        string name = string.Join("+", progs.Select(p => Catalog.GmShortName(p).Split(' ')[0]));
+
+        bool is6581 = _session.Is6581;
+        int ms = _session.Multispeed;
+        double bright = _session.Brightness;
+        string? sf2 = ProjectSession.NullIfBlank(_session.SoundFontPath);
+
+        IsBuildingSf2 = true;
+        try
+        {
+            var built = await Task.Run(() => PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
+            RefreshInstruments();
+            Select(built.Id);
+        }
+        finally
+        {
+            IsBuildingSf2 = false;
+        }
+    }
+
+    /// <summary>Renders the SID preview (runs autotune when enabled) and refreshes the instrument list.</summary>
+    public async Task AutotuneAllAsync()
+    {
+        if (!_session.HasMidi) return;
+        IsBusy = true;
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
+            RefreshInstruments();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    // ───────────────────────────── Editor load ─────────────────────────────
+
+    private void LoadEditor(InstrumentDef ins)
+    {
+        _loading = true;
+        try
+        {
+            IdText = $"#{ins.Id:D2}";
+            InstName = ins.Name;
+            Attack = (ins.Ad >> 4) & 0x0F;
+            Decay = ins.Ad & 0x0F;
+            Sustain = (ins.Sr >> 4) & 0x0F;
+            Release = ins.Sr & 0x0F;
+            FirstWaveText = $"0x{ins.FirstWave:X2}";
+            GateTimerText = $"0x{ins.GateTimer:X2}";
+            VibDelayText = $"0x{ins.VibDelay:X2}";
+            PointersText = PreviewAudioService.GetInstrumentRegressionInfo(ins.Id)
+                ?? $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
+
+            var filt = PreviewAudioService.GetInstrumentFilter(ins.Id);
+            FilterEnabled = filt.FiltEnabled != 0;
+            FilterModeIndex = filt.FiltMode switch { Gt2Constants.FilterBp => 1, Gt2Constants.FilterHp => 2, _ => 0 };
+            Cutoff = filt.FiltCutoff;
+            Resonance = Math.Clamp((int)filt.FiltRes, 0, 15);
+
+            var genome = PreviewAudioService.GetInstrumentGenome(ins.Id, ins);
+            PulseWidth = Math.Clamp((int)genome.PtInit, 0, 4095);
+            PulseLfo = Math.Clamp((int)genome.PtLfoSpeed, 0, 64);
+            VibratoEnabled = genome.HasVib != 0;
+            VibratoDelay = genome.VibDelay;
+            // Map GT2 right-shift (7=subtle..2=strong) to intuitive UI depth (1..6, 0=off)
+            VibratoDepth = genome.HasVib != 0 && genome.VibShift is >= 2 and <= 7
+                ? 8 - genome.VibShift
+                : 0;
+            UpdateRegisterHex(ins);
+            RebuildSteps(ins);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void UpdateRegisterHex(InstrumentDef ins) => RegisterHex = $"AD=${ins.Ad:X2}  SR=${ins.Sr:X2}";
+
+    // ───────────────────────────── Editor → model ─────────────────────────────
+
+    public void CommitName()
+    {
+        if (_loading || Current is null || string.IsNullOrWhiteSpace(InstName)) return;
+        Current.Name = InstName.Trim();
+        RefreshInstruments();
+    }
+
+    partial void OnAttackChanged(int value) => ApplyAdsr();
+    partial void OnDecayChanged(int value) => ApplyAdsr();
+    partial void OnSustainChanged(int value) => ApplyAdsr();
+    partial void OnReleaseChanged(int value) => ApplyAdsr();
+
+    private void ApplyAdsr()
+    {
+        if (_loading || Current is null) return;
+        int a = Math.Clamp(Attack, 0, 15), d = Math.Clamp(Decay, 0, 15), s = Math.Clamp(Sustain, 0, 15), r = Math.Clamp(Release, 0, 15);
+        Current.Ad = (byte)((a << 4) | d);
+        Current.Sr = (byte)((s << 4) | r);
+        UpdateRegisterHex(Current);
+    }
+
+    partial void OnFilterEnabledChanged(bool value) => ApplyFilter2();
+    partial void OnFilterModeIndexChanged(int value) => ApplyFilter2();
+    partial void OnCutoffChanged(double value) => ApplyFilter2();
+    partial void OnResonanceChanged(double value) => ApplyFilter2();
+
+    private void ApplyFilter2()
+    {
+        if (_loading || Current is null) return;
+        byte cutoff = (byte)Math.Clamp((int)Math.Round(Cutoff), 0, 255);
+        byte res = (byte)Math.Clamp((int)Math.Round(Resonance), 0, 15);
+        byte mode = FilterModeIndex switch { 1 => Gt2Constants.FilterBp, 2 => Gt2Constants.FilterHp, _ => Gt2Constants.FilterLp };
+        var filt = PreviewAudioService.GetInstrumentFilter(Current.Id);
+        filt.FiltEnabled = FilterEnabled ? (byte)1 : (byte)0;
+        filt.FiltMode = mode;
+        filt.FiltCutoff = cutoff;
+        filt.FiltRes = res;
+        filt.FiltVoiceMask = 0x07;
+        PreviewAudioService.SetInstrumentFilter(Current.Id, filt);
+        Current.FtPtr = FilterEnabled ? Math.Max(1, Current.FtPtr) : 0;
+    }
+
+    partial void OnPulseWidthChanged(double value) => ApplyPulse();
+    partial void OnPulseLfoChanged(double value) => ApplyPulse();
+
+    private void ApplyPulse()
+    {
+        if (_loading || Current is null) return;
+        ushort pw = (ushort)Math.Clamp((int)Math.Round(PulseWidth), 0, 4095);
+        byte lfo = (byte)Math.Clamp((int)Math.Round(PulseLfo), 0, 64);
+        var g = PreviewAudioService.GetInstrumentGenome(Current.Id, Current);
+        g.PtInit = pw;
+        g.PtLfoSpeed = lfo;
+        g.PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0;
+        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
+        Current.PtPtr = pw > 0 ? Math.Max(1, Current.PtPtr) : 0;
+    }
+
+    partial void OnVibratoEnabledChanged(bool value) => ApplyVibrato();
+    partial void OnVibratoDelayChanged(double value) => ApplyVibrato();
+    partial void OnVibratoDepthChanged(double value) => ApplyVibrato();
+
+    private void ApplyVibrato()
+    {
+        if (_loading || Current is null) return;
+        bool hasVib = VibratoEnabled && VibratoDepth >= 1;
+        byte delay = (byte)Math.Clamp((int)Math.Round(VibratoDelay), 0, 255);
+        int uiDepth = Math.Clamp((int)Math.Round(VibratoDepth), 0, 6);
+        byte gt2Shift = uiDepth > 0 ? (byte)Math.Clamp(8 - uiDepth, 2, 7) : (byte)0;
+        var g = PreviewAudioService.GetInstrumentGenome(Current.Id, Current);
+        g.HasVib = hasVib ? (byte)1 : (byte)0;
+        g.VibDelay = hasVib ? delay : (byte)0;
+        g.VibShift = gt2Shift;
+        g.VibCmp = hasVib ? (byte)(g.VibCmp >= 2 ? (g.VibCmp & 0x7E) : 4) : (byte)0;
+        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
+        Current.VibDelay = hasVib ? delay : (byte)0;
+        _loading = true;
+        try { VibDelayText = $"0x{Current.VibDelay:X2}"; }
+        finally { _loading = false; }
+    }
+
+    public void CommitRegisters()
+    {
+        if (_loading || Current is null) return;
+        if (TryParseHexByte(FirstWaveText, out byte fw)) Current.FirstWave = fw;
+        if (TryParseHexByte(GateTimerText, out byte gt)) Current.GateTimer = gt;
+        if (TryParseHexByte(VibDelayText, out byte vd)) Current.VibDelay = vd;
+        FirstWaveText = $"0x{Current.FirstWave:X2}";
+        GateTimerText = $"0x{Current.GateTimer:X2}";
+        VibDelayText = $"0x{Current.VibDelay:X2}";
+    }
+
+    // ───────────────────────────── Wavetable sequencer ─────────────────────────────
+
+    internal static readonly (string Label, byte Wave)[] WaveChoices =
+    [
+        ("TRI · Dreieck ($11)", 0x11), ("SAW · Sägezahn ($21)", 0x21), ("PUL · Puls ($41)", 0x41), ("NOI · Rauschen ($81)", 0x81),
+        ("T+S · Dreieck+Säge ($31)", 0x31), ("T+P · Dreieck+Puls ($51)", 0x51), ("S+P · Säge+Puls ($61)", 0x61),
+        ("T+S+P · Alle 3 ($71)", 0x71), ("RING · Ring-Mod ($15)", 0x15), ("SYNC · Hard-Sync ($23)", 0x23),
+        ("TRI Release ($10)", 0x10), ("SAW Release ($20)", 0x20), ("PUL Release ($40)", 0x40), ("NOI Release ($80)", 0x80),
+        ("Halten: 1 Tick ($01)", 0x01), ("Halten: 2 Ticks ($02)", 0x02), ("Halten: 3 Ticks ($03)", 0x03),
+        ("Halten: 4 Ticks ($04)", 0x04), ("Halten: 6 Ticks ($06)", 0x06), ("Halten: 8 Ticks ($08)", 0x08),
+        ("Halten: 9 Ticks ($09)", 0x09), ("Halten: 12 Ticks ($0C)", 0x0C), ("Halten: 15 Ticks ($0F)", 0x0F),
+    ];
+
+    internal static readonly (string Label, byte Note)[] NoteChoices = BuildNoteChoices();
+
+    private static (string Label, byte Note)[] BuildNoteChoices()
+    {
+        var list = new List<(string, byte)> { ("Unverändert ($80)", 0x80) };
+        for (int st = -12; st <= -1; st++)
+            list.Add(($"−{-st:D2} HT", (byte)((128 + st) & 0x7F)));
+        list.Add(("±00 HT (Grundton)", 0x00));
+        for (int st = 1; st <= 24; st++)
+            list.Add(($"+{st:D2} HT", (byte)st));
+        string[] noteNames = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
+        for (int midi = 12; midi <= 95; midi++)
+        {
+            byte gtAbs = (byte)(0x80 + midi);
+            list.Add(($"Fix {noteNames[midi % 12]}{midi / 12} (${gtAbs:X2})", gtAbs));
+        }
+        return list.ToArray();
+    }
+
+    private void RebuildSteps(InstrumentDef ins)
+    {
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(ins);
+        var active = raw.Where(s => s.Wave != 0xFF).ToList();
+        int loop = raw.FirstOrDefault(s => s.Wave == 0xFF).Note;
+        WtSteps.Clear();
+        for (int i = 0; i < active.Count; i++)
+            WtSteps.Add(new WtStepVm(this, i, active[i].Wave, active[i].Note));
+        foreach (var s in WtSteps) s.RefreshNav();
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            var items = new List<string> { Loc.Instance["WtLoopOff"] };
+            items.AddRange(Enumerable.Range(1, WtSteps.Count).Select(s => s.ToString("D2", CultureInfo.InvariantCulture)));
+            LoopItems = items;
+            LoopIndex = Math.Clamp(loop, 0, WtSteps.Count);
+        }
+        finally { _loading = prev; }
+        UpdateLoopMarkers();
+        OnPropertyChanged(nameof(CanAddStep));
+    }
+
+    private void UpdateLoopMarkers()
+    {
+        foreach (var s in WtSteps) s.IsLoopTarget = LoopIndex > 0 && s.Index == LoopIndex - 1;
+    }
+
+    internal void CommitSteps()
+    {
+        if (_loading || Current is null) return;
+        var merged = WtSteps.Select(s => (s.Wave, s.Note)).ToList();
+        merged.Add((0xFF, (byte)Math.Clamp(LoopIndex, 0, WtSteps.Count)));
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, merged);
+    }
+
+    partial void OnLoopIndexChanged(int value)
+    {
+        UpdateLoopMarkers();
+        if (_loading || Current is null || value < 0) return;
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(Current);
+        var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
+        active.Add((0xFF, (byte)value));
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
+    }
+
+    public void AddStep()
+    {
+        if (Current is null) return;
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(Current);
+        var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
+        byte loop = raw.FirstOrDefault(s => s.Wave == 0xFF).Note;
+        if (active.Count < 15)
+            active.Add((0x41, 0x00));
+        active.Add((0xFF, loop));
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
+        RebuildSteps(Current);
+    }
+
+    public void MoveStep(WtStepVm step, int delta)
+    {
+        if (Current is null) return;
+        int i = step.Index, j = i + delta;
+        if (j < 0 || j >= WtSteps.Count) return;
+        var list = WtSteps.Select(s => (s.Wave, s.Note)).ToList();
+        (list[i], list[j]) = (list[j], list[i]);
+        list.Add((0xFF, (byte)Math.Clamp(LoopIndex, 0, list.Count)));
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
+        RebuildSteps(Current);
+    }
+
+    public void DeleteStep(WtStepVm step)
+    {
+        if (Current is null || WtSteps.Count <= 1) return;
+        var list = WtSteps.Where(s => s != step).Select(s => (s.Wave, s.Note)).ToList();
+        int loop = Math.Min(LoopIndex, list.Count);
+        list.Add((0xFF, (byte)loop));
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
+        RebuildSteps(Current);
+    }
+
+    public void ApplyPreset(params (byte Wave, byte Note)[] steps)
+    {
+        if (Current is null) return;
+        PreviewAudioService.SetInstrumentWavetableSteps(Current, steps);
+        RebuildSteps(Current);
+    }
+
+    public void PresetMajor() => ApplyPreset((0x41, 0), (0x41, 4), (0x41, 7), (0xFF, 1));
+    public void PresetMinor() => ApplyPreset((0x41, 0), (0x41, 3), (0x41, 7), (0xFF, 1));
+    public void PresetOctave() => ApplyPreset((0x21, 0), (0x21, 12), (0xFF, 1));
+    public void PresetDrum() => ApplyPreset((0x81, 0), (0x11, 0), (0x11, 0), (0xFF, 0));
+
+    // ───────────────────────────── Audition ─────────────────────────────
+
+    public void Audition(int midi, float autoReleaseSec = 0.0f)
+    {
+        if (Current is null) return;
+        PreviewAudioService.AuditionSidInstrument(Current, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
+    }
+
+    public static void ReleaseAuditionNote(int midi) => PreviewAudioService.ReleaseAuditionNote(midi);
+
+    public static void ReleaseAudition() => PreviewAudioService.ReleaseAudition();
+
+    private static bool TryParseHexByte(string? text, out byte value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var s = text.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
+        else if (s.StartsWith('$')) s = s[1..];
+        return byte.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+    }
+}

@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.ViewModels;
+
+public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Synth = 3, Tools = 4 }
+
+/// <summary>
+/// Root view model of the single-window workstation. Aggregates the project session, services and
+/// workspace view models, and owns shell UI state (active workspace, drawers, theme, language).
+/// </summary>
+public sealed partial class MainViewModel : ObservableObject
+{
+    private readonly DispatcherTimer _settingsSaveTimer;
+    private GuiToolSettings _settings = new();
+    private bool _loadingSettings;
+
+    public MainViewModel()
+    {
+        Session = new ProjectSession();
+        Log = new LogService();
+        Conversion = new ConversionController(Session, Log);
+        Preview = new PreviewController(Session, Log);
+        Tracks = new TracksViewModel(Session, Preview);
+        Arrangement = new ArrangementViewModel(Session);
+        Synth = new SynthViewModel(Session);
+
+        Session.Message += m => Log.Append(m);
+        Session.OptionsChanged += OnOptionsChanged;
+        Session.StrophePlanReplaced += Preview.NotifySectionsChanged;
+        Synth.InstrumentsChanged += Arrangement.RefreshInstrumentItems;
+        Preview.SidInstrumentsRefreshed += Synth.RefreshInstruments;
+        Arrangement.EditInstrumentRequested += id =>
+        {
+            Synth.Select(id);
+            ActiveWorkspace = Workspace.Synth;
+        };
+        Log.ErrorLogged += _ => { if (AutoOpenConsoleOnError) ConsoleOpen = true; };
+        Loc.Instance.PropertyChanged += (_, _) => RaiseLocalizedTexts();
+
+        _settingsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveSettings(); };
+
+        Languages = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
+        LoadSettings();
+        UpdateCliPreview();
+    }
+
+    public ProjectSession Session { get; }
+    public LogService Log { get; }
+    public ConversionController Conversion { get; }
+    public PreviewController Preview { get; }
+    public TracksViewModel Tracks { get; }
+    public ArrangementViewModel Arrangement { get; }
+    public SynthViewModel Synth { get; }
+
+    /// <summary>Window-bound UI actions (pickers, clipboard). Set by the main window after construction.</summary>
+    public ShellActions Actions { get; set; } = null!;
+
+    [ObservableProperty] private Workspace _activeWorkspace = Workspace.Project;
+    [ObservableProperty] private bool _consoleOpen;
+    [ObservableProperty] private double _consoleHeight = 200;
+    [ObservableProperty] private bool _monitorOpen = true;
+    [ObservableProperty] private string _cliPreview = "";
+    [ObservableProperty] private string _themeMode = "Dark";
+    [ObservableProperty] private int _languageIndex;
+    [ObservableProperty] private int _presetIndex;
+    public bool AutoOpenConsoleOnError { get; set; } = true;
+
+    public List<string> Languages { get; }
+    public List<string> PresetNames => [
+        ProjectSession.PresetDisplayName(ProjectSession.PresetStandard),
+        ProjectSession.PresetDisplayName(ProjectSession.PresetMulti2),
+        ProjectSession.PresetDisplayName(ProjectSession.PresetMulti3),
+        ProjectSession.PresetDisplayName(ProjectSession.PresetRomBudget),
+        Loc.Instance["PresetCustom"],
+    ];
+    public string WorkspaceTitle => ActiveWorkspace switch
+    {
+        Workspace.Tracks => Loc.Instance["WsTracks"],
+        Workspace.Arrangement => Loc.Instance["WsArrangement"],
+        Workspace.Synth => Loc.Instance["WsSynth"],
+        Workspace.Tools => Loc.Instance["WsTools"],
+        _ => Loc.Instance["WsProject"],
+    };
+
+    // Rail bindings (RadioButton.IsChecked ↔ workspace)
+    public bool IsProject { get => ActiveWorkspace == Workspace.Project; set { if (value) ActiveWorkspace = Workspace.Project; } }
+    public bool IsTracks { get => ActiveWorkspace == Workspace.Tracks; set { if (value) ActiveWorkspace = Workspace.Tracks; } }
+    public bool IsArrangement { get => ActiveWorkspace == Workspace.Arrangement; set { if (value) ActiveWorkspace = Workspace.Arrangement; } }
+    public bool IsSynth { get => ActiveWorkspace == Workspace.Synth; set { if (value) ActiveWorkspace = Workspace.Synth; } }
+    public bool IsTools { get => ActiveWorkspace == Workspace.Tools; set { if (value) ActiveWorkspace = Workspace.Tools; } }
+
+    partial void OnActiveWorkspaceChanged(Workspace value)
+    {
+        OnPropertyChanged(nameof(IsProject));
+        OnPropertyChanged(nameof(IsTracks));
+        OnPropertyChanged(nameof(IsArrangement));
+        OnPropertyChanged(nameof(IsSynth));
+        OnPropertyChanged(nameof(IsTools));
+        OnPropertyChanged(nameof(WorkspaceTitle));
+        ScheduleSave();
+    }
+
+    partial void OnConsoleOpenChanged(bool value) => ScheduleSave();
+    partial void OnMonitorOpenChanged(bool value) => ScheduleSave();
+
+    // ───────────────────────────── Options → CLI / preset / persistence ─────────────────────────────
+
+    private void OnOptionsChanged()
+    {
+        UpdateCliPreview();
+        SyncPresetIndex();
+        ScheduleSave();
+    }
+
+    public void UpdateCliPreview() => CliPreview = Session.BuildCliPreview();
+
+    private bool _syncingPreset;
+
+    private void SyncPresetIndex()
+    {
+        _syncingPreset = true;
+        try
+        {
+            PresetIndex = Session.ActivePresetKey switch
+            {
+                ProjectSession.PresetStandard => 0,
+                ProjectSession.PresetMulti2 => 1,
+                ProjectSession.PresetMulti3 => 2,
+                ProjectSession.PresetRomBudget => 3,
+                _ => 4,
+            };
+        }
+        finally { _syncingPreset = false; }
+    }
+
+    partial void OnPresetIndexChanged(int value)
+    {
+        if (_syncingPreset || _loadingSettings) return;
+        string? key = value switch
+        {
+            0 => ProjectSession.PresetStandard,
+            1 => ProjectSession.PresetMulti2,
+            2 => ProjectSession.PresetMulti3,
+            3 => ProjectSession.PresetRomBudget,
+            _ => null,
+        };
+        if (key is not null)
+            Session.ApplyPreset(key);
+        else
+            SyncPresetIndex();
+    }
+
+    // ───────────────────────────── Theme & language ─────────────────────────────
+
+    partial void OnThemeModeChanged(string value)
+    {
+        if (Application.Current is { } app)
+        {
+            app.RequestedThemeVariant = value switch
+            {
+                "Light" => ThemeVariant.Light,
+                "System" => ThemeVariant.Default,
+                _ => ThemeVariant.Dark,
+            };
+        }
+        ScheduleSave();
+    }
+
+    public int ThemeIndex
+    {
+        get => ThemeMode switch { "Light" => 1, "System" => 2, _ => 0 };
+        set { ThemeMode = value switch { 1 => "Light", 2 => "System", _ => "Dark" }; OnPropertyChanged(); }
+    }
+
+    partial void OnLanguageIndexChanged(int value)
+    {
+        if (value < 0 || value >= Languages.Count) return;
+        Loc.Instance.SetLanguage(Languages[value]);
+        if (!_loadingSettings) ScheduleSave();
+    }
+
+    private void RaiseLocalizedTexts()
+    {
+        OnPropertyChanged(nameof(PresetNames));
+        OnPropertyChanged(nameof(WorkspaceTitle));
+        SyncPresetIndex();
+    }
+
+    // ───────────────────────────── Settings ─────────────────────────────
+
+    internal GuiToolSettings Settings => _settings;
+
+    private void LoadSettings()
+    {
+        _loadingSettings = true;
+        try
+        {
+            var s = SettingsStore.Load();
+            if (s is null)
+            {
+                Session.ActivePresetKey = ProjectSession.PresetStandard;
+                ApplyLanguageIndex();
+            }
+            else
+            {
+                _settings = s;
+                if (!string.IsNullOrWhiteSpace(s.Language))
+                    Loc.Instance.SetLanguage(s.Language);
+                ApplyLanguageIndex();
+                SettingsStore.ApplyTo(s, Session);
+                if (!string.IsNullOrWhiteSpace(s.Theme)) ThemeMode = s.Theme!;
+                if (s.Workspace is >= 0 and <= 4) ActiveWorkspace = (Workspace)s.Workspace.Value;
+                if (s.ConsoleOpen is bool co) ConsoleOpen = co;
+                if (s.ConsoleHeight is double ch and >= 80 and <= 900) ConsoleHeight = ch;
+                if (s.MonitorOpen is bool mo) MonitorOpen = mo;
+            }
+            OnThemeModeChanged(ThemeMode);
+            SyncPresetIndex();
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
+    }
+
+    private void ApplyLanguageIndex()
+    {
+        int idx = Languages.IndexOf(Loc.Instance.CurrentLanguage.ToUpperInvariant());
+        LanguageIndex = idx >= 0 ? idx : 0;
+    }
+
+    public void ScheduleSave()
+    {
+        if (_loadingSettings) return;
+        _settingsSaveTimer.Stop();
+        _settingsSaveTimer.Start();
+    }
+
+    public void SaveSettings()
+    {
+        SettingsStore.CaptureFrom(Session, _settings);
+        _settings.Theme = ThemeMode;
+        _settings.Workspace = (int)ActiveWorkspace;
+        _settings.ConsoleOpen = ConsoleOpen;
+        _settings.ConsoleHeight = Math.Round(ConsoleHeight);
+        _settings.MonitorOpen = MonitorOpen;
+        SettingsStore.Save(_settings);
+    }
+}

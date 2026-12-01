@@ -1,3 +1,4 @@
+use crate::live_synth::LiveSidSynth;
 use crate::sf2_synth::load_soundfont_cached;
 use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -284,6 +285,44 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
     })
 });
 
+const LIVE_RING_LEN: usize = 512;
+
+struct LiveRing {
+    buf: [f32; LIVE_RING_LEN],
+    write_pos: usize,
+    sample_rate: u32,
+    active: bool,
+}
+
+static LIVE_SYNTH: Lazy<Mutex<LiveSidSynth>> = Lazy::new(|| Mutex::new(LiveSidSynth::new()));
+static LIVE_RING: Lazy<Mutex<LiveRing>> = Lazy::new(|| {
+    Mutex::new(LiveRing {
+        buf: [0.0; LIVE_RING_LEN],
+        write_pos: 0,
+        sample_rate: 44100,
+        active: false,
+    })
+});
+
+pub fn live_note_on(note: &SidPreviewNote, is_6581: bool, multispeed: i32, auto_release_sec: f32) {
+    ensure_audio_thread_started();
+    if let Ok(mut synth) = LIVE_SYNTH.lock() {
+        synth.note_on(note, is_6581, multispeed, auto_release_sec);
+    }
+}
+
+pub fn live_note_off(pitch: i32) {
+    if let Ok(mut synth) = LIVE_SYNTH.lock() {
+        synth.note_off(pitch);
+    }
+}
+
+pub fn live_all_notes_off() {
+    if let Ok(mut synth) = LIVE_SYNTH.lock() {
+        synth.all_notes_off();
+    }
+}
+
 fn ensure_audio_thread_started() -> bool {
     if PLAYER.stream_started.swap(true, Ordering::SeqCst) {
         return true;
@@ -314,126 +353,196 @@ fn ensure_audio_thread_started() -> bool {
         let xfade_len = ((0.012 * device_sr as f32).round() as usize).max(32);
         let ramp_up = 1.0_f32 / (0.003 * device_sr as f32).max(1.0);
         let ramp_down = 1.0_f32 / (0.018 * device_sr as f32).max(1.0);
+        // Continuous output DC blocker (~10 Hz) eliminates any DC shift or click at the DAC
+        let r_dc = 0.9985_f32;
+        let mut dc_x1_l = 0.0_f32;
+        let mut dc_y1_l = 0.0_f32;
+        let mut dc_x1_r = 0.0_f32;
+        let mut dc_y1_r = 0.0_f32;
+        let mut local_live = vec![0.0_f32; 2048];
+        let mut cached_samples: Arc<Vec<f32>> = Arc::new(Vec::new());
+        let mut cached_total_frames: usize = 0;
+        let mut cached_buf_sr: u32 = 44100;
 
         let stream = match device.build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                let want_play = ctrl_cb.is_playing.load(Ordering::Relaxed);
-                if !want_play {
-                    if env_gain <= 1e-5 {
-                        data.fill(0.0);
-                        env_gain = 0.0;
-                        last_l = 0.0;
-                        last_r = 0.0;
-                        return;
-                    }
-                    for frame in data.chunks_mut(out_ch) {
-                        env_gain = (env_gain - ramp_down).max(0.0);
-                        frame[0] = last_l * env_gain;
-                        if out_ch > 1 {
-                            frame[1] = last_r * env_gain;
-                        }
-                        for c in 2..out_ch {
-                            frame[c] = 0.0;
-                        }
-                    }
-                    return;
-                }
-                let (samples, total_frames, buf_sr) = match ctrl_cb.buffer.lock() {
-                    Ok(g) => (Arc::clone(&g.samples), g.total_frames, g.sample_rate.max(8000)),
-                    Err(_) => {
-                        data.fill(0.0);
-                        return;
-                    }
-                };
-                if total_frames == 0 || samples.is_empty() {
-                    data.fill(0.0);
-                    env_gain = 0.0;
-                    ctrl_cb.is_playing.store(false, Ordering::Relaxed);
-                    return;
+                let n_frames = data.len() / out_ch;
+                if local_live.len() < n_frames {
+                    local_live.resize(n_frames, 0.0);
                 }
 
-                let cur_gen = ctrl_cb.buffer_gen.load(Ordering::Relaxed);
-                let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                // 1. Render real-time polyphonic SID synth (lock-free try_lock so audio never stalls)
+                let mut live_active = false;
+                if let Ok(mut synth) = LIVE_SYNTH.try_lock() {
+                    live_active = synth.is_any_active();
+                    if live_active {
+                        for s in &mut local_live[..n_frames] {
+                            *s = synth.render_sample(device_sr);
+                        }
+                    } else {
+                        local_live[..n_frames].fill(0.0);
+                    }
+                } else {
+                    local_live[..n_frames].fill(0.0);
+                }
+
+                // Feed live ring buffer for real-time oscilloscope / FFT when playing keyboard
+                if let Ok(mut ring) = LIVE_RING.try_lock() {
+                    ring.sample_rate = device_sr;
+                    ring.active = live_active;
+                    if live_active {
+                        for &s in &local_live[..n_frames] {
+                            let wp = ring.write_pos;
+                            ring.buf[wp] = s;
+                            ring.write_pos = (wp + 1) & (LIVE_RING_LEN - 1);
+                        }
+                    }
+                }
+
+                // 2. Refresh cached song buffer only when buffer_gen changed (zero lock contention during playback)
+                let cur_gen = ctrl_cb.buffer_gen.load(Ordering::Acquire);
                 if cur_gen != last_seen_gen {
-                    last_seen_gen = cur_gen;
-                    last_seen_frame = shared_pos;
-                    frac_cursor = shared_pos as f64;
-                    env_gain = 0.0;
-                    xfade_rem = 0;
-                    last_l = 0.0;
-                    last_r = 0.0;
-                } else if shared_pos != last_seen_frame {
-                    if last_seen_frame != usize::MAX && env_gain > 0.05 {
-                        xfade_rem = xfade_len;
-                        xfade_from_l = last_l;
-                        xfade_from_r = last_r;
+                    if let Ok(g) = ctrl_cb.buffer.try_lock() {
+                        cached_samples = Arc::clone(&g.samples);
+                        cached_total_frames = g.total_frames;
+                        cached_buf_sr = g.sample_rate.max(8000);
+                        last_seen_gen = cur_gen;
+                        let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                        last_seen_frame = shared_pos;
+                        frac_cursor = shared_pos as f64;
+                        if env_gain > 0.05 {
+                            xfade_rem = xfade_len;
+                            xfade_from_l = last_l * env_gain;
+                            xfade_from_r = last_r * env_gain;
+                        } else {
+                            xfade_rem = 0;
+                        }
+                        env_gain = 0.0;
                     }
-                    frac_cursor = shared_pos as f64;
                 }
 
-                let l_start = ctrl_cb.loop_start.load(Ordering::Relaxed);
-                let l_end = ctrl_cb.loop_end.load(Ordering::Relaxed);
-                let has_loop = l_end > l_start && l_end <= total_frames;
-                let spd = ctrl_cb.speed_pct.load(Ordering::Relaxed).clamp(25, 200);
-                let step = (buf_sr as f64 / device_sr as f64) * (spd as f64 / 100.0);
+                // 3. Render song preview buffer (if playing) + mix with live synth
+                let want_play = ctrl_cb.is_playing.load(Ordering::Relaxed);
+                let has_song = want_play && cached_total_frames > 0 && !cached_samples.is_empty();
 
-                for frame in data.chunks_mut(out_ch) {
-                    let p0 = frac_cursor as usize;
-                    if has_loop && p0 >= l_end {
-                        if env_gain > 0.05 {
+                if has_song {
+                    let samples = &cached_samples;
+                    let total_frames = cached_total_frames;
+                    let buf_sr = cached_buf_sr;
+                    let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                    if shared_pos != last_seen_frame {
+                        if last_seen_frame != usize::MAX && env_gain > 0.05 {
                             xfade_rem = xfade_len;
                             xfade_from_l = last_l;
                             xfade_from_r = last_r;
                         }
-                        frac_cursor = l_start as f64;
+                        frac_cursor = shared_pos as f64;
                     }
-                    let idx0 = frac_cursor as usize;
-                    if idx0 < total_frames {
-                        let idx1 = (idx0 + 1).min(total_frames - 1);
-                        let t = (frac_cursor - idx0 as f64) as f32;
-                        let l0 = samples.get(idx0 * 2).copied().unwrap_or(0.0);
-                        let r0 = samples.get(idx0 * 2 + 1).copied().unwrap_or(l0);
-                        let l1 = samples.get(idx1 * 2).copied().unwrap_or(l0);
-                        let r1 = samples.get(idx1 * 2 + 1).copied().unwrap_or(r0);
-                        let mut l = l0 + (l1 - l0) * t;
-                        let mut r = r0 + (r1 - r0) * t;
-                        if xfade_rem > 0 {
-                            let alpha = 1.0 - (xfade_rem as f32 / xfade_len as f32);
-                            l = xfade_from_l + (l - xfade_from_l) * alpha;
-                            r = xfade_from_r + (r - xfade_from_r) * alpha;
-                            xfade_rem -= 1;
+
+                    let l_start = ctrl_cb.loop_start.load(Ordering::Relaxed);
+                    let l_end = ctrl_cb.loop_end.load(Ordering::Relaxed);
+                    let has_loop = l_end > l_start && l_end <= total_frames;
+                    let spd = ctrl_cb.speed_pct.load(Ordering::Relaxed).clamp(25, 200);
+                    let step = (buf_sr as f64 / device_sr as f64) * (spd as f64 / 100.0);
+
+                    for (fi, frame) in data.chunks_mut(out_ch).enumerate() {
+                        let p0 = frac_cursor as usize;
+                        if has_loop && p0 >= l_end {
+                            if env_gain > 0.05 {
+                                xfade_rem = xfade_len;
+                                xfade_from_l = last_l;
+                                xfade_from_r = last_r;
+                            }
+                            frac_cursor = l_start as f64;
                         }
-                        env_gain = (env_gain + ramp_up).min(1.0);
-                        last_l = l;
-                        last_r = r;
-                        frame[0] = l * env_gain;
+                        let idx0 = frac_cursor as usize;
+                        let (song_l, song_r) = if idx0 < total_frames {
+                            let idx1 = (idx0 + 1).min(total_frames - 1);
+                            let t = (frac_cursor - idx0 as f64) as f32;
+                            let l0 = samples.get(idx0 * 2).copied().unwrap_or(0.0);
+                            let r0 = samples.get(idx0 * 2 + 1).copied().unwrap_or(l0);
+                            let l1 = samples.get(idx1 * 2).copied().unwrap_or(l0);
+                            let r1 = samples.get(idx1 * 2 + 1).copied().unwrap_or(r0);
+                            let mut l = l0 + (l1 - l0) * t;
+                            let mut r = r0 + (r1 - r0) * t;
+                            if xfade_rem > 0 {
+                                let alpha = 1.0 - (xfade_rem as f32 / xfade_len as f32);
+                                l = xfade_from_l + (l - xfade_from_l) * alpha;
+                                r = xfade_from_r + (r - xfade_from_r) * alpha;
+                                xfade_rem -= 1;
+                            }
+                            env_gain = (env_gain + ramp_up).min(1.0);
+                            last_l = l;
+                            last_r = r;
+                            frac_cursor += step;
+                            (l * env_gain, r * env_gain)
+                        } else {
+                            env_gain = (env_gain - ramp_down).max(0.0);
+                            if env_gain <= 1e-5 {
+                                last_l = 0.0;
+                                last_r = 0.0;
+                                ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                            }
+                            (last_l * env_gain, last_r * env_gain)
+                        };
+
+                        let live = local_live[fi];
+                        let xl = song_l + live;
+                        let xr = song_r + live;
+                        let yl = xl - dc_x1_l + r_dc * dc_y1_l;
+                        dc_x1_l = xl;
+                        dc_y1_l = yl;
+                        let yr = xr - dc_x1_r + r_dc * dc_y1_r;
+                        dc_x1_r = xr;
+                        dc_y1_r = yr;
+
+                        frame[0] = yl.clamp(-1.0, 1.0);
                         if out_ch > 1 {
-                            frame[1] = r * env_gain;
+                            frame[1] = yr.clamp(-1.0, 1.0);
                         }
                         for c in 2..out_ch {
                             frame[c] = 0.0;
                         }
-                        frac_cursor += step;
-                    } else {
-                        env_gain = (env_gain - ramp_down).max(0.0);
-                        frame[0] = last_l * env_gain;
-                        if out_ch > 1 {
-                            frame[1] = last_r * env_gain;
-                        }
-                        for c in 2..out_ch {
-                            frame[c] = 0.0;
-                        }
-                        if env_gain <= 1e-5 {
+                    }
+                    let next_pos = (frac_cursor as usize).min(total_frames);
+                    last_seen_frame = next_pos;
+                    ctrl_cb.frame_pos.store(next_pos, Ordering::Relaxed);
+                } else {
+                    // Never clear is_playing if a brand-new buffer hasn't been picked up yet!
+                    if want_play && cur_gen == last_seen_gen && cached_total_frames == 0 {
+                        ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                    }
+                    for (fi, frame) in data.chunks_mut(out_ch).enumerate() {
+                        let (song_l, song_r) = if env_gain > 1e-5 {
+                            env_gain = (env_gain - ramp_down).max(0.0);
+                            (last_l * env_gain, last_r * env_gain)
+                        } else {
+                            env_gain = 0.0;
                             last_l = 0.0;
                             last_r = 0.0;
-                            ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                            (0.0, 0.0)
+                        };
+
+                        let live = local_live[fi];
+                        let xl = song_l + live;
+                        let xr = song_r + live;
+                        let yl = xl - dc_x1_l + r_dc * dc_y1_l;
+                        dc_x1_l = xl;
+                        dc_y1_l = yl;
+                        let yr = xr - dc_x1_r + r_dc * dc_y1_r;
+                        dc_x1_r = xr;
+                        dc_y1_r = yr;
+
+                        frame[0] = yl.clamp(-1.0, 1.0);
+                        if out_ch > 1 {
+                            frame[1] = yr.clamp(-1.0, 1.0);
+                        }
+                        for c in 2..out_ch {
+                            frame[c] = 0.0;
                         }
                     }
                 }
-                let next_pos = (frac_cursor as usize).min(total_frames);
-                last_seen_frame = next_pos;
-                ctrl_cb.frame_pos.store(next_pos, Ordering::Relaxed);
             },
             err_fn,
             None,
@@ -494,12 +603,12 @@ pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
     PLAYER.release_start_frame.store(0, Ordering::SeqCst);
-    PLAYER.buffer_gen.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.samples = Arc::new(pcm_stereo);
         g.total_frames = total_frames;
         g.sample_rate = sample_rate;
     }
+    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
     ensure_audio_thread_started();
     total_frames
 }
@@ -572,10 +681,79 @@ pub fn audio_status() -> (usize, usize, u32, bool) {
     (pos, total, sr, playing)
 }
 
-/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead.
+/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead
+/// (or from the live keyboard synth ring buffer when auditioning).
 pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
+    if !PLAYER.is_playing.load(Ordering::Relaxed) {
+        if let Ok(ring) = LIVE_RING.lock() {
+            if ring.active {
+                let mut linear = [0.0_f32; LIVE_RING_LEN];
+                let wp = ring.write_pos;
+                for i in 0..LIVE_RING_LEN {
+                    linear[i] = ring.buf[(wp + i) & (LIVE_RING_LEN - 1)];
+                }
+                let sr = ring.sample_rate;
+                drop(ring);
+                fill_scope_and_fft_from_mono(&linear, sr, out_scope, out_bins);
+                return;
+            }
+        }
+    }
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed);
     get_scope_and_spectrum_at(pos, out_scope, out_bins);
+}
+
+fn fill_scope_and_fft_from_mono(mono: &[f32], sr: u32, out_scope: &mut [f32], out_bins: &mut [f32]) {
+    out_scope.fill(0.0);
+    out_bins.fill(0.0);
+    if mono.is_empty() {
+        return;
+    }
+    let scope_len = out_scope.len();
+    if scope_len > 0 {
+        let start = mono.len().saturating_sub(scope_len);
+        for (i, dst) in out_scope.iter_mut().enumerate() {
+            if let Some(&v) = mono.get(start + i) {
+                *dst = v.clamp(-1.0, 1.0);
+            }
+        }
+    }
+    let num_bins = out_bins.len();
+    if num_bins > 0 {
+        const FFT_N: usize = 512;
+        let mut input = vec![0.0_f32; FFT_N];
+        let start = mono.len().saturating_sub(FFT_N);
+        for (i, dst) in input.iter_mut().enumerate() {
+            let v = mono.get(start + i).copied().unwrap_or(0.0);
+            let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
+            *dst = v * win;
+        }
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(FFT_N);
+        let mut spectrum = r2c.make_output_vec();
+        if r2c.process(&mut input, &mut spectrum).is_ok() {
+            let nyq = (sr as f32 * 0.5).max(1000.0);
+            let f_min = 55.0_f32;
+            let f_max = 10000.0_f32.min(nyq);
+            let bin_hz = sr as f32 / FFT_N as f32;
+            for (b, dst) in out_bins.iter_mut().enumerate() {
+                let t0 = b as f32 / num_bins as f32;
+                let t1 = (b + 1) as f32 / num_bins as f32;
+                let hz0 = f_min * (f_max / f_min).powf(t0);
+                let hz1 = f_min * (f_max / f_min).powf(t1);
+                let k0 = ((hz0 / bin_hz).floor() as usize).clamp(1, spectrum.len().saturating_sub(1));
+                let k1 = ((hz1 / bin_hz).ceil() as usize).clamp(k0 + 1, spectrum.len());
+                let mut peak = 0.0_f32;
+                for k in k0..k1 {
+                    let mag = spectrum[k].norm() / (FFT_N as f32 * 0.25);
+                    if mag > peak {
+                        peak = mag;
+                    }
+                }
+                *dst = ((1.0 + peak * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
+            }
+        }
+    }
 }
 
 /// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins at a specific frame position.

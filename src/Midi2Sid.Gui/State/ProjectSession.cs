@@ -1,0 +1,703 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Core.Accompaniment;
+
+namespace Midi2Sid.Gui.State;
+
+public sealed record AccompanimentStyleOption(string Id, string DisplayName, string Description);
+
+/// <summary>
+/// Single source of truth for the whole project: conversion options, hardware setup, metadata,
+/// MIDI track overrides and the strophe/accompaniment plan. Every view binds to this object,
+/// so edits take effect immediately (no "apply" step between windows anymore).
+/// Combo-backed options are stored as indices to stay compatible with the persisted settings format.
+/// </summary>
+public sealed partial class ProjectSession : ObservableObject
+{
+    public const string PresetStandard = "standard";
+    public const string PresetMulti2 = "multi2";
+    public const string PresetMulti3 = "multi3";
+    public const string PresetRomBudget = "kontor";
+
+    private bool _suspendOptionEvents;
+    private bool _applyingPreset;
+    private bool _arrangementEdited;
+    private int _planRequestId;
+
+    public ProjectSession()
+    {
+        RebuildStyleOptions();
+        Loc.Instance.PropertyChanged += (_, _) => RebuildStyleOptions(keepSelection: true);
+    }
+
+    /// <summary>Raised whenever a conversion-relevant option changes (drives CLI preview, custom-preset detection, settings save).</summary>
+    public event Action? OptionsChanged;
+    /// <summary>Raised after a MIDI file was (re)loaded and track/plan data is available.</summary>
+    public event Action? MidiLoaded;
+    /// <summary>Raised when the strophe plan instance was replaced (regenerated / loaded).</summary>
+    public event Action? StrophePlanReplaced;
+    /// <summary>Raised when track overrides changed (mute/solo/program/role).</summary>
+    public event Action? TracksChanged;
+    /// <summary>Informational messages for the console (e.g. preset applied, drop handled).</summary>
+    public event Action<string>? Message;
+
+    // ───────────────────────────── Input / Output ─────────────────────────────
+    [ObservableProperty] private string _inputPath = "";
+    [ObservableProperty] private string _outputPath = "";
+    [ObservableProperty] private bool _recursive;
+    [ObservableProperty] private bool _isBatch;
+    [ObservableProperty] private string? _midiInfo;
+    [ObservableProperty] private MidiFileStats? _midiStats;
+
+    // ───────────────────────────── Hardware ─────────────────────────────
+    [ObservableProperty] private int _numSidsIndex;          // 0..2 → 1..3 SIDs
+    [ObservableProperty] private int _sid1ModelIndex;        // 0 = 8580, 1 = 6581
+    [ObservableProperty] private int _sid2ModelIndex;
+    [ObservableProperty] private int _sid3ModelIndex;
+    [ObservableProperty] private string _sid2Address = "0xD420";
+    [ObservableProperty] private int _stereoStageIndex;      // orchestral, spectral
+    [ObservableProperty] private int _multispeed = 1;        // 0 = 0.5x .. 16
+    [ObservableProperty] private int _videoStandardIndex;    // PAL, NTSC
+    [ObservableProperty] private string _maxRamBytesText = "";
+    [ObservableProperty] private bool _noMasterVol;
+    [ObservableProperty] private bool _layering = true;
+
+    // ───────────────────────────── Metadata ─────────────────────────────
+    [ObservableProperty] private string _songTitle = "";
+    [ObservableProperty] private string _author = "";
+    [ObservableProperty] private string _copyright = "";
+
+    // ───────────────────────────── Arrangement / Audio ─────────────────────────────
+    [ObservableProperty] private int _voiceAllocIndex;       // auto, fixed, poly
+    [ObservableProperty] private int _reverbIndex;           // Auto, On, Off
+    [ObservableProperty] private int _audibilityIndex;       // conservative, relaxed
+    [ObservableProperty] private string _tempoText = "";
+    [ObservableProperty] private int _strophesIndex;         // 0 = Auto, 1 = Off, 2..6
+    [ObservableProperty] private int _accompanyModeIndex;    // Auto, On, Off
+    [ObservableProperty] private int _accompanyStyleIndex;
+    [ObservableProperty] private bool _score = true;
+
+    // ───────────────────────────── Autotune / DSP ─────────────────────────────
+    [ObservableProperty] private bool _autotune;
+    [ObservableProperty] private string _soundFontPath = "";
+    [ObservableProperty] private double _brightness;
+    [ObservableProperty] private int _filterRoutingIndex;    // auto, separate, all
+
+    // ───────────────────────────── External tools ─────────────────────────────
+    [ObservableProperty] private string _gt2RelocPath = "";
+    [ObservableProperty] private string _zx02Path = "";
+    [ObservableProperty] private string _vsidPath = "";
+    [ObservableProperty] private string _gt2ExePath = "";
+    [ObservableProperty] private string _ultimate64Host = "";
+
+    // ───────────────────────────── Presets ─────────────────────────────
+    [ObservableProperty] private string? _activePresetKey = PresetStandard;
+
+    // ───────────────────────────── Project data ─────────────────────────────
+    [ObservableProperty] private bool _isPlanBusy;
+
+    public ObservableCollection<AccompanimentStyleOption> StyleOptions { get; } = [];
+    public List<MidiTrackSummary> TrackSummaries { get; private set; } = [];
+    public List<TrackOverride> TrackOverrides { get; private set; } = [];
+    public List<StrophePlanEntry> StrophePlan { get; private set; } = [];
+
+    public bool HasMidi => !IsBatch && File.Exists(InputPath?.Trim() ?? "");
+    public string MidiFileName => HasMidi ? Path.GetFileName(InputPath.Trim()) : "";
+    public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
+    public bool IsMultiSid => NumSids >= 2;
+    public bool IsTripleSid => NumSids >= 3;
+    public bool Is6581 => Sid1ModelIndex == 1;
+    public int VoiceCount => NumSids * 3;
+    public string MultispeedLabel => Multispeed == 0 ? "0.5× · 25 Hz" : $"{Multispeed}× · {Multispeed * BaseHz} Hz";
+    private int BaseHz => VideoStandardIndex == 1 ? 60 : 50;
+    public bool HasSoundFont => !string.IsNullOrWhiteSpace(SoundFontPath) && File.Exists(SoundFontPath);
+    public string SoundFontLabel => HasSoundFont ? Path.GetFileName(SoundFontPath) : Loc.Instance["Sf2Fallback"];
+    public int? MaxRamBytes => int.TryParse(MaxRamBytesText?.Trim(), out var v) && v > 0 ? v : null;
+    public int? StrophesValue => StrophesIndex is >= 1 and <= 6 ? StrophesIndex : null;
+    public bool ArrangementEdited => _arrangementEdited;
+
+    public static string ModelName(int idx) => idx == 1 ? "6581" : "8580";
+
+    /// <summary>Compact one-line hardware summary for the header chip, e.g. "2× 8580/6581 · PAL · 1×".</summary>
+    public string HardwareSummary
+    {
+        get
+        {
+            string models = NumSids switch
+            {
+                2 => $"{ModelName(Sid1ModelIndex)}/{ModelName(Sid2ModelIndex)}",
+                3 => $"{ModelName(Sid1ModelIndex)}/{ModelName(Sid2ModelIndex)}/{ModelName(Sid3ModelIndex)}",
+                _ => ModelName(Sid1ModelIndex),
+            };
+            string tv = VideoStandardIndex == 1 ? "NTSC" : "PAL";
+            string ms = Multispeed == 0 ? "½×" : $"{Multispeed}×";
+            return $"{NumSids}× {models} · {tv} · {ms}";
+        }
+    }
+
+    // ───────────────────────────── Change plumbing ─────────────────────────────
+
+    private static readonly HashSet<string> NonOptionProps =
+    [
+        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy),
+    ];
+
+    private static readonly HashSet<string> PresetNeutralProps =
+    [
+        nameof(InputPath), nameof(OutputPath), nameof(Recursive), nameof(SongTitle), nameof(Author), nameof(Copyright),
+        nameof(Gt2RelocPath), nameof(Zx02Path), nameof(VsidPath), nameof(Gt2ExePath), nameof(Ultimate64Host),
+        nameof(SoundFontPath), nameof(TempoText), nameof(StrophesIndex), nameof(Sid2Address),
+    ];
+
+    private static readonly HashSet<string> PlanAffectingProps =
+    [
+        nameof(StrophesIndex), nameof(AccompanyModeIndex), nameof(AccompanyStyleIndex), nameof(NumSidsIndex),
+    ];
+
+    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        string name = e.PropertyName ?? "";
+
+        switch (name)
+        {
+            case nameof(InputPath):
+                OnInputPathUpdated();
+                break;
+            case nameof(NumSidsIndex):
+                OnPropertyChanged(nameof(NumSids));
+                OnPropertyChanged(nameof(IsMultiSid));
+                OnPropertyChanged(nameof(IsTripleSid));
+                OnPropertyChanged(nameof(VoiceCount));
+                OnPropertyChanged(nameof(HardwareSummary));
+                break;
+            case nameof(Sid1ModelIndex):
+                OnPropertyChanged(nameof(Is6581));
+                OnPropertyChanged(nameof(HardwareSummary));
+                break;
+            case nameof(Sid2ModelIndex) or nameof(Sid3ModelIndex):
+                OnPropertyChanged(nameof(HardwareSummary));
+                break;
+            case nameof(Multispeed) or nameof(VideoStandardIndex):
+                OnPropertyChanged(nameof(MultispeedLabel));
+                OnPropertyChanged(nameof(HardwareSummary));
+                break;
+            case nameof(SoundFontPath):
+                OnPropertyChanged(nameof(HasSoundFont));
+                OnPropertyChanged(nameof(SoundFontLabel));
+                break;
+            case nameof(MaxRamBytesText):
+                OnPropertyChanged(nameof(MaxRamBytes));
+                break;
+            case nameof(StrophesIndex):
+                OnPropertyChanged(nameof(StrophesValue));
+                break;
+        }
+
+        if (_suspendOptionEvents || NonOptionProps.Contains(name) || name is nameof(NumSids) or nameof(IsMultiSid)
+            or nameof(IsTripleSid) or nameof(VoiceCount) or nameof(HardwareSummary) or nameof(Is6581)
+            or nameof(MultispeedLabel) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
+            or nameof(StrophesValue) or nameof(HasMidi) or nameof(MidiFileName))
+            return;
+
+        if (!_applyingPreset && !PresetNeutralProps.Contains(name))
+            ActivePresetKey = null;
+
+        if (PlanAffectingProps.Contains(name) && !_arrangementEdited)
+            _ = RegenerateDefaultPlanAsync(markEdited: false);
+
+        OptionsChanged?.Invoke();
+    }
+
+    /// <summary>Runs <paramref name="action"/> without firing option/preset events (used for settings load & presets).</summary>
+    public void Batch(Action action)
+    {
+        bool prev = _suspendOptionEvents;
+        _suspendOptionEvents = true;
+        try { action(); }
+        finally { _suspendOptionEvents = prev; }
+        OptionsChanged?.Invoke();
+    }
+
+    // ───────────────────────────── Accompaniment styles ─────────────────────────────
+
+    private void RebuildStyleOptions(bool keepSelection = false)
+    {
+        string? prevId = keepSelection && AccompanyStyleIndex >= 0 && AccompanyStyleIndex < StyleOptions.Count
+            ? StyleOptions[AccompanyStyleIndex].Id
+            : null;
+        bool prev = _suspendOptionEvents;
+        _suspendOptionEvents = true;
+        try
+        {
+            StyleOptions.Clear();
+            StyleOptions.Add(new AccompanimentStyleOption("auto", Loc.Instance["AutoStyleName"], Loc.Instance["AutoStyleDesc"]));
+            foreach (var style in AccompanimentStyleRegistry.CreateDefault().Styles)
+                StyleOptions.Add(new AccompanimentStyleOption(style.Id, style.DisplayName, style.Description));
+            int idx = prevId is null ? 0 : Math.Max(0, StyleOptions.ToList().FindIndex(s => s.Id == prevId));
+            AccompanyStyleIndex = -1;
+            AccompanyStyleIndex = idx;
+        }
+        finally { _suspendOptionEvents = prev; }
+    }
+
+    public string AccompanyStyleId =>
+        AccompanyStyleIndex >= 0 && AccompanyStyleIndex < StyleOptions.Count ? StyleOptions[AccompanyStyleIndex].Id : "auto";
+
+    public void SelectAccompanyStyleById(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        int idx = StyleOptions.ToList().FindIndex(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) AccompanyStyleIndex = idx;
+    }
+
+    // ───────────────────────────── Presets ─────────────────────────────
+
+    public void ApplyPreset(string key)
+    {
+        _applyingPreset = true;
+        try
+        {
+            switch (key)
+            {
+                case PresetStandard:
+                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false;
+                    AccompanyModeIndex = 0; AccompanyStyleIndex = 0;
+                    break;
+                case PresetMulti2:
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "0xD420"; Multispeed = 1;
+                    MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
+                    break;
+                case PresetMulti3:
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "0xD420";
+                    Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
+                    break;
+                case PresetRomBudget:
+                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = "5120"; NoMasterVol = true;
+                    Score = true; AccompanyModeIndex = 0;
+                    break;
+                default:
+                    return;
+            }
+            ActivePresetKey = key;
+        }
+        finally { _applyingPreset = false; }
+        Message?.Invoke($"[Preset] {Loc.Instance["PresetApplied"]}: {PresetDisplayName(key)}");
+        OptionsChanged?.Invoke();
+    }
+
+    public static string PresetDisplayName(string? key) => key switch
+    {
+        PresetStandard => Loc.Instance["PresetStandard1Sid"],
+        PresetMulti2 => Loc.Instance["PresetMultiSid2"],
+        PresetMulti3 => Loc.Instance["PresetMultiSid3"],
+        PresetRomBudget => Loc.Instance["PresetRomBudget"],
+        _ => Loc.Instance["PresetCustom"],
+    };
+
+    // ───────────────────────────── MIDI loading ─────────────────────────────
+
+    /// <summary>Sets a single MIDI file as input and derives the .sng output path.</summary>
+    public void SetMidiInput(string midiPath)
+    {
+        InputPath = midiPath;
+        OutputPath = Path.ChangeExtension(midiPath, ".sng");
+    }
+
+    /// <summary>Sets a batch folder as input (output defaults to the same folder).</summary>
+    public void SetBatchInput(string folder)
+    {
+        InputPath = folder;
+        OutputPath = folder;
+    }
+
+    private void OnInputPathUpdated()
+    {
+        string path = InputPath?.Trim() ?? "";
+        IsBatch = !string.IsNullOrEmpty(path) && Directory.Exists(path);
+        OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(MidiFileName));
+        LoadMidiData(path);
+    }
+
+    private void LoadMidiData(string path)
+    {
+        bool hasMidi = !IsBatch && !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+        _arrangementEdited = false;
+
+        MidiStats = hasMidi ? MidiFileStats.TryRead(path) : null;
+        MidiInfo = MidiStats?.ToString();
+
+        TrackSummaries = hasMidi ? SafeInspect(path) : [];
+        TrackOverrides = TrackSummaries.Select(s => new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
+        StrophePlan = [];
+
+        PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
+
+        MidiLoaded?.Invoke();
+        TracksChanged?.Invoke();
+        StrophePlanReplaced?.Invoke();
+        if (hasMidi)
+            _ = RegenerateDefaultPlanAsync(markEdited: false);
+    }
+
+    private static List<MidiTrackSummary> SafeInspect(string path)
+    {
+        try { return PreviewAudioService.InspectTracks(path); }
+        catch { return []; }
+    }
+
+    /// <summary>(Re)builds the automatic strophe plan in the background.</summary>
+    public async Task RegenerateDefaultPlanAsync(bool markEdited)
+    {
+        if (!HasMidi)
+            return;
+        int req = ++_planRequestId;
+        IsPlanBusy = true;
+        try
+        {
+            var opts = BuildPreviewOptions(includePlan: false);
+            var plan = await Task.Run(() =>
+            {
+                try { return PreviewAudioService.BuildDefaultStrophePlan(opts); }
+                catch { return new List<StrophePlanEntry>(); }
+            });
+            if (req != _planRequestId)
+                return;
+            StrophePlan = plan;
+            _arrangementEdited = markEdited;
+            StrophePlanReplaced?.Invoke();
+        }
+        finally
+        {
+            if (req == _planRequestId)
+                IsPlanBusy = false;
+        }
+    }
+
+    /// <summary>Marks the strophe plan as user-edited (it will be passed to the converter).</summary>
+    public void MarkArrangementEdited()
+    {
+        _arrangementEdited = true;
+        OptionsChanged?.Invoke();
+    }
+
+    public void NotifyTracksChanged()
+    {
+        TracksChanged?.Invoke();
+        OptionsChanged?.Invoke();
+    }
+
+    public bool HasCustomTrackOverrides =>
+        TrackOverrides.Any(o => !o.Enabled || o.ProgramOverride.HasValue || o.Role != TrackRoleOverride.Auto);
+
+    // ───────────────────────────── Project files (.m2s.json) ─────────────────────────────
+
+    public void LoadProject(string path)
+    {
+        var proj = ArrangementProjectSerializer.Load(path);
+        _suspendOptionEvents = true;
+        try { StrophesIndex = proj.Strophes is >= 1 and <= 6 ? proj.Strophes.Value : 0; }
+        finally { _suspendOptionEvents = false; }
+
+        var byTrk = proj.Tracks.ToDictionary(t => t.TrackIndex);
+        foreach (var ov in TrackOverrides)
+        {
+            if (byTrk.TryGetValue(ov.TrackIndex, out var loaded))
+            {
+                ov.Enabled = loaded.Enabled;
+                ov.ProgramOverride = loaded.ProgramOverride;
+                ov.Role = loaded.Role;
+            }
+        }
+        if (proj.StrophePlan is { Count: > 0 })
+        {
+            _planRequestId++;
+            StrophePlan = proj.StrophePlan.Select(s => s.Clone()).ToList();
+            _arrangementEdited = true;
+            StrophePlanReplaced?.Invoke();
+        }
+        TracksChanged?.Invoke();
+        OptionsChanged?.Invoke();
+    }
+
+    public void SaveProject(string path)
+    {
+        var proj = new ArrangementProject
+        {
+            Strophes = StrophesValue,
+            Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
+            StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
+        };
+        ArrangementProjectSerializer.Save(path, proj);
+    }
+
+    // ───────────────────────────── Options building ─────────────────────────────
+
+    public bool TryBuildOptions(out ConversionOptions? options, out string? error)
+    {
+        options = null;
+        error = null;
+
+        int? maxRamBytes = null;
+        var maxRamText = MaxRamBytesText?.Trim();
+        if (!string.IsNullOrWhiteSpace(maxRamText))
+        {
+            if (!int.TryParse(maxRamText, out int parsedMaxRam) || parsedMaxRam <= 0)
+            {
+                error = $"Invalid Max RAM Bytes value '{maxRamText}'.";
+                return false;
+            }
+            maxRamBytes = parsedMaxRam;
+        }
+
+        int? trackerTempo = null;
+        var tempoText = TempoText?.Trim();
+        if (!string.IsNullOrWhiteSpace(tempoText))
+        {
+            if (!int.TryParse(tempoText, out int parsedTempo) || parsedTempo <= 0)
+            {
+                error = $"Invalid Tempo Override value '{tempoText}'.";
+                return false;
+            }
+            trackerTempo = parsedTempo;
+        }
+
+        int sid2Addr = 0xD420;
+        var sid2AddrText = Sid2Address?.Trim();
+        if (!string.IsNullOrWhiteSpace(sid2AddrText))
+        {
+            if (!TryParseHexOrDec(sid2AddrText, out sid2Addr) || sid2Addr < 0xD400 || sid2Addr > 0xD7E0)
+            {
+                error = $"Invalid SID 2 Address '{sid2AddrText}' (expected e.g. 0xD420).";
+                return false;
+            }
+        }
+
+        var sid1 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid1ModelIndex));
+        var sid2 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid2ModelIndex));
+        var sid3 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid3ModelIndex));
+        SidChipModel[]? sidModels = NumSids switch
+        {
+            2 => [sid1, sid2],
+            3 => [sid1, sid2, sid3],
+            _ => null
+        };
+
+        options = new ConversionOptions
+        {
+            MidiPath = InputPath?.Trim() ?? "",
+            SongTitle = NullIfBlank(SongTitle),
+            Author = NullIfBlank(Author),
+            Copyright = NullIfBlank(Copyright),
+            SidModel = sid1,
+            SidModels = sidModels,
+            NumSids = NumSids,
+            Sid2Address = sid2Addr,
+            StereoStage = StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral,
+            Multispeed = Multispeed,
+            TrackerTempo = trackerTempo,
+            VoiceAlloc = VoiceAllocIndex switch { 1 => VoiceAllocationMode.Fixed, 2 => VoiceAllocationMode.Poly, _ => VoiceAllocationMode.Auto },
+            Reverb = ReverbIndex switch { 1 => true, 2 => false, _ => null },
+            AudibilityMode = AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative,
+            Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
+            AccompanyStyle = AccompanyStyleId,
+            Autotune = Autotune,
+            SoundFontPath = NullIfBlank(SoundFontPath),
+            Brightness = Math.Round(Brightness, 2),
+            FilterRouting = (FilterRoutingMode)Math.Clamp(FilterRoutingIndex, 0, 2),
+            Layering = Layering,
+            MaxRamBytes = maxRamBytes,
+            NoMasterVol = NoMasterVol,
+            Score = Score,
+            Gt2RelocPath = NullIfBlank(Gt2RelocPath),
+            Zx02Path = NullIfBlank(Zx02Path),
+            Strophes = StrophesValue,
+            VideoStandard = VideoStandardIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
+            TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
+            StrophePlan = _arrangementEdited && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Options for audio previews and plan generation. Never fails: invalid text fields fall back to defaults.
+    /// Track overrides and the current plan are always included so the preview reflects the arrangement on screen.
+    /// </summary>
+    public ConversionOptions BuildPreviewOptions(bool includePlan = true)
+    {
+        if (!TryBuildOptions(out var opts, out _) || opts is null)
+        {
+            opts = new ConversionOptions
+            {
+                MidiPath = InputPath?.Trim() ?? "",
+                SidModel = Is6581 ? SidChipModel.Mos6581 : SidChipModel.Mos8580,
+                NumSids = NumSids,
+                Multispeed = Multispeed,
+                Autotune = Autotune,
+                SoundFontPath = NullIfBlank(SoundFontPath),
+                Brightness = Math.Round(Brightness, 2),
+                FilterRouting = (FilterRoutingMode)Math.Clamp(FilterRoutingIndex, 0, 2),
+                Strophes = StrophesValue,
+            };
+        }
+        opts.TrackOverrides = TrackOverrides.Select(t => t.Clone()).ToList();
+        opts.StrophePlan = includePlan && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null;
+        return opts;
+    }
+
+    public static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) => new()
+    {
+        MidiPath = midiPath,
+        SngPath = sngPath,
+        SongTitle = src.SongTitle,
+        Author = src.Author,
+        Copyright = src.Copyright,
+        SidModel = src.SidModel,
+        SidModels = src.SidModels,
+        NumSids = src.NumSids,
+        Sid2Address = src.Sid2Address,
+        StereoStage = src.StereoStage,
+        Multispeed = src.Multispeed,
+        TrackerTempo = src.TrackerTempo,
+        VoiceAlloc = src.VoiceAlloc,
+        Reverb = src.Reverb,
+        AudibilityMode = src.AudibilityMode,
+        Accompany = src.Accompany,
+        AccompanyStyle = src.AccompanyStyle,
+        Autotune = src.Autotune,
+        SoundFontPath = src.SoundFontPath,
+        Brightness = src.Brightness,
+        FilterRouting = src.FilterRouting,
+        Layering = src.Layering,
+        MaxRamBytes = src.MaxRamBytes,
+        NoMasterVol = src.NoMasterVol,
+        Score = src.Score,
+        Gt2RelocPath = src.Gt2RelocPath,
+        Zx02Path = src.Zx02Path,
+        Strophes = src.Strophes,
+        VideoStandard = src.VideoStandard,
+        TrackOverrides = src.TrackOverrides,
+        StrophePlan = src.StrophePlan,
+    };
+
+    // ───────────────────────────── CLI preview ─────────────────────────────
+
+    public string BuildCliPreview()
+    {
+        var args = new List<string> { "midi2sid" };
+        args.Add(QuoteArg(NullIfBlank(InputPath) ?? "<input.mid>"));
+
+        var sngPath = NullIfBlank(OutputPath);
+        if (sngPath is not null && !IsBatch) { args.Add("-o"); args.Add(QuoteArg(sngPath)); }
+        else if (IsBatch && sngPath is not null) { args.Add("--out-dir"); args.Add(QuoteArg(sngPath)); }
+
+        if (IsBatch && Recursive) args.Add("--recursive");
+
+        if (NumSids > 1) args.Add($"--num-sids {NumSids}");
+
+        var sid1 = ModelName(Sid1ModelIndex);
+        if (NumSids > 1)
+        {
+            var sid2 = ModelName(Sid2ModelIndex);
+            var sid3 = ModelName(Sid3ModelIndex);
+            args.Add(NumSids == 2 ? $"--sid-models {sid1},{sid2}" : $"--sid-models {sid1},{sid2},{sid3}");
+            var addr = NullIfBlank(Sid2Address);
+            if (addr is not null && !addr.Equals("0xD420", StringComparison.OrdinalIgnoreCase))
+                args.Add($"--sid2-addr {addr}");
+            if (StereoStageIndex == 1) args.Add("--stereo-stage spectral");
+        }
+        else if (sid1 != "8580")
+        {
+            args.Add($"--sid-model {sid1}");
+        }
+
+        if (Multispeed != 1) args.Add($"--multispeed {Multispeed}");
+        if (StrophesValue is { } st) args.Add($"--strophes {st}");
+        if (VideoStandardIndex == 1) args.Add("--video-standard ntsc");
+        if (NullIfBlank(TempoText) is { } tempo) args.Add($"--tempo {tempo}");
+        if (VoiceAllocIndex == 1) args.Add("--voice-alloc fixed");
+        else if (VoiceAllocIndex == 2) args.Add("--voice-alloc poly");
+        if (ReverbIndex == 1) args.Add("--reverb");
+        else if (ReverbIndex == 2) args.Add("--no-reverb");
+        if (AudibilityIndex == 1) args.Add("--audibility-mode relaxed");
+        if (AccompanyModeIndex == 1) args.Add("--accompany always");
+        else if (AccompanyModeIndex == 2) args.Add("--accompany off");
+        var styleId = AccompanyStyleId;
+        if (!styleId.Equals("auto", StringComparison.OrdinalIgnoreCase)) args.Add($"--accompany-style {styleId}");
+        if (!Layering) args.Add("--no-layering");
+        if (NoMasterVol) args.Add("--no-master-vol");
+        if (Score) args.Add("--score");
+        if (NullIfBlank(MaxRamBytesText) is { } maxRam) args.Add($"--max-ram-bytes {maxRam}");
+
+        if (Autotune)
+        {
+            args.Add("--autotune");
+            if (NullIfBlank(SoundFontPath) is { } sf2) args.Add($"--soundfont {QuoteArg(sf2)}");
+            double bright = Math.Round(Brightness, 2);
+            if (Math.Abs(bright) > 0.001) args.Add($"--brightness {bright.ToString("0.##", CultureInfo.InvariantCulture)}");
+            if (FilterRoutingIndex == 1) args.Add("--filter-routing separate");
+            else if (FilterRoutingIndex == 2) args.Add("--filter-routing all");
+        }
+
+        if (NullIfBlank(SongTitle) is { } title) args.Add($"--title {QuoteArg(title)}");
+        if (NullIfBlank(Author) is { } author) args.Add($"--author {QuoteArg(author)}");
+        if (NullIfBlank(Copyright) is { } copy) args.Add($"--copyright {QuoteArg(copy)}");
+
+        return string.Join(' ', args);
+    }
+
+    // ───────────────────────────── Helpers ─────────────────────────────
+
+    public static string QuoteArg(string val) => val.Contains(' ') ? $"\"{val}\"" : val;
+
+    public static bool TryParseHexOrDec(string raw, out int value)
+    {
+        var s = raw.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        if (s.StartsWith('$'))
+            return int.TryParse(s[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+    }
+
+    public static string? NullIfBlank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}
+
+/// <summary>Quick statistics of a MIDI file for the project info tiles.</summary>
+public sealed record MidiFileStats(int Tracks, int Notes, double Bpm, int TimeSigNum, int TimeSigDen, double DurationSec)
+{
+    public string DurationText => $"{(int)(DurationSec / 60):D2}:{(int)(DurationSec % 60):D2}";
+    public string BpmText => Bpm.ToString("F1", CultureInfo.InvariantCulture);
+    public string TimeSigText => $"{TimeSigNum}/{TimeSigDen}";
+
+    public override string ToString() =>
+        $"MIDI: {Tracks} tracks · {Notes} notes · {BpmText} BPM · {TimeSigText} · ~{DurationText}";
+
+    public static MidiFileStats? TryRead(string path)
+    {
+        try
+        {
+            var parsed = MidiParser.ParseMidiFull(path);
+            int nonEmptyTracks = parsed.Tracks.Count(t => t.Count > 0);
+            int totalNotes = parsed.Tracks.Sum(t => t.Count);
+            int maxTick = parsed.Tracks.SelectMany(t => t).Select(n => n.StartTick + n.DurTick).DefaultIfEmpty(0).Max();
+            double bpm = parsed.MainBpm > 0 ? parsed.MainBpm : 120.0;
+            double secs = parsed.Division > 0 ? (maxTick / (double)parsed.Division) * (60.0 / bpm) : 0.0;
+            return new MidiFileStats(nonEmptyTracks, totalNotes, bpm, parsed.Metadata.TimeSig.Num, parsed.Metadata.TimeSig.Den, secs);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

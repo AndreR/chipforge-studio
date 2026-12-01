@@ -9,7 +9,10 @@ public sealed record MidiTrackSummary(
     int MinPitch,
     int MaxPitch,
     int DefaultProgram,
-    bool IsPercussion);
+    bool IsPercussion,
+    double StartFrac = 0.0,
+    double EndFrac = 1.0,
+    double AvgPitch = 60.0);
 
 public sealed record PreviewNoteEvent(
     double StartSec,
@@ -43,6 +46,11 @@ public static unsafe class PreviewAudioService
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
         var parsed = MidiParser.ParseMidiFull(midiPath);
+        int maxEndTick = parsed.Tracks
+            .SelectMany(t => t)
+            .Select(n => n.StartTick + Math.Max(1, n.DurTick))
+            .DefaultIfEmpty(1)
+            .Max();
         var list = new List<MidiTrackSummary>();
         for (int i = 0; i < parsed.Tracks.Count; i++)
         {
@@ -51,9 +59,12 @@ public static unsafe class PreviewAudioService
                 continue;
             int minP = trk.Min(n => n.Pitch);
             int maxP = trk.Max(n => n.Pitch);
+            double avgP = trk.Average(n => n.Pitch);
             int prog = trk[0].Program;
             bool isPerc = trk.Any(n => n.RawDrumNote.HasValue) || GmPrograms.AllPercProgs.Contains(prog);
-            list.Add(new MidiTrackSummary(i, trk.Count, minP, maxP, prog, isPerc));
+            double startFrac = Math.Clamp(trk.Min(n => n.StartTick) / (double)maxEndTick, 0.0, 1.0);
+            double endFrac = Math.Clamp(trk.Max(n => n.StartTick + Math.Max(1, n.DurTick)) / (double)maxEndTick, 0.0, 1.0);
+            list.Add(new MidiTrackSummary(i, trk.Count, minP, maxP, prog, isPerc, startFrac, endFrac, avgP));
         }
         return list;
     }
@@ -216,7 +227,13 @@ public static unsafe class PreviewAudioService
         int totRows = origTotalRows;
         string resolvedStyle = "none";
 
-        if (opts.Accompany != AccompanimentMode.Off)
+        bool hasActiveSynthSlotInPlan = opts.StrophePlan?.Any(sp =>
+            sp.AccompanimentSlots.Any(sl =>
+                !sl.Muted &&
+                sl.SourceTrackIndex is null &&
+                !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+
+        if (opts.Accompany != AccompanimentMode.Off || hasActiveSynthSlotInPlan)
         {
             var registry = AccompanimentStyleRegistry.CreateDefault();
             var ctx = new AccompanimentContext
@@ -228,7 +245,7 @@ public static unsafe class PreviewAudioService
                 MidiPath = opts.MidiPath,
                 Metadata = parsed.Metadata,
                 NumSids = numSids,
-                Force = opts.Accompany == AccompanimentMode.On,
+                Force = opts.Accompany == AccompanimentMode.On || hasActiveSynthSlotInPlan,
                 BarRows = meter.BarRows,
                 BeatRows = meter.BeatRows,
                 TsNum = meter.TsNum,
@@ -242,7 +259,8 @@ public static unsafe class PreviewAudioService
             if (accRes.TotalRows > 0) totRows = accRes.TotalRows;
         }
 
-        if (opts.Strophes != 1 && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+        if ((opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
+            && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
         {
             var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                 qEvs, origTotalRows, parsed.Division, (int)Math.Round(grid), opts.MidiPath, parsed.Metadata, resolvedStyle, numSids,
@@ -255,6 +273,7 @@ public static unsafe class PreviewAudioService
         IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath) : null;
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
+            returnSounding: true,
             autotune: opts.Autotune,
             secPerRow: secPerRow,
             sidModel: sidModelStr,
@@ -276,6 +295,7 @@ public static unsafe class PreviewAudioService
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
         var timeline = new List<PreviewNoteEvent>(sounding.Count);
+        var emittedStarts = new HashSet<(int Ch, int R0)>(sounding.Count);
         foreach (var ev in sounding)
         {
             if (ev.Ch < 0 || ev.Ch >= totalVoices)
@@ -297,6 +317,7 @@ public static unsafe class PreviewAudioService
             double durSec = Math.Max(0.03, durRows * secPerRow);
             int clampedPitch = Math.Clamp(ev.Pitch, 12, 108);
             byte waveMask = genome.WtWave[0];
+            emittedStarts.Add((ev.Ch, ev.R0));
             previewNotes.Add(new NativeSidPreviewNote
             {
                 StartSec = (float)startSec,
@@ -310,6 +331,63 @@ public static unsafe class PreviewAudioService
             timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog));
         }
 
+        // Include tracker-level notes not represented in chActiveEv (especially Stage 2 percussion,
+        // reverb echoes and layering voices written directly to alloc.ChRows).
+        int chLimit = Math.Min(totalVoices, alloc.ChRows.Length);
+        for (int ch = 0; ch < chLimit; ch++)
+        {
+            if (activeVoices is not null && !activeVoices.Contains(ch))
+                continue;
+            var rows = alloc.ChRows[ch];
+            for (int r = 0; r < rows.Length; r++)
+            {
+                var row = rows[r];
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax || row.Inst == 0)
+                    continue;
+                if (emittedStarts.Contains((ch, r)))
+                    continue;
+
+                var ins = alloc.Instruments.FirstOrDefault(x => x.Id == row.Inst);
+                if (ins is null)
+                    continue;
+
+                bool isPercInst = ins.IsAutotunedPerc || GmPrograms.PercussionTransientInsts.Contains(ins.Id) || ins.BaseS == 0;
+                int maxSpan = isPercInst ? 4 : 16;
+                int endR = r + 1;
+                while (endR < rows.Length && endR - r < maxSpan)
+                {
+                    byte nextN = rows[endR].Note;
+                    if (nextN != Gt2Constants.NoteRest)
+                        break;
+                    endR++;
+                }
+
+                int durRows = Math.Max(1, endR - r);
+                var genome = BuildGenomeFromInstrument(ins, alloc.Tables, durRows);
+                var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+                double startSec = r * secPerRow;
+                double durSec = Math.Max(0.03, durRows * secPerRow);
+                int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
+                double dyn = 0.85;
+                if (row.Cmd == Gt2Constants.CmdSetSr && ins.BaseS > 0)
+                    dyn = Math.Clamp(((row.Data >> 4) & 0x0F) / (double)ins.BaseS, 0.20, 1.0);
+                byte waveMask = genome.WtWave[0];
+
+                previewNotes.Add(new NativeSidPreviewNote
+                {
+                    StartSec = (float)startSec,
+                    DurSec = (float)durSec,
+                    Pitch = clampedPitch,
+                    DynVal = (float)dyn,
+                    Genome = genome,
+                    Filter = hasFilt ? custFilt : default,
+                    HasFilter = hasFilt ? (byte)1 : (byte)0,
+                });
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0));
+            }
+        }
+
+        timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
@@ -363,30 +441,29 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1, float gateSec = 0.65f)
+    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1, float gateSec = 0.0f)
     {
         var tables = _lastTables ?? new SongTables();
         var genome = BuildGenomeFromInstrument(ins, tables, 12);
         var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-        float clampedGate = Math.Clamp(gateSec, 0.15f, 6.0f);
         var note = new NativeSidPreviewNote
         {
             StartSec = 0.0f,
-            DurSec = clampedGate,
+            DurSec = gateSec > 0.0f ? gateSec : 1.0f,
             Pitch = Math.Clamp(pitch, 24, 96),
             DynVal = 0.95f,
             Genome = genome,
             Filter = hasFilt ? custFilt : default,
             HasFilter = hasFilt ? (byte)1 : (byte)0,
         };
-        LastPreviewTimeline = [new PreviewNoteEvent(0.0, clampedGate, 0, note.Pitch, genome.WtWave[0], 0)];
-        NativeDsp.midi2sid_audio_load_sid_audition(in note, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
-        NativeDsp.midi2sid_audio_play();
+        NativeDsp.midi2sid_audio_live_note_on(in note, is6581 ? (byte)1 : (byte)0, multispeed, Math.Max(0.0f, gateSec));
     }
 
-    public static void ReleaseAudition() => NativeDsp.midi2sid_audio_release_audition();
+    public static void ReleaseAuditionNote(int pitch) => NativeDsp.midi2sid_audio_live_note_off(pitch);
 
-    public static void StopAudition() => NativeDsp.midi2sid_audio_stop();
+    public static void ReleaseAudition() => NativeDsp.midi2sid_audio_live_all_notes_off();
+
+    public static void StopAudition() => NativeDsp.midi2sid_audio_live_all_notes_off();
 
     public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
     {
@@ -455,7 +532,9 @@ public static unsafe class PreviewAudioService
     {
         if (_customGenomes.TryGetValue(instId, out var g))
             return g;
-        var fallback = new NativeSidGenome
+        if (ins is not null && _lastTables is not null)
+            return BuildGenomeFromInstrument(ins, _lastTables, 12);
+        return new NativeSidGenome
         {
             Ad = ins?.Ad ?? 0x19,
             Sr = ins?.Sr ?? 0xA6,
@@ -463,10 +542,11 @@ public static unsafe class PreviewAudioService
             FirstWave = ins?.FirstWave ?? 0x09,
             VibDelay = ins?.VibDelay ?? 0,
             HasVib = (ins?.VibDelay ?? 0) > 0 ? (byte)1 : (byte)0,
+            VibCmp = 4,
+            VibShift = 5,
             PtInit = (ins?.PtPtr ?? 0) > 0 ? (ushort)0x800 : (ushort)0,
             MaxGateSec = 4.0f,
         };
-        return fallback;
     }
 
     public static void SetInstrumentGenome(int instId, NativeSidGenome genome) =>
@@ -720,7 +800,8 @@ public static unsafe class PreviewAudioService
 
     private static NativeSidGenome BuildGenomeFromInstrument(InstrumentDef ins, SongTables tables, int durRows)
     {
-        var g = _customGenomes.TryGetValue(ins.Id, out var baseG)
+        bool hasCustom = _customGenomes.TryGetValue(ins.Id, out var baseG);
+        var g = hasCustom
             ? baseG
             : new NativeSidGenome { MaxGateSec = 4.0f };
 
@@ -731,6 +812,48 @@ public static unsafe class PreviewAudioService
         g.VibDelay = ins.VibDelay;
         g.DurRows = durRows;
         if (g.MaxGateSec <= 0.0f) g.MaxGateSec = 4.0f;
+
+        if (!hasCustom)
+        {
+            if (ins.PtPtr > 0 && ins.PtPtr <= tables.PtL.Count && ins.PtPtr <= tables.PtR.Count)
+            {
+                int pIdx = ins.PtPtr - 1;
+                byte pL = tables.PtL[pIdx];
+                byte pR = tables.PtR[pIdx];
+                if (pL >= 0x80 && pL != 0xFF)
+                {
+                    g.PtInit = (ushort)(((pL & 0x0F) << 8) | pR);
+                    // Read following PWM LFO step if present (GT2 pulse table: (ticks < 0x80, signed speed))
+                    if (pIdx + 1 < tables.PtL.Count && pIdx + 1 < tables.PtR.Count)
+                    {
+                        byte l1 = tables.PtL[pIdx + 1];
+                        byte r1 = tables.PtR[pIdx + 1];
+                        if (l1 > 0 && l1 < 0x80)
+                        {
+                            g.PtLfoTicks = l1;
+                            g.PtLfoSpeed = r1 < 0x80 ? r1 : (byte)(256 - r1);
+                        }
+                    }
+                }
+            }
+            if (ins.StPtr > 0 && ins.StPtr <= tables.StL.Count && ins.StPtr <= tables.StR.Count)
+            {
+                g.HasVib = 1;
+                // Bit 7 in GT2 speedtable marks calculated vibrato; mask to 0x7E for even compare value!
+                g.VibCmp = (byte)Math.Max(2, tables.StL[ins.StPtr - 1] & 0x7E);
+                g.VibShift = (byte)Math.Clamp(tables.StR[ins.StPtr - 1] & 0x07, 2, 7);
+            }
+            else
+            {
+                g.HasVib = 0;
+                g.VibDelay = 0;
+            }
+        }
+        else if (g.HasVib == 0 || g.VibShift == 0)
+        {
+            g.HasVib = 0;
+            g.VibDelay = 0;
+        }
 
         int wtCount = 0;
         if (_customWavetables.TryGetValue(ins.Id, out var customWt))

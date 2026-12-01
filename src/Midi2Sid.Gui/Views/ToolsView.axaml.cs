@@ -1,0 +1,100 @@
+using System;
+using System.ComponentModel;
+using System.IO;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Views;
+
+/// <summary>Autotune/DSP settings, external tool paths with live availability LEDs, appearance and CLI preview.</summary>
+public partial class ToolsView : UserControl
+{
+    private MainViewModel? _vm;
+
+    public ToolsView()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_vm is not null) _vm.Session.PropertyChanged -= OnSessionChanged;
+        _vm = DataContext as MainViewModel;
+        if (_vm is null) return;
+        _vm.Session.PropertyChanged += OnSessionChanged;
+        RefreshLeds();
+    }
+
+    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e) => RefreshLeds();
+
+    private void RefreshLeds()
+    {
+        if (_vm is null) return;
+        var s = _vm.Session;
+        SetToolLed(LedGt2Reloc, s.Gt2RelocPath, "gt2reloc");
+        SetToolLed(LedZx02, s.Zx02Path, "zx02");
+        SetToolLed(LedVsid, s.VsidPath, "vsid");
+        SetToolLed(LedGt2, s.Gt2ExePath, "gt2ultra", "goattrk2");
+        bool hasU64 = !string.IsNullOrWhiteSpace(s.Ultimate64Host);
+        LedU64.Classes.Set("ok", hasU64);
+        LedU64.Classes.Set("warn", false);
+        LedU64.Classes.Set("error", false);
+    }
+
+    private static void SetToolLed(Border led, string? configured, params string[] pathCandidates)
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            bool exists = File.Exists(configured.Trim());
+            led.Classes.Set("ok", exists);
+            led.Classes.Set("error", !exists);
+            led.Classes.Set("warn", false);
+            return;
+        }
+        bool onPath = IsOnPath(pathCandidates);
+        led.Classes.Set("ok", onPath);
+        led.Classes.Set("error", false);
+        led.Classes.Set("warn", false);
+    }
+
+    private static bool IsOnPath(string[] names)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        string ext = OperatingSystem.IsWindows() ? ".exe" : "";
+        foreach (var d in dirs)
+        {
+            foreach (var n in names)
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(d, n + ext)) || File.Exists(Path.Combine(d, n)))
+                        return true;
+                }
+                catch { }
+            }
+        }
+        return false;
+    }
+
+    private void OnToolLostFocus(object? sender, RoutedEventArgs e)
+    {
+        _vm?.SaveSettings();
+        _vm?.Conversion.RefreshActionStates();
+        RefreshLeds();
+    }
+
+    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseSoundFontAsync(); }
+    private async void OnBrowseGt2RelocClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Gt2Reloc); }
+    private async void OnBrowseZx02Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Zx02); }
+    private async void OnBrowseVsidClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Vsid); }
+    private async void OnBrowseGt2Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Gt2Exe); }
+    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
+    }
+}

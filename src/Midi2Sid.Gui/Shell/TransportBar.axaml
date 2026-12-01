@@ -1,0 +1,101 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Shell.TransportBar"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <ContainerQuery Name="transport" Query="max-width:1200">
+      <Style Selector=":is(Control).tpOptional">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+    </ContainerQuery>
+    <Style Selector="Button.tp">
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tp.play">
+      <Setter Property="Width" Value="38" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Container.Name="transport" Container.Sizing="Width"
+          Background="{DynamicResource BgPanelBrush}"
+          BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+          Padding="12,6">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="12">
+
+      <!-- A/B source -->
+      <Border Grid.Column="0" Classes="segGroup" ToolTip.Tip="{l:T SourceAbTip}">
+        <StackPanel Orientation="Horizontal">
+          <RadioButton Classes="seg" GroupName="tpSource" Content="MIDI" FontWeight="SemiBold"
+                       IsChecked="{Binding !Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceMidiClick" />
+          <RadioButton Classes="seg" GroupName="tpSource" Content="SID" FontWeight="SemiBold"
+                       IsChecked="{Binding Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceSidClick" />
+        </StackPanel>
+      </Border>
+
+      <!-- Transport buttons -->
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+        <Button Classes="tp" Click="OnRewindClick" ToolTip.Tip="{l:T RewindTip}">
+          <PathIcon Classes="sm" Data="{StaticResource IconSkipBack}" />
+        </Button>
+        <Button Classes="tp play primary" Name="PlayButton" Click="OnPlayClick" ToolTip.Tip="{l:T PlayPreviewTip}">
+          <PathIcon Name="PlayIcon" Data="{StaticResource IconPlay}" />
+        </Button>
+        <Button Classes="tp" Click="OnStopClick" ToolTip.Tip="{l:T StopPreview}">
+          <PathIcon Classes="sm" Data="{StaticResource IconStop}" />
+        </Button>
+      </StackPanel>
+
+      <!-- LCD -->
+      <Border Grid.Column="2" Classes="lcd" Height="28">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Border Classes="led" Name="RenderLed" />
+          <TextBlock Classes="lcd" Text="{Binding Preview.TimeText}" />
+          <TextBlock Classes="lcd" Text="/" Opacity="0.4" />
+          <TextBlock Classes="lcd" Text="{Binding Preview.DurationText}" Opacity="0.6" />
+        </StackPanel>
+      </Border>
+
+      <!-- Scrubber -->
+      <c:TransportScrubber Grid.Column="3" Name="Scrubber" Height="28" VerticalAlignment="Center"
+                           Duration="{Binding Preview.DurationSec}"
+                           Position="{Binding Preview.PositionSec, Mode=OneWay}"
+                           LoopStart="{Binding Preview.LoopStartSec}"
+                           LoopEnd="{Binding Preview.LoopEndSec}"
+                           Sections="{Binding Preview.Sections}" />
+
+      <!-- Speed -->
+      <Border Grid.Column="4" Classes="segGroup tpOptional" ToolTip.Tip="{l:T SpeedTip}">
+        <StackPanel Orientation="Horizontal">
+          <RadioButton Classes="seg" GroupName="tpSpeed" Content="0.5×" Padding="7,0"
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=50}" />
+          <RadioButton Classes="seg" GroupName="tpSpeed" Content="0.75×" Padding="7,0"
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=75}" />
+          <RadioButton Classes="seg" GroupName="tpSpeed" Content="1×" Padding="7,0"
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=100}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Loop -->
+      <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <PathIcon Classes="sm" Data="{StaticResource IconLoop}" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,2,0" />
+        <Border Classes="segGroup">
+          <StackPanel Orientation="Horizontal">
+            <Button Classes="ghost dense" MinHeight="22" Padding="7,0" Content="{l:T LoopSetA}" Click="OnLoopAClick" ToolTip.Tip="{l:T LoopATip}" />
+            <Button Classes="ghost dense" MinHeight="22" Padding="7,0" Content="{l:T LoopSetB}" Click="OnLoopBClick" ToolTip.Tip="{l:T LoopBTip}" />
+            <Button Classes="ghost dense" MinHeight="22" Padding="6,0" Click="OnLoopClearClick" ToolTip.Tip="{l:T LoopClearTip}">
+              <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+            </Button>
+          </StackPanel>
+        </Border>
+        <TextBlock Classes="value" FontSize="10.5" Text="{Binding Preview.LoopText}" MinWidth="0" />
+      </StackPanel>
+    </Grid>
+  </Border>
+</UserControl>

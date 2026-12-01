@@ -1,0 +1,114 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:st="using:Midi2Sid.Gui.State"
+             x:Class="Midi2Sid.Gui.Shell.ConsoleDrawer"
+             x:DataType="vm:MainViewModel"
+             MinHeight="110" MaxHeight="520">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.logLine">
+      <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.logLine.warn">
+      <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+    </Style>
+    <Style Selector="TextBlock.logLine.err">
+      <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+    </Style>
+    <Style Selector="TextBlock.logLine.ok">
+      <Setter Property="Foreground" Value="{DynamicResource OkBrush}" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Background="{DynamicResource BgInputBrush}"
+          BorderBrush="{DynamicResource LineSubtleBrush}"
+          BorderThickness="0,1,0,1">
+    <Grid RowDefinitions="5,30,*">
+      <!-- Drag handle to resize drawer height -->
+      <Border Grid.Row="0" Background="Transparent" Cursor="SizeNorthSouth"
+              PointerPressed="OnResizePressed" PointerMoved="OnResizeMoved" PointerReleased="OnResizeReleased">
+        <Border Height="2" Width="40" CornerRadius="1" Background="{DynamicResource LineStrongBrush}"
+                HorizontalAlignment="Center" VerticalAlignment="Center" />
+      </Border>
+
+      <!-- Console toolbar -->
+      <Border Grid.Row="1" Background="{DynamicResource BgPanelBrush}"
+              BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+              Padding="10,0">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <PathIcon Classes="sm" Data="{StaticResource IconTerminal}" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBlock Classes="section" Text="{l:T ConsoleTitle}" />
+            <Border Classes="segGroup">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton Classes="seg" GroupName="logFilter" Content="{l:T LogFilterAll}"
+                             IsChecked="{Binding !Log.WarnOnly}" />
+                <RadioButton Classes="seg" GroupName="logFilter" Content="{l:T LogFilterWarn}"
+                             IsChecked="{Binding Log.WarnOnly}" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Classes="ghost dense" Click="OnCopyClick" ToolTip.Tip="{l:T CopyLog}">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
+                <TextBlock Text="{l:T CopyLog}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="ghost dense" Click="OnClearClick" ToolTip.Tip="{l:T ClearLog}">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <PathIcon Classes="sm" Data="{StaticResource IconTrash}" />
+                <TextBlock Text="{l:T ClearLog}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="ghost icon small" Click="OnCloseClick" ToolTip.Tip="{l:T CloseConsole}">
+              <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+            </Button>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <!-- Log output -->
+      <Panel Grid.Row="2">
+        <TextBlock Text="{l:T LogPlaceholder}" Classes="muted mono" FontSize="11.5"
+                   Margin="12,10" IsVisible="{Binding Log.IsEmpty}" />
+        <ScrollViewer Name="LogScroller" Padding="10,6">
+          <ItemsControl ItemsSource="{Binding Log.Visible}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="st:LogLine">
+                <Grid ColumnDefinitions="64,*" Margin="0,1">
+                  <TextBlock Grid.Column="0" Classes="mono muted" FontSize="10.5" Text="{Binding TimeText}" />
+                  <SelectableTextBlock Grid.Column="1" FontFamily="{DynamicResource MonoFont}" FontSize="11.5"
+                                       Text="{Binding Text}" TextWrapping="Wrap"
+                                       Classes.warn="{Binding IsWarning}"
+                                       Classes.err="{Binding IsError}"
+                                       Classes.ok="{Binding IsSuccess}">
+                    <SelectableTextBlock.Styles>
+                      <Style Selector="SelectableTextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                      </Style>
+                      <Style Selector="SelectableTextBlock.warn">
+                        <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+                      </Style>
+                      <Style Selector="SelectableTextBlock.err">
+                        <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                      </Style>
+                      <Style Selector="SelectableTextBlock.ok">
+                        <Setter Property="Foreground" Value="{DynamicResource OkBrush}" />
+                      </Style>
+                    </SelectableTextBlock.Styles>
+                  </SelectableTextBlock>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Panel>
+    </Grid>
+  </Border>
+</UserControl>

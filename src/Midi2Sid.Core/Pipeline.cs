@@ -227,7 +227,13 @@ public sealed class ConversionPipeline
             int totRows = origTotalRows;
             int? stropheStride = null;
 
-            if (opts.Accompany != AccompanimentMode.Off)
+            bool hasActiveSynthSlotInPlan = opts.StrophePlan?.Any(sp =>
+                sp.AccompanimentSlots.Any(sl =>
+                    !sl.Muted &&
+                    sl.SourceTrackIndex is null &&
+                    !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+
+            if (opts.Accompany != AccompanimentMode.Off || hasActiveSynthSlotInPlan)
             {
                 var ctx = new AccompanimentContext
                 {
@@ -238,7 +244,7 @@ public sealed class ConversionPipeline
                     MidiPath = opts.MidiPath,
                     Metadata = midiMeta,
                     NumSids = numSids,
-                    Force = opts.Accompany == AccompanimentMode.On,
+                    Force = opts.Accompany == AccompanimentMode.On || hasActiveSynthSlotInPlan,
                     BarRows = meter.BarRows,
                     BeatRows = meter.BeatRows,
                     TsNum = meter.TsNum,
@@ -252,7 +258,8 @@ public sealed class ConversionPipeline
                 totRows = accRes.TotalRows > 0 ? accRes.TotalRows : totRows;
             }
 
-            if (expandStrophes && opts.Strophes != 1 && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+            if (expandStrophes && (opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
+                && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
             {
                 var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                     qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids,

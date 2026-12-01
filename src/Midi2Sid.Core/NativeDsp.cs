@@ -234,6 +234,19 @@ public static unsafe partial class NativeDsp
         int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_live_note_on(
+        in NativeSidPreviewNote note,
+        byte is6581,
+        int multispeed,
+        float autoReleaseSec);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_live_note_off(int pitch);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_live_all_notes_off();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint midi2sid_audio_load_sid_audition(
         in NativeSidPreviewNote note,
         uint sampleRate,

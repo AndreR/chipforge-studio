@@ -1,6 +1,4 @@
-use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
-use std::f64::consts::PI;
+use crate::resid_fp::{chip_tables, ExternalFilterFp, FilterFp, SidFpSingleVoice, PAL_CLOCK_HZ};
 
 pub static RESID_WAVETABLES: &[u8] = include_bytes!("../assets/resid_wavetables.bin");
 
@@ -215,30 +213,8 @@ pub fn compute_physical_gatetimers(multispeed: i32) -> (u8, u8) {
 
 pub fn gt2_cutoff_byte_to_hz(cutoff_byte: f64, is_6581: bool) -> f64 {
     let c = cutoff_byte.clamp(0.0, 255.0);
-    let fc11 = (c * 8.0).min(2047.0) as f32;
-    let (xs, ys): (&[f32], &[f32]) = if is_6581 {
-        (&RESID_6581_FC, &RESID_6581_HZ)
-    } else {
-        (&RESID_8580_FC, &RESID_8580_HZ)
-    };
-    if fc11 <= xs[0] {
-        return ys[0] as f64;
-    }
-    let last = xs.len() - 1;
-    if fc11 >= xs[last] {
-        return ys[last] as f64;
-    }
-    for i in 0..last {
-        if fc11 >= xs[i] && fc11 <= xs[i + 1] {
-            let denom = xs[i + 1] - xs[i];
-            if denom <= 0.0 {
-                return ys[i] as f64;
-            }
-            let t = (fc11 - xs[i]) / denom;
-            return (ys[i] + t * (ys[i + 1] - ys[i])) as f64;
-        }
-    }
-    ys[last] as f64
+    let fc11 = (c * 8.0).round().clamp(0.0, 2047.0) as u16;
+    FilterFp::cutoff_hz_for_fc(fc11, is_6581)
 }
 
 pub fn genome_uses_pulse(g: &SidGenome) -> bool {
@@ -357,13 +333,6 @@ pub struct FastGt2SidRenderer {
     pub ms_scale: f64,
     pub eff_fps: f64,
     pub samples_per_frame: usize,
-    noise_lut: Vec<f32>,
-    dc_b: [f64; 2],
-    dc_a: [f64; 2],
-    resid_p_t: &'static [u8],
-    resid_ps: &'static [u8],
-    resid_st: &'static [u8],
-    resid_pst: &'static [u8],
 }
 
 impl FastGt2SidRenderer {
@@ -374,28 +343,8 @@ impl FastGt2SidRenderer {
         let eff_fps = PAL_FPS * ms_scale;
         let samples_per_frame = ((sr as f64 / eff_fps).round() as usize).max(16);
 
-        let mut rng = SmallRng::seed_from_u64(6581);
-        let mut noise_lut = Vec::with_capacity(65536);
-        for _ in 0..65536 {
-            noise_lut.push(rng.gen_range(0.0f32..4095.0f32));
-        }
-
-        let w_dc = 2.0 * PI * 16.0 / (sr as f64);
-        let r_dc = 1.0 - w_dc;
-        let dc_b = [1.0, -1.0];
-        let dc_a = [1.0, -r_dc];
-
-        let base_off = if is_6581 { 4 * 4096 } else { 0 };
-        let (resid_p_t, resid_ps, resid_st, resid_pst) = if RESID_WAVETABLES.len() >= 8 * 4096 {
-            (
-                &RESID_WAVETABLES[base_off..base_off + 4096],
-                &RESID_WAVETABLES[base_off + 4096..base_off + 2 * 4096],
-                &RESID_WAVETABLES[base_off + 2 * 4096..base_off + 3 * 4096],
-                &RESID_WAVETABLES[base_off + 3 * 4096..base_off + 4 * 4096],
-            )
-        } else {
-            (&[] as &[u8], &[] as &[u8], &[] as &[u8], &[] as &[u8])
-        };
+        // Warm up the static reSID-fp chip tables once
+        let _ = chip_tables(is_6581);
 
         Self {
             sr,
@@ -404,17 +353,10 @@ impl FastGt2SidRenderer {
             ms_scale,
             eff_fps,
             samples_per_frame,
-            noise_lut,
-            dc_b,
-            dc_a,
-            resid_p_t,
-            resid_ps,
-            resid_st,
-            resid_pst,
         }
     }
 
-    fn build_temp_ptbl(&self, genome: &SidGenome) -> (Vec<u8>, Vec<u8>) {
+    pub fn build_temp_ptbl_static(genome: &SidGenome) -> (Vec<u8>, Vec<u8>) {
         let mut pt_l = Vec::with_capacity(8);
         let mut pt_r = Vec::with_capacity(8);
         let pw_init = genome.pt_init & 0x0FFF;
@@ -442,22 +384,28 @@ impl FastGt2SidRenderer {
         (pt_l, pt_r)
     }
 
-    fn build_temp_ftbl(&self, fs: &FilterSpec) -> (Vec<u8>, Vec<u8>) {
+    fn build_temp_ptbl(&self, genome: &SidGenome) -> (Vec<u8>, Vec<u8>) {
+        Self::build_temp_ptbl_static(genome)
+    }
+
+    pub fn build_temp_ftbl_static(fs: &FilterSpec, is_6581: bool) -> (Vec<u8>, Vec<u8>) {
         if fs.filt_enabled == 0 {
             return (Vec::new(), Vec::new());
         }
         let mut ft_l = Vec::with_capacity(8);
         let mut ft_r = Vec::with_capacity(8);
         let mut f_mode = fs.filt_mode & 0xF0;
-        if !matches!(f_mode, 0x90 | 0xA0 | 0xB0 | 0xC0) {
+        if (f_mode & 0x70) == 0 {
             f_mode = 0x90;
+        } else {
+            f_mode |= 0x80;
         }
         let f_res = fs.filt_res.min(15);
         let mut f_mask = fs.filt_voice_mask & 0x07;
         if f_mask == 0 {
             f_mask = 0x03;
         }
-        let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x0C };
+        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
         let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
 
         ft_l.push(f_mode);
@@ -504,51 +452,27 @@ impl FastGt2SidRenderer {
         (ft_l, ft_r)
     }
 
-    #[inline]
-    fn svf_params_sid(&self, fc_hz: f64, res_val: f64, sr_eff: f64) -> (f64, f64, f64, f64, f64) {
-        let fc = fc_hz.clamp(35.0, sr_eff * 0.44);
-        let r_norm = res_val.clamp(0.0, 15.0) / 15.0;
-        let q = if self.is_6581 {
-            0.707 + 2.5 * r_norm.powf(1.3)
-        } else {
-            0.707 / (1.0 - 0.905 * r_norm.powf(0.85)).max(0.095)
-        };
-        let g = (PI * fc / sr_eff).tan();
-        let k = 1.0 / q;
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        (g, k, a1, a2, a3)
+    fn build_temp_ftbl(&self, fs: &FilterSpec) -> (Vec<u8>, Vec<u8>) {
+        Self::build_temp_ftbl_static(fs, self.is_6581)
     }
 
-    fn biquad_coeffs_sid(&self, fc_hz: f64, res_val: f64, fmode: u8, sr_eff: f64) -> ([f64; 3], [f64; 3]) {
-        let (g, k, a1_svf, a2_svf, a3_svf) = self.svf_params_sid(fc_hz, res_val, sr_eff);
-        let a1 = 2.0 * (g * g - 1.0) * a1_svf;
-        let a2 = (1.0 - g * k + g * g) * a1_svf;
-        let b = match fmode {
-            0xA0 => [a2_svf, 0.0, -a2_svf],
-            0xC0 => [a1_svf, -2.0 * a1_svf, a1_svf],
-            0xB0 => [a3_svf - a2_svf, 2.0 * a3_svf, a3_svf + a2_svf],
-            _ => [a3_svf, 2.0 * a3_svf, a3_svf],
-        };
-        (b, [1.0, a1, a2])
-    }
-
-    fn compute_filter_frames(&self, fs: Option<&FilterSpec>, n_frames: usize) -> (Vec<f32>, Vec<f32>, Vec<u8>) {
+    fn compute_filter_frames_raw(&self, fs: Option<&FilterSpec>, n_frames: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let fs = match fs {
             Some(f) if f.filt_enabled != 0 => f,
             _ => {
                 return (
-                    vec![12500.0; n_frames],
-                    vec![0.0; n_frames],
+                    vec![0xFF; n_frames],
+                    vec![0; n_frames],
                     vec![0x90; n_frames],
                 );
             }
         };
 
         let mut f_mode = fs.filt_mode & 0xF0;
-        if !matches!(f_mode, 0x90 | 0xA0 | 0xB0 | 0xC0) {
+        if (f_mode & 0x70) == 0 {
             f_mode = 0x90;
+        } else {
+            f_mode |= 0x80;
         }
         let f_res = fs.filt_res.min(15);
         let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x0C };
@@ -558,27 +482,17 @@ impl FastGt2SidRenderer {
             let env_start = fs.filt_env_start as i32;
             let env_step = fs.filt_env_step as i32;
             let sweep_n = (fs.filt_env_ticks as usize).clamp(1, 127).min(n_frames);
-            let mut frame_fc_hz = vec![gt2_cutoff_byte_to_hz(f_cut as f64, self.is_6581) as f32; n_frames];
+            let mut frame_cut = vec![f_cut; n_frames];
             for f in 0..sweep_n {
-                let cb = (env_start + (f as i32) * env_step).clamp(0, 255);
-                frame_fc_hz[f] = gt2_cutoff_byte_to_hz(cb as f64, self.is_6581) as f32;
+                frame_cut[f] = (env_start + (f as i32) * env_step).clamp(0, 255) as u8;
             }
-            return (
-                frame_fc_hz,
-                vec![f_res as f32; n_frames],
-                vec![f_mode; n_frames],
-            );
+            return (frame_cut, vec![f_res; n_frames], vec![f_mode; n_frames]);
         }
 
         if (fs.filt_env_ticks == 0 || fs.filt_env_delta == 0)
             && (fs.filt_lfo_ticks == 0 || fs.filt_lfo_speed == 0)
         {
-            let fc_hz = gt2_cutoff_byte_to_hz(f_cut as f64, self.is_6581) as f32;
-            return (
-                vec![fc_hz; n_frames],
-                vec![f_res as f32; n_frames],
-                vec![f_mode; n_frames],
-            );
+            return (vec![f_cut; n_frames], vec![f_res; n_frames], vec![f_mode; n_frames]);
         }
 
         let (ft_l, ft_r) = self.build_temp_ftbl(fs);
@@ -588,7 +502,7 @@ impl FastGt2SidRenderer {
         let mut c_filt_res: u8 = f_res;
         let mut c_filt_mode: u8 = f_mode;
 
-        let mut frame_fc_hz = Vec::with_capacity(n_frames);
+        let mut frame_cut = Vec::with_capacity(n_frames);
         let mut frame_res = Vec::with_capacity(n_frames);
         let mut frame_fmode = Vec::with_capacity(n_frames);
 
@@ -624,250 +538,175 @@ impl FastGt2SidRenderer {
                     }
                 }
             }
-            frame_fc_hz.push(gt2_cutoff_byte_to_hz(c_filt_cutoff as f64, self.is_6581) as f32);
-            frame_res.push(c_filt_res as f32);
+            frame_cut.push(c_filt_cutoff);
+            frame_res.push(c_filt_res);
             frame_fmode.push(c_filt_mode);
         }
-        (frame_fc_hz, frame_res, frame_fmode)
+        (frame_cut, frame_res, frame_fmode)
     }
 
-    fn apply_time_varying_sid_filter(
+    /// Apply exact reSID-fp `FilterFp` + `ExternalFilterFp` at half SID clock rate (492.6 kHz)
+    /// to a normalized single-voice dry buffer.
+    fn apply_resid_fp_filter(
         &self,
-        input: &[f32],
-        frame_fc_hz: &[f32],
-        frame_res: &[f32],
+        dry_out: &[f32],
+        voice_is_filtered: bool,
+        frame_cut: &[u8],
+        frame_res: &[u8],
         frame_fmode: &[u8],
     ) -> Vec<f32> {
-        let n = input.len();
+        let n = dry_out.len();
         if n == 0 {
             return Vec::new();
         }
-        let fc0 = frame_fc_hz[0];
-        let res0 = frame_res[0];
-        let fm0 = frame_fmode[0];
-        let is_static = frame_fc_hz.iter().all(|&v| v == fc0)
-            && frame_res.iter().all(|&v| v == res0)
-            && frame_fmode.iter().all(|&v| v == fm0);
+        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+        let mut filter = FilterFp::new(self.is_6581, fclk);
+        let mut extfilt = ExternalFilterFp::new(fclk);
+        let voice_dc = chip_tables(self.is_6581).voice_dc;
+        const FULL_SCALE: f32 = 2047.0 * 255.0;
+        const INV_SCALE: f32 = 1.0 / FULL_SCALE;
 
-        let mut y = vec![0.0f64; n];
+        let spf = self.samples_per_frame.max(1);
+        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64);
+        let mut cyc_acc = 0.0f64;
+        let mut out = vec![0.0f32; n];
+        let mut prev_f = usize::MAX;
+        let n_frames = frame_cut.len().max(1);
 
-        if is_static {
-            if n >= 2 {
-                // 2x oversampled static path
-                let (b, a) = self.biquad_coeffs_sid(fc0 as f64, res0 as f64, fm0, (self.sr * 2) as f64);
-                let b0 = b[0];
-                let b1 = b[1];
-                let b2 = b[2];
-                let a1 = a[1];
-                let a2 = a[2];
-                let mut z0 = 0.0f64;
-                let mut z1 = 0.0f64;
-                for i in 0..n {
-                    let x0 = input[i] as f64;
-                    let y0 = b0 * x0 + z0;
-                    z0 = b1 * x0 - a1 * y0 + z1;
-                    z1 = b2 * x0 - a2 * y0;
-                    y[i] = y0;
-
-                    let x1 = if i + 1 < n {
-                        0.5 * (x0 + input[i + 1] as f64)
-                    } else {
-                        x0
-                    };
-                    let y1 = b0 * x1 + z0;
-                    z0 = b1 * x1 - a1 * y1 + z1;
-                    z1 = b2 * x1 - a2 * y1;
-                }
-            } else {
-                let (b, a) = self.biquad_coeffs_sid(fc0 as f64, res0 as f64, fm0, self.sr as f64);
-                y[0] = b[0] * (input[0] as f64);
-                let _ = a;
-            }
+        if !voice_is_filtered {
+            filter.write_res_filt(0x00);
+            filter.write_mode_vol(0x0F);
+            let dc_out = filter.settle_dc(voice_dc);
+            extfilt.reset_with_dc(dc_out);
         } else {
-            let spf = self.samples_per_frame;
-            let n_frames = frame_fc_hz.len();
-            let mut ic1eq = 0.0f64;
-            let mut ic2eq = 0.0f64;
-            for f in 0..n_frames {
-                let s0 = f * spf;
-                if s0 >= n {
-                    break;
-                }
-                let s1 = if f == n_frames - 1 { n } else { (s0 + spf).min(n) };
-                let (_, k, a1_svf, a2_svf, a3_svf) =
-                    self.svf_params_sid(frame_fc_hz[f] as f64, frame_res[f] as f64, self.sr as f64);
-                let fm = frame_fmode[f];
-                for i in s0..s1 {
-                    let v0 = input[i] as f64;
-                    let v3 = v0 - ic2eq;
-                    let v1_s = a1_svf * ic1eq + a2_svf * v3;
-                    let v2_s = ic2eq + a2_svf * ic1eq + a3_svf * v3;
-                    ic1eq = 2.0 * v1_s - ic1eq;
-                    ic2eq = 2.0 * v2_s - ic2eq;
-                    y[i] = match fm {
-                        0xA0 => v1_s,
-                        0xC0 => v0 - k * v1_s - v2_s,
-                        0xB0 => v2_s - v1_s,
-                        _ => v2_s,
-                    };
-                }
-            }
+            filter.write_fc_lo(0x00);
+            filter.write_fc_hi(frame_cut[0]);
+            filter.write_res_filt((frame_res[0] << 4) | 0x01);
+            filter.write_mode_vol((frame_fmode[0] & 0x70) | 0x0F);
+            let dc_out = filter.settle_dc(voice_dc);
+            extfilt.reset_with_dc(dc_out);
+            prev_f = 0;
         }
 
-        let mean_res: f64 = frame_res.iter().map(|&v| v as f64).sum::<f64>() / (frame_res.len().max(1) as f64);
-        let drive = if self.is_6581 {
-            0.45 + 0.08 * mean_res
-        } else {
-            0.14 + 0.08 * mean_res
-        };
-        let mut out = vec![0.0f32; n];
-        if drive >= 1e-3 {
-            let inv_drive = 1.0 / drive;
-            for i in 0..n {
-                out[i] = ((y[i] * drive).tanh() * inv_drive) as f32;
+        for i in 0..n {
+            if voice_is_filtered {
+                let f = (i / spf).min(n_frames - 1);
+                if f != prev_f {
+                    prev_f = f;
+                    filter.write_fc_lo(0x00);
+                    filter.write_fc_hi(frame_cut[f]);
+                    filter.write_res_filt((frame_res[f] << 4) | 0x01);
+                    filter.write_mode_vol((frame_fmode[f] & 0x70) | 0x0F);
+                }
             }
-        } else {
-            for i in 0..n {
-                out[i] = y[i] as f32;
+
+            cyc_acc += filter_cycles_per_sample;
+            let n_cyc = (cyc_acc as u32).max(1);
+            cyc_acc -= n_cyc as f64;
+
+            let x0 = dry_out[i] * FULL_SCALE + voice_dc;
+            let x1 = if i + 1 < n {
+                dry_out[i + 1] * FULL_SCALE + voice_dc
+            } else {
+                x0
+            };
+            let inv_nc = 1.0 / (n_cyc as f32);
+            let mut sum = 0.0f32;
+            for c in 0..n_cyc {
+                let t = (c as f32) * inv_nc;
+                let v = x0 + (x1 - x0) * t;
+                let fout = filter.clock(v, 0.0, 0.0, 0.0);
+                extfilt.clock(fout);
+                sum += extfilt.output();
             }
+            out[i] = (sum * inv_nc) * INV_SCALE;
         }
         out
     }
 
-    #[inline]
-    fn polyblep(phase: f64, dt: f64) -> f64 {
-        if dt <= 1e-9 {
-            return 0.0;
-        }
-        if phase < dt {
-            let t = phase / dt;
-            t + t - t * t - 1.0
-        } else if phase > 1.0 - dt {
-            let t = (phase - 1.0) / dt;
-            t * t + t + t + 1.0
-        } else {
-            0.0
-        }
-    }
-
-    fn simulate_sid_adsr(
+    /// Cycle-accurate reSID-fp dry synthesis from per-frame GT2 SID registers.
+    fn synthesize_resid_fp_dry_from_frames(
         &self,
         frame_ctrl: &[u8],
-        frame_sr: &[u8],
-        ad_byte: u8,
-        n_samples: usize,
-    ) -> Vec<f32> {
-        let frame_ad = vec![ad_byte; frame_ctrl.len()];
-        self.simulate_sid_adsr_frames(frame_ctrl, frame_sr, &frame_ad, n_samples)
-    }
-
-    fn simulate_sid_adsr_frames(
-        &self,
-        frame_ctrl: &[u8],
-        frame_sr: &[u8],
+        frame_freq: &[u16],
+        frame_pw: &[u16],
         frame_ad: &[u8],
+        frame_sr: &[u8],
         n_samples: usize,
-    ) -> Vec<f32> {
-        let n_frames = frame_ctrl.len();
-        let sub_per_frame = ((20.0 * PAL_FPS / self.eff_fps.max(1.0)).round() as usize).max(4);
-        let n_steps = n_frames * sub_per_frame;
-        let cycles_per_step = 985248.4 / (self.eff_fps * (sub_per_frame as f64));
+        spf: usize,
+        voices_mode: i32,
+        ring_mod_ratio: f64,
+    ) -> (Vec<f32>, f32) {
+        let mut sid = SidFpSingleVoice::new(self.is_6581, self.sr);
+        let need_mod = frame_ctrl.iter().any(|&c| (c & 0x06) != 0);
+        let rm_ratio = if ring_mod_ratio > 0.01 { ring_mod_ratio } else { 1.0 };
 
-        let mut env_coarse = vec![0.0f32; n_steps];
-        let mut state = 2u8; // 0=Attack, 1=Decay/Sustain, 2=Release
-        let mut counter = 0.0f64;
-        let mut prev_gate = false;
-        let mut accum = 0.0f64;
+        let mut sid2 = if voices_mode >= 2 {
+            Some(SidFpSingleVoice::new(self.is_6581, self.sr))
+        } else {
+            None
+        };
+        let mut sid3 = if voices_mode >= 3 {
+            Some(SidFpSingleVoice::new(self.is_6581, self.sr))
+        } else {
+            None
+        };
 
-        for f in 0..n_frames {
-            let gate = (frame_ctrl[f] & 0x01) != 0;
-            let ad_b = frame_ad[f];
-            let att_period = SID_RATE_PERIODS[((ad_b >> 4) & 0x0F) as usize];
-            let dec_period = SID_RATE_PERIODS[(ad_b & 0x0F) as usize];
-            let sr_b = frame_sr[f];
-            let sus_level = (((sr_b >> 4) & 0x0F) as f64) * 17.0;
-            let rel_period = SID_RATE_PERIODS[(sr_b & 0x0F) as usize];
-            if gate && !prev_gate {
-                state = 0;
-                accum = 0.0;
-            } else if !gate && prev_gate {
-                state = 2;
+        let mut dry_out = vec![0.0f32; n_samples];
+        let mut env_peak = 0.0f32;
+        let mut idx = 0usize;
+
+        for (f, &ctrl) in frame_ctrl.iter().enumerate() {
+            let freq = frame_freq[f];
+            let pw = frame_pw[f] & 0x0FFE; // GT2 masks PW_LO bit 0 (gplay.c:945)
+            let ad = frame_ad[f];
+            let sr = frame_sr[f];
+
+            sid.env.write_attack_decay(ad);
+            sid.env.write_sustain_release(sr);
+            sid.wave.write_freq(freq);
+            sid.wave.write_pw(pw);
+            if need_mod {
+                let mod_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
+                sid.mod_wave.write_freq(mod_freq);
             }
-            prev_gate = gate;
+            sid.write_control(ctrl);
 
-            let base_idx = f * sub_per_frame;
-            for s in 0..sub_per_frame {
-                if state == 0 {
-                    let steps_adv = (accum + cycles_per_step) / att_period;
-                    let inc = steps_adv.floor();
-                    accum = (steps_adv - inc) * att_period;
-                    counter += inc;
-                    if counter >= 255.0 {
-                        counter = 255.0;
-                        state = 1;
-                        accum = 0.0;
-                    }
-                } else if state == 1 {
-                    if counter > sus_level {
-                        let exp_mul = if counter > 93.0 {
-                            1.0
-                        } else if counter > 54.0 {
-                            2.0
-                        } else if counter > 26.0 {
-                            4.0
-                        } else if counter > 14.0 {
-                            8.0
-                        } else if counter > 6.0 {
-                            16.0
-                        } else {
-                            30.0
-                        };
-                        let eff_p = dec_period * exp_mul;
-                        let steps_adv = (accum + cycles_per_step) / eff_p;
-                        let dec = steps_adv.floor();
-                        accum = (steps_adv - dec) * eff_p;
-                        counter = (counter - dec).max(sus_level);
-                    }
-                } else if counter > 0.0 {
-                    let exp_mul = if counter > 93.0 {
-                        1.0
-                    } else if counter > 54.0 {
-                        2.0
-                    } else if counter > 26.0 {
-                        4.0
-                    } else if counter > 14.0 {
-                        8.0
-                    } else if counter > 6.0 {
-                        16.0
-                    } else {
-                        30.0
-                    };
-                    let eff_p = rel_period * exp_mul;
-                    let steps_adv = (accum + cycles_per_step) / eff_p;
-                    let dec = steps_adv.floor();
-                    accum = (steps_adv - dec) * eff_p;
-                    counter = (counter - dec).max(0.0);
+            if let Some(ref mut s2) = sid2 {
+                s2.env.write_attack_decay(ad);
+                s2.env.write_sustain_release(sr);
+                s2.wave.write_freq(((freq as f64) * 1.0028).round().clamp(1.0, 65535.0) as u16);
+                s2.wave.write_pw((4096u16.saturating_sub(pw)).clamp(0x180, 0xE80));
+                s2.write_control((ctrl & 0x0F) | 0x40);
+            }
+            if let Some(ref mut s3) = sid3 {
+                s3.env.write_attack_decay(ad);
+                s3.env.write_sustain_release(sr);
+                s3.wave.write_freq(((freq as f64) * 0.9975).round().clamp(1.0, 65535.0) as u16);
+                s3.wave.write_pw(pw);
+                s3.write_control((ctrl & 0x0F) | 0x10);
+            }
+
+            let n_end = (idx + spf).min(n_samples);
+            for sample_idx in idx..n_end {
+                let (mut s, ep) = sid.render_sample_dry(need_mod);
+                if ep > env_peak {
+                    env_peak = ep;
                 }
-                env_coarse[base_idx + s] = (counter / 255.0) as f32;
+                if let Some(ref mut s2) = sid2 {
+                    let (v2, _) = s2.render_sample_dry(false);
+                    if let Some(ref mut s3) = sid3 {
+                        let (v3, _) = s3.render_sample_dry(false);
+                        s = 0.60 * s + 0.25 * v2 + 0.15 * v3;
+                    } else {
+                        s = 0.70 * s + 0.30 * v2;
+                    }
+                }
+                dry_out[sample_idx] = s;
             }
+            idx = n_end;
         }
-
-        // Upsample 1 kHz envelope smoothly to audio sample rate
-        let mut env = vec![0.0f32; n_samples];
-        if n_steps <= 1 || n_samples <= 1 {
-            if !env_coarse.is_empty() && !env.is_empty() {
-                env.fill(env_coarse[0]);
-            }
-            return env;
-        }
-        let scale = (n_steps - 1) as f64 / (n_samples - 1) as f64;
-        for i in 0..n_samples {
-            let pos = (i as f64) * scale;
-            let idx = (pos.floor() as usize).min(n_steps - 2);
-            let frac = (pos - idx as f64) as f32;
-            env[i] = env_coarse[idx] + frac * (env_coarse[idx + 1] - env_coarse[idx]);
-        }
-        env
+        (dry_out, env_peak)
     }
 
     pub fn synthesize_prefilter_dry(
@@ -913,7 +752,8 @@ impl FastGt2SidRenderer {
         let mut c_wavetime: u8 = 0;
 
         let mut c_vibdelay = genome.vibdelay;
-        let vib_cmp = (genome.vib_cmp & 0xFE).max(2);
+        // GT2 StL sets bit 7 ($80) as calculated-vibrato flag; hardware strips it via & 0x7F (gplay.c:788).
+        let vib_cmp = genome.vib_cmp & 0x7F;
         let vib_shift = genome.vib_shift.clamp(2, 7);
         let c_has_stbl = c_vibdelay > 0 || genome.has_vib != 0;
         let mut c_vibtime: u8 = 0;
@@ -946,10 +786,12 @@ impl FastGt2SidRenderer {
             .min(base_s_idx)
             .max(min_s_floor);
         let mut c_sr: u8 = ((scaled_s_idx as u8) << 4) | base_r_idx;
+        let mut c_ad: u8 = genome.ad;
 
         let mut frame_ctrl = vec![0u8; n_frames];
-        let mut frame_hz = vec![0.0f32; n_frames];
-        let mut frame_pw = if run_pulse_exec { Some(vec![0.0f32; n_frames]) } else { None };
+        let mut frame_freq = vec![0u16; n_frames];
+        let mut frame_pw = vec![0x0800u16; n_frames];
+        let mut frame_ad = vec![c_ad; n_frames];
         let mut frame_sr = vec![0u8; n_frames];
 
         for f in 0..n_frames {
@@ -965,11 +807,9 @@ impl FastGt2SidRenderer {
                         c_gate = 0xFF;
                     }
                     frame_ctrl[f] = c_wave & c_gate;
-                    frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
-                        .clamp(20.0, self.sr as f64 * 0.45) as f32;
-                    if let Some(ref mut fpw) = frame_pw {
-                        fpw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
-                    }
+                    frame_freq[f] = (c_freq & 0xFFFF) as u16;
+                    frame_pw[f] = (c_pulse & 0x0FFF) as u16;
+                    frame_ad[f] = c_ad;
                     frame_sr[f] = c_sr;
                     continue;
                 }
@@ -986,8 +826,12 @@ impl FastGt2SidRenderer {
                         c_porta_speed = note_b as i32;
                     } else if cmd_num == 0x02 {
                         c_porta_speed = -(note_b as i32);
+                    } else if cmd_num == 0x05 {
+                        c_ad = note_b;
                     } else if cmd_num == 0x06 {
                         c_sr = note_b;
+                    } else if cmd_num == 0x07 {
+                        c_wave = note_b;
                     }
                     c_wt_ptr += 1;
                     if c_wt_ptr > wt_len {
@@ -1026,18 +870,18 @@ impl FastGt2SidRenderer {
                 }
             }
 
-            // --- TICKNEFFECTS ---
+            // --- TICKNEFFECTS (exact gplay.c:768-802) ---
             if !skip_tickn_effects {
                 if c_porta_speed != 0 {
                     c_freq = (c_freq + c_porta_speed).clamp(0, 0xFFFF);
                 } else if c_has_stbl {
-                    if c_vibdelay > 0 {
+                    if c_vibdelay > 1 {
                         c_vibdelay -= 1;
                     } else {
                         let next_ln = (c_lastnote + 1).min(95);
-                        let speed = ((gt2_note_to_freq_word(next_ln) as i32
+                        let speed = (gt2_note_to_freq_word(next_ln) as i32
                             - gt2_note_to_freq_word(c_lastnote) as i32)
-                            >> vib_shift) as i32;
+                            >> vib_shift;
                         if c_vibtime < 0x80 && c_vibtime > vib_cmp {
                             c_vibtime ^= 0xFF;
                         }
@@ -1079,178 +923,24 @@ impl FastGt2SidRenderer {
             }
 
             frame_ctrl[f] = c_wave & c_gate;
-            frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
-                .clamp(20.0, self.sr as f64 * 0.45) as f32;
-            if let Some(ref mut fpw) = frame_pw {
-                fpw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
-            }
+            frame_freq[f] = (c_freq & 0xFFFF) as u16;
+            frame_pw[f] = (c_pulse & 0x0FFF) as u16;
+            frame_ad[f] = c_ad;
             frame_sr[f] = c_sr;
         }
 
-        let osc_out = self.synthesize_oscillator_from_frames(
+        let (dry_out, env_peak) = self.synthesize_resid_fp_dry_from_frames(
             &frame_ctrl,
-            &frame_hz,
-            frame_pw.as_deref(),
+            &frame_freq,
+            &frame_pw,
+            &frame_ad,
+            &frame_sr,
             n_samples,
             spf,
             voices_mode,
             genome.ring_mod_ratio as f64,
         );
-        let env = self.simulate_sid_adsr(&frame_ctrl, &frame_sr, genome.ad, n_samples);
-        let mut env_peak = 0.0f32;
-        let mut dry_out = vec![0.0f32; n_samples];
-        for i in 0..n_samples {
-            let e = env[i];
-            if e > env_peak {
-                env_peak = e;
-            }
-            dry_out[i] = osc_out[i] * e;
-        }
         (dry_out, n_frames, has_test_f0, env_peak)
-    }
-
-    fn synthesize_oscillator_from_frames(
-        &self,
-        frame_ctrl: &[u8],
-        frame_hz: &[f32],
-        frame_pw: Option<&[f32]>,
-        n_samples: usize,
-        spf: usize,
-        voices_mode: i32,
-        ring_mod_ratio: f64,
-    ) -> Vec<f32> {
-        let sr_f = self.sr as f64;
-        let has_any_sync = frame_ctrl.iter().any(|&c| (c & 0x02) != 0);
-        let has_any_ring = frame_ctrl.iter().any(|&c| (c & 0x04) != 0);
-        let has_any_noise = frame_ctrl.iter().any(|&c| (c & 0x80) != 0);
-        let need_mod = has_any_sync || has_any_ring;
-
-        let mut phase = 0.0f64;
-        let mut mod_phase = 0.0f64;
-        let mut noise_acc = 0.0f64;
-        let mut ph2 = 0.25f64;
-        let mut ph3 = 0.60f64;
-        let mut out = vec![0.0f32; n_samples];
-
-        let mut idx = 0usize;
-        for (f, &ctrl) in frame_ctrl.iter().enumerate() {
-            let hz = frame_hz[f] as f64;
-            let pw = frame_pw.map_or(0.5, |p| p[f] as f64);
-            let test = (ctrl & 0x08) != 0;
-            let eff_hz = if test { 0.0 } else { hz };
-            let dt = eff_hz / sr_f;
-            let mod_dt = (eff_hz * ring_mod_ratio) / sr_f;
-            let noise_dt = (16.0 * hz) / sr_f;
-
-            let m_tri = (ctrl & 0x10) != 0;
-            let m_saw = (ctrl & 0x20) != 0;
-            let m_pulse = (ctrl & 0x40) != 0;
-            let m_noise = (ctrl & 0x80) != 0;
-            let m_ring = (ctrl & 0x04) != 0;
-            let m_sync = (ctrl & 0x02) != 0;
-
-            let n_end = (idx + spf).min(n_samples);
-            for sample_idx in idx..n_end {
-                if test {
-                    phase = 0.0;
-                } else {
-                    phase = (phase + dt) % 1.0;
-                }
-
-                if need_mod {
-                    let prev_mod = mod_phase;
-                    mod_phase = (mod_phase + mod_dt) % 1.0;
-                    if m_sync && mod_phase < prev_mod {
-                        phase = 0.0;
-                    }
-                }
-
-                if has_any_noise {
-                    noise_acc += noise_dt;
-                }
-
-                let mut dac_12 = 2047.5f32;
-
-                if m_tri && !m_saw && !m_pulse && !m_noise {
-                    let tri = ((1.0 - 2.0 * (phase - 0.5).abs()) * 4095.0).clamp(0.0, 4095.0) as f32;
-                    dac_12 = if m_ring && mod_phase >= 0.5 { 4095.0 - tri } else { tri };
-                } else if m_saw && !m_tri && !m_pulse && !m_noise {
-                    let saw_aa = (2.0 * phase - 1.0) - Self::polyblep(phase, dt);
-                    dac_12 = (((saw_aa + 1.0) * 2047.5).clamp(0.0, 4095.0)) as f32;
-                } else if m_pulse && !m_tri && !m_saw && !m_noise {
-                    let mut pls_aa = if phase >= pw { 1.0 } else { -1.0 };
-                    let mut p_shift = (phase - pw) % 1.0;
-                    if p_shift < 0.0 {
-                        p_shift += 1.0;
-                    }
-                    pls_aa += Self::polyblep(p_shift, dt);
-                    pls_aa -= Self::polyblep(phase, dt);
-                    dac_12 = (((pls_aa + 1.0) * 2047.5).clamp(0.0, 4095.0)) as f32;
-                } else if (m_tri && m_pulse && !m_saw)
-                    || (m_saw && m_pulse && !m_tri)
-                    || (m_tri && m_saw && !m_pulse)
-                    || (m_tri && m_saw && m_pulse)
-                {
-                    let idx_cur = ((phase * 4095.0).clamp(0.0, 4095.0) as usize) & 0x0FFF;
-                    let mut phase_mid = (phase - 0.5 * dt) % 1.0;
-                    if phase_mid < 0.0 {
-                        phase_mid += 1.0;
-                    }
-                    let idx_mid = ((phase_mid * 4095.0).clamp(0.0, 4095.0) as usize) & 0x0FFF;
-                    let (lut, needs_pg, allow_rm): (&[u8], bool, bool) = if m_tri && m_pulse && !m_saw {
-                        (self.resid_p_t, true, true)
-                    } else if m_saw && m_pulse && !m_tri {
-                        (self.resid_ps, true, false)
-                    } else if m_tri && m_saw && !m_pulse {
-                        (self.resid_st, false, false)
-                    } else {
-                        (self.resid_pst, true, false)
-                    };
-                    let rm_flip = allow_rm && m_ring && mod_phase >= 0.5;
-                    let lut_cur = if rm_flip { idx_cur ^ 0x800 } else { idx_cur };
-                    let lut_mid = if rm_flip { idx_mid ^ 0x800 } else { idx_mid };
-                    let mut val_cur = if lut_cur < lut.len() { ((lut[lut_cur] as i32) << 4) as f32 } else { 0.0 };
-                    let mut val_mid = if lut_mid < lut.len() { ((lut[lut_mid] as i32) << 4) as f32 } else { 0.0 };
-                    if needs_pg {
-                        let pw_12 = pw * 4096.0;
-                        if (idx_cur as f64) < pw_12 {
-                            val_cur = 0.0;
-                        }
-                        if (idx_mid as f64) < pw_12 {
-                            val_mid = 0.0;
-                        }
-                    }
-                    dac_12 = 0.5 * (val_mid + val_cur);
-                }
-
-                if m_noise {
-                    let n_idx = (noise_acc as usize) & 0xFFFF;
-                    dac_12 = self.noise_lut[n_idx];
-                }
-
-                let mut val = if test {
-                    0.0f32
-                } else {
-                    (dac_12 - 2047.5) / 2047.5
-                };
-
-                if voices_mode >= 2 && frame_pw.is_some() {
-                    ph2 = (ph2 + (eff_hz * 1.0028) / sr_f) % 1.0;
-                    let pw2 = (1.0 - pw).clamp(0.10, 0.90);
-                    let v2 = if ph2 >= pw2 { 0.55f32 } else { -0.55f32 };
-                    if voices_mode >= 3 {
-                        ph3 = (ph3 + (eff_hz * 0.9975) / sr_f) % 1.0;
-                        let v3 = (((1.0 - 2.0 * (ph3 - 0.5).abs()) * 2.0 - 1.0) as f32) * 0.45;
-                        val = 0.60 * val + 0.25 * v2 + 0.15 * v3;
-                    } else {
-                        val = 0.70 * val + 0.30 * v2;
-                    }
-                }
-                out[sample_idx] = val;
-            }
-            idx = n_end;
-        }
-        out
     }
 
     pub fn apply_filter_to_dry(
@@ -1268,27 +958,20 @@ impl FastGt2SidRenderer {
             _ => false,
         };
 
-        let filtered = if voice_is_filtered {
-            let (frame_fc_hz, frame_res, frame_fmode) = self.compute_filter_frames(section_filter, n_frames);
-            self.apply_time_varying_sid_filter(dry_out, &frame_fc_hz, &frame_res, &frame_fmode)
+        let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
+            self.compute_filter_frames_raw(section_filter, n_frames)
         } else {
-            dry_out.to_vec()
+            (vec![0xFF; 1], vec![0; 1], vec![0x90; 1])
         };
+        let mut out = self.apply_resid_fp_filter(
+            dry_out,
+            voice_is_filtered,
+            &frame_cut,
+            &frame_res,
+            &frame_fmode,
+        );
 
-        // Always-on 16 Hz output coupling-capacitor DC blocker
-        let n = filtered.len();
-        let mut out = vec![0.0f32; n];
-        let b0 = self.dc_b[0];
-        let b1 = self.dc_b[1];
-        let a1 = self.dc_a[1];
-        let mut z = 0.0f64;
-        for i in 0..n {
-            let x = filtered[i] as f64;
-            let y = b0 * x + z;
-            z = b1 * x - a1 * y;
-            out[i] = y as f32;
-        }
-
+        let n = out.len();
         let spf = self.samples_per_frame;
         if trim_test_f0 && has_test_f0 && n > spf {
             out.copy_within(spf..n, 0);
@@ -1382,8 +1065,8 @@ impl FastGt2SidRenderer {
         }
 
         let mut frame_ctrl = vec![0u8; n_frames];
-        let mut frame_hz = vec![220.0f32; n_frames];
-        let mut frame_pw = vec![0.5f32; n_frames];
+        let mut frame_freq = vec![gt2_note_to_freq_word(48); n_frames];
+        let mut frame_pw = vec![0x0800u16; n_frames];
         let mut frame_ad = vec![0u8; n_frames];
         let mut frame_sr = vec![0u8; n_frames];
 
@@ -1442,7 +1125,7 @@ impl FastGt2SidRenderer {
                     c_wt_ptr = 1;
                     c_wavetime = 0;
                     c_vibdelay = genome.vibdelay;
-                    vib_cmp = (genome.vib_cmp & 0xFE).max(2);
+                    vib_cmp = genome.vib_cmp & 0x7F;
                     vib_shift = genome.vib_shift.clamp(2, 7);
                     c_has_stbl = c_vibdelay > 0 || genome.has_vib != 0;
                     c_vibtime = 0;
@@ -1486,9 +1169,8 @@ impl FastGt2SidRenderer {
                             c_wave = firstwave;
                         }
                         frame_ctrl[f] = c_wave & c_gate;
-                        frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
-                            .clamp(20.0, self.sr as f64 * 0.45) as f32;
-                        frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+                        frame_freq[f] = (c_freq & 0xFFFF) as u16;
+                        frame_pw[f] = (c_pulse & 0x0FFF) as u16;
                         frame_ad[f] = c_ad;
                         frame_sr[f] = c_sr;
                         continue;
@@ -1504,9 +1186,8 @@ impl FastGt2SidRenderer {
                             c_sr = 0x00;
                         }
                         frame_ctrl[f] = c_wave & c_gate;
-                        frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
-                            .clamp(20.0, self.sr as f64 * 0.45) as f32;
-                        frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+                        frame_freq[f] = (c_freq & 0xFFFF) as u16;
+                        frame_pw[f] = (c_pulse & 0x0FFF) as u16;
                         frame_ad[f] = c_ad;
                         frame_sr[f] = c_sr;
                         continue;
@@ -1526,8 +1207,12 @@ impl FastGt2SidRenderer {
                             c_porta_speed = note_b as i32;
                         } else if cmd_num == 0x02 {
                             c_porta_speed = -(note_b as i32);
+                        } else if cmd_num == 0x05 {
+                            c_ad = note_b;
                         } else if cmd_num == 0x06 {
                             c_sr = note_b;
+                        } else if cmd_num == 0x07 {
+                            c_wave = note_b;
                         }
                         c_wt_ptr += 1;
                         if c_wt_ptr > wt_len {
@@ -1565,13 +1250,13 @@ impl FastGt2SidRenderer {
                     if c_porta_speed != 0 {
                         c_freq = (c_freq + c_porta_speed).clamp(0, 0xFFFF);
                     } else if c_has_stbl {
-                        if c_vibdelay > 0 {
+                        if c_vibdelay > 1 {
                             c_vibdelay -= 1;
                         } else {
                             let next_ln = (c_lastnote + 1).min(95);
-                            let speed = ((gt2_note_to_freq_word(next_ln) as i32
+                            let speed = (gt2_note_to_freq_word(next_ln) as i32
                                 - gt2_note_to_freq_word(c_lastnote) as i32)
-                                >> vib_shift) as i32;
+                                >> vib_shift;
                             if c_vibtime < 0x80 && c_vibtime > vib_cmp {
                                 c_vibtime ^= 0xFF;
                             }
@@ -1613,29 +1298,25 @@ impl FastGt2SidRenderer {
             }
 
             frame_ctrl[f] = c_wave & c_gate;
-            frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
-                .clamp(20.0, self.sr as f64 * 0.45) as f32;
-            frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+            frame_freq[f] = (c_freq & 0xFFFF) as u16;
+            frame_pw[f] = (c_pulse & 0x0FFF) as u16;
             frame_ad[f] = c_ad;
             frame_sr[f] = c_sr;
         }
 
-        let osc_out = self.synthesize_oscillator_from_frames(
+        let (mut dry_full, _) = self.synthesize_resid_fp_dry_from_frames(
             &frame_ctrl,
-            &frame_hz,
-            Some(&frame_pw),
+            &frame_freq,
+            &frame_pw,
+            &frame_ad,
+            &frame_sr,
             n_samples,
             spf,
             1,
             c_rm_ratio,
         );
-        let env = self.simulate_sid_adsr_frames(&frame_ctrl, &frame_sr, &frame_ad, n_samples);
-        let mut dry_out = vec![0.0f32; n_samp_req];
-        let copy_n = n_samples.min(n_samp_req);
-        for i in 0..copy_n {
-            dry_out[i] = osc_out[i] * env[i];
-        }
-        dry_out
+        dry_full.resize(n_samp_req, 0.0);
+        dry_full
     }
 
     pub fn synthesize_genome(

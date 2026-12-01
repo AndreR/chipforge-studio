@@ -1,0 +1,166 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Views.TracksView"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <ContainerQuery Name="tracksRoot" Query="max-width:1080">
+      <Style Selector="Border.tracksInspector">
+        <Setter Property="Width" Value="240" />
+      </Style>
+    </ContainerQuery>
+  </UserControl.Styles>
+
+  <Grid Container.Name="tracksRoot" Container.Sizing="Width" ColumnDefinitions="*,Auto" Margin="16,14" ColumnSpacing="14">
+
+    <!-- Left: Track Channel Strips -->
+    <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*" RowSpacing="10">
+      <DockPanel Grid.Row="0">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock Classes="title" Text="{l:T WsTracks}" />
+          <TextBlock Classes="mono muted" Text="{Binding Tracks.Summary}" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+          <Button Classes="dense" Content="{l:T EnableAllTracks}" Click="OnEnableAllClick" IsVisible="{Binding Tracks.HasTracks}" />
+          <Button Classes="dense" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" />
+        </StackPanel>
+      </DockPanel>
+
+      <!-- Empty state -->
+      <Border Grid.Row="2" Classes="card" Padding="24" IsVisible="{Binding !Tracks.HasTracks}" VerticalAlignment="Top">
+        <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="420">
+          <PathIcon Classes="lg" Data="{StaticResource IconTracks}" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+          <TextBlock Classes="hint" Text="{l:T NoMidiLoadedHint}" TextAlignment="Center" />
+          <Button Classes="primary" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Column header + strip list (SharedSizeGroup guarantees aligned columns, never clipped) -->
+      <Grid Grid.Row="1" IsVisible="{Binding Tracks.HasTracks}" Grid.IsSharedSizeScope="True">
+        <Grid ColumnDefinitions="6,74,56,165,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
+          <TextBlock Grid.Column="1" Classes="section" Text="{l:T ColTrack}" />
+          <TextBlock Grid.Column="2" Classes="section" Text="{l:T ColMs}" />
+          <TextBlock Grid.Column="3" Classes="section" Text="{l:T ColDetails}" />
+          <TextBlock Grid.Column="4" Classes="section" Text="{l:T ColInstrument}" />
+          <TextBlock Grid.Column="5" Classes="section" Text="{l:T ColAudition}" HorizontalAlignment="Center" />
+          <TextBlock Grid.Column="6" Classes="section" Text="{l:T ColRole}" />
+        </Grid>
+      </Grid>
+
+      <ScrollViewer Grid.Row="2" IsVisible="{Binding Tracks.HasTracks}" Padding="0,0,4,0">
+        <ItemsControl ItemsSource="{Binding Tracks.Tracks}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="5" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:TrackVm">
+              <Border Classes="strip" Classes.disabled="{Binding IsMuted}">
+                <Grid ColumnDefinitions="6,74,56,165,*,36,136" ColumnSpacing="8">
+                  <!-- Track color stripe -->
+                  <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
+
+                  <!-- Track index & percussion badge -->
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" FontSize="12" Text="{Binding Name}" VerticalAlignment="Center" />
+                    <Border Classes="badge accent" Padding="4,0" IsVisible="{Binding IsPercussion}">
+                      <TextBlock FontSize="9.5" FontWeight="SemiBold" Text="DR" Foreground="{DynamicResource AccentBrush}" />
+                    </Border>
+                  </StackPanel>
+
+                  <!-- DAW Mute / Solo -->
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <ToggleButton Classes="ms mute" Content="M" IsChecked="{Binding IsMuted}" ToolTip.Tip="{l:T MuteTrackTip}" />
+                    <ToggleButton Classes="ms solo" Content="S" IsChecked="{Binding IsSolo}" ToolTip.Tip="{l:T SoloTrackTip}" />
+                  </StackPanel>
+
+                  <!-- Notes count + visual pitch RangeBar -->
+                  <StackPanel Grid.Column="3" Spacing="3" VerticalAlignment="Center">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Left" Classes="mono muted" FontSize="10.5" Text="{Binding NotesText}" />
+                      <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Text="{Binding RangeText}" HorizontalAlignment="Right" />
+                    </DockPanel>
+                    <c:RangeBar Low="{Binding Low}" High="{Binding High}" BarBrush="{Binding ColorBrush}" Height="8" />
+                  </StackPanel>
+
+                  <!-- GM instrument override -->
+                  <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                            ItemsSource="{Binding GmItems}" SelectedIndex="{Binding ProgramIndex}" />
+
+                  <!-- Single-track audition -->
+                  <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center" HorizontalAlignment="Center"
+                          Click="OnAuditionTrackClick" Tag="{Binding}" ToolTip.Tip="{l:T AuditionTrackTip}">
+                    <Panel>
+                      <PathIcon Classes="sm" Data="{StaticResource IconPlay}" IsVisible="{Binding !IsAuditioning}" />
+                      <PathIcon Classes="sm" Data="{StaticResource IconStop}" Foreground="{DynamicResource AccentBrush}" IsVisible="{Binding IsAuditioning}" />
+                    </Panel>
+                  </Button>
+
+                  <!-- Role override -->
+                  <ComboBox Grid.Column="6" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                            ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Tracks.RoleNames}"
+                            SelectedIndex="{Binding RoleIndex}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Grid>
+
+    <!-- Right: Audio & Voice Allocation Inspector -->
+    <Border Grid.Column="1" Classes="card tracksInspector" Width="280" VerticalAlignment="Top">
+      <Grid RowDefinitions="Auto,*">
+        <Border Classes="cardHeader">
+          <TextBlock Classes="section" Text="{l:T SectionAudioMix}" />
+        </Border>
+        <StackPanel Grid.Row="1" Spacing="10" Margin="12">
+          <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="{l:T VoiceAlloc}" />
+            <ComboBox HorizontalAlignment="Stretch" SelectedIndex="{Binding Session.VoiceAllocIndex}">
+              <ComboBoxItem Content="auto" />
+              <ComboBoxItem Content="fixed" />
+              <ComboBoxItem Content="poly" />
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="{l:T Reverb}" />
+            <Border Classes="segGroup" HorizontalAlignment="Stretch">
+              <UniformGrid Columns="3">
+                <RadioButton Classes="seg" GroupName="trkRev" Content="Auto"
+                             IsChecked="{Binding Session.ReverbIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                <RadioButton Classes="seg" GroupName="trkRev" Content="{l:T StateOn}"
+                             IsChecked="{Binding Session.ReverbIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                <RadioButton Classes="seg" GroupName="trkRev" Content="{l:T StateOff}"
+                             IsChecked="{Binding Session.ReverbIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+              </UniformGrid>
+            </Border>
+          </StackPanel>
+
+          <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="{l:T AudibilityMode}" />
+            <Border Classes="segGroup" HorizontalAlignment="Stretch">
+              <UniformGrid Columns="2">
+                <RadioButton Classes="seg" GroupName="trkAud" Content="conservative"
+                             IsChecked="{Binding Session.AudibilityIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                <RadioButton Classes="seg" GroupName="trkAud" Content="relaxed"
+                             IsChecked="{Binding Session.AudibilityIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+              </UniformGrid>
+            </Border>
+          </StackPanel>
+
+          <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="{l:T TempoOverride}" />
+            <TextBox Classes="mono" Text="{Binding Session.TempoText}" PlaceholderText="Auto" />
+          </StackPanel>
+
+          <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

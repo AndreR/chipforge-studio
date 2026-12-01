@@ -1,7 +1,9 @@
 pub mod audio_player;
 pub mod autotune;
 pub mod drums;
+pub mod live_synth;
 pub mod loss;
+pub mod resid_fp;
 pub mod sf2_synth;
 pub mod sid_model;
 
@@ -67,39 +69,47 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_preview(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_live_note_on(
+    note: *const SidPreviewNote,
+    is_6581: u8,
+    multispeed: i32,
+    auto_release_sec: f32,
+) {
+    if note.is_null() {
+        return;
+    }
+    audio_player::live_note_on(&*note, is_6581 != 0, multispeed, auto_release_sec);
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_live_note_off(pitch: i32) {
+    audio_player::live_note_off(pitch);
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_live_all_notes_off() {
+    audio_player::live_all_notes_off();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn midi2sid_audio_load_sid_audition(
     note: *const SidPreviewNote,
-    sample_rate: u32,
+    _sample_rate: u32,
     is_6581: u8,
     multispeed: i32,
 ) -> usize {
     if note.is_null() {
-        return load_pcm_buffer(Vec::new(), sample_rate.max(22050));
+        audio_player::live_all_notes_off();
+        return 0;
     }
-    let sr = sample_rate.max(22050);
-    let mut n = *note;
-    n.start_sec = 0.0;
-    n.dur_sec = 4.0;
-    n.genome.max_gate_sec = 6.0;
-    let pcm = render_sid_preview_pcm(&[n], sr, is_6581 != 0, multispeed);
-    let total_frames = load_pcm_buffer(pcm, sr);
-    let rel_start = ((4.0_f64 * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
-    let has_sustain = (n.genome.sr >> 4) > 0;
-    if has_sustain && total_frames > rel_start + (sr as usize / 50) {
-        let sus_start = (1.0 * sr as f64).round() as usize;
-        let sus_end = (3.4 * sr as f64).round() as usize;
-        audio_player::configure_audition_sustain_release(sus_start, sus_end, rel_start);
-    } else if total_frames > rel_start + (sr as usize / 50) {
-        audio_player::configure_audition_sustain_release(0, 0, rel_start);
-    } else {
-        audio_player::configure_audition_sustain_release(0, 0, 0);
-    }
-    total_frames
+    let n = *note;
+    audio_player::live_note_on(&n, is_6581 != 0, multispeed, 0.0);
+    1
 }
 
 #[no_mangle]
 pub extern "C" fn midi2sid_audio_release_audition() {
-    audio_player::trigger_audition_release();
+    audio_player::live_all_notes_off();
 }
 
 #[no_mangle]
@@ -645,7 +655,9 @@ mod tests {
                 assert!(!wav.is_empty());
                 assert!(wav.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
                 let rms = (wav.iter().map(|v| v * v).sum::<f32>() / wav.len() as f32).sqrt();
-                assert!(rms > 0.02, "wave 0x{wave:02X} produced near-silent RMS {rms}");
+                // Real MOS 6581 PST (0x71) is physically very quiet (~0.01-0.02 RMS in reSID-fp)
+                let min_rms = if is_6581 && wave == 0x71 { 0.004 } else { 0.02 };
+                assert!(rms > min_rms, "wave 0x{wave:02X} (6581={is_6581}) produced near-silent RMS {rms}");
             }
         }
     }

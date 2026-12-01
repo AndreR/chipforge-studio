@@ -1,0 +1,94 @@
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Midi2Sid.Gui.Controls;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Views;
+
+/// <summary>Strophes overview timeline + lead/accompaniment slot arranger.</summary>
+public partial class ArrangementView : UserControl
+{
+    public ArrangementView()
+    {
+        InitializeComponent();
+        LeadOctaveStepper.Formatter = ValueStepper.OctaveFormatter;
+    }
+
+    private MainViewModel? Vm => DataContext as MainViewModel;
+
+    private void OnOctaveStepperLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ValueStepper stepper)
+            stepper.Formatter = ValueStepper.OctaveFormatter;
+    }
+
+    private async void OnOpenMidiClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.Actions.OpenMidiAsync();
+    }
+
+    private void OnSelectStropheClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: StropheVm st })
+            Vm.Arrangement.Selected = st;
+    }
+
+    private async void OnPlayStropheClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (Vm is not null && sender is Button { Tag: StropheVm st })
+        {
+            Vm.Arrangement.Selected = st;
+            await Vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: false);
+        }
+    }
+
+    private async void OnLoopStropheClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (Vm is not null && sender is Button { Tag: StropheVm st })
+        {
+            Vm.Arrangement.Selected = st;
+            await Vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: true);
+        }
+    }
+
+    private void OnAddStropheClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.AddStrophe();
+    private void OnDuplicateStropheClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.DuplicateSelectedStrophe();
+    private void OnMoveLeftClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.MoveSelectedStrophe(-1);
+    private void OnMoveRightClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.MoveSelectedStrophe(1);
+    private void OnDeleteStropheClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.DeleteSelectedStrophe();
+    private void OnRegenerateClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.RegenerateAutoPlan();
+    private void OnAddSlotClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.AddSlot();
+    private void OnCreateInstClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.CreateInstrumentAndEdit();
+
+    private void OnPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: string preset })
+            Vm.Arrangement.ApplyStrophePreset(preset);
+    }
+
+    private async void OnAuditionTrackClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: TrackVm track })
+            await Vm.Preview.ToggleTrackAuditionAsync(track.TrackIndex);
+    }
+
+    private void OnEditLeadInstClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm?.Arrangement.Selected is { } sel)
+            Vm.Arrangement.RequestEditInstrument(sel.Entry.LeadSidInstrumentId);
+    }
+
+    private void OnEditSlotInstClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: SlotVm slot })
+            Vm.Arrangement.RequestEditInstrument(slot.Slot.SidInstrumentId);
+    }
+
+    private void OnRemoveSlotClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: SlotVm slot })
+            Vm.Arrangement.RemoveSlot(slot);
+    }
+}

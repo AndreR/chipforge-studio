@@ -1,0 +1,489 @@
+using System;
+using System.Collections.Generic;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Midi2Sid.Core;
+
+namespace Midi2Sid.Gui.Controls;
+
+/// <summary>
+/// Multi-voice oscilloscope dock: per-voice reconstructed waveforms grouped per SID chip
+/// (or T1..Tn tracks in MIDI mode), a real MASTER scope, a compact piano roll and a spectrum.
+/// Call <see cref="Update"/> ~30×/s. Traces are drawn with direct Skia (phosphor glow).
+/// </summary>
+public partial class VoiceScopeStrip : WidgetBase
+{
+    /// <summary>Default trace palette (matches Trace1..Trace9 tokens).</summary>
+    public static readonly IReadOnlyList<Color> DefaultTraceColors =
+    [
+        Color.Parse("#3DD6C6"), Color.Parse("#FF7A90"), Color.Parse("#B6E35A"),
+        Color.Parse("#8F8CFF"), Color.Parse("#FFB25B"), Color.Parse("#5CC8FF"),
+        Color.Parse("#F07CE8"), Color.Parse("#7BE0A0"), Color.Parse("#FFD866"),
+    ];
+
+    private const int SampleCount = 128;
+    private const double RollWindowSec = 4.0, RollPlayheadFrac = 0.30, ReleaseSec = 0.15;
+
+    /// <summary>Per-voice trace colors (index = voice); null = <see cref="DefaultTraceColors"/>.</summary>
+    [GeneratedStyledProperty]
+    public partial IReadOnlyList<Color>? TraceColors { get; set; }
+
+    /// <summary>Strip background (ScopeBgColor).</summary>
+    public static readonly StyledProperty<Color> ScopeBackgroundProperty =
+        AvaloniaProperty.Register<VoiceScopeStrip, Color>(nameof(ScopeBackground), Color.Parse("#0A0C10"));
+
+    /// <inheritdoc cref="ScopeBackgroundProperty"/>
+    public Color ScopeBackground
+    {
+        get => GetValue(ScopeBackgroundProperty);
+        set => SetValue(ScopeBackgroundProperty, value);
+    }
+
+    /// <summary>Grid line color (ScopeGridColor).</summary>
+    public static readonly StyledProperty<Color> GridColorProperty =
+        AvaloniaProperty.Register<VoiceScopeStrip, Color>(nameof(GridColor), Color.Parse("#1A1F28"));
+
+    /// <inheritdoc cref="GridColorProperty"/>
+    public Color GridColor
+    {
+        get => GetValue(GridColorProperty);
+        set => SetValue(GridColorProperty, value);
+    }
+
+    /// <summary>Cell frame / centre line color (ScopeLineColor).</summary>
+    public static readonly StyledProperty<Color> FrameColorProperty =
+        AvaloniaProperty.Register<VoiceScopeStrip, Color>(nameof(FrameColor), Color.Parse("#262D38"));
+
+    /// <inheritdoc cref="FrameColorProperty"/>
+    public Color FrameColor
+    {
+        get => GetValue(FrameColorProperty);
+        set => SetValue(FrameColorProperty, value);
+    }
+
+    /// <summary>MASTER trace color (LcdTextColor).</summary>
+    public static readonly StyledProperty<Color> MasterColorProperty =
+        AvaloniaProperty.Register<VoiceScopeStrip, Color>(nameof(MasterColor), Color.Parse("#FFB257"));
+
+    /// <inheritdoc cref="MasterColorProperty"/>
+    public Color MasterColor
+    {
+        get => GetValue(MasterColorProperty);
+        set => SetValue(MasterColorProperty, value);
+    }
+
+    /// <summary>Playhead / highlight color (AccentColor).</summary>
+    public static readonly StyledProperty<Color> PlayheadColorProperty =
+        AvaloniaProperty.Register<VoiceScopeStrip, Color>(nameof(PlayheadColor), Color.Parse("#FF9F2E"));
+
+    /// <inheritdoc cref="PlayheadColorProperty"/>
+    public Color PlayheadColor
+    {
+        get => GetValue(PlayheadColorProperty);
+        set => SetValue(PlayheadColorProperty, value);
+    }
+
+    /// <summary>Brush for the "M" muted badge (MuteBrush).</summary>
+    [GeneratedStyledProperty]
+    public partial IBrush? MuteBrush { get; set; }
+
+    /// <summary>Show the piano roll (when width permits).</summary>
+    [GeneratedStyledProperty(DefaultValue = true)]
+    public partial bool ShowRoll { get; set; }
+
+    /// <summary>Show the spectrum (when width permits).</summary>
+    [GeneratedStyledProperty(DefaultValue = true)]
+    public partial bool ShowSpectrum { get; set; }
+
+    private static readonly IImmutableSolidColorBrush FallbackMute = new ImmutableSolidColorBrush(Color.Parse("#E8C547"));
+    private static readonly IImmutableSolidColorBrush OnBadge = new ImmutableSolidColorBrush(Color.Parse("#14100A"));
+
+    // state from Update()
+    private double _t;
+    private int _voices = 3, _chips = 1;
+    private bool _sid = true;
+    private IReadOnlyList<PreviewNoteEvent> _timeline = [];
+    private IReadOnlySet<int>? _muted;
+    private VoiceState[] _voiceStates = [];
+    private float[] _master = new float[SampleCount];
+    private float[] _bins = new float[32];
+    private readonly float[] _scopeBuf = new float[128];
+    private readonly float[] _binBuf = new float[32];
+    private readonly float[] _smooth = new float[32];
+    private IReadOnlyList<PreviewNoteEvent>? _rangeFor;
+    private int _rangeCount, _pitchLo = 36, _pitchHi = 84;
+
+    private readonly record struct VoiceState(float[]? Samples, string Note, string Wave, float Led, bool Muted, bool Sounding);
+
+    static VoiceScopeStrip()
+    {
+        FontSizeProperty.OverrideDefaultValue<VoiceScopeStrip>(9.5);
+        ClipToBoundsProperty.OverrideDefaultValue<VoiceScopeStrip>(true);
+        AffectsRender<VoiceScopeStrip>(TraceColorsProperty, ScopeBackgroundProperty, GridColorProperty, FrameColorProperty,
+            MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty);
+    }
+
+    /// <inheritdoc />
+    protected override Size MeasureOverride(Size availableSize) => new(600, 120);
+
+    private Color TraceColor(int v)
+    {
+        var p = TraceColors is { Count: > 0 } tc ? tc : DefaultTraceColors;
+        return p[Math.Abs(v) % p.Count];
+    }
+
+    /// <summary>
+    /// Feeds a new frame. Pulls the mixed master scope/spectrum from <see cref="PreviewAudioService"/>
+    /// and reconstructs per-voice waveforms from the note timeline.
+    /// </summary>
+    public void Update(double currentSec, int voiceCount, int chipCount, IReadOnlyList<PreviewNoteEvent> timeline,
+        bool isSidMode, IReadOnlySet<int>? mutedVoices)
+    {
+        _t = currentSec;
+        _sid = isSidMode;
+        _chips = Math.Max(1, chipCount);
+        _voices = isSidMode
+            ? Math.Clamp(Math.Max(voiceCount, _chips * 3), 1, 9)
+            : Math.Clamp(voiceCount, 1, 9);
+        _timeline = timeline ?? [];
+        _muted = mutedVoices;
+
+        // Master scope + spectrum (fresh arrays → immutable snapshot for the render thread)
+        PreviewAudioService.GetScopeAndSpectrum(_scopeBuf, _binBuf);
+        var master = new float[_scopeBuf.Length];
+        Array.Copy(_scopeBuf, master, master.Length);
+        var bins = new float[_smooth.Length];
+        for (int i = 0; i < _smooth.Length; i++)
+        {
+            _smooth[i] = _smooth[i] * 0.55f + _binBuf[i] * 0.45f;
+            bins[i] = _smooth[i];
+        }
+        _master = master;
+        _bins = bins;
+
+        // Active/releasing note per voice (latest start wins)
+        var best = new PreviewNoteEvent?[_voices];
+        for (int i = 0; i < _timeline.Count; i++)
+        {
+            var ev = _timeline[i];
+            if (ev.VoiceIdx < 0 || ev.VoiceIdx >= _voices) continue;
+            if (ev.StartSec > currentSec || currentSec > ev.EndSec + ReleaseSec) continue;
+            var cur = best[ev.VoiceIdx];
+            if (cur is null || ev.StartSec > cur.StartSec) best[ev.VoiceIdx] = ev;
+        }
+
+        uint frameSeed = (uint)(currentSec * 30);
+        var states = new VoiceState[_voices];
+        for (int v = 0; v < _voices; v++)
+        {
+            bool muted = _muted?.Contains(v) == true;
+            if (best[v] is not { } ev)
+            {
+                states[v] = new VoiceState(null, "---", "", 0, muted, false);
+                continue;
+            }
+            double dt = currentSec - ev.StartSec;
+            double amp = Math.Min(1, dt / 0.010) * (1 - 0.25 * Math.Min(1, dt / 0.25));
+            bool sounding = currentSec <= ev.EndSec;
+            if (!sounding) amp *= Math.Max(0, 1 - (currentSec - ev.EndSec) / ReleaseSec);
+            double cycles = Math.Clamp(1 + (ev.Pitch - 36) * 7.0 / 48.0, 1, 8);
+            var samples = new float[SampleCount];
+            string tag;
+            if (isSidMode)
+            {
+                Synthesize(samples, ev.WaveMask, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
+                tag = FormatWave(ev.WaveMask);
+            }
+            else
+            {
+                bool isDrum = (ev.WaveMask & 0x80) != 0;
+                SynthesizeMidi(samples, ev.Prog, isDrum, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
+                tag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
+            }
+            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), tag, (float)amp, muted, sounding);
+        }
+        _voiceStates = states;
+        InvalidateVisual();
+    }
+
+    /// <summary>Generates an idealised SID waveform shape into <paramref name="dst"/>.</summary>
+    internal static void Synthesize(float[] dst, byte wave, double cycles, double amp, uint seed)
+    {
+        int bits = (wave >> 4) & 0x0F;
+        if (bits == 0) bits = 0x1; // unknown → triangle
+        bool noise = (bits & 0x8) != 0;
+        int tonal = bits & 0x7;
+        int n = dst.Length;
+        uint rng = seed | 1;
+        float held = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double ph = i / (double)(n - 1) * cycles;
+            ph -= Math.Floor(ph);
+            double tri = ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph;
+            double saw = 2 * ph - 1;
+            double pul = ph < 0.5 ? 1 : -1;
+            double val;
+            if (noise)
+            {
+                if ((i & 1) == 0)
+                {
+                    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                    held = (rng & 0xFFFF) / 32767.5f - 1f;
+                }
+                val = tonal == 0 ? held : held * 0.35;
+            }
+            else if (tonal is 1 or 2 or 4)
+            {
+                val = tonal == 1 ? tri : tonal == 2 ? saw : pul;
+            }
+            else
+            {
+                // combined waveforms ≈ bitwise AND of the unipolar components (quieter, gated shapes)
+                double u = 1;
+                if ((tonal & 1) != 0) u *= (tri + 1) / 2;
+                if ((tonal & 2) != 0) u *= (saw + 1) / 2;
+                if ((tonal & 4) != 0) u *= (pul + 1) / 2;
+                val = (2 * u - 1) * 0.8;
+            }
+            dst[i] = (float)(val * amp);
+        }
+    }
+
+    /// <summary>Generates a smooth harmonic waveform for GM MIDI tracks (distinct from raw SID shapes).</summary>
+    private static void SynthesizeMidi(float[] dst, int prog, bool isDrum, double cycles, double amp, uint seed)
+    {
+        int n = dst.Length;
+        if (isDrum)
+        {
+            uint rng = seed | 1;
+            for (int i = 0; i < n; i++)
+            {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                double env = Math.Exp(-i / (n * 0.35));
+                dst[i] = (float)((((rng & 0xFFFF) / 32767.5) - 1.0) * env * amp);
+            }
+            return;
+        }
+        // Subtle harmonic coloring by GM family: woodwinds/pads = pure sine, strings/brass/keys = warm overtones
+        int fam = Math.Clamp(prog, 0, 127) / 8;
+        double h2 = fam is 9 or 11 ? 0.08 : 0.28; // Flute/Pad very pure; Piano/Strings/Brass warmer
+        double h3 = fam is 7 or 8 ? 0.20 : 0.10;  // Brass/Reed slightly richer 3rd harmonic
+        double norm = 1.0 / (1.0 + h2 + h3);
+        for (int i = 0; i < n; i++)
+        {
+            double ang = (i / (double)(n - 1)) * cycles * Math.Tau;
+            double v = (Math.Sin(ang) + h2 * Math.Sin(2 * ang) + h3 * Math.Sin(3 * ang)) * norm;
+            dst[i] = (float)(v * amp);
+        }
+    }
+
+    private void UpdatePitchRange()
+    {
+        if (ReferenceEquals(_rangeFor, _timeline) && _rangeCount == _timeline.Count) return;
+        _rangeFor = _timeline;
+        _rangeCount = _timeline.Count;
+        int lo = 127, hi = 0;
+        for (int i = 0; i < _timeline.Count; i++)
+        {
+            int p = _timeline[i].Pitch;
+            if (p < lo) lo = p;
+            if (p > hi) hi = p;
+        }
+        if (lo > hi) { lo = 36; hi = 84; }
+        if (hi - lo < 24) { int mid = (lo + hi) / 2; lo = mid - 12; hi = mid + 12; }
+        _pitchLo = lo - 2;
+        _pitchHi = hi + 2;
+    }
+
+    /// <inheritdoc />
+    public override void Render(DrawingContext context)
+    {
+        double w = Bounds.Width, h = Bounds.Height;
+        if (w < 60 || h < 40) return;
+
+        const double pad = 6, gap = 4, groupGap = 10, headerH = 15;
+        double groupH = _sid ? 14 : 0;
+        int n = Math.Max(1, _voices);
+        int groups = _sid ? (n + 2) / 3 : 1;
+        double W = w - pad * 2;
+        double rollW = Math.Clamp(W * 0.2, 140, 320), specW = Math.Clamp(W * 0.12, 90, 200);
+        bool showRoll = ShowRoll, showSpec = ShowSpectrum;
+        double cellW;
+        while (true)
+        {
+            double avail = W - (showRoll ? rollW + gap : 0) - (showSpec ? specW + gap : 0) - groupGap;
+            double gaps = (n - 1) * gap + (groups - 1) * (groupGap - gap);
+            cellW = (avail - gaps) / (n + 1.4);
+            if (cellW < 72 && showRoll) { showRoll = false; continue; }
+            if (cellW < 72 && showSpec) { showSpec = false; continue; }
+            break;
+        }
+        cellW = Math.Max(20, cellW);
+        double top = pad + groupH, cellH = h - pad - top;
+
+        var cells = new List<ScopeCell>(n + 1);
+        var groupRects = new List<(Rect, string)>();
+        var states = _voiceStates;
+        double x = pad;
+        for (int v = 0; v < n; v++)
+        {
+            if (_sid && v > 0 && v % 3 == 0) x += groupGap - gap;
+            if (_sid && v % 3 == 0)
+            {
+                int inGroup = Math.Min(3, n - v);
+                groupRects.Add((new Rect(x, pad, inGroup * cellW + (inGroup - 1) * gap, groupH), $"SID {v / 3 + 1}"));
+            }
+            var fr = new Rect(x, top, cellW, cellH);
+            var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
+            cells.Add(new ScopeCell
+            {
+                Frame = fr,
+                Body = new Rect(fr.X + 1, fr.Y + headerH, fr.Width - 2, Math.Max(4, fr.Height - headerH - 2)),
+                Color = TraceColor(v),
+                Samples = st.Samples,
+                Led = st.Sounding ? 1f : st.Led * 0.5f,
+                LedPos = new Point(fr.X + 8, fr.Y + headerH / 2 + 0.5),
+                Muted = st.Muted,
+                Highlight = st.Sounding,
+            });
+            x += cellW + gap;
+        }
+        x += groupGap - gap;
+        var masterRect = new Rect(x, top, cellW * 1.4, cellH);
+        if (_sid) groupRects.Add((new Rect(x, pad, masterRect.Width, groupH), "OUT"));
+        cells.Add(new ScopeCell
+        {
+            Frame = masterRect,
+            Body = new Rect(masterRect.X + 1, masterRect.Y + headerH, masterRect.Width - 2, Math.Max(4, masterRect.Height - headerH - 2)),
+            Color = MasterColor,
+            Samples = _master,
+        });
+        x += masterRect.Width + gap;
+
+        Rect rollRect = default, specRect = default;
+        RollNote[]? roll = null;
+        double playX = 0;
+        if (showRoll)
+        {
+            rollRect = new Rect(x, top, rollW, cellH);
+            x += rollW + gap;
+            roll = BuildRoll(rollRect, out playX);
+        }
+        if (showSpec)
+            specRect = new Rect(x, top, Math.Max(20, w - pad - x), cellH);
+
+        var bg = ScopeBackground;
+        var frame = new ScopeFrame
+        {
+            Bounds = new Rect(0, 0, w, h),
+            Background = bg,
+            CellBackground = ScopeDrawOperation.Lerp(bg, Colors.White, 0.025),
+            Grid = GridColor,
+            Frame = FrameColor,
+            Accent = PlayheadColor,
+            Cells = cells.ToArray(),
+            Groups = groupRects.ToArray(),
+            RollRect = rollRect,
+            RollNotes = roll,
+            PlayheadX = playX,
+            SpecRect = specRect,
+            Bins = showSpec ? _bins : null,
+            SpecLow = TraceColor(5),
+            SpecHigh = TraceColor(1),
+        };
+        context.Custom(new ScopeDrawOperation(frame));
+
+        // Roll/spectrum frames (drawn as cells too for consistent look)
+        // ------------------------------------------------------------------ text overlay
+        var label = LabelFg;
+        var text = TextFg;
+        double fs = FontSize;
+        foreach (var (r, s) in groupRects)
+            context.DrawText(GetText(s, label, fs * 0.95, mono: true, bold: true), new Point(r.X + 2, r.Y - 1));
+
+        for (int v = 0; v < n; v++)
+        {
+            var c = cells[v];
+            var st = v < states.Length ? states[v] : default;
+            var fr = c.Frame;
+            double ty = fr.Y + 1.5;
+            string name = _sid ? $"V{v % 3 + 1}" : $"T{v + 1}";
+            IBrush nameBrush = st.Sounding && !c.Muted ? Brush(c.Color) : label;
+            var nameFt = GetText(name, nameBrush, fs, mono: true, bold: true);
+            context.DrawText(nameFt, new Point(fr.X + 14, ty));
+            double right = fr.Right - 4;
+            if (c.Muted)
+            {
+                var mft = GetText("M", OnBadge, fs * 0.9, mono: true, bold: true);
+                var br = new Rect(right - mft.Width - 4, ty + 0.5, mft.Width + 4, mft.Height - 1);
+                context.DrawRectangle(MuteBrush ?? FallbackMute, null, new RoundedRect(br, 2));
+                context.DrawText(mft, new Point(br.X + 2, ty));
+                right = br.X - 4;
+            }
+            if (st.Samples is not null)
+            {
+                var wft = GetText(st.Wave ?? "", label, fs * 0.9, mono: true);
+                if (right - wft.Width > fr.X + 14 + nameFt.Width + 4)
+                {
+                    context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                    right -= wft.Width + 5;
+                }
+                var noteFt = GetText(st.Note ?? "", c.Muted ? label : text, fs, mono: true, bold: true);
+                double nx = fr.X + 14 + nameFt.Width + 5;
+                if (nx + noteFt.Width <= right)
+                    context.DrawText(noteFt, new Point(nx, ty));
+            }
+        }
+        {
+            var mf = cells[n].Frame;
+            context.DrawText(GetText("MASTER", label, fs, mono: true, bold: true), new Point(mf.X + 6, mf.Y + 1.5));
+        }
+        if (showRoll)
+        {
+            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(rollRect.Deflate(0.5), 4));
+            context.DrawText(GetText("ROLL", label, fs, mono: true, bold: true), new Point(rollRect.X + 6, rollRect.Y + 1.5));
+        }
+        if (showSpec)
+        {
+            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 4));
+            context.DrawText(GetText("SPECTRUM", label, fs, mono: true, bold: true), new Point(specRect.X + 6, specRect.Y + 1.5));
+        }
+    }
+
+    private RollNote[] BuildRoll(Rect r, out double playX)
+    {
+        UpdatePitchRange();
+        double tMin = _t - RollWindowSec * RollPlayheadFrac, tMax = tMin + RollWindowSec;
+        playX = r.X + r.Width * RollPlayheadFrac;
+        double top = r.Y + 17, bottom = r.Bottom - 4;
+        double span = Math.Max(1, _pitchHi - _pitchLo);
+        var list = new List<RollNote>();
+        for (int i = 0; i < _timeline.Count; i++)
+        {
+            var ev = _timeline[i];
+            if (ev.EndSec < tMin || ev.StartSec > tMax) continue;
+            double x0 = r.X + (ev.StartSec - tMin) / RollWindowSec * r.Width;
+            double x1 = r.X + (ev.EndSec - tMin) / RollWindowSec * r.Width;
+            double y = bottom - Math.Clamp((ev.Pitch - _pitchLo) / span, 0, 1) * (bottom - top);
+            bool muted = _muted?.Contains(ev.VoiceIdx) == true;
+            var col = TraceColor(ev.VoiceIdx);
+            if (muted) col = WithAlpha(col, 0.3);
+            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted));
+        }
+        return list.ToArray();
+    }
+
+    private readonly Dictionary<Color, IBrush> _brushes = new();
+
+    private IBrush Brush(Color c)
+    {
+        if (!_brushes.TryGetValue(c, out var b))
+        {
+            if (_brushes.Count > 64) _brushes.Clear();
+            _brushes[c] = b = new ImmutableSolidColorBrush(c);
+        }
+        return b;
+    }
+}

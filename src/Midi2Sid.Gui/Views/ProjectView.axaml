@@ -1,0 +1,403 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:svc="using:Midi2Sid.Gui.Services"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Views.ProjectView"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button.presetCard">
+      <Setter Property="Background" Value="{DynamicResource BgCardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="MinHeight" Value="48" />
+    </Style>
+    <Style Selector="Button.presetCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+    </Style>
+    <Style Selector="Button.presetCard.active">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="Border.statTile">
+      <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="MinWidth" Value="90" />
+    </Style>
+  </UserControl.Styles>
+
+  <ScrollViewer Padding="16,14">
+    <StackPanel Spacing="14" MaxWidth="1480" HorizontalAlignment="Stretch">
+
+      <!-- Workspace title + preset strip -->
+      <StackPanel Spacing="8">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <TextBlock Classes="title" Text="{l:T WsProject}" />
+            <TextBlock Classes="muted" Text="{l:T DropHint}" />
+          </StackPanel>
+          <Border DockPanel.Dock="Right" Name="CustomPresetBadge" Classes="badge" IsVisible="False" HorizontalAlignment="Right">
+            <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetCustom}" />
+          </Border>
+        </DockPanel>
+
+        <FlexPanel Wrap="Wrap" ColumnSpacing="8" RowSpacing="8">
+          <Button Name="PresetStdBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetStdClick">
+            <StackPanel Spacing="2">
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetStandard1Sid}" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetStandardDesc}" />
+            </StackPanel>
+          </Button>
+          <Button Name="PresetMulti2Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti2Click">
+            <StackPanel Spacing="2">
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid2}" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti2Desc}" />
+            </StackPanel>
+          </Button>
+          <Button Name="PresetMulti3Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti3Click">
+            <StackPanel Spacing="2">
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid3}" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti3Desc}" />
+            </StackPanel>
+          </Button>
+          <Button Name="PresetRomBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetRomClick">
+            <StackPanel Spacing="2">
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetRomBudget}" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetRomDesc}" />
+            </StackPanel>
+          </Button>
+        </FlexPanel>
+      </StackPanel>
+
+      <!-- Responsive multi-column card grid (FlexPanel wraps 3 → 2 → 1) -->
+      <FlexPanel Wrap="Wrap" ColumnSpacing="12" RowSpacing="12" AlignItems="Stretch">
+
+        <!-- Card 1: Input & Output -->
+        <Border Classes="card" Flex.Grow="1.3" Flex.Basis="420">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionInputOutput}" />
+                <CheckBox DockPanel.Dock="Right" Classes="switch" HorizontalAlignment="Right"
+                          Content="{l:T Recursive}" IsChecked="{Binding Session.Recursive}"
+                          IsVisible="{Binding Session.IsBatch}" />
+              </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="10" Margin="12">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T MidiInputFolder}" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                  <TextBox Grid.Column="0" Text="{Binding Session.InputPath}" PlaceholderText="{l:T InputPlaceholder}" />
+                  <Button Grid.Column="1" Content="{l:T BrowseMidi}" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
+                  <Button Grid.Column="2" Content="{l:T BatchFolder}" Click="OnBrowseBatchClick" />
+                </Grid>
+              </StackPanel>
+
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T OutputSngPath}" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox Grid.Column="0" Text="{Binding Session.OutputPath}" PlaceholderText="{l:T SngPlaceholder}" />
+                  <Button Grid.Column="1" Name="BrowseOutputBtn" Content="{l:T Browse}" Click="OnBrowseOutputClick" />
+                </Grid>
+              </StackPanel>
+
+              <!-- Live MIDI summary tiles -->
+              <FlexPanel Wrap="Wrap" ColumnSpacing="6" RowSpacing="6" IsVisible="{Binding Session.HasMidi}">
+                <Border Classes="statTile" Flex.Grow="1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="muted" FontSize="9.5" Text="{l:T StatTracks}" />
+                    <TextBlock Classes="mono" FontSize="13" FontWeight="SemiBold" Text="{Binding Session.MidiStats.Tracks}" />
+                  </StackPanel>
+                </Border>
+                <Border Classes="statTile" Flex.Grow="1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="muted" FontSize="9.5" Text="{l:T StatNotes}" />
+                    <TextBlock Classes="mono" FontSize="13" FontWeight="SemiBold" Text="{Binding Session.MidiStats.Notes}" />
+                  </StackPanel>
+                </Border>
+                <Border Classes="statTile" Flex.Grow="1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="muted" FontSize="9.5" Text="BPM" />
+                    <TextBlock Classes="mono" FontSize="13" FontWeight="SemiBold" Text="{Binding Session.MidiStats.BpmText}" />
+                  </StackPanel>
+                </Border>
+                <Border Classes="statTile" Flex.Grow="1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="muted" FontSize="9.5" Text="{l:T StatMeter}" />
+                    <TextBlock Classes="mono" FontSize="13" FontWeight="SemiBold" Text="{Binding Session.MidiStats.TimeSigText}" />
+                  </StackPanel>
+                </Border>
+                <Border Classes="statTile" Flex.Grow="1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Classes="muted" FontSize="9.5" Text="{l:T StatDuration}" />
+                    <TextBlock Classes="mono" FontSize="13" FontWeight="SemiBold" Text="{Binding Session.MidiStats.DurationText}" />
+                  </StackPanel>
+                </Border>
+              </FlexPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Card 2: SID Hardware -->
+        <Border Classes="card" Flex.Grow="1.2" Flex.Basis="380">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionHardware}" />
+                <TextBlock DockPanel.Dock="Right" Classes="value" Text="{Binding Session.HardwareSummary}" HorizontalAlignment="Right" />
+              </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="10" Margin="12">
+              <!-- Row 1: Chip count & TV standard -->
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T NumSids}" />
+                  <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="3">
+                      <RadioButton Classes="seg" GroupName="projNumSids" Content="1"
+                                   IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="projNumSids" Content="2"
+                                   IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      <RadioButton Classes="seg" GroupName="projNumSids" Content="3"
+                                   IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                    </UniformGrid>
+                  </Border>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T VideoStandard}" />
+                  <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
+                      <RadioButton Classes="seg" GroupName="projTv" Content="PAL"
+                                   IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="projTv" Content="NTSC"
+                                   IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </UniformGrid>
+                  </Border>
+                </StackPanel>
+              </Grid>
+
+              <!-- Row 2: Unified SID chip slots (1..3 identical 8580/6581 toggles) -->
+              <FlexPanel Wrap="Wrap" ColumnSpacing="8" RowSpacing="8">
+                <Border Classes="inset" Padding="8,6" Flex.Grow="1" Flex.Basis="112">
+                  <StackPanel Spacing="5">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Left" Classes="label" FontWeight="SemiBold" Text="SID 1" />
+                      <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="$D400" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                      <UniformGrid Columns="2">
+                        <RadioButton Classes="seg" GroupName="projSid1" Content="8580"
+                                     IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                        <RadioButton Classes="seg" GroupName="projSid1" Content="6581"
+                                     IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      </UniformGrid>
+                    </Border>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="inset" Padding="8,6" Flex.Grow="1" Flex.Basis="112" IsVisible="{Binding Session.IsMultiSid}">
+                  <StackPanel Spacing="5">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Left" Classes="label" FontWeight="SemiBold" Text="SID 2" />
+                      <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="{Binding Session.Sid2Address}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                      <UniformGrid Columns="2">
+                        <RadioButton Classes="seg" GroupName="projSid2" Content="8580"
+                                     IsChecked="{Binding Session.Sid2ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                        <RadioButton Classes="seg" GroupName="projSid2" Content="6581"
+                                     IsChecked="{Binding Session.Sid2ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      </UniformGrid>
+                    </Border>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="inset" Padding="8,6" Flex.Grow="1" Flex.Basis="112" IsVisible="{Binding Session.IsTripleSid}">
+                  <StackPanel Spacing="5">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Left" Classes="label" FontWeight="SemiBold" Text="SID 3" />
+                      <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="$D440" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                      <UniformGrid Columns="2">
+                        <RadioButton Classes="seg" GroupName="projSid3" Content="8580"
+                                     IsChecked="{Binding Session.Sid3ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                        <RadioButton Classes="seg" GroupName="projSid3" Content="6581"
+                                     IsChecked="{Binding Session.Sid3ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      </UniformGrid>
+                    </Border>
+                  </StackPanel>
+                </Border>
+              </FlexPanel>
+
+              <!-- Row 3: Multi-SID address & stereo stage (only when ≥ 2 SIDs) -->
+              <Grid ColumnDefinitions="120,*" ColumnSpacing="10" IsVisible="{Binding Session.IsMultiSid}">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T Sid2Addr}" />
+                  <TextBox Classes="mono" Text="{Binding Session.Sid2Address}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T StereoStage}" />
+                  <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
+                      <RadioButton Classes="seg" GroupName="projStage" Content="orchestral"
+                                   IsChecked="{Binding Session.StereoStageIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="projStage" Content="spectral"
+                                   IsChecked="{Binding Session.StereoStageIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </UniformGrid>
+                  </Border>
+                </StackPanel>
+              </Grid>
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T Multispeed}" />
+                    <TextBlock DockPanel.Dock="Right" Classes="value" Text="{Binding Session.MultispeedLabel}" HorizontalAlignment="Right" />
+                  </DockPanel>
+                  <c:ValueStepper Name="MultispeedStepper" Minimum="0" Maximum="16" DefaultValue="1"
+                                  Value="{Binding Session.Multispeed}"
+                                  ToolTip.Tip="{l:T MultispeedTip}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T MaxRamBytes}" />
+                  <TextBox Classes="mono" Text="{Binding Session.MaxRamBytesText}" PlaceholderText="e.g. 5120" />
+                </StackPanel>
+              </Grid>
+
+              <WrapPanel Orientation="Horizontal" ItemSpacing="16" LineSpacing="6">
+                <CheckBox Classes="switch" Content="{l:T NoMasterVol}" IsChecked="{Binding Session.NoMasterVol}" />
+                <CheckBox Classes="switch" Content="{l:T QualityScore}" IsChecked="{Binding Session.Score}" />
+                <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}" />
+              </WrapPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Card 3: Song Metadata -->
+        <Border Classes="card" Flex.Grow="0.9" Flex.Basis="280">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <TextBlock Classes="section" Text="{l:T SectionMetadata}" />
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="10" Margin="12">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T SongTitle}" />
+                <TextBox MaxLength="31" Text="{Binding Session.SongTitle}" PlaceholderText="{l:T SongTitlePlaceholder}" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Author}" />
+                <TextBox MaxLength="31" Text="{Binding Session.Author}" PlaceholderText="{l:T AuthorPlaceholder}" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Copyright}" />
+                <TextBox MaxLength="31" Text="{Binding Session.Copyright}" PlaceholderText="{l:T CopyrightPlaceholder}" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+      </FlexPanel>
+
+      <!-- Conversion Results Panel (Score Breakdown + RAM Budget + RAM Advisor) -->
+      <Border Classes="card" IsVisible="{Binding Conversion.HasResult}">
+        <Grid RowDefinitions="Auto,*">
+          <Border Classes="cardHeader">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionResult}" />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock Classes="mono" FontSize="11.5" FontWeight="SemiBold" Text="{Binding Conversion.RamText}" />
+                <Border Classes="badge" Name="ResultScoreBadge" IsVisible="False">
+                  <TextBlock Name="ResultScoreText" Classes="mono" FontSize="11" FontWeight="SemiBold" />
+                </Border>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <StackPanel Grid.Row="1" Spacing="12" Margin="12">
+            <!-- Score Breakdown -->
+            <FlexPanel Name="ScoreBreakdownPanel" Wrap="Wrap" ColumnSpacing="14" RowSpacing="8" IsVisible="False">
+              <c:MeterBar Name="ScorePolyMeter" Flex.Grow="1" Flex.Basis="150" Maximum="30" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScorePoly}" />
+              <c:MeterBar Name="ScoreHarmMeter" Flex.Grow="1" Flex.Basis="150" Maximum="20" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreHarm}" />
+              <c:MeterBar Name="ScoreRhyMeter" Flex.Grow="1" Flex.Basis="150" Maximum="20" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreRhy}" />
+              <c:MeterBar Name="ScoreDurMeter" Flex.Grow="1" Flex.Basis="150" Maximum="15" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreDur}" />
+              <c:MeterBar Name="ScoreFootMeter" Flex.Grow="1" Flex.Basis="150" Maximum="15" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreFoot}" />
+            </FlexPanel>
+
+            <!-- RAM Budget Meter -->
+            <c:MeterBar Name="RamMeter" IsVisible="False" Warning="0.85" Critical="1.0" ShowThresholds="True" Text="RAM Budget" />
+
+            <!-- RAM Advisor -->
+            <Border Classes="inset" Padding="10,8" IsVisible="{Binding Conversion.ShowRamAdvisor}">
+              <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Classes="sm" Data="{StaticResource IconWarning}" Foreground="{DynamicResource WarnBrush}" />
+                  <TextBlock Classes="section" Text="{l:T RamAdvisorTitle}" Foreground="{DynamicResource WarnBrush}" />
+                </StackPanel>
+                <ItemsControl ItemsSource="{Binding Conversion.RamAdvices}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="svc:RamAdvice">
+                      <Button Classes="dense" Content="{Binding Title}" Click="OnRamAdviceClick" Tag="{Binding}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Batch Results Table -->
+      <Border Classes="card" IsVisible="{Binding Conversion.HasBatchResults}">
+        <Grid RowDefinitions="Auto,*">
+          <Border Classes="cardHeader">
+            <TextBlock Classes="section" Text="{l:T BatchResultsTitle}" />
+          </Border>
+          <StackPanel Grid.Row="1" Spacing="4" Margin="12">
+            <Grid ColumnDefinitions="*,80,100,90,110" Margin="8,0,8,4">
+              <TextBlock Grid.Column="0" Classes="muted" FontSize="10.5" Text="{l:T ColFile}" />
+              <TextBlock Grid.Column="1" Classes="muted" FontSize="10.5" Text="{l:T StatDuration}" HorizontalAlignment="Right" />
+              <TextBlock Grid.Column="2" Classes="muted" FontSize="10.5" Text="Reloc" HorizontalAlignment="Right" />
+              <TextBlock Grid.Column="3" Classes="muted" FontSize="10.5" Text="ZX02" HorizontalAlignment="Right" />
+              <TextBlock Grid.Column="4" Classes="muted" FontSize="10.5" Text="Score" HorizontalAlignment="Right" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Conversion.BatchResults}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="svc:BatchResultRow">
+                  <Button Classes="ghost" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          Padding="8,5" Click="OnBatchRowClick" Tag="{Binding}">
+                    <Grid ColumnDefinitions="*,80,100,90,110">
+                      <TextBlock Grid.Column="0" Classes="mono" FontSize="11.5" Text="{Binding FileName}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Grid.Column="1" Classes="mono muted" FontSize="11" Text="{Binding DurationText}" HorizontalAlignment="Right" />
+                      <TextBlock Grid.Column="2" Classes="mono" FontSize="11" Text="{Binding RelocText}" HorizontalAlignment="Right" />
+                      <TextBlock Grid.Column="3" Classes="mono muted" FontSize="11" Text="{Binding Zx02Text}" HorizontalAlignment="Right" />
+                      <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                        <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding ScoreText}"
+                                   Foreground="{Binding ScoreValue, Converter={x:Static l:Conv.ScoreBrush}}" />
+                        <TextBlock Classes="muted" FontSize="10.5" Text="{Binding TierText}" />
+                      </StackPanel>
+                    </Grid>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

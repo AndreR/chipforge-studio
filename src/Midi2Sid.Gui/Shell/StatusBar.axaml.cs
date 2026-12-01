@@ -1,0 +1,76 @@
+using System.ComponentModel;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Shell;
+
+/// <summary>Bottom 26 px status strip: conversion state, warn/error badges, score summary and CLI preview.</summary>
+public partial class StatusBar : UserControl
+{
+    private MainViewModel? _vm;
+
+    public StatusBar()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnDataContextChanged(System.EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_vm is not null)
+        {
+            _vm.Conversion.PropertyChanged -= OnChanged;
+            _vm.Log.PropertyChanged -= OnChanged;
+        }
+        _vm = DataContext as MainViewModel;
+        if (_vm is null) return;
+        _vm.Conversion.PropertyChanged += OnChanged;
+        _vm.Log.PropertyChanged += OnChanged;
+        Loc.Instance.PropertyChanged += (_, _) => Refresh();
+        Refresh();
+    }
+
+    private void OnChanged(object? sender, PropertyChangedEventArgs e) => Refresh();
+
+    private void Refresh()
+    {
+        if (_vm is null) return;
+        var c = _vm.Conversion;
+        var log = _vm.Log;
+
+        StatusLabel.Text = c.IsConverting
+            ? c.StatusText
+            : string.IsNullOrWhiteSpace(c.StatusText) ? Loc.Instance["StatusReady"] : c.StatusText;
+
+        StatusLed.Classes.Set("busy", c.IsConverting);
+        StatusLed.Classes.Set("error", !c.IsConverting && log.ErrorCount > 0);
+        StatusLed.Classes.Set("warn", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount > 0);
+        StatusLed.Classes.Set("ok", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount == 0);
+
+        if (c.LastScore is { } s)
+        {
+            ScorePillText.Text = $"Score {s.Total:F1} · {s.Tier}";
+            ScorePill.Classes.Set("ok", s.Total >= 88);
+            ScorePill.Classes.Set("accent", s.Total is >= 78 and < 88);
+            ScorePill.Classes.Set("warn", s.Total is >= 65 and < 78);
+            ScorePill.Classes.Set("error", s.Total < 65);
+            ScorePill.IsVisible = true;
+        }
+        else
+        {
+            ScorePill.IsVisible = false;
+        }
+    }
+
+    private void OnToggleConsoleClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null) _vm.ConsoleOpen = !_vm.ConsoleOpen;
+    }
+
+    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
+    }
+}

@@ -356,6 +356,8 @@ public sealed class StropheAccompanimentSlot
     public int? SidInstrumentId { get; set; }
     public int OctaveShift { get; set; }
     public double DynamicsScale { get; set; } = 1.0;
+    public double ActivityScale { get; set; } = 1.0;
+    public bool EnableOrnament { get; set; }
     public bool Muted { get; set; }
 
     public StropheAccompanimentSlot Clone() => new()
@@ -366,6 +368,8 @@ public sealed class StropheAccompanimentSlot
         SidInstrumentId = SidInstrumentId,
         OctaveShift = OctaveShift,
         DynamicsScale = DynamicsScale,
+        ActivityScale = ActivityScale,
+        EnableOrnament = EnableOrnament,
         Muted = Muted
     };
 }
@@ -377,6 +381,7 @@ public sealed class StrophePlanEntry
     public int? LeadSidInstrumentId { get; set; }
     public int LeadOctaveShift { get; set; }
     public double LeadDynamicsScale { get; set; } = 1.0;
+    public bool LeadMuted { get; set; }
     public bool EnableOrnament { get; set; } = true;
     public List<StropheAccompanimentSlot> AccompanimentSlots { get; set; } = [];
 
@@ -387,6 +392,7 @@ public sealed class StrophePlanEntry
         LeadSidInstrumentId = LeadSidInstrumentId,
         LeadOctaveShift = LeadOctaveShift,
         LeadDynamicsScale = LeadDynamicsScale,
+        LeadMuted = LeadMuted,
         EnableOrnament = EnableOrnament,
         AccompanimentSlots = AccompanimentSlots.Select(s => s.Clone()).ToList()
     };

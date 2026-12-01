@@ -1,0 +1,158 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Views.ToolsView"
+             x:DataType="vm:MainViewModel">
+  <ScrollViewer Padding="16,14">
+    <StackPanel Spacing="14" MaxWidth="1480" HorizontalAlignment="Stretch">
+
+      <TextBlock Classes="title" Text="{l:T WsTools}" />
+
+      <FlexPanel Wrap="Wrap" ColumnSpacing="12" RowSpacing="12" AlignItems="Stretch">
+
+        <!-- Card 1: Autotune & DSP -->
+        <Border Classes="card" Flex.Grow="1.2" Flex.Basis="420">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T TabAutotune}" />
+                <CheckBox DockPanel.Dock="Right" Classes="switch" HorizontalAlignment="Right"
+                          Content="{l:T Autotune}" IsChecked="{Binding Session.Autotune}" />
+              </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="12" Margin="12">
+              <TextBlock Classes="hint" Text="{l:T AutotuneHint}" />
+
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T SoundFontLabel}" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox Grid.Column="0" Text="{Binding Session.SoundFontPath}" PlaceholderText="{l:T SoundFontPlaceholder}" />
+                  <Button Grid.Column="1" Content="{l:T BrowseSf2}" Click="OnBrowseSf2Click" />
+                </Grid>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="*,180" ColumnSpacing="14">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T Brightness}" />
+                    <TextBlock DockPanel.Dock="Right" Classes="value"
+                               Text="{Binding Session.Brightness, Converter={x:Static l:Conv.Signed2}}" HorizontalAlignment="Right" />
+                  </DockPanel>
+                  <c:Fader Minimum="-1.0" Maximum="1.0" DefaultValue="0.0" Step="0.05" IsBipolar="True" ShowValue="False"
+                           Value="{Binding Session.Brightness}" Height="26" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T FilterRouting}" />
+                  <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="3">
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="auto"
+                                   IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="sep"
+                                   IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="all"
+                                   IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                    </UniformGrid>
+                  </Border>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Card 2: External Tools -->
+        <Border Classes="card" Flex.Grow="1.3" Flex.Basis="440">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionTools}" />
+                <TextBlock DockPanel.Dock="Right" Classes="muted" FontSize="10.5" Text="{l:T ToolsHint}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="8" Margin="12">
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+                <Border Grid.Column="0" Classes="led" Name="LedGt2Reloc" />
+                <TextBlock Grid.Column="1" Classes="label mono" Text="gt2reloc" />
+                <TextBox Grid.Column="2" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                <Button Grid.Column="3" Content="..." Click="OnBrowseGt2RelocClick" />
+              </Grid>
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+                <Border Grid.Column="0" Classes="led" Name="LedZx02" />
+                <TextBlock Grid.Column="1" Classes="label mono" Text="zx02" />
+                <TextBox Grid.Column="2" Text="{Binding Session.Zx02Path}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                <Button Grid.Column="3" Content="..." Click="OnBrowseZx02Click" />
+              </Grid>
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+                <Border Grid.Column="0" Classes="led" Name="LedVsid" />
+                <TextBlock Grid.Column="1" Classes="label mono" Text="vsid" />
+                <TextBox Grid.Column="2" Text="{Binding Session.VsidPath}" PlaceholderText="Optional VICE vsid" LostFocus="OnToolLostFocus" />
+                <Button Grid.Column="3" Content="..." Click="OnBrowseVsidClick" />
+              </Grid>
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+                <Border Grid.Column="0" Classes="led" Name="LedGt2" />
+                <TextBlock Grid.Column="1" Classes="label mono" Text="GoatTracker2" />
+                <TextBox Grid.Column="2" Text="{Binding Session.Gt2ExePath}" PlaceholderText="Optional gt2ultra / goattrk2" LostFocus="OnToolLostFocus" />
+                <Button Grid.Column="3" Content="..." Click="OnBrowseGt2Click" />
+              </Grid>
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8">
+                <Border Grid.Column="0" Classes="led" Name="LedU64" />
+                <TextBlock Grid.Column="1" Classes="label" Text="Ultimate 64 IP" />
+                <TextBox Grid.Column="2" Classes="mono" Text="{Binding Session.Ultimate64Host}" PlaceholderText="e.g. 192.168.1.64 or u64.local" LostFocus="OnToolLostFocus" />
+              </Grid>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Card 3: Appearance & Language -->
+        <Border Classes="card" Flex.Grow="0.8" Flex.Basis="280">
+          <Grid RowDefinitions="Auto,*">
+            <Border Classes="cardHeader">
+              <TextBlock Classes="section" Text="{l:T SectionAppearance}" />
+            </Border>
+            <StackPanel Grid.Row="1" Spacing="10" Margin="12">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Theme}" />
+                <Border Classes="segGroup" HorizontalAlignment="Stretch">
+                  <UniformGrid Columns="3">
+                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeDark}"
+                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeLight}"
+                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeSystem}"
+                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                  </UniformGrid>
+                </Border>
+              </StackPanel>
+
+              <StackPanel Spacing="4">
+                <TextBlock Classes="label" Text="{l:T LanguageLabel}" />
+                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Languages}" SelectedIndex="{Binding LanguageIndex}" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+      </FlexPanel>
+
+      <!-- CLI Preview Card -->
+      <Border Classes="card">
+        <Grid RowDefinitions="Auto,*">
+          <Border Classes="cardHeader">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T CliPreview}" />
+              <Button DockPanel.Dock="Right" Classes="ghost dense" HorizontalAlignment="Right" Click="OnCopyCliClick">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
+                  <TextBlock Text="{l:T CopyCli}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </DockPanel>
+          </Border>
+          <TextBox Grid.Row="1" Classes="mono" Margin="12" IsReadOnly="True" TextWrapping="Wrap"
+                   Text="{Binding CliPreview}" FontSize="11.5" />
+        </Grid>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

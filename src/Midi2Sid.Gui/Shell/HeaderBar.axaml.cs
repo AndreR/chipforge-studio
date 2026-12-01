@@ -1,0 +1,104 @@
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Shell;
+
+/// <summary>Global header / title bar: project context, hardware summary, presets and primary actions.</summary>
+public partial class HeaderBar : UserControl
+{
+    private MainViewModel? _vm;
+
+    public HeaderBar()
+    {
+        InitializeComponent();
+    }
+
+    private MainViewModel Vm => _vm!;
+
+    protected override void OnDataContextChanged(System.EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_vm is not null)
+        {
+            _vm.Session.PropertyChanged -= OnStateChanged;
+            _vm.Conversion.PropertyChanged -= OnStateChanged;
+        }
+        _vm = DataContext as MainViewModel;
+        if (_vm is null) return;
+        _vm.Session.PropertyChanged += OnStateChanged;
+        _vm.Conversion.PropertyChanged += OnStateChanged;
+        Loc.Instance.PropertyChanged += (_, _) => Refresh();
+        Refresh();
+    }
+
+    private void OnStateChanged(object? sender, PropertyChangedEventArgs e) => Refresh();
+
+    private void Refresh()
+    {
+        if (_vm is null) return;
+        var s = _vm.Session;
+        ProjectNameText.Text = string.IsNullOrWhiteSpace(s.InputPath)
+            ? Loc.Instance["NoProject"]
+            : System.IO.Path.GetFileName(s.InputPath.TrimEnd('\\', '/'));
+
+        ModeText.Text = s.IsBatch ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
+        ModeBadge.Classes.Set("accent", s.IsBatch);
+
+        var c = _vm.Conversion;
+        int? limit = s.MaxRamBytes;
+        if (c.LastRelocatedBytes > 0)
+        {
+            RamText.Text = limit is > 0 ? $"{c.LastRelocatedBytes}/{limit} B" : $"{c.LastRelocatedBytes} B";
+            double frac = limit is > 0 ? c.LastRelocatedBytes / (double)limit.Value : 0;
+            RamBadge.Classes.Set("ok", limit is > 0 && frac <= 0.85);
+            RamBadge.Classes.Set("warn", limit is > 0 && frac is > 0.85 and <= 1.0);
+            RamBadge.Classes.Set("error", limit is > 0 && frac > 1.0);
+        }
+        else
+        {
+            RamText.Text = limit is > 0 ? $"≤ {limit} B" : "RAM —";
+            RamBadge.Classes.Set("ok", false);
+            RamBadge.Classes.Set("warn", false);
+            RamBadge.Classes.Set("error", false);
+        }
+
+        ConvertButton.IsEnabled = !c.IsConverting;
+        ConvertText.Text = c.IsConverting ? Loc.Instance["Converting"] : Loc.Instance["Convert"];
+    }
+
+    // ── title bar drag / maximize ──
+    private void OnHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is Visual v && v != HeaderRoot && v.FindAncestorOfType<Button>() is not null)
+            return;
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && TopLevel.GetTopLevel(this) is Window w)
+            w.BeginMoveDrag(e);
+    }
+
+    private void OnHeaderDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (e.Source is Visual v && v.FindAncestorOfType<Button>() is not null) return;
+        if (TopLevel.GetTopLevel(this) is Window w)
+            w.WindowState = w.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+
+    // ── actions ──
+    private async void OnOpenMidiClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenMidiAsync();
+    private async void OnOpenBatchClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenBatchFolderAsync();
+    private async void OnLoadProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.LoadProjectAsync();
+    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.SaveProjectAsync();
+    private async void OnConvertClick(object? sender, RoutedEventArgs e) => await Vm.Conversion.ConvertAsync();
+    private void OnCancelClick(object? sender, RoutedEventArgs e) => Vm.Conversion.Cancel();
+    private void OnPlayVsidClick(object? sender, RoutedEventArgs e) => Vm.Conversion.PlayInVsid();
+    private void OnOpenGt2Click(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenInGt2();
+    private async void OnPlayU64Click(object? sender, RoutedEventArgs e) => await Vm.Conversion.PlayOnU64Async();
+    private async void OnExportPrgClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportPrgAsync();
+    private void OnOpenFolderClick(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenOutputFolder();
+    private async void OnExportWavClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportWavAsync();
+    private async void OnExportMp4Click(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportMp4Async();
+}

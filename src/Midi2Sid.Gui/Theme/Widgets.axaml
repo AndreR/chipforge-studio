@@ -1,0 +1,143 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Midi2Sid.Gui.Controls">
+  <!--
+    Midi2Sid custom widget styles. Binds widget brushes to design tokens (Theme/Tokens.axaml).
+    Include via <StyleInclude Source="avares://Midi2Sid.Gui/Theme/Widgets.axaml"/> after Tokens are merged.
+  -->
+
+  <!-- ============================== shared base ============================== -->
+  <Style Selector=":is(c|WidgetBase)">
+    <Setter Property="AccentBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="TextBrush" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="LabelBrush" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
+  </Style>
+
+  <!-- ============================== Knob ============================== -->
+  <Style Selector="c|Knob">
+    <Setter Property="DiskBrush" Value="{DynamicResource BgControlBrush}" />
+    <Setter Property="DiskBorderBrush" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="PointerBrush" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="FocusBrush" Value="{DynamicResource AccentLineBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeCaption}" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="c:WidgetBase.AccentBrush" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="c|Knob:pointerover">
+    <Setter Property="AccentBrush" Value="{DynamicResource AccentHoverBrush}" />
+  </Style>
+  <Style Selector="c|Knob:pressed">
+    <Setter Property="AccentBrush" Value="{DynamicResource AccentHoverBrush}" />
+    <Setter Property="DiskBrush" Value="{DynamicResource BgActiveBrush}" />
+  </Style>
+  <Style Selector="c|Knob:disabled">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+
+  <!-- ============================== Fader ============================== -->
+  <Style Selector="c|Fader">
+    <Setter Property="GrooveBrush" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource LineSubtleBrush}" />
+    <Setter Property="ThumbBrush" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="ThumbBorderBrush" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="FocusBrush" Value="{DynamicResource AccentLineBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeSmall}" />
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="c:Fader.ThumbBrush" Duration="0:0:0.12" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="c|Fader:pointerover">
+    <Setter Property="ThumbBrush" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="c|Fader:pressed">
+    <Setter Property="AccentBrush" Value="{DynamicResource AccentHoverBrush}" />
+    <Setter Property="ThumbBrush" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="c|Fader:disabled">
+    <Setter Property="Opacity" Value="0.45" />
+  </Style>
+
+  <!-- ============================== ValueStepper ============================== -->
+  <Style Selector="c|ValueStepper">
+    <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="HoverBrush" Value="{DynamicResource BgHoverBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource TextMutedBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeControl}" />
+    <Setter Property="Height" Value="{DynamicResource ControlHeightDense}" />
+  </Style>
+  <Style Selector="c|ValueStepper:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentLineBrush}" />
+  </Style>
+  <Style Selector="c|ValueStepper:disabled">
+    <Setter Property="Opacity" Value="0.5" />
+  </Style>
+
+  <!-- ============================== ADSR editor ============================== -->
+  <Style Selector="c|AdsrEnvelopeEditor">
+    <Setter Property="Background" Value="{DynamicResource ScopeBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ScopeLineBrush}" />
+    <Setter Property="LabelBrush" Value="#8A93A3" />
+    <Setter Property="TextBrush" Value="#E6E9EF" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeCaption}" />
+  </Style>
+
+  <!-- ============================== Piano ============================== -->
+  <Style Selector="c|PianoKeyboard">
+    <Setter Property="KeyBorderBrush" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="ActiveTextBrush" Value="{DynamicResource TextOnAccentBrush}" />
+  </Style>
+
+  <!-- ============================== Scope strip ============================== -->
+  <Style Selector="c|VoiceScopeStrip">
+    <Setter Property="ScopeBackground" Value="{DynamicResource ScopeBgColor}" />
+    <Setter Property="GridColor" Value="{DynamicResource ScopeGridColor}" />
+    <Setter Property="FrameColor" Value="{DynamicResource ScopeLineColor}" />
+    <Setter Property="MasterColor" Value="{DynamicResource LcdTextColor}" />
+    <Setter Property="PlayheadColor" Value="{DynamicResource AccentColor}" />
+    <Setter Property="MuteBrush" Value="{DynamicResource MuteBrush}" />
+    <!-- scope is an instrument display: keep text light in both themes -->
+    <Setter Property="LabelBrush" Value="#8A93A3" />
+    <Setter Property="TextBrush" Value="#E6E9EF" />
+  </Style>
+
+  <!-- ============================== Transport ============================== -->
+  <Style Selector="c|TransportScrubber">
+    <Setter Property="GrooveBrush" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource LineSubtleBrush}" />
+    <Setter Property="PlayedBrush" Value="{DynamicResource AccentLineBrush}" />
+    <Setter Property="LoopBrush" Value="{DynamicResource AccentSoftBrush}" />
+    <Setter Property="PlayheadBrush" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="SectionBrush" Value="{DynamicResource SoloBrush}" />
+    <Setter Property="TickBrush" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="LabelBrush" Value="{DynamicResource TextMutedBrush}" />
+  </Style>
+
+  <!-- ============================== Bars ============================== -->
+  <Style Selector="c|RangeBar">
+    <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource LineSubtleBrush}" />
+    <Setter Property="MarkerBrush" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="BarBrush" Value="{DynamicResource AccentBrush}" />
+  </Style>
+
+  <Style Selector="c|MeterBar">
+    <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
+    <Setter Property="TrackBrush" Value="{DynamicResource LineSubtleBrush}" />
+    <Setter Property="OkBrush" Value="{DynamicResource OkBrush}" />
+    <Setter Property="WarnBrush" Value="{DynamicResource WarnBrush}" />
+    <Setter Property="ErrorBrush" Value="{DynamicResource ErrorBrush}" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeSmall}" />
+  </Style>
+
+  <Style Selector="c|WaveGlyph">
+    <Setter Property="LabelBrush" Value="{DynamicResource TextMutedBrush}" />
+  </Style>
+</Styles>

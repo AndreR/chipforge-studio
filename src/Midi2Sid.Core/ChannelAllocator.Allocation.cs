@@ -224,8 +224,13 @@ public static partial class ChannelAllocator
 
         int GetSecId(int rIdx) => GetSectionId(autotuneSecs, rIdx);
 
-        (int InstId, int? TunedInst) ResolveInstForEv(QuantizedEvent evCand, int chCand, int secIdVal, int fluteCntVal, bool isTuttiVal) =>
-            ResolveInstForEvent(evCand, chCand, secIdVal, fluteCntVal, isTuttiVal, autotuneRes, secPerRow, homogeneousEnsemble);
+        (int InstId, int? TunedInst) ResolveInstForEv(QuantizedEvent evCand, int chCand, int secIdVal, int fluteCntVal, bool isTuttiVal)
+        {
+            var res = ResolveInstForEvent(evCand, chCand, secIdVal, fluteCntVal, isTuttiVal, autotuneRes, secPerRow, homogeneousEnsemble);
+            if (res.InstId < 1 || res.InstId > instruments.Count)
+                return (Math.Clamp(res.InstId, 1, instruments.Count), res.TunedInst is { } ti ? Math.Clamp(ti, 1, instruments.Count) : null);
+            return res;
+        }
 
         var phraseMaxVoices = new int[totalRows];
         for (int r = 0; r < totalRows; r++)
@@ -1355,6 +1360,23 @@ public static partial class ChannelAllocator
                                     {
                                         chRows[tCh][r].Cmd = Gt2Constants.CmdSetAd;
                                         chRows[tCh][r].Data = softAd;
+                                    }
+                                }
+                            }
+                            else if (insDef.BaseS == 0 && !insDef.IsChord && !isHarpEcho && ev.Dyn < 0.72 && chRows[tCh][r].Cmd == Gt2Constants.CmdNone)
+                            {
+                                // Pluck/percussive instruments have Sustain=0, so 6xy has no effect.
+                                // Gently tighten Decay via 5xy (CmdSetAd) for softer dynamics.
+                                int baseA = (insDef.Ad >> 4) & 0x0F;
+                                int baseD = insDef.Ad & 0x0F;
+                                if (baseD >= 5)
+                                {
+                                    int dDrop = ev.Dyn < 0.35 ? 3 : (ev.Dyn < 0.55 ? 2 : 1);
+                                    int softD = Math.Max(3, baseD - dDrop);
+                                    if (softD < baseD)
+                                    {
+                                        chRows[tCh][r].Cmd = Gt2Constants.CmdSetAd;
+                                        chRows[tCh][r].Data = (byte)((baseA << 4) | softD);
                                     }
                                 }
                             }

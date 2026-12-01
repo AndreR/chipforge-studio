@@ -1,0 +1,457 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.Services;
+
+/// <summary>A voice (SID mode) or track (MIDI mode) monitor toggle in the transport/monitor dock.</summary>
+public sealed partial class MonitorChannel : ObservableObject
+{
+    public MonitorChannel(int index, string label, int colorIndex)
+    {
+        Index = index;
+        Label = label;
+        ColorIndex = colorIndex;
+    }
+
+    public int Index { get; }
+    public string Label { get; }
+    public int ColorIndex { get; }
+    [ObservableProperty] private bool _isEnabled = true;
+}
+
+/// <summary>
+/// Owns the audio preview transport (MIDI ↔ SID A/B, play/pause/stop, speed, A-B loop, seek,
+/// per-voice/per-track monitor mutes, single-track audition) and polls the native player status.
+/// </summary>
+public sealed partial class PreviewController : ObservableObject
+{
+    private readonly ProjectSession _session;
+    private readonly LogService _log;
+    private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _reRenderTimer;
+    private bool _previewDirty = true;
+    private ulong _loopStartFrame;
+    private ulong _loopEndFrame;
+
+    public PreviewController(ProjectSession session, LogService log)
+    {
+        _session = session;
+        _log = log;
+        _session.MidiLoaded += () =>
+        {
+            _previewDirty = true;
+            Stop();
+            RebuildChannels();
+        };
+        _session.TracksChanged += () =>
+        {
+            _previewDirty = true;
+            RebuildChannels();
+        };
+        _session.OptionsChanged += OnSessionOptionsChanged;
+        _session.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ProjectSession.NumSidsIndex) && IsSidPreview)
+                RebuildChannels();
+        };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _timer.Tick += (_, _) => Poll();
+        _reRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _reRenderTimer.Tick += async (_, _) =>
+        {
+            _reRenderTimer.Stop();
+            if (!_previewDirty || !_session.HasMidi || IsRendering)
+                return;
+            var st = PreviewAudioService.GetStatus();
+            if (st.IsPlaying && IsSidPreview && PlayingTrackIndex is null)
+                await RenderAndLoadAsync(st.CurrentSec, autoPlay: true);
+        };
+        RebuildChannels();
+    }
+
+    private void OnSessionOptionsChanged()
+    {
+        _previewDirty = true;
+        if (IsSidPreview && PreviewAudioService.GetStatus().IsPlaying && PlayingTrackIndex is null)
+        {
+            _reRenderTimer.Stop();
+            _reRenderTimer.Start();
+        }
+    }
+
+    [ObservableProperty] private bool _isSidPreview;
+    [ObservableProperty] private bool _isPlaying;
+    [ObservableProperty] private bool _isRendering;
+    [ObservableProperty] private double _positionSec;
+    [ObservableProperty] private double _durationSec;
+    [ObservableProperty] private string _timeText = "00:00.00";
+    [ObservableProperty] private string _durationText = "00:00.00";
+    [ObservableProperty] private int _speedPct = 100;
+    [ObservableProperty] private double _loopStartSec;
+    [ObservableProperty] private double _loopEndSec;
+    [ObservableProperty] private string _loopText = "";
+    [ObservableProperty] private int? _playingTrackIndex;
+    [ObservableProperty] private bool _isExporting;
+
+    public ObservableCollection<MonitorChannel> Channels { get; } = [];
+
+    /// <summary>Strophe section start times for the scrubber (approximated by equal division).</summary>
+    public IReadOnlyList<double> Sections
+    {
+        get
+        {
+            int n = _session.StrophePlan.Count;
+            if (n <= 1 || DurationSec <= 0) return [];
+            return Enumerable.Range(0, n).Select(i => DurationSec * i / n).ToList();
+        }
+    }
+
+    /// <summary>Raised every poll tick (≈30 Hz) on the UI thread; used to drive the scope dock.</summary>
+    public event Action? Tick;
+    /// <summary>Raised after a SID render (instrument list may have changed due to autotune).</summary>
+    public event Action? SidInstrumentsRefreshed;
+
+    public int MonitorVoiceCount => IsSidPreview ? _session.VoiceCount : Math.Clamp(_session.TrackSummaries.Count, 1, 9);
+    public IReadOnlySet<int> MutedChannelPositions =>
+        Channels.Select((c, i) => (c, i)).Where(x => !x.c.IsEnabled).Select(x => x.i).ToHashSet();
+
+    public void Start() => _timer.Start();
+
+    public void Shutdown()
+    {
+        _timer.Stop();
+        _reRenderTimer.Stop();
+        PreviewAudioService.Stop();
+    }
+
+    partial void OnDurationSecChanged(double value) => OnPropertyChanged(nameof(Sections));
+
+    public void NotifySectionsChanged() => OnPropertyChanged(nameof(Sections));
+
+    private void RebuildChannels()
+    {
+        Channels.Clear();
+        if (IsSidPreview)
+        {
+            for (int v = 0; v < _session.VoiceCount; v++)
+                Channels.Add(new MonitorChannel(v, $"V{v + 1}", v));
+        }
+        else
+        {
+            int i = 0;
+            foreach (var sum in _session.TrackSummaries)
+            {
+                var ov = _session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == sum.TrackIndex);
+                if (ov is { Enabled: false }) continue;
+                Channels.Add(new MonitorChannel(sum.TrackIndex, $"T{sum.TrackIndex}", i++));
+            }
+        }
+        OnPropertyChanged(nameof(MonitorVoiceCount));
+    }
+
+    // ───────────────────────────── Source A/B ─────────────────────────────
+
+    public async Task SetSourceAsync(bool isSid, bool triggerRender = true)
+    {
+        if (IsSidPreview == isSid)
+            return;
+        IsSidPreview = isSid;
+        var st = PreviewAudioService.GetStatus();
+        bool wasPlaying = st.IsPlaying;
+        double resumeSec = st.TotalFrames > 0 ? st.CurrentSec : 0.0;
+        RebuildChannels();
+        if (triggerRender && st.TotalFrames > 0 && _session.HasMidi)
+            await RenderAndLoadAsync(resumeSec, wasPlaying);
+    }
+
+    // ───────────────────────────── Transport ─────────────────────────────
+
+    public async Task PlayAsync()
+    {
+        var st = PreviewAudioService.GetStatus();
+        // Resume a paused buffer only if options/arrangement haven't changed since last render.
+        if (!_previewDirty && st.TotalFrames > 0 && !st.IsPlaying && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
+        {
+            PreviewAudioService.Play();
+            return;
+        }
+        double resumeSec = (st.TotalFrames > 0 && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
+            ? st.CurrentSec
+            : 0.0;
+        await RenderAndLoadAsync(resumeSec, autoPlay: true);
+    }
+
+    public async Task TogglePlayAsync()
+    {
+        if (PreviewAudioService.GetStatus().IsPlaying) Pause();
+        else await PlayAsync();
+    }
+
+    public void Pause() => PreviewAudioService.Pause();
+
+    public void Stop()
+    {
+        PreviewAudioService.Stop();
+        PlayingTrackIndex = null;
+        PositionSec = 0;
+    }
+
+    public void Seek(double sec)
+    {
+        var st = PreviewAudioService.GetStatus();
+        if (st.TotalFrames == 0) return;
+        ulong frame = (ulong)Math.Clamp(sec * PreviewAudioService.DefaultSampleRate, 0, st.TotalFrames);
+        PreviewAudioService.Seek(frame);
+    }
+
+    /// <summary>Jumps playback to the given 0-based strophe and optionally loops that strophe.</summary>
+    public async Task JumpToStropheAsync(int stropheIndex, bool loopStrophe)
+    {
+        if (!_session.HasMidi) return;
+        int n = Math.Max(1, _session.StrophePlan.Count);
+        int idx = Math.Clamp(stropheIndex, 0, n - 1);
+
+        if (!IsSidPreview)
+            await SetSourceAsync(isSid: true, triggerRender: false);
+
+        var st = PreviewAudioService.GetStatus();
+        if (_previewDirty || st.TotalFrames == 0 || PlayingTrackIndex is not null)
+            await RenderAndLoadAsync(0.0, autoPlay: false);
+
+        st = PreviewAudioService.GetStatus();
+        if (st.TotalFrames == 0) return;
+
+        double totalSec = st.TotalFrames / (double)PreviewAudioService.DefaultSampleRate;
+        double startSec = totalSec * idx / n;
+        double endSec = totalSec * (idx + 1) / n;
+
+        if (loopStrophe && n > 1)
+        {
+            bool sameLoop = Math.Abs(LoopStartSec - startSec) < 0.25 && Math.Abs(LoopEndSec - endSec) < 0.25;
+            if (sameLoop)
+                ClearLoop();
+            else
+                SetLoop(startSec, endSec);
+        }
+        else if (!loopStrophe)
+        {
+            ClearLoop();
+        }
+
+        Seek(startSec);
+        PreviewAudioService.Play();
+    }
+
+    public async Task RenderAndLoadAsync(double seekSec, bool autoPlay)
+    {
+        if (!_session.HasMidi || IsRendering)
+            return;
+
+        IsRendering = true;
+        _previewDirty = false;
+        _reRenderTimer.Stop();
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            bool sidMode = IsSidPreview;
+            var muted = Channels.Where(c => !c.IsEnabled).Select(c => c.Index).ToHashSet();
+            int voiceCount = _session.VoiceCount;
+            var trackIdx = _session.TrackSummaries.Select(t => t.TrackIndex).ToList();
+
+            ulong totalFrames = await Task.Run(() =>
+            {
+                if (sidMode)
+                {
+                    var activeVoices = Enumerable.Range(0, voiceCount).Where(v => !muted.Contains(v)).ToHashSet();
+                    return PreviewAudioService.LoadSidPreview(opts, activeVoices).TotalFrames;
+                }
+                var activeTracks = trackIdx.Where(t => !muted.Contains(t)).ToHashSet();
+                return PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, opts.TrackOverrides, activeTracks);
+            });
+
+            PlayingTrackIndex = null;
+            if (totalFrames > 0)
+            {
+                ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
+                PreviewAudioService.Seek(seekFrame);
+                if (_loopEndFrame > _loopStartFrame)
+                    PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+                if (autoPlay)
+                    PreviewAudioService.Play();
+            }
+            if (sidMode)
+                SidInstrumentsRefreshed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR rendering preview: {ex.Message}");
+        }
+        finally
+        {
+            IsRendering = false;
+        }
+    }
+
+    /// <summary>Plays (or stops) a single MIDI track through the GM synth.</summary>
+    public async Task ToggleTrackAuditionAsync(int trackIndex)
+    {
+        if (PlayingTrackIndex == trackIndex && PreviewAudioService.GetStatus().IsPlaying)
+        {
+            Stop();
+            return;
+        }
+        if (!_session.HasMidi)
+            return;
+
+        var opts = _session.BuildPreviewOptions();
+        var singleTrack = new HashSet<int> { trackIndex };
+        var overridesForPlay = _session.TrackOverrides.Select(o =>
+        {
+            var c = o.Clone();
+            if (c.TrackIndex == trackIndex) c.Enabled = true;
+            return c;
+        }).ToList();
+
+        await SetSourceAsync(isSid: false, triggerRender: false);
+        ulong frames = await Task.Run(() =>
+            PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, overridesForPlay, singleTrack));
+        if (frames > 0)
+        {
+            PlayingTrackIndex = trackIndex;
+            PreviewAudioService.Play();
+        }
+    }
+
+    // ───────────────────────────── Speed & loop ─────────────────────────────
+
+    partial void OnSpeedPctChanged(int value) => PreviewAudioService.SetSpeed((uint)Math.Clamp(value, 25, 200));
+
+    public void SetLoopA()
+    {
+        _loopStartFrame = PreviewAudioService.GetStatus().CurrentFrame;
+        if (_loopEndFrame <= _loopStartFrame) _loopEndFrame = 0;
+        PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+        UpdateLoopState();
+    }
+
+    public void SetLoopB()
+    {
+        _loopEndFrame = PreviewAudioService.GetStatus().CurrentFrame;
+        if (_loopEndFrame > _loopStartFrame)
+            PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+        UpdateLoopState();
+    }
+
+    public void SetLoop(double aSec, double bSec)
+    {
+        _loopStartFrame = (ulong)Math.Max(0, aSec * PreviewAudioService.DefaultSampleRate);
+        _loopEndFrame = (ulong)Math.Max(0, bSec * PreviewAudioService.DefaultSampleRate);
+        if (_loopEndFrame > _loopStartFrame)
+            PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+        UpdateLoopState();
+    }
+
+    public void ClearLoop()
+    {
+        _loopStartFrame = 0;
+        _loopEndFrame = 0;
+        PreviewAudioService.SetLoop(0, 0);
+        UpdateLoopState();
+    }
+
+    private void UpdateLoopState()
+    {
+        double sr = PreviewAudioService.DefaultSampleRate;
+        LoopStartSec = _loopStartFrame / sr;
+        LoopEndSec = _loopEndFrame > _loopStartFrame ? _loopEndFrame / sr : 0;
+        LoopText = _loopEndFrame > _loopStartFrame
+            ? $"{FormatTime(LoopStartSec, false)}–{FormatTime(LoopEndSec, false)}"
+            : _loopStartFrame > 0 ? $"A {FormatTime(LoopStartSec, false)}" : "";
+    }
+
+    // ───────────────────────────── Export ─────────────────────────────
+
+    public async Task<bool> EnsureRenderedAsync()
+    {
+        if (PreviewAudioService.GetStatus().TotalFrames == 0)
+            await RenderAndLoadAsync(0.0, autoPlay: false);
+        return PreviewAudioService.GetStatus().TotalFrames > 0;
+    }
+
+    public async Task ExportWavAsync(string path)
+    {
+        if (!await EnsureRenderedAsync()) return;
+        if (PreviewAudioService.ExportWav(path))
+            _log.Append($"[WAV] Exported {(IsSidPreview ? "SID" : "MIDI")} preview: {path}");
+        else
+            _log.Append($"ERROR exporting WAV: {path}");
+    }
+
+    public async Task ExportMp4Async(string path)
+    {
+        if (!await EnsureRenderedAsync()) return;
+        IsExporting = true;
+        try
+        {
+            int vCount = MonitorVoiceCount;
+            var timeline = PreviewAudioService.LastPreviewTimeline.ToList();
+            await Task.Run(() => SidVideoExporter.ExportMp4(path, vCount, timeline));
+            _log.Append($"[MP4] Exported visualizer video: {path}");
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR exporting MP4: {ex.Message}");
+        }
+        finally
+        {
+            IsExporting = false;
+        }
+    }
+
+    public string SuggestedExportName(string ext)
+    {
+        string baseName = _session.HasMidi ? Path.GetFileNameWithoutExtension(_session.InputPath) : "preview";
+        return ext == "mp4" ? $"{baseName}_sid.mp4" : $"{baseName}{(IsSidPreview ? "_sid" : "_midi")}.{ext}";
+    }
+
+    // ───────────────────────────── Polling ─────────────────────────────
+
+    private void Poll()
+    {
+        var st = PreviewAudioService.GetStatus();
+        IsPlaying = st.IsPlaying;
+        if (st.TotalFrames > 0)
+        {
+            DurationSec = st.TotalSec;
+            PositionSec = st.CurrentSec;
+            TimeText = FormatTime(st.CurrentSec, true);
+            DurationText = FormatTime(st.TotalSec, true);
+        }
+        else
+        {
+            DurationSec = 0;
+            PositionSec = 0;
+            TimeText = "00:00.00";
+            DurationText = "00:00.00";
+        }
+        if (!st.IsPlaying && PlayingTrackIndex.HasValue)
+            PlayingTrackIndex = null;
+        Tick?.Invoke();
+    }
+
+    public static string FormatTime(double sec, bool withHundredths)
+    {
+        var ts = TimeSpan.FromSeconds(Math.Max(0, sec));
+        return withHundredths
+            ? $"{(int)ts.TotalMinutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}"
+            : $"{(int)ts.TotalMinutes:D2}:{ts.Seconds:D2}";
+    }
+}

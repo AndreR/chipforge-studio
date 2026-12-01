@@ -1,0 +1,221 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using Avalonia.Media;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.ViewModels;
+
+/// <summary>One MIDI track channel strip.</summary>
+public sealed partial class TrackVm : ObservableObject
+{
+    private readonly TracksViewModel _owner;
+
+    public TrackVm(TracksViewModel owner, MidiTrackSummary summary, TrackOverride ov, int position)
+    {
+        _owner = owner;
+        Summary = summary;
+        Override = ov;
+        ColorBrush = Catalog.TraceBrush(position);
+        GmItems = Catalog.GmItemsWithAuto(summary.DefaultProgram);
+    }
+
+    public MidiTrackSummary Summary { get; }
+    public TrackOverride Override { get; }
+    public IBrush ColorBrush { get; }
+    public List<string> GmItems { get; }
+    public int TrackIndex => Summary.TrackIndex;
+    public string Name => $"{Loc.Instance["ColTrack"]} {Summary.TrackIndex}";
+    public string NotesText => $"{Summary.NoteCount} {Loc.Instance["NotesUnit"]}";
+    public string RangeText => Summary.NoteCount > 0
+        ? $"{Catalog.NoteName(Summary.MinPitch)}–{Catalog.NoteName(Summary.MaxPitch)}"
+        : "—";
+    public int Low => Summary.MinPitch;
+    public int High => Summary.MaxPitch;
+    public bool IsPercussion => Summary.IsPercussion;
+    public string CoverageText => $"{(int)Math.Round(Summary.StartFrac * 100)}–{(int)Math.Round(Summary.EndFrac * 100)}%";
+    public bool IsPartialCoverage => Summary.StartFrac > 0.05 || Summary.EndFrac < 0.90;
+    public string TargetBadgeText => _owner.GetTargetBadgeText(this);
+    public bool IsDetectedLead => _owner.DetectedLeadTrackIndex == TrackIndex && !IsMuted;
+
+    public bool IsMuted
+    {
+        get => !Override.Enabled;
+        set
+        {
+            if (Override.Enabled == !value) return;
+            Override.Enabled = !value;
+            OnPropertyChanged();
+            _owner.OnTrackEdited();
+        }
+    }
+
+    public bool IsSolo
+    {
+        get => Override.Enabled && _owner.Tracks.Count > 1 && _owner.Tracks.Where(t => t != this).All(t => !t.Override.Enabled);
+        set => _owner.ToggleSolo(this);
+    }
+
+    public int ProgramIndex
+    {
+        get => Override.ProgramOverride.HasValue ? Override.ProgramOverride.Value + 1 : 0;
+        set
+        {
+            if (value < 0) return;
+            int? prog = value > 0 ? value - 1 : null;
+            if (Override.ProgramOverride == prog) return;
+            Override.ProgramOverride = prog;
+            OnPropertyChanged();
+            _owner.OnTrackEdited();
+        }
+    }
+
+    public int RoleIndex
+    {
+        get => (int)Override.Role;
+        set
+        {
+            if (value < 0 || (int)Override.Role == value) return;
+            Override.Role = (TrackRoleOverride)value;
+            OnPropertyChanged();
+            _owner.OnTrackEdited();
+        }
+    }
+
+    [ObservableProperty] private bool _isAuditioning;
+
+    internal void RefreshState()
+    {
+        OnPropertyChanged(nameof(IsMuted));
+        OnPropertyChanged(nameof(IsSolo));
+        OnPropertyChanged(nameof(TargetBadgeText));
+        OnPropertyChanged(nameof(IsDetectedLead));
+    }
+}
+
+/// <summary>View model of the "Tracks" workspace.</summary>
+public sealed partial class TracksViewModel : ObservableObject
+{
+    private readonly ProjectSession _session;
+    private readonly PreviewController _preview;
+
+    public TracksViewModel(ProjectSession session, PreviewController preview)
+    {
+        _session = session;
+        _preview = preview;
+        _session.MidiLoaded += Rebuild;
+        _session.TracksChanged += () =>
+        {
+            if (!_editing) Rebuild();
+        };
+        _preview.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(PreviewController.PlayingTrackIndex))
+                foreach (var t in Tracks) t.IsAuditioning = _preview.PlayingTrackIndex == t.TrackIndex;
+        };
+        Loc.Instance.PropertyChanged += (_, _) => RoleNames = BuildRoleNames();
+        RoleNames = BuildRoleNames();
+        Rebuild();
+    }
+
+    private bool _editing;
+
+    public ObservableCollection<TrackVm> Tracks { get; } = [];
+    [ObservableProperty] private List<string> _roleNames = [];
+    public bool HasTracks => Tracks.Count > 0;
+    public int? DetectedLeadTrackIndex { get; private set; }
+    public int? DetectedBassTrackIndex { get; private set; }
+    public string Summary => Tracks.Count == 0 ? "" : $"{Tracks.Count} · {Tracks.Sum(t => t.Summary.NoteCount)} {Loc.Instance["NotesUnit"]}";
+
+    private void RecomputeDetectedRoles()
+    {
+        var activeMel = Tracks
+            .Where(t => !t.IsMuted && !t.IsPercussion && t.Override.Role != TrackRoleOverride.Percussion)
+            .ToList();
+        if (activeMel.Count == 0)
+        {
+            DetectedLeadTrackIndex = null;
+            DetectedBassTrackIndex = null;
+            return;
+        }
+        int maxLen = activeMel.Max(t => t.Summary.NoteCount);
+        var lead = activeMel.MaxBy(t =>
+            (t.Override.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+            + t.Summary.AvgPitch
+            + (t.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
+        DetectedLeadTrackIndex = lead?.TrackIndex;
+
+        var bassCand = activeMel.Where(t => t.TrackIndex != DetectedLeadTrackIndex).ToList();
+        var explicitBass = bassCand.FirstOrDefault(t => t.Override.Role == TrackRoleOverride.Bass);
+        if (explicitBass is not null)
+        {
+            DetectedBassTrackIndex = explicitBass.TrackIndex;
+        }
+        else if (bassCand.Count > 0)
+        {
+            var lowest = bassCand.MinBy(t => t.Summary.AvgPitch);
+            DetectedBassTrackIndex = lowest is not null && (activeMel.Count >= 3 || lowest.Summary.AvgPitch < 57.0)
+                ? lowest.TrackIndex
+                : null;
+        }
+        else
+        {
+            DetectedBassTrackIndex = null;
+        }
+    }
+
+    internal string GetTargetBadgeText(TrackVm t)
+    {
+        if (t.IsMuted) return Loc.Instance["TargetMuted"];
+        if (t.IsPercussion || t.Override.Role == TrackRoleOverride.Percussion) return "→ percussion";
+        if (t.TrackIndex == DetectedLeadTrackIndex) return "→ Lead";
+        if (t.TrackIndex == DetectedBassTrackIndex || t.Override.Role == TrackRoleOverride.Bass) return "→ bass";
+        return "→ discantus";
+    }
+
+    private static List<string> BuildRoleNames() =>
+    [
+        Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
+        Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
+    ];
+
+    private void Rebuild()
+    {
+        Tracks.Clear();
+        for (int i = 0; i < _session.TrackSummaries.Count && i < _session.TrackOverrides.Count; i++)
+            Tracks.Add(new TrackVm(this, _session.TrackSummaries[i], _session.TrackOverrides[i], i));
+        RecomputeDetectedRoles();
+        foreach (var t in Tracks) t.RefreshState();
+        OnPropertyChanged(nameof(HasTracks));
+        OnPropertyChanged(nameof(Summary));
+    }
+
+    internal void OnTrackEdited()
+    {
+        RecomputeDetectedRoles();
+        foreach (var t in Tracks) t.RefreshState();
+        _editing = true;
+        try { _session.NotifyTracksChanged(); }
+        finally { _editing = false; }
+    }
+
+    internal void ToggleSolo(TrackVm track)
+    {
+        bool allOthersDisabled = Tracks.Where(t => t != track).All(t => !t.Override.Enabled);
+        foreach (var t in Tracks)
+            t.Override.Enabled = allOthersDisabled || t == track;
+        OnTrackEdited();
+    }
+
+    public void EnableAll()
+    {
+        foreach (var t in Tracks) t.Override.Enabled = true;
+        OnTrackEdited();
+    }
+
+    public async void Audition(TrackVm track) => await _preview.ToggleTrackAuditionAsync(track.TrackIndex);
+}

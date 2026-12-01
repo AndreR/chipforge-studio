@@ -1,0 +1,54 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             x:Class="Midi2Sid.Gui.Shell.StatusBar"
+             x:DataType="vm:MainViewModel">
+  <Border Background="{DynamicResource BgRailBrush}"
+          BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,1,0,0"
+          Padding="10,0">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+
+      <!-- Status LED + text + conversion progress -->
+      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <Border Classes="led" Name="StatusLed" />
+        <TextBlock Name="StatusLabel" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+        <ProgressBar Width="90" IsVisible="{Binding Conversion.IsConverting}"
+                     IsIndeterminate="{Binding Conversion.IsIndeterminate}"
+                     Maximum="{Binding Conversion.ProgressMax}"
+                     Value="{Binding Conversion.Progress}"
+                     VerticalAlignment="Center" Margin="4,0,0,0" />
+      </StackPanel>
+
+      <!-- Console toggle + warn/error badges -->
+      <Button Grid.Column="1" Classes="ghost dense" MinHeight="20" Padding="6,0" Click="OnToggleConsoleClick"
+              ToolTip.Tip="{l:T ToggleConsoleTip}">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+            <PathIcon Classes="sm" Data="{StaticResource IconWarning}" Foreground="{DynamicResource WarnBrush}" />
+            <TextBlock Classes="mono" FontSize="10.5" Text="{Binding Log.WarningCount}" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+            <PathIcon Classes="sm" Data="{StaticResource IconError}" Foreground="{DynamicResource ErrorBrush}" />
+            <TextBlock Classes="mono" FontSize="10.5" Text="{Binding Log.ErrorCount}" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </StackPanel>
+        </StackPanel>
+      </Button>
+
+      <!-- Last score pill -->
+      <Border Grid.Column="2" Classes="badge" Name="ScorePill" IsVisible="False">
+        <TextBlock Name="ScorePillText" Classes="mono" FontSize="10.5" />
+      </Border>
+
+      <!-- Live CLI one-liner -->
+      <TextBlock Grid.Column="3" Classes="mono muted" FontSize="10.5"
+                 Text="{Binding CliPreview}" TextTrimming="CharacterEllipsis"
+                 VerticalAlignment="Center" ToolTip.Tip="{Binding CliPreview}" />
+
+      <!-- Quick copy CLI -->
+      <Button Grid.Column="4" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
+        <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
+      </Button>
+    </Grid>
+  </Border>
+</UserControl>
