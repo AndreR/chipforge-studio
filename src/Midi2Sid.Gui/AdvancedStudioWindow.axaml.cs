@@ -60,8 +60,8 @@ public partial class AdvancedStudioWindow : Window
     ];
 
     private readonly ConversionOptions _baseOptions;
-    private readonly List<MidiTrackSummary> _trackSummaries;
-    private readonly List<TrackOverride> _trackOverrides;
+    private List<MidiTrackSummary> _trackSummaries;
+    private List<TrackOverride> _trackOverrides;
     private List<StrophePlanEntry> _strophePlan;
     private int? _strophes;
     private readonly DispatcherTimer _statusTimer;
@@ -69,6 +69,9 @@ public partial class AdvancedStudioWindow : Window
     private readonly HashSet<int> _mutedPreviewIndices = [];
     private int _previewSidVoiceCount = 3;
     private bool _isUpdatingUi;
+
+    public event Action<AdvancedStudioWindow>? ArrangementApplied;
+    public event Action<string>? MidiSelected;
 
     public int? ResultStrophes { get; private set; }
     public List<TrackOverride> ResultTrackOverrides { get; private set; } = [];
@@ -85,27 +88,15 @@ public partial class AdvancedStudioWindow : Window
     {
         _isUpdatingUi = true;
         InitializeComponent();
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DropEvent, OnDrop);
         _baseOptions = baseOptions;
         _strophes = initialStrophes;
-        MidiFileTitleText.Text = string.IsNullOrWhiteSpace(baseOptions.MidiPath)
-            ? "(No MIDI)"
-            : Path.GetFileName(baseOptions.MidiPath);
+        _trackSummaries = [];
+        _trackOverrides = [];
+        _strophePlan = [];
 
-        _trackSummaries = !string.IsNullOrWhiteSpace(baseOptions.MidiPath) && File.Exists(baseOptions.MidiPath)
-            ? PreviewAudioService.InspectTracks(baseOptions.MidiPath)
-            : [];
-
-        var existingByTrk = initialTrackOverrides?.ToDictionary(o => o.TrackIndex) ?? [];
-        _trackOverrides = _trackSummaries.Select(s =>
-            existingByTrk.TryGetValue(s.TrackIndex, out var ov)
-                ? ov.Clone()
-                : new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
-
-        _strophePlan = initialStrophePlan is { Count: > 0 }
-            ? initialStrophePlan.Select(s => s.Clone()).ToList()
-            : (!string.IsNullOrWhiteSpace(baseOptions.MidiPath) && File.Exists(baseOptions.MidiPath)
-                ? PreviewAudioService.BuildDefaultStrophePlan(BuildEffectiveOptions())
-                : []);
+        LoadMidi(baseOptions.MidiPath, initialTrackOverrides, initialStrophePlan);
 
         _isUpdatingUi = true;
         StudioStrophesCombo.SelectedIndex = _strophes switch
@@ -129,6 +120,77 @@ public partial class AdvancedStudioWindow : Window
             _statusTimer.Stop();
             PreviewAudioService.Stop();
         };
+    }
+
+    public void LoadMidi(
+        string? midiPath,
+        IReadOnlyList<TrackOverride>? initialTrackOverrides = null,
+        IReadOnlyList<StrophePlanEntry>? initialStrophePlan = null)
+    {
+        _baseOptions.MidiPath = midiPath?.Trim() ?? "";
+        bool hasMidi = !string.IsNullOrWhiteSpace(_baseOptions.MidiPath) && File.Exists(_baseOptions.MidiPath);
+        MidiFileTitleText.Text = hasMidi ? Path.GetFileName(_baseOptions.MidiPath) : "(No MIDI)";
+
+        _trackSummaries = hasMidi ? PreviewAudioService.InspectTracks(_baseOptions.MidiPath) : [];
+        var existingByTrk = initialTrackOverrides?.ToDictionary(o => o.TrackIndex) ?? [];
+        _trackOverrides = _trackSummaries.Select(s =>
+            existingByTrk.TryGetValue(s.TrackIndex, out var ov)
+                ? ov.Clone()
+                : new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
+
+        _strophePlan = initialStrophePlan is { Count: > 0 }
+            ? initialStrophePlan.Select(s => s.Clone()).ToList()
+            : (hasMidi ? PreviewAudioService.BuildDefaultStrophePlan(BuildEffectiveOptions()) : []);
+
+        _mutedPreviewIndices.Clear();
+        RebuildTracksUi();
+        RebuildStropheMatrixUi();
+        RebuildTimelineUi();
+        RebuildPreviewMutePills();
+    }
+
+    private async void OnBrowseMidiStudioClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select MIDI File",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("MIDI Files") { Patterns = ["*.mid", "*.midi"] },
+                FilePickerFileTypes.All
+            ]
+        });
+        var file = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(file))
+            return;
+        LoadMidi(file);
+        MidiSelected?.Invoke(file);
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        e.DragEffects = e.DataTransfer.Contains(DataFormat.File)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        var items = e.DataTransfer.TryGetFiles()?.ToList();
+        var path = items?.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return;
+        var ext = Path.GetExtension(path);
+        if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
+        {
+            LoadMidi(path);
+            MidiSelected?.Invoke(path);
+        }
+        else if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
+        {
+            _baseOptions.SoundFontPath = path;
+        }
     }
 
     private ConversionOptions BuildEffectiveOptions() => new()
@@ -669,6 +731,7 @@ public partial class AdvancedStudioWindow : Window
         ResultTrackOverrides = _trackOverrides.Select(t => t.Clone()).ToList();
         ResultStrophePlan = _strophePlan.Select(s => s.Clone()).ToList();
         Applied = true;
+        ArrangementApplied?.Invoke(this);
         Close();
     }
 

@@ -50,6 +50,7 @@ public partial class MainWindow : Window
     private string? _lastSidPath;
     private List<TrackOverride>? _studioTrackOverrides;
     private List<StrophePlanEntry>? _studioStrophePlan;
+    private AdvancedStudioWindow? _studioWindow;
 
     private static string SettingsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -183,8 +184,13 @@ public partial class MainWindow : Window
         UpdatePlayVsidButtonState();
     }
 
-    private async void OnOpenAdvancedStudioClick(object? sender, RoutedEventArgs e)
+    private void OnOpenAdvancedStudioClick(object? sender, RoutedEventArgs e)
     {
+        if (_studioWindow is not null)
+        {
+            _studioWindow.Activate();
+            return;
+        }
         if (!TryBuildBaseOptions(out var baseOpts, out var err) || baseOpts is null)
         {
             AppendLog($"ERROR: {err}");
@@ -192,17 +198,25 @@ public partial class MainWindow : Window
         }
         baseOpts.MidiPath = InputPathBox.Text?.Trim() ?? "";
         var studio = new AdvancedStudioWindow(baseOpts, baseOpts.Strophes, _studioTrackOverrides, _studioStrophePlan);
-        await studio.ShowDialog(this);
-        if (studio.Applied)
+        studio.ArrangementApplied += s =>
         {
-            _studioTrackOverrides = studio.ResultTrackOverrides;
-            _studioStrophePlan = studio.ResultStrophePlan;
+            _studioTrackOverrides = s.ResultTrackOverrides;
+            _studioStrophePlan = s.ResultStrophePlan;
             _isInitializing = true;
-            StrophesCombo.SelectedIndex = studio.ResultStrophes is >= 1 and <= 6 ? studio.ResultStrophes.Value : 0;
+            StrophesCombo.SelectedIndex = s.ResultStrophes is >= 1 and <= 6 ? s.ResultStrophes.Value : 0;
             _isInitializing = false;
             UpdateCliPreview();
             AppendLog("[Studio] Applied custom tracks & strophe arrangement.");
-        }
+        };
+        studio.MidiSelected += midiFile =>
+        {
+            _isBatchFolder = false;
+            InputPathBox.Text = midiFile;
+            SngPathBox.Text = Path.ChangeExtension(midiFile, ".sng");
+        };
+        studio.Closed += (_, _) => _studioWindow = null;
+        _studioWindow = studio;
+        studio.Show(this);
     }
 
     private void OnThemeToggleClick(object? sender, RoutedEventArgs e)
@@ -409,6 +423,8 @@ public partial class MainWindow : Window
         BrowseSngButton.Content = _isBatchFolder ? "Out Folder..." : Loc.Instance["Browse"];
         UpdateMidiInfoPreview(path);
         UpdateCliPreview();
+        if (_studioWindow is not null && File.Exists(path) && !Directory.Exists(path))
+            _studioWindow.LoadMidi(path);
     }
 
     private void UpdateMidiInfoPreview(string path)
