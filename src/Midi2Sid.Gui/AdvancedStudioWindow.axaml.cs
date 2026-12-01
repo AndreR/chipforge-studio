@@ -83,6 +83,7 @@ public partial class AdvancedStudioWindow : Window
         IReadOnlyList<TrackOverride>? initialTrackOverrides,
         IReadOnlyList<StrophePlanEntry>? initialStrophePlan)
     {
+        _isUpdatingUi = true;
         InitializeComponent();
         _baseOptions = baseOptions;
         _strophes = initialStrophes;
@@ -578,7 +579,7 @@ public partial class AdvancedStudioWindow : Window
 
     private void OnStudioStrophesChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_isUpdatingUi)
+        if (_isUpdatingUi || StudioStrophesCombo is null)
             return;
         _strophes = StudioStrophesCombo.SelectedIndex switch
         {
@@ -675,6 +676,8 @@ public partial class AdvancedStudioWindow : Window
 
     private void OnPreviewSourceChanged(object? sender, SelectionChangedEventArgs e)
     {
+        if (_isUpdatingUi || PreviewSourceCombo is null)
+            return;
         _mutedPreviewIndices.Clear();
         RebuildPreviewMutePills();
     }
