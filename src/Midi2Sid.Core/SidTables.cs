@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Midi2Sid.Core;
 
-public sealed record ChordSpec(IReadOnlyList<int> Intervals, string Family = "pluck", int? StepFrames = null);
+public sealed record ChordSpec(IReadOnlyList<int> Intervals, InstrumentFamily Family = InstrumentFamily.Pluck, int? StepFrames = null);
 
 public sealed record SidTableBuildResult(
     List<InstrumentDef> Instruments,
@@ -20,14 +20,14 @@ public static class SidTables
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
-    public static string MakeChordKey(IEnumerable<int> ivs, string? fam = null, int? stepFrames = null)
+    public static string MakeChordKey(IEnumerable<int> ivs, InstrumentFamily? fam = null, int? stepFrames = null)
     {
         string ivsPart = string.Join(",", ivs);
         if (fam is null)
             return ivsPart;
         return stepFrames is { } sf
-            ? $"{ivsPart}|{fam}|{sf}"
-            : $"{ivsPart}|{fam}";
+            ? $"{ivsPart}|{fam.Value}|{sf}"
+            : $"{ivsPart}|{fam.Value}";
     }
 
     public static SidTableBuildResult BuildTablesAndInstruments(
