@@ -1,0 +1,68 @@
+using Midi2Sid.Tools.Commands;
+
+namespace Midi2Sid.Tools;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "--help" or "-h" or "help")
+        {
+            PrintUsage();
+            return args.Length == 0 ? 1 : 0;
+        }
+
+        string cmd = args[0].ToLowerInvariant();
+        string[] rest = args[1..];
+
+        try
+        {
+            return cmd switch
+            {
+                "selfcheck" => SelfCheckCommand.Run(rest),
+                "audit-static" => AuditStaticCommand.Run(rest),
+                "bench-instr" => BenchInstrCommand.Run(rest),
+                "gm-bank" => GmBankCommand.Run(rest),
+                _ => UnknownCommand(cmd),
+            };
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int UnknownCommand(string cmd)
+    {
+        Console.Error.WriteLine($"Unknown command: '{cmd}'");
+        PrintUsage();
+        return 1;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("""
+            Midi2Sid.Tools - Static instrument & coverage audit utilities
+
+            Usage:
+              Midi2Sid.Tools <command> [options]
+
+            Commands:
+              selfcheck     Convert representative base instruments and inspect genome/audio sanity
+                            Options: --model 8580|6581 --rate 22050 --wav-dir <dir>
+              audit-static  Full 71x71 similarity matrix, 128-program SF2 coverage, and corpus usage
+                            Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
+                                     --pitches 48,60,72 --corpus <dir> --recursive --corpus-limit 40 --wav-pairs
+              bench-instr   Benchmark native optimizer budgets and seed modes with determinism check
+                            Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
+                                     --programs 0,19,24,40,52,56,68,73 --iters 140,400,1200
+                                     --seed-mode mapped|best|both --coverage <coverage_matrix.csv>
+              gm-bank       Generate resumable pre-tuned GM instrument bank (program x reg x dur)
+                            Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
+                                     --iters 400 --programs all|0,24,... --regs low,mid,high
+                                     --durs short,long --seed-mode best|mapped --coverage <csv>
+                                     --resume --limit-minutes <N>
+            """);
+    }
+}
