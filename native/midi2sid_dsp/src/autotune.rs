@@ -113,6 +113,12 @@ pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32
         vec![(0x11, 0x00), (d3, 0x80), (0x41, 0x00), (d5, 0x80), (0x61, 0x00)],
         vec![(0x11, 0x00), (d4, 0x80), (0x21, 0x00)],
     ];
+    if seed_genome.wt_len > 0 && seed_genome.wt_wave[0] == 0x81 {
+        wt_archetypes.push(vec![(0x81, 0x9C)]);
+        wt_archetypes.push(vec![(0x81, 0xAE)]);
+        wt_archetypes.push(vec![(0x81, 0xC0)]);
+        wt_archetypes.push(vec![(0x81, 0xD0)]);
+    }
     if ms >= 2 {
         wt_archetypes.push(vec![(0x81, 0xD6), (0x21, 0x00)]);
         wt_archetypes.push(vec![(0x81, 0xD4), (0x11, 0x00), (d4, 0x80), (0x21, 0x00)]);
