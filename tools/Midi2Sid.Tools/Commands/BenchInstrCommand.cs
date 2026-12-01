@@ -45,6 +45,7 @@ public static class BenchInstrCommand
 
         int[] programs = ParseIntList(ap.GetString("programs", "0,19,24,40,52,56,68,73")!, 0, 127, "programs");
         int[] itersList = ParseIntList(ap.GetString("iters", "140,400,1200")!, 1, 1_000_000, "iters");
+        int workers = Math.Max(1, ap.GetInt("workers", 1));
         string seedModeArg = (ap.GetString("seed-mode", "both")!).ToLowerInvariant();
         string[] seedModes = seedModeArg switch
         {
@@ -64,7 +65,7 @@ public static class BenchInstrCommand
         Directory.CreateDirectory(outDir);
 
         Console.WriteLine($"[bench-instr] Out={outDir}");
-        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={sampleRate} Hz | DSP=v{NativeDsp.midi2sid_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
+        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={sampleRate} Hz | Workers={workers} | DSP=v{NativeDsp.midi2sid_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
         Console.WriteLine($"[bench-instr] Programs=[{string.Join(",", programs)}] | Iters=[{string.Join(",", itersList)}] | SeedMode={seedModeArg}");
 
         var build = SidTables.BuildTablesAndInstruments(new List<List<int>>(), modelNorm, 1);
@@ -76,15 +77,15 @@ public static class BenchInstrCommand
         }).ToArray();
 
         var sectionFilter = new NativeFilterSpec(); // disabled (all zeros)
-        var records = new List<BenchRecord>();
+        var recordsByOrder = new List<(int ProgIdx, int SeedIdx, int IterIdx, BenchRecord Record)>();
         var sf2RefsByProg = new Dictionary<int, float[][]>();
         var bestGenomeByKey = new Dictionary<(int Prog, string SeedMode, int Iters), (NativeSidGenome Genome, float BestLoss)>();
 
-        int totalConfigs = programs.Length * seedModes.Length * itersList.Length;
-        int doneConfigs = 0;
-
-        foreach (int prog in programs)
+        // Pre-render SF2 probes and build immutable work items on the main thread
+        var workItems = new List<(int ProgIdx, int SeedIdx, int IterIdx, int Prog, string ProgName, string SeedMode, int SeedInstId, string SeedInstName, NativeSidGenome SeedGenome, int Iters, ulong TaskSeed, float[][] Refs)>();
+        for (int pIdx = 0; pIdx < programs.Length; pIdx++)
         {
+            int prog = programs[pIdx];
             string progName = GmProgramNames.GetName(prog);
             var refs = new float[ProbePitches.Length][];
             int[] progsArr = [prog];
@@ -96,55 +97,78 @@ public static class BenchInstrCommand
 
             ulong taskSeed = (ulong)(1364 + prog);
 
-            foreach (string sm in seedModes)
+            for (int sIdx = 0; sIdx < seedModes.Length; sIdx++)
             {
+                string sm = seedModes[sIdx];
                 int seedInstId = sm == "mapped"
                     ? Math.Clamp(SidTables.MapProgsAndRoleToInst(new HashSet<int> { prog }, 0), 1, GmPrograms.BaseInstCount)
                     : bestStaticMap![prog].InstId;
                 var ins = build.Instruments[seedInstId - 1];
                 var (seedGenome, _, _, _) = InstrumentGenomes.FromInstrument(ins, build.Tables, 1);
 
-                foreach (int iters in itersList)
+                for (int iIdx = 0; iIdx < itersList.Length; iIdx++)
                 {
-                    var sw1 = Stopwatch.StartNew();
-                    var (g1, init1, best1) = Optimizer.OptimizeInstrument(
-                        refs, samples, seedGenome, sectionFilter,
-                        (uint)iters, taskSeed, sampleRate, is6581,
-                        multispeed: 1, voicesMode: 1, brightness: 0f);
-                    sw1.Stop();
-
-                    var sw2 = Stopwatch.StartNew();
-                    var (g2, init2, best2) = Optimizer.OptimizeInstrument(
-                        refs, samples, seedGenome, sectionFilter,
-                        (uint)iters, taskSeed, sampleRate, is6581,
-                        multispeed: 1, voicesMode: 1, brightness: 0f);
-                    sw2.Stop();
-
-                    var dto1 = GenomeCodec.ToDto(g1);
-                    string hex2 = GenomeCodec.ToHex(g2);
-                    bool bitIdentical = string.Equals(dto1.Hex, hex2, StringComparison.Ordinal)
-                        && BitConverter.SingleToInt32Bits(init1) == BitConverter.SingleToInt32Bits(init2)
-                        && BitConverter.SingleToInt32Bits(best1) == BitConverter.SingleToInt32Bits(best2);
-
-                    double imprPct = init1 > 0f ? (init1 - best1) / init1 * 100.0 : 0.0;
-
-                    records.Add(new BenchRecord(
-                        prog, progName, iters, sm, seedInstId, ins.Name,
-                        taskSeed, init1, best1, imprPct,
-                        sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
-                        bitIdentical, dto1));
-
-                    bestGenomeByKey[(prog, sm, iters)] = (g1, best1);
-
-                    doneConfigs++;
-                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "  [{0,2}/{1}] prog={2,3} ({3,-22}) iters={4,4} seed={5,-6} (#{6,2}) init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) t={10:F2}s/{11:F2}s det={12}",
-                        doneConfigs, totalConfigs, prog, Truncate(progName, 22), iters, sm, seedInstId,
-                        init1, best1, -imprPct, sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
-                        bitIdentical ? "OK" : "DIFF"));
+                    workItems.Add((pIdx, sIdx, iIdx, prog, progName, sm, seedInstId, ins.Name, seedGenome, itersList[iIdx], taskSeed, refs));
                 }
             }
         }
+
+        int totalConfigs = workItems.Count;
+        int doneConfigs = 0;
+        var sync = new object();
+
+        Parallel.ForEach(
+            workItems,
+            new ParallelOptions { MaxDegreeOfParallelism = workers },
+            item =>
+            {
+                var sw1 = Stopwatch.StartNew();
+                var (g1, init1, best1) = Optimizer.OptimizeInstrument(
+                    item.Refs, samples, item.SeedGenome, sectionFilter,
+                    (uint)item.Iters, item.TaskSeed, sampleRate, is6581,
+                    multispeed: 1, voicesMode: 1, brightness: 0f);
+                sw1.Stop();
+
+                var sw2 = Stopwatch.StartNew();
+                var (g2, init2, best2) = Optimizer.OptimizeInstrument(
+                    item.Refs, samples, item.SeedGenome, sectionFilter,
+                    (uint)item.Iters, item.TaskSeed, sampleRate, is6581,
+                    multispeed: 1, voicesMode: 1, brightness: 0f);
+                sw2.Stop();
+
+                var dto1 = GenomeCodec.ToDto(g1);
+                string hex2 = GenomeCodec.ToHex(g2);
+                bool bitIdentical = string.Equals(dto1.Hex, hex2, StringComparison.Ordinal)
+                    && BitConverter.SingleToInt32Bits(init1) == BitConverter.SingleToInt32Bits(init2)
+                    && BitConverter.SingleToInt32Bits(best1) == BitConverter.SingleToInt32Bits(best2);
+
+                double imprPct = init1 > 0f ? (init1 - best1) / init1 * 100.0 : 0.0;
+
+                var rec = new BenchRecord(
+                    item.Prog, item.ProgName, item.Iters, item.SeedMode, item.SeedInstId, item.SeedInstName,
+                    item.TaskSeed, init1, best1, imprPct,
+                    sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
+                    bitIdentical, dto1);
+
+                lock (sync)
+                {
+                    recordsByOrder.Add((item.ProgIdx, item.SeedIdx, item.IterIdx, rec));
+                    bestGenomeByKey[(item.Prog, item.SeedMode, item.Iters)] = (g1, best1);
+                    doneConfigs++;
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "  [{0,2}/{1}] prog={2,3} ({3,-22}) iters={4,4} seed={5,-6} (#{6,2}) init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) t={10:F2}s/{11:F2}s det={12}",
+                        doneConfigs, totalConfigs, item.Prog, Truncate(item.ProgName, 22), item.Iters, item.SeedMode, item.SeedInstId,
+                        init1, best1, -imprPct, sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
+                        bitIdentical ? "OK" : "DIFF"));
+                }
+            });
+
+        var records = recordsByOrder
+            .OrderBy(x => x.ProgIdx)
+            .ThenBy(x => x.SeedIdx)
+            .ThenBy(x => x.IterIdx)
+            .Select(x => x.Record)
+            .ToList();
 
         swTotal.Stop();
 
@@ -159,6 +183,7 @@ public static class BenchInstrCommand
             sf2 = sf2Path,
             model = modelNorm,
             sample_rate = sampleRate,
+            workers,
             native_dsp_version = NativeDsp.midi2sid_dsp_version(),
             simd_profile = NativeDsp.ActiveSimdProfile,
             pitches = ProbePitches,
@@ -211,7 +236,7 @@ public static class BenchInstrCommand
         // Write German Markdown report
         WriteBenchReportMd(
             Path.Combine(outDir, "bench_instr_report.md"),
-            sf2Path, modelNorm, sampleRate, programs, itersList, seedModes,
+            sf2Path, modelNorm, sampleRate, workers, programs, itersList, seedModes,
             swTotal.Elapsed, records, wavFilesWritten);
 
         Console.WriteLine($"[bench-instr] Completed in {swTotal.Elapsed.TotalSeconds:F2}s (all_bit_identical={allBitIdentical}) -> {outDir}");
@@ -262,6 +287,7 @@ public static class BenchInstrCommand
         string sf2Path,
         string modelNorm,
         uint sampleRate,
+        int workers,
         int[] programs,
         int[] itersList,
         string[] seedModes,
@@ -279,7 +305,7 @@ public static class BenchInstrCommand
         sb.AppendLine($"- **Zeitstempel (UTC):** {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z");
         sb.AppendLine($"- **SoundFont:** `{sf2Path}`");
         sb.AppendLine($"- **SID-Modell:** MOS {modelNorm} (1 Voice, Multispeed 1, Filter deaktiviert)");
-        sb.AppendLine($"- **Sample-Rate:** {sampleRate} Hz | **Pitches:** [{string.Join(", ", ProbePitches)}] | **Gate:** {GateSec.ToString("F2", CultureInfo.InvariantCulture)}s (Total {TotalSec.ToString("F2", CultureInfo.InvariantCulture)}s, Dyn {VelocityDyn.ToString("F1", CultureInfo.InvariantCulture)})");
+        sb.AppendLine($"- **Sample-Rate:** {sampleRate} Hz | **Workers:** {workers} | **Pitches:** [{string.Join(", ", ProbePitches)}] | **Gate:** {GateSec.ToString("F2", CultureInfo.InvariantCulture)}s (Total {TotalSec.ToString("F2", CultureInfo.InvariantCulture)}s, Dyn {VelocityDyn.ToString("F1", CultureInfo.InvariantCulture)})");
         sb.AppendLine($"- **Native DSP:** v{NativeDsp.midi2sid_dsp_version()} (`{NativeDsp.ActiveSimdProfile}`)");
         sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- **Gesamtlaufzeit (inkl. Doppel-Lauf):** {0:F2}s", totalElapsed.TotalSeconds));
         sb.AppendLine($"- **Determinismus (je 2 Läufe mit identischem `task_seed`):** **{detOk}/{records.Count} Konfigurationen bit-identisch** (Struct-Bytes + `init_loss` + `best_loss`)");

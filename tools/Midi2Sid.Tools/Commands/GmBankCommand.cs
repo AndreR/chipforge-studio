@@ -9,7 +9,8 @@ namespace Midi2Sid.Tools.Commands;
 
 /// <summary>
 /// Generates a resumable, pre-tuned GM instrument bank (program x register x duration)
-/// using the native SID optimizer and atomic per-cell JSON persistence.
+/// using the native SID optimizer, optional multi-worker cell parallelism, multi-restart
+/// search, and atomic per-cell JSON persistence.
 /// </summary>
 public static class GmBankCommand
 {
@@ -54,21 +55,23 @@ public static class GmBankCommand
         bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
         string modelNorm = is6581 ? "6581" : "8580";
         int iters = Math.Max(1, ap.GetInt("iters", 400));
+        int workers = Math.Max(1, ap.GetInt("workers", 1));
+        int restarts = Math.Max(1, ap.GetInt("restarts", 1));
 
         int[] programs = ParsePrograms(ap.GetString("programs", "all")!);
         string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, RegisterSpecs.Keys, "regs");
         string[] durs = ParseEnumList(ap.GetString("durs", "short,long")!, DurationSpecs.Keys, "durs");
 
         string seedMode = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
-        if (seedMode is not ("mapped" or "best"))
-            throw new ArgumentException($"Invalid --seed-mode '{seedMode}'. Expected mapped|best.");
+        if (seedMode is not ("mapped" or "best" or "both"))
+            throw new ArgumentException($"Invalid --seed-mode '{seedMode}'. Expected mapped|best|both.");
 
         string? coveragePath = ap.GetString("coverage", DefaultCoverageCsv);
         Dictionary<int, (int InstId, float Loss)>? bestStaticMap = null;
-        if (seedMode == "best")
+        if (seedMode is "best" or "both")
         {
             if (string.IsNullOrWhiteSpace(coveragePath))
-                throw new ArgumentException("--coverage <coverage_matrix.csv> is required when --seed-mode is 'best'.");
+                throw new ArgumentException("--coverage <coverage_matrix.csv> is required when --seed-mode is 'best' or 'both'.");
             bestStaticMap = CoverageMatrix.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
         }
 
@@ -112,12 +115,12 @@ public static class GmBankCommand
         }
 
         Console.WriteLine($"[gm-bank] Out={jsonPath}");
-        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Iters={iters} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
+        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Iters={iters} | Restarts={restarts} | Workers={workers} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
 
         int totalRequested = programs.Length * regs.Length * durs.Length;
         int skipped = 0;
         int newlyComputed = 0;
-        bool stoppedByTimeLimit = false;
+        int stoppedByTimeLimit = 0;
 
         var build = SidTables.BuildTablesAndInstruments(new List<List<int>>(), modelNorm, 1);
         var sectionFilter = new NativeFilterSpec(); // disabled
@@ -129,12 +132,13 @@ public static class GmBankCommand
             SampleRate: sampleRate,
             Model: modelNorm,
             Iterations: iters,
+            Restarts: restarts,
+            Workers: workers,
             SeedMode: seedMode,
             NativeDspVersion: dspVersion,
             ToolVersion: toolVersion,
             UtcTimestamp: DateTime.UtcNow.ToString("O"));
 
-        // Ensure JSON exists with metadata even if all cells were skipped or 0 run
         GmBankFile BuildSnapshot() => new(
             meta with { UtcTimestamp = DateTime.UtcNow.ToString("O") },
             cellMap.Values
@@ -143,23 +147,30 @@ public static class GmBankCommand
                 .ThenBy(c => DurationSpecs[c.Dur].Order)
                 .ToList());
 
+        // Precompute pending cell work items on the main thread
+        var pendingCells = new List<CellWorkItem>();
         foreach (int prog in programs)
         {
-            if (stoppedByTimeLimit)
-                break;
-
             string progName = GmProgramNames.GetName(prog);
-            int seedInstId = seedMode == "mapped"
-                ? Math.Clamp(SidTables.MapProgsAndRoleToInst(new HashSet<int> { prog }, 0), 1, GmPrograms.BaseInstCount)
-                : bestStaticMap![prog].InstId;
-            var seedIns = build.Instruments[seedInstId - 1];
-            var (seedGenome, _, _, _) = InstrumentGenomes.FromInstrument(seedIns, build.Tables, 1);
+            var seedCandidates = new List<SeedCandidate>(2);
+
+            if (seedMode is "mapped" or "both")
+            {
+                int mappedId = Math.Clamp(SidTables.MapProgsAndRoleToInst(new HashSet<int> { prog }, 0), 1, GmPrograms.BaseInstCount);
+                var mappedIns = build.Instruments[mappedId - 1];
+                var (mappedGenome, _, _, _) = InstrumentGenomes.FromInstrument(mappedIns, build.Tables, 1);
+                seedCandidates.Add(new SeedCandidate("mapped", mappedId, mappedGenome));
+            }
+            if (seedMode is "best" or "both")
+            {
+                int bestId = bestStaticMap![prog].InstId;
+                var bestIns = build.Instruments[bestId - 1];
+                var (bestGenome, _, _, _) = InstrumentGenomes.FromInstrument(bestIns, build.Tables, 1);
+                seedCandidates.Add(new SeedCandidate("best", bestId, bestGenome));
+            }
 
             foreach (string reg in regs)
             {
-                if (stoppedByTimeLimit)
-                    break;
-
                 var (regOrder, pitches) = RegisterSpecs[reg];
                 foreach (string dur in durs)
                 {
@@ -170,62 +181,118 @@ public static class GmBankCommand
                         continue;
                     }
 
-                    if (limitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= limitMinutes)
-                    {
-                        Console.WriteLine($"[gm-bank] Time limit reached ({swTotal.Elapsed.TotalMinutes:F2}m >= {limitMinutes:F2}m). Stopping cleanly.");
-                        stoppedByTimeLimit = true;
-                        break;
-                    }
-
                     var (durOrder, gateSec) = DurationSpecs[dur];
-                    float totalSec = gateSec + 0.25f;
-
-                    var samples = new NativeNoteSample[pitches.Length];
-                    var refs = new float[pitches.Length][];
-                    int[] progsArr = [prog];
-                    for (int k = 0; k < pitches.Length; k++)
-                    {
-                        samples[k] = new NativeNoteSample
-                        {
-                            MidiPitch = pitches[k],
-                            GateSec = gateSec,
-                            VelocityDyn = VelocityDyn,
-                        };
-                        refs[k] = Sf2Probe.Render(sf2Path, progsArr, pitches[k], gateSec, totalSec, sampleRate, isPerc: false);
-                    }
-
-                    ulong taskSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + durOrder);
-                    var swCell = Stopwatch.StartNew();
-                    var (bestGenome, initLoss, bestLoss) = Optimizer.OptimizeInstrument(
-                        refs, samples, seedGenome, sectionFilter,
-                        (uint)iters, taskSeed, sampleRate, is6581,
-                        multispeed: 1, voicesMode: 1, brightness: 0f);
-                    swCell.Stop();
-
-                    var cell = new GmBankCell(
-                        Program: prog,
-                        ProgramName: progName,
-                        Reg: reg,
-                        Dur: dur,
-                        Pitches: pitches,
-                        SeedInstrumentId: seedInstId,
-                        InitLoss: initLoss,
-                        BestLoss: bestLoss,
-                        Seconds: Math.Round(swCell.Elapsed.TotalSeconds, 4),
-                        Genome: GenomeCodec.ToDto(bestGenome));
-
-                    cellMap[key] = cell;
-                    newlyComputed++;
-
-                    Json.WriteFileAtomic(jsonPath, BuildSnapshot());
-
-                    double impr = initLoss > 0f ? (initLoss - bestLoss) / initLoss * 100.0 : 0.0;
-                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) {10:F2}s",
-                        skipped + newlyComputed, totalRequested, prog, Truncate(progName, 20), reg, dur,
-                        seedInstId, initLoss, bestLoss, -impr, swCell.Elapsed.TotalSeconds));
+                    ulong baseSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + durOrder);
+                    pendingCells.Add(new CellWorkItem(
+                        prog, progName, reg, dur, pitches, gateSec, baseSeed, seedCandidates));
                 }
             }
+        }
+
+        if (pendingCells.Count > 0)
+        {
+            // Warm up SF2_CACHE and reSID tables once on the main thread before parallel dispatch
+            _ = Sf2Probe.Render(sf2Path, [pendingCells[0].Program], pendingCells[0].Pitches[0], pendingCells[0].GateSec, pendingCells[0].GateSec + 0.25f, sampleRate, isPerc: false);
+        }
+
+        var sync = new object();
+        Parallel.ForEach(
+            pendingCells,
+            new ParallelOptions { MaxDegreeOfParallelism = workers },
+            item =>
+            {
+                if (limitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= limitMinutes)
+                {
+                    Interlocked.Exchange(ref stoppedByTimeLimit, 1);
+                    return;
+                }
+
+                float totalSec = item.GateSec + 0.25f;
+                var samples = new NativeNoteSample[item.Pitches.Length];
+                var refs = new float[item.Pitches.Length][];
+                int[] progsArr = [item.Program];
+                for (int k = 0; k < item.Pitches.Length; k++)
+                {
+                    samples[k] = new NativeNoteSample
+                    {
+                        MidiPitch = item.Pitches[k],
+                        GateSec = item.GateSec,
+                        VelocityDyn = VelocityDyn,
+                    };
+                    refs[k] = Sf2Probe.Render(sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, sampleRate, isPerc: false);
+                }
+
+                var swCell = Stopwatch.StartNew();
+                var runs = new List<GmBankRunRecord>(item.SeedCandidates.Count * restarts);
+                bool hasBest = false;
+                NativeSidGenome bestGenome = default;
+                float bestInitLoss = 0f;
+                float bestRunLoss = float.PositiveInfinity;
+                int bestSeedInstId = 0;
+
+                foreach (var sc in item.SeedCandidates)
+                {
+                    for (int r = 0; r < restarts; r++)
+                    {
+                        ulong taskSeed = item.BaseSeed + 7919UL * (ulong)r;
+                        var swRun = Stopwatch.StartNew();
+                        var (candGenome, initLoss, bestLoss) = Optimizer.OptimizeInstrument(
+                            refs, samples, sc.SeedGenome, sectionFilter,
+                            (uint)iters, taskSeed, sampleRate, is6581,
+                            multispeed: 1, voicesMode: 1, brightness: 0f);
+                        swRun.Stop();
+
+                        runs.Add(new GmBankRunRecord(
+                            SeedMode: sc.SeedMode,
+                            Restart: r,
+                            SeedInstrumentId: sc.SeedInstId,
+                            TaskSeed: taskSeed,
+                            InitLoss: initLoss,
+                            BestLoss: bestLoss,
+                            Seconds: Math.Round(swRun.Elapsed.TotalSeconds, 4)));
+
+                        if (!hasBest || bestLoss < bestRunLoss)
+                        {
+                            hasBest = true;
+                            bestGenome = candGenome;
+                            bestInitLoss = initLoss;
+                            bestRunLoss = bestLoss;
+                            bestSeedInstId = sc.SeedInstId;
+                        }
+                    }
+                }
+                swCell.Stop();
+
+                var cell = new GmBankCell(
+                    Program: item.Program,
+                    ProgramName: item.ProgramName,
+                    Reg: item.Reg,
+                    Dur: item.Dur,
+                    Pitches: item.Pitches,
+                    SeedInstrumentId: bestSeedInstId,
+                    InitLoss: bestInitLoss,
+                    BestLoss: bestRunLoss,
+                    Seconds: Math.Round(swCell.Elapsed.TotalSeconds, 4),
+                    Genome: GenomeCodec.ToDto(bestGenome),
+                    Runs: runs);
+
+                lock (sync)
+                {
+                    cellMap[(item.Program, item.Reg, item.Dur)] = cell;
+                    newlyComputed++;
+                    Json.WriteFileAtomic(jsonPath, BuildSnapshot());
+
+                    double impr = bestInitLoss > 0f ? (bestInitLoss - bestRunLoss) / bestInitLoss * 100.0 : 0.0;
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) runs={10} cell_t={11:F2}s",
+                        skipped + newlyComputed, totalRequested, item.Program, Truncate(item.ProgramName, 20), item.Reg, item.Dur,
+                        bestSeedInstId, bestInitLoss, bestRunLoss, -impr, runs.Count, swCell.Elapsed.TotalSeconds));
+                }
+            });
+
+        if (stoppedByTimeLimit != 0)
+        {
+            Console.WriteLine($"[gm-bank] Time limit reached ({swTotal.Elapsed.TotalMinutes:F2}m >= {limitMinutes:F2}m). Stopped cleanly.");
         }
 
         if (!File.Exists(jsonPath))
@@ -235,13 +302,28 @@ public static class GmBankCommand
 
         swTotal.Stop();
         var finalSnap = BuildSnapshot();
-        WriteSummaryMd(summaryPath, jsonPath, finalSnap, totalRequested, skipped, newlyComputed, stoppedByTimeLimit, swTotal.Elapsed);
+        WriteSummaryMd(summaryPath, jsonPath, finalSnap, totalRequested, skipped, newlyComputed, stoppedByTimeLimit != 0, swTotal.Elapsed);
 
+        double cellsPerMin = swTotal.Elapsed.TotalMinutes > 0 && newlyComputed > 0
+            ? newlyComputed / swTotal.Elapsed.TotalMinutes
+            : 0.0;
         Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-            "[gm-bank] Done in {0:F2}s: newly_computed={1}, skipped={2}, total_in_bank={3} -> {4}",
-            swTotal.Elapsed.TotalSeconds, newlyComputed, skipped, finalSnap.Cells.Count, jsonPath));
+            "[gm-bank] Done in {0:F2}s ({1:F2} cells/min): newly_computed={2}, skipped={3}, total_in_bank={4} -> {5}",
+            swTotal.Elapsed.TotalSeconds, cellsPerMin, newlyComputed, skipped, finalSnap.Cells.Count, jsonPath));
         return 0;
     }
+
+    private sealed record SeedCandidate(string SeedMode, int SeedInstId, NativeSidGenome SeedGenome);
+
+    private sealed record CellWorkItem(
+        int Program,
+        string ProgramName,
+        string Reg,
+        string Dur,
+        int[] Pitches,
+        float GateSec,
+        ulong BaseSeed,
+        List<SeedCandidate> SeedCandidates);
 
     public sealed record GmBankMetadata(
         string Sf2FileName,
@@ -250,10 +332,21 @@ public static class GmBankCommand
         uint SampleRate,
         string Model,
         int Iterations,
+        int Restarts,
+        int Workers,
         string SeedMode,
         uint NativeDspVersion,
         string ToolVersion,
         string UtcTimestamp);
+
+    public sealed record GmBankRunRecord(
+        string SeedMode,
+        int Restart,
+        int SeedInstrumentId,
+        ulong TaskSeed,
+        float InitLoss,
+        float BestLoss,
+        double Seconds);
 
     public sealed record GmBankCell(
         int Program,
@@ -265,7 +358,8 @@ public static class GmBankCommand
         float InitLoss,
         float BestLoss,
         double Seconds,
-        GenomeDto Genome);
+        GenomeDto Genome,
+        List<GmBankRunRecord>? Runs = null);
 
     public sealed record GmBankFile(
         GmBankMetadata Metadata,
@@ -287,10 +381,11 @@ public static class GmBankCommand
         sb.AppendLine();
         sb.AppendLine($"- **Ausgabe-JSON:** `{Path.GetFileName(jsonPath)}`");
         sb.AppendLine($"- **SoundFont:** `{bank.Metadata.Sf2FileName}` ({bank.Metadata.Sf2SizeBytes} Bytes, SHA-256(1MB+Size) = `{bank.Metadata.Sf2Sha256First1MbPlusSize}`)");
-        sb.AppendLine($"- **Modell / Rate / Budget / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Iterations} iters | `{bank.Metadata.SeedMode}`");
+        sb.AppendLine($"- **Modell / Rate / Budget / Restarts / Workers / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Iterations} iters | {Math.Max(1, bank.Metadata.Restarts)} restarts | {Math.Max(1, bank.Metadata.Workers)} workers | `{bank.Metadata.SeedMode}`");
         sb.AppendLine($"- **Native DSP / Tool:** v{bank.Metadata.NativeDspVersion} | {bank.Metadata.ToolVersion}");
         sb.AppendLine($"- **Zellen:** {cells.Count} in Bank (dieser Lauf: {newlyComputed} neu berechnet, {skipped} per `--resume` übersprungen, {totalRequested} angefordert{(stoppedByTimeLimit ? ", durch `--limit-minutes` gestoppt" : "")})");
-        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- **Laufzeit dieses Laufs:** {0:F2}s", elapsed.TotalSeconds));
+        double cellsPerMin = elapsed.TotalMinutes > 0 && newlyComputed > 0 ? newlyComputed / elapsed.TotalMinutes : 0.0;
+        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- **Wall-Laufzeit dieses Laufs:** {0:F2}s ({1:F2} Zellen/Min)", elapsed.TotalSeconds, cellsPerMin));
 
         if (cells.Count > 0)
         {
