@@ -101,6 +101,8 @@ public partial class AdvancedStudioWindow : Window
         InitializeComponent();
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DropEvent, OnDrop);
+        AddHandler(KeyDownEvent, OnStudioKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        PianoKeyboard.NoteTriggered += pitch => AuditionSelectedInst(pitch);
         _baseOptions = baseOptions;
         _strophes = initialStrophes;
         _trackSummaries = [];
@@ -1795,10 +1797,63 @@ public partial class AdvancedStudioWindow : Window
         InstVibDelayBox.Text = $"0x{_selectedSidInst.VibDelay:X2}";
     }
 
-    private void OnAuditionC3Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(48);
-    private void OnAuditionC4Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(60);
-    private void OnAuditionG4Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(67);
-    private void OnAuditionC5Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(72);
+    private void OnPianoOctaveDownClick(object? sender, RoutedEventArgs e)
+    {
+        PianoKeyboard.BaseMidi -= 12;
+        PianoRangeText.Text = PianoKeyboard.RangeLabel;
+    }
+
+    private void OnPianoOctaveUpClick(object? sender, RoutedEventArgs e)
+    {
+        PianoKeyboard.BaseMidi += 12;
+        PianoRangeText.Text = PianoKeyboard.RangeLabel;
+    }
+
+    private void OnStudioKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (SidEditorContent is null || !SidEditorContent.IsVisible || _selectedSidInst is null)
+            return;
+        if (FocusManager?.GetFocusedElement() is TextBox or ComboBox or NumericUpDown)
+            return;
+
+        int? semitoneOffset = e.PhysicalKey switch
+        {
+            PhysicalKey.Z => 0,     // Y on German QWERTZ, Z on US QWERTY
+            PhysicalKey.S => 1,
+            PhysicalKey.X => 2,
+            PhysicalKey.D => 3,
+            PhysicalKey.C => 4,
+            PhysicalKey.V => 5,
+            PhysicalKey.G => 6,
+            PhysicalKey.B => 7,
+            PhysicalKey.H => 8,
+            PhysicalKey.N => 9,
+            PhysicalKey.J => 10,
+            PhysicalKey.M => 11,
+            PhysicalKey.Q => 12,
+            PhysicalKey.Digit2 => 13,
+            PhysicalKey.W => 14,
+            PhysicalKey.Digit3 => 15,
+            PhysicalKey.E => 16,
+            PhysicalKey.R => 17,
+            PhysicalKey.Digit5 => 18,
+            PhysicalKey.T => 19,
+            PhysicalKey.Digit6 => 20,
+            PhysicalKey.Y => 21,    // Z on German QWERTZ, Y on US QWERTY
+            PhysicalKey.Digit7 => 22,
+            PhysicalKey.U => 23,
+            PhysicalKey.I => 24,
+            _ => null
+        };
+
+        if (semitoneOffset is int off)
+        {
+            int midi = PianoKeyboard.BaseMidi + off;
+            PianoKeyboard.HighlightMidi(midi);
+            AuditionSelectedInst(midi);
+            e.Handled = true;
+        }
+    }
 
     private void AuditionSelectedInst(int pitch)
     {
