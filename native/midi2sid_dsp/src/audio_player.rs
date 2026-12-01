@@ -290,13 +290,17 @@ fn ensure_audio_thread_started() -> bool {
         let Some(device) = host.default_output_device() else {
             return;
         };
-        let config = cpal::StreamConfig {
-            channels: 2,
-            sample_rate: cpal::SampleRate(44100),
-            buffer_size: cpal::BufferSize::Default,
+        let Ok(default_cfg) = device.default_output_config() else {
+            return;
         };
+        let config: cpal::StreamConfig = default_cfg.into();
+        let device_sr = config.sample_rate.0.max(8000);
+        let out_ch = (config.channels as usize).max(1);
         let err_fn = |_err| {};
         let ctrl_cb = Arc::clone(&ctrl);
+        let mut frac_cursor = 0.0_f64;
+        let mut last_seen_frame = usize::MAX;
+
         let stream = match device.build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
@@ -304,8 +308,8 @@ fn ensure_audio_thread_started() -> bool {
                     data.fill(0.0);
                     return;
                 }
-                let (samples, total_frames) = match ctrl_cb.buffer.lock() {
-                    Ok(g) => (Arc::clone(&g.samples), g.total_frames),
+                let (samples, total_frames, buf_sr) = match ctrl_cb.buffer.lock() {
+                    Ok(g) => (Arc::clone(&g.samples), g.total_frames, g.sample_rate.max(8000)),
                     Err(_) => {
                         data.fill(0.0);
                         return;
@@ -317,36 +321,48 @@ fn ensure_audio_thread_started() -> bool {
                     return;
                 }
 
-                let mut pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                if shared_pos != last_seen_frame {
+                    frac_cursor = shared_pos as f64;
+                }
+
                 let l_start = ctrl_cb.loop_start.load(Ordering::Relaxed);
                 let l_end = ctrl_cb.loop_end.load(Ordering::Relaxed);
                 let has_loop = l_end > l_start && l_end <= total_frames;
                 let spd = ctrl_cb.speed_pct.load(Ordering::Relaxed).clamp(25, 200);
-                let mut frac_acc = 0u32;
+                let step = (buf_sr as f64 / device_sr as f64) * (spd as f64 / 100.0);
 
-                for frame in data.chunks_mut(2) {
-                    if has_loop && pos >= l_end {
-                        pos = l_start;
+                for frame in data.chunks_mut(out_ch) {
+                    let p0 = frac_cursor as usize;
+                    if has_loop && p0 >= l_end {
+                        frac_cursor = l_start as f64;
                     }
-                    if pos < total_frames {
-                        let s_idx = pos * 2;
-                        let l = samples.get(s_idx).copied().unwrap_or(0.0);
-                        let r = samples.get(s_idx + 1).copied().unwrap_or(l);
+                    let idx0 = frac_cursor as usize;
+                    if idx0 < total_frames {
+                        let idx1 = (idx0 + 1).min(total_frames - 1);
+                        let t = (frac_cursor - idx0 as f64) as f32;
+                        let l0 = samples.get(idx0 * 2).copied().unwrap_or(0.0);
+                        let r0 = samples.get(idx0 * 2 + 1).copied().unwrap_or(l0);
+                        let l1 = samples.get(idx1 * 2).copied().unwrap_or(l0);
+                        let r1 = samples.get(idx1 * 2 + 1).copied().unwrap_or(r0);
+                        let l = l0 + (l1 - l0) * t;
+                        let r = r0 + (r1 - r0) * t;
                         frame[0] = l;
-                        if frame.len() > 1 {
+                        if out_ch > 1 {
                             frame[1] = r;
                         }
-                        frac_acc += spd;
-                        while frac_acc >= 100 {
-                            pos += 1;
-                            frac_acc -= 100;
+                        for c in 2..out_ch {
+                            frame[c] = 0.0;
                         }
+                        frac_cursor += step;
                     } else {
                         frame.fill(0.0);
                         ctrl_cb.is_playing.store(false, Ordering::Relaxed);
                     }
                 }
-                ctrl_cb.frame_pos.store(pos.min(total_frames), Ordering::Relaxed);
+                let next_pos = (frac_cursor as usize).min(total_frames);
+                last_seen_frame = next_pos;
+                ctrl_cb.frame_pos.store(next_pos, Ordering::Relaxed);
             },
             err_fn,
             None,

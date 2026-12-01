@@ -240,6 +240,37 @@ public partial class AdvancedStudioWindow : Window
     private void RebuildTracksUi()
     {
         TracksListPanel.Children.Clear();
+        if (_trackSummaries.Count == 0)
+        {
+            TracksListPanel.Children.Add(new TextBlock
+            {
+                Text = "No MIDI loaded. Choose a .mid file above or drop one into this window.",
+                FontSize = 12,
+                Foreground = Brushes.Gray
+            });
+            return;
+        }
+
+        // Column header row
+        var hdrGrid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("90,58,200,*,52,140"),
+            Margin = new Thickness(10, 0, 10, 4)
+        };
+        void AddHdr(string txt, int col)
+        {
+            var tb = new TextBlock { Text = txt, FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = Brushes.Gray };
+            Grid.SetColumn(tb, col);
+            hdrGrid.Children.Add(tb);
+        }
+        AddHdr("Track", 0);
+        AddHdr("Solo", 1);
+        AddHdr("Details", 2);
+        AddHdr("GM Instrument Override", 3);
+        AddHdr("Listen", 4);
+        AddHdr("Role", 5);
+        TracksListPanel.Children.Add(hdrGrid);
+
         for (int i = 0; i < _trackSummaries.Count; i++)
         {
             var sum = _trackSummaries[i];
@@ -249,7 +280,7 @@ public partial class AdvancedStudioWindow : Window
             row.Classes.Add("subcard");
             var grid = new Grid
             {
-                ColumnDefinitions = ColumnDefinitions.Parse("Auto,Auto,200,*,Auto,140")
+                ColumnDefinitions = ColumnDefinitions.Parse("90,58,200,*,52,140")
             };
 
             var chk = new CheckBox
@@ -316,13 +347,33 @@ public partial class AdvancedStudioWindow : Window
                 FontSize = 11,
                 Margin = new Thickness(0, 0, 8, 0)
             };
-            ToolTip.SetTip(auditionBtn, "Audition instrument");
-            auditionBtn.Click += (_, _) =>
+            ToolTip.SetTip(auditionBtn, "Play this track in Preview Player");
+            auditionBtn.Click += async (_, _) =>
             {
-                int prog = ov.ProgramOverride ?? sum.DefaultProgram;
-                bool isPerc = ov.Role == TrackRoleOverride.Percussion || sum.IsPercussion;
-                int pitch = Math.Clamp((sum.MinPitch + sum.MaxPitch) / 2, 36, 84);
-                PreviewAudioService.AuditionGmNote(prog, pitch, _baseOptions.SoundFontPath, isPerc);
+                if (string.IsNullOrWhiteSpace(_baseOptions.MidiPath) || !File.Exists(_baseOptions.MidiPath))
+                    return;
+                var opts = BuildEffectiveOptions();
+                var singleTrack = new HashSet<int> { sum.TrackIndex };
+                // Ensure the track is temporarily audible even if unchecked
+                var overridesForPlay = _trackOverrides.Select(o =>
+                {
+                    var c = o.Clone();
+                    if (c.TrackIndex == sum.TrackIndex) c.Enabled = true;
+                    return c;
+                }).ToList();
+
+                _isUpdatingUi = true;
+                PreviewSourceCombo.SelectedIndex = 0;
+                _isUpdatingUi = false;
+
+                ulong frames = await Task.Run(() =>
+                    PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, overridesForPlay, singleTrack));
+                if (frames > 0)
+                {
+                    PreviewSeekSlider.Maximum = frames;
+                    PreviewSeekSlider.Value = 0;
+                    PreviewAudioService.Play();
+                }
             };
             Grid.SetColumn(auditionBtn, 4);
             grid.Children.Add(auditionBtn);
