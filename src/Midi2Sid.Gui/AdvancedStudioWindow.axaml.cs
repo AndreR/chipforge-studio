@@ -1404,7 +1404,10 @@ public partial class AdvancedStudioWindow : Window
             InstFirstWaveBox.Text = $"0x{ins.FirstWave:X2}";
             InstGateTimerBox.Text = $"0x{ins.GateTimer:X2}";
             InstVibDelayBox.Text = $"0x{ins.VibDelay:X2}";
-            InstPointersText.Text = $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
+            string? regInfo = PreviewAudioService.GetInstrumentRegressionInfo(ins.Id);
+            InstPointersText.Text = regInfo is not null
+                ? regInfo
+                : $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
 
             UpdateAdsrEditorVisuals(ins);
             RebuildWtStepsEditor(ins);

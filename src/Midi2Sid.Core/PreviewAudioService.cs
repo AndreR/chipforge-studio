@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Midi2Sid.Core.Accompaniment;
 
 namespace Midi2Sid.Core;
@@ -35,6 +36,9 @@ public static unsafe class PreviewAudioService
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
     private static SongTables? _lastTables;
     private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
+    private static readonly Dictionary<int, NativeSidGenome> _customGenomes = [];
+    private static readonly Dictionary<int, NativeFilterSpec> _customFilters = [];
+    private static readonly Dictionary<int, string> _customRegressionInfo = [];
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
@@ -288,6 +292,7 @@ public static unsafe class PreviewAudioService
 
             int durRows = Math.Max(1, ev.R1 - ev.R0);
             var genome = BuildGenomeFromInstrument(ins, alloc.Tables, durRows);
+            var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
             double startSec = ev.R0 * secPerRow;
             double durSec = Math.Max(0.03, durRows * secPerRow);
             int clampedPitch = Math.Clamp(ev.Pitch, 12, 108);
@@ -299,8 +304,8 @@ public static unsafe class PreviewAudioService
                 Pitch = clampedPitch,
                 DynVal = (float)Math.Clamp(ev.Dyn, 0.1, 1.0),
                 Genome = genome,
-                Filter = default,
-                HasFilter = 0,
+                Filter = hasFilt ? custFilt : default,
+                HasFilter = hasFilt ? (byte)1 : (byte)0,
             });
             timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog));
         }
@@ -362,6 +367,7 @@ public static unsafe class PreviewAudioService
     {
         var tables = _lastTables ?? new SongTables();
         var genome = BuildGenomeFromInstrument(ins, tables, 12);
+        var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
         var note = new NativeSidPreviewNote
         {
             StartSec = 0.0f,
@@ -369,8 +375,8 @@ public static unsafe class PreviewAudioService
             Pitch = Math.Clamp(pitch, 24, 96),
             DynVal = 0.95f,
             Genome = genome,
-            Filter = default,
-            HasFilter = 0,
+            Filter = hasFilt ? custFilt : default,
+            HasFilter = hasFilt ? (byte)1 : (byte)0,
         };
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, genome.WtWave[0], 0)];
         NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
@@ -437,6 +443,9 @@ public static unsafe class PreviewAudioService
         return ins;
     }
 
+    public static string? GetInstrumentRegressionInfo(int instId) =>
+        _customRegressionInfo.TryGetValue(instId, out var info) ? info : null;
+
     public static InstrumentDef BuildInstrumentFromSf2Progs(
         string? sf2Path,
         int[] gmProgs,
@@ -447,32 +456,54 @@ public static unsafe class PreviewAudioService
     {
         int[] progs = gmProgs.Length > 0 ? gmProgs : [73];
         const uint sr = 44100;
-        const int pitch = 60;
-        const float gateSec = 0.45f;
-        const float totalSec = 0.65f;
+        byte is6581Byte = is6581 ? (byte)1 : (byte)0;
+        string? cleanSf2 = string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path;
 
-        nuint needed;
+        // 1. Multi-pitch & multi-gate reference probes rendered in unison from SF2
+        (int Pitch, float GateSec, float TotalSec)[] probeSpecs =
+        [
+            (48, 0.45f, 0.65f),
+            (60, 0.20f, 0.38f),
+            (60, 0.60f, 0.80f),
+            (72, 0.40f, 0.60f),
+        ];
+
+        var refWavs = new List<float[]>(probeSpecs.Length);
+        var samples = new NativeNoteSample[probeSpecs.Length];
         fixed (int* pProgs = progs)
         {
-            needed = NativeDsp.midi2sid_render_sf2_probe(
-                string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
-                pProgs, (nuint)progs.Length, pitch, gateSec, totalSec, sr, 0, null, 0);
-        }
-        float[] refWav = new float[Math.Max(1, (int)needed)];
-        fixed (int* pProgs = progs)
-        fixed (float* pWav = refWav)
-        {
-            NativeDsp.midi2sid_render_sf2_probe(
-                string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
-                pProgs, (nuint)progs.Length, pitch, gateSec, totalSec, sr, 0, pWav, (nuint)refWav.Length);
+            for (int i = 0; i < probeSpecs.Length; i++)
+            {
+                var (p, gSec, tSec) = probeSpecs[i];
+                nuint needed = NativeDsp.midi2sid_render_sf2_probe(
+                    cleanSf2, pProgs, (nuint)progs.Length, p, gSec, tSec, sr, 0, null, 0);
+                float[] wav = new float[Math.Max(1, (int)needed)];
+                fixed (float* pWav = wav)
+                {
+                    NativeDsp.midi2sid_render_sf2_probe(
+                        cleanSf2, pProgs, (nuint)progs.Length, p, gSec, tSec, sr, 0, pWav, (nuint)wav.Length);
+                }
+                refWavs.Add(wav);
+                samples[i] = new NativeNoteSample { MidiPitch = p, GateSec = gSec, VelocityDyn = 0.95f };
+            }
         }
 
+        // 2. Seed genome (with pulse & vibrato enabled so SA can explore full timbre space)
         var seed = new NativeSidGenome
         {
             Ad = 0x19,
             Sr = 0xA6,
             GateTimer = 0x02,
             FirstWave = 0x09,
+            HasVib = 1,
+            VibDelay = 0x12,
+            VibCmp = 0x04,
+            VibShift = 0x20,
+            PtInit = 0x400,
+            PtAttTicks = 8,
+            PtAttDelta = 16,
+            PtLfoTicks = 24,
+            PtLfoSpeed = 12,
             WtLen = 2,
             WtLoop = 1,
             DurRows = 12,
@@ -481,18 +512,111 @@ public static unsafe class PreviewAudioService
         seed.WtWave[0] = 0x41; seed.WtNote[0] = 0x00;
         seed.WtWave[1] = 0x21; seed.WtNote[1] = 0x00;
 
-        var sample = new NativeNoteSample { MidiPitch = pitch, GateSec = gateSec, VelocityDyn = 0.95f };
-        NativeSidGenome best = seed;
-        fixed (float* pWav = refWav)
+        // 3. Build Filter Grid (Bypass + LP/BP/HP cutoffs & resonances + filter envelopes)
+        var filterGrid = new List<NativeFilterSpec> { default }; // Bypass
+        byte[] modes = [Gt2Constants.FilterLp, Gt2Constants.FilterBp, Gt2Constants.FilterHp];
+        byte[] cutoffs = [0x20, 0x38, 0x50, 0x68, 0x80, 0xA0, 0xC0];
+        byte[] resos = [1, 4, 8];
+        foreach (byte mode in modes)
         {
-            float* ptr = pWav;
-            nuint len = (nuint)refWav.Length;
-            NativeDsp.midi2sid_optimize_instrument(
-                &ptr, &len, &sample, 1,
-                in seed, default,
-                120, 1364, 1, sr,
-                is6581 ? (byte)1 : (byte)0, multispeed, (float)brightness,
-                out best, out _, out _);
+            foreach (byte cut in cutoffs)
+            {
+                foreach (byte res in resos)
+                {
+                    filterGrid.Add(new NativeFilterSpec
+                    {
+                        FiltEnabled = 1,
+                        FiltMode = mode,
+                        FiltCutoff = cut,
+                        FiltRes = res,
+                        FiltVoiceMask = 0x07,
+                    });
+                }
+            }
+        }
+
+        var handles = new GCHandle[refWavs.Count];
+        var ptrs = new float*[refWavs.Count];
+        var lens = new nuint[refWavs.Count];
+        NativeSidGenome best = seed;
+        NativeFilterSpec bestFilt = default;
+        float initLoss = 0f;
+        float bestLoss = 0f;
+
+        try
+        {
+            for (int i = 0; i < refWavs.Count; i++)
+            {
+                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
+                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)refWavs[i].Length;
+            }
+
+            fixed (float** ppWav = ptrs)
+            fixed (nuint* pLens = lens)
+            fixed (NativeNoteSample* pSamples = samples)
+            {
+                // Stage A: Initial filter grid evaluation
+                var seedGenomes = Enumerable.Repeat(seed, refWavs.Count).ToArray();
+                var gridArr = filterGrid.ToArray();
+                float[] gridLosses = new float[gridArr.Length];
+                fixed (NativeSidGenome* pSeedG = seedGenomes)
+                fixed (NativeFilterSpec* pGrid = gridArr)
+                fixed (float* pLosses = gridLosses)
+                {
+                    NativeDsp.midi2sid_eval_filter_grid(
+                        ppWav, pLens, pSamples, (nuint)samples.Length,
+                        pSeedG, (nuint)seedGenomes.Length,
+                        pGrid, (nuint)gridArr.Length,
+                        sr, is6581Byte, multispeed, 1, (float)brightness, pLosses);
+                }
+                int bestGridIdx = 0;
+                for (int gi = 1; gi < gridLosses.Length; gi++)
+                {
+                    if (gridLosses[gi] >= 0f && (gridLosses[bestGridIdx] < 0f || gridLosses[gi] < gridLosses[bestGridIdx]))
+                        bestGridIdx = gi;
+                }
+                bestFilt = gridArr[bestGridIdx];
+
+                // Stage B: Full Simulated Annealing regression (240 iterations across all 4 samples)
+                NativeDsp.midi2sid_optimize_instrument(
+                    ppWav, pLens, pSamples, (nuint)samples.Length,
+                    in seed, in bestFilt,
+                    240, 1364, 1, sr,
+                    is6581Byte, multispeed, (float)brightness,
+                    out best, out initLoss, out bestLoss);
+
+                // Stage C: Fine filter polish on optimized genome
+                var bestGenomes = Enumerable.Repeat(best, refWavs.Count).ToArray();
+                fixed (NativeSidGenome* pBestG = bestGenomes)
+                fixed (NativeFilterSpec* pGrid = gridArr)
+                fixed (float* pLosses = gridLosses)
+                {
+                    NativeDsp.midi2sid_eval_filter_grid(
+                        ppWav, pLens, pSamples, (nuint)samples.Length,
+                        pBestG, (nuint)bestGenomes.Length,
+                        pGrid, (nuint)gridArr.Length,
+                        sr, is6581Byte, multispeed, 1, (float)brightness, pLosses);
+                }
+                int fineIdx = 0;
+                for (int gi = 1; gi < gridLosses.Length; gi++)
+                {
+                    if (gridLosses[gi] >= 0f && (gridLosses[fineIdx] < 0f || gridLosses[gi] < gridLosses[fineIdx]))
+                        fineIdx = gi;
+                }
+                if (gridLosses[fineIdx] >= 0f && gridLosses[fineIdx] < bestLoss)
+                {
+                    bestFilt = gridArr[fineIdx];
+                    bestLoss = gridLosses[fineIdx];
+                }
+            }
+        }
+        finally
+        {
+            foreach (var h in handles)
+            {
+                if (h.IsAllocated) h.Free();
+            }
         }
 
         int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
@@ -505,7 +629,9 @@ public static unsafe class PreviewAudioService
             GateTimer = best.GateTimer,
             FirstWave = best.FirstWave,
             VibDelay = best.VibDelay,
-            WtPtr = 1
+            WtPtr = 1,
+            PtPtr = best.PtInit > 0 ? 1 : 0,
+            FtPtr = bestFilt.FiltEnabled != 0 ? 1 : 0,
         };
 
         var wt = new List<(byte Wave, byte Note)>();
@@ -515,6 +641,13 @@ public static unsafe class PreviewAudioService
         byte loopTarget = best.WtLoop >= 0 && best.WtLoop < wtLen ? (byte)(best.WtLoop + 1) : (byte)0;
         wt.Add((0xFF, loopTarget));
         _customWavetables[ins.Id] = wt;
+        _customGenomes[ins.Id] = best;
+        _customFilters[ins.Id] = bestFilt;
+
+        string filtTxt = bestFilt.FiltEnabled != 0
+            ? $"Filt ${(bestFilt.FiltMode):X2} Cut ${bestFilt.FiltCutoff:X2} Res {bestFilt.FiltRes}"
+            : "Filt Bypass";
+        _customRegressionInfo[ins.Id] = $"Loss {initLoss:F3} -> {bestLoss:F3} | {filtTxt} | Pt ${best.PtInit:X3}";
 
         var list = LastSidInstruments.ToList();
         list.Add(ins);
@@ -545,15 +678,17 @@ public static unsafe class PreviewAudioService
 
     private static NativeSidGenome BuildGenomeFromInstrument(InstrumentDef ins, SongTables tables, int durRows)
     {
-        var g = new NativeSidGenome
-        {
-            Ad = ins.Ad,
-            Sr = ins.Sr,
-            GateTimer = ins.GateTimer,
-            FirstWave = ins.FirstWave,
-            DurRows = durRows,
-            MaxGateSec = 4.0f,
-        };
+        var g = _customGenomes.TryGetValue(ins.Id, out var baseG)
+            ? baseG
+            : new NativeSidGenome { MaxGateSec = 4.0f };
+
+        g.Ad = ins.Ad;
+        g.Sr = ins.Sr;
+        g.GateTimer = ins.GateTimer;
+        g.FirstWave = ins.FirstWave;
+        g.VibDelay = ins.VibDelay;
+        g.DurRows = durRows;
+        if (g.MaxGateSec <= 0.0f) g.MaxGateSec = 4.0f;
 
         int wtCount = 0;
         if (_customWavetables.TryGetValue(ins.Id, out var customWt))
