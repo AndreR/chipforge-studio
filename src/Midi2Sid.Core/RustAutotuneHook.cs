@@ -435,7 +435,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     }
 
                     // Dual-Voice Layer evaluation
-                    if (request.Layering && instruments.Count < Gt2Constants.MaxInstruments - 4)
+                    if (request.Layering && committedGenomes.Count < Gt2Constants.MaxInstruments - 10)
                     {
                         float loss1v = EvalGenomeLoss(
                             entry.RefWavs, entry.Samples, entry.Genome, entry.FilterUsed,
@@ -512,7 +512,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 if (newPercId is { } pid)
                 {
                     percInstMap[drumNote] = pid;
-                    if (request.Layering && instruments.Count < Gt2Constants.MaxInstruments - 2)
+                    if (request.Layering && percInstMap.Count < 12)
                     {
                         var layerDrumG = bestP;
                         layerDrumG.Ad = 0x04;
