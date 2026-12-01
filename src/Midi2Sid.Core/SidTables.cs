@@ -556,7 +556,7 @@ public static class SidTables
         foreach (var spec in chordSpecs)
         {
             var ivs = spec.Intervals;
-            string fam = spec.Family;
+            InstrumentFamily fam = spec.Family;
             int stepF = Math.Max(1, Math.Min(64, spec.StepFrames ?? defChordStepF));
 
             if (ivs.Count < 2)
@@ -573,7 +573,7 @@ public static class SidTables
             string name;
             var rows = new List<(int W, int R)>();
 
-            if (fam == "wind")
+            if (fam == InstrumentFamily.Wind)
             {
                 ad = 0x19; sr = 0xD6;
                 pulsePtr = ptConsort;
@@ -593,7 +593,7 @@ public static class SidTables
                     rows.Add((0x41, dSust));
                 }
             }
-            else if (fam == "string")
+            else if (fam == InstrumentFamily.String)
             {
                 ad = 0x24; sr = 0xBA;
                 pulsePtr = ptStreicher;
@@ -613,7 +613,7 @@ public static class SidTables
                     rows.Add((0x41, dSust));
                 }
             }
-            else if (fam == "organ")
+            else if (fam == InstrumentFamily.Organ)
             {
                 ad = 0x19; sr = 0xD6;
                 pulsePtr = ptOrgan;
