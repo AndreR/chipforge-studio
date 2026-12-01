@@ -8,12 +8,15 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Midi2Sid.Core;
 using Midi2Sid.Core.Accompaniment;
@@ -28,14 +31,19 @@ internal sealed class GuiToolSettings
     public string? Zx02Path { get; set; }
     public string? VsidPath { get; set; }
     public string? Language { get; set; }
+    public string? Theme { get; set; }
 }
 
 public partial class MainWindow : Window
 {
     private readonly List<AccompanimentStyleOption> _styleOptions = [];
+    private readonly List<string> _logLines = [];
     private readonly StringBuilder _logBuilder = new();
     private CancellationTokenSource? _cts;
     private bool _isInitializing = true;
+    private bool _applyingPreset;
+    private bool _logWarnOnly;
+    private string _themeMode = "Dark";
     private bool _isBatchFolder;
     private bool _isConverting;
     private string? _lastOutputDir;
@@ -49,12 +57,16 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DropEvent, OnDrop);
         PopulateLanguages();
         PopulateAccompanimentStyles();
         LoadToolSettings();
+        ApplyTheme(_themeMode);
         _isInitializing = false;
         UpdateNumSidsDependentControls();
         OnAutotuneCheckedChanged(null, new RoutedEventArgs());
+        SetActivePreset(PresetStandard1SidBtn);
         UpdateCliPreview();
         Closing += (_, _) =>
         {
@@ -129,6 +141,8 @@ public partial class MainWindow : Window
                     if (idx >= 0) LanguageCombo.SelectedIndex = idx;
                 }
             }
+            if (!string.IsNullOrWhiteSpace(settings.Theme))
+                _themeMode = settings.Theme;
         }
         catch
         {
@@ -150,6 +164,7 @@ public partial class MainWindow : Window
                 Zx02Path = NullIfBlank(Zx02PathBox.Text),
                 VsidPath = NullIfBlank(VsidPathBox.Text),
                 Language = Loc.Instance.CurrentLanguage,
+                Theme = _themeMode,
             };
             var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(SettingsFilePath, json);
@@ -166,51 +181,195 @@ public partial class MainWindow : Window
         UpdatePlayVsidButtonState();
     }
 
+    private void OnThemeToggleClick(object? sender, RoutedEventArgs e)
+    {
+        _themeMode = _themeMode switch
+        {
+            "Dark" => "Light",
+            "Light" => "System",
+            _ => "Dark"
+        };
+        ApplyTheme(_themeMode);
+        SaveToolSettings();
+    }
+
+    private void ApplyTheme(string mode)
+    {
+        ThemeToggleButton.Content = mode;
+        if (Application.Current is null)
+            return;
+
+        Application.Current.RequestedThemeVariant = mode switch
+        {
+            "Light" => ThemeVariant.Light,
+            "System" => ThemeVariant.Default,
+            _ => ThemeVariant.Dark
+        };
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.O && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            e.Handled = true;
+            OnBrowseMidiClick(sender, new RoutedEventArgs());
+        }
+        else if (e.Key == Key.F5)
+        {
+            e.Handled = true;
+            OnConvertClick(sender, new RoutedEventArgs());
+        }
+        else if (e.Key == Key.Escape && _isConverting)
+        {
+            e.Handled = true;
+            OnCancelClick(sender, new RoutedEventArgs());
+        }
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        e.DragEffects = e.DataTransfer.Contains(DataFormat.File)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        var items = e.DataTransfer.TryGetFiles()?.ToList();
+        if (items is null || items.Count == 0)
+            return;
+
+        var path = items[0].TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        if (Directory.Exists(path))
+        {
+            _isBatchFolder = true;
+            InputPathBox.Text = path;
+            SngPathBox.Text = path;
+            AppendLog($"[Drop] Batch folder: {path}");
+        }
+        else if (File.Exists(path))
+        {
+            var ext = Path.GetExtension(path);
+            if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
+            {
+                AutotuneCheck.IsChecked = true;
+                SoundFontPathBox.Text = path;
+                AppendLog($"[Drop] SoundFont: {Path.GetFileName(path)}");
+            }
+            else if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
+            {
+                _isBatchFolder = false;
+                InputPathBox.Text = path;
+                SngPathBox.Text = Path.ChangeExtension(path, ".sng");
+                AppendLog($"[Drop] MIDI: {Path.GetFileName(path)}");
+            }
+        }
+    }
+
     // --- Presets ---
+
+    private void SetActivePreset(Button? activeBtn)
+    {
+        Button[] all = [PresetStandard1SidBtn, PresetMultiSid2Btn, PresetMultiSid3Btn, PresetKontor1364Btn];
+        foreach (var btn in all)
+        {
+            btn.Classes.Remove("preset");
+            btn.Classes.Remove("presetActive");
+            btn.Classes.Add(btn == activeBtn ? "presetActive" : "preset");
+        }
+        PresetCustomBadge.IsVisible = activeBtn is null;
+    }
+
+    private void MarkCustomPreset()
+    {
+        if (_isInitializing || _applyingPreset)
+            return;
+        SetActivePreset(null);
+    }
 
     private void OnPresetStandard1SidClick(object? sender, RoutedEventArgs e)
     {
-        SidModelCombo.SelectedIndex = 0; // 8580
-        NumSidsCombo.SelectedIndex = 0;  // 1
-        MultispeedInput.Value = 1;
-        MaxRamBytesBox.Text = "";
-        NoMasterVolCheck.IsChecked = false;
-        AccompanyModeCombo.SelectedIndex = 0; // Auto
-        AccompanyStyleCombo.SelectedIndex = 0; // Auto
+        _applyingPreset = true;
+        try
+        {
+            SidModelCombo.SelectedIndex = 0; // 8580
+            NumSidsCombo.SelectedIndex = 0;  // 1
+            MultispeedInput.Value = 1;
+            MaxRamBytesBox.Text = "";
+            NoMasterVolCheck.IsChecked = false;
+            AccompanyModeCombo.SelectedIndex = 0; // Auto
+            AccompanyStyleCombo.SelectedIndex = 0; // Auto
+            SetActivePreset(PresetStandard1SidBtn);
+        }
+        finally { _applyingPreset = false; }
+        UpdateNumSidsDependentControls();
+        UpdateCliPreview();
         AppendLog("[Preset] Applied: Standard 1-SID (8580)");
     }
 
     private void OnPresetMultiSid2Click(object? sender, RoutedEventArgs e)
     {
-        SidModelCombo.SelectedIndex = 0; // 8580
-        NumSidsCombo.SelectedIndex = 1;  // 2 ($D400+$D420 default in ConversionOptions)
-        MultispeedInput.Value = 1;
-        MaxRamBytesBox.Text = "";
-        NoMasterVolCheck.IsChecked = false;
-        AccompanyModeCombo.SelectedIndex = 0;
+        _applyingPreset = true;
+        try
+        {
+            SidModelCombo.SelectedIndex = 0; // 8580
+            Sid2ModelCombo.SelectedIndex = 0;
+            NumSidsCombo.SelectedIndex = 1;  // 2 ($D400+$D420)
+            Sid2AddrBox.Text = "0xD420";
+            MultispeedInput.Value = 1;
+            MaxRamBytesBox.Text = "";
+            NoMasterVolCheck.IsChecked = false;
+            AccompanyModeCombo.SelectedIndex = 0;
+            SetActivePreset(PresetMultiSid2Btn);
+        }
+        finally { _applyingPreset = false; }
+        UpdateNumSidsDependentControls();
+        UpdateCliPreview();
         AppendLog("[Preset] Applied: Multi-SID 2-Chip ($D400+$D420)");
     }
 
     private void OnPresetMultiSid3Click(object? sender, RoutedEventArgs e)
     {
-        SidModelCombo.SelectedIndex = 0; // 8580
-        NumSidsCombo.SelectedIndex = 2;  // 3
-        MultispeedInput.Value = 1;
-        MaxRamBytesBox.Text = "";
-        NoMasterVolCheck.IsChecked = false;
-        AccompanyModeCombo.SelectedIndex = 0;
+        _applyingPreset = true;
+        try
+        {
+            SidModelCombo.SelectedIndex = 0; // 8580
+            Sid2ModelCombo.SelectedIndex = 0;
+            Sid3ModelCombo.SelectedIndex = 0;
+            NumSidsCombo.SelectedIndex = 2;  // 3
+            Sid2AddrBox.Text = "0xD420";
+            MultispeedInput.Value = 1;
+            MaxRamBytesBox.Text = "";
+            NoMasterVolCheck.IsChecked = false;
+            AccompanyModeCombo.SelectedIndex = 0;
+            SetActivePreset(PresetMultiSid3Btn);
+        }
+        finally { _applyingPreset = false; }
+        UpdateNumSidsDependentControls();
+        UpdateCliPreview();
         AppendLog("[Preset] Applied: Multi-SID 3-Chip");
     }
 
     private void OnPresetKontor1364Click(object? sender, RoutedEventArgs e)
     {
-        SidModelCombo.SelectedIndex = 0; // 8580
-        NumSidsCombo.SelectedIndex = 0;  // 1
-        MultispeedInput.Value = 1;
-        MaxRamBytesBox.Text = "5120";
-        NoMasterVolCheck.IsChecked = true;
-        ScoreCheck.IsChecked = true;
-        AccompanyModeCombo.SelectedIndex = 0;
+        _applyingPreset = true;
+        try
+        {
+            SidModelCombo.SelectedIndex = 0; // 8580
+            NumSidsCombo.SelectedIndex = 0;  // 1
+            MultispeedInput.Value = 1;
+            MaxRamBytesBox.Text = "5120";
+            NoMasterVolCheck.IsChecked = true;
+            ScoreCheck.IsChecked = true;
+            AccompanyModeCombo.SelectedIndex = 0;
+            SetActivePreset(PresetKontor1364Btn);
+        }
+        finally { _applyingPreset = false; }
+        UpdateNumSidsDependentControls();
+        UpdateCliPreview();
         AppendLog("[Preset] Applied: C64 ROM Budget (5120 B / No Master Vol)");
     }
 
@@ -221,8 +380,36 @@ public partial class MainWindow : Window
         var path = InputPathBox.Text?.Trim() ?? "";
         _isBatchFolder = !string.IsNullOrEmpty(path) && Directory.Exists(path);
         ModeIndicatorText.Text = _isBatchFolder ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
-        BrowseSngButton.Content = _isBatchFolder ? "Out Folder..." : "Browse...";
+        BrowseSngButton.Content = _isBatchFolder ? "Out Folder..." : Loc.Instance["Browse"];
+        UpdateMidiInfoPreview(path);
         UpdateCliPreview();
+    }
+
+    private void UpdateMidiInfoPreview(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || Directory.Exists(path) || !File.Exists(path))
+        {
+            MidiInfoBorder.IsVisible = false;
+            return;
+        }
+
+        try
+        {
+            var parsed = MidiParser.ParseMidiFull(path);
+            int nonEmptyTracks = parsed.Tracks.Count(t => t.Count > 0);
+            int totalNotes = parsed.Tracks.Sum(t => t.Count);
+            int maxTick = parsed.Tracks.SelectMany(t => t).Select(n => n.StartTick + n.DurTick).DefaultIfEmpty(0).Max();
+            double bpm = parsed.MainBpm > 0 ? parsed.MainBpm : 120.0;
+            double secs = parsed.Division > 0 ? (maxTick / (double)parsed.Division) * (60.0 / bpm) : 0.0;
+            var ts = TimeSpan.FromSeconds(secs);
+            string durStr = $"{(int)ts.TotalMinutes:D2}:{ts.Seconds:D2}";
+            MidiInfoText.Text = $"MIDI: {nonEmptyTracks} tracks · {totalNotes} notes · {bpm:F1} BPM · {parsed.Metadata.TimeSig.Num}/{parsed.Metadata.TimeSig.Den} · ~{durStr}";
+            MidiInfoBorder.IsVisible = true;
+        }
+        catch
+        {
+            MidiInfoBorder.IsVisible = false;
+        }
     }
 
     private async void OnBrowseMidiClick(object? sender, RoutedEventArgs e)
@@ -302,30 +489,49 @@ public partial class MainWindow : Window
     private void OnAutotuneCheckedChanged(object? sender, RoutedEventArgs e)
     {
         bool enabled = AutotuneCheck.IsChecked == true;
-        SoundFontPathBox.IsEnabled = enabled;
-        BrowseSoundFontBtn.IsEnabled = enabled;
-        BrightnessSlider.IsEnabled = enabled;
-        FilterRoutingCombo.IsEnabled = enabled;
+        AutotuneOptionsPanel.IsVisible = enabled;
+        AutotuneHintText.IsVisible = !enabled;
+        MarkCustomPreset();
         UpdateCliPreview();
     }
 
     private void OnNumSidsChanged(object? sender, SelectionChangedEventArgs e)
     {
         UpdateNumSidsDependentControls();
+        MarkCustomPreset();
         UpdateCliPreview();
     }
 
-    private void OnAnySelectionChanged(object? sender, SelectionChangedEventArgs e) => UpdateCliPreview();
+    private void OnAnySelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        MarkCustomPreset();
+        UpdateCliPreview();
+    }
 
-    private void OnAnyTextOptionChanged(object? sender, TextChangedEventArgs e) => UpdateCliPreview();
+    private void OnAnyTextOptionChanged(object? sender, TextChangedEventArgs e)
+    {
+        MarkCustomPreset();
+        UpdateCliPreview();
+    }
 
-    private void OnAnyOptionChanged(object? sender, RoutedEventArgs e) => UpdateCliPreview();
+    private void OnAnyOptionChanged(object? sender, RoutedEventArgs e)
+    {
+        MarkCustomPreset();
+        UpdateCliPreview();
+    }
 
-    private void OnMultispeedChanged(object? sender, NumericUpDownValueChangedEventArgs e) => UpdateCliPreview();
+    private void OnMultispeedChanged(object? sender, NumericUpDownValueChangedEventArgs e)
+    {
+        MarkCustomPreset();
+        UpdateCliPreview();
+    }
 
     private void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
-        ToolTip.SetTip(BrightnessSlider, $"{BrightnessSlider.Value:+0.00;-0.00;0.00}");
+        string formatted = BrightnessSlider.Value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+        BrightnessValueText.Text = formatted;
+        ToolTip.SetTip(BrightnessSlider, formatted);
+        MarkCustomPreset();
         UpdateCliPreview();
     }
 
@@ -334,10 +540,8 @@ public partial class MainWindow : Window
         if (_isInitializing)
             return;
         int numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
-        Sid2ModelCombo.IsEnabled = numSids >= 2;
-        Sid3ModelCombo.IsEnabled = numSids >= 3;
-        Sid2AddrBox.IsEnabled = numSids >= 2;
-        StereoStageCombo.IsEnabled = numSids >= 2;
+        MultiSidPanel.IsVisible = numSids >= 2;
+        Sid3ModelPanel.IsVisible = numSids >= 3;
     }
 
     private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
@@ -499,9 +703,12 @@ public partial class MainWindow : Window
         OpenOutputFolderButton.IsEnabled = false;
         PlayVsidButton.IsEnabled = false;
         ScoreBadgeBorder.IsVisible = false;
+        ScoreBreakdownBorder.IsVisible = false;
+        RamBudgetBorder.IsVisible = false;
         _lastSidPath = null;
         _lastOutputDir = null;
 
+        _logLines.Clear();
         _logBuilder.Clear();
         LogTextBox.Text = "";
         AppendLog($"Starting conversion ({jobs.Count} file(s))...");
@@ -569,6 +776,7 @@ public partial class MainWindow : Window
                 OpenOutputFolderButton.IsEnabled = !string.IsNullOrWhiteSpace(_lastOutputDir) && Directory.Exists(_lastOutputDir);
                 UpdatePlayVsidButtonState();
                 UpdateScoreBadge(lastResult.ScoreReport);
+                UpdateRamBudgetBadge(lastResult.RelocatedBytes, baseOptions.MaxRamBytes);
             }
         }
         finally
@@ -589,18 +797,11 @@ public partial class MainWindow : Window
         if (report is null)
         {
             ScoreBadgeBorder.IsVisible = false;
+            ScoreBreakdownBorder.IsVisible = false;
             return;
         }
 
         ScoreBadgeText.Text = $"Score: {report.Total:F1} / 100 — {report.Tier}";
-        ToolTip.SetTip(
-            ScoreBadgeBorder,
-            $"Polyphony: {report.Breakdown.Polyphony:F1}/30\n" +
-            $"Harmonic: {report.Breakdown.Harmonic:F1}/20\n" +
-            $"Rhythm/Perc: {report.Breakdown.RhythmPerc:F1}/20\n" +
-            $"Duration: {report.Breakdown.Duration:F1}/15\n" +
-            $"Footprint: {report.Breakdown.Footprint:F1}/15");
-
         ScoreBadgeBorder.Background = report.Total switch
         {
             >= 88.0 => Brush.Parse("#14532D"),
@@ -609,6 +810,45 @@ public partial class MainWindow : Window
             _ => Brush.Parse("#7F1D1D"),
         };
         ScoreBadgeBorder.IsVisible = true;
+
+        ScorePolyBar.Value = report.Breakdown.Polyphony;
+        ScorePolyVal.Text = $"{report.Breakdown.Polyphony:F1}/30";
+        ScoreHarmBar.Value = report.Breakdown.Harmonic;
+        ScoreHarmVal.Text = $"{report.Breakdown.Harmonic:F1}/20";
+        ScoreRhyBar.Value = report.Breakdown.RhythmPerc;
+        ScoreRhyVal.Text = $"{report.Breakdown.RhythmPerc:F1}/20";
+        ScoreDurBar.Value = report.Breakdown.Duration;
+        ScoreDurVal.Text = $"{report.Breakdown.Duration:F1}/15";
+        ScoreFootBar.Value = report.Breakdown.Footprint;
+        ScoreFootVal.Text = $"{report.Breakdown.Footprint:F1}/15";
+        ScoreBreakdownBorder.IsVisible = true;
+    }
+
+    private void UpdateRamBudgetBadge(int relocatedBytes, int? maxRamBytes)
+    {
+        if (relocatedBytes <= 0)
+        {
+            RamBudgetBorder.IsVisible = false;
+            return;
+        }
+
+        if (maxRamBytes is { } limit && limit > 0)
+        {
+            double pct = (relocatedBytes * 100.0) / limit;
+            RamBudgetText.Text = $"RAM: {relocatedBytes} / {limit} B ({pct:F0}%)";
+            RamBudgetBorder.Background = pct switch
+            {
+                <= 85.0 => Brush.Parse("#14532D"),
+                <= 100.0 => Brush.Parse("#713F12"),
+                _ => Brush.Parse("#7F1D1D"),
+            };
+        }
+        else
+        {
+            RamBudgetText.Text = $"RAM: {relocatedBytes} B";
+            RamBudgetBorder.Background = Brush.Parse("#1E293B");
+        }
+        RamBudgetBorder.IsVisible = true;
     }
 
     private void UpdatePlayVsidButtonState()
@@ -669,14 +909,64 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnLogFilterAllClick(object? sender, RoutedEventArgs e)
+    {
+        _logWarnOnly = false;
+        RebuildLogView();
+    }
+
+    private void OnLogFilterWarnClick(object? sender, RoutedEventArgs e)
+    {
+        _logWarnOnly = true;
+        RebuildLogView();
+    }
+
+    private async void OnCopyLogClick(object? sender, RoutedEventArgs e)
+    {
+        var text = LogTextBox.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(text);
+    }
+
+    private void OnClearLogClick(object? sender, RoutedEventArgs e)
+    {
+        _logLines.Clear();
+        _logBuilder.Clear();
+        LogTextBox.Text = "";
+    }
+
     private void PostLog(string line) => Dispatcher.UIThread.Post(() => AppendLog(line));
 
     private void AppendLog(string line)
     {
-        _logBuilder.AppendLine(line);
+        _logLines.Add(line);
+        if (!_logWarnOnly || IsWarnOrError(line))
+        {
+            _logBuilder.AppendLine(line);
+            LogTextBox.Text = _logBuilder.ToString();
+            LogTextBox.CaretIndex = LogTextBox.Text.Length;
+        }
+    }
+
+    private void RebuildLogView()
+    {
+        _logBuilder.Clear();
+        foreach (var line in _logLines)
+        {
+            if (!_logWarnOnly || IsWarnOrError(line))
+                _logBuilder.AppendLine(line);
+        }
         LogTextBox.Text = _logBuilder.ToString();
         LogTextBox.CaretIndex = LogTextBox.Text.Length;
     }
+
+    private static bool IsWarnOrError(string line) =>
+        line.Contains("WARN", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("ERROR", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("ERR:", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Score:", StringComparison.OrdinalIgnoreCase);
 
     private bool TryBuildBaseOptions(out ConversionOptions? options, out string? error)
     {

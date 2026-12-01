@@ -4,297 +4,465 @@
         x:Class="Midi2Sid.Gui.MainWindow"
         Title="{ReflectionBinding [WindowTitle], Source={x:Static local:Loc.Instance}}"
         Width="1040"
-        Height="920"
+        Height="900"
         MinWidth="860"
-        MinHeight="740"
-        Background="#14171D"
+        MinHeight="720"
+        Background="{DynamicResource WindowBgBrush}"
+        DragDrop.AllowDrop="True"
+        KeyDown="OnWindowKeyDown"
         WindowStartupLocation="CenterScreen">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" Margin="14">
+  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="14">
 
-    <!-- Header & Presets Bar -->
+    <!-- Row 0: Header & Preset Cards -->
     <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,10">
-      <StackPanel Spacing="8">
+      <StackPanel Spacing="10">
         <DockPanel>
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <TextBlock Text="Midi2Sid" FontSize="20" FontWeight="Bold" Foreground="#F1F5F9" />
-            <TextBlock Text="{ReflectionBinding [Subtitle], Source={x:Static local:Loc.Instance}}" FontSize="13" Foreground="#94A3B8" VerticalAlignment="Center" />
-          </StackPanel>
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <TextBlock x:Name="ModeIndicatorText"
-                       VerticalAlignment="Center"
+            <TextBlock Text="Midi2Sid" FontSize="20" FontWeight="Bold" />
+            <TextBlock Text="{ReflectionBinding [Subtitle], Source={x:Static local:Loc.Instance}}"
                        FontSize="12"
-                       Foreground="#60A5FA"
-                       Text="{ReflectionBinding [ModeSingle], Source={x:Static local:Loc.Instance}}" />
+                       Foreground="{DynamicResource MutedTextBrush}"
+                       VerticalAlignment="Center" />
+            <Border Background="{DynamicResource SubCardBgBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="10,3"
+                    VerticalAlignment="Center">
+              <TextBlock Text="{ReflectionBinding [DropHint], Source={x:Static local:Loc.Instance}}"
+                         FontSize="11"
+                         Foreground="{DynamicResource MutedTextBrush}" />
+            </Border>
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Border Background="{DynamicResource SubCardBgBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="10,4"
+                    VerticalAlignment="Center">
+              <TextBlock x:Name="ModeIndicatorText"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         Foreground="#60A5FA"
+                         Text="{ReflectionBinding [ModeSingle], Source={x:Static local:Loc.Instance}}" />
+            </Border>
+            <Button x:Name="ThemeToggleButton"
+                    Content="Dark"
+                    Padding="10,5"
+                    FontSize="11"
+                    CornerRadius="6"
+                    Click="OnThemeToggleClick"
+                    ToolTip.Tip="Toggle Dark / Light / System Theme" />
             <ComboBox x:Name="LanguageCombo"
                       Width="72"
                       SelectionChanged="OnLanguageSelectionChanged" />
           </StackPanel>
         </DockPanel>
 
-        <WrapPanel Orientation="Horizontal">
-          <TextBlock Text="{ReflectionBinding [PresetsLabel], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,4" FontWeight="SemiBold" />
-          <Button x:Name="PresetStandard1SidBtn" Classes="preset" Content="{ReflectionBinding [PresetStandard1Sid], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,4" Click="OnPresetStandard1SidClick" />
-          <Button x:Name="PresetMultiSid2Btn" Classes="preset" Content="{ReflectionBinding [PresetMultiSid2], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,4" Click="OnPresetMultiSid2Click" />
-          <Button x:Name="PresetMultiSid3Btn" Classes="preset" Content="{ReflectionBinding [PresetMultiSid3], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,4" Click="OnPresetMultiSid3Click" />
-          <Button x:Name="PresetKontor1364Btn" Classes="preset" Content="{ReflectionBinding [PresetRomBudget], Source={x:Static local:Loc.Instance}}" Margin="0,0,0,4" Click="OnPresetKontor1364Click" />
-        </WrapPanel>
+        <!-- Preset Cards -->
+        <Grid ColumnDefinitions="*,*,*,*,Auto">
+          <Button x:Name="PresetStandard1SidBtn" Grid.Column="0" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetStandard1SidClick">
+            <StackPanel Spacing="1">
+              <TextBlock Text="{ReflectionBinding [PresetStandard1Sid], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
+              <TextBlock Text="{ReflectionBinding [PresetStandardDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+            </StackPanel>
+          </Button>
+          <Button x:Name="PresetMultiSid2Btn" Grid.Column="1" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetMultiSid2Click">
+            <StackPanel Spacing="1">
+              <TextBlock Text="{ReflectionBinding [PresetMultiSid2], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
+              <TextBlock Text="{ReflectionBinding [PresetMulti2Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+            </StackPanel>
+          </Button>
+          <Button x:Name="PresetMultiSid3Btn" Grid.Column="2" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetMultiSid3Click">
+            <StackPanel Spacing="1">
+              <TextBlock Text="{ReflectionBinding [PresetMultiSid3], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
+              <TextBlock Text="{ReflectionBinding [PresetMulti3Desc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+            </StackPanel>
+          </Button>
+          <Button x:Name="PresetKontor1364Btn" Grid.Column="3" Classes="preset" Margin="0,0,8,0" HorizontalAlignment="Stretch" Click="OnPresetKontor1364Click">
+            <StackPanel Spacing="1">
+              <TextBlock Text="{ReflectionBinding [PresetRomBudget], Source={x:Static local:Loc.Instance}}" FontSize="12" FontWeight="SemiBold" />
+              <TextBlock Text="{ReflectionBinding [PresetRomDesc], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+            </StackPanel>
+          </Button>
+          <Border x:Name="PresetCustomBadge"
+                  Grid.Column="4"
+                  VerticalAlignment="Center"
+                  Background="{DynamicResource SubCardBgBrush}"
+                  BorderBrush="{DynamicResource CardBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="10,4"
+                  IsVisible="False">
+            <TextBlock Text="{ReflectionBinding [PresetCustom], Source={x:Static local:Loc.Instance}}"
+                       FontSize="11"
+                       Foreground="{DynamicResource MutedTextBrush}" />
+          </Border>
+        </Grid>
       </StackPanel>
     </Border>
 
-    <!-- Input / Output Card -->
-    <Border Grid.Row="1" Classes="card" Margin="0,0,0,10">
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto" ColumnDefinitions="135,*,Auto,Auto,Auto">
-        <TextBlock Grid.Row="0" Grid.ColumnSpan="5" Text="{ReflectionBinding [SectionInputOutput], Source={x:Static local:Loc.Instance}}" Classes="sectionHeader" />
-
-        <TextBlock Grid.Row="1" Grid.Column="0" Text="{ReflectionBinding [MidiInputFolder], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,8" />
-        <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputPathBox" Margin="0,0,8,8" PlaceholderText="{ReflectionBinding [InputPlaceholder], Source={x:Static local:Loc.Instance}}" TextChanged="OnInputPathChanged" />
-        <Button Grid.Row="1" Grid.Column="2" Content="{ReflectionBinding [BrowseMidi], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,8" Click="OnBrowseMidiClick" />
-        <Button Grid.Row="1" Grid.Column="3" Content="{ReflectionBinding [BatchFolder], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,8" Click="OnBrowseBatchFolderClick" />
-        <CheckBox Grid.Row="1" Grid.Column="4" x:Name="RecursiveCheck" Content="{ReflectionBinding [Recursive], Source={x:Static local:Loc.Instance}}" Margin="0,0,0,8" IsCheckedChanged="OnAnyOptionChanged" />
-
-        <TextBlock Grid.Row="2" Grid.Column="0" Text="{ReflectionBinding [OutputSngPath], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,8" />
-        <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SngPathBox" Margin="0,0,8,8" PlaceholderText="{ReflectionBinding [SngPlaceholder], Source={x:Static local:Loc.Instance}}" TextChanged="OnAnyTextOptionChanged" />
-        <Button Grid.Row="2" Grid.Column="4" x:Name="BrowseSngButton" Content="{ReflectionBinding [Browse], Source={x:Static local:Loc.Instance}}" Margin="0,0,0,8" Click="OnBrowseSngClick" />
-
-        <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="5" ColumnDefinitions="*,*,*" Margin="0,2,0,0">
-          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
-            <TextBlock Text="{ReflectionBinding [SongTitle], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="SongTitleBox" PlaceholderText="{ReflectionBinding [SongTitlePlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
-            <TextBlock Text="{ReflectionBinding [Author], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="AuthorBox" PlaceholderText="{ReflectionBinding [AuthorPlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-          <StackPanel Grid.Column="2" Spacing="4">
-            <TextBlock Text="{ReflectionBinding [Copyright], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="CopyrightBox" PlaceholderText="{ReflectionBinding [CopyrightPlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-        </Grid>
-      </Grid>
-    </Border>
-
-    <!-- Hardware & Engine Options Card -->
-    <Border Grid.Row="2" Classes="card" Margin="0,0,0,10">
+    <!-- Row 1: Input / Output + Live MIDI Info Strip -->
+    <Border Grid.Row="1" Classes="card" Padding="14,10" Margin="0,0,0,10">
       <StackPanel Spacing="8">
-        <TextBlock Text="{ReflectionBinding [SectionHardware], Source={x:Static local:Loc.Instance}}" Classes="sectionHeader" Margin="0,0,0,2" />
+        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="135,*,Auto,Auto,Auto">
+          <TextBlock Grid.Row="0" Grid.Column="0" Text="{ReflectionBinding [MidiInputFolder], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,8" />
+          <TextBox Grid.Row="0" Grid.Column="1" x:Name="InputPathBox" Margin="0,0,8,8" PlaceholderText="{ReflectionBinding [InputPlaceholder], Source={x:Static local:Loc.Instance}}" TextChanged="OnInputPathChanged" />
+          <Button Grid.Row="0" Grid.Column="2" Content="{ReflectionBinding [BrowseMidi], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,8" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
+          <Button Grid.Row="0" Grid.Column="3" Content="{ReflectionBinding [BatchFolder], Source={x:Static local:Loc.Instance}}" Margin="0,0,8,8" Click="OnBrowseBatchFolderClick" />
+          <CheckBox Grid.Row="0" Grid.Column="4" x:Name="RecursiveCheck" Content="{ReflectionBinding [Recursive], Source={x:Static local:Loc.Instance}}" Margin="0,0,0,8" IsCheckedChanged="OnAnyOptionChanged" />
 
-        <!-- Row 1: Multi-SID & Chip Models -->
-        <Grid ColumnDefinitions="*,*,*,*,*,*">
-          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [NumSids], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="NumSidsCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnNumSidsChanged">
-              <ComboBoxItem Content="1" />
-              <ComboBoxItem Content="2" />
-              <ComboBoxItem Content="3" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [SidModel], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="SidModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="8580" />
-              <ComboBoxItem Content="6581" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [Sid2Model], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="Sid2ModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" IsEnabled="False" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="8580" />
-              <ComboBoxItem Content="6581" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="3" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [Sid3Model], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="Sid3ModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" IsEnabled="False" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="8580" />
-              <ComboBoxItem Content="6581" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="4" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [Sid2Addr], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="Sid2AddrBox" Text="0xD420" IsEnabled="False" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-
-          <StackPanel Grid.Column="5" Spacing="4">
-            <TextBlock Text="{ReflectionBinding [StereoStage], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="StereoStageCombo" HorizontalAlignment="Stretch" SelectedIndex="0" IsEnabled="False" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="orchestral" />
-              <ComboBoxItem Content="spectral" />
-            </ComboBox>
-          </StackPanel>
+          <TextBlock Grid.Row="1" Grid.Column="0" Text="{ReflectionBinding [OutputSngPath], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
+          <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SngPathBox" Margin="0,0,8,0" PlaceholderText="{ReflectionBinding [SngPlaceholder], Source={x:Static local:Loc.Instance}}" TextChanged="OnAnyTextOptionChanged" />
+          <Button Grid.Row="1" Grid.Column="4" x:Name="BrowseSngButton" Content="{ReflectionBinding [Browse], Source={x:Static local:Loc.Instance}}" Click="OnBrowseSngClick" />
         </Grid>
 
-        <!-- Row 2: Multispeed, RAM, Tempo, VoiceAlloc, Reverb, Audibility -->
-        <Grid ColumnDefinitions="*,*,*,*,*,*">
-          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [Multispeed], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <NumericUpDown x:Name="MultispeedInput" Minimum="0" Maximum="16" Value="1" Increment="1" FormatString="0" HorizontalAlignment="Stretch" ValueChanged="OnMultispeedChanged" />
-          </StackPanel>
-
-          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [MaxRamBytes], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="MaxRamBytesBox" PlaceholderText="e.g. 5120" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-
-          <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [TempoOverride], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <TextBox x:Name="TempoBox" PlaceholderText="Auto" TextChanged="OnAnyTextOptionChanged" />
-          </StackPanel>
-
-          <StackPanel Grid.Column="3" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [VoiceAlloc], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="VoiceAllocCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="auto" />
-              <ComboBoxItem Content="fixed" />
-              <ComboBoxItem Content="poly" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="4" Spacing="4" Margin="0,0,8,0">
-            <TextBlock Text="{ReflectionBinding [Reverb], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="ReverbCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="Auto" />
-              <ComboBoxItem Content="On" />
-              <ComboBoxItem Content="Off" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="5" Spacing="4">
-            <TextBlock Text="{ReflectionBinding [AudibilityMode], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="AudibilityCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="conservative" />
-              <ComboBoxItem Content="relaxed" />
-            </ComboBox>
-          </StackPanel>
-        </Grid>
-
-        <!-- Row 3: Accompaniment & Flags -->
-        <Grid ColumnDefinitions="145,*,Auto">
-          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
-            <TextBlock Text="{ReflectionBinding [AccompanyMode], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="AccompanyModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
-              <ComboBoxItem Content="Auto" />
-              <ComboBoxItem Content="On" />
-              <ComboBoxItem Content="Off" />
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,12,0">
-            <TextBlock Text="{ReflectionBinding [AccompanyStyle], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <ComboBox x:Name="AccompanyStyleCombo" HorizontalAlignment="Stretch" SelectionChanged="OnAnySelectionChanged">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="local:AccompanimentStyleOption">
-                  <TextBlock Text="{Binding DisplayName}" ToolTip.Tip="{Binding Description}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-          </StackPanel>
-
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Bottom" Margin="0,0,0,4">
-            <CheckBox x:Name="AutotuneCheck" Content="{ReflectionBinding [Autotune], Source={x:Static local:Loc.Instance}}" IsCheckedChanged="OnAutotuneCheckedChanged" />
-            <CheckBox x:Name="ScoreCheck" Content="{ReflectionBinding [QualityScore], Source={x:Static local:Loc.Instance}}" IsChecked="True" IsCheckedChanged="OnAnyOptionChanged" />
-            <CheckBox x:Name="NoMasterVolCheck" Content="{ReflectionBinding [NoMasterVol], Source={x:Static local:Loc.Instance}}" IsCheckedChanged="OnAnyOptionChanged" />
-            <CheckBox x:Name="LayeringCheck" Content="{ReflectionBinding [Layering], Source={x:Static local:Loc.Instance}}" IsChecked="True" IsCheckedChanged="OnAnyOptionChanged" />
-          </StackPanel>
-        </Grid>
-
-        <!-- Row 4: Autotune SF2, Brightness, Filter Routing -->
-        <Grid ColumnDefinitions="130,*,Auto,160,130">
-          <TextBlock Grid.Column="0" Text="{ReflectionBinding [SoundFontLabel], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
-          <TextBox Grid.Column="1" x:Name="SoundFontPathBox" Margin="0,0,8,0" PlaceholderText="{ReflectionBinding [SoundFontPlaceholder], Source={x:Static local:Loc.Instance}}" IsEnabled="False" TextChanged="OnAnyTextOptionChanged" />
-          <Button Grid.Column="2" x:Name="BrowseSoundFontBtn" Content="{ReflectionBinding [BrowseSf2], Source={x:Static local:Loc.Instance}}" Margin="0,0,10,0" IsEnabled="False" Click="OnBrowseSoundFontClick" />
-
-          <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" Margin="0,0,10,0" VerticalAlignment="Center">
-            <TextBlock Text="{ReflectionBinding [Brightness], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-            <Slider x:Name="BrightnessSlider" Minimum="-1.0" Maximum="1.0" Value="0.0" Width="85" IsEnabled="False" ValueChanged="OnBrightnessChanged" />
-          </StackPanel>
-
-          <ComboBox Grid.Column="4" x:Name="FilterRoutingCombo" HorizontalAlignment="Stretch" SelectedIndex="0" IsEnabled="False" SelectionChanged="OnAnySelectionChanged" ToolTip.Tip="{ReflectionBinding [FilterRouting], Source={x:Static local:Loc.Instance}}">
-            <ComboBoxItem Content="auto" />
-            <ComboBoxItem Content="separate" />
-            <ComboBoxItem Content="all" />
-          </ComboBox>
-        </Grid>
+        <Border x:Name="MidiInfoBorder"
+                Classes="subcard"
+                Padding="10,6"
+                IsVisible="False">
+          <TextBlock x:Name="MidiInfoText"
+                     FontSize="11"
+                     FontFamily="Cascadia Mono, Consolas, Menlo, monospace"
+                     Foreground="{DynamicResource SectionHeaderBrush}" />
+        </Border>
       </StackPanel>
     </Border>
 
-    <!-- External Tools & CLI Preview Card -->
-    <Border Grid.Row="3" Classes="card" Margin="0,0,0,10">
-      <StackPanel Spacing="8">
-        <DockPanel>
-          <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [SectionTools], Source={x:Static local:Loc.Instance}}" Classes="sectionHeader" Margin="0" />
-          <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="{ReflectionBinding [ToolsHint], Source={x:Static local:Loc.Instance}}" FontSize="11" Foreground="#64748B" />
-        </DockPanel>
+    <!-- Row 2: Tabbed Configuration -->
+    <Border Grid.Row="2" Classes="card" Padding="10,6,10,12" Margin="0,0,0,10">
+      <TabControl>
 
-        <Grid ColumnDefinitions="*,*,*">
-          <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
-            <TextBlock Grid.Column="0" Text="gt2reloc" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="Gt2RelocPathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
-            <Button Grid.Column="2" Content="..." Click="OnBrowseGt2RelocClick" ToolTip.Tip="Browse gt2reloc executable" />
-          </Grid>
+        <!-- Tab 1: Basic & Metadata -->
+        <TabItem Header="{ReflectionBinding [TabBasic], Source={x:Static local:Loc.Instance}}">
+          <StackPanel Spacing="10" Margin="4,8,4,0">
+            <Grid ColumnDefinitions="*,*,*,*">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [NumSids], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="NumSidsCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnNumSidsChanged">
+                  <ComboBoxItem Content="1" />
+                  <ComboBoxItem Content="2" />
+                  <ComboBoxItem Content="3" />
+                </ComboBox>
+              </StackPanel>
 
-          <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
-            <TextBlock Grid.Column="0" Text="zx02" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="Zx02PathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
-            <Button Grid.Column="2" Content="..." Click="OnBrowseZx02Click" ToolTip.Tip="Browse zx02 executable" />
-          </Grid>
+              <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [SidModel], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="SidModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="8580" />
+                  <ComboBoxItem Content="6581" />
+                </ComboBox>
+              </StackPanel>
 
-          <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto">
-            <TextBlock Grid.Column="0" Text="vsid" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="VsidPathBox" Margin="0,0,6,0" PlaceholderText="Optional VICE vsid" LostFocus="OnToolPathLostFocus" />
-            <Button Grid.Column="2" Content="..." Click="OnBrowseVsidClick" ToolTip.Tip="Browse VICE vsid executable" />
-          </Grid>
-        </Grid>
+              <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [Multispeed], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <NumericUpDown x:Name="MultispeedInput" Minimum="0" Maximum="16" Value="1" Increment="1" FormatString="0" HorizontalAlignment="Stretch" ValueChanged="OnMultispeedChanged" />
+              </StackPanel>
 
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <TextBlock Grid.Column="0" Text="{ReflectionBinding [CliPreview], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
-          <TextBox Grid.Column="1" x:Name="CliPreviewBox" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" Margin="0,0,8,0" />
-          <Button Grid.Column="2" Content="{ReflectionBinding [CopyCli], Source={x:Static local:Loc.Instance}}" Click="OnCopyCliClick" />
-        </Grid>
-      </StackPanel>
+              <StackPanel Grid.Column="3" Spacing="4">
+                <TextBlock Text="{ReflectionBinding [MaxRamBytes], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <TextBox x:Name="MaxRamBytesBox" PlaceholderText="e.g. 5120" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Dynamic Multi-SID Panel (hidden when NumSids == 1) -->
+            <Border x:Name="MultiSidPanel" Classes="subcard" IsVisible="False">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{ReflectionBinding [MultiSidConfig], Source={x:Static local:Loc.Instance}}" Classes="sectionHeader" Margin="0" />
+                <Grid ColumnDefinitions="*,*,*,*">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                    <TextBlock Text="{ReflectionBinding [Sid2Model], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                    <ComboBox x:Name="Sid2ModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                      <ComboBoxItem Content="8580" />
+                      <ComboBoxItem Content="6581" />
+                    </ComboBox>
+                  </StackPanel>
+
+                  <StackPanel x:Name="Sid3ModelPanel" Grid.Column="1" Spacing="4" Margin="0,0,10,0" IsVisible="False">
+                    <TextBlock Text="{ReflectionBinding [Sid3Model], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                    <ComboBox x:Name="Sid3ModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                      <ComboBoxItem Content="8580" />
+                      <ComboBoxItem Content="6581" />
+                    </ComboBox>
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,10,0">
+                    <TextBlock Text="{ReflectionBinding [Sid2Addr], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                    <TextBox x:Name="Sid2AddrBox" Text="0xD420" TextChanged="OnAnyTextOptionChanged" />
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="3" Spacing="4">
+                    <TextBlock Text="{ReflectionBinding [StereoStage], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                    <ComboBox x:Name="StereoStageCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                      <ComboBoxItem Content="orchestral" />
+                      <ComboBoxItem Content="spectral" />
+                    </ComboBox>
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Metadata -->
+            <Grid ColumnDefinitions="*,*,*">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [SongTitle], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <TextBox x:Name="SongTitleBox" PlaceholderText="{ReflectionBinding [SongTitlePlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [Author], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <TextBox x:Name="AuthorBox" PlaceholderText="{ReflectionBinding [AuthorPlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="{ReflectionBinding [Copyright], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <TextBox x:Name="CopyrightBox" PlaceholderText="{ReflectionBinding [CopyrightPlaceholder], Source={x:Static local:Loc.Instance}}" MaxLength="31" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </TabItem>
+
+        <!-- Tab 2: Audio & Arrangement -->
+        <TabItem Header="{ReflectionBinding [TabAudio], Source={x:Static local:Loc.Instance}}">
+          <StackPanel Spacing="10" Margin="4,8,4,0">
+            <Grid ColumnDefinitions="*,*,*,*">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [VoiceAlloc], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="VoiceAllocCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="auto" />
+                  <ComboBoxItem Content="fixed" />
+                  <ComboBoxItem Content="poly" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [Reverb], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="ReverbCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="Auto" />
+                  <ComboBoxItem Content="On" />
+                  <ComboBoxItem Content="Off" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [AudibilityMode], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="AudibilityCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="conservative" />
+                  <ComboBoxItem Content="relaxed" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="3" Spacing="4">
+                <TextBlock Text="{ReflectionBinding [TempoOverride], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <TextBox x:Name="TempoBox" PlaceholderText="Auto" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+            </Grid>
+
+            <Grid ColumnDefinitions="180,*,Auto">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="{ReflectionBinding [AccompanyMode], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="AccompanyModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="Auto" />
+                  <ComboBoxItem Content="On" />
+                  <ComboBoxItem Content="Off" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,14,0">
+                <TextBlock Text="{ReflectionBinding [AccompanyStyle], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="AccompanyStyleCombo" HorizontalAlignment="Stretch" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="local:AccompanimentStyleOption">
+                      <TextBlock Text="{Binding DisplayName}" ToolTip.Tip="{Binding Description}" />
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Bottom" Margin="0,0,0,4">
+                <CheckBox x:Name="LayeringCheck" Content="{ReflectionBinding [Layering], Source={x:Static local:Loc.Instance}}" IsChecked="True" IsCheckedChanged="OnAnyOptionChanged" />
+                <CheckBox x:Name="NoMasterVolCheck" Content="{ReflectionBinding [NoMasterVol], Source={x:Static local:Loc.Instance}}" IsCheckedChanged="OnAnyOptionChanged" />
+                <CheckBox x:Name="ScoreCheck" Content="{ReflectionBinding [QualityScore], Source={x:Static local:Loc.Instance}}" IsChecked="True" IsCheckedChanged="OnAnyOptionChanged" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </TabItem>
+
+        <!-- Tab 3: Autotune & DSP -->
+        <TabItem Header="{ReflectionBinding [TabAutotune], Source={x:Static local:Loc.Instance}}">
+          <StackPanel Spacing="10" Margin="4,8,4,0">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <CheckBox x:Name="AutotuneCheck" Content="{ReflectionBinding [Autotune], Source={x:Static local:Loc.Instance}}" FontWeight="SemiBold" IsCheckedChanged="OnAutotuneCheckedChanged" />
+              <TextBlock x:Name="AutotuneHintText"
+                         Text="{ReflectionBinding [AutotuneHint], Source={x:Static local:Loc.Instance}}"
+                         FontSize="12"
+                         Foreground="{DynamicResource MutedTextBrush}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border x:Name="AutotuneOptionsPanel" Classes="subcard" IsVisible="False">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Grid.Column="0" Text="{ReflectionBinding [SoundFontLabel], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
+                  <TextBox Grid.Column="1" x:Name="SoundFontPathBox" Margin="0,0,8,0" PlaceholderText="{ReflectionBinding [SoundFontPlaceholder], Source={x:Static local:Loc.Instance}}" TextChanged="OnAnyTextOptionChanged" />
+                  <Button Grid.Column="2" x:Name="BrowseSoundFontBtn" Content="{ReflectionBinding [BrowseSf2], Source={x:Static local:Loc.Instance}}" Click="OnBrowseSoundFontClick" />
+                </Grid>
+
+                <Grid ColumnDefinitions="130,*,60,180">
+                  <TextBlock Grid.Column="0" Text="{ReflectionBinding [Brightness], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
+                  <Slider Grid.Column="1" x:Name="BrightnessSlider" Minimum="-1.0" Maximum="1.0" Value="0.0" TickFrequency="0.1" Margin="0,0,8,0" ValueChanged="OnBrightnessChanged" />
+                  <Border Grid.Column="2" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="6,3" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock x:Name="BrightnessValueText" Text="0.00" FontSize="11" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" HorizontalAlignment="Center" />
+                  </Border>
+                  <ComboBox Grid.Column="3" x:Name="FilterRoutingCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged" ToolTip.Tip="{ReflectionBinding [FilterRouting], Source={x:Static local:Loc.Instance}}">
+                    <ComboBoxItem Content="auto" />
+                    <ComboBoxItem Content="separate" />
+                    <ComboBoxItem Content="all" />
+                  </ComboBox>
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </TabItem>
+
+        <!-- Tab 4: External Tools & CLI -->
+        <TabItem Header="{ReflectionBinding [TabTools], Source={x:Static local:Loc.Instance}}">
+          <StackPanel Spacing="10" Margin="4,8,4,0">
+            <Grid ColumnDefinitions="*,*,*">
+              <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+                <TextBlock Grid.Column="0" Text="gt2reloc" Classes="fieldLabel" Margin="0,0,6,0" />
+                <TextBox Grid.Column="1" x:Name="Gt2RelocPathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+                <Button Grid.Column="2" Content="..." Click="OnBrowseGt2RelocClick" />
+              </Grid>
+
+              <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+                <TextBlock Grid.Column="0" Text="zx02" Classes="fieldLabel" Margin="0,0,6,0" />
+                <TextBox Grid.Column="1" x:Name="Zx02PathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+                <Button Grid.Column="2" Content="..." Click="OnBrowseZx02Click" />
+              </Grid>
+
+              <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto">
+                <TextBlock Grid.Column="0" Text="vsid" Classes="fieldLabel" Margin="0,0,6,0" />
+                <TextBox Grid.Column="1" x:Name="VsidPathBox" Margin="0,0,6,0" PlaceholderText="Optional VICE vsid" LostFocus="OnToolPathLostFocus" />
+                <Button Grid.Column="2" Content="..." Click="OnBrowseVsidClick" />
+              </Grid>
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Grid.Column="0" Text="{ReflectionBinding [CliPreview], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
+              <TextBox Grid.Column="1" x:Name="CliPreviewBox" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" Margin="0,0,8,0" />
+              <Button Grid.Column="2" Content="{ReflectionBinding [CopyCli], Source={x:Static local:Loc.Instance}}" Click="OnCopyCliClick" />
+            </Grid>
+          </StackPanel>
+        </TabItem>
+
+      </TabControl>
     </Border>
 
-    <!-- Execution & Results Card -->
-    <Border Grid.Row="4" Classes="card">
-      <Grid RowDefinitions="Auto,Auto,*">
+    <!-- Row 3: Actions, Score Breakdown & Log -->
+    <Border Grid.Row="3" Classes="card">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
+
+        <!-- Action Bar -->
         <DockPanel Grid.Row="0" Margin="0,0,0,8">
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8">
-            <Button x:Name="ConvertButton" Classes="primary" Content="{ReflectionBinding [Convert], Source={x:Static local:Loc.Instance}}" Click="OnConvertClick" />
-            <Button x:Name="CancelButton" Content="{ReflectionBinding [Cancel], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnCancelClick" />
+            <Button x:Name="ConvertButton" Classes="primary" Content="{ReflectionBinding [Convert], Source={x:Static local:Loc.Instance}}" Click="OnConvertClick" ToolTip.Tip="F5" />
+            <Button x:Name="CancelButton" Content="{ReflectionBinding [Cancel], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnCancelClick" ToolTip.Tip="Esc" />
             <Button x:Name="OpenOutputFolderButton" Content="{ReflectionBinding [OpenOutputFolder], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenOutputFolderClick" />
             <Button x:Name="PlayVsidButton" Content="{ReflectionBinding [PlayInVsid], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayVsidClick" />
           </StackPanel>
 
-          <Border x:Name="ScoreBadgeBorder"
-                  DockPanel.Dock="Right"
-                  HorizontalAlignment="Right"
-                  VerticalAlignment="Center"
-                  Background="#1E293B"
-                  BorderBrush="#334155"
-                  BorderThickness="1"
-                  CornerRadius="6"
-                  Padding="12,6"
-                  IsVisible="False">
-            <TextBlock x:Name="ScoreBadgeText" FontSize="12" FontWeight="SemiBold" Foreground="#E2E8F0" />
-          </Border>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Border x:Name="RamBudgetBorder"
+                    Background="#1E293B"
+                    BorderBrush="#334155"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,5"
+                    IsVisible="False">
+              <TextBlock x:Name="RamBudgetText" FontSize="11" FontWeight="SemiBold" Foreground="#E2E8F0" />
+            </Border>
+
+            <Border x:Name="ScoreBadgeBorder"
+                    Background="#1E293B"
+                    BorderBrush="#334155"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,5"
+                    IsVisible="False">
+              <TextBlock x:Name="ScoreBadgeText" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFF" />
+            </Border>
+          </StackPanel>
         </DockPanel>
 
+        <!-- Progress Bar -->
         <ProgressBar Grid.Row="1" x:Name="ConversionProgressBar" Minimum="0" Maximum="100" Value="0" Height="4" Margin="0,0,0,8" IsVisible="False" />
 
-        <TextBox Grid.Row="2"
+        <!-- Score Breakdown Mini-Bars -->
+        <Border Grid.Row="2" x:Name="ScoreBreakdownBorder" Classes="subcard" Padding="10,7" Margin="0,0,0,8" IsVisible="False">
+          <Grid ColumnDefinitions="*,*,*,*,*">
+            <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,10,0">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [ScorePoly], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock DockPanel.Dock="Right" x:Name="ScorePolyVal" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold" />
+              </DockPanel>
+              <ProgressBar x:Name="ScorePolyBar" Minimum="0" Maximum="30" Height="5" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="3" Margin="0,0,10,0">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [ScoreHarm], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock DockPanel.Dock="Right" x:Name="ScoreHarmVal" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold" />
+              </DockPanel>
+              <ProgressBar x:Name="ScoreHarmBar" Minimum="0" Maximum="20" Height="5" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="3" Margin="0,0,10,0">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [ScoreRhy], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock DockPanel.Dock="Right" x:Name="ScoreRhyVal" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold" />
+              </DockPanel>
+              <ProgressBar x:Name="ScoreRhyBar" Minimum="0" Maximum="20" Height="5" />
+            </StackPanel>
+            <StackPanel Grid.Column="3" Spacing="3" Margin="0,0,10,0">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [ScoreDur], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock DockPanel.Dock="Right" x:Name="ScoreDurVal" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold" />
+              </DockPanel>
+              <ProgressBar x:Name="ScoreDurBar" Minimum="0" Maximum="15" Height="5" />
+            </StackPanel>
+            <StackPanel Grid.Column="4" Spacing="3">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{ReflectionBinding [ScoreFoot], Source={x:Static local:Loc.Instance}}" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" />
+                <TextBlock DockPanel.Dock="Right" x:Name="ScoreFootVal" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold" />
+              </DockPanel>
+              <ProgressBar x:Name="ScoreFootBar" Minimum="0" Maximum="15" Height="5" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Log Toolbar -->
+        <DockPanel Grid.Row="3" Margin="0,0,0,6">
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6">
+            <Button x:Name="LogFilterAllBtn" Classes="pillToggle" Content="{ReflectionBinding [LogFilterAll], Source={x:Static local:Loc.Instance}}" Click="OnLogFilterAllClick" />
+            <Button x:Name="LogFilterWarnBtn" Classes="pillToggle" Content="{ReflectionBinding [LogFilterWarn], Source={x:Static local:Loc.Instance}}" Click="OnLogFilterWarnClick" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+            <Button Classes="pillToggle" Content="{ReflectionBinding [CopyLog], Source={x:Static local:Loc.Instance}}" Click="OnCopyLogClick" />
+            <Button Classes="pillToggle" Content="{ReflectionBinding [ClearLog], Source={x:Static local:Loc.Instance}}" Click="OnClearLogClick" />
+          </StackPanel>
+        </DockPanel>
+
+        <!-- Log Output -->
+        <TextBox Grid.Row="4"
                  x:Name="LogTextBox"
                  IsReadOnly="True"
                  AcceptsReturn="True"
                  TextWrapping="Wrap"
                  FontFamily="Cascadia Mono, Consolas, Menlo, monospace"
                  FontSize="12"
-                 Background="#0D1015"
-                 Foreground="#CBD5E1"
-                 BorderBrush="#2D3340"
+                 Background="{DynamicResource LogBgBrush}"
+                 Foreground="{DynamicResource LogFgBrush}"
+                 BorderBrush="{DynamicResource CardBorderBrush}"
                  VerticalAlignment="Stretch"
                  HorizontalAlignment="Stretch"
                  PlaceholderText="{ReflectionBinding [LogPlaceholder], Source={x:Static local:Loc.Instance}}" />

@@ -2,40 +2,97 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Midi2Sid.Gui.App"
              RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="WindowBgBrush" Color="#12151B" />
+          <SolidColorBrush x:Key="CardBgBrush" Color="#1B2028" />
+          <SolidColorBrush x:Key="SubCardBgBrush" Color="#232934" />
+          <SolidColorBrush x:Key="CardBorderBrush" Color="#2D3545" />
+          <SolidColorBrush x:Key="SectionHeaderBrush" Color="#7DD3FC" />
+          <SolidColorBrush x:Key="FieldLabelBrush" Color="#A8B3C5" />
+          <SolidColorBrush x:Key="MutedTextBrush" Color="#7D899C" />
+          <SolidColorBrush x:Key="PresetBgBrush" Color="#232935" />
+          <SolidColorBrush x:Key="PresetBorderBrush" Color="#374151" />
+          <SolidColorBrush x:Key="PresetActiveBgBrush" Color="#1E3A5F" />
+          <SolidColorBrush x:Key="PresetActiveBorderBrush" Color="#3B82F6" />
+          <SolidColorBrush x:Key="LogBgBrush" Color="#0C0F14" />
+          <SolidColorBrush x:Key="LogFgBrush" Color="#CBD5E1" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="WindowBgBrush" Color="#F1F5F9" />
+          <SolidColorBrush x:Key="CardBgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="SubCardBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="CardBorderBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="SectionHeaderBrush" Color="#1D4ED8" />
+          <SolidColorBrush x:Key="FieldLabelBrush" Color="#334155" />
+          <SolidColorBrush x:Key="MutedTextBrush" Color="#64748B" />
+          <SolidColorBrush x:Key="PresetBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="PresetBorderBrush" Color="#CBD5E1" />
+          <SolidColorBrush x:Key="PresetActiveBgBrush" Color="#DBEAFE" />
+          <SolidColorBrush x:Key="PresetActiveBorderBrush" Color="#2563EB" />
+          <SolidColorBrush x:Key="LogBgBrush" Color="#F8FAFC" />
+          <SolidColorBrush x:Key="LogFgBrush" Color="#1E293B" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme />
     <Style Selector="Border.card">
-      <Setter Property="Background" Value="#1E222A" />
-      <Setter Property="BorderBrush" Value="#2D3340" />
+      <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="CornerRadius" Value="10" />
       <Setter Property="Padding" Value="14" />
     </Style>
+    <Style Selector="Border.subcard">
+      <Setter Property="Background" Value="{DynamicResource SubCardBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10" />
+    </Style>
     <Style Selector="TextBlock.sectionHeader">
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontSize" Value="12" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Foreground" Value="#8AB4F8" />
-      <Setter Property="Margin" Value="0,0,0,8" />
+      <Setter Property="Foreground" Value="{DynamicResource SectionHeaderBrush}" />
+      <Setter Property="Margin" Value="0,0,0,6" />
     </Style>
     <Style Selector="TextBlock.fieldLabel">
       <Setter Property="FontSize" Value="12" />
-      <Setter Property="Foreground" Value="#B0B8C4" />
+      <Setter Property="Foreground" Value="{DynamicResource FieldLabelBrush}" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.preset">
-      <Setter Property="Background" Value="#262C36" />
-      <Setter Property="BorderBrush" Value="#3A4252" />
+      <Setter Property="Background" Value="{DynamicResource PresetBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PresetBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Padding" Value="10,6" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Button.presetActive">
+      <Setter Property="Background" Value="{DynamicResource PresetActiveBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PresetActiveBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
     </Style>
     <Style Selector="Button.primary">
       <Setter Property="Background" Value="#2563EB" />
       <Setter Property="Foreground" Value="#FFFFFF" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Padding" Value="18,9" />
-      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
+    <Style Selector="Button.pillToggle">
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="CornerRadius" Value="12" />
     </Style>
   </Application.Styles>
 </Application>
