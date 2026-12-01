@@ -91,7 +91,7 @@ public class CoreParityTests
             File.WriteAllBytes(midPath, BuildSimpleTestMidi());
 
             var pipeline = new ConversionPipeline();
-            foreach (string style in new[] { "none", "bordun", "arpeggio" })
+            foreach (string style in new[] { "none", "bordun", "discantus", "estampie", "organum", "arpeggio" })
             {
                 string sngOut = Path.Combine(tmpDir, $"out_{style}.sng");
                 var res = pipeline.Convert(new ConversionOptions
@@ -108,6 +108,23 @@ public class CoreParityTests
                 Assert.True(bytes.Length > 100);
                 Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
                 Assert.NotNull(res.ScoreReport);
+            }
+
+            // Also verify 2-SID (6-voice) and 3-SID (9-voice) conversion
+            foreach (int numSids in new[] { 2, 3 })
+            {
+                string sngMulti = Path.Combine(tmpDir, $"out_{numSids}sid.sng");
+                var resM = pipeline.Convert(new ConversionOptions
+                {
+                    MidiPath = midPath,
+                    SngPath = sngMulti,
+                    NumSids = numSids,
+                    SidModel = "8580",
+                    Accompany = AccompanimentMode.On,
+                    AccompanyStyle = "discantus",
+                });
+                Assert.True(File.Exists(resM.SngPath));
+                Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(resM.SngPath), 0, 4));
             }
         }
         finally
