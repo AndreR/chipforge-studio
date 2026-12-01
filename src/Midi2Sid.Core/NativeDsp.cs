@@ -1,0 +1,146 @@
+using System.Runtime.InteropServices;
+
+namespace Midi2Sid.Core;
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeSidGenome
+{
+    public byte Ad;
+    public byte Sr;
+    public byte GateTimer;
+    public byte FirstWave;
+    public byte RoleCh;
+    public byte HasVib;
+    public byte VibDelay;
+    public byte VibCmp;
+    public byte VibShift;
+    public byte WtLen;
+    public sbyte WtLoop;
+    public byte Pad0;
+    public fixed byte WtWave[16];
+    public fixed byte WtNote[16];
+    public ushort PtInit;
+    public byte PtAttTicks;
+    public sbyte PtAttDelta;
+    public byte PtLfoTicks;
+    public byte PtLfoSpeed;
+    public ushort Pad1;
+    public float RingModRatio;
+    public float MaxGateSec;
+    public int DurRows;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeFilterSpec
+{
+    public byte FiltEnabled;
+    public byte FiltMode;
+    public byte FiltCutoff;
+    public byte FiltRes;
+    public byte FiltVoiceMask;
+    public byte FiltEnvStart;
+    public byte FiltEnvTicks;
+    public sbyte FiltEnvStep;
+    public sbyte FiltEnvDelta;
+    public byte FiltLfoTicks;
+    public byte FiltLfoSpeed;
+    public byte Pad;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeNoteSample
+{
+    public int MidiPitch;
+    public float GateSec;
+    public float VelocityDyn;
+}
+
+public static unsafe partial class NativeDsp
+{
+    private const string LibName = "midi2sid_dsp";
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern uint midi2sid_dsp_version();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_synth_genome(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte trimTestF0,
+        float* outBuf,
+        nuint outLen,
+        out float outEnvPeak);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern float midi2sid_eval_loss(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_optimize_instrument(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        in NativeSidGenome seedGenome,
+        in NativeFilterSpec sectionFilter,
+        uint iterations,
+        ulong taskSeed,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        out NativeSidGenome outBestGenome,
+        out float outInitLoss,
+        out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_eval_filter_grid(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        NativeSidGenome* genomes,
+        nuint numGenomes,
+        NativeFilterSpec* filters,
+        nuint numFilters,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness,
+        float* outLosses);
+
+    public static bool IsAvailable()
+    {
+        try
+        {
+            return midi2sid_dsp_version() >= 1;
+        }
+        catch (DllNotFoundException)
+        {
+            return false;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+}

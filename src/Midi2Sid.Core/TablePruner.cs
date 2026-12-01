@@ -1,0 +1,791 @@
+namespace Midi2Sid.Core;
+
+/// <summary>
+/// Unused instrument &amp; table pruning, exact deduplication, suffix-sharing,
+/// 255-row budget enforcement, and MOS 6581/8580 LFSR-safe gatetimer tightening.
+/// </summary>
+public static class TablePruner
+{
+    private sealed class TableSegKey : IEquatable<TableSegKey>, IComparable<TableSegKey>
+    {
+        public readonly (byte L, byte R)[] Rows;
+        private readonly int _hash;
+
+        public TableSegKey((byte L, byte R)[] rows)
+        {
+            Rows = rows;
+            var hc = new HashCode();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                hc.Add(rows[i].L);
+                hc.Add(rows[i].R);
+            }
+            _hash = hc.ToHashCode();
+        }
+
+        public int Length => Rows.Length;
+
+        public bool Equals(TableSegKey? other)
+        {
+            if (other is null || Rows.Length != other.Rows.Length || _hash != other._hash)
+                return false;
+            for (int i = 0; i < Rows.Length; i++)
+            {
+                if (Rows[i] != other.Rows[i])
+                    return false;
+            }
+            return true;
+        }
+
+        public int CompareTo(TableSegKey? other)
+        {
+            if (other is null)
+                return 1;
+            int minLen = Math.Min(Rows.Length, other.Rows.Length);
+            for (int i = 0; i < minLen; i++)
+            {
+                int cmpL = Rows[i].L.CompareTo(other.Rows[i].L);
+                if (cmpL != 0)
+                    return cmpL;
+                int cmpR = Rows[i].R.CompareTo(other.Rows[i].R);
+                if (cmpR != 0)
+                    return cmpR;
+            }
+            return Rows.Length.CompareTo(other.Rows.Length);
+        }
+
+        public override bool Equals(object? obj) => obj is TableSegKey other && Equals(other);
+        public override int GetHashCode() => _hash;
+    }
+
+    /// <summary>
+    /// Returns true iff MOS 6581/8580 15-bit ADSR rate-counter LFSR cannot wrap around
+    /// (32,767 clocks = 33.26 ms) across Gate 1-&gt;0 (D-&gt;R) and Gate 0-&gt;1 (R-&gt;A) transitions:
+    /// requires monotonically non-decreasing rate periods (D &lt;= R &lt;= A).
+    /// </summary>
+    public static bool IsNohrLfsrSafe(byte ad, byte sr)
+    {
+        int a = (ad >> 4) & 0x0F;
+        int d = ad & 0x0F;
+        int r = sr & 0x0F;
+        return d <= r && r <= a;
+    }
+
+    /// <summary>
+    /// Derives hardware-exact GT2 Hard-Restart (gt_hr) and No-HR (gt_nohr) gate timers
+    /// directly from MOS 6581/8580 silicon physics.
+    /// </summary>
+    public static (int GtHr, int GtNohr) ComputePhysicalGatetimers(int multispeed = 1)
+    {
+        int ms = Math.Max(0, multispeed);
+        double fps = GmPrograms.PalFps * (ms == 0 ? 0.5 : Math.Max(1, ms));
+        int gtHr = Math.Max(2, Math.Min(0x3F, (int)Math.Ceiling(0.034 * fps)));
+        int gtNohr = 0x80 | Math.Min(0x0F, gtHr);
+        return (gtHr, gtNohr);
+    }
+
+    public static (List<InstrumentDef> Instruments, List<List<TrackerRow>> Patterns, SongTables Tables)
+        PruneUnusedInstrumentsAndTables(
+            IReadOnlyList<InstrumentDef> instruments,
+            List<List<TrackerRow>> patterns,
+            SongTables tables,
+            int multispeed = 1)
+    {
+        var usedInstSet = new SortedSet<int>();
+        foreach (var pat in patterns)
+        {
+            foreach (TrackerRow r in pat)
+            {
+                if (r.Inst > 0)
+                    usedInstSet.Add(r.Inst);
+            }
+        }
+
+        bool needsDefaultInst1 = false;
+        foreach (var pat in patterns)
+        {
+            foreach (TrackerRow r in pat)
+            {
+                if (r.Inst > 0)
+                    break;
+                if (r.Note is >= 0x60 and <= 0xBC && r.Inst == 0)
+                {
+                    needsDefaultInst1 = true;
+                    break;
+                }
+            }
+            if (needsDefaultInst1)
+                break;
+        }
+
+        if (usedInstSet.Count == 0 || needsDefaultInst1)
+            usedInstSet.Add(1);
+
+        List<int> usedInstIds = [.. usedInstSet];
+
+        IReadOnlyList<byte> wtL = tables.WtL;
+        IReadOnlyList<byte> wtR = tables.WtR;
+        IReadOnlyList<byte> ptL = tables.PtL;
+        IReadOnlyList<byte> ptR = tables.PtR;
+        IReadOnlyList<byte> ftL = tables.FtL;
+        IReadOnlyList<byte> ftR = tables.FtR;
+        IReadOnlyList<byte> stL = tables.StL;
+        IReadOnlyList<byte> stR = tables.StR;
+
+        var instCounts = new Dictionary<int, int>();
+        foreach (var pat in patterns)
+        {
+            foreach (TrackerRow r in pat)
+            {
+                if (r.Inst > 0)
+                    instCounts[r.Inst] = instCounts.GetValueOrDefault(r.Inst) + 1;
+            }
+        }
+
+        byte PrimaryWave(InstrumentDef insD)
+        {
+            int wp = insD.WtPtr;
+            byte wLast = (byte)(insD.FirstWave & 0xF0);
+            int idxW = wp;
+            var seenW = new HashSet<int>();
+            while (idxW >= 1 && idxW <= wtL.Count && seenW.Add(idxW) && seenW.Count <= 12)
+            {
+                byte lwV = wtL[idxW - 1];
+                if (lwV == 0xFF)
+                    break;
+                if (lwV is >= 0x10 and < 0xF0)
+                    wLast = (byte)(lwV & 0xF0);
+                idxW++;
+            }
+            return wLast;
+        }
+
+        double InstDist(int idA, int idB)
+        {
+            InstrumentDef ia = instruments[idA - 1];
+            InstrumentDef ib = instruments[idB - 1];
+            byte wa = PrimaryWave(ia);
+            byte wb = PrimaryWave(ib);
+            double d = wa == wb ? 0.0 : 12.0;
+            if (ia.IsChord != ib.IsChord)
+                d += 25.0;
+            bool iaPerc = GmPrograms.PercussionTransientInsts.Contains(idA) || ia.IsAutotunedPerc;
+            bool ibPerc = GmPrograms.PercussionTransientInsts.Contains(idB) || ib.IsAutotunedPerc;
+            if (iaPerc != ibPerc)
+                d += 35.0;
+            if (ia.IsRingmodModulator != ib.IsRingmodModulator)
+                d += 100.0;
+            if (ia.IsRingmodCarrier != ib.IsRingmodCarrier)
+                d += 50.0;
+            if (ia.IsPerNoteFilter != ib.IsPerNoteFilter)
+                d += 8.0;
+            if ((ia.GateTimer & 0xC0) != (ib.GateTimer & 0xC0))
+                d += 4.0;
+            d += Math.Abs((ia.Ad >> 4) - (ib.Ad >> 4)) * 1.2 + Math.Abs((ia.Ad & 0xF) - (ib.Ad & 0xF)) * 0.4;
+            d += Math.Abs((ia.Sr >> 4) - (ib.Sr >> 4)) * 0.8 + Math.Abs((ia.Sr & 0xF) - (ib.Sr & 0xF)) * 0.4;
+            if (ia.PtPtr != ib.PtPtr)
+                d += 1.5;
+            return d;
+        }
+
+        if (usedInstIds.Count > 63)
+        {
+            var mergeMap = new Dictionary<int, int>();
+            var activeIds = new List<int>(usedInstIds);
+            while (activeIds.Count > 63)
+            {
+                int candSrc = activeIds
+                    .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
+                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (x >= 1 && x <= instruments.Count && instruments[x - 1].IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => instCounts.GetValueOrDefault(x))
+                    .First();
+
+                int bestDst = activeIds
+                    .Where(y => y != candSrc)
+                    .OrderBy(y => InstDist(candSrc, y))
+                    .First();
+
+                mergeMap[candSrc] = bestDst;
+                instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
+                activeIds.Remove(candSrc);
+            }
+
+            int ResolveMerge(int x)
+            {
+                while (mergeMap.TryGetValue(x, out int nxt))
+                    x = nxt;
+                return x;
+            }
+
+            var mergedPats = new List<List<TrackerRow>>(patterns.Count);
+            foreach (var pat in patterns)
+            {
+                var mp = new List<TrackerRow>(pat.Count);
+                foreach (TrackerRow r in pat)
+                {
+                    TrackerRow nr = r;
+                    nr.Inst = r.Inst > 0 ? (byte)ResolveMerge(r.Inst) : (byte)0;
+                    mp.Add(nr);
+                }
+                mergedPats.Add(mp);
+            }
+            patterns = mergedPats;
+            activeIds.Sort();
+            usedInstIds = activeIds;
+        }
+
+        double msScaleGt = multispeed == 0 ? 0.5 : multispeed;
+        var tempoVals = new List<int>();
+        foreach (var pat in patterns)
+        {
+            foreach (TrackerRow r in pat)
+            {
+                if (r.Cmd == 0x0F && r.Data >= 3)
+                {
+                    tempoVals.Add(r.Data);
+                }
+                else if (r.Cmd == 0x0E && r.Data >= 1 && r.Data <= stL.Count)
+                {
+                    if (stL[r.Data - 1] >= 3)
+                        tempoVals.Add(stL[r.Data - 1]);
+                    if (stR[r.Data - 1] >= 3)
+                        tempoVals.Add(stR[r.Data - 1]);
+                }
+            }
+        }
+        int minTempoTicks = tempoVals.Count > 0 ? tempoVals.Min() : Math.Max(3, PyMath.RoundToInt(6.0 * msScaleGt));
+        int maxLegalGt = Math.Max(1, minTempoTicks - 1);
+        var (physHrGt, _) = ComputePhysicalGatetimers(multispeed);
+        int hrGtTicks = Math.Max(1, Math.Min(physHrGt, maxLegalGt));
+        int nohrSafeTicks = Math.Max(1, Math.Min(1, maxLegalGt));
+
+        static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> OldToNew) PruneTable(
+            IReadOnlyList<byte> origL,
+            IReadOnlyList<byte> origR,
+            IEnumerable<int> entryPtrs)
+        {
+            var validEntries = entryPtrs.Where(p => p >= 1 && p <= origL.Count).Distinct().OrderBy(p => p).ToList();
+            var stopPrograms = new Dictionary<TableSegKey, List<int>>();
+            var loopPrograms = new Dictionary<(int LoopOff, TableSegKey Seg), List<int>>();
+            var complexEntries = new List<int>();
+
+            foreach (int startPtr in validEntries)
+            {
+                int idx = startPtr;
+                var posOf = new Dictionary<int, int>();
+                var seg = new List<(byte L, byte R)>();
+                string kind = "COMPLEX";
+                int loopOff = 0;
+
+                while (idx >= 1 && idx <= origL.Count && !posOf.ContainsKey(idx))
+                {
+                    byte lVal = origL[idx - 1];
+                    int rVal = origR[idx - 1];
+                    if (lVal == 0xFF)
+                    {
+                        if (rVal == 0)
+                        {
+                            kind = "STOP";
+                        }
+                        else if (posOf.TryGetValue(rVal, out int lo))
+                        {
+                            kind = "LOOP";
+                            loopOff = lo;
+                        }
+                        else
+                        {
+                            kind = "COMPLEX";
+                        }
+                        break;
+                    }
+                    posOf[idx] = seg.Count;
+                    seg.Add((lVal, (byte)rVal));
+                    idx++;
+                }
+
+                var segKey = new TableSegKey([.. seg]);
+                if (kind == "STOP")
+                {
+                    if (!stopPrograms.TryGetValue(segKey, out var list))
+                    {
+                        list = [];
+                        stopPrograms[segKey] = list;
+                    }
+                    list.Add(startPtr);
+                }
+                else if (kind == "LOOP")
+                {
+                    var lKey = (loopOff, segKey);
+                    if (!loopPrograms.TryGetValue(lKey, out var list))
+                    {
+                        list = [];
+                        loopPrograms[lKey] = list;
+                    }
+                    list.Add(startPtr);
+                }
+                else
+                {
+                    complexEntries.Add(startPtr);
+                }
+            }
+
+            var newL = new List<byte>();
+            var newR = new List<byte>();
+            var oldToNew = new Dictionary<int, int>();
+
+            // 1. Emit linear (STOP) programs longest-first so shorter identical suffixes share rows losslessly:
+            var suffixToPtr = new Dictionary<TableSegKey, int>();
+            foreach (TableSegKey seg in stopPrograms.Keys.OrderByDescending(s => s.Length).ThenBy(s => s))
+            {
+                int basePtr;
+                if (suffixToPtr.TryGetValue(seg, out int existingPtr))
+                {
+                    basePtr = existingPtr;
+                }
+                else
+                {
+                    basePtr = newL.Count + 1;
+                    foreach (var (lv, rv) in seg.Rows)
+                    {
+                        newL.Add(lv);
+                        newR.Add(rv);
+                    }
+                    newL.Add(0xFF);
+                    newR.Add(0x00);
+                    for (int kOff = 0; kOff <= seg.Length; kOff++)
+                    {
+                        var suf = new TableSegKey(seg.Rows[kOff..]);
+                        suffixToPtr.TryAdd(suf, basePtr + kOff);
+                    }
+                }
+                foreach (int sp in stopPrograms[seg])
+                    oldToNew[sp] = basePtr;
+            }
+
+            // 2. Emit unique self-contained looping (LOOP) programs once each:
+            foreach (var lKey in loopPrograms.Keys.OrderBy(x => x.Seg.Length).ThenBy(x => x.LoopOff).ThenBy(x => x.Seg))
+            {
+                int basePtr = newL.Count + 1;
+                foreach (var (lv, rv) in lKey.Seg.Rows)
+                {
+                    newL.Add(lv);
+                    newR.Add(rv);
+                }
+                newL.Add(0xFF);
+                newR.Add((byte)((basePtr + lKey.LoopOff) & 0xFF));
+                foreach (int sp in loopPrograms[lKey])
+                    oldToNew[sp] = basePtr;
+            }
+
+            // 3. Verbatim fallback for any complex/external-jump entries:
+            if (complexEntries.Count > 0)
+            {
+                var reachable = new HashSet<int>();
+                foreach (int startPtr in complexEntries)
+                {
+                    int idx = startPtr;
+                    var visited = new HashSet<int>();
+                    while (idx >= 1 && idx <= origL.Count && visited.Add(idx))
+                    {
+                        reachable.Add(idx);
+                        byte lVal = origL[idx - 1];
+                        int rVal = origR[idx - 1];
+                        if (lVal == 0xFF)
+                        {
+                            if (rVal > 0 && !visited.Contains(rVal))
+                                idx = rVal;
+                            else
+                                break;
+                        }
+                        else
+                        {
+                            idx++;
+                        }
+                    }
+                }
+                var sortedReach = reachable.OrderBy(x => x).ToList();
+                int baseOff = newL.Count;
+                var cMap = new Dictionary<int, int>(sortedReach.Count);
+                for (int i = 0; i < sortedReach.Count; i++)
+                    cMap[sortedReach[i]] = baseOff + i + 1;
+
+                foreach (int old in sortedReach)
+                {
+                    byte lVal = origL[old - 1];
+                    int rVal = origR[old - 1];
+                    if (lVal == 0xFF && rVal > 0)
+                        rVal = cMap.GetValueOrDefault(rVal, 0) & 0xFF;
+                    newL.Add(lVal);
+                    newR.Add((byte)(rVal & 0xFF));
+                }
+                foreach (int sp in complexEntries)
+                    oldToNew[sp] = cMap[sp];
+            }
+
+            return (newL, newR, oldToNew);
+        }
+
+        static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> OldToNew) PruneSpeedTable(
+            IReadOnlyList<byte> origL,
+            IReadOnlyList<byte> origR,
+            IEnumerable<int> entryPtrs)
+        {
+            var sortedReach = entryPtrs.Where(p => p >= 1 && p <= origL.Count).Distinct().OrderBy(p => p).ToList();
+            var oldToNew = new Dictionary<int, int>();
+            var pairToNew = new Dictionary<(byte L, byte R), int>();
+            var newL = new List<byte>();
+            var newR = new List<byte>();
+            foreach (int old in sortedReach)
+            {
+                var pair = (origL[old - 1], origR[old - 1]);
+                if (!pairToNew.TryGetValue(pair, out int mapped))
+                {
+                    newL.Add(pair.Item1);
+                    newR.Add(pair.Item2);
+                    mapped = newL.Count;
+                    pairToNew[pair] = mapped;
+                }
+                oldToNew[old] = mapped;
+            }
+            return (newL, newR, oldToNew);
+        }
+
+        ((List<byte> L, List<byte> R, Dictionary<int, int> Map) Wt,
+         (List<byte> L, List<byte> R, Dictionary<int, int> Map) Pt,
+         (List<byte> L, List<byte> R, Dictionary<int, int> Map) Ft,
+         (List<byte> L, List<byte> R, Dictionary<int, int> Map) St,
+         Dictionary<int, int> ScaledWpByInst) RunTablePruning(List<int> curInstIds, List<List<TrackerRow>> curPatterns)
+        {
+            var cWtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].WtPtr).Where(p => p > 0));
+            var cPtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].PtPtr).Where(p => p > 0));
+            var cFtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].FtPtr).Where(p => p > 0));
+            var cStPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].StPtr).Where(p => p > 0));
+
+            foreach (var pat in curPatterns)
+            {
+                foreach (TrackerRow r in pat)
+                {
+                    if (r.Data == 0)
+                        continue;
+                    if (r.Cmd is 1 or 2 or 3 or 4 or 14)
+                        cStPtrs.Add(r.Data);
+                    else if (r.Cmd == 8)
+                        cWtPtrs.Add(r.Data);
+                    else if (r.Cmd == 9)
+                        cPtPtrs.Add(r.Data);
+                    else if (r.Cmd == 10)
+                        cFtPtrs.Add(r.Data);
+                }
+            }
+
+            var cScaledWp = new Dictionary<int, int>();
+            List<byte>? candWtL = null;
+            List<byte>? candWtR = null;
+            Dictionary<int, int>? candMapWt = null;
+
+            if (msScaleGt > 1.0)
+            {
+                int stepWtF = Math.Max(2, PyMath.RoundToInt(msScaleGt));
+                var wtLW = new List<byte>(wtL);
+                var wtRW = new List<byte>(wtR);
+                var scaledWpCache = new Dictionary<int, int>();
+
+                foreach (int oldId in curInstIds)
+                {
+                    InstrumentDef insS = instruments[oldId - 1];
+                    int origWp = insS.WtPtr;
+                    if (origWp <= 0 || insS.IsChord || insS.IsAutotunedMelodic || insS.IsAutotunedPerc || insS.IsWtScaled)
+                        continue;
+                    if (scaledWpCache.TryGetValue(origWp, out int cachedWp))
+                    {
+                        if (cachedWp > 0)
+                            cScaledWp[oldId] = cachedWp;
+                        continue;
+                    }
+
+                    var segRows = new List<(byte L, byte R)>();
+                    int idxW = origWp;
+                    var visW = new HashSet<int>();
+                    bool isLinearUnscaled = true;
+
+                    while (idxW >= 1 && idxW <= wtL.Count && visW.Add(idxW) && segRows.Count < 16)
+                    {
+                        byte lwV = wtL[idxW - 1];
+                        byte rwV = wtR[idxW - 1];
+                        if (lwV == 0xFF)
+                        {
+                            if (rwV != 0)
+                                isLinearUnscaled = false;
+                            break;
+                        }
+                        if (lwV <= 0x0F || lwV >= 0xF0)
+                        {
+                            isLinearUnscaled = false;
+                            break;
+                        }
+                        segRows.Add((lwV, rwV));
+                        idxW++;
+                    }
+                    if (idxW >= 1 && idxW <= wtL.Count && segRows.Count >= 16 && wtL[idxW - 1] != 0xFF)
+                        isLinearUnscaled = false;
+
+                    if (!isLinearUnscaled || segRows.Count < 2)
+                    {
+                        scaledWpCache[origWp] = 0;
+                        continue;
+                    }
+
+                    var expRows = new List<(byte L, byte R)>();
+                    for (int jW = 0; jW < segRows.Count; jW++)
+                    {
+                        var (lwV, rwV) = segRows[jW];
+                        expRows.Add((lwV, rwV));
+                        if (jW < segRows.Count - 1 && lwV is >= 0x10 and < 0xF0)
+                        {
+                            int remW = stepWtF - 1;
+                            while (remW >= 2)
+                            {
+                                int dW = Math.Min(0x0F, remW - 1);
+                                expRows.Add(((byte)dW, 0x80));
+                                remW -= (dW + 1);
+                            }
+                            if (remW == 1)
+                                expRows.Add((lwV, 0x80));
+                        }
+                    }
+
+                    int newWp = wtLW.Count + 1;
+                    foreach (var (lwN, rwN) in expRows)
+                    {
+                        wtLW.Add(lwN);
+                        wtRW.Add(rwN);
+                    }
+                    wtLW.Add(0xFF);
+                    wtRW.Add(0x00);
+                    scaledWpCache[origWp] = newWp;
+                    cScaledWp[oldId] = newWp;
+                }
+
+                if (cScaledWp.Count > 0)
+                {
+                    var candWtPtrs = new HashSet<int>();
+                    foreach (int i in curInstIds)
+                    {
+                        if (instruments[i - 1].WtPtr > 0)
+                            candWtPtrs.Add(cScaledWp.GetValueOrDefault(i, instruments[i - 1].WtPtr));
+                    }
+                    foreach (var pat in curPatterns)
+                    {
+                        foreach (TrackerRow r in pat)
+                        {
+                            if (r.Cmd == 8 && r.Data > 0)
+                                candWtPtrs.Add(r.Data);
+                        }
+                    }
+
+                    (candWtL, candWtR, candMapWt) = PruneTable(wtLW, wtRW, candWtPtrs);
+                    if (candWtL.Count > 255)
+                    {
+                        cScaledWp.Clear();
+                        candWtL = null;
+                    }
+                }
+            }
+
+            var (cNWtL, cNWtR, cMapWt) = (candWtL is not null && candWtR is not null && candMapWt is not null)
+                ? (candWtL, candWtR, candMapWt)
+                : PruneTable(wtL, wtR, cWtPtrs);
+
+            for (int i = 0; i < cNWtL.Count; i++)
+            {
+                byte lVal = cNWtL[i];
+                byte rVal = cNWtR[i];
+                if (lVal is 0xF1 or 0xF2 or 0xF3 or 0xF4 && rVal > 0)
+                    cStPtrs.Add(rVal);
+                else if (lVal == 0xF9 && rVal > 0)
+                    cPtPtrs.Add(rVal);
+                else if (lVal == 0xFA && rVal > 0)
+                    cFtPtrs.Add(rVal);
+            }
+
+            var ptRes = PruneTable(ptL, ptR, cPtPtrs);
+            var ftRes = PruneTable(ftL, ftR, cFtPtrs);
+            var stRes = PruneSpeedTable(stL, stR, cStPtrs);
+            return ((cNWtL, cNWtR, cMapWt), ptRes, ftRes, stRes, cScaledWp);
+        }
+
+        var (wtRes, ptRes, ftRes, stRes, scaledWpByInst) = RunTablePruning(usedInstIds, patterns);
+        var (nWtL, nWtR, mapWt) = wtRes;
+        var (nPtL, nPtR, mapPt) = ptRes;
+        var (nFtL, nFtR, mapFt) = ftRes;
+        var (nStL, nStR, mapSt) = stRes;
+
+        if (nWtL.Count > 255 || nPtL.Count > 255 || nFtL.Count > 255)
+        {
+            var activeIds = new List<int>(usedInstIds);
+            while ((nWtL.Count > 255 || nPtL.Count > 255 || nFtL.Count > 255) && activeIds.Count > 1)
+            {
+                int GetPtr(InstrumentDef ins) =>
+                    nWtL.Count > 255 ? ins.WtPtr : (nPtL.Count > 255 ? ins.PtPtr : ins.FtPtr);
+
+                var cands = activeIds.Where(x => GetPtr(instruments[x - 1]) > 0).ToList();
+                if (cands.Count < 2)
+                    break;
+
+                int candSrc = cands
+                    .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
+                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (x >= 1 && x <= instruments.Count && instruments[x - 1].IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => instCounts.GetValueOrDefault(x))
+                    .First();
+
+                int bestDst = activeIds
+                    .Where(y => y != candSrc)
+                    .OrderBy(y => InstDist(candSrc, y))
+                    .First();
+
+                instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
+                activeIds.Remove(candSrc);
+
+                var mergedPats = new List<List<TrackerRow>>(patterns.Count);
+                foreach (var pat in patterns)
+                {
+                    var mp = new List<TrackerRow>(pat.Count);
+                    foreach (TrackerRow r in pat)
+                    {
+                        TrackerRow nr = r;
+                        if (nr.Inst == candSrc)
+                            nr.Inst = (byte)bestDst;
+                        mp.Add(nr);
+                    }
+                    mergedPats.Add(mp);
+                }
+                patterns = mergedPats;
+                activeIds.Sort();
+                usedInstIds = activeIds;
+
+                (wtRes, ptRes, ftRes, stRes, scaledWpByInst) = RunTablePruning(usedInstIds, patterns);
+                (nWtL, nWtR, mapWt) = wtRes;
+                (nPtL, nPtR, mapPt) = ptRes;
+                (nFtL, nFtR, mapFt) = ftRes;
+                (nStL, nStR, mapSt) = stRes;
+            }
+        }
+
+        foreach (var (tblName, tblL) in new[] { ("WTBL", nWtL), ("PTBL", nPtL), ("FTBL", nFtL), ("STBL", nStL) })
+        {
+            if (tblL.Count > 255)
+                throw new InvalidOperationException($"Song {tblName} has {tblL.Count} rows after pruning, exceeding GoatTracker GTS5 hard limit of 255 rows!");
+        }
+
+        for (int idxW = 0; idxW < nWtL.Count; idxW++)
+        {
+            byte lw = nWtL[idxW];
+            byte rw = nWtR[idxW];
+            if (lw is 0xF1 or 0xF2 or 0xF3 or 0xF4 && rw > 0)
+                nWtR[idxW] = (byte)mapSt.GetValueOrDefault(rw, 0);
+            else if (lw == 0xF9 && rw > 0)
+                nWtR[idxW] = (byte)mapPt.GetValueOrDefault(rw, 0);
+            else if (lw == 0xFA && rw > 0)
+                nWtR[idxW] = (byte)mapFt.GetValueOrDefault(rw, 0);
+        }
+
+        var oldToNewInst = new Dictionary<int, int>(usedInstIds.Count);
+        var newInsts = new List<InstrumentDef>(usedInstIds.Count);
+        for (int idx = 0; idx < usedInstIds.Count; idx++)
+        {
+            int oldId = usedInstIds[idx];
+            oldToNewInst[oldId] = idx + 1;
+
+            InstrumentDef ins = instruments[oldId - 1].Clone();
+            ins.Id = idx + 1;
+            int effWp = scaledWpByInst.GetValueOrDefault(oldId, ins.WtPtr);
+            ins.WtPtr = mapWt.GetValueOrDefault(effWp, 0);
+            ins.PtPtr = mapPt.GetValueOrDefault(ins.PtPtr, 0);
+            ins.FtPtr = mapFt.GetValueOrDefault(ins.FtPtr, 0);
+            ins.StPtr = mapSt.GetValueOrDefault(ins.StPtr, 0);
+
+            if (ins.IsRingmodModulator)
+            {
+                ins.GateTimer = 0x81;
+            }
+            else
+            {
+                byte adV = ins.Ad;
+                byte srV = ins.Sr;
+                int aN = (adV >> 4) & 0x0F;
+                int dN = adV & 0x0F;
+                int rN = srV & 0x0F;
+                if (((srV >> 4) & 0x0F) == 0x0F)
+                {
+                    dN = Math.Min(aN, rN);
+                    ins.Ad = (byte)((aN << 4) | dN);
+                }
+                int gtFlags = ins.GateTimer & 0xC0;
+                bool isNohr = (gtFlags & 0x80) != 0;
+                if (isNohr)
+                {
+                    if (aN < rN)
+                    {
+                        ins.GateTimer = (byte)hrGtTicks;
+                        if (ins.FirstWave != 0x09)
+                            ins.FirstWave = 0xFF;
+                    }
+                    else if (IsNohrLfsrSafe(ins.Ad, ins.Sr))
+                    {
+                        ins.GateTimer = (byte)(gtFlags | nohrSafeTicks);
+                    }
+                    else
+                    {
+                        ins.GateTimer = (byte)(gtFlags | hrGtTicks);
+                    }
+                }
+                else
+                {
+                    ins.GateTimer = (byte)(gtFlags | hrGtTicks);
+                }
+            }
+
+            newInsts.Add(ins);
+        }
+
+        if (newInsts.Count > 63)
+            throw new InvalidOperationException(
+                $"Song uses {newInsts.Count} unique instruments after pruning, exceeding the GoatTracker GTS5 / SID format hard limit of 63 instruments!");
+
+        var newPatterns = new List<List<TrackerRow>>(patterns.Count);
+        foreach (var pat in patterns)
+        {
+            var newPat = new List<TrackerRow>(pat.Count);
+            foreach (TrackerRow r in pat)
+            {
+                TrackerRow nr = r;
+                nr.Inst = r.Inst > 0 ? (byte)oldToNewInst.GetValueOrDefault(r.Inst, 0) : (byte)0;
+                if (r.Data > 0)
+                {
+                    if (r.Cmd is 1 or 2 or 3 or 4 or 14)
+                        nr.Data = (byte)mapSt.GetValueOrDefault(r.Data, 0);
+                    else if (r.Cmd == 8)
+                        nr.Data = (byte)mapWt.GetValueOrDefault(r.Data, 0);
+                    else if (r.Cmd == 9)
+                        nr.Data = (byte)mapPt.GetValueOrDefault(r.Data, 0);
+                    else if (r.Cmd == 10)
+                        nr.Data = (byte)mapFt.GetValueOrDefault(r.Data, 0);
+                }
+                newPat.Add(nr);
+            }
+            newPatterns.Add(newPat);
+        }
+
+        var newTables = new SongTables();
+        newTables.WtL.AddRange(nWtL);
+        newTables.WtR.AddRange(nWtR);
+        newTables.PtL.AddRange(nPtL);
+        newTables.PtR.AddRange(nPtR);
+        newTables.FtL.AddRange(nFtL);
+        newTables.FtR.AddRange(nFtR);
+        newTables.StL.AddRange(nStL);
+        newTables.StR.AddRange(nStR);
+
+        return (newInsts, newPatterns, newTables);
+    }
+}

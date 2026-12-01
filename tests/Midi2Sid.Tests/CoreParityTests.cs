@@ -1,0 +1,168 @@
+using Midi2Sid.Core;
+using Midi2Sid.Core.Accompaniment;
+using Xunit;
+
+namespace Midi2Sid.Tests;
+
+public class CoreParityTests
+{
+    [Fact]
+    public void PyMath_MatchesPythonSemantics()
+    {
+        Assert.Equal(11, PyMath.Mod(-1, 12));
+        Assert.Equal(0, PyMath.Mod(-12, 12));
+        Assert.Equal(5, PyMath.Mod(5, 12));
+        Assert.Equal(-2, PyMath.FloorDiv(-3, 2));
+        Assert.Equal(2, PyMath.RoundToInt(2.5));
+        Assert.Equal(4, PyMath.RoundToInt(3.5));
+    }
+
+    [Fact]
+    public void AccompanimentRegistry_SupportsBuiltInAndCustomStyles()
+    {
+        var reg = AccompanimentStyleRegistry.CreateDefault();
+        Assert.Contains(reg.Styles, s => s.Id == "none");
+        Assert.Contains(reg.Styles, s => s.Id == "bordun");
+        Assert.Contains(reg.Styles, s => s.Id == "discantus");
+        Assert.Contains(reg.Styles, s => s.Id == "estampie");
+        Assert.Contains(reg.Styles, s => s.Id == "organum");
+        Assert.Contains(reg.Styles, s => s.Id == "arpeggio");
+
+        var custom = new DummyTestStyle();
+        reg.Register(custom);
+        Assert.Same(custom, reg.Find("dummy"));
+    }
+
+    [Fact]
+    public unsafe void NativeDsp_SynthesizesAndOptimizesFromCSharp()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "midi2sid_dsp.dll should load cleanly via P/Invoke");
+        Assert.Equal(1u, NativeDsp.midi2sid_dsp_version());
+
+        var genome = new NativeSidGenome
+        {
+            Ad = 0x09,
+            Sr = 0xA6,
+            GateTimer = 0x02,
+            FirstWave = 0x09,
+            WtLen = 1,
+            WtLoop = -1,
+            PtInit = 0x0800,
+            PtLfoTicks = 28,
+            PtLfoSpeed = 10,
+            VibCmp = 4,
+            VibShift = 4,
+            RingModRatio = 1.498f,
+            MaxGateSec = 0.5f,
+            DurRows = 8,
+        };
+        genome.WtWave[0] = 0x41;
+        genome.WtNote[0] = 0x00;
+
+        var filter = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = 0x90,
+            FiltCutoff = 0x60,
+            FiltRes = 2,
+            FiltVoiceMask = 0x03,
+        };
+
+        float[] buf = new float[22050];
+        fixed (float* pBuf = buf)
+        {
+            nuint written = NativeDsp.midi2sid_synth_genome(
+                in genome, in filter, 60, 0.4f, 1.0f, 1, 22050, 0, 1, 1, pBuf, (nuint)buf.Length, out float peak);
+            Assert.True(written > 1000);
+            Assert.True(peak > 0.1f);
+            float maxAmp = buf.Take((int)written).Max(x => Math.Abs(x));
+            Assert.True(maxAmp > 0.05f);
+        }
+    }
+
+    [Fact]
+    public void Pipeline_ConvertsSyntheticMidi_WithArpeggioAndMedievalStyles()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "midi2sid_test_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string midPath = Path.Combine(tmpDir, "test_melody.mid");
+            File.WriteAllBytes(midPath, BuildSimpleTestMidi());
+
+            var pipeline = new ConversionPipeline();
+            foreach (string style in new[] { "none", "bordun", "arpeggio" })
+            {
+                string sngOut = Path.Combine(tmpDir, $"out_{style}.sng");
+                var res = pipeline.Convert(new ConversionOptions
+                {
+                    MidiPath = midPath,
+                    SngPath = sngOut,
+                    Accompany = style == "none" ? AccompanimentMode.Off : AccompanimentMode.On,
+                    AccompanyStyle = style,
+                    Score = true,
+                });
+
+                Assert.True(File.Exists(res.SngPath));
+                byte[] bytes = File.ReadAllBytes(res.SngPath);
+                Assert.True(bytes.Length > 100);
+                Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
+                Assert.NotNull(res.ScoreReport);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static byte[] BuildSimpleTestMidi()
+    {
+        var trk = new List<byte>();
+        void AddVarLen(int v)
+        {
+            var stack = new Stack<byte>();
+            stack.Push((byte)(v & 0x7F));
+            while ((v >>= 7) > 0) stack.Push((byte)((v & 0x7F) | 0x80));
+            while (stack.Count > 0) trk.Add(stack.Pop());
+        }
+
+        // Tempo 120 BPM (500000 us)
+        trk.AddRange([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+        // Program 73 (Flute) on Ch 0
+        trk.AddRange([0x00, 0xC0, 73]);
+        int[] notes = [60, 62, 64, 65, 67, 65, 64, 62, 60];
+        foreach (int n in notes)
+        {
+            AddVarLen(0); trk.AddRange([0x90, (byte)n, 96]);
+            AddVarLen(480); trk.AddRange([0x80, (byte)n, 64]);
+        }
+        trk.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+
+        var midi = new List<byte>();
+        midi.AddRange("MThd"u8);
+        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]); // div 480
+        midi.AddRange("MTrk"u8);
+        int len = trk.Count;
+        midi.Add((byte)((len >> 24) & 0xFF));
+        midi.Add((byte)((len >> 16) & 0xFF));
+        midi.Add((byte)((len >> 8) & 0xFF));
+        midi.Add((byte)(len & 0xFF));
+        midi.AddRange(trk);
+        return midi.ToArray();
+    }
+
+    private sealed class DummyTestStyle : IAccompanimentStyle
+    {
+        public string Id => "dummy";
+        public string DisplayName => "Dummy";
+        public string Description => "Test";
+        public double ScoreSuitability(AccompanimentContext context) => 0.0;
+        public AccompanimentResult Generate(AccompanimentContext context) => new()
+        {
+            Events = [.. context.Events.Select(e => e.Clone())],
+            ResolvedStyleId = Id,
+            TotalRows = context.TotalRows,
+        };
+    }
+}

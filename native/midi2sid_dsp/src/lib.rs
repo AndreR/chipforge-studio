@@ -1,0 +1,410 @@
+pub mod autotune;
+pub mod loss;
+pub mod sid_model;
+
+use autotune::{eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa, NoteSample};
+use loss::{compute_audio_features, AudioFeatures};
+use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
+use std::slice;
+
+#[no_mangle]
+pub extern "C" fn midi2sid_dsp_version() -> u32 {
+    1
+}
+
+/// Synthesizes a single `SidGenome` note into `out_buf`.
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_synth_genome(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    trim_test_f0: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    if genome.is_null() {
+        return 0;
+    }
+    let g = &*genome;
+    let f_opt = if filter.is_null() { None } else { Some(&*filter) };
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let (wav, env_peak) = renderer.synthesize_genome(
+        g,
+        midi_pitch,
+        gate_sec as f64,
+        velocity_dyn as f64,
+        voices_mode,
+        f_opt,
+        trim_test_f0 != 0,
+    );
+    if !out_env_peak.is_null() {
+        *out_env_peak = env_peak;
+    }
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
+}
+
+/// Evaluates psychoacoustic patch loss between reference audio buffers and a candidate `SidGenome`.
+/// Returns a negative value (`-1.0`) if input pointers are invalid.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_eval_loss(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    voices_mode: i32,
+    brightness: f32,
+) -> f32 {
+    if ref_wavs.is_null() || ref_lens.is_null() || samples.is_null() || genome.is_null() || num_samples == 0 {
+        return -1.0;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let g = &*genome;
+    let f_opt = if filter.is_null() { None } else { Some(&*filter) };
+
+    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return -1.0;
+        }
+        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        ref_feats.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(samp_slice[i].gate_sec as f64),
+            1.0,
+        ));
+    }
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    eval_single_genome(g, samp_slice, &ref_feats, f_opt, voices_mode, brightness, &renderer)
+}
+
+/// Optimizes an instrument `SidGenome` using coarse sweep + multi-restart Simulated Annealing + polish.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_optimize_instrument(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    seed_genome: *const SidGenome,
+    section_filter: *const FilterSpec,
+    iterations: u32,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    out_best_genome: *mut SidGenome,
+    out_init_loss: *mut f32,
+    out_best_loss: *mut f32,
+) -> i32 {
+    if ref_wavs.is_null()
+        || ref_lens.is_null()
+        || samples.is_null()
+        || seed_genome.is_null()
+        || out_best_genome.is_null()
+        || num_samples == 0
+    {
+        return -1;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let seed_g = &*seed_genome;
+    let f_opt = if section_filter.is_null() {
+        None
+    } else {
+        Some(&*section_filter)
+    };
+
+    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return -1;
+        }
+        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        ref_feats.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(samp_slice[i].gate_sec as f64),
+            1.0,
+        ));
+    }
+
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let (init_l, best_l, best_g) = optimize_instrument_sa(
+        samp_slice,
+        &ref_feats,
+        seed_g,
+        f_opt,
+        iterations as usize,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        &renderer,
+    );
+    *out_best_genome = best_g;
+    if !out_init_loss.is_null() {
+        *out_init_loss = init_l;
+    }
+    if !out_best_loss.is_null() {
+        *out_best_loss = best_l;
+    }
+    0
+}
+
+/// Evaluates a grid of `FilterSpec` candidates in parallel using `rayon`.
+/// `genomes` may have length `1` (shared across all samples) or `num_samples`.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_eval_filter_grid(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    genomes: *const SidGenome,
+    num_genomes: usize,
+    filters: *const FilterSpec,
+    num_filters: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    voices_mode: i32,
+    brightness: f32,
+    out_losses: *mut f32,
+) -> i32 {
+    if ref_wavs.is_null()
+        || ref_lens.is_null()
+        || samples.is_null()
+        || genomes.is_null()
+        || filters.is_null()
+        || out_losses.is_null()
+        || num_samples == 0
+        || (num_genomes != 1 && num_genomes != num_samples)
+        || num_filters == 0
+    {
+        return -1;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let gen_slice = slice::from_raw_parts(genomes, num_genomes);
+    let filt_slice = slice::from_raw_parts(filters, num_filters);
+    let out_slice = slice::from_raw_parts_mut(out_losses, num_filters);
+
+    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return -1;
+        }
+        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        ref_feats.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(samp_slice[i].gate_sec as f64),
+            1.0,
+        ));
+    }
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let losses = eval_filter_grid_parallel(
+        samp_slice,
+        &ref_feats,
+        gen_slice,
+        filt_slice,
+        voices_mode,
+        brightness,
+        &renderer,
+    );
+    out_slice.copy_from_slice(&losses);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loss::compute_patch_loss;
+    use crate::sid_model::RESID_WAVETABLES;
+
+    #[test]
+    fn test_version_and_wavetables() {
+        assert_eq!(midi2sid_dsp_version(), 1);
+        assert_eq!(RESID_WAVETABLES.len(), 32768);
+    }
+
+    #[test]
+    fn test_adsr_envelope_and_silence() {
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut g = SidGenome::default();
+        g.ad = 0x05; // A=0 (2ms), D=5 (168ms)
+        g.sr = 0x05; // S=0 (decays to 0!), R=5
+        g.wt_wave[0] = 0x21; // Sawtooth
+        let (wav, env_peak) = renderer.synthesize_genome(&g, 60, 0.8, 1.0, 1, None, true);
+        assert!(env_peak > 0.90, "expected full attack peak, got {env_peak}");
+        let n = wav.len();
+        let early_rms = (wav[..500].iter().map(|v| v * v).sum::<f32>() / 500.0).sqrt();
+        let tail_rms = (wav[n - 1000..].iter().map(|v| v * v).sum::<f32>() / 1000.0).sqrt();
+        assert!(early_rms > 0.05, "expected strong onset, got {early_rms}");
+        assert!(tail_rms < 0.02, "expected S=0 decay to near silence, got {tail_rms}");
+    }
+
+    #[test]
+    fn test_polyblep_and_combined_wavetables() {
+        for &is_6581 in &[false, true] {
+            let renderer = FastGt2SidRenderer::new(22050, is_6581, 1);
+            for &wave in &[0x11u8, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81] {
+                let mut g = SidGenome::default();
+                g.ad = 0x08;
+                g.sr = 0xA8;
+                g.wt_wave[0] = wave;
+                let (wav, peak) = renderer.synthesize_genome(&g, 64, 0.35, 1.0, 1, None, true);
+                assert!(peak > 0.5);
+                assert!(!wav.is_empty());
+                assert!(wav.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
+                let rms = (wav.iter().map(|v| v * v).sum::<f32>() / wav.len() as f32).sqrt();
+                assert!(rms > 0.02, "wave 0x{wave:02X} produced near-silent RMS {rms}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_svf_filter_lp_hp_bp() {
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut g = SidGenome::default();
+        g.ad = 0x08;
+        g.sr = 0xF8;
+        g.wt_wave[0] = 0x21; // Bright sawtooth at C5 (523 Hz)
+        let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry(&g, 72, 0.4, 1.0, 1, true);
+        let unfilt = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, None, 0, true);
+        let lp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x10, // ~330 Hz LP (below 523 Hz fundamental)
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+        let lp_out = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, Some(&lp), 0, true);
+        let feat_unfilt = compute_audio_features(&unfilt, 22050, 72, Some(0.4), 1.0);
+        let feat_lp = compute_audio_features(&lp_out, 22050, 72, Some(0.4), 1.0);
+        assert!(
+            feat_lp.sust_centroid < feat_unfilt.sust_centroid,
+            "LP filter should lower centroid ({} vs {})",
+            feat_lp.sust_centroid,
+            feat_unfilt.sust_centroid
+        );
+
+        let hp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xC0,
+            filt_cutoff: 0x60, // ~6261 Hz HP
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+        let hp_out = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, Some(&hp), 0, true);
+        let feat_hp = compute_audio_features(&hp_out, 22050, 72, Some(0.4), 1.0);
+        assert!(
+            feat_hp.sust_centroid > feat_unfilt.sust_centroid,
+            "HP filter should raise centroid ({} vs {})",
+            feat_hp.sust_centroid,
+            feat_unfilt.sust_centroid
+        );
+    }
+
+    #[test]
+    fn test_fft_erb_features_and_loss() {
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut g_saw = SidGenome::default();
+        g_saw.wt_wave[0] = 0x21;
+        g_saw.ad = 0x08;
+        g_saw.sr = 0xC8;
+
+        let mut g_tri = g_saw;
+        g_tri.wt_wave[0] = 0x11;
+
+        let (w_saw, p_saw) = renderer.synthesize_genome(&g_saw, 60, 0.5, 1.0, 1, None, true);
+        let (w_tri, p_tri) = renderer.synthesize_genome(&g_tri, 60, 0.5, 1.0, 1, None, true);
+        let f_saw = compute_audio_features(&w_saw, 22050, 60, Some(0.5), p_saw);
+        let f_tri = compute_audio_features(&w_tri, 22050, 60, Some(0.5), p_tri);
+
+        let self_loss = compute_patch_loss(&[f_saw.clone()], &[f_saw.clone()], &g_saw, &[1.0], 0.0);
+        let cross_loss = compute_patch_loss(&[f_saw], &[f_tri], &g_tri, &[1.0], 0.0);
+        assert!(self_loss < 1e-6, "self loss should be ~0, got {self_loss}");
+        assert!(cross_loss > 0.1, "saw vs tri loss should be > 0.1, got {cross_loss}");
+    }
+
+    #[test]
+    fn test_sa_optimization_and_filter_grid() {
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.wt_wave[0] = 0x21; // Sawtooth
+        target_g.ad = 0x06;
+        target_g.sr = 0xC6;
+
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.40,
+            velocity_dyn: 1.0,
+        };
+        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, sample.midi_pitch, sample.gate_sec as f64, 1.0, 1, None, true);
+        let ref_feat = compute_audio_features(&ref_wav, 22050, sample.midi_pitch, Some(sample.gate_sec as f64), ref_peak);
+
+        let mut bad_seed = SidGenome::default();
+        bad_seed.wt_wave[0] = 0x11; // Triangle
+        bad_seed.ad = 0x64; // Slow attack
+        bad_seed.sr = 0x34;
+
+        let (init_loss, best_loss, best_g) = optimize_instrument_sa(
+            &[sample],
+            &[ref_feat.clone()],
+            &bad_seed,
+            None,
+            220,
+            42,
+            1,
+            1,
+            0.0,
+            &renderer,
+        );
+        assert!(
+            best_loss < init_loss * 0.5,
+            "SA should strongly reduce loss (init={init_loss}, best={best_loss})"
+        );
+        assert_eq!(best_g.wt_wave[0] & 0xF0, 0x20, "expected SA to discover sawtooth 0x21, got 0x{:02X}", best_g.wt_wave[0]);
+
+        let filters = vec![
+            FilterSpec { filt_enabled: 0, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x10, filt_res: 2, filt_voice_mask: 0x07, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0xF0, filt_res: 0, filt_voice_mask: 0x07, ..Default::default() },
+        ];
+        let losses = eval_filter_grid_parallel(&[sample], &[ref_feat], &[target_g], &filters, 1, 0.0, &renderer);
+        assert_eq!(losses.len(), 3);
+        assert!(losses[0] < losses[1], "unfiltered should match unfiltered target better than heavy LP ({} vs {})", losses[0], losses[1]);
+    }
+}

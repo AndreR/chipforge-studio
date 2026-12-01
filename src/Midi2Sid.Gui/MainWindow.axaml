@@ -1,0 +1,214 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Midi2Sid.Gui"
+        x:Class="Midi2Sid.Gui.MainWindow"
+        Title="Midi2Sid — MIDI to C64 SID Converter"
+        Width="960"
+        Height="860"
+        MinWidth="780"
+        MinHeight="680"
+        Background="#14171D"
+        WindowStartupLocation="CenterScreen">
+
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" Margin="16">
+
+    <!-- Header & Presets Bar -->
+    <Border Grid.Row="0" Classes="card" Padding="14,10" Margin="0,0,0,12">
+      <StackPanel Spacing="10">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <TextBlock Text="Midi2Sid" FontSize="20" FontWeight="Bold" Foreground="#F1F5F9" />
+            <TextBlock Text="MIDI → GoatTracker2 (.sng) / C64 SID" FontSize="13" Foreground="#94A3B8" VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock x:Name="ModeIndicatorText"
+                     DockPanel.Dock="Right"
+                     HorizontalAlignment="Right"
+                     VerticalAlignment="Center"
+                     FontSize="12"
+                     Foreground="#60A5FA"
+                     Text="Single File Mode" />
+        </DockPanel>
+
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="Presets:" Classes="fieldLabel" Margin="0,0,8,4" FontWeight="SemiBold" />
+          <Button x:Name="PresetStandard1SidBtn" Classes="preset" Content="Standard 1-SID (8580)" Margin="0,0,8,4" Click="OnPresetStandard1SidClick" />
+          <Button x:Name="PresetMultiSid2Btn" Classes="preset" Content="Multi-SID 2-Chip ($D400+$D420)" Margin="0,0,8,4" Click="OnPresetMultiSid2Click" />
+          <Button x:Name="PresetMultiSid3Btn" Classes="preset" Content="Multi-SID 3-Chip" Margin="0,0,8,4" Click="OnPresetMultiSid3Click" />
+          <Button x:Name="PresetKontor1364Btn" Classes="preset" Content="Kontor 1364 ROM (5120 B / No Master Vol)" Margin="0,0,0,4" Click="OnPresetKontor1364Click" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Input / Output Card -->
+    <Border Grid.Row="1" Classes="card" Margin="0,0,0,12">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto" ColumnDefinitions="130,*,Auto,Auto">
+        <TextBlock Grid.Row="0" Grid.ColumnSpan="4" Text="INPUT &amp; OUTPUT" Classes="sectionHeader" />
+
+        <TextBlock Grid.Row="1" Grid.Column="0" Text="MIDI Input / Folder" Classes="fieldLabel" Margin="0,0,8,8" />
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputPathBox" Margin="0,0,8,8" Watermark="Select a .mid/.midi file or a batch folder..." TextChanged="OnInputPathChanged" />
+        <Button Grid.Row="1" Grid.Column="2" Content="Browse MIDI..." Margin="0,0,8,8" Click="OnBrowseMidiClick" />
+        <Button Grid.Row="1" Grid.Column="3" Content="Batch Folder..." Margin="0,0,0,8" Click="OnBrowseBatchFolderClick" />
+
+        <TextBlock Grid.Row="2" Grid.Column="0" Text="Output .sng Path" Classes="fieldLabel" Margin="0,0,8,8" />
+        <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" x:Name="SngPathBox" Margin="0,0,8,8" Watermark="Auto-derived from input if left blank (or output folder in batch mode)" />
+        <Button Grid.Row="2" Grid.Column="3" x:Name="BrowseSngButton" Content="Browse..." Margin="0,0,0,8" Click="OnBrowseSngClick" />
+
+        <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="4" ColumnDefinitions="*,*,*" Margin="0,4,0,0">
+          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+            <TextBlock Text="Song Title" Classes="fieldLabel" />
+            <TextBox x:Name="SongTitleBox" Watermark="Auto from MIDI / filename" MaxLength="31" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
+            <TextBlock Text="Author" Classes="fieldLabel" />
+            <TextBox x:Name="AuthorBox" Watermark="Auto from MIDI metadata" MaxLength="31" />
+          </StackPanel>
+          <StackPanel Grid.Column="2" Spacing="4">
+            <TextBlock Text="Copyright" Classes="fieldLabel" />
+            <TextBox x:Name="CopyrightBox" Watermark="Auto from MIDI metadata" MaxLength="31" />
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+
+    <!-- Hardware & Engine Options Card -->
+    <Border Grid.Row="2" Classes="card" Margin="0,0,0,12">
+      <StackPanel Spacing="10">
+        <TextBlock Text="HARDWARE &amp; ENGINE OPTIONS" Classes="sectionHeader" Margin="0,0,0,2" />
+
+        <Grid ColumnDefinitions="*,*,*,*">
+          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
+            <TextBlock Text="SID Model" Classes="fieldLabel" />
+            <ComboBox x:Name="SidModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0">
+              <ComboBoxItem Content="8580" />
+              <ComboBoxItem Content="6581" />
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,12,0">
+            <TextBlock Text="Num SIDs" Classes="fieldLabel" />
+            <ComboBox x:Name="NumSidsCombo" HorizontalAlignment="Stretch" SelectedIndex="0">
+              <ComboBoxItem Content="1" />
+              <ComboBoxItem Content="2" />
+              <ComboBoxItem Content="3" />
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Spacing="4" Margin="0,0,12,0">
+            <TextBlock Text="Multispeed (1–16)" Classes="fieldLabel" />
+            <NumericUpDown x:Name="MultispeedInput" Minimum="1" Maximum="16" Value="1" Increment="1" FormatString="0" HorizontalAlignment="Stretch" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="3" Spacing="4">
+            <TextBlock Text="Max RAM Bytes (Optional)" Classes="fieldLabel" />
+            <TextBox x:Name="MaxRamBytesBox" Watermark="e.g. 5120" />
+          </StackPanel>
+        </Grid>
+
+        <Grid ColumnDefinitions="170,*,Auto">
+          <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
+            <TextBlock Text="Accompaniment Mode" Classes="fieldLabel" />
+            <ComboBox x:Name="AccompanyModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0">
+              <ComboBoxItem Content="Auto" />
+              <ComboBoxItem Content="On" />
+              <ComboBoxItem Content="Off" />
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,12,0">
+            <TextBlock Text="Accompaniment Style" Classes="fieldLabel" />
+            <ComboBox x:Name="AccompanyStyleCombo" HorizontalAlignment="Stretch">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="local:AccompanimentStyleOption">
+                  <TextBlock Text="{Binding DisplayName}" ToolTip.Tip="{Binding Description}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Bottom" Margin="0,0,0,4">
+            <CheckBox x:Name="AutotuneCheck" Content="Autotune" IsCheckedChanged="OnAutotuneCheckedChanged" />
+            <CheckBox x:Name="ScoreCheck" Content="Quality Score" IsChecked="True" />
+            <CheckBox x:Name="NoMasterVolCheck" Content="No Master Vol" />
+          </StackPanel>
+        </Grid>
+
+        <Grid ColumnDefinitions="130,*,Auto">
+          <TextBlock Grid.Column="0" Text="SoundFont (.sf2)" Classes="fieldLabel" Margin="0,0,8,0" />
+          <TextBox Grid.Column="1" x:Name="SoundFontPathBox" Margin="0,0,8,0" Watermark="Optional .sf2 path for Autotune" IsEnabled="False" />
+          <Button Grid.Column="2" x:Name="BrowseSoundFontBtn" Content="Browse .sf2..." IsEnabled="False" Click="OnBrowseSoundFontClick" />
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <!-- External Tools Card -->
+    <Border Grid.Row="3" Classes="card" Margin="0,0,0,12">
+      <StackPanel Spacing="8">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Left" Text="EXTERNAL TOOLS (PERSISTED IN APPDATA)" Classes="sectionHeader" Margin="0" />
+          <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" Text="Leave blank to auto-detect from PATH" FontSize="11" Foreground="#64748B" />
+        </DockPanel>
+
+        <Grid ColumnDefinitions="*,*,*">
+          <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+            <TextBlock Grid.Column="0" Text="gt2reloc" Classes="fieldLabel" Margin="0,0,6,0" />
+            <TextBox Grid.Column="1" x:Name="Gt2RelocPathBox" Margin="0,0,6,0" Watermark="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+            <Button Grid.Column="2" Content="..." Click="OnBrowseGt2RelocClick" ToolTip.Tip="Browse gt2reloc executable" />
+          </Grid>
+
+          <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+            <TextBlock Grid.Column="0" Text="zx02" Classes="fieldLabel" Margin="0,0,6,0" />
+            <TextBox Grid.Column="1" x:Name="Zx02PathBox" Margin="0,0,6,0" Watermark="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+            <Button Grid.Column="2" Content="..." Click="OnBrowseZx02Click" ToolTip.Tip="Browse zx02 executable" />
+          </Grid>
+
+          <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto">
+            <TextBlock Grid.Column="0" Text="vsid" Classes="fieldLabel" Margin="0,0,6,0" />
+            <TextBox Grid.Column="1" x:Name="VsidPathBox" Margin="0,0,6,0" Watermark="Optional VICE vsid" LostFocus="OnToolPathLostFocus" />
+            <Button Grid.Column="2" Content="..." Click="OnBrowseVsidClick" ToolTip.Tip="Browse VICE vsid executable" />
+          </Grid>
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <!-- Execution & Results Card -->
+    <Border Grid.Row="4" Classes="card">
+      <Grid RowDefinitions="Auto,*">
+        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10">
+            <Button x:Name="ConvertButton" Classes="primary" Content="Convert" Click="OnConvertClick" />
+            <Button x:Name="OpenOutputFolderButton" Content="Open Output Folder" IsEnabled="False" Click="OnOpenOutputFolderClick" />
+            <Button x:Name="PlayVsidButton" Content="Play in vsid" IsEnabled="False" Click="OnPlayVsidClick" />
+          </StackPanel>
+
+          <Border x:Name="ScoreBadgeBorder"
+                  DockPanel.Dock="Right"
+                  HorizontalAlignment="Right"
+                  VerticalAlignment="Center"
+                  Background="#1E293B"
+                  BorderBrush="#334155"
+                  BorderThickness="1"
+                  CornerRadius="6"
+                  Padding="12,6"
+                  IsVisible="False">
+            <TextBlock x:Name="ScoreBadgeText" FontSize="12" FontWeight="SemiBold" Foreground="#E2E8F0" />
+          </Border>
+        </DockPanel>
+
+        <TextBox Grid.Row="1"
+                 x:Name="LogTextBox"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 FontFamily="Cascadia Mono, Consolas, Menlo, monospace"
+                 FontSize="12"
+                 Background="#0D1015"
+                 Foreground="#CBD5E1"
+                 BorderBrush="#2D3340"
+                 VerticalAlignment="Stretch"
+                 HorizontalAlignment="Stretch"
+                 Watermark="Conversion output and diagnostics will appear here..." />
+      </Grid>
+    </Border>
+
+  </Grid>
+</Window>

@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+target/
+**/*.rs.bk
+*.dll
+*.dylib
+*.so
+!native/midi2sid_dsp/assets/
+.DS_Store
+Thumbs.db
