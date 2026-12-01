@@ -479,6 +479,7 @@ public partial class MainWindow : Window
         {
             Title = "Select MIDI File",
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "midi", InputPathBox.Text),
             FileTypeFilter =
             [
                 new FilePickerFileType("MIDI Files") { Patterns = ["*.mid", "*.midi"] },
@@ -490,6 +491,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(file))
             return;
 
+        PickerFolderHelper.Remember("midi", file);
+
         _isBatchFolder = false;
         InputPathBox.Text = file;
         SngPathBox.Text = Path.ChangeExtension(file, ".sng");
@@ -500,12 +503,15 @@ public partial class MainWindow : Window
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = "Select Folder Containing MIDI Files",
-            AllowMultiple = false
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "batch", InputPathBox.Text)
         });
 
         var folder = folders.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(folder))
             return;
+
+        PickerFolderHelper.Remember("batch", folder, isFolder: true);
 
         _isBatchFolder = true;
         InputPathBox.Text = folder;
@@ -519,11 +525,15 @@ public partial class MainWindow : Window
             var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
                 Title = "Select Output Folder for Batch Conversion",
-                AllowMultiple = false
+                AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sng", SngPathBox.Text)
             });
             var folder = folders.FirstOrDefault()?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(folder))
+            {
+                PickerFolderHelper.Remember("sng", folder, isFolder: true);
                 SngPathBox.Text = folder;
+            }
             return;
         }
 
@@ -536,6 +546,7 @@ public partial class MainWindow : Window
             Title = "Save GoatTracker2 Song (.sng)",
             SuggestedFileName = suggestedName,
             DefaultExtension = "sng",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sng", SngPathBox.Text),
             FileTypeChoices =
             [
                 new FilePickerFileType("GoatTracker2 Song") { Patterns = ["*.sng"] }
@@ -544,7 +555,10 @@ public partial class MainWindow : Window
 
         var path = file?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(path))
+        {
+            PickerFolderHelper.Remember("sng", path);
             SngPathBox.Text = path;
+        }
     }
 
     private void OnAutotuneCheckedChanged(object? sender, RoutedEventArgs e)
@@ -642,6 +656,7 @@ public partial class MainWindow : Window
         {
             Title = "Select SoundFont (.sf2)",
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sf2", SoundFontPathBox.Text),
             FileTypeFilter =
             [
                 new FilePickerFileType("SoundFont 2") { Patterns = ["*.sf2"] },
@@ -651,7 +666,10 @@ public partial class MainWindow : Window
 
         var file = files.FirstOrDefault()?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(file))
+        {
+            PickerFolderHelper.Remember("sf2", file);
             SoundFontPathBox.Text = file;
+        }
     }
 
     private async void OnBrowseGt2RelocClick(object? sender, RoutedEventArgs e)
@@ -702,13 +720,16 @@ public partial class MainWindow : Window
         {
             Title = title,
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "tools"),
             FileTypeFilter =
             [
                 new FilePickerFileType("Executables") { Patterns = OperatingSystem.IsWindows() ? ["*.exe"] : ["*"] },
                 FilePickerFileTypes.All
             ]
         });
-        return files.FirstOrDefault()?.TryGetLocalPath();
+        var picked = files.FirstOrDefault()?.TryGetLocalPath();
+        PickerFolderHelper.Remember("tools", picked);
+        return picked;
     }
 
     // --- Conversion Execution ---
@@ -1025,11 +1046,13 @@ public partial class MainWindow : Window
         {
             Title = "Export Executable C64 PRG (.prg)",
             SuggestedFileName = Path.GetFileNameWithoutExtension(_lastSidPath) + ".prg",
-            DefaultExtension = "prg"
+            DefaultExtension = "prg",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "export", _lastSidPath)
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path))
             return;
+        PickerFolderHelper.Remember("export", path);
 
         try
         {

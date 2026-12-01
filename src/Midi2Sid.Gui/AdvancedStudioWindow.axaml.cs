@@ -179,6 +179,7 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Select MIDI File",
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "midi", _baseOptions.MidiPath),
             FileTypeFilter =
             [
                 new FilePickerFileType("MIDI Files") { Patterns = ["*.mid", "*.midi"] },
@@ -188,6 +189,7 @@ public partial class AdvancedStudioWindow : Window
         var file = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(file))
             return;
+        PickerFolderHelper.Remember("midi", file);
         LoadMidi(file);
         MidiSelected?.Invoke(file);
     }
@@ -233,6 +235,7 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Select SoundFont (.sf2) for GM MIDI Preview",
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sf2", _baseOptions.SoundFontPath),
             FileTypeFilter =
             [
                 new FilePickerFileType("SoundFont 2") { Patterns = ["*.sf2"] },
@@ -242,6 +245,7 @@ public partial class AdvancedStudioWindow : Window
         var file = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(file))
             return;
+        PickerFolderHelper.Remember("sf2", file);
         _baseOptions.SoundFontPath = file;
         UpdateSf2ButtonLabel();
     }
@@ -957,6 +961,7 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Load Arrangement Project (.m2s.json)",
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "project", _baseOptions.MidiPath),
             FileTypeFilter =
             [
                 new FilePickerFileType("Midi2Sid Project") { Patterns = ["*.m2s.json", "*.json"] },
@@ -966,6 +971,7 @@ public partial class AdvancedStudioWindow : Window
         var path = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path))
             return;
+        PickerFolderHelper.Remember("project", path);
 
         var proj = ArrangementProjectSerializer.Load(path);
         _strophes = proj.Strophes;
@@ -1000,11 +1006,13 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Save Arrangement Project (.m2s.json)",
             SuggestedFileName = suggested,
-            DefaultExtension = "m2s.json"
+            DefaultExtension = "m2s.json",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "project", _baseOptions.MidiPath)
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path))
             return;
+        PickerFolderHelper.Remember("project", path);
 
         var proj = new ArrangementProject
         {
@@ -1426,11 +1434,13 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Export Visualizer Video (.mp4)",
             SuggestedFileName = suggested,
-            DefaultExtension = "mp4"
+            DefaultExtension = "mp4",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "export", _baseOptions.MidiPath)
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path))
             return;
+        PickerFolderHelper.Remember("export", path);
 
         ExportMp4Btn.IsEnabled = false;
         try
@@ -1463,11 +1473,15 @@ public partial class AdvancedStudioWindow : Window
         {
             Title = "Export Audio Preview (.wav)",
             SuggestedFileName = suggested,
-            DefaultExtension = "wav"
+            DefaultExtension = "wav",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "export", _baseOptions.MidiPath)
         });
         var path = file?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(path))
+        {
+            PickerFolderHelper.Remember("export", path);
             PreviewAudioService.ExportWav(path);
+        }
     }
 
     private void OnPreviewPauseClick(object? sender, RoutedEventArgs e) => PreviewAudioService.Pause();
