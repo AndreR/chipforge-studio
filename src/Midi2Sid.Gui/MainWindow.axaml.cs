@@ -211,9 +211,15 @@ public partial class MainWindow : Window
             _studioStrophePlan = s.ResultStrophePlan;
             _isInitializing = true;
             StrophesCombo.SelectedIndex = s.ResultStrophes is >= 1 and <= 6 ? s.ResultStrophes.Value : 0;
+            AutotuneCheck.IsChecked = s.ResultAutotune;
+            BrightnessSlider.Value = s.ResultBrightness;
+            FilterRoutingCombo.SelectedIndex = (int)s.ResultFilterRouting;
+            if (!string.IsNullOrWhiteSpace(s.ResultSoundFontPath))
+                SoundFontPathBox.Text = s.ResultSoundFontPath;
             _isInitializing = false;
+            OnAutotuneCheckedChanged(null, new RoutedEventArgs());
             UpdateCliPreview();
-            AppendLog("[Studio] Applied custom tracks & strophe arrangement.");
+            AppendLog("[Studio] Applied custom tracks, strophes & autotune settings.");
         };
         studio.MidiSelected += midiFile =>
         {

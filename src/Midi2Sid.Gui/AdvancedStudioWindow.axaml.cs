@@ -73,11 +73,17 @@ public partial class AdvancedStudioWindow : Window
     private ulong _loopEndFrame;
     private readonly Dictionary<int, Button> _trackPlayButtons = [];
     private int? _playingTrackIndex;
+    private InstrumentDef? _selectedSidInst;
+    private int _selectedStropheIndex;
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
 
     public int? ResultStrophes { get; private set; }
+    public bool ResultAutotune { get; private set; }
+    public double ResultBrightness { get; private set; }
+    public FilterRoutingMode ResultFilterRouting { get; private set; }
+    public string? ResultSoundFontPath { get; private set; }
     public List<TrackOverride> ResultTrackOverrides { get; private set; } = [];
     public List<StrophePlanEntry> ResultStrophePlan { get; private set; } = [];
     public bool Applied { get; private set; }
@@ -102,6 +108,13 @@ public partial class AdvancedStudioWindow : Window
 
         LoadMidi(baseOptions.MidiPath, initialTrackOverrides, initialStrophePlan);
         UpdateSf2ButtonLabel();
+
+        _isUpdatingUi = true;
+        StudioAutotuneCheck.IsChecked = baseOptions.Autotune;
+        StudioBrightnessSlider.Value = baseOptions.Brightness;
+        StudioBrightnessVal.Text = baseOptions.Brightness.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+        StudioFilterRoutingCombo.SelectedIndex = (int)baseOptions.FilterRouting;
+        _isUpdatingUi = false;
 
         _isUpdatingUi = true;
         StudioStrophesCombo.SelectedIndex = _strophes switch
@@ -495,228 +508,336 @@ public partial class AdvancedStudioWindow : Window
 
     // --- Strophes Matrix & Timeline ---
 
+    private static readonly int[] OctaveOptions = [-2, -1, 0, 1, 2];
+    private static readonly string[] OctaveLabels = ["-2 Oct", "-1 Oct", "0 Oct", "+1 Oct", "+2 Oct"];
+    private static readonly double[] DynOptions = [0.50, 0.70, 0.85, 0.95, 1.00, 1.10, 1.25];
+    private static readonly string[] DynLabels = ["50%", "70%", "85%", "95%", "100%", "110%", "125%"];
+
+    private static int NearestDynIndex(double dyn)
+    {
+        int best = 4;
+        double bestDiff = double.MaxValue;
+        for (int i = 0; i < DynOptions.Length; i++)
+        {
+            double diff = Math.Abs(DynOptions[i] - dyn);
+            if (diff < bestDiff) { bestDiff = diff; best = i; }
+        }
+        return best;
+    }
+
     private void RebuildStropheMatrixUi()
     {
+        StropheListPanel.Children.Clear();
         StropheMatrixPanel.Children.Clear();
+        if (_strophePlan.Count == 0)
+            return;
+
+        if (_selectedStropheIndex >= _strophePlan.Count)
+            _selectedStropheIndex = _strophePlan.Count - 1;
+        if (_selectedStropheIndex < 0)
+            _selectedStropheIndex = 0;
+
+        // Left: Strophe selector list
         for (int sIdx = 0; sIdx < _strophePlan.Count; sIdx++)
         {
-            var entry = _strophePlan[sIdx];
-            entry.StropheIndex = sIdx + 1;
+            var st = _strophePlan[sIdx];
+            st.StropheIndex = sIdx + 1;
+            int activeAcc = st.AccompanimentSlots.Count(a => !a.Muted);
+            bool isSel = sIdx == _selectedStropheIndex;
+            int capIdx = sIdx;
 
-            var card = new Border();
-            card.Classes.Add("subcard");
-            var stack = new StackPanel { Spacing = 8 };
-
-            // Strophe header
-            var hdr = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("90,*,95,95,Auto,Auto,Auto") };
-            var lbl = new TextBlock
+            var rowBtn = new Button
             {
-                Text = $"Strophe {entry.StropheIndex}",
-                FontWeight = FontWeight.Bold,
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(lbl, 0);
-            hdr.Children.Add(lbl);
-
-            var leadGm = new ComboBox
-            {
-                ItemsSource = BuildGmItemsWithAuto(73),
-                SelectedIndex = entry.LeadProgramOverride.HasValue ? entry.LeadProgramOverride.Value + 1 : 0,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 8, 0)
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = Brush.Parse(isSel ? "#163254" : "#202632"),
+                BorderBrush = Brush.Parse(isSel ? "#3B82F6" : "#313949"),
+                Padding = new Thickness(10, 7),
+                Content = new StackPanel
+                {
+                    Spacing = 1,
+                    Children =
+                    {
+                        new TextBlock { Text = $"Strophe {st.StropheIndex}", FontSize = 12.5, FontWeight = FontWeight.SemiBold, Foreground = isSel ? Brushes.White : Brushes.LightGray },
+                        new TextBlock { Text = $"Lead + {activeAcc} Begleit.", FontSize = 10.5, Foreground = Brush.Parse("#9CA8BC") }
+                    }
+                }
             };
-            leadGm.SelectionChanged += (_, _) =>
+            rowBtn.Click += (_, _) =>
             {
-                entry.LeadProgramOverride = leadGm.SelectedIndex > 0 ? leadGm.SelectedIndex - 1 : null;
-                RebuildTimelineUi();
+                _selectedStropheIndex = capIdx;
+                RebuildStropheMatrixUi();
             };
-            Grid.SetColumn(leadGm, 1);
-            hdr.Children.Add(leadGm);
+            StropheListPanel.Children.Add(rowBtn);
+        }
 
-            var octUpDown = new NumericUpDown
-            {
-                Minimum = -2,
-                Maximum = 2,
-                Value = entry.LeadOctaveShift,
-                Increment = 1,
-                FormatString = "+0;-0;0",
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            ToolTip.SetTip(octUpDown, "Lead Octave Shift");
-            octUpDown.ValueChanged += (_, _) => entry.LeadOctaveShift = (int)(octUpDown.Value ?? 0);
-            Grid.SetColumn(octUpDown, 2);
-            hdr.Children.Add(octUpDown);
+        // Right: Selected Strophe Inspector
+        var entry = _strophePlan[_selectedStropheIndex];
 
-            var dynUpDown = new NumericUpDown
-            {
-                Minimum = 0.3m,
-                Maximum = 1.5m,
-                Value = (decimal)entry.LeadDynamicsScale,
-                Increment = 0.05m,
-                FormatString = "0.00",
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            ToolTip.SetTip(dynUpDown, "Lead Dynamics Scale");
-            dynUpDown.ValueChanged += (_, _) => entry.LeadDynamicsScale = (double)(dynUpDown.Value ?? 1.0m);
-            Grid.SetColumn(dynUpDown, 3);
-            hdr.Children.Add(dynUpDown);
+        // Top bar of selected strophe
+        var topDock = new DockPanel();
+        var titleBlock = new TextBlock
+        {
+            Text = $"Strophe {entry.StropheIndex} — Arrangement",
+            FontSize = 15,
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(titleBlock, Dock.Left);
+        topDock.Children.Add(titleBlock);
 
-            var ornChk = new CheckBox
-            {
-                Content = "Ornament",
-                IsChecked = entry.EnableOrnament,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            ornChk.IsCheckedChanged += (_, _) => entry.EnableOrnament = ornChk.IsChecked == true;
-            Grid.SetColumn(ornChk, 4);
-            hdr.Children.Add(ornChk);
+        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        DockPanel.SetDock(rightBtns, Dock.Right);
+        var addSlotBtn = new Button { Content = Loc.Instance["AddSlot"] };
+        addSlotBtn.Click += (_, _) =>
+        {
+            entry.AccompanimentSlots.Add(new StropheAccompanimentSlot { RoleId = "bordun", ProgramOverride = 46, DynamicsScale = 0.95 });
+            RebuildStropheMatrixUi();
+            RebuildTimelineUi();
+        };
+        rightBtns.Children.Add(addSlotBtn);
 
-            var addSlotBtn = new Button
+        if (_strophePlan.Count > 1)
+        {
+            var delBtn = new Button { Content = "✕ Strophe", Padding = new Thickness(10, 4) };
+            delBtn.Click += (_, _) =>
             {
-                Content = Loc.Instance["AddSlot"],
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            addSlotBtn.Click += (_, _) =>
-            {
-                entry.AccompanimentSlots.Add(new StropheAccompanimentSlot { RoleId = "bordun", ProgramOverride = 46, DynamicsScale = 0.9 });
+                _strophePlan.RemoveAt(_selectedStropheIndex);
+                _selectedStropheIndex = Math.Max(0, _selectedStropheIndex - 1);
                 RebuildStropheMatrixUi();
                 RebuildTimelineUi();
             };
-            Grid.SetColumn(addSlotBtn, 5);
-            hdr.Children.Add(addSlotBtn);
+            rightBtns.Children.Add(delBtn);
+        }
+        topDock.Children.Add(rightBtns);
+        StropheMatrixPanel.Children.Add(topDock);
 
-            var delStropheBtn = new Button { Content = "✕", Padding = new Thickness(8, 4) };
-            int captureIdx = sIdx;
-            delStropheBtn.Click += (_, _) =>
+        // Section 1: Lead Melody Settings
+        var leadCard = new Border
+        {
+            Background = Brush.Parse("#171C24"),
+            BorderBrush = Brush.Parse("#2B3240"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10)
+        };
+        var leadStack = new StackPanel { Spacing = 6 };
+        leadStack.Children.Add(new TextBlock { Text = "LEAD MELODY", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#38BDF8") });
+
+        var leadGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,95,88,Auto") };
+        var leadGmWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 8, 0) };
+        leadGmWrap.Children.Add(new TextBlock { Text = Loc.Instance["ColInstrument"], FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
+        var leadGm = new ComboBox
+        {
+            ItemsSource = BuildGmItemsWithAuto(73),
+            SelectedIndex = entry.LeadProgramOverride.HasValue ? entry.LeadProgramOverride.Value + 1 : 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        leadGm.SelectionChanged += (_, _) =>
+        {
+            entry.LeadProgramOverride = leadGm.SelectedIndex > 0 ? leadGm.SelectedIndex - 1 : null;
+            RebuildTimelineUi();
+        };
+        leadGmWrap.Children.Add(leadGm);
+        Grid.SetColumn(leadGmWrap, 0);
+        leadGrid.Children.Add(leadGmWrap);
+
+        var leadOctWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 8, 0) };
+        leadOctWrap.Children.Add(new TextBlock { Text = "Oktave", FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
+        var leadOct = new ComboBox
+        {
+            ItemsSource = OctaveLabels,
+            SelectedIndex = Math.Clamp(entry.LeadOctaveShift + 2, 0, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        leadOct.SelectionChanged += (_, _) =>
+        {
+            if (leadOct.SelectedIndex >= 0)
+                entry.LeadOctaveShift = OctaveOptions[leadOct.SelectedIndex];
+        };
+        leadOctWrap.Children.Add(leadOct);
+        Grid.SetColumn(leadOctWrap, 1);
+        leadGrid.Children.Add(leadOctWrap);
+
+        var leadDynWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 10, 0) };
+        leadDynWrap.Children.Add(new TextBlock { Text = "Dynamik", FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
+        var leadDyn = new ComboBox
+        {
+            ItemsSource = DynLabels,
+            SelectedIndex = NearestDynIndex(entry.LeadDynamicsScale),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        leadDyn.SelectionChanged += (_, _) =>
+        {
+            if (leadDyn.SelectedIndex >= 0)
+                entry.LeadDynamicsScale = DynOptions[leadDyn.SelectedIndex];
+        };
+        leadDynWrap.Children.Add(leadDyn);
+        Grid.SetColumn(leadDynWrap, 2);
+        leadGrid.Children.Add(leadDynWrap);
+
+        var ornChk = new CheckBox
+        {
+            Content = "Ornament",
+            IsChecked = entry.EnableOrnament,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        ornChk.IsCheckedChanged += (_, _) => entry.EnableOrnament = ornChk.IsChecked == true;
+        Grid.SetColumn(ornChk, 3);
+        leadGrid.Children.Add(ornChk);
+
+        leadStack.Children.Add(leadGrid);
+        leadCard.Child = leadStack;
+        StropheMatrixPanel.Children.Add(leadCard);
+
+        // Section 2: Accompaniment Slots Table
+        var accTitle = new TextBlock { Text = "ACCOMPANIMENT SLOTS", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#38BDF8"), Margin = new Thickness(0, 2, 0, 0) };
+        StropheMatrixPanel.Children.Add(accTitle);
+
+        if (entry.AccompanimentSlots.Count > 0)
+        {
+            var hdr = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,115,105,*,90,82,34"), Margin = new Thickness(6, 0, 6, 0) };
+            void AddSlotHdr(string t, int c)
             {
-                if (_strophePlan.Count > 1)
+                var tb = new TextBlock { Text = t, FontSize = 10.5, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#6E7A8E") };
+                Grid.SetColumn(tb, c);
+                hdr.Children.Add(tb);
+            }
+            AddSlotHdr("M", 0);
+            AddSlotHdr(Loc.Instance["ColRole"], 1);
+            AddSlotHdr("Quelle", 2);
+            AddSlotHdr(Loc.Instance["ColInstrument"], 3);
+            AddSlotHdr("Oktave", 4);
+            AddSlotHdr("Dynamik", 5);
+            StropheMatrixPanel.Children.Add(hdr);
+        }
+
+        for (int aIdx = 0; aIdx < entry.AccompanimentSlots.Count; aIdx++)
+        {
+            var slot = entry.AccompanimentSlots[aIdx];
+            var slotRow = new Border
+            {
+                Background = Brush.Parse(aIdx % 2 == 0 ? "#171C24" : "#1D232D"),
+                BorderBrush = Brush.Parse("#2B3240"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 5)
+            };
+            var sGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,115,105,*,90,82,34") };
+
+            var muteBtn = new Button
+            {
+                Content = "M",
+                Background = Brush.Parse(slot.Muted ? "#D97706" : "#262C36"),
+                Foreground = slot.Muted ? Brushes.White : Brushes.LightGray
+            };
+            muteBtn.Classes.Add("dawMs");
+            muteBtn.Click += (_, _) =>
+            {
+                slot.Muted = !slot.Muted;
+                RebuildStropheMatrixUi();
+                RebuildTimelineUi();
+            };
+            Grid.SetColumn(muteBtn, 0);
+            sGrid.Children.Add(muteBtn);
+
+            var roleBox = new ComboBox
+            {
+                ItemsSource = AccompRoles,
+                SelectedIndex = Math.Max(0, Array.IndexOf(AccompRoles, slot.RoleId)),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            roleBox.SelectionChanged += (_, _) =>
+            {
+                if (roleBox.SelectedItem is string r)
                 {
-                    _strophePlan.RemoveAt(captureIdx);
-                    RebuildStropheMatrixUi();
+                    slot.RoleId = r;
                     RebuildTimelineUi();
                 }
             };
-            Grid.SetColumn(delStropheBtn, 6);
-            hdr.Children.Add(delStropheBtn);
+            Grid.SetColumn(roleBox, 1);
+            sGrid.Children.Add(roleBox);
 
-            stack.Children.Add(hdr);
-
-            // Accompaniment slots
-            for (int aIdx = 0; aIdx < entry.AccompanimentSlots.Count; aIdx++)
+            var srcItems = new List<string> { "Auto" };
+            srcItems.AddRange(_trackSummaries.Select(t => $"{Loc.Instance["ColTrack"]} {t.TrackIndex}"));
+            var srcBox = new ComboBox
             {
-                var slot = entry.AccompanimentSlots[aIdx];
-                var sGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("120,120,*,85,85,Auto,Auto"), Margin = new Thickness(18, 0, 0, 0) };
+                ItemsSource = srcItems,
+                SelectedIndex = slot.SourceTrackIndex is { } st
+                    ? Math.Max(0, _trackSummaries.FindIndex(t => t.TrackIndex == st) + 1)
+                    : 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            srcBox.SelectionChanged += (_, _) =>
+            {
+                slot.SourceTrackIndex = srcBox.SelectedIndex > 0
+                    ? _trackSummaries[srcBox.SelectedIndex - 1].TrackIndex
+                    : null;
+            };
+            Grid.SetColumn(srcBox, 2);
+            sGrid.Children.Add(srcBox);
 
-                var roleBox = new ComboBox
-                {
-                    ItemsSource = AccompRoles,
-                    SelectedIndex = Math.Max(0, Array.IndexOf(AccompRoles, slot.RoleId)),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                roleBox.SelectionChanged += (_, _) =>
-                {
-                    if (roleBox.SelectedItem is string r)
-                    {
-                        slot.RoleId = r;
-                        RebuildTimelineUi();
-                    }
-                };
-                Grid.SetColumn(roleBox, 0);
-                sGrid.Children.Add(roleBox);
+            var slotGm = new ComboBox
+            {
+                ItemsSource = BuildGmItemsWithAuto(46),
+                SelectedIndex = slot.ProgramOverride.HasValue ? slot.ProgramOverride.Value + 1 : 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            slotGm.SelectionChanged += (_, _) =>
+            {
+                slot.ProgramOverride = slotGm.SelectedIndex > 0 ? slotGm.SelectedIndex - 1 : null;
+                RebuildTimelineUi();
+            };
+            Grid.SetColumn(slotGm, 3);
+            sGrid.Children.Add(slotGm);
 
-                var srcItems = new List<string> { "Auto Src" };
-                srcItems.AddRange(_trackSummaries.Select(t => $"Track {t.TrackIndex}"));
-                var srcBox = new ComboBox
-                {
-                    ItemsSource = srcItems,
-                    SelectedIndex = slot.SourceTrackIndex is { } st
-                        ? Math.Max(0, _trackSummaries.FindIndex(t => t.TrackIndex == st) + 1)
-                        : 0,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                srcBox.SelectionChanged += (_, _) =>
-                {
-                    slot.SourceTrackIndex = srcBox.SelectedIndex > 0
-                        ? _trackSummaries[srcBox.SelectedIndex - 1].TrackIndex
-                        : null;
-                };
-                Grid.SetColumn(srcBox, 1);
-                sGrid.Children.Add(srcBox);
+            var sOct = new ComboBox
+            {
+                ItemsSource = OctaveLabels,
+                SelectedIndex = Math.Clamp(slot.OctaveShift + 2, 0, 4),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            sOct.SelectionChanged += (_, _) =>
+            {
+                if (sOct.SelectedIndex >= 0)
+                    slot.OctaveShift = OctaveOptions[sOct.SelectedIndex];
+            };
+            Grid.SetColumn(sOct, 4);
+            sGrid.Children.Add(sOct);
 
-                var slotGm = new ComboBox
-                {
-                    ItemsSource = BuildGmItemsWithAuto(46),
-                    SelectedIndex = slot.ProgramOverride.HasValue ? slot.ProgramOverride.Value + 1 : 0,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                slotGm.SelectionChanged += (_, _) =>
-                {
-                    slot.ProgramOverride = slotGm.SelectedIndex > 0 ? slotGm.SelectedIndex - 1 : null;
-                    RebuildTimelineUi();
-                };
-                Grid.SetColumn(slotGm, 2);
-                sGrid.Children.Add(slotGm);
+            var sDyn = new ComboBox
+            {
+                ItemsSource = DynLabels,
+                SelectedIndex = NearestDynIndex(slot.DynamicsScale),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            sDyn.SelectionChanged += (_, _) =>
+            {
+                if (sDyn.SelectedIndex >= 0)
+                    slot.DynamicsScale = DynOptions[sDyn.SelectedIndex];
+            };
+            Grid.SetColumn(sDyn, 5);
+            sGrid.Children.Add(sDyn);
 
-                var sOct = new NumericUpDown
-                {
-                    Minimum = -2,
-                    Maximum = 2,
-                    Value = slot.OctaveShift,
-                    Increment = 1,
-                    FormatString = "+0;-0;0",
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                sOct.ValueChanged += (_, _) => slot.OctaveShift = (int)(sOct.Value ?? 0);
-                Grid.SetColumn(sOct, 3);
-                sGrid.Children.Add(sOct);
+            int capSlot = aIdx;
+            var delSlot = new Button { Content = "✕", Padding = new Thickness(0), Width = 28, HorizontalContentAlignment = HorizontalAlignment.Center };
+            delSlot.Click += (_, _) =>
+            {
+                entry.AccompanimentSlots.RemoveAt(capSlot);
+                RebuildStropheMatrixUi();
+                RebuildTimelineUi();
+            };
+            Grid.SetColumn(delSlot, 6);
+            sGrid.Children.Add(delSlot);
 
-                var sDyn = new NumericUpDown
-                {
-                    Minimum = 0.2m,
-                    Maximum = 1.5m,
-                    Value = (decimal)slot.DynamicsScale,
-                    Increment = 0.05m,
-                    FormatString = "0.00",
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                sDyn.ValueChanged += (_, _) => slot.DynamicsScale = (double)(sDyn.Value ?? 1.0m);
-                Grid.SetColumn(sDyn, 4);
-                sGrid.Children.Add(sDyn);
-
-                var muteChk = new CheckBox
-                {
-                    Content = "Mute",
-                    IsChecked = slot.Muted,
-                    Margin = new Thickness(0, 0, 6, 0)
-                };
-                muteChk.IsCheckedChanged += (_, _) =>
-                {
-                    slot.Muted = muteChk.IsChecked == true;
-                    RebuildTimelineUi();
-                };
-                Grid.SetColumn(muteChk, 5);
-                sGrid.Children.Add(muteChk);
-
-                int capSlot = aIdx;
-                var delSlot = new Button { Content = "−", Padding = new Thickness(8, 3) };
-                delSlot.Click += (_, _) =>
-                {
-                    entry.AccompanimentSlots.RemoveAt(capSlot);
-                    RebuildStropheMatrixUi();
-                    RebuildTimelineUi();
-                };
-                Grid.SetColumn(delSlot, 6);
-                sGrid.Children.Add(delSlot);
-
-                stack.Children.Add(sGrid);
-            }
-
-            card.Child = stack;
-            StropheMatrixPanel.Children.Add(card);
+            slotRow.Child = sGrid;
+            StropheMatrixPanel.Children.Add(slotRow);
         }
     }
 
@@ -783,12 +904,16 @@ public partial class AdvancedStudioWindow : Window
 
     private void OnShowMatrixViewClick(object? sender, RoutedEventArgs e)
     {
+        SetSegmentActive(MatrixViewBtn, true);
+        SetSegmentActive(TimelineViewBtn, false);
         MatrixScrollViewer.IsVisible = true;
         TimelineScrollViewer.IsVisible = false;
     }
 
     private void OnShowTimelineViewClick(object? sender, RoutedEventArgs e)
     {
+        SetSegmentActive(MatrixViewBtn, false);
+        SetSegmentActive(TimelineViewBtn, true);
         RebuildTimelineUi();
         MatrixScrollViewer.IsVisible = false;
         TimelineScrollViewer.IsVisible = true;
@@ -893,6 +1018,10 @@ public partial class AdvancedStudioWindow : Window
     private void OnApplyCloseClick(object? sender, RoutedEventArgs e)
     {
         ResultStrophes = _strophes;
+        ResultAutotune = _baseOptions.Autotune;
+        ResultBrightness = _baseOptions.Brightness;
+        ResultFilterRouting = _baseOptions.FilterRouting;
+        ResultSoundFontPath = _baseOptions.SoundFontPath;
         ResultTrackOverrides = _trackOverrides.Select(t => t.Clone()).ToList();
         ResultStrophePlan = _strophePlan.Select(s => s.Clone()).ToList();
         Applied = true;
@@ -1039,13 +1168,41 @@ public partial class AdvancedStudioWindow : Window
         }
     }
 
+    private void OnStudioAutotuneChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingUi) return;
+        _baseOptions.Autotune = StudioAutotuneCheck.IsChecked == true;
+    }
+
+    private void OnStudioBrightnessChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        double val = Math.Round(StudioBrightnessSlider.Value, 2);
+        StudioBrightnessVal.Text = val.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+        if (_isUpdatingUi) return;
+        _baseOptions.Brightness = val;
+    }
+
+    private void OnStudioFilterRoutingChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingUi || StudioFilterRoutingCombo.SelectedIndex < 0) return;
+        _baseOptions.FilterRouting = (FilterRoutingMode)StudioFilterRoutingCombo.SelectedIndex;
+    }
+
     private async void OnRefreshSidInstrumentsClick(object? sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_baseOptions.MidiPath) || !File.Exists(_baseOptions.MidiPath))
             return;
-        var opts = BuildEffectiveOptions();
-        await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
-        RebuildSidInstrumentsUi();
+        RunAutotuneBtn.IsEnabled = false;
+        try
+        {
+            var opts = BuildEffectiveOptions();
+            await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
+            RebuildSidInstrumentsUi();
+        }
+        finally
+        {
+            RunAutotuneBtn.IsEnabled = true;
+        }
     }
 
     private void RebuildSidInstrumentsUi()
@@ -1056,64 +1213,139 @@ public partial class AdvancedStudioWindow : Window
         var insts = PreviewAudioService.LastSidInstruments;
         if (insts.Count == 0)
         {
+            SidEditorContent.IsVisible = false;
             SidInstrumentsPanel.Children.Add(new TextBlock
             {
-                Text = "Click 'Analyze / Refresh SID Instruments' or play SID Preview to inspect instruments.",
-                FontSize = 12,
-                Foreground = Brushes.Gray
+                Text = "Klicke 'Analysieren / Autotune' oder starte die SID-Vorschau.",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = Brushes.Gray,
+                Margin = new Thickness(6)
             });
             return;
         }
 
-        bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;
+        if (_selectedSidInst is null || !insts.Contains(_selectedSidInst))
+            _selectedSidInst = insts[0];
+
         foreach (var ins in insts)
         {
-            var card = new Border();
-            card.Classes.Add("subcard");
-            var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("50,*,120,120,90,90,Auto") };
-
-            var idTxt = new TextBlock { Text = $"#{ins.Id:D2}", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(idTxt, 0);
-            grid.Children.Add(idTxt);
-
-            var nameTxt = new TextBlock { Text = ins.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-            Grid.SetColumn(nameTxt, 1);
-            grid.Children.Add(nameTxt);
-
-            var adBox = new TextBox { Text = $"0x{ins.Ad:X2}", Margin = new Thickness(0, 0, 8, 0) };
-            ToolTip.SetTip(adBox, "AD (Attack/Decay hex)");
-            adBox.LostFocus += (_, _) =>
+            bool isSel = ReferenceEquals(ins, _selectedSidInst);
+            var btn = new Button
             {
-                if (TryParseHexByte(adBox.Text, out byte b)) ins.Ad = b;
+                Content = $"#{ins.Id:D2}  {ins.Name}",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = Brush.Parse(isSel ? "#163254" : "#202632"),
+                BorderBrush = Brush.Parse(isSel ? "#3B82F6" : "#313949"),
+                Foreground = isSel ? Brushes.White : Brushes.LightGray,
+                Padding = new Thickness(10, 6)
             };
-            Grid.SetColumn(adBox, 2);
-            grid.Children.Add(adBox);
-
-            var srBox = new TextBox { Text = $"0x{ins.Sr:X2}", Margin = new Thickness(0, 0, 8, 0) };
-            ToolTip.SetTip(srBox, "SR (Sustain/Release hex)");
-            srBox.LostFocus += (_, _) =>
+            btn.Click += (_, _) =>
             {
-                if (TryParseHexByte(srBox.Text, out byte b)) ins.Sr = b;
+                _selectedSidInst = ins;
+                RebuildSidInstrumentsUi();
             };
-            Grid.SetColumn(srBox, 3);
-            grid.Children.Add(srBox);
-
-            var fwTxt = new TextBlock { Text = $"Wave ${ins.FirstWave:X2}", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(fwTxt, 4);
-            grid.Children.Add(fwTxt);
-
-            var gtTxt = new TextBlock { Text = $"Gate ${ins.GateTimer:X2}", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(gtTxt, 5);
-            grid.Children.Add(gtTxt);
-
-            var playBtn = new Button { Content = "▶", Padding = new Thickness(10, 4) };
-            playBtn.Click += (_, _) => PreviewAudioService.AuditionSidInstrument(ins, 60, is6581, _baseOptions.Multispeed);
-            Grid.SetColumn(playBtn, 6);
-            grid.Children.Add(playBtn);
-
-            card.Child = grid;
-            SidInstrumentsPanel.Children.Add(card);
+            SidInstrumentsPanel.Children.Add(btn);
         }
+
+        LoadSelectedSidInstrumentIntoEditor(_selectedSidInst);
+    }
+
+    private void LoadSelectedSidInstrumentIntoEditor(InstrumentDef ins)
+    {
+        _isUpdatingUi = true;
+        try
+        {
+            SidEditorContent.IsVisible = true;
+            SidEditorTitleText.Text = $"#{ins.Id:D2} {ins.Name}";
+            int a = (ins.Ad >> 4) & 0x0F;
+            int d = ins.Ad & 0x0F;
+            int s = (ins.Sr >> 4) & 0x0F;
+            int r = ins.Sr & 0x0F;
+
+            AttackSlider.Value = a;
+            DecaySlider.Value = d;
+            SustainSlider.Value = s;
+            ReleaseSlider.Value = r;
+            InstFirstWaveBox.Text = $"0x{ins.FirstWave:X2}";
+            InstGateTimerBox.Text = $"0x{ins.GateTimer:X2}";
+            InstVibDelayBox.Text = $"0x{ins.VibDelay:X2}";
+            InstPointersText.Text = $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
+
+            var wtSteps = PreviewAudioService.GetInstrumentWavetableSteps(ins);
+            WtStepsText.Text = wtSteps.Count == 0
+                ? "(Empty Wavetable)"
+                : string.Join('\n', wtSteps.Select(st =>
+                    st.Wave == 0xFF
+                        ? $"{st.Step:D2}: FF  LOOP -> {st.Note:D2}"
+                        : $"{st.Step:D2}: ${st.Wave:X2} ({DescribeWave(st.Wave)})  Note ${st.Note:X2}"));
+
+            UpdateAdsrEditorVisuals(ins);
+        }
+        finally
+        {
+            _isUpdatingUi = false;
+        }
+    }
+
+    private void UpdateAdsrEditorVisuals(InstrumentDef ins)
+    {
+        int a = (ins.Ad >> 4) & 0x0F;
+        int d = ins.Ad & 0x0F;
+        int s = (ins.Sr >> 4) & 0x0F;
+        int r = ins.Sr & 0x0F;
+        AttackValLabel.Text = $"Attack: {a}";
+        DecayValLabel.Text = $"Decay: {d}";
+        SustainValLabel.Text = $"Sustain: {s}";
+        ReleaseValLabel.Text = $"Release: {r}";
+        SidEditorHexText.Text = $"AD=${ins.Ad:X2}  SR=${ins.Sr:X2}";
+        AdsrVisualizer.SetAdsr(ins.Ad, ins.Sr);
+    }
+
+    private void OnAdsrSliderChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_isUpdatingUi || _selectedSidInst is null)
+            return;
+        int a = Math.Clamp((int)Math.Round(AttackSlider.Value), 0, 15);
+        int d = Math.Clamp((int)Math.Round(DecaySlider.Value), 0, 15);
+        int s = Math.Clamp((int)Math.Round(SustainSlider.Value), 0, 15);
+        int r = Math.Clamp((int)Math.Round(ReleaseSlider.Value), 0, 15);
+        _selectedSidInst.Ad = (byte)((a << 4) | d);
+        _selectedSidInst.Sr = (byte)((s << 4) | r);
+        UpdateAdsrEditorVisuals(_selectedSidInst);
+    }
+
+    private void OnInstRegisterLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingUi || _selectedSidInst is null)
+            return;
+        if (TryParseHexByte(InstFirstWaveBox.Text, out byte fw)) _selectedSidInst.FirstWave = fw;
+        if (TryParseHexByte(InstGateTimerBox.Text, out byte gt)) _selectedSidInst.GateTimer = gt;
+        if (TryParseHexByte(InstVibDelayBox.Text, out byte vd)) _selectedSidInst.VibDelay = vd;
+    }
+
+    private void OnAuditionC3Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(48);
+    private void OnAuditionC4Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(60);
+    private void OnAuditionG4Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(67);
+    private void OnAuditionC5Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(72);
+
+    private void AuditionSelectedInst(int pitch)
+    {
+        if (_selectedSidInst is null) return;
+        bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;
+        PreviewAudioService.AuditionSidInstrument(_selectedSidInst, pitch, is6581, _baseOptions.Multispeed);
+    }
+
+    private static string DescribeWave(byte w)
+    {
+        if (w == 0x09) return "HR";
+        var parts = new List<string>(4);
+        if ((w & 0x80) != 0) parts.Add("NOI");
+        if ((w & 0x40) != 0) parts.Add("PUL");
+        if ((w & 0x20) != 0) parts.Add("SAW");
+        if ((w & 0x10) != 0) parts.Add("TRI");
+        return parts.Count > 0 ? string.Join('+', parts) : "GATE";
     }
 
     private static bool TryParseHexByte(string? text, out byte value)

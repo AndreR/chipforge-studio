@@ -247,12 +247,14 @@ public static unsafe class PreviewAudioService
         }
 
         string sidModelStr = opts.SidModel == SidChipModel.Mos6581 ? "6581" : "8580";
+        IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath) : null;
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
-            autotune: false,
+            autotune: opts.Autotune,
             secPerRow: secPerRow,
             sidModel: sidModelStr,
             barRows: meter.BarRows,
+            autotuneHook: autotuneHook,
             multispeed: ms,
             reverb: opts.Reverb,
             maxRamBytes: opts.MaxRamBytes,
@@ -372,6 +374,27 @@ public static unsafe class PreviewAudioService
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, genome.WtWave[0], 0)];
         NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
         NativeDsp.midi2sid_audio_play();
+    }
+
+    public static List<(int Step, byte Wave, byte Note)> GetInstrumentWavetableSteps(InstrumentDef ins)
+    {
+        var steps = new List<(int, byte, byte)>();
+        var tables = _lastTables;
+        if (tables is null || ins.WtPtr <= 0)
+            return steps;
+        int idx = ins.WtPtr - 1;
+        int step = 1;
+        while (idx < tables.WtL.Count && step <= 32)
+        {
+            byte w = tables.WtL[idx];
+            byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
+            steps.Add((step, w, n));
+            if (w == 0xFF)
+                break;
+            idx++;
+            step++;
+        }
+        return steps;
     }
 
     public static bool ExportWav(string path) =>
