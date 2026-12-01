@@ -71,6 +71,8 @@ public partial class AdvancedStudioWindow : Window
     private bool _isUpdatingUi;
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
+    private readonly Dictionary<int, Button> _trackPlayButtons = [];
+    private int? _playingTrackIndex;
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
@@ -99,6 +101,7 @@ public partial class AdvancedStudioWindow : Window
         _strophePlan = [];
 
         LoadMidi(baseOptions.MidiPath, initialTrackOverrides, initialStrophePlan);
+        UpdateSf2ButtonLabel();
 
         _isUpdatingUi = true;
         StudioStrophesCombo.SelectedIndex = _strophes switch
@@ -198,7 +201,36 @@ public partial class AdvancedStudioWindow : Window
         else if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
         {
             _baseOptions.SoundFontPath = path;
+            UpdateSf2ButtonLabel();
         }
+    }
+
+    private void UpdateSf2ButtonLabel()
+    {
+        if (StudioSf2Btn is null) return;
+        string? sf2 = _baseOptions.SoundFontPath;
+        StudioSf2Btn.Content = !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
+            ? $"SF2: {Path.GetFileName(sf2)}"
+            : "SF2: Fallback Synth";
+    }
+
+    private async void OnBrowseSf2StudioClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select SoundFont (.sf2) for GM MIDI Preview",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("SoundFont 2") { Patterns = ["*.sf2"] },
+                FilePickerFileTypes.All
+            ]
+        });
+        var file = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(file))
+            return;
+        _baseOptions.SoundFontPath = file;
+        UpdateSf2ButtonLabel();
     }
 
     private ConversionOptions BuildEffectiveOptions() => new()
@@ -240,6 +272,7 @@ public partial class AdvancedStudioWindow : Window
     private void RebuildTracksUi()
     {
         TracksListPanel.Children.Clear();
+        _trackPlayButtons.Clear();
         if (_trackSummaries.Count == 0)
         {
             TracksListPanel.Children.Add(new TextBlock
@@ -342,19 +375,27 @@ public partial class AdvancedStudioWindow : Window
 
             var auditionBtn = new Button
             {
-                Content = "▶",
+                Content = _playingTrackIndex == sum.TrackIndex ? "■" : "▶",
                 Padding = new Thickness(8, 4),
                 FontSize = 11,
                 Margin = new Thickness(0, 0, 8, 0)
             };
-            ToolTip.SetTip(auditionBtn, "Play this track in Preview Player");
+            _trackPlayButtons[sum.TrackIndex] = auditionBtn;
+            ToolTip.SetTip(auditionBtn, "Play / Stop this track as MIDI instrument");
             auditionBtn.Click += async (_, _) =>
             {
+                if (_playingTrackIndex == sum.TrackIndex && PreviewAudioService.GetStatus().IsPlaying)
+                {
+                    PreviewAudioService.Stop();
+                    _playingTrackIndex = null;
+                    UpdateTrackPlayButtons();
+                    return;
+                }
                 if (string.IsNullOrWhiteSpace(_baseOptions.MidiPath) || !File.Exists(_baseOptions.MidiPath))
                     return;
+
                 var opts = BuildEffectiveOptions();
                 var singleTrack = new HashSet<int> { sum.TrackIndex };
-                // Ensure the track is temporarily audible even if unchecked
                 var overridesForPlay = _trackOverrides.Select(o =>
                 {
                     var c = o.Clone();
@@ -372,6 +413,8 @@ public partial class AdvancedStudioWindow : Window
                 {
                     PreviewSeekSlider.Maximum = frames;
                     PreviewSeekSlider.Value = 0;
+                    _playingTrackIndex = sum.TrackIndex;
+                    UpdateTrackPlayButtons();
                     PreviewAudioService.Play();
                 }
             };
@@ -395,6 +438,12 @@ public partial class AdvancedStudioWindow : Window
             row.Child = grid;
             TracksListPanel.Children.Add(row);
         }
+    }
+
+    private void UpdateTrackPlayButtons()
+    {
+        foreach (var (trkIdx, btn) in _trackPlayButtons)
+            btn.Content = (_playingTrackIndex == trkIdx) ? "■" : "▶";
     }
 
     private static List<string> BuildGmItemsWithAuto(int defaultProg)
@@ -1159,6 +1208,11 @@ public partial class AdvancedStudioWindow : Window
         else
         {
             PreviewTimeText.Text = "00:00 / 00:00";
+        }
+        if (!st.IsPlaying && _playingTrackIndex.HasValue)
+        {
+            _playingTrackIndex = null;
+            UpdateTrackPlayButtons();
         }
         int vCount = _isSidPreview ? _previewSidVoiceCount : Math.Clamp(_trackSummaries.Count, 1, 9);
         SidVisualizer.UpdateFrame(st.CurrentSec, vCount, PreviewAudioService.LastPreviewTimeline);

@@ -39,6 +39,7 @@
             <ComboBoxItem Content="6" />
           </ComboBox>
           <Button Content="{ReflectionBinding [RegenerateAutoPlan], Source={x:Static local:Loc.Instance}}" Click="OnRegenerateAutoPlanClick" />
+          <Button x:Name="StudioSf2Btn" Content="SF2: Fallback" Click="OnBrowseSf2StudioClick" ToolTip.Tip="Select SoundFont (.sf2) for realistic GM MIDI preview" />
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
