@@ -374,7 +374,7 @@ public static partial class ChannelAllocator
                 var loByBar = new Dictionary<int, List<QuantizedEvent>>();
                 foreach (var e in loEvs)
                 {
-                    int b = PyMath.FloorDiv(e.R0, barRows);
+                    int b = MusicMath.FloorDiv(e.R0, barRows);
                     if (!loByBar.TryGetValue(b, out var list))
                     {
                         list = [];
@@ -384,7 +384,7 @@ public static partial class ChannelAllocator
                 }
                 foreach (var e in loEvs)
                 {
-                    var barEvs = loByBar.GetValueOrDefault(PyMath.FloorDiv(e.R0, barRows), loEvs);
+                    var barEvs = loByBar.GetValueOrDefault(MusicMath.FloorDiv(e.R0, barRows), loEvs);
                     int barMinP = barEvs.Min(o => o.Pitch);
                     int barMaxP = barEvs.Max(o => o.Pitch);
                     bool underlappedByBass = loEvs.Any(o =>
@@ -672,7 +672,7 @@ public static partial class ChannelAllocator
 
                 // 3b. Pin Bass tracks to Ch 2
                 int? primaryBassT = bassTrks.Count > 0
-                    ? bassTrks.OrderBy(t => PyMath.Round(trkStats[t].AvgPitch, 1)).ThenByDescending(t => byT[t].Count).First()
+                    ? bassTrks.OrderBy(t => MusicMath.Round(trkStats[t].AvgPitch, 1)).ThenByDescending(t => byT[t].Count).First()
                     : null;
                 foreach (int t in bassTrks)
                 {
@@ -888,7 +888,7 @@ public static partial class ChannelAllocator
             else if (padTrks.Count > 0 && candTrks.Count > 0)
             {
                 var rankedMel = candTrks
-                    .OrderByDescending(t => PyMath.Round(trkStats[t].AvgPitch, 1))
+                    .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
                     .ThenByDescending(t => byT[t].Count)
                     .ThenBy(t => t)
                     .ToList();
@@ -921,7 +921,7 @@ public static partial class ChannelAllocator
                 if (monoTrks.Count == substTrks.Count)
                 {
                     var rankedT = substTrks
-                        .OrderByDescending(t => PyMath.Round(trkStats[t].AvgPitch, 1))
+                        .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
                         .ThenBy(t => t)
                         .ToList();
                     int topT = rankedT[0];
@@ -983,7 +983,7 @@ public static partial class ChannelAllocator
                 else if (monoTrks.Count >= 2 && substTrks.Count == 3)
                 {
                     var rankedMono = monoTrks
-                        .OrderByDescending(t => PyMath.Round(trkStats[t].AvgPitch, 1))
+                        .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
                         .ThenBy(t => t)
                         .ToList();
                     var trkRole = new Dictionary<int, int>
@@ -1104,7 +1104,7 @@ public static partial class ChannelAllocator
 
                         int? primSymBass = symBassTrks.Count > 0
                             ? symBassTrks.OrderBy(t => byT[t].Any(e => GmPrograms.Cellos.Contains(e.Prog) || GmPrograms.BassLute.Contains(e.Prog) || e.Prog is 48 or 49) ? 0 : 1)
-                                         .ThenBy(t => PyMath.Round(trkStats[t].AvgPitch, 1))
+                                         .ThenBy(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
                                          .ThenByDescending(t => byT[t].Count)
                                          .First()
                             : null;
@@ -1252,7 +1252,7 @@ public static partial class ChannelAllocator
         double roleW;
         if (prefC == 0 || (prefC is null && rkIdx == 0))
             roleW = 5.5;
-        else if (prefC == 2 && (barPrimaryBassTrk.TryGetValue(PyMath.FloorDiv(rNow, barRows), out int pbTrk) && ev.Trk == pbTrk || rkIdx == nActive - 1))
+        else if (prefC == 2 && (barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(rNow, barRows), out int pbTrk) && ev.Trk == pbTrk || rkIdx == nActive - 1))
             roleW = 4.5;
         else
             roleW = 2.0;
@@ -1306,7 +1306,7 @@ public static partial class ChannelAllocator
             else if (isLoudLeadOverSoftAcc)
             {
                 double excessDb = curActLufs - (maxAccLufs + 3.5);
-                int targetS = PyMath.RoundToInt(scaledS * Math.Pow(10.0, -excessDb / 20.0));
+                int targetS = MusicMath.RoundToInt(scaledS * Math.Pow(10.0, -excessDb / 20.0));
                 scaledS = Math.Max(Math.Min(8, scaledS), Math.Min(scaledS - 1, targetS));
             }
             else if (!insDef.IsAutotunedMelodic)

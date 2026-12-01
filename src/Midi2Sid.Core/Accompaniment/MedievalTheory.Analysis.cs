@@ -163,7 +163,7 @@ public static partial class MedievalTheory
         }
 
         int barTicks = division * 4 * tsNum / Math.Max(1, tsDen);
-        int barRows = Math.Max(4, PyMath.RoundToInt(barTicks / (double)Math.Max(1, grid)));
+        int barRows = Math.Max(4, MusicMath.RoundToInt(barTicks / (double)Math.Max(1, grid)));
         if (barRows > 32 && barRows % 2 == 0)
             barRows /= 2;
 
@@ -176,7 +176,7 @@ public static partial class MedievalTheory
                 int sum = 0;
                 foreach (var e in quantizedEvents)
                 {
-                    if (PyMath.Mod(e.R0, k) == 0)
+                    if (MusicMath.Mod(e.R0, k) == 0)
                         sum += e.R1 - e.R0;
                 }
                 return sum / (double)nSlots;
@@ -186,7 +186,7 @@ public static partial class MedievalTheory
             double m16 = NormMeterScore(16);
             double m18 = NormMeterScore(18);
             double m24 = NormMeterScore(24);
-            int div6 = Math.Max(1, PyMath.FloorDiv(division, 6));
+            int div6 = Math.Max(1, MusicMath.FloorDiv(division, 6));
 
             if (barRows == 24)
             {
@@ -267,7 +267,7 @@ public static partial class MedievalTheory
         if (remT == 0.0)
             return 0;
 
-        int cand = PyMath.RoundToInt((barTicks - remT) / (double)Math.Max(1, grid));
+        int cand = MusicMath.RoundToInt((barTicks - remT) / (double)Math.Max(1, grid));
         if (cand <= 0 || cand >= barRows)
             return 0;
 
@@ -275,9 +275,9 @@ public static partial class MedievalTheory
         foreach (var e in quantizedEvents)
         {
             int w = 1 + Math.Max(0, e.R1 - e.R0);
-            if (PyMath.Mod(e.R0 - firstR0 - cand, barRows) == 0)
+            if (MusicMath.Mod(e.R0 - firstR0 - cand, barRows) == 0)
                 wShifted += w;
-            if (PyMath.Mod(e.R0 - firstR0, barRows) == 0)
+            if (MusicMath.Mod(e.R0 - firstR0, barRows) == 0)
                 wOrig += w;
         }
 
@@ -299,52 +299,52 @@ public static partial class MedievalTheory
         if (endEvs.Count == 0)
             endEvs = [.. quantizedEvents];
 
-        int? leadLastPc = leadEvs.Count > 0 ? PyMath.Mod(leadEvs[^1].Pitch, 12) : null;
+        int? leadLastPc = leadEvs.Count > 0 ? MusicMath.Mod(leadEvs[^1].Pitch, 12) : null;
         int minEndP = endEvs.Min(e => e.Pitch);
 
         var finalisEv = endEvs
             .OrderBy(x => (x.R1 - x.R0) >= 2 ? 0 : 1)
-            .ThenBy(x => (leadLastPc is int lpc && PyMath.Mod(x.Pitch, 12) == lpc && x.Pitch <= minEndP + 12) ? 0 : 1)
+            .ThenBy(x => (leadLastPc is int lpc && MusicMath.Mod(x.Pitch, 12) == lpc && x.Pitch <= minEndP + 12) ? 0 : 1)
             .ThenBy(x => x.Pitch)
             .ThenBy(x => -(x.R1 - x.R0))
             .First();
 
-        int finalis = PyMath.Mod(finalisEv.Pitch, 12);
+        int finalis = MusicMath.Mod(finalisEv.Pitch, 12);
 
         var pcWeights = new Dictionary<int, int>();
         int totW = 0;
         foreach (var e in quantizedEvents)
         {
-            int pc = PyMath.Mod(e.Pitch, 12);
+            int pc = MusicMath.Mod(e.Pitch, 12);
             int w = Math.Max(1, e.R1 - e.R0);
             pcWeights[pc] = pcWeights.GetValueOrDefault(pc) + w;
             totW += w;
         }
         totW = Math.Max(1, totW);
 
-        int b6Pc = PyMath.Mod(finalis + 8, 12);
-        int nat6Pc = PyMath.Mod(finalis + 9, 12);
-        int deg5Pc = PyMath.Mod(finalis + 7, 12);
-        int sharp7Pc = PyMath.Mod(finalis + 11, 12);
+        int b6Pc = MusicMath.Mod(finalis + 8, 12);
+        int nat6Pc = MusicMath.Mod(finalis + 9, 12);
+        int deg5Pc = MusicMath.Mod(finalis + 7, 12);
+        int sharp7Pc = MusicMath.Mod(finalis + 11, 12);
 
         int unaNotaW = 0;
         int cadSharp7W = 0;
         for (int idxL = 0; idxL < leadEvs.Count; idxL++)
         {
             var le = leadEvs[idxL];
-            int lPc = PyMath.Mod(le.Pitch, 12);
+            int lPc = MusicMath.Mod(le.Pitch, 12);
             int lW = Math.Max(1, le.R1 - le.R0);
             if (lPc == b6Pc && idxL > 0 && idxL < leadEvs.Count - 1)
             {
-                if (PyMath.Mod(leadEvs[idxL - 1].Pitch, 12) == deg5Pc
-                    && PyMath.Mod(leadEvs[idxL + 1].Pitch, 12) == deg5Pc)
+                if (MusicMath.Mod(leadEvs[idxL - 1].Pitch, 12) == deg5Pc
+                    && MusicMath.Mod(leadEvs[idxL + 1].Pitch, 12) == deg5Pc)
                 {
                     unaNotaW += lW;
                 }
             }
             else if (lPc == sharp7Pc && idxL + 1 < leadEvs.Count)
             {
-                if (PyMath.Mod(leadEvs[idxL + 1].Pitch, 12) == finalis)
+                if (MusicMath.Mod(leadEvs[idxL + 1].Pitch, 12) == finalis)
                     cadSharp7W += lW;
             }
         }
@@ -352,16 +352,16 @@ public static partial class MedievalTheory
         HashSet<int> ksPcs = [];
         if (ksSf is >= -7 and <= 7)
         {
-            int tonicPc = PyMath.Mod(ksSf.Value * 7, 12);
+            int tonicPc = MusicMath.Mod(ksSf.Value * 7, 12);
             foreach (int iv in new[] { 0, 2, 4, 5, 7, 9, 11 })
-                ksPcs.Add(PyMath.Mod(tonicPc + iv, 12));
+                ksPcs.Add(MusicMath.Mod(tonicPc + iv, 12));
         }
 
         string bestMode = "dorian";
         double bestSc = -1e9;
         foreach (var (mName, ivs) in MedievalModes)
         {
-            var mPcs = ivs.Select(iv => PyMath.Mod(finalis + iv, 12)).ToHashSet();
+            var mPcs = ivs.Select(iv => MusicMath.Mod(finalis + iv, 12)).ToHashSet();
             double inW = 0, outW = 0;
             foreach (var (pc, w) in pcWeights)
             {
@@ -395,7 +395,7 @@ public static partial class MedievalTheory
         }
 
         int[] coreScalePcs = MedievalModes[bestMode]
-            .Select(iv => PyMath.Mod(finalis + iv, 12))
+            .Select(iv => MusicMath.Mod(finalis + iv, 12))
             .OrderBy(pc => pc)
             .ToArray();
 

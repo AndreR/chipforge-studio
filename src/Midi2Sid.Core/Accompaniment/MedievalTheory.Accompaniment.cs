@@ -244,16 +244,16 @@ public static partial class MedievalTheory
                         cadHoldRows >= beatRows
                         && prevM is not null
                         && Math.Abs(lastM.Pitch - prevM.Pitch) is 1 or 2
-                        && PyMath.Mod(lastM.Pitch - finalis, 12) is 0 or 7 or 5 or 4 or 3 or 2
+                        && MusicMath.Mod(lastM.Pitch - finalis, 12) is 0 or 7 or 5 or 4 or 3 or 2
                     )
                 );
             bool isCadence = (mEnd >= lastR1) || isInteriorCad;
-            int cadPc = lastM is not null ? PyMath.Mod(lastM.Pitch, 12) : finalis;
+            int cadPc = lastM is not null ? MusicMath.Mod(lastM.Pitch, 12) : finalis;
             bool isOuvert =
                 isCadence
                 && (mEnd < lastR1)
                 && (phraseIdx % 2 == 0)
-                && PyMath.Mod(cadPc - finalis, 12) is 2 or 7;
+                && MusicMath.Mod(cadPc - finalis, 12) is 2 or 7;
 
             barInfo.Add(new BarInfo
             {
@@ -299,7 +299,7 @@ public static partial class MedievalTheory
             for (int delta = 1; delta <= 4; delta++)
             {
                 int cand = pFrom + direction * delta;
-                if (scaleSet.Contains(PyMath.Mod(cand, 12)))
+                if (scaleSet.Contains(MusicMath.Mod(cand, 12)))
                     return cand;
             }
             return pFrom + 2 * direction;
@@ -312,12 +312,12 @@ public static partial class MedievalTheory
             var cands = new List<int>();
             for (int p = lo; p <= hi; p++)
             {
-                if (PyMath.Mod(p, 12) == pc)
+                if (MusicMath.Mod(p, 12) == pc)
                     cands.Add(p);
             }
             if (cands.Count == 0)
             {
-                int p = lo + PyMath.Mod(pc - lo, 12);
+                int p = lo + MusicMath.Mod(pc - lo, 12);
                 if (p > hi)
                 {
                     int d1 = Math.Min(Math.Abs(p - lo), Math.Abs(p - hi));
@@ -333,21 +333,21 @@ public static partial class MedievalTheory
 
         int TenorPenultPc(int tCadPc)
         {
-            if (scaleSet.Contains(PyMath.Mod(tCadPc + 1, 12)) && !scaleSet.Contains(PyMath.Mod(tCadPc + 2, 12)))
-                return PyMath.Mod(tCadPc + 1, 12);
-            int cand2 = PyMath.Mod(tCadPc + 2, 12);
+            if (scaleSet.Contains(MusicMath.Mod(tCadPc + 1, 12)) && !scaleSet.Contains(MusicMath.Mod(tCadPc + 2, 12)))
+                return MusicMath.Mod(tCadPc + 1, 12);
+            int cand2 = MusicMath.Mod(tCadPc + 2, 12);
             if (scaleSet.Contains(cand2))
                 return cand2;
-            int candB2 = PyMath.Mod(tCadPc + 1, 12);
+            int candB2 = MusicMath.Mod(tCadPc + 1, 12);
             if (scaleSet.Contains(candB2))
                 return candB2;
-            return PyMath.Mod(tCadPc + 7, 12);
+            return MusicMath.Mod(tCadPc + 7, 12);
         }
 
         int minMelP = leadEvs.Count > 0 ? leadEvs.Min(e => e.Pitch) : 60;
         int bassHi = Math.Max(40, Math.Min(52, minMelP - 3));
         int dronePitch = PlaceInRange(finalis, 40, Math.Min(51, bassHi));
-        int subtoniumPc = PyMath.Mod(finalis + 10, 12);
+        int subtoniumPc = MusicMath.Mod(finalis + 10, 12);
         var allOtherEvs = barInfo.SelectMany(biX => biX.MOther).ToList();
         bool otherIsTenorGlobal = allOtherEvs.Count > 0 && allOtherEvs.Average(e => e.Pitch) < 56.0;
 
@@ -449,7 +449,7 @@ public static partial class MedievalTheory
                     prevBassP = dronePitch;
                     prevBeatBp = dronePitch;
                     prevCaSynthP = dronePitch;
-                    prevCantusHadB6 = mLead.Any(e => PyMath.Mod(e.Pitch, 12) == b6Pc);
+                    prevCantusHadB6 = mLead.Any(e => MusicMath.Mod(e.Pitch, 12) == b6Pc);
                     continue;
                 }
 
@@ -472,12 +472,12 @@ public static partial class MedievalTheory
                     bool isPenultBeat = isPenultimateBar && bIdx == barNumBeats - 1;
 
                     int penultTenPc = TenorPenultPc(nextCadPc);
-                    bool loIsTenClaus = PyMath.Mod(pLo, 12) == penultTenPc;
-                    int sharp7PcCa = PyMath.Mod(nextCadPc - 1, 12);
-                    int nat7PcCa = PyMath.Mod(nextCadPc - 2, 12);
-                    int sharp4PcCa = PyMath.Mod(nextCadPc + 6, 12);
-                    int nat4PcCa = PyMath.Mod(nextCadPc + 5, 12);
-                    bool isCaPhryg = scaleSet.Contains(PyMath.Mod(nextCadPc + 1, 12)) && !scaleSet.Contains(PyMath.Mod(nextCadPc + 2, 12));
+                    bool loIsTenClaus = MusicMath.Mod(pLo, 12) == penultTenPc;
+                    int sharp7PcCa = MusicMath.Mod(nextCadPc - 1, 12);
+                    int nat7PcCa = MusicMath.Mod(nextCadPc - 2, 12);
+                    int sharp4PcCa = MusicMath.Mod(nextCadPc + 6, 12);
+                    int nat4PcCa = MusicMath.Mod(nextCadPc + 5, 12);
+                    bool isCaPhryg = scaleSet.Contains(MusicMath.Mod(nextCadPc + 1, 12)) && !scaleSet.Contains(MusicMath.Mod(nextCadPc + 2, 12));
 
                     int candLo = otherIsTenor ? Math.Max(45, pLo - 2) : 41;
                     int candHi = Math.Min(otherIsTenor ? 65 : 63, pHi - 2);
@@ -491,13 +491,13 @@ public static partial class MedievalTheory
                     double bestSc = -999.0;
                     for (int cand = candLo; cand <= candHi; cand++)
                     {
-                        int cPc = PyMath.Mod(cand, 12);
+                        int cPc = MusicMath.Mod(cand, 12);
                         bool allowPenultFicta =
                             isPenultBeat
                             && !isCaPhryg
                             && !nextIsOuvert
                             && (cPc == sharp4PcCa || cPc == sharp7PcCa)
-                            && (PyMath.Mod(pHi, 12) == sharp7PcCa || PyMath.Mod(pHi, 12) == nat7PcCa || loIsTenClaus);
+                            && (MusicMath.Mod(pHi, 12) == sharp7PcCa || MusicMath.Mod(pHi, 12) == nat7PcCa || loIsTenClaus);
                         if ((!scaleSet.Contains(cPc) && !allowPenultFicta) || cand == pLo || cand == pHi)
                             continue;
 
@@ -512,7 +512,7 @@ public static partial class MedievalTheory
                             {
                                 int lowV = Math.Min(cand, e.Pitch);
                                 int hiV = Math.Max(cand, e.Pitch);
-                                int d = PyMath.Mod(hiV - lowV, 12);
+                                int d = MusicMath.Mod(hiV - lowV, 12);
                                 if (isCadence && !isOuvertBar)
                                     sc += (d is 0 or 7 ? 6.0 : -7.0) * w;
                                 else if (d is 0 or 7)
@@ -531,8 +531,8 @@ public static partial class MedievalTheory
                             int dc = cand - prevCs;
                             if (prevMelP is int prevM)
                             {
-                                int pIv = PyMath.Mod(Math.Abs(prevM - prevCs), 12);
-                                int cIv = PyMath.Mod(Math.Abs(pHi - cand), 12);
+                                int pIv = MusicMath.Mod(Math.Abs(prevM - prevCs), 12);
+                                int cIv = MusicMath.Mod(Math.Abs(pHi - cand), 12);
                                 int dm = pHi - prevM;
                                 if (cIv is 0 or 7 && pIv == cIv && dm != 0 && dc != 0 && (dm > 0) == (dc > 0))
                                     sc -= 11.5;
@@ -545,8 +545,8 @@ public static partial class MedievalTheory
                             }
                             if (prevCaLoP is int prevCl)
                             {
-                                int pIvL = PyMath.Mod(Math.Abs(prevCl - prevCs), 12);
-                                int cIvL = PyMath.Mod(Math.Abs(pLo - cand), 12);
+                                int pIvL = MusicMath.Mod(Math.Abs(prevCl - prevCs), 12);
+                                int cIvL = MusicMath.Mod(Math.Abs(pLo - cand), 12);
                                 int dl = pLo - prevCl;
                                 if (cIvL is 0 or 7 && pIvL == cIvL && dl != 0 && dc != 0 && (dl > 0) == (dc > 0))
                                     sc -= 11.5;
@@ -559,9 +559,9 @@ public static partial class MedievalTheory
                         {
                             if (otherIsTenor && loIsTenClaus)
                             {
-                                if (PyMath.Mod(pHi, 12) == sharp7PcCa && cPc == sharp4PcCa)
+                                if (MusicMath.Mod(pHi, 12) == sharp7PcCa && cPc == sharp4PcCa)
                                     sc += 10.0;
-                                else if (PyMath.Mod(pHi, 12) == nat7PcCa && cPc == nat4PcCa)
+                                else if (MusicMath.Mod(pHi, 12) == nat7PcCa && cPc == nat4PcCa)
                                     sc += 9.5;
                                 else if (!isCaPhryg && !nextIsOuvert && cPc == sharp7PcCa)
                                     sc += 9.0;
@@ -580,7 +580,7 @@ public static partial class MedievalTheory
                         {
                             if (cPc == finalis)
                                 sc += 7.5;
-                            else if (cPc == PyMath.Mod(finalis + 10, 12) || cPc == PyMath.Mod(finalis + 7, 12) || cPc == PyMath.Mod(finalis + 5, 12))
+                            else if (cPc == MusicMath.Mod(finalis + 10, 12) || cPc == MusicMath.Mod(finalis + 7, 12) || cPc == MusicMath.Mod(finalis + 5, 12))
                                 sc += 4.5;
                         }
                         else if (cand < 43)
@@ -632,7 +632,7 @@ public static partial class MedievalTheory
                     newEvents.Add(evCa);
                 }
 
-                prevCantusHadB6 = mLead.Any(e => PyMath.Mod(e.Pitch, 12) == b6Pc);
+                prevCantusHadB6 = mLead.Any(e => MusicMath.Mod(e.Pitch, 12) == b6Pc);
                 continue;
             }
 
@@ -651,7 +651,7 @@ public static partial class MedievalTheory
             if (hasOrigBass)
             {
                 var lowEv = mOther.MinBy(x => x.Pitch)!;
-                rootPc = PyMath.Mod(lowEv.Pitch, 12);
+                rootPc = MusicMath.Mod(lowEv.Pitch, 12);
                 bPitch = lowEv.Pitch;
                 foreach (var oe in mOther)
                     barBassSpans.Add((Math.Max(mStart, oe.R0), Math.Min(mEnd, oe.R1), oe.Pitch));
@@ -666,7 +666,7 @@ public static partial class MedievalTheory
                 else if (isCadence && lastM is not null)
                 {
                     if (isOuvertBar)
-                        rootPc = scaleSet.Contains(cadPc) ? cadPc : PyMath.Mod(finalis + 7, 12);
+                        rootPc = scaleSet.Contains(cadPc) ? cadPc : MusicMath.Mod(finalis + 7, 12);
                     else
                         rootPc = scaleSet.Contains(cadPc) ? cadPc : finalis;
                 }
@@ -683,7 +683,7 @@ public static partial class MedievalTheory
                             int ov = Math.Min(mEnd, e.R1) - Math.Max(mStart, e.R0);
                             if (ov <= 0) continue;
                             double w = ov * (e.R0 <= mStart ? 1.8 : 1.0);
-                            int iv = PyMath.Mod(e.Pitch - cand, 12);
+                            int iv = MusicMath.Mod(e.Pitch - cand, 12);
                             if (iv is 0 or 7)
                                 score += (effStyle == "organum" ? 4.5 : 3.4) * w;
                             else if (iv is 3 or 4 or 8 or 9)
@@ -700,7 +700,7 @@ public static partial class MedievalTheory
                             score += 14.0;
                         else if (cand == finalis)
                             score += effStyle == "organum" ? 5.0 : 2.8;
-                        else if (cand == PyMath.Mod(finalis + 7, 12) || cand == subtoniumPc)
+                        else if (cand == MusicMath.Mod(finalis + 7, 12) || cand == subtoniumPc)
                             score += 1.4;
 
                         if (prevBassP is int prevBp)
@@ -714,8 +714,8 @@ public static partial class MedievalTheory
 
                             if (prevMelP is int prevMp)
                             {
-                                int pIv = PyMath.Mod(Math.Abs(prevMp - prevBp), 12);
-                                int cIv = PyMath.Mod(Math.Abs(firstMelP - candBp), 12);
+                                int pIv = MusicMath.Mod(Math.Abs(prevMp - prevBp), 12);
+                                int cIv = MusicMath.Mod(Math.Abs(firstMelP - candBp), 12);
                                 int dm = firstMelP - prevMp;
                                 int db = candBp - prevBp;
                                 if (cIv is 0 or 7 && pIv == cIv && dm != 0 && db != 0 && (dm > 0) == (db > 0))
@@ -783,10 +783,10 @@ public static partial class MedievalTheory
                 }
                 else if (effStyle == "estampie" && barNumBeats >= 3 && !isCadence)
                 {
-                    int fifthBp = (bPitch + 7 <= Math.Min(56, minMelP - 2) && scaleSet.Contains(PyMath.Mod(bPitch + 7, 12)))
+                    int fifthBp = (bPitch + 7 <= Math.Min(56, minMelP - 2) && scaleSet.Contains(MusicMath.Mod(bPitch + 7, 12)))
                         ? bPitch + 7
                         : bPitch;
-                    if (fifthBp == bPitch && bPitch - 5 >= 38 && scaleSet.Contains(PyMath.Mod(bPitch - 5, 12)))
+                    if (fifthBp == bPitch && bPitch - 5 >= 38 && scaleSet.Contains(MusicMath.Mod(bPitch - 5, 12)))
                         fifthBp = bPitch - 5;
 
                     for (int ebI = 0; ebI < barNumBeats; ebI++)
@@ -810,7 +810,7 @@ public static partial class MedievalTheory
                         else if (ebI % 2 == 1)
                         {
                             var melEb = mLead.Where(e => e.R0 < ebE && e.R1 > ebS).Select(e => e.Pitch);
-                            bool clash5 = melEb.Any(mpE => PyMath.Mod(Math.Abs(mpE - fifthBp), 12) is 1 or 2 or 5 or 6 or 10 or 11);
+                            bool clash5 = melEb.Any(mpE => MusicMath.Mod(Math.Abs(mpE - fifthBp), 12) is 1 or 2 or 5 or 6 or 10 or 11);
                             bpCur = clash5 ? bPitch : fifthBp;
                             bvCur = 68; bdCur = 0.65;
                         }
@@ -841,8 +841,8 @@ public static partial class MedievalTheory
 
                         int tkPc = TenorPenultPc(nextCadPc);
                         int[] candB = isPenultimateBar
-                            ? [tkPc, PyMath.Mod(nextCadPc + 7, 12), rootPc]
-                            : [PyMath.Mod(rootPc + 2, 12), PyMath.Mod(rootPc + 10, 12), PyMath.Mod(rootPc + 7, 12), PyMath.Mod(rootPc + 5, 12), rootPc];
+                            ? [tkPc, MusicMath.Mod(nextCadPc + 7, 12), rootPc]
+                            : [MusicMath.Mod(rootPc + 2, 12), MusicMath.Mod(rootPc + 10, 12), MusicMath.Mod(rootPc + 7, 12), MusicMath.Mod(rootPc + 5, 12), rootPc];
 
                         int bestB2P = bPitch;
                         double bestB2Sc = -999.0;
@@ -853,7 +853,7 @@ public static partial class MedievalTheory
                             double scB = 0.0;
                             foreach (int mpS in melAtSplit)
                             {
-                                int ivS = PyMath.Mod(Math.Abs(mpS - cbP), 12);
+                                int ivS = MusicMath.Mod(Math.Abs(mpS - cbP), 12);
                                 if (ivS is 0 or 7) scB += 3.5;
                                 else if (ivS is 3 or 4 or 8 or 9) scB += 2.5;
                                 else if (ivS == 5) scB -= 7.0;
@@ -864,8 +864,8 @@ public static partial class MedievalTheory
                             {
                                 int dmS = melAtSplit[0] - pms;
                                 int dbS = cbP - bPitch;
-                                int pIvS = PyMath.Mod(Math.Abs(pms - bPitch), 12);
-                                int cIvS = PyMath.Mod(Math.Abs(melAtSplit[0] - cbP), 12);
+                                int pIvS = MusicMath.Mod(Math.Abs(pms - bPitch), 12);
+                                int cIvS = MusicMath.Mod(Math.Abs(melAtSplit[0] - cbP), 12);
                                 if (cIvS is 0 or 7 && pIvS == cIvS && dmS != 0 && dbS != 0 && (dmS > 0) == (dbS > 0))
                                     scB -= 12.0;
                                 else if (cIvS is 0 or 7 && dmS != 0 && dbS != 0 && (dmS > 0) == (dbS > 0) && Math.Abs(dmS) > 2)
@@ -935,8 +935,8 @@ public static partial class MedievalTheory
                             double bestBrSc = -999.0;
                             for (int cpRaw = 48; cpRaw <= 65; cpRaw++)
                             {
-                                if (!scaleSet.Contains(PyMath.Mod(cpRaw, 12))) continue;
-                                int ivB = PyMath.Mod(Math.Abs(cpRaw - curBp), 12);
+                                if (!scaleSet.Contains(MusicMath.Mod(cpRaw, 12))) continue;
+                                int ivB = MusicMath.Mod(Math.Abs(cpRaw - curBp), 12);
                                 if (ivB is 1 or 2 or 5 or 6 or 10 or 11) continue;
                                 int dS = Math.Abs(cpRaw - startP);
                                 if (dS is 6 or 10 or 11) continue;
@@ -949,7 +949,7 @@ public static partial class MedievalTheory
                                 if ((cpRaw - startP) * prefDir > 0) scBr += 1.5;
                                 if (prevBeatBp is int prevBbp)
                                 {
-                                    int prevIvB = PyMath.Mod(Math.Abs(startP - prevBbp), 12);
+                                    int prevIvB = MusicMath.Mod(Math.Abs(startP - prevBbp), 12);
                                     int dBp = curBp - prevBbp;
                                     int dCp = cpRaw - startP;
                                     if (ivB is 0 or 7 && prevIvB == ivB && dBp != 0 && dCp != 0 && (dBp > 0) == (dCp > 0))
@@ -990,7 +990,7 @@ public static partial class MedievalTheory
                 }
 
                 int mp = melInBeat[0].Pitch;
-                bool cantusHasB6Now = melInBeat.Any(me => PyMath.Mod(me.Pitch, 12) == b6Pc);
+                bool cantusHasB6Now = melInBeat.Any(me => MusicMath.Mod(me.Pitch, 12) == b6Pc);
                 bool isThisBeatCadenceRes = isCadence && (!cadResolvesMidbar || sR >= cadSpanStart);
                 bool isThisBeatPenult =
                     (isPenultimateBar && bIdx == barNumBeats - 1)
@@ -1001,7 +1001,7 @@ public static partial class MedievalTheory
                 {
                     int cpU;
                     if (pendingResolveP is int pendP && pendP >= 48 && pendP <= mpRes
-                        && PyMath.Mod(Math.Abs(pendP - curBpRes), 12) is 0 or 7)
+                        && MusicMath.Mod(Math.Abs(pendP - curBpRes), 12) is 0 or 7)
                     {
                         cpU = pendP;
                     }
@@ -1014,7 +1014,7 @@ public static partial class MedievalTheory
                     else
                     {
                         cpU = curBpRes + 7;
-                        if (!scaleSet.Contains(PyMath.Mod(cpU, 12)))
+                        if (!scaleSet.Contains(MusicMath.Mod(cpU, 12)))
                             cpU = curBpRes + 12;
                         while (cpU < 50) cpU += 12;
                         while (cpU >= mpRes - 2 && cpU - 12 >= 46) cpU -= 12;
@@ -1033,9 +1033,9 @@ public static partial class MedievalTheory
                         && effStyle is "discantus" or "bordun" or "estampie"
                         && curContraProg is 24 or 46 or 105
                         && cpU >= 55
-                        && PyMath.Mod(cpU - curBpRes, 12) == 0)
+                        && MusicMath.Mod(cpU - curBpRes, 12) == 0)
                     {
-                        if (scaleSet.Contains(PyMath.Mod(cpU + 7, 12)) && cpU + 7 <= mpRes - 2)
+                        if (scaleSet.Contains(MusicMath.Mod(cpU + 7, 12)) && cpU + 7 <= mpRes - 2)
                         {
                             var evOver = MakeSynthEv(resSR, resER, cpU + 7, 75, curContraProg, 0.73, 6, 98, 1);
                             evOver.Extra["is_strum_overtone"] = true;
@@ -1062,12 +1062,12 @@ public static partial class MedievalTheory
                     bool curIsOuvert = cadResolvesMidbar ? isOuvertBar : nextIsOuvert;
 
                     int penultMelP = melInPen[^1].Pitch;
-                    int melPc = PyMath.Mod(penultMelP, 12);
-                    var melPcsBeat = melInPen.Select(e => PyMath.Mod(e.Pitch, 12)).ToHashSet();
-                    int sharp7Pc = PyMath.Mod(targetCadPc - 1, 12);
-                    int nat7Pc = PyMath.Mod(targetCadPc - 2, 12);
-                    bool isPhrygianCad = scaleSet.Contains(PyMath.Mod(targetCadPc + 1, 12))
-                        && !scaleSet.Contains(PyMath.Mod(targetCadPc + 2, 12));
+                    int melPc = MusicMath.Mod(penultMelP, 12);
+                    var melPcsBeat = melInPen.Select(e => MusicMath.Mod(e.Pitch, 12)).ToHashSet();
+                    int sharp7Pc = MusicMath.Mod(targetCadPc - 1, 12);
+                    int nat7Pc = MusicMath.Mod(targetCadPc - 2, 12);
+                    bool isPhrygianCad = scaleSet.Contains(MusicMath.Mod(targetCadPc + 1, 12))
+                        && !scaleSet.Contains(MusicMath.Mod(targetCadPc + 2, 12));
                     bool cantusHasSharp7 = (melPc == sharp7Pc) || melPcsBeat.Contains(sharp7Pc);
                     bool cantusHasNat7 = (melPc == nat7Pc) || (!cantusHasSharp7 && melPcsBeat.Contains(nat7Pc));
 
@@ -1077,12 +1077,12 @@ public static partial class MedievalTheory
                     {
                         if (cantusHasNat7)
                         {
-                            leadPc = PyMath.Mod(targetCadPc + 5, 12);
-                            resPc = PyMath.Mod(targetCadPc + 7, 12);
+                            leadPc = MusicMath.Mod(targetCadPc + 5, 12);
+                            resPc = MusicMath.Mod(targetCadPc + 7, 12);
                         }
                         else
                         {
-                            leadPc = scaleSet.Contains(nat7Pc) ? nat7Pc : PyMath.Mod(targetCadPc + 5, 12);
+                            leadPc = scaleSet.Contains(nat7Pc) ? nat7Pc : MusicMath.Mod(targetCadPc + 5, 12);
                             resPc = targetCadPc;
                         }
                     }
@@ -1090,28 +1090,28 @@ public static partial class MedievalTheory
                     {
                         if (cantusHasNat7)
                         {
-                            leadPc = PyMath.Mod(targetCadPc + 5, 12);
-                            resPc = PyMath.Mod(targetCadPc + 7, 12);
+                            leadPc = MusicMath.Mod(targetCadPc + 5, 12);
+                            resPc = MusicMath.Mod(targetCadPc + 7, 12);
                         }
                         else
                         {
-                            leadPc = PyMath.Mod(targetCadPc + 10, 12);
+                            leadPc = MusicMath.Mod(targetCadPc + 10, 12);
                             resPc = targetCadPc;
                         }
                     }
                     else if (cantusHasSharp7)
                     {
-                        leadPc = PyMath.Mod(targetCadPc + 6, 12);
-                        resPc = PyMath.Mod(targetCadPc + 7, 12);
+                        leadPc = MusicMath.Mod(targetCadPc + 6, 12);
+                        resPc = MusicMath.Mod(targetCadPc + 7, 12);
                     }
                     else if (cantusHasNat7)
                     {
-                        leadPc = PyMath.Mod(targetCadPc + 5, 12);
-                        resPc = PyMath.Mod(targetCadPc + 7, 12);
+                        leadPc = MusicMath.Mod(targetCadPc + 5, 12);
+                        resPc = MusicMath.Mod(targetCadPc + 7, 12);
                     }
                     else
                     {
-                        leadPc = PyMath.Mod(targetCadPc - 1, 12);
+                        leadPc = MusicMath.Mod(targetCadPc - 1, 12);
                         resPc = targetCadPc;
                         useLandini = effStyle != "organum";
                     }
@@ -1127,11 +1127,11 @@ public static partial class MedievalTheory
 
                     bool IsCadCpValid(int candCp)
                     {
-                        if (PyMath.Mod(Math.Abs(candCp - curBpPen), 12) is 1 or 2 or 5 or 6 or 10 or 11)
+                        if (MusicMath.Mod(Math.Abs(candCp - curBpPen), 12) is 1 or 2 or 5 or 6 or 10 or 11)
                             return false;
                         foreach (var meP in melInPen)
                         {
-                            if (PyMath.Mod(Math.Abs(meP.Pitch - candCp), 12) is 1 or 2 or 6 or 10 or 11)
+                            if (MusicMath.Mod(Math.Abs(meP.Pitch - candCp), 12) is 1 or 2 or 6 or 10 or 11)
                                 return false;
                         }
                         return true;
@@ -1142,9 +1142,9 @@ public static partial class MedievalTheory
                         useLandini = false;
                         int[] fallbackPcs =
                         [
-                            PyMath.Mod(targetCadPc + 5, 12), PyMath.Mod(targetCadPc + 9, 12),
-                            PyMath.Mod(targetCadPc + 10, 12), PyMath.Mod(targetCadPc + 4, 12),
-                            PyMath.Mod(targetCadPc + 3, 12), PyMath.Mod(targetCadPc + 7, 12), targetCadPc,
+                            MusicMath.Mod(targetCadPc + 5, 12), MusicMath.Mod(targetCadPc + 9, 12),
+                            MusicMath.Mod(targetCadPc + 10, 12), MusicMath.Mod(targetCadPc + 4, 12),
+                            MusicMath.Mod(targetCadPc + 3, 12), MusicMath.Mod(targetCadPc + 7, 12), targetCadPc,
                         ];
                         var fbCands = new List<int>();
                         foreach (int fpc in fallbackPcs.Concat(scalePcs.Where(pc => !fallbackPcs.Contains(pc))))
@@ -1158,26 +1158,26 @@ public static partial class MedievalTheory
                         }
                         if (fbCands.Count > 0)
                             cpPen = fbCands[0];
-                        resPc = PyMath.Mod(targetCadPc - PyMath.Mod(cpPen, 12), 12) <= 2
+                        resPc = MusicMath.Mod(targetCadPc - MusicMath.Mod(cpPen, 12), 12) <= 2
                             ? targetCadPc
-                            : PyMath.Mod(targetCadPc + 7, 12);
+                            : MusicMath.Mod(targetCadPc + 7, 12);
                     }
 
-                    pendingResolveP = PyMath.Mod(resPc - PyMath.Mod(cpPen, 12), 12) <= 3
+                    pendingResolveP = MusicMath.Mod(resPc - MusicMath.Mod(cpPen, 12), 12) <= 3
                         ? PlaceInRange(resPc, cpPen + 1, cpPen + 3)
                         : null;
 
                     int halfB = (penER - sR) / 2;
-                    int diat6Pc = scaleSet.Contains(PyMath.Mod(targetCadPc + 9, 12))
-                        ? PyMath.Mod(targetCadPc + 9, 12)
-                        : PyMath.Mod(targetCadPc + 8, 12);
+                    int diat6Pc = scaleSet.Contains(MusicMath.Mod(targetCadPc + 9, 12))
+                        ? MusicMath.Mod(targetCadPc + 9, 12)
+                        : MusicMath.Mod(targetCadPc + 8, 12);
                     int landiniP = PlaceInRange(diat6Pc, Math.Max(48, cpPen - 3), cpPen - 1);
 
                     if (useLandini
                         && halfB >= 2
                         && landiniP >= cpPen - 3 && landiniP <= cpPen - 1
-                        && melInPen.All(meP => PyMath.Mod(Math.Abs(meP.Pitch - landiniP), 12) is not (1 or 2 or 6 or 10 or 11))
-                        && PyMath.Mod(Math.Abs(landiniP - curBpPen), 12) is not (1 or 2 or 5 or 6 or 10 or 11))
+                        && melInPen.All(meP => MusicMath.Mod(Math.Abs(meP.Pitch - landiniP), 12) is not (1 or 2 or 6 or 10 or 11))
+                        && MusicMath.Mod(Math.Abs(landiniP - curBpPen), 12) is not (1 or 2 or 5 or 6 or 10 or 11))
                     {
                         newEvents.Add(MakeSynthEv(sR, sR + halfB, cpPen, 75, curContraProg, 0.74, 6, 98, 1));
                         newEvents.Add(MakeSynthEv(sR + halfB, penER, landiniP, 73, curContraProg, 0.72, 6, 98, 1));
@@ -1214,18 +1214,18 @@ public static partial class MedievalTheory
                     hiCand = Math.Max(loCand, hiCand);
                 }
 
-                int cp = PlaceInRange(PyMath.Mod(curBp + 7, 12), loCand, hiCand, prevContraP);
+                int cp = PlaceInRange(MusicMath.Mod(curBp + 7, 12), loCand, hiCand, prevContraP);
                 double bestCScore = -999.0;
                 for (int candP = loCand; candP <= hiCand; candP++)
                 {
-                    int candPc = PyMath.Mod(candP, 12);
+                    int candPc = MusicMath.Mod(candP, 12);
                     bool allowBMolleFicta = fictaProfile.HasBMolle && cantusHasB6Now && candPc == b6Pc;
                     if (!scaleSet.Contains(candPc) && !allowBMolleFicta)
                         continue;
-                    if (PyMath.Mod(Math.Abs(melInBeat[0].Pitch - candP), 12) is 1 or 11)
+                    if (MusicMath.Mod(Math.Abs(melInBeat[0].Pitch - candP), 12) is 1 or 11)
                         continue;
 
-                    int ivBas = PyMath.Mod(Math.Abs(candP - curBp), 12);
+                    int ivBas = MusicMath.Mod(Math.Abs(candP - curBp), 12);
                     double cSc = 0.0;
 
                     if (prevCantusHadB6 && candPc == nat6Pc) cSc -= 5.0;
@@ -1233,7 +1233,7 @@ public static partial class MedievalTheory
 
                     foreach (var me in melInBeat)
                     {
-                        int mIv = PyMath.Mod(Math.Abs(me.Pitch - candP), 12);
+                        int mIv = MusicMath.Mod(Math.Abs(me.Pitch - candP), 12);
                         int ov = Math.Min(eR, me.R1) - Math.Max(sR, me.R0);
                         double w = ov / (double)Math.Max(1, eR - sR);
                         if (mIv is 0 or 7)
@@ -1242,7 +1242,7 @@ public static partial class MedievalTheory
                             cSc += (effStyle == "organum" ? 2.8 : (isStrong ? 3.4 : 4.6)) * w;
                         else if (mIv == 5)
                         {
-                            if (candP > curBp && PyMath.Mod(candP - curBp, 12) == 7)
+                            if (candP > curBp && MusicMath.Mod(candP - curBp, 12) == 7)
                                 cSc += 1.4 * w;
                             else
                                 cSc -= 5.0 * w;
@@ -1252,7 +1252,7 @@ public static partial class MedievalTheory
                         else
                             cSc -= 6.5 * w;
 
-                        if (candP < curBp && PyMath.Mod(Math.Abs(me.Pitch - candP), 12) == 5)
+                        if (candP < curBp && MusicMath.Mod(Math.Abs(me.Pitch - candP), 12) == 5)
                             cSc -= 7.0 * w;
                     }
 
@@ -1279,8 +1279,8 @@ public static partial class MedievalTheory
                         if (prevMelP is int prevMp2)
                         {
                             int dM = mp - prevMp2;
-                            int prevIvM = PyMath.Mod(Math.Abs(prevMp2 - prevCp2), 12);
-                            int curIvM = PyMath.Mod(Math.Abs(mp - candP), 12);
+                            int prevIvM = MusicMath.Mod(Math.Abs(prevMp2 - prevCp2), 12);
+                            int curIvM = MusicMath.Mod(Math.Abs(mp - candP), 12);
                             if (curIvM is 0 or 7 && prevIvM == curIvM && dM != 0 && dC != 0 && (dM > 0) == (dC > 0))
                                 cSc -= 11.5;
                             else if (curIvM is 0 or 7 && dM != 0 && dC != 0 && (dM > 0) == (dC > 0) && Math.Abs(dM) > 2)
@@ -1294,8 +1294,8 @@ public static partial class MedievalTheory
                         if (prevBeatBp is int prevBbp2)
                         {
                             int dB = curBp - prevBbp2;
-                            int prevIvB = PyMath.Mod(Math.Abs(prevCp2 - prevBbp2), 12);
-                            int curIvB = PyMath.Mod(Math.Abs(candP - curBp), 12);
+                            int prevIvB = MusicMath.Mod(Math.Abs(prevCp2 - prevBbp2), 12);
+                            int curIvB = MusicMath.Mod(Math.Abs(candP - curBp), 12);
                             int upperLeap = candP >= curBp ? Math.Abs(dC) : Math.Abs(dB);
                             if (curIvB is 0 or 7 && prevIvB == curIvB && dB != 0 && dC != 0 && (dB > 0) == (dC > 0))
                                 cSc -= 11.0;
@@ -1330,15 +1330,15 @@ public static partial class MedievalTheory
                         return -999.0;
                     if (Math.Abs(cand2 - refCp) is 6 or 10 or 11)
                         return -999.0;
-                    int ivM2 = PyMath.Mod(Math.Abs(refMelP - cand2), 12);
-                    int ivB2 = PyMath.Mod(Math.Abs(cand2 - curBp), 12);
+                    int ivM2 = MusicMath.Mod(Math.Abs(refMelP - cand2), 12);
+                    int ivB2 = MusicMath.Mod(Math.Abs(cand2 - curBp), 12);
                     if (ivM2 is 1 or 2 or 6 or 10 or 11 || ivB2 is 1 or 2 or 5 or 6 or 10 or 11)
                         return -999.0;
                     if (refMelP != mp)
                     {
                         int dmD = refMelP - mp;
                         int dcD = cand2 - refCp;
-                        int ivM1 = PyMath.Mod(Math.Abs(mp - refCp), 12);
+                        int ivM1 = MusicMath.Mod(Math.Abs(mp - refCp), 12);
                         if (ivM2 is 0 or 7 && ivM1 == ivM2 && dmD != 0 && dcD != 0 && (dmD > 0) == (dcD > 0))
                             return -999.0;
                     }
@@ -1360,7 +1360,7 @@ public static partial class MedievalTheory
                         {
                             if (hc < loCand || hc > 66 || hc == cp || Math.Abs(hc - cp) is 6 or 10 or 11)
                                 continue;
-                            int ivHb = PyMath.Mod(Math.Abs(hc - curBp), 12);
+                            int ivHb = MusicMath.Mod(Math.Abs(hc - curBp), 12);
                             if (ivHb is 1 or 2 or 5 or 6 or 10 or 11)
                                 continue;
                             double scH = (ivHb is 0 or 7 ? 3.5 : 2.5) + (Math.Abs(hc - cp) is >= 1 and <= 3 ? 3.0 : 0.0);
@@ -1426,7 +1426,7 @@ public static partial class MedievalTheory
                 else if (melInBeat.Count >= 2 && !isOpeningStrum && halfBeat >= 2 && effStyle != "organum")
                 {
                     int mp2 = melInBeat[^1].Pitch;
-                    bool clashesHalf2 = PyMath.Mod(Math.Abs(mp2 - cp), 12) is 1 or 2 or 6 or 10 or 11 || cp >= mp2 - 1;
+                    bool clashesHalf2 = MusicMath.Mod(Math.Abs(mp2 - cp), 12) is 1 or 2 or 6 or 10 or 11 || cp >= mp2 - 1;
                     if (clashesHalf2 || (strophicActive && mp2 != mp && bIdx % 2 == 1))
                     {
                         int cDir = mp2 > mp ? -1 : 1;
@@ -1465,11 +1465,11 @@ public static partial class MedievalTheory
                     foreach (int ivTry in strumTries)
                     {
                         int cpHi = cp + ivTry;
-                        int basIv = PyMath.Mod(Math.Abs(cpHi - curBp), 12);
+                        int basIv = MusicMath.Mod(Math.Abs(cpHi - curBp), 12);
                         bool basOk = effStyle == "bordun" ? (basIv is 0 or 7) : (basIv is 0 or 3 or 4 or 7 or 8 or 9);
-                        if (scaleSet.Contains(PyMath.Mod(cpHi, 12))
+                        if (scaleSet.Contains(MusicMath.Mod(cpHi, 12))
                             && cpHi <= mp - 2
-                            && PyMath.Mod(Math.Abs(mp - cpHi), 12) is not (1 or 2 or 6 or 10 or 11)
+                            && MusicMath.Mod(Math.Abs(mp - cpHi), 12) is not (1 or 2 or 6 or 10 or 11)
                             && basOk)
                         {
                             var evOver = MakeSynthEv(sR, eR, cpHi, 73, curContraProg, 0.71, 6, 98, 1);
@@ -1516,7 +1516,7 @@ public static partial class MedievalTheory
             newEvents = [.. otherEvs, .. merged99];
         }
 
-        int clampedSids = PyMath.Clamp(numSids, 1, 3);
+        int clampedSids = MusicMath.Clamp(numSids, 1, 3);
         if (clampedSids >= 2)
         {
             var msEvents = SynthesizeMultisidConsortVoices(

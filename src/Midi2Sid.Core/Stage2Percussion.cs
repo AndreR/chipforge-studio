@@ -118,7 +118,7 @@ public static class Stage2Percussion
                         double u = (evP.R0 - phR0) / (double)phSpan;
                         double arch = Math.Sin(Math.PI * Math.Pow(u, 0.78));
                         double pitchLift = Math.Max(-0.05, Math.Min(0.06, (evP.Pitch - medP) * 0.006));
-                        double metricLift = PyMath.Mod(evP.R0, barRows) == 0 ? 0.025 : 0.0;
+                        double metricLift = MusicMath.Mod(evP.R0, barRows) == 0 ? 0.025 : 0.0;
                         double scale = 0.87 + 0.16 * arch + pitchLift + metricLift;
                         evP.Dyn = Math.Max(0.45, Math.Min(1.0, evP.Dyn * scale));
                     }
@@ -237,7 +237,7 @@ public static class Stage2Percussion
             if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
                 pInst = mappedInst;
 
-            int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + PyMath.Mod(pev.Pitch, 12)) : pev.Pitch;
+            int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
             if (isBell && effPPitch > 71)
                 effPPitch = 71;
             else if (isWood && effPPitch > 59)
@@ -265,7 +265,7 @@ public static class Stage2Percussion
             int rN = srV & 0x0F;
             if (sN >= 2)
             {
-                int newS = Math.Max(0, Math.Min(sN, PyMath.RoundToInt(sN * Math.Pow(velNorm, 1.35))));
+                int newS = Math.Max(0, Math.Min(sN, MusicMath.RoundToInt(sN * Math.Pow(velNorm, 1.35))));
                 int newR = rN > 1 ? Math.Max(1, rN - (velNorm < 0.55 ? 1 : 0)) : rN;
                 byte newSr = (byte)((newS << 4) | newR);
                 if (newSr != srV)
@@ -300,7 +300,7 @@ public static class Stage2Percussion
             {
                 if (secFtMapByChip is null || ftLP is null || ftRP is null || ftLP.Count == 0 || getSecIdFn is null)
                     return false;
-                int chipI = PyMath.FloorDiv(cIdx, 3);
+                int chipI = MusicMath.FloorDiv(cIdx, 3);
                 int sId = getSecIdFn(rIdx);
                 var ck = (chipI, sId);
                 if (!secLpMaskCache.TryGetValue(ck, out int maskLp))
@@ -319,7 +319,7 @@ public static class Stage2Percussion
                     }
                     secLpMaskCache[ck] = maskLp;
                 }
-                return (maskLp & (1 << PyMath.Mod(cIdx, 3))) != 0;
+                return (maskLp & (1 << MusicMath.Mod(cIdx, 3))) != 0;
             }
 
             var cymbalRows = new HashSet<int>();
@@ -523,7 +523,7 @@ public static class Stage2Percussion
                 int r = pev.R0;
                 if (r >= 0 && r < totalRows)
                 {
-                    int bIdx = PyMath.FloorDiv(r, effBarRows);
+                    int bIdx = MusicMath.FloorDiv(r, effBarRows);
                     var sKey = pev.RawDrumNote is { } dn ? (0, dn) : (1, pev.Prog);
                     if (!streamBars.TryGetValue(sKey, out var bDict))
                     {
@@ -698,7 +698,7 @@ public static class Stage2Percussion
                     if (pmeta.Vel < 65)
                         continue;
 
-                    var (sc0, sc1, sc2) = DualSid.ChipChannels(PyMath.FloorDiv(cSrc, 3));
+                    var (sc0, sc1, sc2) = DualSid.ChipChannels(MusicMath.FloorDiv(cSrc, 3));
                     var sameChip = new[] { sc0, sc1, sc2 }.Where(cc => cc != cSrc && cc < numCh).ToList();
                     var candLayerChs = sameChip.Concat(baseFreeOrder.Where(cc => cc != cSrc && !sameChip.Contains(cc)));
 
@@ -778,7 +778,7 @@ public static class Stage2Percussion
                 if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
                     pInst = mappedInst;
 
-                int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + PyMath.Mod(pev.Pitch, 12)) : pev.Pitch;
+                int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
                 if (isBell && effPPitch > 71)
                     effPPitch = 71;
                 else if (isWood && effPPitch > 59)
@@ -890,7 +890,7 @@ public static class Stage2Percussion
                         double origLufs = MidiParser.GetInstLufs(origInst, bPitch, profileDict: songLufsProfile);
                         double fusedLufs = MidiParser.GetInstLufs(fInst, bPitch, profileDict: songLufsProfile);
                         double deltaDb = Math.Max(0.0, fusedLufs - origLufs - (isAccentPerc ? 2.0 : 0.0));
-                        lufsSTarget = Math.Max(1, PyMath.RoundToInt(insDF.BaseS * Math.Pow(10.0, -deltaDb / 20.0)));
+                        lufsSTarget = Math.Max(1, MusicMath.RoundToInt(insDF.BaseS * Math.Pow(10.0, -deltaDb / 20.0)));
                     }
                     else
                     {
@@ -931,7 +931,7 @@ public static class Stage2Percussion
                 {
                     if (usedPercCh.Contains(c))
                         continue;
-                    int[] candRows = (c == 2 && r >= 1 && PyMath.Mod(r, barRows) != 0 && chRows[2][r].Note == 0xBD && !percByR.ContainsKey(r - 1))
+                    int[] candRows = (c == 2 && r >= 1 && MusicMath.Mod(r, barRows) != 0 && chRows[2][r].Note == 0xBD && !percByR.ContainsKey(r - 1))
                         ? [r, r - 1]
                         : [r];
                     foreach (int rFuse in candRows)
@@ -1001,7 +1001,7 @@ public static class Stage2Percussion
                             continue;
                         if (c == 1 && (isAccentPerc || !IsCh1Pluck(r0InsC, r)))
                             continue;
-                        if (c == 2 && r + 1 < totalRows && PyMath.Mod(r + 1, barRows) != 0 &&
+                        if (c == 2 && r + 1 < totalRows && MusicMath.Mod(r + 1, barRows) != 0 &&
                             chRows[2][r + 1].Note >= 0x60 && chRows[2][r + 1].Note <= 0xBC)
                         {
                             if (isAccentPerc && !percByR.ContainsKey(r + 1) && !percBusy[2][r + 1])
@@ -1288,7 +1288,7 @@ public static class Stage2Percussion
                     int r0E = ev.R0;
                     var actsR = r0E < rowActive.Count ? rowActive[r0E] : [];
                     int flCnt = actsR.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
-                    bool isTutti = barTuttiMap.GetValueOrDefault(PyMath.FloorDiv(r0E, barRows), false);
+                    bool isTutti = barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(r0E, barRows), false);
                     var (instId, _) = resolveInstFn(ev, candC, getSecIdFn(r0E), flCnt, isTutti);
                     if (!usedInstsNow.Contains(instId) && !newInstsNeeded.Contains(instId))
                     {

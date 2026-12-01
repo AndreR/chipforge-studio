@@ -544,7 +544,6 @@ public static partial class MidiParser
             trackNotes.SelectMany(tr => tr).All(n => n.Program == 0))
         {
             string lowBase = Path.GetFileName(path).ToLowerInvariant();
-            string lowPath = path.ToLowerInvariant();
             int fallbackProg = 0;
 
             if (ContainsAny(lowBase, "stadtpfeifer", "pezel", "speer", "gefecht", "belagerung", "kampf", "battle", "fanfare", "fight", "cavalry"))
@@ -559,11 +558,9 @@ public static partial class MidiParser
                 fallbackProg = 73;
             else if (ContainsAny(lowBase, "emotion", "ending", "credits"))
                 fallbackProg = 41;
-            else if (lowPath.Contains("biome2_ost", StringComparison.Ordinal) ||
-                     ContainsAny(lowBase, "tempus_adest", "kosaken", "cossack", "baltisch"))
+            else if (ContainsAny(lowBase, "tempus_adest", "kosaken", "cossack", "baltisch"))
                 fallbackProg = 15;
-            else if (lowPath.Contains("biome3_west", StringComparison.Ordinal) ||
-                     ContainsAny(lowBase, "bruegge", "meiskin", "deventer", "groningen", "dowland", "greensleeves", "barleycorn", "ratsmusik", "schop", "intro_theme", "beginning", "menu"))
+            else if (ContainsAny(lowBase, "bruegge", "meiskin", "deventer", "groningen", "dowland", "greensleeves", "barleycorn", "ratsmusik", "schop", "intro_theme", "beginning", "menu"))
                 fallbackProg = 6;
 
             if (fallbackProg != 0)

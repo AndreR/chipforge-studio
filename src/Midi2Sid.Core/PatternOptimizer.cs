@@ -1073,7 +1073,7 @@ public static class PatternOptimizer
                 {
                     bestCost = cost2s;
                     int sumRows = usedPats2s.Sum(pid => patterns2s[pid].Count);
-                    bestCand = PyMath.RoundToInt(sumRows / (double)Math.Max(1, finalPatCnt2s));
+                    bestCand = MusicMath.RoundToInt(sumRows / (double)Math.Max(1, finalPatCnt2s));
                     bestState = (patterns2s, chOrders2s, usedPats2s);
                 }
             }

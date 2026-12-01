@@ -202,7 +202,7 @@ public static partial class MidiParser
                     double empAligned = iois.Count(dt => Math.Abs((dt / bestG) - Math.Round(dt / bestG, MidpointRounding.ToEven)) <= 0.12) / (double)iois.Count;
                     if (empAligned >= 0.70 && spanTicks / bestG <= effMaxRows)
                     {
-                        candGrid = PyMath.Round(bestG, 5);
+                        candGrid = MusicMath.Round(bestG, 5);
                         isFloatGrid = true;
                     }
                 }
@@ -233,8 +233,8 @@ public static partial class MidiParser
                 double absAl0 = blkRels.Count(dt => Math.Abs((dt / candGrid) - Math.Round(dt / candGrid, MidpointRounding.ToEven)) <= 0.15) / nRel;
                 if (absAl0 < 0.75)
                 {
-                    int loA = Math.Max(800, PyMath.RoundToInt(candGrid * 85));
-                    int hiA = PyMath.RoundToInt(candGrid * 115);
+                    int loA = Math.Max(800, MusicMath.RoundToInt(candGrid * 85));
+                    int hiA = MusicMath.RoundToInt(candGrid * 115);
                     double bestAg = candGrid;
                     double bestAal = absAl0;
 
@@ -249,8 +249,8 @@ public static partial class MidiParser
                         }
                     }
 
-                    int fLo = Math.Max(loA, PyMath.RoundToInt(bestAg * 100) - 10);
-                    int fHi = Math.Min(hiA, PyMath.RoundToInt(bestAg * 100) + 10);
+                    int fLo = Math.Max(loA, MusicMath.RoundToInt(bestAg * 100) - 10);
+                    int fHi = Math.Min(hiA, MusicMath.RoundToInt(bestAg * 100) + 10);
                     for (int gi = fLo; gi <= fHi; gi++)
                     {
                         double gc = gi / 100.0;
@@ -266,14 +266,14 @@ public static partial class MidiParser
 
                     if (bestAal >= 0.65 && bestAal >= absAl0 + 0.15 && (spanTicks / bestAg) <= effMaxRows)
                     {
-                        candGrid = PyMath.Round(bestAg, 5);
+                        candGrid = MusicMath.Round(bestAg, 5);
                         isFloatGrid = true;
                     }
                 }
             }
 
             double msG = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
-            double minSafeRowTicks = Math.Max(3.2, PyMath.RoundToInt(2.0 * msG) + 1);
+            double minSafeRowTicks = Math.Max(3.2, MusicMath.RoundToInt(2.0 * msG) + 1);
             int maxHalfSteps = msG >= 4.0 ? 2 : (msG >= 2.0 ? 1 : 0);
             for (int hs = 0; hs < maxHalfSteps; hs++)
             {
@@ -313,7 +313,7 @@ public static partial class MidiParser
 
                 if (hasHalfStepRun)
                 {
-                    candGrid = PyMath.Round(candGrid / 2.0, 5);
+                    candGrid = MusicMath.Round(candGrid / 2.0, 5);
                     isFloatGrid = true;
                 }
                 else

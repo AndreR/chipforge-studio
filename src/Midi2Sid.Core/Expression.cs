@@ -148,7 +148,7 @@ public static class Expression
 
         if (overrideTempo is { } otRaw)
         {
-            byte ot = (byte)Math.Max(3, Math.Min(0x7F, PyMath.RoundToInt(otRaw * msT)));
+            byte ot = (byte)Math.Max(3, Math.Min(0x7F, MusicMath.RoundToInt(otRaw * msT)));
             int freeC = -1;
             foreach (int c in revTChs)
             {
@@ -223,7 +223,7 @@ public static class Expression
 
             int finalStropheStart = stropheMod is { } sm1 ? (Math.Max(0, totalRows - 4) / sm1) * sm1 : 0;
             int ritCutoffR = stropheMod is { } sm2 ? (int)(sm2 * 0.88) : 0;
-            int preRitTus = GetTempoUsAt(minT + Math.Min(10, Math.Max(1, PyMath.FloorDiv(grid, 4))));
+            int preRitTus = GetTempoUsAt(minT + Math.Min(10, Math.Max(1, MusicMath.FloorDiv(grid, 4))));
 
             for (int r = 0; r < totalRows; r++)
             {
@@ -233,7 +233,7 @@ public static class Expression
 
                 int tick = minT + effR * grid;
                 int sampleTick = effR == 0
-                    ? tick + Math.Min(10, Math.Max(1, PyMath.FloorDiv(grid, 4)))
+                    ? tick + Math.Min(10, Math.Max(1, MusicMath.FloorDiv(grid, 4)))
                     : tick;
 
                 int tus;
@@ -517,7 +517,7 @@ public static class Expression
                     while (idxO + (minPairs * 2 - 1) < onsetsM.Count)
                     {
                         int rStart = onsetsM[idxO];
-                        double activeTVal = PyMath.RoundToInt(6.0 * msT);
+                        double activeTVal = MusicMath.RoundToInt(6.0 * msT);
                         bool activeTIsInt = true;
                         foreach (var (tkR, tkV, tkIsInt) in tempoLog)
                         {
@@ -533,7 +533,7 @@ public static class Expression
                         }
 
                         int activeT = activeTIsInt ? (int)activeTVal : 0;
-                        int t2RowCand = activeTIsInt ? PyMath.RoundToInt((3.0 * activeT) / 4.0) : 0;
+                        int t2RowCand = activeTIsInt ? MusicMath.RoundToInt((3.0 * activeT) / 4.0) : 0;
                         int t1RowCand = activeTIsInt ? (3 * activeT - 2 * t2RowCand) : 0;
                         bool canEqTempo =
                             activeTIsInt
@@ -922,7 +922,7 @@ public static class Expression
             double[] rowEffF = new double[curTotal];
 
             byte curTc = 0x0F;
-            byte curTa = (byte)Math.Max(3, Math.Min(0x7F, PyMath.RoundToInt(6.0 * msT)));
+            byte curTa = (byte)Math.Max(3, Math.Min(0x7F, MusicMath.RoundToInt(6.0 * msT)));
             double curEf = curTa;
 
             int limCh = Math.Min(3, numCh);
@@ -1002,7 +1002,7 @@ public static class Expression
                 for (int r = r0; r < r1; r += 2)
                 {
                     double dEf = 2.0 * rowEffF[r];
-                    if (dEf > 0x7F || Math.Abs(dEf - PyMath.Round(dEf, 0)) > 1e-6)
+                    if (dEf > 0x7F || Math.Abs(dEf - MusicMath.Round(dEf, 0)) > 1e-6)
                         return false;
                 }
 
@@ -1100,7 +1100,7 @@ public static class Expression
                     {
                         for (int c = 0; c < numCh; c++)
                             cells[c] = curRows[c][r];
-                        byte dT = (byte)PyMath.RoundToInt(2.0 * rowEffF[r]);
+                        byte dT = (byte)MusicMath.RoundToInt(2.0 * rowEffF[r]);
                         bool hasTCmd = sid1Rev.Any(c => cells[c].Cmd is 0x0F or 0x0E);
                         if (runStarts.Contains(r) || hasTCmd)
                             SetTempoOnRow(cells, 0x0F, dT);

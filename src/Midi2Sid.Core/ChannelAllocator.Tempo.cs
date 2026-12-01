@@ -12,7 +12,7 @@ public static partial class ChannelAllocator
             return null;
         if (diff == 12)
             return 12;
-        int d = PyMath.Mod(diff, 12);
+        int d = MusicMath.Mod(diff, 12);
         if (d == 0)
             return null;
         if (d is 3 or 4 or 5 or 7 or 8 or 9)
@@ -139,7 +139,7 @@ public static partial class ChannelAllocator
 
         if (overrideTempo is { } ovTempo)
         {
-            int ot = Math.Max(3, Math.Min(0x7F, PyMath.RoundToInt(ovTempo * msT)));
+            int ot = Math.Max(3, Math.Min(0x7F, MusicMath.RoundToInt(ovTempo * msT)));
             int freeC = revTChs.FirstOrDefault(c => chRows[c][0].Cmd == Gt2Constants.CmdNone, -1);
             if (freeC < 0)
                 freeC = revTChs.FirstOrDefault(c => chRows[c][0].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetSr), 0);
@@ -195,7 +195,7 @@ public static partial class ChannelAllocator
             for (int r = 0; r < totalRows; r++)
             {
                 int effR = stropheMod is { } sm3
-                    ? (r >= finalStropheStart ? (r - finalStropheStart) : PyMath.Mod(r, sm3))
+                    ? (r >= finalStropheStart ? (r - finalStropheStart) : MusicMath.Mod(r, sm3))
                     : r;
                 double tick = minT + effR * grid;
                 double sampleTick = effR == 0 ? (tick + Math.Min(10, Math.Max(1, (int)(grid / 4.0)))) : tick;
@@ -400,7 +400,7 @@ public static partial class ChannelAllocator
                     while (idxO + (minPairs * 2 - 1) < onsetsM.Count)
                     {
                         int rStart = onsetsM[idxO];
-                        double activeTVal = PyMath.RoundToInt(6.0 * msT);
+                        double activeTVal = MusicMath.RoundToInt(6.0 * msT);
                         foreach (var (tkR, tkV) in tempoLog)
                         {
                             if (tkR <= rStart)
@@ -411,7 +411,7 @@ public static partial class ChannelAllocator
 
                         bool isIntTempo = Math.Abs(activeTVal - Math.Round(activeTVal)) < 1e-9;
                         int activeT = (int)Math.Round(activeTVal);
-                        int t2RowCand = isIntTempo ? PyMath.RoundToInt((3.0 * activeT) / 4.0) : 0;
+                        int t2RowCand = isIntTempo ? MusicMath.RoundToInt((3.0 * activeT) / 4.0) : 0;
                         int t1RowCand = isIntTempo ? (3 * activeT - 2 * t2RowCand) : 0;
                         bool canEqTempo = isIntTempo &&
                                           activeT >= 4 &&

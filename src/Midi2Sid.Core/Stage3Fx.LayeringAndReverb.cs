@@ -82,7 +82,7 @@ public static partial class Stage3Fx
         }
         if (malletPingSec > 0.0)
         {
-            int pingFrames = Math.Max(1, PyMath.RoundToInt(malletPingSec * effFps));
+            int pingFrames = Math.Max(1, MusicMath.RoundToInt(malletPingSec * effFps));
             rows.Add((carrierWave, 0x0C));
             int rem = pingFrames - 1;
             while (rem >= 2)
@@ -140,7 +140,7 @@ public static partial class Stage3Fx
         double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
         double effFps = GmPrograms.PalFps * msScale;
         double effSpr = Math.Max(0.02, secPerRow > 0.0 ? secPerRow : 0.08);
-        int maxRelLookback = Math.Max(2, Math.Min(16, PyMath.RoundToInt(0.80 / effSpr)));
+        int maxRelLookback = Math.Max(2, Math.Min(16, MusicMath.RoundToInt(0.80 / effSpr)));
 
         var activeProfiles = new Dictionary<int, RingmodProfile>(RingmodBellProfiles);
         if (!autotune && is8580)
@@ -353,7 +353,7 @@ public static partial class Stage3Fx
                     pw12 = atRmVar.Pw12;
                     malletPingSec = atRmVar.MalletPingSec;
                     noiseAtt = false;
-                    profileKey = $"at_rm_{cWave:x2}_{modSemitones:+0;-0;+0}_{pw12:x3}_{PyMath.RoundToInt(malletPingSec * 1000)}";
+                    profileKey = $"at_rm_{cWave:x2}_{modSemitones:+0;-0;+0}_{pw12:x3}_{MusicMath.RoundToInt(malletPingSec * 1000)}";
                     if (cWave == RingmodHybridWave && !is8580)
                     {
                         cWave = RingmodCarrierWave;
@@ -405,7 +405,7 @@ public static partial class Stage3Fx
                 int modIdx = carrierIdx + modSemitones;
                 while (modIdx > Gt2MaxPatternNoteIdx)
                     modIdx -= 12;
-                modIdx = PyMath.Clamp(modIdx, 0, Gt2MaxPatternNoteIdx);
+                modIdx = MusicMath.Clamp(modIdx, 0, Gt2MaxPatternNoteIdx);
                 byte modGtNote = (byte)(Gt2Constants.NoteMin + modIdx);
 
                 candidates.Add(new RingmodCandidate(
@@ -480,8 +480,8 @@ public static partial class Stage3Fx
         var stR = tables.StR;
         if (stL.Count < Gt2Constants.MaxOrderBytes)
         {
-            int shiftAdd = msScale > 1.0 ? PyMath.RoundToInt(Math.Log2(msScale)) : 0;
-            int vibCmp = Math.Max(4, Math.Min(0x7E, PyMath.RoundToInt(0x0A * msScale) & 0xFE));
+            int shiftAdd = msScale > 1.0 ? MusicMath.RoundToInt(Math.Log2(msScale)) : 0;
+            int vibCmp = Math.Max(4, Math.Min(0x7E, MusicMath.RoundToInt(0x0A * msScale) & 0xFE));
             int vibShift = Math.Min(7, 0x06 + shiftAdd);
             stL.Add((byte)(0x80 | vibCmp));
             stR.Add((byte)vibShift);
@@ -811,7 +811,7 @@ public static partial class Stage3Fx
 
         barRows = Math.Max(4, barRows > 0 ? barRows : 16);
         int beatRows = Math.Max(2, barRows / 4);
-        int delay = Math.Max(1, Math.Min(3, PyMath.RoundToInt(0.14 / Math.Max(0.03, secPerRow > 0.0 ? secPerRow : 0.10))));
+        int delay = Math.Max(1, Math.Min(3, MusicMath.RoundToInt(0.14 / Math.Max(0.03, secPerRow > 0.0 ? secPerRow : 0.10))));
         int minEchoGap = Math.Max(8, barRows / 2);
 
         var echoCloneCache = new Dictionary<(int SrcId, bool UseHrCh2), int>();
@@ -819,7 +819,7 @@ public static partial class Stage3Fx
 
         int GetOrCreateEchoInst(int srcId, int chTarget)
         {
-            bool useHrCh2 = PyMath.Mod(chTarget, 3) == 2;
+            bool useHrCh2 = MusicMath.Mod(chTarget, 3) == 2;
             var ck = (srcId, useHrCh2);
             if (echoCloneCache.TryGetValue(ck, out int cached))
                 return cached;
@@ -840,7 +840,7 @@ public static partial class Stage3Fx
             double effFpsE = 50.125 * msE;
             if (tables is not null)
             {
-                int gateTicks = Math.Max(1, Math.Min(0x0F, PyMath.RoundToInt(0.018 * effFpsE)));
+                int gateTicks = Math.Max(1, Math.Min(0x0F, MusicMath.RoundToInt(0.018 * effFpsE)));
                 byte wRel = wSust & 0xFE;
                 echoWp = tables.WtL.Count + 1;
                 tables.WtL.Add(wSust); tables.WtR.Add(0x00);
@@ -849,7 +849,7 @@ public static partial class Stage3Fx
                 tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x00);
             }
 
-            byte echoGt = (byte)Math.Max(2, Math.Min(0x0F, PyMath.RoundToInt(2.0 * msE)));
+            byte echoGt = (byte)Math.Max(2, Math.Min(0x0F, MusicMath.RoundToInt(2.0 * msE)));
             var echoIns = srcDef.Clone();
             int echoId = instruments.Count + 1;
             echoIns.Id = echoId;

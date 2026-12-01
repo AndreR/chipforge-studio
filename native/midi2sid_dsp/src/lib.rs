@@ -1,10 +1,14 @@
 pub mod autotune;
 pub mod loss;
+pub mod sf2_synth;
 pub mod sid_model;
 
 use autotune::{eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa, NoteSample};
 use loss::{compute_audio_features, AudioFeatures};
+use sf2_synth::{render_fallback_probe, render_sf2_probe};
 use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
+use std::ffi::CStr;
+use std::os::raw::c_char;
 use std::slice;
 
 #[no_mangle]
@@ -243,6 +247,75 @@ pub unsafe extern "C" fn midi2sid_eval_filter_grid(
     );
     out_slice.copy_from_slice(&losses);
     0
+}
+
+/// Renders a probe note via `rustysynth` from `sf2_path`, or falls back to a deterministic
+/// synthetic probe if `sf2_path` is null/empty or fails to load.
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_sf2_probe(
+    sf2_path: *const c_char,
+    progs: *const i32,
+    num_progs: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    let progs_slice: &[i32] = if progs.is_null() || num_progs == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(progs, num_progs)
+    };
+
+    let sf2_str = if sf2_path.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(sf2_path).to_str().unwrap_or("")
+    };
+
+    let perc = is_perc != 0;
+    let wav = if !sf2_str.trim().is_empty() {
+        match render_sf2_probe(
+            sf2_str,
+            progs_slice,
+            midi_pitch,
+            gate_sec,
+            total_sec,
+            sample_rate,
+            perc,
+        ) {
+            Ok(w) => w,
+            Err(_) => render_fallback_probe(
+                progs_slice,
+                midi_pitch,
+                gate_sec,
+                total_sec,
+                sample_rate,
+                perc,
+            ),
+        }
+    } else {
+        render_fallback_probe(
+            progs_slice,
+            midi_pitch,
+            gate_sec,
+            total_sec,
+            sample_rate,
+            perc,
+        )
+    };
+
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
 }
 
 #[cfg(test)]

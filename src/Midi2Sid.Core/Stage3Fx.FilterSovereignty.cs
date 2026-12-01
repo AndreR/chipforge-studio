@@ -153,10 +153,10 @@ public static partial class Stage3Fx
                 }
                 else
                 {
-                    int targetTicks = Math.Max(1, Math.Min(127, PyMath.RoundToInt(ticks1x * msScale)));
+                    int targetTicks = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(ticks1x * msScale)));
                     if (msScale < 1.0 || absDiff >= targetTicks)
                     {
-                        int stepMag = Math.Max(1, Math.Min(127, PyMath.RoundToInt(absDiff / (double)targetTicks)));
+                        int stepMag = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(absDiff / (double)targetTicks)));
                         int ticks = Math.Max(1, Math.Min(127, absDiff / stepMag));
                         int delta = diff > 0 ? stepMag : (256 - stepMag);
                         ftLRef.Add((byte)(ticks & 0xFF));
@@ -624,7 +624,7 @@ public static partial class Stage3Fx
                 else if (msScale < 1.0)
                 {
                     int ticks1x = absDiff >= 9 ? 3 : 2;
-                    int ticksR = Math.Max(1, PyMath.RoundToInt(ticks1x * msScale));
+                    int ticksR = Math.Max(1, MusicMath.RoundToInt(ticks1x * msScale));
                     int stepMag = Math.Max(1, Math.Min(127, absDiff / ticksR));
                     byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
                     sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
@@ -632,11 +632,11 @@ public static partial class Stage3Fx
                 }
                 else
                 {
-                    int targetTicks = Math.Max(1, Math.Min(127, PyMath.RoundToInt(0.080 * GmPrograms.PalFps * msScale)));
+                    int targetTicks = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(0.080 * GmPrograms.PalFps * msScale)));
                     double durStep1Ms = absDiff * (1000.0 / (GmPrograms.PalFps * msScale));
                     if (absDiff >= targetTicks)
                     {
-                        int stepMag = Math.Max(1, Math.Min(127, PyMath.RoundToInt(absDiff / (double)targetTicks)));
+                        int stepMag = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(absDiff / (double)targetTicks)));
                         int ticksR = Math.Max(1, Math.Min(127, absDiff / stepMag));
                         byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
                         sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
@@ -651,7 +651,7 @@ public static partial class Stage3Fx
                     }
                     else
                     {
-                        int goalTicks = Math.Max(absDiff, Math.Min(127, PyMath.RoundToInt(0.060 * GmPrograms.PalFps * msScale)));
+                        int goalTicks = Math.Max(absDiff, Math.Min(127, MusicMath.RoundToInt(0.060 * GmPrograms.PalFps * msScale)));
                         int nSegs = Math.Min(absDiff, 3);
                         int baseS = absDiff / nSegs;
                         int remS = absDiff % nSegs;
@@ -782,8 +782,8 @@ public static partial class Stage3Fx
                 }
                 else
                 {
-                    localStep = Math.Max(1, Math.Min(stepSzF, PyMath.RoundToInt(baseC * (baseRes >= 4 ? 0.06 : 0.10))));
-                    effMinC = Math.Min(baseC, Math.Max(minCF, PyMath.RoundToInt(baseC * 0.85)));
+                    localStep = Math.Max(1, Math.Min(stepSzF, MusicMath.RoundToInt(baseC * (baseRes >= 4 ? 0.06 : 0.10))));
+                    effMinC = Math.Min(baseC, Math.Max(minCF, MusicMath.RoundToInt(baseC * 0.85)));
                 }
                 int effMaxC = Math.Max(maxCF, baseC);
                 int targetC = Math.Max(effMinC, Math.Min(effMaxC, baseC + wantStep * localStep));
@@ -851,7 +851,7 @@ public static partial class Stage3Fx
                 if (diffP < 6)
                     return 0;
                 int loopDst = GetLoopDst(baseFp);
-                int ticksTarget = Math.Max(1, Math.Min(127, PyMath.RoundToInt(3.0 * msScale)));
+                int ticksTarget = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(3.0 * msScale)));
                 int ticksP, stepP;
                 if (msScale == 1.0)
                 {
@@ -867,7 +867,7 @@ public static partial class Stage3Fx
                     }
                     else
                     {
-                        stepP = Math.Max(1, Math.Min(127, PyMath.RoundToInt(diffP / (double)ticksTarget)));
+                        stepP = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(diffP / (double)ticksTarget)));
                         ticksP = Math.Max(1, Math.Min(127, diffP / stepP));
                     }
                 }

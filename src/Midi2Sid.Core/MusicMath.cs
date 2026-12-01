@@ -4,7 +4,7 @@ namespace Midi2Sid.Core;
 /// Python-compatible arithmetic helpers so discrete pitch, modulo, rounding,
 /// and division operations match the Python reference implementation bit-for-bit.
 /// </summary>
-public static class PyMath
+public static class MusicMath
 {
     /// <summary>
     /// Python-style modulo where the result always has the sign of the divisor m (&gt; 0).

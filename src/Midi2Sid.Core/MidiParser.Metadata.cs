@@ -320,21 +320,11 @@ public static partial class MidiParser
             {
                 cTag = (origCr.Length > 12 ? origCr[..12] : origCr).Trim();
             }
-            string fullCr = $"{cTag} / 2026 Kontor 1364";
-            if (fullCr.Length <= 31)
-            {
-                copyrightStr = fullCr;
-            }
-            else
-            {
-                string shortTag = cTag.Length > 6 ? cTag[..6] : cTag;
-                string fallbackCr = $"{shortTag} / 2026 Kontor";
-                copyrightStr = fallbackCr.Length > 31 ? fallbackCr[..31] : fallbackCr;
-            }
+            copyrightStr = cTag.Length > 31 ? cTag[..31] : cTag;
         }
         else
         {
-            copyrightStr = "2026 Kontor 1364";
+            copyrightStr = string.Empty;
         }
 
         return (author, copyrightStr);

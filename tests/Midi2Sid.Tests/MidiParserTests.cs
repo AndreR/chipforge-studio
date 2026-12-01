@@ -7,12 +7,12 @@ public class MidiParserTests
     [Fact]
     public void PyMath_MatchesPythonSemantics()
     {
-        Assert.Equal(11, PyMath.Mod(-1, 12));
-        Assert.Equal(0, PyMath.Mod(-12, 12));
-        Assert.Equal(5, PyMath.Mod(5, 12));
-        Assert.Equal(-2, PyMath.FloorDiv(-3, 2));
-        Assert.Equal(2, PyMath.RoundToInt(2.5));
-        Assert.Equal(4, PyMath.RoundToInt(3.5));
+        Assert.Equal(11, MusicMath.Mod(-1, 12));
+        Assert.Equal(0, MusicMath.Mod(-12, 12));
+        Assert.Equal(5, MusicMath.Mod(5, 12));
+        Assert.Equal(-2, MusicMath.FloorDiv(-3, 2));
+        Assert.Equal(2, MusicMath.RoundToInt(2.5));
+        Assert.Equal(4, MusicMath.RoundToInt(3.5));
     }
 
     [Fact]

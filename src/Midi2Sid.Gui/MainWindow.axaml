@@ -34,7 +34,7 @@
           <Button x:Name="PresetStandard1SidBtn" Classes="preset" Content="Standard 1-SID (8580)" Margin="0,0,8,4" Click="OnPresetStandard1SidClick" />
           <Button x:Name="PresetMultiSid2Btn" Classes="preset" Content="Multi-SID 2-Chip ($D400+$D420)" Margin="0,0,8,4" Click="OnPresetMultiSid2Click" />
           <Button x:Name="PresetMultiSid3Btn" Classes="preset" Content="Multi-SID 3-Chip" Margin="0,0,8,4" Click="OnPresetMultiSid3Click" />
-          <Button x:Name="PresetKontor1364Btn" Classes="preset" Content="Kontor 1364 ROM (5120 B / No Master Vol)" Margin="0,0,0,4" Click="OnPresetKontor1364Click" />
+          <Button x:Name="PresetKontor1364Btn" Classes="preset" Content="C64 ROM Budget (5120 B / No Master Vol)" Margin="0,0,0,4" Click="OnPresetKontor1364Click" />
         </WrapPanel>
       </StackPanel>
     </Border>

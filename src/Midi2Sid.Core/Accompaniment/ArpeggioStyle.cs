@@ -88,7 +88,7 @@ public sealed class ArpeggioStyle : IAccompanimentStyle
                 continue;
 
             int minMelPitch = barLead.Min(e => e.Pitch);
-            int leadOnsetPc = PyMath.Mod(barLead[0].Pitch, 12);
+            int leadOnsetPc = MusicMath.Mod(barLead[0].Pitch, 12);
 
             // Pick a modal triad root whose 1st, 3rd, or 5th matches the bar's lead onset
             int rootPc = finalis;
@@ -99,7 +99,7 @@ public sealed class ArpeggioStyle : IAccompanimentStyle
                 int fifthPc = scalePcs[(idx + 4) % scalePcs.Length];
                 if (candPc == leadOnsetPc || thirdPc == leadOnsetPc || fifthPc == leadOnsetPc)
                 {
-                    if (candPc == finalis || candPc == PyMath.Mod(finalis + 7, 12) || candPc == PyMath.Mod(finalis + 5, 12))
+                    if (candPc == finalis || candPc == MusicMath.Mod(finalis + 7, 12) || candPc == MusicMath.Mod(finalis + 5, 12))
                     {
                         rootPc = candPc;
                         break;

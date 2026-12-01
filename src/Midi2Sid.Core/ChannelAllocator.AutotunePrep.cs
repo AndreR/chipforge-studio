@@ -182,7 +182,7 @@ public static partial class ChannelAllocator
         string pkC = MakeProgKey(evCand.Progs);
         int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
         string stC = dbC <= 3 ? "short" : "long";
-        int localCh = PyMath.Mod(chCand, 3);
+        int localCh = MusicMath.Mod(chCand, 3);
 
         if (autotuneRes is { InstMap: { Count: > 0 } imap })
         {

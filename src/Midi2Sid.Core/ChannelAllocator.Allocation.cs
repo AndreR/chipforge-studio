@@ -83,7 +83,7 @@ public static partial class ChannelAllocator
         Stage2Percussion.ApplyKthPhraseDynamics(cleanEvents, barRows);
 
         double msAlloc = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
-        int defChordStepF = Math.Max(2, Math.Min(64, PyMath.RoundToInt(1.0 * msAlloc)));
+        int defChordStepF = Math.Max(2, Math.Min(64, MusicMath.RoundToInt(1.0 * msAlloc)));
         var chordCounter = new Dictionary<(string IvsKey, string Fam, int StepF), (ChordSpec Spec, int Count)>();
         var rowChordSpec = new (int BaseP, int[] Ivs, string Fam, int StepF, int CR0, int CR1, double CDyn, HashSet<int> AbsIds)?[totalRows];
 
@@ -313,7 +313,7 @@ public static partial class ChannelAllocator
                         bool isExplicitB = tEs.Any(x => GmPrograms.Cellos.Contains(x.Prog) || GmPrograms.BassLute.Contains(x.Prog) || GmPrograms.Dulzian.Contains(x.Prog));
                         return isExplicitB ? 0 : 1;
                     })
-                    .ThenBy(tId => PyMath.Round(bassCandsByTrk[tId].Average(x => x.Pitch), 1))
+                    .ThenBy(tId => MusicMath.Round(bassCandsByTrk[tId].Average(x => x.Pitch), 1))
                     .ThenByDescending(tId => bassCandsByTrk[tId].Count)
                     .First();
                 barPrimaryBassTrk[bIdx] = primBTrk;
@@ -436,7 +436,7 @@ public static partial class ChannelAllocator
             if (bR < 7)
                 return;
             double tailSec = Math.Min(1.2, Stage3Fx.SidRelSecTable[Math.Min(15, bR)] * 0.45);
-            int tailRows = Math.Max(1, Math.Min(12, PyMath.RoundToInt(tailSec / Math.Max(0.02, secPerRow))));
+            int tailRows = Math.Max(1, Math.Min(12, MusicMath.RoundToInt(tailSec / Math.Max(0.02, secPerRow))));
             int endT = Math.Min(totalRows, startR + tailRows);
             chReleaseEnd[chIdx] = Math.Max(chReleaseEnd[chIdx], endT);
             for (int kt = startR; kt < endT; kt++)
@@ -528,7 +528,7 @@ public static partial class ChannelAllocator
                     rankOf[distinct[idx].Id] = idx;
                 int nNow = distinct.Count;
                 bool allowCh2 = ch2Active[r];
-                bool isSectionTutti = barTuttiMap.GetValueOrDefault(PyMath.FloorDiv(r, barRows), false);
+                bool isSectionTutti = barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(r, barRows), false);
                 var cSpec = rowChordSpec[r];
                 bool chordAssigned = false;
 
@@ -537,7 +537,7 @@ public static partial class ChannelAllocator
                     int rk = rankOf[ev.Id];
                     int? prefC = ev.PrefCh;
                     bool isMelody = prefC == 0 || (prefC is null && rk == 0);
-                    bool isBass = prefC == 2 && ((barPrimaryBassTrk.TryGetValue(PyMath.FloorDiv(r, barRows), out int pbT) && ev.Trk == pbT) || rk == nNow - 1);
+                    bool isBass = prefC == 2 && ((barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbT) && ev.Trk == pbT) || rk == nNow - 1);
                     bool isCh1RunCont = prefC == 1 &&
                                         (ev.R1 - ev.R0) <= 2 &&
                                         curEvObj[1] is { } c1Obj &&
@@ -545,7 +545,7 @@ public static partial class ChannelAllocator
                                         (r - curR0[1]) == 1;
                     int rolePrio = isMelody ? 3 : ((isBass || isCh1RunCont) ? 2 : 1);
                     double prom = ComputeEventProminence(ev, r, rk, nNow, barPrimaryBassTrk, barRows);
-                    return (ev.R0 == r ? 1 : 0, rolePrio, PyMath.Round(prom, 3), -rk);
+                    return (ev.R0 == r ? 1 : 0, rolePrio, MusicMath.Round(prom, 3), -rk);
                 }
 
                 unassigned.Sort((a, b) => AllocSortKey(b).CompareTo(AllocSortKey(a)));
@@ -810,7 +810,7 @@ public static partial class ChannelAllocator
                                         continue;
                                     if (c == 1 && ev.Trk != curObj.Trk && (ev.Prio < curObj.Prio || newProm + 1.5 < curProm))
                                         continue;
-                                    if (c == 2 && barPrimaryBassTrk.TryGetValue(PyMath.FloorDiv(r, barRows), out int pbTrk2) &&
+                                    if (c == 2 && barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbTrk2) &&
                                         curObj.Trk == pbTrk2 && ev.Trk != curObj.Trk)
                                         continue;
                                 }
@@ -872,7 +872,7 @@ public static partial class ChannelAllocator
                             {
                                 if (ev.Trk != curObj.Trk && ev.Prio < curObj.Prio)
                                     continue;
-                                if (c == 2 && barPrimaryBassTrk.TryGetValue(PyMath.FloorDiv(r, barRows), out int pbTrk3) &&
+                                if (c == 2 && barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbTrk3) &&
                                     curObj.Trk == pbTrk3 && ev.Trk != curObj.Trk)
                                     continue;
                             }
@@ -968,7 +968,7 @@ public static partial class ChannelAllocator
                         bool mayBeLegato = isSlowNohrLegato ||
                                            (prevRc is not null &&
                                             (prevEndedEnd[tCh4] == r || prevRc.R1 == r) &&
-                                            PyMath.Mod(r, barRows) != 0 &&
+                                            MusicMath.Mod(r, barRows) != 0 &&
                                             Math.Abs(ev.Dyn - prevRc.Dyn) < 0.20 &&
                                             Math.Abs(ev.Pitch - prevRc.Pitch) <= 16 &&
                                             r > 0 &&
@@ -1183,7 +1183,7 @@ public static partial class ChannelAllocator
                                     {
                                         var laLead = laActs.FirstOrDefault(e => e.PrefCh == 0) ?? laActs[0];
                                         int laFl = laActs.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
-                                        var (laInst, _) = ResolveInstForEv(laLead, 0, GetSecId(kla), laFl, barTuttiMap.GetValueOrDefault(PyMath.FloorDiv(kla, barRows), false));
+                                        var (laInst, _) = ResolveInstForEv(laLead, 0, GetSecId(kla), laFl, barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(kla, barRows), false));
                                         if (laInst > 0 && laInst <= instruments.Count && !instruments[laInst - 1].IsChord)
                                             ch0Lufs = MidiParser.GetInstLufs(laInst, laLead.Pitch, forDucking: true, profileDict: songLufsProfile);
                                         break;
@@ -1216,7 +1216,7 @@ public static partial class ChannelAllocator
                                              prevInsDef.BaseS >= 8;
 
                         int prevDur = prevEvC is not null ? (prevEvC.R1 - prevEvC.R0) : 0;
-                        bool isBarDownbeat = PyMath.Mod(r, barRows) == 0;
+                        bool isBarDownbeat = MusicMath.Mod(r, barRows) == 0;
                         bool bowExhausted = prevDur >= 6 || curSlurRows[tCh] >= 8 || curSlurNotes[tCh] >= 4;
                         bool hasDynamicAccent = prevEvC is not null && Math.Abs(ev.Dyn - prevEvC.Dyn) >= 0.20;
 
@@ -1426,7 +1426,7 @@ public static partial class ChannelAllocator
 
                         var sEv = sustainCands[0];
                         int fluteCountS = distinct.Count(evX => evX.Progs.Overlaps(GmPrograms.Flutes));
-                        bool isTuttiS = barTuttiMap.GetValueOrDefault(PyMath.FloorDiv(r, barRows), false);
+                        bool isTuttiS = barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(r, barRows), false);
                         int instS = sEv.OrigInst ?? 0;
                         if (instS == 0)
                         {
@@ -1771,7 +1771,7 @@ public static partial class ChannelAllocator
                     continue;
                 if ((ev1.R1 - r) < 6 || (ev0.R1 - r) < 6)
                     continue;
-                if (PyMath.Mod(ev0.Pitch - ev1.Pitch, 12) != 0)
+                if (MusicMath.Mod(ev0.Pitch - ev1.Pitch, 12) != 0)
                     continue;
                 string fam0 = SidTables.GetInstrumentFamily(ev0.Progs);
                 if (fam0 is not ("string" or "wind" or "organ" or "choir") || fam0 != SidTables.GetInstrumentFamily(ev1.Progs))
@@ -1840,7 +1840,7 @@ public static partial class ChannelAllocator
                 return null;
 
             byte wSust = baseRows[^1].W;
-            int stepFrames = Math.Max(1, PyMath.RoundToInt(msAlloc));
+            int stepFrames = Math.Max(1, MusicMath.RoundToInt(msAlloc));
             bool hasExistingDelays = baseRows.Any(x => x.W is >= 1 and <= 0x0F);
             var prefixRows = new List<(byte W, byte R)>();
             for (int i = 0; i < baseRows.Count - 1; i++)

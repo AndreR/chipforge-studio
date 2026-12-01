@@ -137,7 +137,7 @@ public sealed class ConversionPipeline
         else
             footScore = 1.0;
 
-        double total = PyMath.Round(polyScore + harmonicScore + rhythmScore + durScore + footScore, 1);
+        double total = MusicMath.Round(polyScore + harmonicScore + rhythmScore + durScore + footScore, 1);
         string tier = total >= 88.0 ? "S (Kernstück-Kandidat)"
             : total >= 78.0 ? "A (Sehr gutes Stadt-Theme)"
             : total >= 65.0 ? "B (Solide / Floppy-Soundtrack)"
@@ -149,11 +149,11 @@ public sealed class ConversionPipeline
             Tier = tier,
             Breakdown = new QualityScoreBreakdown
             {
-                Polyphony = PyMath.Round(polyScore, 1),
-                Harmonic = PyMath.Round(harmonicScore, 1),
-                RhythmPerc = PyMath.Round(rhythmScore, 1),
-                Duration = PyMath.Round(durScore, 1),
-                Footprint = PyMath.Round(footScore, 1),
+                Polyphony = MusicMath.Round(polyScore, 1),
+                Harmonic = MusicMath.Round(harmonicScore, 1),
+                RhythmPerc = MusicMath.Round(rhythmScore, 1),
+                Duration = MusicMath.Round(durScore, 1),
+                Footprint = MusicMath.Round(footScore, 1),
             }
         };
     }
@@ -258,6 +258,10 @@ public sealed class ConversionPipeline
             }
 
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
+            IAutotuneHook? effectiveAutotuneHook = _autotuneHook;
+            if (opts.Autotune && effectiveAutotuneHook is null)
+                effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath);
+
             var alloc = ChannelAllocator.AllocateThreeChannels(
                 qEvs, totRows,
                 autotune: opts.Autotune,
@@ -278,7 +282,7 @@ public sealed class ConversionPipeline
                 stereoStage: opts.StereoStage,
                 layering: opts.Layering,
                 returnSounding: true,
-                autotuneHook: _autotuneHook);
+                autotuneHook: effectiveAutotuneHook);
 
             var soundingQ = (alloc.SoundingEvents ?? [])
                 .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
@@ -548,6 +552,8 @@ public sealed class ConversionPipeline
 
         if (numSids >= 2)
         {
+            if (commit)
+                File.WriteAllBytes(sngPath, sngBytes);
             var resDual = DualSid.RelocateDualSid(
                 sngBytes, sngPath, sidPath,
                 sidModel: sidModel, multispeed: multispeed, numSids: numSids, sid2Addr: sid2Addr,

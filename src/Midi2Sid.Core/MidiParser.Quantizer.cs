@@ -13,7 +13,7 @@ public static partial class MidiParser
         bool? isFloatGrid = null)
     {
         bool floatGrid = isFloatGrid ?? (Math.Abs(grid - Math.Truncate(grid)) > 1e-9);
-        int intGrid = Math.Max(1, PyMath.RoundToInt(grid));
+        int intGrid = Math.Max(1, MusicMath.RoundToInt(grid));
 
         double msQ = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
         double effFps = GmPrograms.PalFps * msQ;
@@ -51,8 +51,8 @@ public static partial class MidiParser
             {
                 if (n.StartTick < minStk) minStk = n.StartTick;
                 int rem = floatGrid
-                    ? PyMath.RoundToInt(ModDouble(n.StartTick, grid))
-                    : PyMath.Mod(n.StartTick, intGrid);
+                    ? MusicMath.RoundToInt(ModDouble(n.StartTick, grid))
+                    : MusicMath.Mod(n.StartTick, intGrid);
                 if (!counts.TryGetValue(rem, out int c))
                     insertionOrder.Add(rem);
                 counts[rem] = c + 1;
@@ -74,7 +74,7 @@ public static partial class MidiParser
         if (trackModes.Count > 0)
         {
             var bestBase = trackModes
-                .OrderByDescending(x => PyMath.Round(x.Ratio, 1))
+                .OrderByDescending(x => MusicMath.Round(x.Ratio, 1))
                 .ThenBy(x => x.Ti)
                 .First();
             baseRem = bestBase.ModeRem;
@@ -91,7 +91,7 @@ public static partial class MidiParser
         }
         else
         {
-            minT = rawMin - PyMath.Mod(rawMin - baseRem, intGrid);
+            minT = rawMin - MusicMath.Mod(rawMin - baseRem, intGrid);
             if (minT > rawMin)
                 minT -= intGrid;
         }
@@ -124,7 +124,7 @@ public static partial class MidiParser
             {
                 double modVal = floatGrid
                     ? ModDouble(n.StartTick - baseRem, grid)
-                    : PyMath.Mod(n.StartTick - baseRem, intGrid);
+                    : MusicMath.Mod(n.StartTick - baseRem, intGrid);
                 double ang = twoPi * (modVal / grid);
                 sumCos += Math.Cos(ang);
                 sumSin += Math.Sin(ang);
@@ -457,8 +457,8 @@ public static partial class MidiParser
                     int tusRoll = GetTempoUsAt(beatStk);
                     double avgDtTicks = (topEv.RawStk - beatStk) / (rollGrp.Count - 1);
                     double avgStepFrames = (avgDtTicks / Math.Max(1, division)) * (tusRoll / 1000000.0) * effFps;
-                    int maxRollF = Math.Max(2, Math.Min(16, PyMath.RoundToInt(0.030 * effFps)));
-                    int rollStepF = Math.Max(1, Math.Min(maxRollF, PyMath.RoundToInt(avgStepFrames)));
+                    int maxRollF = Math.Max(2, Math.Min(16, MusicMath.RoundToInt(0.030 * effFps)));
+                    int rollStepF = Math.Max(1, Math.Min(maxRollF, MusicMath.RoundToInt(avgStepFrames)));
                     double halfGrid = floatGrid ? grid / 2.0 : intGrid / 2;
                     bool sharedEnd = rollGrp.Take(rollGrp.Count - 1).All(e => Math.Abs(e.RawEnd - topEv.RawEnd) <= Math.Max(35.0, halfGrid));
                     int maxR1 = rollGrp.Max(e => e.R1);
@@ -515,9 +515,9 @@ public static partial class MidiParser
                         else
                         {
                             int newR0 = prevEv.R0 + 1;
-                            int curOrigR0 = PyMath.RoundToInt((curEv.RawStk - minT) / grid);
+                            int curOrigR0 = MusicMath.RoundToInt((curEv.RawStk - minT) / grid);
                             int nextOrigR0 = j < alignedNotes.Count
-                                ? PyMath.RoundToInt((alignedNotes[j].RawStk - minT) / grid)
+                                ? MusicMath.RoundToInt((alignedNotes[j].RawStk - minT) / grid)
                                 : (newR0 + 1);
                             if (newR0 <= curOrigR0 + 1 && nextOrigR0 > newR0)
                             {

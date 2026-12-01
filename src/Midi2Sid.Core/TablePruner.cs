@@ -253,7 +253,7 @@ public static class TablePruner
                 }
             }
         }
-        int minTempoTicks = tempoVals.Count > 0 ? tempoVals.Min() : Math.Max(3, PyMath.RoundToInt(6.0 * msScaleGt));
+        int minTempoTicks = tempoVals.Count > 0 ? tempoVals.Min() : Math.Max(3, MusicMath.RoundToInt(6.0 * msScaleGt));
         int maxLegalGt = Math.Max(1, minTempoTicks - 1);
         var (physHrGt, _) = ComputePhysicalGatetimers(multispeed);
         int hrGtTicks = Math.Max(1, Math.Min(physHrGt, maxLegalGt));
@@ -485,7 +485,7 @@ public static class TablePruner
 
             if (msScaleGt > 1.0)
             {
-                int stepWtF = Math.Max(2, PyMath.RoundToInt(msScaleGt));
+                int stepWtF = Math.Max(2, MusicMath.RoundToInt(msScaleGt));
                 var wtLW = new List<byte>(wtL);
                 var wtRW = new List<byte>(wtR);
                 var scaledWpCache = new Dictionary<int, int>();

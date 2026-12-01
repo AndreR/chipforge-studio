@@ -128,6 +128,19 @@ public static unsafe partial class NativeDsp
         float brightness,
         float* outLosses);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_render_sf2_probe(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int* progs,
+        nuint numProgs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte isPerc,
+        float* outBuf,
+        nuint outLen);
+
     public static bool IsAvailable()
     {
         try

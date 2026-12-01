@@ -68,7 +68,7 @@ public static class SidTables
             var rawRows = new List<(int W, int R)>(rows);
             if (scaleMs && msScale > 1.0 && loopOffset is null && rawRows.Count >= 2)
             {
-                int stepWtF = Math.Max(2, PyMath.RoundToInt(msScale));
+                int stepWtF = Math.Max(2, MusicMath.RoundToInt(msScale));
                 var expRows = new List<(int W, int R)>(rawRows.Count * 2);
                 for (int jW = 0; jW < rawRows.Count; jW++)
                 {
@@ -133,10 +133,10 @@ public static class SidTables
                 if (msScale != 1.0 && lb is >= 0x01 and < 0x80)
                 {
                     int sd = rb >= 128 ? rb - 256 : rb;
-                    lb = (byte)Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(lb * msScale)));
+                    lb = (byte)Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(lb * msScale)));
                     if (sd != 0)
                     {
-                        int newMag = Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(Math.Abs(sd) / msScale)));
+                        int newMag = Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(Math.Abs(sd) / msScale)));
                         rb = (byte)((sd > 0 ? newMag : -newMag) & 0xFF);
                     }
                 }
@@ -181,21 +181,21 @@ public static class SidTables
                     int sd = rb >= 128 ? rb - 256 : rb;
                     if (sd == 0)
                     {
-                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(lb * msScale))), 0));
+                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(lb * msScale))), 0));
                     }
                     else if (msScale < 1.0)
                     {
-                        int newMag = Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(Math.Abs(sd) / msScale)));
-                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(lb * msScale))), (byte)((sd > 0 ? newMag : -newMag) & 0xFF)));
+                        int newMag = Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(Math.Abs(sd) / msScale)));
+                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(lb * msScale))), (byte)((sd > 0 ? newMag : -newMag) & 0xFF)));
                     }
                     else if (Math.Abs(sd) >= msScale)
                     {
-                        int newMag = Math.Max(1, PyMath.RoundToInt(Math.Abs(sd) / msScale));
-                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(lb * msScale))), (byte)((sd > 0 ? newMag : -newMag) & 0xFF)));
+                        int newMag = Math.Max(1, MusicMath.RoundToInt(Math.Abs(sd) / msScale));
+                        norm.Add(((byte)Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(lb * msScale))), (byte)((sd > 0 ? newMag : -newMag) & 0xFF)));
                     }
                     else
                     {
-                        byte holdTicks = (byte)Math.Max(1, Math.Min(0x7F, PyMath.RoundToInt(lb * (msScale - 1.0))));
+                        byte holdTicks = (byte)Math.Max(1, Math.Min(0x7F, MusicMath.RoundToInt(lb * (msScale - 1.0))));
                         norm.Add((lb, rb));
                         norm.Add((holdTicks, 0x00));
                     }
@@ -243,11 +243,11 @@ public static class SidTables
             return ptr;
         }
 
-        int shiftAdd = msScale > 1.0 ? PyMath.RoundToInt(Math.Log2(msScale)) : 0;
+        int shiftAdd = msScale > 1.0 ? MusicMath.RoundToInt(Math.Log2(msScale)) : 0;
 
         int AddVibSt(int cmpEven, int shiftB)
         {
-            int scaledCmp = Math.Max(2, Math.Min(0x7E, PyMath.RoundToInt(cmpEven * msScale) & 0xFE));
+            int scaledCmp = Math.Max(2, Math.Min(0x7E, MusicMath.RoundToInt(cmpEven * msScale) & 0xFE));
             int scaledShift = Math.Min(7, shiftB + shiftAdd);
             return AddSt(0x80 | scaledCmp, scaledShift);
         }
@@ -510,13 +510,13 @@ public static class SidTables
                 insD.FtPtr = 0;
 
             if (msScale != 1.0 && insD.VibDelay > 0)
-                insD.VibDelay = (byte)Math.Max(1, Math.Min(255, PyMath.RoundToInt(insD.VibDelay * msScale)));
+                insD.VibDelay = (byte)Math.Max(1, Math.Min(255, MusicMath.RoundToInt(insD.VibDelay * msScale)));
         }
 
         // Authentic Ensemble-Matched Strum & Consort Chords (72..N)
         var chordInstMap = new Dictionary<string, int>(StringComparer.Ordinal);
-        int defChordStepF = Math.Max(2, Math.Min(64, PyMath.RoundToInt(1.0 * msScale)));
-        int chordAttTicks = Math.Max(1, Math.Min(4, PyMath.RoundToInt(0.75 * msScale)));
+        int defChordStepF = Math.Max(2, Math.Min(64, MusicMath.RoundToInt(1.0 * msScale)));
+        int chordAttTicks = Math.Max(1, Math.Min(4, MusicMath.RoundToInt(0.75 * msScale)));
 
         static void EmitHoldTicks(List<(int W, int R)> rowsList, int holdW, int nTicks)
         {
@@ -578,7 +578,7 @@ public static class SidTables
                 ad = 0x19; sr = 0xD6;
                 pulsePtr = ptConsort;
                 speedPtr = stVibFlute;
-                vibdelay = (byte)Math.Min(0xFF, Math.Max(1, PyMath.RoundToInt(0x14 * msScale)));
+                vibdelay = (byte)Math.Min(0xFF, Math.Max(1, MusicMath.RoundToInt(0x14 * msScale)));
                 name = $"Blaeser 0+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
                 AppendChordStep(rows, 0x51, 0x41, d0, stepF);
                 if (d2 is { } d2v2)
@@ -598,7 +598,7 @@ public static class SidTables
                 ad = 0x24; sr = 0xBA;
                 pulsePtr = ptStreicher;
                 speedPtr = stVibBowed;
-                vibdelay = (byte)Math.Min(0xFF, Math.Max(1, PyMath.RoundToInt(0x10 * msScale)));
+                vibdelay = (byte)Math.Min(0xFF, Math.Max(1, MusicMath.RoundToInt(0x10 * msScale)));
                 name = $"Streicher 0+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
                 AppendChordStep(rows, 0x51, 0x21, d0, stepF);
                 if (d2 is { } d2v2)

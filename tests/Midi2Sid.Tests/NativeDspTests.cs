@@ -106,4 +106,51 @@ public class NativeDspTests
             }
         }
     }
+
+    [Fact]
+    public unsafe void RenderSf2Probe_FallbackProducesAudibleSignal()
+    {
+        float[] buf = new float[16000];
+        int[] progs = [40];
+        fixed (int* pProgs = progs)
+        fixed (float* pBuf = buf)
+        {
+            nuint n = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, (nuint)progs.Length, 60, 0.25f, 0.45f, 22050, 0, pBuf, (nuint)buf.Length);
+            Assert.True(n > 5000);
+            Assert.True(buf.Take((int)n).Max(Math.Abs) > 0.05f);
+
+            nuint np = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, 0, 36, 0.14f, 0.30f, 22050, 1, pBuf, (nuint)buf.Length);
+            Assert.True(np > 3000);
+            Assert.True(buf.Take((int)np).Max(Math.Abs) > 0.05f);
+        }
+    }
+
+    [Fact]
+    public void RustAutotuneHook_OptimizesInstrumentsAndFilters()
+    {
+        var buildRes = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        var events = new List<QuantizedEvent>
+        {
+            new() { R0 = 0, R1 = 8, Pitch = 60, Prog = 40, Dyn = 0.85, Progs = [40] },
+            new() { R0 = 8, R1 = 16, Pitch = 64, Prog = 40, Dyn = 0.85, Progs = [40] },
+            new() { R0 = 16, R1 = 24, Pitch = 48, Prog = 42, Dyn = 0.80, Progs = [42] },
+        };
+        var percEvents = new List<QuantizedEvent>
+        {
+            new() { R0 = 0, R1 = 2, Pitch = 36, Prog = 128, Dyn = 1.0, RawDrumNote = 36, Progs = [128] },
+        };
+
+        var req = new AutotuneRequest(
+            events, buildRes.Instruments, buildRes.Tables, buildRes.FxPtrs,
+            new Dictionary<string, LoudnessProfileEntry>(), 0.08, "8580", 16, 1, 0.0, "auto",
+            new HashSet<int>(), percEvents, 1, ["8580"], "orchestral", true, 4, null, false);
+
+        var hook = new RustAutotuneHook(soundFontPath: null, iterations: 30, seed: 1364);
+        var res = hook.AutotuneSongInstruments(req);
+
+        Assert.NotEmpty(res.Sections);
+        Assert.NotEmpty(res.InstMap);
+        Assert.NotNull(res.PercInstMap);
+        Assert.True(res.PercInstMap!.ContainsKey(36));
+    }
 }

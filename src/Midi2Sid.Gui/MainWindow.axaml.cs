@@ -160,7 +160,7 @@ public partial class MainWindow : Window
         NoMasterVolCheck.IsChecked = true;
         ScoreCheck.IsChecked = true;
         AccompanyModeCombo.SelectedIndex = 0;
-        AppendLog("[Preset] Applied: Kontor 1364 ROM (5120 B / No Master Vol)");
+        AppendLog("[Preset] Applied: C64 ROM Budget (5120 B / No Master Vol)");
     }
 
     // --- Input / Output Pickers ---

@@ -13,6 +13,7 @@ rayon = "1.10"
 realfft = "3.4"
 rand = { version = "0.8", features = ["small_rng"] }
 once_cell = "1.20"
+rustysynth = "1.3.8"
 
 [profile.release]
 opt-level = 3

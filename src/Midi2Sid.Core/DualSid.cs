@@ -16,10 +16,10 @@ public static class DualSid
     public const int DefaultSid3Address = 0xD440;
 
     /// <summary>Return physical SID chip index (0 for Ch 0..2, 1 for Ch 3..5, 2 for Ch 6..8).</summary>
-    public static int SidChipOf(int ch) => PyMath.FloorDiv(ch, VoicesPerSid);
+    public static int SidChipOf(int ch) => MusicMath.FloorDiv(ch, VoicesPerSid);
 
     /// <summary>Return chip-local voice index 0..2 for channel <paramref name="ch"/>.</summary>
-    public static int LocalVoiceOf(int ch) => PyMath.Mod(ch, VoicesPerSid);
+    public static int LocalVoiceOf(int ch) => MusicMath.Mod(ch, VoicesPerSid);
 
     /// <summary>Return the 3 channel indices belonging to physical SID chip <paramref name="chipIdx"/>.</summary>
     public static (int Ch0, int Ch1, int Ch2) ChipChannels(int chipIdx)
@@ -36,7 +36,7 @@ public static class DualSid
     {
         int chip = SidChipOf(ch);
         int localV = LocalVoiceOf(ch);
-        return chip * VoicesPerSid + PyMath.Mod(localV - 1, VoicesPerSid);
+        return chip * VoicesPerSid + MusicMath.Mod(localV - 1, VoicesPerSid);
     }
 
     /// <summary>Return the third (non-modulator) voice on the SAME physical SID chip as <paramref name="ch"/>.</summary>
@@ -44,7 +44,7 @@ public static class DualSid
     {
         int chip = SidChipOf(ch);
         int localV = LocalVoiceOf(ch);
-        return chip * VoicesPerSid + PyMath.Mod(localV + 1, VoicesPerSid);
+        return chip * VoicesPerSid + MusicMath.Mod(localV + 1, VoicesPerSid);
     }
 
     /// <summary>
@@ -63,22 +63,21 @@ public static class DualSid
         return (byte)((addr >> 4) & 0xFF);
     }
 
-    /// <summary>Locate GTUltra's multi-SID <c>gt2reloc.exe</c> relocator binary.</summary>
+    /// <summary>Locate GTUltra's multi-SID <c>gt2reloc</c> relocator binary via GTULTRA_RELOC or PATH.</summary>
     public static string? FindGtUltraReloc()
     {
         string? envP = Environment.GetEnvironmentVariable("GTULTRA_RELOC");
         if (!string.IsNullOrEmpty(envP) && File.Exists(envP))
             return envP;
 
-        string[] candidates =
-        [
-            @"C:\C64\GTUltra\gtultra-v1.5.8-windows-x86_64\gt2reloc.exe",
-            @"C:\C64\GTUltra\gt2reloc.exe",
-        ];
-        foreach (string c in candidates)
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        char sep = OperatingSystem.IsWindows() ? ';' : ':';
+        string exeName = OperatingSystem.IsWindows() ? "gt2reloc.exe" : "gt2reloc";
+        foreach (string dir in pathEnv.Split(sep, StringSplitOptions.RemoveEmptyEntries))
         {
-            if (File.Exists(c))
-                return c;
+            string cand = Path.Combine(dir.Trim(), exeName);
+            if (File.Exists(cand))
+                return cand;
         }
         return null;
     }
@@ -135,7 +134,7 @@ public static class DualSid
     /// </summary>
     public static string[] ResolveSidModels(string? sidModel = "8580", int numSids = 1, IEnumerable<string>? sidModels = null)
     {
-        int n = PyMath.Clamp(numSids, 1, MaxSids);
+        int n = MusicMath.Clamp(numSids, 1, MaxSids);
         string @base = string.IsNullOrWhiteSpace(sidModel) ? "8580" : sidModel.Trim();
         if (@base is not ("6581" or "8580"))
             throw new ArgumentException($"Unsupported SID model '{@base}' (expected '6581' or '8580').", nameof(sidModel));
@@ -589,7 +588,7 @@ public static class DualSid
         if (bassTrks.Count >= 2)
         {
             var rankedBass = bassTrks.Keys
-                .OrderBy(t => PyMath.Round(bassTrks[t].Average(e => e.Pitch), 1))
+                .OrderBy(t => MusicMath.Round(bassTrks[t].Average(e => e.Pitch), 1))
                 .ThenByDescending(t => bassTrks[t].Count)
                 .ToList();
 
