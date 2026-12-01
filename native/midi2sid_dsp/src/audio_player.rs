@@ -311,7 +311,7 @@ fn ensure_audio_thread_started() -> bool {
         let mut xfade_rem = 0_usize;
         let mut xfade_from_l = 0.0_f32;
         let mut xfade_from_r = 0.0_f32;
-        let xfade_len = ((0.004 * device_sr as f32).round() as usize).max(16);
+        let xfade_len = ((0.012 * device_sr as f32).round() as usize).max(32);
         let ramp_up = 1.0_f32 / (0.003 * device_sr as f32).max(1.0);
         let ramp_down = 1.0_f32 / (0.018 * device_sr as f32).max(1.0);
 
@@ -381,6 +381,11 @@ fn ensure_audio_thread_started() -> bool {
                 for frame in data.chunks_mut(out_ch) {
                     let p0 = frac_cursor as usize;
                     if has_loop && p0 >= l_end {
+                        if env_gain > 0.05 {
+                            xfade_rem = xfade_len;
+                            xfade_from_l = last_l;
+                            xfade_from_r = last_r;
+                        }
                         frac_cursor = l_start as f64;
                     }
                     let idx0 = frac_cursor as usize;
