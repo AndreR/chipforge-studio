@@ -46,19 +46,32 @@ public sealed class PianoKeyboardControl : Control
         Cursor = new Cursor(StandardCursorType.Hand);
     }
 
-    public void HighlightMidi(int midi)
+    public void HighlightMidi(int midi, bool autoClear = true)
     {
         _activeMidi = midi;
         InvalidateVisual();
         _flashTimer?.Stop();
-        _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-        _flashTimer.Tick += (_, _) =>
+        if (autoClear)
+        {
+            _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+            _flashTimer.Tick += (_, _) =>
+            {
+                _flashTimer?.Stop();
+                _activeMidi = null;
+                InvalidateVisual();
+            };
+            _flashTimer.Start();
+        }
+    }
+
+    public void ClearHighlight(int? midi = null)
+    {
+        if (midi is null || _activeMidi == midi)
         {
             _flashTimer?.Stop();
             _activeMidi = null;
             InvalidateVisual();
-        };
-        _flashTimer.Start();
+        }
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -89,10 +102,16 @@ public sealed class PianoKeyboardControl : Control
             return;
         if (HitTestMidi(e.GetPosition(this)) is int midi)
         {
-            HighlightMidi(midi);
+            HighlightMidi(midi, autoClear: false);
             NoteTriggered?.Invoke(midi);
             e.Handled = true;
         }
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        ClearHighlight();
     }
 
     private int? HitTestMidi(Point pt)

@@ -300,12 +300,34 @@ fn ensure_audio_thread_started() -> bool {
         let ctrl_cb = Arc::clone(&ctrl);
         let mut frac_cursor = 0.0_f64;
         let mut last_seen_frame = usize::MAX;
+        let mut env_gain = 0.0_f32;
+        let mut last_l = 0.0_f32;
+        let mut last_r = 0.0_f32;
+        let ramp_up = 1.0_f32 / (0.003 * device_sr as f32).max(1.0);
+        let ramp_down = 1.0_f32 / (0.006 * device_sr as f32).max(1.0);
 
         let stream = match device.build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                if !ctrl_cb.is_playing.load(Ordering::Relaxed) {
-                    data.fill(0.0);
+                let want_play = ctrl_cb.is_playing.load(Ordering::Relaxed);
+                if !want_play {
+                    if env_gain <= 1e-5 {
+                        data.fill(0.0);
+                        env_gain = 0.0;
+                        last_l = 0.0;
+                        last_r = 0.0;
+                        return;
+                    }
+                    for frame in data.chunks_mut(out_ch) {
+                        env_gain = (env_gain - ramp_down).max(0.0);
+                        frame[0] = last_l * env_gain;
+                        if out_ch > 1 {
+                            frame[1] = last_r * env_gain;
+                        }
+                        for c in 2..out_ch {
+                            frame[c] = 0.0;
+                        }
+                    }
                     return;
                 }
                 let (samples, total_frames, buf_sr) = match ctrl_cb.buffer.lock() {
@@ -317,6 +339,7 @@ fn ensure_audio_thread_started() -> bool {
                 };
                 if total_frames == 0 || samples.is_empty() {
                     data.fill(0.0);
+                    env_gain = 0.0;
                     ctrl_cb.is_playing.store(false, Ordering::Relaxed);
                     return;
                 }
@@ -347,17 +370,31 @@ fn ensure_audio_thread_started() -> bool {
                         let r1 = samples.get(idx1 * 2 + 1).copied().unwrap_or(r0);
                         let l = l0 + (l1 - l0) * t;
                         let r = r0 + (r1 - r0) * t;
-                        frame[0] = l;
+                        env_gain = (env_gain + ramp_up).min(1.0);
+                        last_l = l;
+                        last_r = r;
+                        frame[0] = l * env_gain;
                         if out_ch > 1 {
-                            frame[1] = r;
+                            frame[1] = r * env_gain;
                         }
                         for c in 2..out_ch {
                             frame[c] = 0.0;
                         }
                         frac_cursor += step;
                     } else {
-                        frame.fill(0.0);
-                        ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                        env_gain = (env_gain - ramp_down).max(0.0);
+                        frame[0] = last_l * env_gain;
+                        if out_ch > 1 {
+                            frame[1] = last_r * env_gain;
+                        }
+                        for c in 2..out_ch {
+                            frame[c] = 0.0;
+                        }
+                        if env_gain <= 1e-5 {
+                            last_l = 0.0;
+                            last_r = 0.0;
+                            ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                        }
                     }
                 }
                 let next_pos = (frac_cursor as usize).min(total_frames);
@@ -378,8 +415,44 @@ fn ensure_audio_thread_started() -> bool {
     true
 }
 
-pub fn load_pcm_buffer(pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
+pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     let total_frames = pcm_stereo.len() / 2;
+    if total_frames > 0 {
+        // 1-pole DC blocker (~10 Hz) eliminates SID/filter DC step pops
+        let r_dc = 0.9985_f32;
+        let mut x1_l = 0.0_f32;
+        let mut y1_l = 0.0_f32;
+        let mut x1_r = 0.0_f32;
+        let mut y1_r = 0.0_f32;
+        for f in 0..total_frames {
+            let xl = pcm_stereo[f * 2];
+            let yl = xl - x1_l + r_dc * y1_l;
+            x1_l = xl;
+            y1_l = yl;
+            pcm_stereo[f * 2] = yl.clamp(-1.0, 1.0);
+
+            let xr = pcm_stereo[f * 2 + 1];
+            let yr = xr - x1_r + r_dc * y1_r;
+            x1_r = xr;
+            y1_r = yr;
+            pcm_stereo[f * 2 + 1] = yr.clamp(-1.0, 1.0);
+        }
+
+        // Micro fade-in (5 ms) & fade-out (10 ms) so buffer edges always meet zero cleanly
+        let fade_in = ((sample_rate as f32 * 0.005) as usize).min(total_frames / 4);
+        for f in 0..fade_in {
+            let g = f as f32 / fade_in.max(1) as f32;
+            pcm_stereo[f * 2] *= g;
+            pcm_stereo[f * 2 + 1] *= g;
+        }
+        let fade_out = ((sample_rate as f32 * 0.010) as usize).min(total_frames / 4);
+        for k in 0..fade_out {
+            let idx = total_frames - 1 - k;
+            let g = k as f32 / fade_out.max(1) as f32;
+            pcm_stereo[idx * 2] *= g;
+            pcm_stereo[idx * 2 + 1] *= g;
+        }
+    }
     PLAYER.is_playing.store(false, Ordering::SeqCst);
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     if let Ok(mut g) = PLAYER.buffer.lock() {

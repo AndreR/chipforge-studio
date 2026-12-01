@@ -75,6 +75,7 @@ public partial class AdvancedStudioWindow : Window
     private int? _playingTrackIndex;
     private InstrumentDef? _selectedSidInst;
     private int _selectedStropheIndex;
+    private readonly HashSet<PhysicalKey> _heldPianoKeys = [];
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
@@ -102,7 +103,8 @@ public partial class AdvancedStudioWindow : Window
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DropEvent, OnDrop);
         AddHandler(KeyDownEvent, OnStudioKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        PianoKeyboard.NoteTriggered += pitch => AuditionSelectedInst(pitch);
+        AddHandler(KeyUpEvent, OnStudioKeyUp, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        PianoKeyboard.NoteTriggered += pitch => AuditionSelectedInst(pitch, 1.6f);
         _baseOptions = baseOptions;
         _strophes = initialStrophes;
         _trackSummaries = [];
@@ -1848,18 +1850,32 @@ public partial class AdvancedStudioWindow : Window
 
         if (semitoneOffset is int off)
         {
+            if (!_heldPianoKeys.Add(e.PhysicalKey))
+            {
+                e.Handled = true; // Ignore OS key-repeat so held notes don't stutter/cut off
+                return;
+            }
             int midi = PianoKeyboard.BaseMidi + off;
-            PianoKeyboard.HighlightMidi(midi);
-            AuditionSelectedInst(midi);
+            PianoKeyboard.HighlightMidi(midi, autoClear: false);
+            AuditionSelectedInst(midi, 1.6f);
             e.Handled = true;
         }
     }
 
-    private void AuditionSelectedInst(int pitch)
+    private void OnStudioKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (_heldPianoKeys.Remove(e.PhysicalKey))
+        {
+            PianoKeyboard.ClearHighlight();
+            e.Handled = true;
+        }
+    }
+
+    private void AuditionSelectedInst(int pitch, float gateSec = 1.6f)
     {
         if (_selectedSidInst is null) return;
         bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;
-        PreviewAudioService.AuditionSidInstrument(_selectedSidInst, pitch, is6581, _baseOptions.Multispeed);
+        PreviewAudioService.AuditionSidInstrument(_selectedSidInst, pitch, is6581, _baseOptions.Multispeed, gateSec);
     }
 
     private static string DescribeWave(byte w)

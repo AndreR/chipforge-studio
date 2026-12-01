@@ -363,22 +363,23 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1)
+    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1, float gateSec = 0.65f)
     {
         var tables = _lastTables ?? new SongTables();
         var genome = BuildGenomeFromInstrument(ins, tables, 12);
         var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+        float clampedGate = Math.Clamp(gateSec, 0.15f, 3.0f);
         var note = new NativeSidPreviewNote
         {
             StartSec = 0.0f,
-            DurSec = 0.45f,
+            DurSec = clampedGate,
             Pitch = Math.Clamp(pitch, 24, 96),
             DynVal = 0.95f,
             Genome = genome,
             Filter = hasFilt ? custFilt : default,
             HasFilter = hasFilt ? (byte)1 : (byte)0,
         };
-        LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, genome.WtWave[0], 0)];
+        LastPreviewTimeline = [new PreviewNoteEvent(0.0, clampedGate, 0, note.Pitch, genome.WtWave[0], 0)];
         NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
         NativeDsp.midi2sid_audio_play();
     }

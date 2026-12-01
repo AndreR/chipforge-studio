@@ -163,10 +163,10 @@
                     </DockPanel>
 
                     <!-- Interactive 2-Octave Piano Keyboard (+ PC Keyboard Control) -->
-                    <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="6,5">
-                      <StackPanel Spacing="3">
-                        <local:PianoKeyboardControl x:Name="PianoKeyboard" Height="64" />
-                        <TextBlock Text="Tastatur: Y S X D C V G B H N J M (untere Oktave)  ·  Q 2 W 3 E R 5 T 6 Z 7 U I (obere Oktave)" FontSize="10" Foreground="{DynamicResource MutedTextBrush}" HorizontalAlignment="Center" />
+                    <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8,7">
+                      <StackPanel Spacing="5">
+                        <local:PianoKeyboardControl x:Name="PianoKeyboard" Height="88" />
+                        <TextBlock Text="Tastatur: Y S X D C V G B H N J M (untere Oktave)  ·  Q 2 W 3 E R 5 T 6 Z 7 U I (obere Oktave)" FontSize="10.5" Foreground="{DynamicResource MutedTextBrush}" HorizontalAlignment="Center" />
                       </StackPanel>
                     </Border>
 
