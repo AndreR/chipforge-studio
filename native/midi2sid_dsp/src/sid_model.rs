@@ -197,6 +197,14 @@ pub fn midi_pitch_to_hz(midi_pitch: i32) -> f64 {
 }
 
 #[inline]
+pub fn is_nohr_lfsr_safe(ad: u8, sr: u8) -> bool {
+    let a = (ad >> 4) & 0x0F;
+    let d = ad & 0x0F;
+    let r = sr & 0x0F;
+    d <= r && r <= a
+}
+
+#[inline]
 pub fn compute_physical_gatetimers(multispeed: i32) -> (u8, u8) {
     let ms = multispeed.max(0);
     let fps = PAL_FPS * if ms == 0 { 0.5 } else { ms.max(1) as f64 };
@@ -749,13 +757,21 @@ impl FastGt2SidRenderer {
         ad_byte: u8,
         n_samples: usize,
     ) -> Vec<f32> {
+        let frame_ad = vec![ad_byte; frame_ctrl.len()];
+        self.simulate_sid_adsr_frames(frame_ctrl, frame_sr, &frame_ad, n_samples)
+    }
+
+    fn simulate_sid_adsr_frames(
+        &self,
+        frame_ctrl: &[u8],
+        frame_sr: &[u8],
+        frame_ad: &[u8],
+        n_samples: usize,
+    ) -> Vec<f32> {
         let n_frames = frame_ctrl.len();
         let sub_per_frame = ((20.0 * PAL_FPS / self.eff_fps.max(1.0)).round() as usize).max(4);
         let n_steps = n_frames * sub_per_frame;
         let cycles_per_step = 985248.4 / (self.eff_fps * (sub_per_frame as f64));
-
-        let att_period = SID_RATE_PERIODS[((ad_byte >> 4) & 0x0F) as usize];
-        let dec_period = SID_RATE_PERIODS[(ad_byte & 0x0F) as usize];
 
         let mut env_coarse = vec![0.0f32; n_steps];
         let mut state = 2u8; // 0=Attack, 1=Decay/Sustain, 2=Release
@@ -765,6 +781,9 @@ impl FastGt2SidRenderer {
 
         for f in 0..n_frames {
             let gate = (frame_ctrl[f] & 0x01) != 0;
+            let ad_b = frame_ad[f];
+            let att_period = SID_RATE_PERIODS[((ad_b >> 4) & 0x0F) as usize];
+            let dec_period = SID_RATE_PERIODS[(ad_b & 0x0F) as usize];
             let sr_b = frame_sr[f];
             let sus_level = (((sr_b >> 4) & 0x0F) as f64) * 17.0;
             let rel_period = SID_RATE_PERIODS[(sr_b & 0x0F) as usize];
@@ -1292,6 +1311,331 @@ impl FastGt2SidRenderer {
             }
         }
         out
+    }
+
+    /// Stateful single-voice channel synthesis across a sequence of
+    /// `(t_start, gate_sec, genome, midi_pitch, velocity_dyn)` events:
+    /// preserves continuous SID ADSR capacitor state across notes and applies
+    /// exact GT2 Hard-Restart vs No-HR transitions.
+    pub fn synthesize_channel_sequence_dry(
+        &self,
+        notes_seq: &[(f64, f64, &SidGenome, i32, f64)],
+        total_sec: f64,
+    ) -> Vec<f32> {
+        let n_samp_req = ((total_sec * (self.sr as f64)).round() as usize).max(1);
+        if notes_seq.is_empty() {
+            return vec![0.0f32; n_samp_req];
+        }
+
+        let spf = self.samples_per_frame;
+        let n_frames = ((n_samp_req as f64 / spf as f64).ceil() as usize).max(6);
+        let n_samples = n_frames * spf;
+
+        let mut sorted_notes = notes_seq.to_vec();
+        sorted_notes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        struct NoteWindow<'a> {
+            start_f: usize,
+            gate_off_f: usize,
+            hr_start_f: usize,
+            next_start_f: usize,
+            genome: &'a SidGenome,
+            midi_pitch: i32,
+            dyn_val: f64,
+        }
+
+        let hr_cap = ((0.034 * PAL_FPS * self.ms_scale).ceil() as usize).max(1);
+        let mut note_windows: Vec<NoteWindow<'_>> = Vec::with_capacity(sorted_notes.len());
+        for (idx, &(t_start, gate_sec, genome, midi_pitch, dyn_val)) in sorted_notes.iter().enumerate() {
+            let start_f = ((t_start * self.eff_fps).round() as isize).clamp(0, (n_frames - 1) as isize) as usize;
+            let raw_gt = genome.gatetimer;
+            let no_gateoff = (raw_gt & 0x40) != 0;
+            let raw_gate_f = ((gate_sec * self.eff_fps).round() as usize).max(2);
+            let (next_start_f, hr_start_f) = if idx + 1 < sorted_notes.len() {
+                let nsf = ((sorted_notes[idx + 1].0 * self.eff_fps).round() as isize)
+                    .clamp((start_f + 1) as isize, n_frames as isize) as usize;
+                let next_gt = sorted_notes[idx + 1].2.gatetimer;
+                let next_hr_len = if (next_gt & 0x40) != 0 {
+                    0usize
+                } else {
+                    hr_cap
+                };
+                let hrsf = nsf.saturating_sub(next_hr_len.max(1)).max(start_f + 1);
+                (nsf, hrsf)
+            } else {
+                (n_frames, n_frames)
+            };
+            let gate_off_f = if no_gateoff {
+                next_start_f.min(start_f + raw_gate_f)
+            } else {
+                hr_start_f.min((start_f + raw_gate_f).saturating_sub(hr_cap).max(start_f + 1))
+            };
+            note_windows.push(NoteWindow {
+                start_f,
+                gate_off_f,
+                hr_start_f,
+                next_start_f,
+                genome,
+                midi_pitch,
+                dyn_val,
+            });
+        }
+
+        let mut frame_ctrl = vec![0u8; n_frames];
+        let mut frame_hz = vec![220.0f32; n_frames];
+        let mut frame_pw = vec![0.5f32; n_frames];
+        let mut frame_ad = vec![0u8; n_frames];
+        let mut frame_sr = vec![0u8; n_frames];
+
+        let mut win_idx = 0usize;
+        let mut cur_win: Option<&NoteWindow<'_>> = None;
+        let mut c_rm_ratio = 1.498f64;
+        let mut c_wave: u8 = 0x11;
+        let mut c_gate: u8 = 0xFE;
+        let mut c_freq: i32 = gt2_note_to_freq_word(48) as i32;
+        let mut c_pulse: i32 = 0x0800;
+        let mut c_ad: u8 = 0x00;
+        let mut c_sr: u8 = 0x00;
+        let mut c_note: i32 = 48;
+        let mut c_lastnote: i32 = 48;
+        let mut c_pulsetime: u8 = 0;
+        let mut c_pt_ptr: usize = 0;
+        let mut c_wt_ptr: usize = 0;
+        let mut c_wavetime: u8 = 0;
+        let mut c_vibdelay: u8 = 0;
+        let mut vib_cmp: u8 = 4;
+        let mut vib_shift: u8 = 4;
+        let mut c_has_stbl = false;
+        let mut c_vibtime: u8 = 0;
+        let mut c_porta_speed: i32 = 0;
+        let mut wt_len: usize = 0;
+        let mut wt_wave = [0u8; 16];
+        let mut wt_note = [0u8; 16];
+        let mut wt_loop: Option<usize> = None;
+        let mut pt_l: Vec<u8> = Vec::new();
+        let mut pt_r: Vec<u8> = Vec::new();
+        let mut run_pulse_exec = false;
+
+        for f in 0..n_frames {
+            while win_idx < note_windows.len() && f >= note_windows[win_idx].next_start_f {
+                win_idx += 1;
+            }
+            if win_idx < note_windows.len() && f >= note_windows[win_idx].start_f {
+                let nw = &note_windows[win_idx];
+                if f == nw.start_f {
+                    cur_win = Some(nw);
+                    let genome = nw.genome;
+                    wt_len = (genome.wt_len as usize).min(16);
+                    wt_wave = genome.wt_wave;
+                    wt_note = genome.wt_note;
+                    wt_loop = if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
+                        Some(genome.wt_loop as usize)
+                    } else {
+                        None
+                    };
+                    c_note = (nw.midi_pitch - 12).clamp(0, 95);
+                    c_lastnote = c_note;
+                    c_freq = gt2_note_to_freq_word(c_note) as i32;
+                    c_pulse = (genome.pt_init & 0x0FFF) as i32;
+                    c_pulsetime = 0;
+                    c_pt_ptr = 1;
+                    c_wt_ptr = 1;
+                    c_wavetime = 0;
+                    c_vibdelay = genome.vibdelay;
+                    vib_cmp = (genome.vib_cmp & 0xFE).max(2);
+                    vib_shift = genome.vib_shift.clamp(2, 7);
+                    c_has_stbl = c_vibdelay > 0 || genome.has_vib != 0;
+                    c_vibtime = 0;
+                    c_porta_speed = 0;
+                    let firstwave = genome.firstwave;
+                    let init_wt_wave = if wt_len > 0 && (0x10..0xF0).contains(&wt_wave[0]) {
+                        wt_wave[0]
+                    } else {
+                        0x41
+                    };
+                    c_wave = if firstwave >= 0xFE || firstwave == 0 {
+                        init_wt_wave
+                    } else {
+                        firstwave
+                    };
+                    c_gate = 0xFF;
+                    run_pulse_exec = genome_uses_pulse(genome)
+                        || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0);
+                    if run_pulse_exec {
+                        let (pl, pr) = self.build_temp_ptbl(genome);
+                        pt_l = pl;
+                        pt_r = pr;
+                    } else {
+                        pt_l.clear();
+                        pt_r.clear();
+                    }
+                    c_ad = genome.ad;
+                    c_rm_ratio = genome.ring_mod_ratio as f64;
+                    let base_s_idx = ((genome.sr >> 4) & 0x0F) as i32;
+                    let base_r_idx = genome.sr & 0x0F;
+                    let min_s_floor = if base_s_idx >= 2 { (base_s_idx / 2).clamp(1, 4) } else { 0 };
+                    let scaled_s_idx = ((base_s_idx as f64 * nw.dyn_val + 0.5).floor() as i32)
+                        .min(base_s_idx)
+                        .max(min_s_floor);
+                    c_sr = ((scaled_s_idx as u8) << 4) | base_r_idx;
+
+                    if firstwave >= 0xFE {
+                        c_gate = firstwave;
+                    } else {
+                        if firstwave > 0 {
+                            c_wave = firstwave;
+                        }
+                        frame_ctrl[f] = c_wave & c_gate;
+                        frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
+                            .clamp(20.0, self.sr as f64 * 0.45) as f32;
+                        frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+                        frame_ad[f] = c_ad;
+                        frame_sr[f] = c_sr;
+                        continue;
+                    }
+                }
+
+                if let Some(cw) = cur_win {
+                    if win_idx + 1 < note_windows.len() && f >= cw.hr_start_f && f < cw.next_start_f {
+                        let next_gt = note_windows[win_idx + 1].genome.gatetimer;
+                        c_gate = 0xFE;
+                        if (next_gt & 0xC0) == 0 {
+                            c_ad = 0x00;
+                            c_sr = 0x00;
+                        }
+                        frame_ctrl[f] = c_wave & c_gate;
+                        frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
+                            .clamp(20.0, self.sr as f64 * 0.45) as f32;
+                        frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+                        frame_ad[f] = c_ad;
+                        frame_sr[f] = c_sr;
+                        continue;
+                    }
+                    if f >= cw.gate_off_f {
+                        c_gate = 0xFE;
+                    }
+                }
+
+                let mut skip_tickn_effects = false;
+                if c_wt_ptr >= 1 && c_wt_ptr <= wt_len {
+                    let mut wave_b = wt_wave[c_wt_ptr - 1];
+                    let note_b = wt_note[c_wt_ptr - 1];
+                    if wave_b >= 0xF0 {
+                        let cmd_num = wave_b & 0x0F;
+                        if cmd_num == 0x01 {
+                            c_porta_speed = note_b as i32;
+                        } else if cmd_num == 0x02 {
+                            c_porta_speed = -(note_b as i32);
+                        } else if cmd_num == 0x06 {
+                            c_sr = note_b;
+                        }
+                        c_wt_ptr += 1;
+                        if c_wt_ptr > wt_len {
+                            c_wt_ptr = wt_loop.map_or(0, |l| l + 1);
+                        }
+                    } else {
+                        if wave_b > 0x0F {
+                            c_wave = if wave_b < 0xE0 { wave_b } else { wave_b & 0x0F };
+                        } else if c_wavetime != wave_b {
+                            c_wavetime = c_wavetime.wrapping_add(1);
+                            wave_b = 0xFF;
+                        }
+                        if wave_b != 0xFF {
+                            c_wavetime = 0;
+                            c_wt_ptr += 1;
+                            if c_wt_ptr > wt_len {
+                                c_wt_ptr = wt_loop.map_or(0, |l| l + 1);
+                            }
+                            if note_b != 0x80 {
+                                let eff_n = if note_b < 0x80 {
+                                    ((c_note + note_b as i32) & 0x7F).min(95)
+                                } else {
+                                    ((note_b as i32) & 0x7F).min(95)
+                                };
+                                c_freq = gt2_note_to_freq_word(eff_n) as i32;
+                                c_vibtime = 0;
+                                c_lastnote = eff_n;
+                                skip_tickn_effects = true;
+                            }
+                        }
+                    }
+                }
+
+                if !skip_tickn_effects {
+                    if c_porta_speed != 0 {
+                        c_freq = (c_freq + c_porta_speed).clamp(0, 0xFFFF);
+                    } else if c_has_stbl {
+                        if c_vibdelay > 0 {
+                            c_vibdelay -= 1;
+                        } else {
+                            let next_ln = (c_lastnote + 1).min(95);
+                            let speed = ((gt2_note_to_freq_word(next_ln) as i32
+                                - gt2_note_to_freq_word(c_lastnote) as i32)
+                                >> vib_shift) as i32;
+                            if c_vibtime < 0x80 && c_vibtime > vib_cmp {
+                                c_vibtime ^= 0xFF;
+                            }
+                            c_vibtime = c_vibtime.wrapping_add(0x02);
+                            if (c_vibtime & 0x01) != 0 {
+                                c_freq = (c_freq - speed).max(0);
+                            } else {
+                                c_freq = (c_freq + speed).min(0xFFFF);
+                            }
+                        }
+                    }
+                }
+
+                if run_pulse_exec && c_pt_ptr >= 1 && c_pt_ptr <= pt_l.len() {
+                    if pt_l[c_pt_ptr - 1] == 0xFF {
+                        c_pt_ptr = pt_r[c_pt_ptr - 1] as usize;
+                    }
+                    if c_pt_ptr >= 1 && c_pt_ptr <= pt_l.len() {
+                        if c_pulsetime == 0 {
+                            if pt_l[c_pt_ptr - 1] >= 0x80 {
+                                c_pulse = (((pt_l[c_pt_ptr - 1] & 0x0F) as i32) << 8)
+                                    | (pt_r[c_pt_ptr - 1] as i32);
+                                c_pt_ptr += 1;
+                            } else {
+                                c_pulsetime = pt_l[c_pt_ptr - 1];
+                            }
+                        }
+                        if c_pulsetime > 0 && c_pt_ptr >= 1 && c_pt_ptr <= pt_l.len() {
+                            let spd = pt_r[c_pt_ptr - 1] as i32;
+                            let delta = if spd < 0x80 { spd } else { spd - 0x100 };
+                            c_pulse = (c_pulse + delta) & 0xFFF;
+                            c_pulsetime -= 1;
+                            if c_pulsetime == 0 {
+                                c_pt_ptr += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            frame_ctrl[f] = c_wave & c_gate;
+            frame_hz[f] = ((c_freq as f64) * PAL_SID_FREQ_SCALE)
+                .clamp(20.0, self.sr as f64 * 0.45) as f32;
+            frame_pw[f] = (c_pulse & 0x0FFF) as f32 / 4096.0;
+            frame_ad[f] = c_ad;
+            frame_sr[f] = c_sr;
+        }
+
+        let osc_out = self.synthesize_oscillator_from_frames(
+            &frame_ctrl,
+            &frame_hz,
+            Some(&frame_pw),
+            n_samples,
+            spf,
+            1,
+            c_rm_ratio,
+        );
+        let env = self.simulate_sid_adsr_frames(&frame_ctrl, &frame_sr, &frame_ad, n_samples);
+        let mut dry_out = vec![0.0f32; n_samp_req];
+        let copy_n = n_samples.min(n_samp_req);
+        for i in 0..copy_n {
+            dry_out[i] = osc_out[i] * env[i];
+        }
+        dry_out
     }
 
     pub fn synthesize_genome(

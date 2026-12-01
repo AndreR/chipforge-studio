@@ -129,6 +129,34 @@ public static unsafe partial class NativeDsp
         float* outLosses);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_optimize_drum(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeSidGenome seedGenome,
+        uint iterations,
+        ulong taskSeed,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeSidGenome outBestGenome,
+        out float outInitLoss,
+        out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_refine_legato_retrigger(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        out NativeSidGenome outGenome);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint midi2sid_render_sf2_probe(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         int* progs,

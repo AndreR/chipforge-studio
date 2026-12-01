@@ -193,7 +193,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 return (ProgKey: pk, ShortOrLong: shortOrLong, FiltSig: FilterSig(fSpec));
             })
             .OrderByDescending(g => g.Count())
-            .Take(clusterBudget)
+            .Take(Math.Max(clusterBudget, 48))
             .ToList();
 
         var optimizedEntries = new List<OptimizedGroupEntry>();
@@ -240,10 +240,18 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
                 out var bestG))
             {
+                if (grp.Key.ShortOrLong == "long" && refWavs.Count > 0)
+                {
+                    bestG = RefineLegatoRetrigger(
+                        refWavs[0], samples[0], bestG, usedFilter,
+                        _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                }
+
                 var secIds = evList.Select(e => ResolveSectionId(e.R0)).Distinct().ToList();
                 optimizedEntries.Add(new OptimizedGroupEntry
                 {
                     ProgKey = grp.Key.ProgKey,
+                    Progs = progs,
                     ShortOrLong = grp.Key.ShortOrLong,
                     BaseProg = progs.Length > 0 ? (int?)progs[0] : null,
                     RefWavs = refWavs,
@@ -278,10 +286,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 {
                     byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
                     var curF1 = sectionFiltersByChip[ci].TryGetValue(secId, out var f1) ? f1 : defaultFilter;
+                    NativeFilterSpec? prevF = secId > 0 && sectionFiltersByChip[ci].TryGetValue(secId - 1, out var pf) ? pf : null;
                     var fineGrid = BuildFineFilterGrid(filterGrid, curF1);
                     var bestF2 = EvalBestFilter(
                         f2RefWavs, [.. f2Samples], [.. f2Genomes], fineGrid,
-                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness);
+                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness, prevF);
                     sectionFiltersByChip[ci][secId] = bestF2;
                 }
             }
@@ -368,7 +377,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // Post-optimization cross-section genome deduplication & instrument table commit
+        // Agglomerative clustering by acoustic GenomeDistance when groups exceed clusterBudget
+        if (optimizedEntries.Count > clusterBudget)
+            optimizedEntries = ClusterEntriesAgglomerative(optimizedEntries, clusterBudget);
+
+        // Post-optimization cross-section genome deduplication, per-note filter envelopes, RingMod & Dual-Voice layering
         var committedGenomes = new List<(NativeSidGenome Genome, int InstId)>();
         foreach (var entry in optimizedEntries)
         {
@@ -391,7 +404,59 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (finalId is { } idVal)
             {
                 if (mergedInstId is null)
+                {
                     committedGenomes.Add((entry.Genome, idVal));
+                    var instDef = instruments[idVal - 1];
+
+                    // Per-note filter envelope refinement when section filter is bypassed
+                    if (allowFilter && entry.FilterUsed.FiltEnabled == 0)
+                    {
+                        var perNoteFilt = RefinePerNoteFilterEnvelope(
+                            entry.RefWavs, entry.Samples, entry.Genome,
+                            _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                        if (perNoteFilt is { } pnf)
+                        {
+                            int ftPtr = AppendFilterSpec(tables, pnf);
+                            if (ftPtr > 0)
+                            {
+                                instDef.FtPtr = ftPtr;
+                                instDef.IsPerNoteFilter = true;
+                            }
+                        }
+                    }
+
+                    // RingMod Bell Variant evaluation
+                    bool isRmProg = entry.Progs.Any(p => GmPrograms.RingModBellProgs.Contains(p) || request.ExtraRingmodProgs.Contains(p));
+                    if (isRmProg)
+                    {
+                        instDef.AutotuneRmVariant = EvaluateRingmodVariant(
+                            entry.RefWavs, entry.Samples, entry.Genome, entry.FilterUsed,
+                            _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                    }
+
+                    // Dual-Voice Layer evaluation
+                    if (request.Layering && instruments.Count < Gt2Constants.MaxInstruments - 4)
+                    {
+                        float loss1v = EvalGenomeLoss(
+                            entry.RefWavs, entry.Samples, entry.Genome, entry.FilterUsed,
+                            _sampleRate, primaryIs6581, request.Multispeed, 1, (float)request.Brightness);
+                        float loss2v = EvalGenomeLoss(
+                            entry.RefWavs, entry.Samples, entry.Genome, entry.FilterUsed,
+                            _sampleRate, primaryIs6581, request.Multispeed, 2, (float)request.Brightness);
+                        if (loss2v < loss1v - 0.025f)
+                        {
+                            var layerG = entry.Genome;
+                            layerG.PtInit = (ushort)((entry.Genome.PtInit + 0x0280) & 0x0FFF);
+                            int? layerId = AppendGenomeAsInstrument(
+                                instruments, tables, layerG,
+                                $"ATL {entry.ProgKey}",
+                                baseProg: entry.BaseProg,
+                                isPerc: false);
+                            if (layerId is { } lId)
+                                instDef.DualLayerInstId = lId;
+                        }
+                    }
+                }
 
                 foreach (int secId in entry.SectionIds)
                     instMap[(secId, entry.ProgKey, null, null, entry.ShortOrLong)] = idVal;
@@ -401,7 +466,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3. Optimize percussion instruments if slots/table space remain
+        // 3. Specialized Drum Autotuner (midi2sid_optimize_drum + optional 2-voice DrumLayerInstId)
         var percInstMap = new Dictionary<int, int>();
         var percGroups = request.PercEvents
             .Where(e => e.RawDrumNote.HasValue)
@@ -433,11 +498,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
             seedP.WtWave[1] = 0x11;
             seedP.WtNote[1] = 0x00;
 
-            var noFilt = new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x60, FiltRes = 1, FiltVoiceMask = 0x03 };
-            if (OptimizeSingleGenome(
-                [wav], [sample], seedP, noFilt,
-                (uint)Math.Min(80, _iterations), _seed + (ulong)(10000 + drumNote * 131),
-                1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+            if (OptimizeDrumPatch(
+                wav, sample, seedP,
+                (uint)Math.Min(120, _iterations), _seed + (ulong)(10000 + drumNote * 131),
+                _sampleRate, primaryIs6581, request.Multispeed,
                 out var bestP))
             {
                 int? newPercId = AppendGenomeAsInstrument(
@@ -446,7 +510,24 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     baseProg: null,
                     isPerc: true);
                 if (newPercId is { } pid)
+                {
                     percInstMap[drumNote] = pid;
+                    if (request.Layering && instruments.Count < Gt2Constants.MaxInstruments - 2)
+                    {
+                        var layerDrumG = bestP;
+                        layerDrumG.Ad = 0x04;
+                        layerDrumG.Sr = 0x26;
+                        layerDrumG.WtWave[0] = 0x11;
+                        layerDrumG.WtNote[0] = 0x9C;
+                        int? drumLayerId = AppendGenomeAsInstrument(
+                            instruments, tables, layerDrumG,
+                            $"AT DrL {drumNote}",
+                            baseProg: null,
+                            isPerc: true);
+                        if (drumLayerId is { } dlId)
+                            instruments[pid - 1].DrumLayerInstId = dlId;
+                    }
+                }
             }
         }
 
@@ -511,7 +592,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
         uint sampleRate,
         byte is6581,
         int multispeed,
-        float brightness)
+        float brightness,
+        NativeFilterSpec? prevSectionFilter = null)
     {
         int n = refWavs.Count;
         var handles = new GCHandle[n];
@@ -544,12 +626,16 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
 
             int bestIdx = 0;
-            float bestLoss = losses[0];
-            for (int i = 1; i < losses.Length; i++)
+            float bestLoss = float.MaxValue;
+            for (int i = 0; i < losses.Length; i++)
             {
-                if (losses[i] < bestLoss)
+                float shockPenalty = prevSectionFilter is { } pf
+                    ? ComputeRoutingShockPenalty(pf, grid[i])
+                    : 0.0f;
+                float total = losses[i] + shockPenalty;
+                if (total < bestLoss)
                 {
-                    bestLoss = losses[i];
+                    bestLoss = total;
                     bestIdx = i;
                 }
             }
@@ -832,6 +918,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
     private sealed class OptimizedGroupEntry
     {
         public required string ProgKey { get; init; }
+        public required int[] Progs { get; init; }
         public required string ShortOrLong { get; init; }
         public int? BaseProg { get; init; }
         public required List<float[]> RefWavs { get; init; }
@@ -839,6 +926,227 @@ public sealed class RustAutotuneHook : IAutotuneHook
         public required List<int> SectionIds { get; init; }
         public NativeFilterSpec FilterUsed { get; set; }
         public NativeSidGenome Genome { get; set; }
+    }
+
+    private static float ComputeRoutingShockPenalty(NativeFilterSpec prevF, NativeFilterSpec candF)
+    {
+        if (prevF.FiltEnabled == 0 && candF.FiltEnabled == 0)
+            return 0.0f;
+        if (prevF.FiltEnabled != candF.FiltEnabled)
+            return 0.020f;
+        float cutDiff = Math.Abs(prevF.FiltCutoff - candF.FiltCutoff) / 255.0f;
+        float modePenalty = prevF.FiltMode != candF.FiltMode ? 0.015f : 0.0f;
+        return cutDiff > 0.25f ? 0.020f + modePenalty : modePenalty;
+    }
+
+    private static unsafe NativeSidGenome RefineLegatoRetrigger(
+        float[] refWav,
+        NativeNoteSample sample,
+        NativeSidGenome genome,
+        NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness)
+    {
+        fixed (float* pRef = refWav)
+        {
+            int rc = NativeDsp.midi2sid_refine_legato_retrigger(
+                pRef, (nuint)refWav.Length, in sample, in genome, in filter,
+                sampleRate, is6581, multispeed, brightness, out var refined);
+            return rc == 0 ? refined : genome;
+        }
+    }
+
+    private static unsafe bool OptimizeDrumPatch(
+        float[] refWav,
+        NativeNoteSample sample,
+        NativeSidGenome seed,
+        uint iterations,
+        ulong seedVal,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeSidGenome bestDrum)
+    {
+        fixed (float* pRef = refWav)
+        {
+            int rc = NativeDsp.midi2sid_optimize_drum(
+                pRef, (nuint)refWav.Length, in sample, in seed,
+                iterations, seedVal, sampleRate, is6581, multispeed,
+                out bestDrum, out _, out _);
+            return rc == 0;
+        }
+    }
+
+    private static unsafe float EvalGenomeLoss(
+        List<float[]> refWavs,
+        NativeNoteSample[] samples,
+        NativeSidGenome genome,
+        NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness)
+    {
+        int n = refWavs.Count;
+        var handles = new GCHandle[n];
+        var ptrs = new float*[n];
+        var lens = new nuint[n];
+        try
+        {
+            for (int i = 0; i < n; i++)
+            {
+                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
+                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)refWavs[i].Length;
+            }
+            fixed (float** ppWavs = ptrs)
+            fixed (nuint* pLens = lens)
+            fixed (NativeNoteSample* pSamples = samples)
+            {
+                return NativeDsp.midi2sid_eval_loss(
+                    ppWavs, pLens, pSamples, (nuint)n,
+                    in genome, in filter, sampleRate, is6581, multispeed, voicesMode, brightness);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < n; i++)
+                if (handles[i].IsAllocated) handles[i].Free();
+        }
+    }
+
+    private static AutotuneRmVariant? EvaluateRingmodVariant(
+        List<float[]> refWavs,
+        NativeNoteSample[] samples,
+        NativeSidGenome baseG,
+        NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness)
+    {
+        float baseLoss = EvalGenomeLoss(refWavs, samples, baseG, filter, sampleRate, is6581, multispeed, 1, brightness);
+        float bestLoss = baseLoss;
+        AutotuneRmVariant? bestVar = null;
+
+        foreach (byte wave in new byte[] { 0x15, 0x55 })
+        {
+            foreach (int modSemi in new[] { 7, 12, 19 })
+            {
+                var candG = baseG;
+                unsafe
+                {
+                    candG.WtWave[0] = wave;
+                }
+                candG.RingModRatio = (float)Math.Pow(2.0, modSemi / 12.0);
+                float loss = EvalGenomeLoss(refWavs, samples, candG, filter, sampleRate, is6581, multispeed, 1, brightness);
+                if (loss < bestLoss - 0.015f)
+                {
+                    bestLoss = loss;
+                    bestVar = new AutotuneRmVariant(wave, modSemi, baseG.PtInit);
+                }
+            }
+        }
+        return bestVar;
+    }
+
+    private static NativeFilterSpec? RefinePerNoteFilterEnvelope(
+        List<float[]> refWavs,
+        NativeNoteSample[] samples,
+        NativeSidGenome genome,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness)
+    {
+        var candidates = new List<NativeFilterSpec>
+        {
+            new() { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 }
+        };
+        foreach (byte startCut in new byte[] { 0x90, 0xB8, 0xD8 })
+        {
+            foreach (sbyte step in new sbyte[] { -4, -8, -12 })
+            {
+                candidates.Add(new NativeFilterSpec
+                {
+                    FiltEnabled = 1,
+                    FiltMode = Gt2Constants.FilterLp,
+                    FiltCutoff = 0x30,
+                    FiltRes = 2,
+                    FiltVoiceMask = 0x07,
+                    FiltEnvStart = startCut,
+                    FiltEnvTicks = 12,
+                    FiltEnvStep = step,
+                });
+            }
+        }
+
+        float baseLoss = EvalGenomeLoss(refWavs, samples, genome, candidates[0], sampleRate, is6581, multispeed, 1, brightness);
+        var best = EvalBestFilter(refWavs, samples, Enumerable.Repeat(genome, refWavs.Count).ToArray(), [.. candidates], sampleRate, is6581, multispeed, brightness);
+        if (best.FiltEnabled == 0)
+            return null;
+        float bestLoss = EvalGenomeLoss(refWavs, samples, genome, best, sampleRate, is6581, multispeed, 1, brightness);
+        return bestLoss < baseLoss - 0.015f ? best : null;
+    }
+
+    private static List<OptimizedGroupEntry> ClusterEntriesAgglomerative(List<OptimizedGroupEntry> entries, int maxClusters)
+    {
+        var clusters = entries.Select(e => new List<OptimizedGroupEntry> { e }).ToList();
+        while (clusters.Count > maxClusters)
+        {
+            int bestI = 0, bestJ = 1;
+            double bestDist = double.MaxValue;
+            for (int i = 0; i < clusters.Count; i++)
+            {
+                for (int j = i + 1; j < clusters.Count; j++)
+                {
+                    double d = GenomeDistance(clusters[i][0].Genome, clusters[j][0].Genome);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        bestI = i;
+                        bestJ = j;
+                    }
+                }
+            }
+            clusters[bestI].AddRange(clusters[bestJ]);
+            clusters.RemoveAt(bestJ);
+        }
+
+        var merged = new List<OptimizedGroupEntry>(clusters.Count);
+        foreach (var cl in clusters)
+        {
+            var rep = cl[0];
+            var allSecs = cl.SelectMany(x => x.SectionIds).Distinct().ToList();
+            merged.Add(new OptimizedGroupEntry
+            {
+                ProgKey = rep.ProgKey,
+                Progs = rep.Progs,
+                ShortOrLong = rep.ShortOrLong,
+                BaseProg = rep.BaseProg,
+                RefWavs = rep.RefWavs,
+                Samples = rep.Samples,
+                SectionIds = allSecs,
+                FilterUsed = rep.FilterUsed,
+                Genome = rep.Genome,
+            });
+        }
+        return merged;
+    }
+
+    private static unsafe double GenomeDistance(NativeSidGenome a, NativeSidGenome b)
+    {
+        double dist = Math.Abs(((a.Ad >> 4) & 0xF) - ((b.Ad >> 4) & 0xF)) * 0.4
+                    + Math.Abs((a.Ad & 0xF) - (b.Ad & 0xF)) * 0.25
+                    + Math.Abs(((a.Sr >> 4) & 0xF) - ((b.Sr >> 4) & 0xF)) * 0.35
+                    + Math.Abs((a.Sr & 0xF) - (b.Sr & 0xF)) * 0.25;
+        if (a.WtLen == 0 || b.WtLen == 0 || a.WtWave[0] != b.WtWave[0])
+            dist += 3.0;
+        dist += Math.Abs(a.PtInit - b.PtInit) / 1024.0;
+        return dist;
     }
 
     private static NativeFilterSpec[] BuildFineFilterGrid(NativeFilterSpec[] baseGrid, NativeFilterSpec center)

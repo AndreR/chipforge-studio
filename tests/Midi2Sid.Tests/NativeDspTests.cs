@@ -152,5 +152,36 @@ public class NativeDspTests
         Assert.NotEmpty(res.InstMap);
         Assert.NotNull(res.PercInstMap);
         Assert.True(res.PercInstMap!.ContainsKey(36));
+        int pid = res.PercInstMap[36];
+        Assert.True(buildRes.Instruments[pid - 1].DrumLayerInstId > 0);
+    }
+
+    [Fact]
+    public unsafe void OptimizeDrum_And_RefineLegatoRetrigger_FromCSharp()
+    {
+        float[] drumRef = new float[8000];
+        fixed (float* pDrum = drumRef)
+        {
+            nuint dn = NativeDsp.midi2sid_render_sf2_probe(null, null, 0, 36, 0.14f, 0.32f, 22050, 1, pDrum, (nuint)drumRef.Length);
+            Assert.True(dn > 500);
+            var sample = new NativeNoteSample { MidiPitch = 36, GateSec = 0.14f, VelocityDyn = 1.0f };
+            var seedD = MakeGenome(0x81, ad: 0x06, sr: 0x42);
+            int rcD = NativeDsp.midi2sid_optimize_drum(pDrum, dn, in sample, in seedD, 40, 1364UL, 22050, 0, 1, out var bestD, out float initL, out float bestL);
+            Assert.Equal(0, rcD);
+            Assert.True(bestL <= initL);
+            Assert.True(bestD.WtLen >= 1);
+        }
+
+        var gLeg = MakeGenome(0x21, ad: 0x56, sr: 0xC5);
+        var filt = new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x60, FiltRes = 1, FiltVoiceMask = 0x03 };
+        float[] legRef = new float[16000];
+        fixed (float* pLeg = legRef)
+        {
+            nuint ln = NativeDsp.midi2sid_synth_genome(in gLeg, in filt, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pLeg, (nuint)legRef.Length, out _);
+            var sLeg = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 1.0f };
+            int rcL = NativeDsp.midi2sid_refine_legato_retrigger(pLeg, ln, in sLeg, in gLeg, in filt, 22050, 0, 1, 0.0f, out var outLeg);
+            Assert.Equal(0, rcL);
+            Assert.True(outLeg.WtLen >= 1);
+        }
     }
 }

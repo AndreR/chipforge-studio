@@ -1,7 +1,8 @@
 use crate::loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
 use crate::sid_model::{
     compute_physical_gatetimers, enforce_nohr_noise_invariant, genome_uses_pulse,
-    sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome,
+    is_nohr_lfsr_safe, sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome, PAL_FPS,
+    SID_RATE_PERIODS,
 };
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
@@ -734,4 +735,432 @@ pub fn eval_filter_grid_parallel(
             compute_patch_loss(ref_feats, &cand_feats, dry_cache[0].3, &dyns, brightness)
         })
         .collect()
+}
+
+pub fn compute_2note_boundary_stats(
+    wav: &[f32],
+    sr: u32,
+    dur_sec: f64,
+    p2_midi: Option<i32>,
+    dc_wav: Option<&[f32]>,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let win_len = hop * 2;
+    let n_frames = if wav.len() >= win_len {
+        ((wav.len() - win_len) / hop + 1).max(4)
+    } else {
+        4
+    };
+    let req_len = (n_frames - 1) * hop + win_len;
+    let mut wav_pad;
+    let w_slice: &[f32] = if wav.len() < req_len {
+        wav_pad = Vec::with_capacity(req_len);
+        wav_pad.extend_from_slice(wav);
+        wav_pad.resize(req_len, 0.0);
+        &wav_pad
+    } else {
+        wav
+    };
+
+    let mut rms = Vec::with_capacity(n_frames);
+    for f in 0..n_frames {
+        let s0 = f * hop;
+        let mut sum_sq = 0.0f32;
+        for &v in &w_slice[s0..s0 + win_len] {
+            sum_sq += v * v;
+        }
+        rms.push((sum_sq / win_len as f32 + 1e-8).sqrt());
+    }
+
+    let b = ((dur_sec * PAL_FPS).round() as usize).clamp(2, n_frames - 2);
+    let f_n1_s = b.saturating_sub((((0.16f64).min(dur_sec * 0.45) * PAL_FPS).round() as usize).max(2));
+    let f_dip0 = b.saturating_sub(1);
+    let f_dip1 = n_frames.min(b + (((0.12f64).min(dur_sec * 0.40) * PAL_FPS).round() as usize).max(2));
+    let f_n2_e0 = b.min(n_frames - 1);
+    let f_n2_e1 = n_frames.min(b + (((0.16f64).min(dur_sec * 0.45) * PAL_FPS).round() as usize).max(2));
+    let f_n2_l0 = ((1.45 * dur_sec * PAL_FPS).round() as usize).min(n_frames - 1);
+    let f_n2_l1 = ((1.90 * dur_sec * PAL_FPS).round() as usize).min(n_frames).max(f_n2_l0 + 1);
+
+    let mut pre_rms = if b > f_n1_s {
+        rms[f_n1_s..b].iter().sum::<f32>() / (b - f_n1_s) as f32
+    } else {
+        rms[b.saturating_sub(1)]
+    };
+    let mut dip_rms = rms[f_dip0..f_dip1].iter().copied().fold(f32::INFINITY, f32::min);
+
+    let s_b_hr = ((dur_sec * sr as f64).round() as usize)
+        .clamp(32, wav.len().saturating_sub(16).max(32));
+    let w10 = ((0.010 * sr as f64).round() as usize).max(32);
+    let h5 = ((0.005 * sr as f64).round() as usize).max(16);
+    if wav.len() > w10 {
+        let d_lo = s_b_hr.saturating_sub((0.045f64.min(0.55 * dur_sec) * sr as f64).round() as usize);
+        let d_hi = (wav.len() - w10).min(s_b_hr + (0.010 * sr as f64).round() as usize);
+        if d_hi >= d_lo {
+            let mut k = d_lo;
+            while k <= d_hi {
+                let mut sum_sq = 0.0f32;
+                for &v in &wav[k..k + w10] {
+                    sum_sq += v * v;
+                }
+                let r = (sum_sq / w10 as f32 + 1e-8).sqrt();
+                if r < dip_rms {
+                    dip_rms = r;
+                }
+                k += h5;
+            }
+        }
+    }
+
+    if dur_sec < 0.12 {
+        let b1_s = s_b_hr.saturating_sub((0.90 * dur_sec * sr as f64).round() as usize);
+        let b1_e = s_b_hr
+            .saturating_sub((0.040f64.min(0.55 * dur_sec) * sr as f64).round() as usize)
+            .max(b1_s + w10);
+        if b1_e <= wav.len() && b1_e > b1_s + 16 {
+            let mut sum_sq = 0.0f32;
+            for &v in &wav[b1_s..b1_e] {
+                sum_sq += v * v;
+            }
+            let body_rms = (sum_sq / (b1_e - b1_s) as f32 + 1e-8).sqrt();
+            if body_rms > pre_rms {
+                pre_rms = body_rms;
+            }
+        }
+    }
+
+    let n2_early = if f_n2_e1 > f_n2_e0 {
+        rms[f_n2_e0..f_n2_e1].iter().sum::<f32>() / (f_n2_e1 - f_n2_e0) as f32
+    } else {
+        rms[f_n2_e0]
+    };
+    let n2_late = if f_n2_l1 > f_n2_l0 {
+        rms[f_n2_l0..f_n2_l1].iter().sum::<f32>() / (f_n2_l1 - f_n2_l0) as f32
+    } else {
+        n2_early
+    };
+    let n2_jump = rms[f_n2_e0..f_n2_e1].iter().copied().fold(0.0f32, f32::max) / pre_rms.max(1e-6);
+
+    let s_b = ((dur_sec * sr as f64).round() as usize)
+        .clamp(32, wav.len().saturating_sub(16).max(32))
+        .min(wav.len());
+    let mut pre_end = s_b.saturating_sub((0.045f64.min(0.25 * dur_sec) * sr as f64).round() as usize).max(16).min(s_b);
+    let mut pre_start = s_b.saturating_sub((0.18f64.min(0.65 * dur_sec) * sr as f64).round() as usize);
+    if pre_end <= pre_start + 16 {
+        pre_start = s_b.saturating_sub(s_b.min((0.12 * sr as f64).round() as usize));
+        pre_end = s_b;
+    }
+    let n2_end = wav.len().min(s_b + ((0.025 * sr as f64).round() as usize).max(32));
+    let n2_fast_end = wav.len().min(s_b + ((0.008 * sr as f64).round() as usize).max(32));
+
+    let mut dc_win_sec = 0.006f64;
+    if let Some(p2) = p2_midi {
+        let f_p2 = 440.0 * 2.0f64.powf((p2 as f64 - 69.0) / 12.0);
+        if f_p2 > 40.0 {
+            dc_win_sec = (1.0 / f_p2).clamp(0.006, 0.025);
+        }
+    }
+    let dc_win = ((dc_win_sec * sr as f64).round() as usize).max(32);
+
+    let slice_rms_and_hf = |sl: &[f32]| -> (f32, f32) {
+        let mut s_sq = 0.0f32;
+        for &v in sl {
+            s_sq += v * v;
+        }
+        let r = (s_sq / sl.len() as f32 + 1e-8).sqrt().max(1e-5);
+        let mut d_sq = 0.0f32;
+        for i in 0..sl.len().saturating_sub(1) {
+            let d = sl[i + 1] - sl[i];
+            d_sq += d * d;
+        }
+        let hf = (d_sq / sl.len().saturating_sub(1).max(1) as f32 + 1e-8).sqrt() / r;
+        (r, hf)
+    };
+
+    let (n2_hf_ratio, n2_fast_burst, n2_dc_step) =
+        if pre_end >= pre_start + 8 && n2_end >= s_b + 8 {
+            let (rms_pre, hf_pre) = slice_rms_and_hf(&wav[pre_start..pre_end]);
+            let (rms_n2, mut hf_n2) = slice_rms_and_hf(&wav[s_b..n2_end]);
+            let mut fast_burst = rms_n2 / rms_pre;
+            if n2_fast_end >= s_b + 8 {
+                let (rms_n2_fast, hf_n2_fast) = slice_rms_and_hf(&wav[s_b..n2_fast_end]);
+                hf_n2 = hf_n2.max(hf_n2_fast);
+                fast_burst = fast_burst.max(rms_n2_fast / rms_pre);
+            }
+            let hf_ratio = hf_n2 / hf_pre.max(1e-4);
+
+            let dc_sig = match dc_wav {
+                Some(d) if d.len() == wav.len() => d,
+                _ => wav,
+            };
+            let sl_pre_dc = &dc_sig[pre_start..pre_end];
+            let mean_pre = sl_pre_dc.iter().sum::<f32>() / sl_pre_dc.len() as f32;
+            let var_pre = sl_pre_dc
+                .iter()
+                .map(|&v| (v - mean_pre) * (v - mean_pre))
+                .sum::<f32>()
+                / sl_pre_dc.len() as f32;
+            let ac_pre = var_pre.sqrt().max(1e-5);
+
+            let mut dc_step = 0.0f32;
+            if dc_sig.len() > dc_win {
+                let dc_lo = s_b.saturating_sub((0.010 * sr as f64).round() as usize);
+                let dc_hi = (dc_sig.len() - dc_win).min(s_b + (0.010 * sr as f64).round() as usize);
+                let step_samp = ((0.001 * sr as f64).round() as usize).max(8);
+                if dc_hi >= dc_lo {
+                    let mut k = dc_lo;
+                    while k <= dc_hi {
+                        let m_k = dc_sig[k..k + dc_win].iter().sum::<f32>() / dc_win as f32;
+                        let diff = (m_k - mean_pre).abs() / ac_pre;
+                        if diff > dc_step {
+                            dc_step = diff;
+                        }
+                        k += step_samp;
+                    }
+                }
+            }
+            (hf_ratio, fast_burst, dc_step)
+        } else {
+            (1.0, 1.0, 0.0)
+        };
+
+    let n1_all = &wav[..s_b];
+    let n2_all = &wav[s_b..wav.len().min(s_b + s_b)];
+    let n1_rms_all = if n1_all.len() >= 16 {
+        (n1_all.iter().map(|&v| v * v).sum::<f32>() / n1_all.len() as f32 + 1e-8).sqrt().max(1e-5)
+    } else {
+        1.0
+    };
+    let n2_n1_rms_ratio = if n1_all.len() >= 16 && n2_all.len() >= 16 {
+        (n2_all.iter().map(|&v| v * v).sum::<f32>() / n2_all.len() as f32 + 1e-8).sqrt() / n1_rms_all
+    } else {
+        1.0
+    };
+
+    let s_b2 = wav.len().min(s_b + s_b);
+    let s_b3 = wav.len().min(s_b + s_b + s_b);
+    let n3_all = &wav[s_b2..s_b3];
+    let n3_n1_rms_ratio = if n1_all.len() >= 16 && n3_all.len() >= ((0.65 * s_b as f64).round() as usize).max(16) {
+        (n3_all.iter().map(|&v| v * v).sum::<f32>() / n3_all.len() as f32 + 1e-8).sqrt() / n1_rms_all
+    } else {
+        n2_n1_rms_ratio
+    };
+
+    (
+        dip_rms / pre_rms.max(1e-6),
+        n2_early / n2_late.max(1e-6),
+        n2_jump,
+        n2_hf_ratio,
+        n2_fast_burst,
+        n2_dc_step,
+        n2_n1_rms_ratio,
+        n3_n1_rms_ratio,
+    )
+}
+
+pub fn refine_legato_retrigger(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    genome: &SidGenome,
+    filter: Option<&FilterSpec>,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+) -> SidGenome {
+    if ref_wav.is_empty() {
+        return *genome;
+    }
+    let sr = sample_rate.max(8000);
+    let ms = multispeed.max(0);
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+    let ref_feat = compute_audio_features(
+        ref_wav,
+        sr,
+        sample.midi_pitch,
+        Some(sample.gate_sec as f64),
+        1.0,
+    );
+
+    let dur_2n = (sample.gate_sec as f64).clamp(0.12, 0.85);
+    let total_3n = (3.0 * dur_2n + 0.35).min(4.2);
+    let p1 = sample.midi_pitch;
+    let p2 = (sample.midi_pitch + 2).min(95);
+    let dyn_2n = (sample.velocity_dyn as f64).clamp(0.1, 1.0);
+
+    // Construct 3-note reference envelope from ref_wav at 0, dur_2n, 2*dur_2n
+    let n_3n = ((total_3n * sr as f64).round() as usize).max(128);
+    let mut ref_3n = vec![0.0f32; n_3n];
+    let step_samp = (dur_2n * sr as f64).round() as usize;
+    for k in 0..3usize {
+        let start = k * step_samp;
+        if start >= n_3n {
+            break;
+        }
+        let take = ref_wav.len().min(n_3n - start);
+        for i in 0..take {
+            ref_3n[start + i] += ref_wav[i];
+        }
+    }
+    let (ref_dip, ref_n2el, ref_jump, ref_hf, ref_burst, ref_dc, ref_n2n1, ref_n3n1) =
+        compute_2note_boundary_stats(&ref_3n, sr, dur_2n, Some(p2), Some(&ref_3n));
+    let ref_n3n2 = ref_n3n1 / ref_n2n1.max(1e-4);
+
+    let a_cur = (genome.ad >> 4) & 0x0F;
+    let d_cur = genome.ad & 0x0F;
+    let s_cur = (genome.sr >> 4) & 0x0F;
+    let r_cur = genome.sr & 0x0F;
+
+    let a_cands: Vec<u8> = if a_cur < 8 {
+        vec![a_cur]
+    } else {
+        let mut a_set = HashSet::new();
+        a_set.insert(a_cur);
+        a_set.insert(a_cur.saturating_sub(1));
+        a_set.insert(a_cur.saturating_sub(2));
+        if a_cur >= 9 {
+            let settled_as: Vec<u8> = (5..a_cur)
+                .filter(|&a_i| (255.0 * SID_RATE_PERIODS[a_i as usize] / 985248.4) <= 0.65 * dur_2n)
+                .collect();
+            if let Some(&last_s) = settled_as.last() {
+                a_set.insert(last_s);
+                a_set.insert(last_s.saturating_sub(1).max(5));
+            } else if a_cur >= 10 {
+                a_set.insert(a_cur.saturating_sub(3).max(5));
+                a_set.insert(a_cur.saturating_sub(4).max(5));
+            }
+        }
+        let mut v: Vec<u8> = a_set.into_iter().collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v
+    };
+
+    let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
+
+    let orig_len = (genome.wt_len as usize).min(16);
+    let orig_wt: Vec<(u8, u8)> = (0..orig_len)
+        .map(|i| (genome.wt_wave[i], genome.wt_note[i]))
+        .collect();
+    let mut wt_variants: Vec<Vec<(u8, u8)>> = Vec::new();
+    if !orig_wt.is_empty() {
+        wt_variants.push(orig_wt.clone());
+        if orig_wt.len() >= 2 && orig_wt[0].0 == 0x81 {
+            let mut start = 1usize;
+            while orig_wt.len() - start >= 2 && orig_wt[start].0 <= 0x0F {
+                start += 1;
+            }
+            if start < orig_wt.len() {
+                wt_variants.push(orig_wt[start..].to_vec());
+            }
+        }
+        if orig_wt.len() >= 2 && orig_wt[0].0 != orig_wt[orig_wt.len() - 1].0 {
+            let pure_sust = vec![orig_wt[orig_wt.len() - 1]];
+            if !wt_variants.contains(&pure_sust) {
+                wt_variants.push(pure_sust);
+            }
+        }
+    } else {
+        wt_variants.push(vec![(0x41, 0x00)]);
+    }
+
+    let mut best_g = *genome;
+    let mut best_joint_loss = f32::INFINITY;
+    let sample_arr = [*sample];
+    let ref_feat_arr = [ref_feat];
+
+    for wt_v in &wt_variants {
+        for &a_c in &a_cands {
+            let s_cands: Vec<u8> = if a_cur >= 9 && a_c < a_cur {
+                let mut s_set = vec![s_cur, (s_cur + 4).max(8).min(15), 14u8];
+                s_set.sort();
+                s_set.dedup();
+                s_set
+            } else {
+                vec![s_cur]
+            };
+            for &s_c in &s_cands {
+                let mut onset_cands: Vec<(u8, u8, u8, u8)> = vec![
+                    (gt_hr, 0xFF, d_cur, r_cur),
+                    (gt_nohr, 0xFF, d_cur, r_cur),
+                    (gt_hr, 0x09, d_cur, r_cur),
+                ];
+                let ad_orig = (a_c << 4) | d_cur;
+                let sr_orig = (s_c << 4) | r_cur;
+                if is_nohr_lfsr_safe(ad_orig, sr_orig) {
+                    onset_cands.push((0x81, 0xFF, d_cur, r_cur));
+                } else {
+                    let r_safe = r_cur.min(a_c);
+                    let d_safe = d_cur.min(r_safe);
+                    onset_cands.push((0x81, 0xFF, d_safe, r_safe));
+                    onset_cands.push((gt_nohr, 0xFF, d_safe, r_safe));
+                }
+                let mut seen_onsets = HashSet::new();
+                for (gt_c, fw_c, d_c, r_c) in onset_cands {
+                    if !seen_onsets.insert((gt_c, fw_c, d_c, r_c)) {
+                        continue;
+                    }
+                    let mut cand_g = *genome;
+                    set_wt_rows(&mut cand_g, wt_v);
+                    cand_g.ad = (a_c << 4) | d_c;
+                    cand_g.sr = (s_c << 4) | r_c;
+                    cand_g.gatetimer = gt_c;
+                    cand_g.firstwave = fw_c;
+
+                    let single_l = eval_single_genome(
+                        &cand_g,
+                        &sample_arr,
+                        &ref_feat_arr,
+                        filter,
+                        1,
+                        brightness,
+                        &renderer,
+                    );
+
+                    let dry_3n = renderer.synthesize_channel_sequence_dry(
+                        &[
+                            (0.0, dur_2n, &cand_g, p1, dyn_2n),
+                            (dur_2n, dur_2n, &cand_g, p2, dyn_2n),
+                            (2.0 * dur_2n, dur_2n, &cand_g, p1, dyn_2n),
+                        ],
+                        total_3n,
+                    );
+                    let n_fr_3n = (dry_3n.len() / renderer.samples_per_frame).max(6);
+                    let wav_3n = renderer.apply_filter_to_dry(
+                        &dry_3n,
+                        n_fr_3n,
+                        false,
+                        filter,
+                        cand_g.role_ch,
+                        false,
+                    );
+                    let (c_dip, c_n2el, c_jump, c_hf, c_burst, c_dc, c_n2n1, c_n3n1) =
+                        compute_2note_boundary_stats(&wav_3n, sr, dur_2n, Some(p2), Some(&dry_3n));
+                    let c_n3n2 = c_n3n1 / c_n2n1.max(1e-4);
+
+                    let reattack_pen = 2.0 * (ref_jump - c_jump - 0.15).max(0.0).powi(2);
+                    let hf_crack_pen = 3.0 * (c_hf - ref_hf - 0.15).max(0.0).powi(2);
+                    let burst_click_pen = 3.0 * (c_burst - ref_burst - 0.15).max(0.0).powi(2);
+                    let dc_click_pen = 6.0 * (c_dc - ref_dc - 0.08).max(0.0).powi(2);
+                    let max_lvl_dev = (c_n2n1 - ref_n2n1).abs().max((c_n3n1 - ref_n3n1).abs());
+                    let step23_dev = (c_n3n2 - ref_n3n2).abs();
+                    let runaway_pen = 5.0 * (max_lvl_dev - 0.10).max(0.0).powi(2)
+                        + 3.0 * (step23_dev - 0.08).max(0.0).powi(2);
+                    let hole_pen = 1.5 * (ref_dip - c_dip - 0.08).max(0.0).powi(2)
+                        + 1.0 * (ref_n2el - c_n2el - 0.15).max(0.0).powi(2)
+                        + reattack_pen
+                        + hf_crack_pen
+                        + burst_click_pen
+                        + dc_click_pen
+                        + runaway_pen;
+
+                    let joint_l = single_l + hole_pen;
+                    if joint_l < best_joint_loss {
+                        best_joint_loss = joint_l;
+                        best_g = cand_g;
+                    }
+                }
+            }
+        }
+    }
+
+    best_g
 }

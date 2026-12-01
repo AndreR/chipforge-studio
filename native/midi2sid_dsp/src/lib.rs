@@ -1,9 +1,14 @@
 pub mod autotune;
+pub mod drums;
 pub mod loss;
 pub mod sf2_synth;
 pub mod sid_model;
 
-use autotune::{eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa, NoteSample};
+use autotune::{
+    eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa,
+    refine_legato_retrigger, NoteSample,
+};
+use drums::optimize_drum_patch;
 use loss::{compute_audio_features, AudioFeatures};
 use sf2_synth::{render_fallback_probe, render_sf2_probe};
 use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
@@ -318,6 +323,97 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
     copy_n
 }
 
+/// Optimizes a single unfiltered SID percussion patch against `ref_wav`.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_optimize_drum(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    seed_genome: *const SidGenome,
+    iterations: u32,
+    task_seed: u64,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    out_best_genome: *mut SidGenome,
+    out_init_loss: *mut f32,
+    out_best_loss: *mut f32,
+) -> i32 {
+    if ref_wav.is_null()
+        || ref_len == 0
+        || sample.is_null()
+        || seed_genome.is_null()
+        || out_best_genome.is_null()
+    {
+        return -1;
+    }
+    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
+    let samp = &*sample;
+    let seed_g = &*seed_genome;
+
+    let (best_g, init_l, best_l) = optimize_drum_patch(
+        wav_slice,
+        samp,
+        seed_g,
+        iterations,
+        task_seed,
+        sample_rate,
+        is_6581 != 0,
+        multispeed,
+    );
+    *out_best_genome = best_g;
+    if !out_init_loss.is_null() {
+        *out_init_loss = init_l;
+    }
+    if !out_best_loss.is_null() {
+        *out_best_loss = best_l;
+    }
+    0
+}
+
+/// Refines legato retrigger behavior (No-HR `0x81`/`0x82` LFSR-safe `D <= R <= A` vs HR `0x02`)
+/// using stateful 3-note sequence synthesis. Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_refine_legato_retrigger(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    out_genome: *mut SidGenome,
+) -> i32 {
+    if ref_wav.is_null()
+        || ref_len == 0
+        || sample.is_null()
+        || genome.is_null()
+        || out_genome.is_null()
+    {
+        return -1;
+    }
+    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
+    let samp = &*sample;
+    let g = &*genome;
+    let f_opt = if filter.is_null() { None } else { Some(&*filter) };
+
+    let refined = refine_legato_retrigger(
+        wav_slice,
+        samp,
+        g,
+        f_opt,
+        sample_rate,
+        is_6581 != 0,
+        multispeed,
+        brightness,
+    );
+    *out_genome = refined;
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +575,141 @@ mod tests {
         let losses = eval_filter_grid_parallel(&[sample], &[ref_feat], &[target_g], &filters, 1, 0.0, &renderer);
         assert_eq!(losses.len(), 3);
         assert!(losses[0] < losses[1], "unfiltered should match unfiltered target better than heavy LP ({} vs {})", losses[0], losses[1]);
+    }
+
+    #[test]
+    fn test_midi2sid_optimize_drum() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.role_ch = 2;
+        target_g.ad = 0x07;
+        target_g.sr = 0x06;
+        target_g.gatetimer = 0x02;
+        target_g.firstwave = 0x09;
+        target_g.wt_len = 2;
+        target_g.wt_wave[0] = 0x81;
+        target_g.wt_note[0] = 0xDC;
+        target_g.wt_wave[1] = 0x81;
+        target_g.wt_note[1] = 0xD6;
+
+        let sample = NoteSample {
+            midi_pitch: 42,
+            gate_sec: 0.16,
+            velocity_dyn: 1.0,
+        };
+        let (ref_wav, _) = renderer.synthesize_genome(&target_g, sample.midi_pitch, 0.35, 1.0, 1, None, true);
+
+        let mut bad_seed = SidGenome::default();
+        bad_seed.ad = 0x02;
+        bad_seed.sr = 0x02;
+        bad_seed.wt_len = 1;
+        bad_seed.wt_wave[0] = 0x11;
+        bad_seed.wt_note[0] = 0x8C;
+
+        let mut out_best = SidGenome::default();
+        let mut init_loss = 0.0f32;
+        let mut best_loss = 0.0f32;
+        let rc = unsafe {
+            midi2sid_optimize_drum(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &bad_seed,
+                40,
+                12345,
+                sr,
+                0,
+                1,
+                &mut out_best,
+                &mut init_loss,
+                &mut best_loss,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(
+            best_loss < init_loss,
+            "drum optimizer should improve over bad seed (init={init_loss}, best={best_loss})"
+        );
+        assert_eq!(out_best.ad & 0xF0, 0x00, "drum attack nibble must be 0");
+        assert!(out_best.wt_len >= 1 && out_best.wt_len <= 8);
+    }
+
+    #[test]
+    fn test_midi2sid_refine_legato_retrigger() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut sust_g = SidGenome::default();
+        sust_g.ad = 0x45; // A=4, D=5
+        sust_g.sr = 0xC5; // S=12, R=5 (D <= R -> No-HR LFSR safe when R <= A, or let refiner pick safe)
+        sust_g.gatetimer = 0x81;
+        sust_g.firstwave = 0xFF;
+        sust_g.wt_len = 1;
+        sust_g.wt_wave[0] = 0x21;
+        sust_g.wt_note[0] = 0x00;
+
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.35,
+            velocity_dyn: 1.0,
+        };
+        let (ref_wav, _) = renderer.synthesize_genome(&sust_g, sample.midi_pitch, sample.gate_sec as f64, 1.0, 1, None, true);
+
+        // Start from a genome with HR and a leading 0x81 noise crack
+        let mut seed_g = sust_g;
+        seed_g.gatetimer = 0x02;
+        seed_g.firstwave = 0x09;
+        seed_g.wt_len = 2;
+        seed_g.wt_wave[0] = 0x81;
+        seed_g.wt_note[0] = 0xD6;
+        seed_g.wt_wave[1] = 0x21;
+        seed_g.wt_note[1] = 0x00;
+
+        let mut out_g = SidGenome::default();
+        let rc = unsafe {
+            midi2sid_refine_legato_retrigger(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &seed_g,
+                std::ptr::null(),
+                sr,
+                0,
+                1,
+                0.0,
+                &mut out_g,
+            )
+        };
+        assert_eq!(rc, 0);
+        // Either HR >= 2 ticks or No-HR (0x81 LFSR-safe or >= 0x82)
+        if (out_g.gatetimer & 0x80) != 0 {
+            if out_g.gatetimer == 0x81 {
+                assert!(
+                    crate::sid_model::is_nohr_lfsr_safe(out_g.ad, out_g.sr),
+                    "0x81 No-HR must satisfy D <= R <= A (ad=0x{:02X}, sr=0x{:02X})",
+                    out_g.ad,
+                    out_g.sr
+                );
+            }
+        } else {
+            assert!(out_g.gatetimer >= 0x02);
+        }
+
+        // Null pointer safety check
+        let rc_err = unsafe {
+            midi2sid_refine_legato_retrigger(
+                std::ptr::null(),
+                0,
+                &sample,
+                &seed_g,
+                std::ptr::null(),
+                sr,
+                0,
+                1,
+                0.0,
+                &mut out_g,
+            )
+        };
+        assert_eq!(rc_err, -1);
     }
 }
