@@ -78,6 +78,7 @@ public partial class AdvancedStudioWindow : Window
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
+    public event Action<string>? SoundFontSelected;
 
     public int? ResultStrophes { get; private set; }
     public bool ResultAutotune { get; private set; }
@@ -223,6 +224,7 @@ public partial class AdvancedStudioWindow : Window
         {
             _baseOptions.SoundFontPath = path;
             UpdateSf2ButtonLabel();
+            SoundFontSelected?.Invoke(path);
         }
     }
 
@@ -254,6 +256,7 @@ public partial class AdvancedStudioWindow : Window
         PickerFolderHelper.Remember("sf2", file);
         _baseOptions.SoundFontPath = file;
         UpdateSf2ButtonLabel();
+        SoundFontSelected?.Invoke(file);
     }
 
     private ConversionOptions BuildEffectiveOptions() => new()

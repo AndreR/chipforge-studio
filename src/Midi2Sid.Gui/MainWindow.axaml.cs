@@ -34,6 +34,27 @@ internal sealed class GuiToolSettings
     public string? Ultimate64Host { get; set; }
     public string? Language { get; set; }
     public string? Theme { get; set; }
+    public string? SoundFontPath { get; set; }
+    public int? SidModelIndex { get; set; }
+    public int? NumSidsIndex { get; set; }
+    public int? Sid2ModelIndex { get; set; }
+    public int? Sid3ModelIndex { get; set; }
+    public string? Sid2Address { get; set; }
+    public int? Multispeed { get; set; }
+    public int? VideoStandardIndex { get; set; }
+    public bool? Autotune { get; set; }
+    public double? Brightness { get; set; }
+    public int? FilterRoutingIndex { get; set; }
+    public int? AccompanyModeIndex { get; set; }
+    public string? AccompanyStyleId { get; set; }
+    public int? VoiceAllocIndex { get; set; }
+    public int? StereoStageIndex { get; set; }
+    public int? ReverbIndex { get; set; }
+    public int? AudibilityIndex { get; set; }
+    public bool? Layering { get; set; }
+    public bool? NoMasterVol { get; set; }
+    public bool? Score { get; set; }
+    public string? ActivePreset { get; set; }
 }
 
 public partial class MainWindow : Window
@@ -46,6 +67,8 @@ public partial class MainWindow : Window
     private bool _applyingPreset;
     private bool _logWarnOnly;
     private string _themeMode = "Dark";
+    private string? _activePresetKey = "standard";
+    private bool _hasLoadedSettings;
     private bool _isBatchFolder;
     private bool _isConverting;
     private string? _lastOutputDir;
@@ -71,8 +94,9 @@ public partial class MainWindow : Window
         ApplyTheme(_themeMode);
         _isInitializing = false;
         UpdateNumSidsDependentControls();
+        UpdateMultispeedLabel();
         OnAutotuneCheckedChanged(null, new RoutedEventArgs());
-        SetActivePreset(PresetStandard1SidBtn);
+        RestoreActivePreset();
         UpdateCliPreview();
         Closing += (_, _) =>
         {
@@ -151,11 +175,70 @@ public partial class MainWindow : Window
             }
             if (!string.IsNullOrWhiteSpace(settings.Theme))
                 _themeMode = settings.Theme;
+
+            SoundFontPathBox.Text = settings.SoundFontPath ?? "";
+            SetComboIndex(SidModelCombo, settings.SidModelIndex);
+            SetComboIndex(NumSidsCombo, settings.NumSidsIndex);
+            SetComboIndex(Sid2ModelCombo, settings.Sid2ModelIndex);
+            SetComboIndex(Sid3ModelCombo, settings.Sid3ModelIndex);
+            if (settings.Sid2Address is not null)
+                Sid2AddrBox.Text = settings.Sid2Address;
+            if (settings.Multispeed is int ms)
+                MultispeedInput.Value = Math.Clamp(ms, 0, 8);
+            SetComboIndex(VideoStandardCombo, settings.VideoStandardIndex);
+            if (settings.Autotune is bool autotune)
+                AutotuneCheck.IsChecked = autotune;
+            if (settings.Brightness is double brightness)
+                BrightnessSlider.Value = Math.Clamp(brightness, -1.0, 1.0);
+            SetComboIndex(FilterRoutingCombo, settings.FilterRoutingIndex);
+            SetComboIndex(AccompanyModeCombo, settings.AccompanyModeIndex);
+            if (!string.IsNullOrWhiteSpace(settings.AccompanyStyleId))
+            {
+                int styleIdx = _styleOptions.FindIndex(s => string.Equals(s.Id, settings.AccompanyStyleId, StringComparison.OrdinalIgnoreCase));
+                if (styleIdx >= 0) AccompanyStyleCombo.SelectedIndex = styleIdx;
+            }
+            SetComboIndex(VoiceAllocCombo, settings.VoiceAllocIndex);
+            SetComboIndex(StereoStageCombo, settings.StereoStageIndex);
+            SetComboIndex(ReverbCombo, settings.ReverbIndex);
+            SetComboIndex(AudibilityCombo, settings.AudibilityIndex);
+            if (settings.Layering is bool layering)
+                LayeringCheck.IsChecked = layering;
+            if (settings.NoMasterVol is bool noMasterVol)
+                NoMasterVolCheck.IsChecked = noMasterVol;
+            if (settings.Score is bool score)
+                ScoreCheck.IsChecked = score;
+            _activePresetKey = settings.ActivePreset;
+            _hasLoadedSettings = true;
         }
         catch
         {
             // Ignore malformed settings file
         }
+    }
+
+    private static void SetComboIndex(ComboBox combo, int? index)
+    {
+        if (index is int idx && idx >= 0 && idx < combo.ItemCount)
+            combo.SelectedIndex = idx;
+    }
+
+    private void RestoreActivePreset()
+    {
+        if (!_hasLoadedSettings)
+        {
+            SetActivePreset(PresetStandard1SidBtn);
+            return;
+        }
+
+        Button? btn = _activePresetKey switch
+        {
+            "standard" => PresetStandard1SidBtn,
+            "multi2" => PresetMultiSid2Btn,
+            "multi3" => PresetMultiSid3Btn,
+            "kontor" => PresetKontor1364Btn,
+            _ => null
+        };
+        SetActivePreset(btn);
     }
 
     private void SaveToolSettings()
@@ -175,6 +258,27 @@ public partial class MainWindow : Window
                 Ultimate64Host = NullIfBlank(U64IpBox.Text),
                 Language = Loc.Instance.CurrentLanguage,
                 Theme = _themeMode,
+                SoundFontPath = NullIfBlank(SoundFontPathBox.Text),
+                SidModelIndex = SidModelCombo.SelectedIndex,
+                NumSidsIndex = NumSidsCombo.SelectedIndex,
+                Sid2ModelIndex = Sid2ModelCombo.SelectedIndex,
+                Sid3ModelIndex = Sid3ModelCombo.SelectedIndex,
+                Sid2Address = NullIfBlank(Sid2AddrBox.Text),
+                Multispeed = (int)(MultispeedInput.Value ?? 1),
+                VideoStandardIndex = VideoStandardCombo.SelectedIndex,
+                Autotune = AutotuneCheck.IsChecked == true,
+                Brightness = Math.Round(BrightnessSlider.Value, 2),
+                FilterRoutingIndex = FilterRoutingCombo.SelectedIndex,
+                AccompanyModeIndex = AccompanyModeCombo.SelectedIndex,
+                AccompanyStyleId = (AccompanyStyleCombo.SelectedItem as AccompanimentStyleOption)?.Id,
+                VoiceAllocIndex = VoiceAllocCombo.SelectedIndex,
+                StereoStageIndex = StereoStageCombo.SelectedIndex,
+                ReverbIndex = ReverbCombo.SelectedIndex,
+                AudibilityIndex = AudibilityCombo.SelectedIndex,
+                Layering = LayeringCheck.IsChecked == true,
+                NoMasterVol = NoMasterVolCheck.IsChecked == true,
+                Score = ScoreCheck.IsChecked == true,
+                ActivePreset = _activePresetKey,
             };
             var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(SettingsFilePath, json);
@@ -219,7 +323,14 @@ public partial class MainWindow : Window
             _isInitializing = false;
             OnAutotuneCheckedChanged(null, new RoutedEventArgs());
             UpdateCliPreview();
+            SaveToolSettings();
             AppendLog("[Studio] Applied custom tracks, strophes & autotune settings.");
+        };
+        studio.SoundFontSelected += sf2Path =>
+        {
+            SoundFontPathBox.Text = sf2Path;
+            SaveToolSettings();
+            UpdateCliPreview();
         };
         studio.MidiSelected += midiFile =>
         {
@@ -330,6 +441,11 @@ public partial class MainWindow : Window
 
     private void SetActivePreset(Button? activeBtn)
     {
+        _activePresetKey = activeBtn == PresetStandard1SidBtn ? "standard"
+            : activeBtn == PresetMultiSid2Btn ? "multi2"
+            : activeBtn == PresetMultiSid3Btn ? "multi3"
+            : activeBtn == PresetKontor1364Btn ? "kontor"
+            : null;
         Button[] all = [PresetStandard1SidBtn, PresetMultiSid2Btn, PresetMultiSid3Btn, PresetKontor1364Btn];
         foreach (var btn in all)
         {
@@ -669,6 +785,7 @@ public partial class MainWindow : Window
         {
             PickerFolderHelper.Remember("sf2", file);
             SoundFontPathBox.Text = file;
+            SaveToolSettings();
         }
     }
 
