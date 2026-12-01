@@ -145,6 +145,19 @@ public sealed class Loc : INotifyPropertyChanged
             ["AutoFitRam"] = "Auto-Fit RAM",
             ["OpenInGt2"] = "Open in GT2",
             ["PlayOnU64"] = "Play on C64",
+            ["ActionPlayMenu"] = "Play ▾",
+            ["ActionExportMenu"] = "Export ▾",
+            ["ColTrack"] = "Track",
+            ["ColMs"] = "M / S",
+            ["ColDetails"] = "Range & Notes",
+            ["ColInstrument"] = "GM Instrument Override",
+            ["ColAudition"] = "Play",
+            ["ColRole"] = "Role",
+            ["NotesUnit"] = "notes",
+            ["PitchUnit"] = "Pitch",
+            ["LoopSetA"] = "[ A",
+            ["LoopSetB"] = "B ]",
+            ["LoopClear"] = "✕",
         };
 
         _tables["de"] = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -260,6 +273,19 @@ public sealed class Loc : INotifyPropertyChanged
             ["AutoFitRam"] = "Auto-Fit RAM",
             ["OpenInGt2"] = "In GT2 öffnen",
             ["PlayOnU64"] = "Auf C64 abspielen",
+            ["ActionPlayMenu"] = "Abspielen ▾",
+            ["ActionExportMenu"] = "Export ▾",
+            ["ColTrack"] = "Spur",
+            ["ColMs"] = "M / S",
+            ["ColDetails"] = "Noten & Umfang",
+            ["ColInstrument"] = "GM-Instrument",
+            ["ColAudition"] = "Hören",
+            ["ColRole"] = "Rolle",
+            ["NotesUnit"] = "Noten",
+            ["PitchUnit"] = "Tonhöhe",
+            ["LoopSetA"] = "[ A",
+            ["LoopSetB"] = "B ]",
+            ["LoopClear"] = "✕",
         };
 
         LoadExternalLocales();

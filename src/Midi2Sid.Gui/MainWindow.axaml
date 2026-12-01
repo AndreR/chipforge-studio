@@ -419,11 +419,23 @@
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8">
             <Button x:Name="ConvertButton" Classes="primary" Content="{ReflectionBinding [Convert], Source={x:Static local:Loc.Instance}}" Click="OnConvertClick" ToolTip.Tip="F5" />
             <Button x:Name="CancelButton" Content="{ReflectionBinding [Cancel], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnCancelClick" ToolTip.Tip="Esc" />
-            <Button x:Name="OpenOutputFolderButton" Content="{ReflectionBinding [OpenOutputFolder], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenOutputFolderClick" />
-            <Button x:Name="PlayVsidButton" Content="{ReflectionBinding [PlayInVsid], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayVsidClick" />
-            <Button x:Name="OpenGt2Button" Content="{ReflectionBinding [OpenInGt2], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenGt2Click" />
-            <Button x:Name="ExportPrgButton" Content="{ReflectionBinding [ExportPrg], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnExportPrgClick" />
-            <Button x:Name="PlayU64Button" Content="{ReflectionBinding [PlayOnU64], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayU64Click" />
+            <Button x:Name="PlayMenuButton" Content="{ReflectionBinding [ActionPlayMenu], Source={x:Static local:Loc.Instance}}" IsEnabled="False">
+              <Button.Flyout>
+                <MenuFlyout>
+                  <MenuItem x:Name="PlayVsidButton" Header="{ReflectionBinding [PlayInVsid], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayVsidClick" />
+                  <MenuItem x:Name="OpenGt2Button" Header="{ReflectionBinding [OpenInGt2], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenGt2Click" />
+                  <MenuItem x:Name="PlayU64Button" Header="{ReflectionBinding [PlayOnU64], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayU64Click" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
+            <Button x:Name="ExportMenuButton" Content="{ReflectionBinding [ActionExportMenu], Source={x:Static local:Loc.Instance}}" IsEnabled="False">
+              <Button.Flyout>
+                <MenuFlyout>
+                  <MenuItem x:Name="ExportPrgButton" Header="{ReflectionBinding [ExportPrg], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnExportPrgClick" />
+                  <MenuItem x:Name="OpenOutputFolderButton" Header="{ReflectionBinding [OpenOutputFolder], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenOutputFolderClick" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">

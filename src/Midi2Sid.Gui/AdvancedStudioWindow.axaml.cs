@@ -65,7 +65,7 @@ public partial class AdvancedStudioWindow : Window
     private List<StrophePlanEntry> _strophePlan;
     private int? _strophes;
     private readonly DispatcherTimer _statusTimer;
-    private bool _isSidPreview => PreviewSourceCombo.SelectedIndex == 1;
+    private bool _isSidPreview;
     private readonly HashSet<int> _mutedPreviewIndices = [];
     private int _previewSidVoiceCount = 3;
     private bool _isUpdatingUi;
@@ -269,6 +269,11 @@ public partial class AdvancedStudioWindow : Window
 
     // --- Tracks Tab ---
 
+    private static readonly string[] TrackColorHex =
+    [
+        "#38BDF8", "#FBBF24", "#E879F9", "#34D399", "#A78BFA", "#FB7185", "#60A5FA", "#F97316", "#2DD4BF"
+    ];
+
     private void RebuildTracksUi()
     {
         TracksListPanel.Children.Clear();
@@ -284,11 +289,11 @@ public partial class AdvancedStudioWindow : Window
             return;
         }
 
-        // Column header row
+        // Localized column header row
         var hdrGrid = new Grid
         {
-            ColumnDefinitions = ColumnDefinitions.Parse("90,58,200,*,52,140"),
-            Margin = new Thickness(10, 0, 10, 4)
+            ColumnDefinitions = ColumnDefinitions.Parse("10,85,68,210,*,44,140"),
+            Margin = new Thickness(8, 0, 8, 4)
         };
         void AddHdr(string txt, int col)
         {
@@ -296,48 +301,80 @@ public partial class AdvancedStudioWindow : Window
             Grid.SetColumn(tb, col);
             hdrGrid.Children.Add(tb);
         }
-        AddHdr("Track", 0);
-        AddHdr("Solo", 1);
-        AddHdr("Details", 2);
-        AddHdr("GM Instrument Override", 3);
-        AddHdr("Listen", 4);
-        AddHdr("Role", 5);
+        AddHdr(Loc.Instance["ColTrack"], 1);
+        AddHdr(Loc.Instance["ColMs"], 2);
+        AddHdr(Loc.Instance["ColDetails"], 3);
+        AddHdr(Loc.Instance["ColInstrument"], 4);
+        AddHdr(Loc.Instance["ColAudition"], 5);
+        AddHdr(Loc.Instance["ColRole"], 6);
         TracksListPanel.Children.Add(hdrGrid);
 
         for (int i = 0; i < _trackSummaries.Count; i++)
         {
             var sum = _trackSummaries[i];
             var ov = _trackOverrides[i];
+            string stripeHex = TrackColorHex[sum.TrackIndex % TrackColorHex.Length];
 
-            var row = new Border();
-            row.Classes.Add("subcard");
+            var row = new Border
+            {
+                Background = Brush.Parse(i % 2 == 0 ? "#171C24" : "#1D232D"),
+                BorderBrush = Brush.Parse("#2B3240"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 5)
+            };
             var grid = new Grid
             {
-                ColumnDefinitions = ColumnDefinitions.Parse("90,58,200,*,52,140")
+                ColumnDefinitions = ColumnDefinitions.Parse("10,85,68,210,*,44,140")
             };
 
-            var chk = new CheckBox
+            var stripe = new Border
             {
-                IsChecked = ov.Enabled,
-                Content = $"Track {sum.TrackIndex}",
-                FontWeight = FontWeight.SemiBold,
-                Margin = new Thickness(0, 0, 10, 0)
+                Width = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = Brush.Parse(ov.Enabled ? stripeHex : "#475569"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 2, 6, 2)
             };
-            chk.IsCheckedChanged += (_, _) =>
+            Grid.SetColumn(stripe, 0);
+            grid.Children.Add(stripe);
+
+            var trkLbl = new TextBlock
             {
-                ov.Enabled = chk.IsChecked == true;
+                Text = $"{Loc.Instance["ColTrack"]} {sum.TrackIndex}",
+                FontWeight = FontWeight.SemiBold,
+                FontSize = 12,
+                Foreground = ov.Enabled ? Brushes.White : Brushes.Gray,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(trkLbl, 1);
+            grid.Children.Add(trkLbl);
+
+            // DAW M / S buttons
+            var msPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            var muteBtn = new Button
+            {
+                Content = "M",
+                Background = Brush.Parse(!ov.Enabled ? "#D97706" : "#262C36"),
+                Foreground = !ov.Enabled ? Brushes.White : Brushes.LightGray
+            };
+            muteBtn.Classes.Add("dawMs");
+            muteBtn.Click += (_, _) =>
+            {
+                ov.Enabled = !ov.Enabled;
+                RebuildTracksUi();
                 RebuildPreviewMutePills();
             };
-            Grid.SetColumn(chk, 0);
-            grid.Children.Add(chk);
+            msPanel.Children.Add(muteBtn);
 
+            bool isSolo = ov.Enabled && _trackOverrides.Count > 1 && _trackOverrides.Where(o => o.TrackIndex != ov.TrackIndex).All(o => !o.Enabled);
             var soloBtn = new Button
             {
-                Content = "Solo",
-                Padding = new Thickness(8, 3),
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 12, 0)
+                Content = "S",
+                Background = Brush.Parse(isSolo ? "#0284C7" : "#262C36"),
+                Foreground = isSolo ? Brushes.White : Brushes.LightGray
             };
+            soloBtn.Classes.Add("dawMs");
             soloBtn.Click += (_, _) =>
             {
                 bool allOthersDisabled = _trackOverrides.Where(o => o.TrackIndex != ov.TrackIndex).All(o => !o.Enabled);
@@ -346,17 +383,19 @@ public partial class AdvancedStudioWindow : Window
                 RebuildTracksUi();
                 RebuildPreviewMutePills();
             };
-            Grid.SetColumn(soloBtn, 1);
-            grid.Children.Add(soloBtn);
+            msPanel.Children.Add(soloBtn);
+            Grid.SetColumn(msPanel, 2);
+            grid.Children.Add(msPanel);
 
             var info = new TextBlock
             {
-                Text = $"{sum.NoteCount} notes · Pitch {sum.MinPitch}–{sum.MaxPitch}" + (sum.IsPercussion ? " [Perc]" : ""),
-                FontSize = 12,
+                Text = $"{sum.NoteCount} {Loc.Instance["NotesUnit"]} · {Loc.Instance["PitchUnit"]} {sum.MinPitch}–{sum.MaxPitch}" + (sum.IsPercussion ? " [Perc]" : ""),
+                FontSize = 11.5,
+                Foreground = Brush.Parse("#9CA8BC"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
             };
-            Grid.SetColumn(info, 2);
+            Grid.SetColumn(info, 3);
             grid.Children.Add(info);
 
             var gmCombo = new ComboBox
@@ -364,19 +403,21 @@ public partial class AdvancedStudioWindow : Window
                 ItemsSource = BuildGmItemsWithAuto(sum.DefaultProgram),
                 SelectedIndex = ov.ProgramOverride.HasValue ? ov.ProgramOverride.Value + 1 : 0,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 10, 0)
+                Margin = new Thickness(0, 0, 8, 0)
             };
             gmCombo.SelectionChanged += (_, _) =>
             {
                 ov.ProgramOverride = gmCombo.SelectedIndex > 0 ? gmCombo.SelectedIndex - 1 : null;
             };
-            Grid.SetColumn(gmCombo, 3);
+            Grid.SetColumn(gmCombo, 4);
             grid.Children.Add(gmCombo);
 
             var auditionBtn = new Button
             {
                 Content = _playingTrackIndex == sum.TrackIndex ? "■" : "▶",
-                Padding = new Thickness(8, 4),
+                Padding = new Thickness(0),
+                Width = 34,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
                 FontSize = 11,
                 Margin = new Thickness(0, 0, 8, 0)
             };
@@ -403,9 +444,7 @@ public partial class AdvancedStudioWindow : Window
                     return c;
                 }).ToList();
 
-                _isUpdatingUi = true;
-                PreviewSourceCombo.SelectedIndex = 0;
-                _isUpdatingUi = false;
+                await SetPreviewSourceAsync(isSid: false, triggerRender: false);
 
                 ulong frames = await Task.Run(() =>
                     PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, overridesForPlay, singleTrack));
@@ -418,7 +457,7 @@ public partial class AdvancedStudioWindow : Window
                     PreviewAudioService.Play();
                 }
             };
-            Grid.SetColumn(auditionBtn, 4);
+            Grid.SetColumn(auditionBtn, 5);
             grid.Children.Add(auditionBtn);
 
             var roleCombo = new ComboBox
@@ -432,7 +471,7 @@ public partial class AdvancedStudioWindow : Window
                 if (roleCombo.SelectedIndex >= 0)
                     ov.Role = (TrackRoleOverride)roleCombo.SelectedIndex;
             };
-            Grid.SetColumn(roleCombo, 5);
+            Grid.SetColumn(roleCombo, 6);
             grid.Children.Add(roleCombo);
 
             row.Child = grid;
@@ -863,10 +902,20 @@ public partial class AdvancedStudioWindow : Window
 
     // --- Dual Preview Player (MIDI & SID) ---
 
-    private async void OnPreviewSourceChanged(object? sender, SelectionChangedEventArgs e)
+    private async void OnSelectMidiSourceClick(object? sender, RoutedEventArgs e) =>
+        await SetPreviewSourceAsync(isSid: false, triggerRender: true);
+
+    private async void OnSelectSidSourceClick(object? sender, RoutedEventArgs e) =>
+        await SetPreviewSourceAsync(isSid: true, triggerRender: true);
+
+    private async Task SetPreviewSourceAsync(bool isSid, bool triggerRender)
     {
-        if (_isUpdatingUi || PreviewSourceCombo is null)
+        if (_isSidPreview == isSid)
             return;
+        _isSidPreview = isSid;
+        SetSegmentActive(SourceMidiBtn, !isSid);
+        SetSegmentActive(SourceSidBtn, isSid);
+
         var st = PreviewAudioService.GetStatus();
         bool wasPlaying = st.IsPlaying;
         double resumeSec = st.TotalFrames > 0 ? st.CurrentSec : 0.0;
@@ -874,10 +923,17 @@ public partial class AdvancedStudioWindow : Window
         _mutedPreviewIndices.Clear();
         RebuildPreviewMutePills();
 
-        if (st.TotalFrames > 0 && !string.IsNullOrWhiteSpace(_baseOptions.MidiPath) && File.Exists(_baseOptions.MidiPath))
+        if (triggerRender && st.TotalFrames > 0 && !string.IsNullOrWhiteSpace(_baseOptions.MidiPath) && File.Exists(_baseOptions.MidiPath))
         {
             await RenderAndLoadPreviewAsync(resumeSec, wasPlaying);
         }
+    }
+
+    private static void SetSegmentActive(Button btn, bool active)
+    {
+        btn.Classes.Remove("seg");
+        btn.Classes.Remove("segActive");
+        btn.Classes.Add(active ? "segActive" : "seg");
     }
 
     private void RebuildPreviewMutePills()
@@ -1070,16 +1126,15 @@ public partial class AdvancedStudioWindow : Window
         return byte.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
     }
 
-    private void OnPreviewSpeedChanged(object? sender, SelectionChangedEventArgs e)
+    private void OnSpeed50Click(object? sender, RoutedEventArgs e) => ApplyPlaybackSpeed(50, Spd50Btn);
+    private void OnSpeed75Click(object? sender, RoutedEventArgs e) => ApplyPlaybackSpeed(75, Spd75Btn);
+    private void OnSpeed100Click(object? sender, RoutedEventArgs e) => ApplyPlaybackSpeed(100, Spd100Btn);
+
+    private void ApplyPlaybackSpeed(uint pct, Button activeBtn)
     {
-        if (_isUpdatingUi || PreviewSpeedCombo is null)
-            return;
-        uint pct = PreviewSpeedCombo.SelectedIndex switch
-        {
-            0 => 50,
-            1 => 75,
-            _ => 100
-        };
+        SetSegmentActive(Spd50Btn, activeBtn == Spd50Btn);
+        SetSegmentActive(Spd75Btn, activeBtn == Spd75Btn);
+        SetSegmentActive(Spd100Btn, activeBtn == Spd100Btn);
         PreviewAudioService.SetSpeed(pct);
     }
 

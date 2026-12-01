@@ -778,6 +778,8 @@ public partial class MainWindow : Window
         OpenOutputFolderButton.IsEnabled = false;
         PlayVsidButton.IsEnabled = false;
         ExportPrgButton.IsEnabled = false;
+        PlayMenuButton.IsEnabled = false;
+        ExportMenuButton.IsEnabled = false;
         ScoreBadgeBorder.IsVisible = false;
         ScoreBreakdownBorder.IsVisible = false;
         RamBudgetBorder.IsVisible = false;
@@ -965,6 +967,8 @@ public partial class MainWindow : Window
         PlayVsidButton.IsEnabled = hasSid
             && !string.IsNullOrWhiteSpace(vsid)
             && File.Exists(vsid);
+        PlayMenuButton.IsEnabled = PlayVsidButton.IsEnabled || OpenGt2Button.IsEnabled || PlayU64Button.IsEnabled;
+        ExportMenuButton.IsEnabled = ExportPrgButton.IsEnabled || OpenOutputFolderButton.IsEnabled;
     }
 
     private void OnOpenGt2Click(object? sender, RoutedEventArgs e)
