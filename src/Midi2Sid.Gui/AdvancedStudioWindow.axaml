@@ -94,23 +94,29 @@
         <TabItem Header="{ReflectionBinding [TabSidInstruments], Source={x:Static local:Loc.Instance}}">
           <Grid RowDefinitions="Auto,*" Margin="0,8,0,0">
 
-            <!-- Autotune Control Bar -->
+            <!-- Song-Wide Autotune & SF2 Status Bar -->
             <Border Grid.Row="0" Classes="subcard" Padding="10,7" Margin="0,0,0,8">
               <DockPanel>
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                  <CheckBox x:Name="StudioAutotuneCheck" Content="Autotune (SF2 Match)" FontWeight="SemiBold" IsCheckedChanged="OnStudioAutotuneChanged" />
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                  <CheckBox x:Name="StudioAutotuneCheck" Content="Song-Autotune (SF2 Match)" FontWeight="SemiBold" IsCheckedChanged="OnStudioAutotuneChanged" />
                   <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="{ReflectionBinding [Brightness], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
-                    <Slider x:Name="StudioBrightnessSlider" Minimum="-1.0" Maximum="1.0" Value="0.0" Width="105" ValueChanged="OnStudioBrightnessChanged" />
-                    <TextBlock x:Name="StudioBrightnessVal" Text="0.00" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" VerticalAlignment="Center" Width="40" />
+                    <TextBlock Text="Klangfarbe" Classes="fieldLabel" />
+                    <Slider x:Name="StudioBrightnessSlider" Minimum="-1.0" Maximum="1.0" Value="0.0" Width="95" ValueChanged="OnStudioBrightnessChanged" />
+                    <TextBlock x:Name="StudioBrightnessVal" Text="0.00" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" VerticalAlignment="Center" Width="38" />
                   </StackPanel>
-                  <ComboBox x:Name="StudioFilterRoutingCombo" Width="115" SelectedIndex="0" SelectionChanged="OnStudioFilterRoutingChanged" ToolTip.Tip="{ReflectionBinding [FilterRouting], Source={x:Static local:Loc.Instance}}">
+                  <ComboBox x:Name="StudioFilterRoutingCombo" Width="105" SelectedIndex="0" SelectionChanged="OnStudioFilterRoutingChanged" ToolTip.Tip="{ReflectionBinding [FilterRouting], Source={x:Static local:Loc.Instance}}">
                     <ComboBoxItem Content="auto" />
                     <ComboBoxItem Content="separate" />
                     <ComboBoxItem Content="all" />
                   </ComboBox>
+                  <Border x:Name="Sf2StatusChip" Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <TextBlock x:Name="Sf2StatusChipText" Text="SF2: Fallback" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
+                      <Button x:Name="Sf2QuickPickBtn" Content="SF2 wählen..." Padding="6,2" FontSize="10.5" Click="OnBrowseSf2StudioClick" />
+                    </StackPanel>
+                  </Border>
                 </StackPanel>
-                <Button DockPanel.Dock="Right" HorizontalAlignment="Right" x:Name="RunAutotuneBtn" Classes="primary" Content="Analysieren / Autotune" Click="OnRefreshSidInstrumentsClick" />
+                <Button DockPanel.Dock="Right" HorizontalAlignment="Right" x:Name="RunAutotuneBtn" Classes="primary" Content="Alle Instrumente anpassen" Click="OnRefreshSidInstrumentsClick" />
               </DockPanel>
             </Border>
 
@@ -126,11 +132,11 @@
                   <!-- Inline 1-3 SF2 Unison Builder -->
                   <Border Grid.Row="1" x:Name="Sf2BuilderPanel" Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="8" Margin="0,0,0,6" IsVisible="False">
                     <StackPanel Spacing="5">
-                      <TextBlock Text="SF2-Gleichklang (1–3 Prog):" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SectionHeaderBrush}" />
+                      <TextBlock Text="Aus SF2-Klängen erzeugen (1–3 Layer):" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SectionHeaderBrush}" />
                       <ComboBox x:Name="Sf2Prog1Combo" HorizontalAlignment="Stretch" />
                       <ComboBox x:Name="Sf2Prog2Combo" HorizontalAlignment="Stretch" />
                       <ComboBox x:Name="Sf2Prog3Combo" HorizontalAlignment="Stretch" />
-                      <Button Classes="primary" Content="Generieren" HorizontalAlignment="Stretch" Click="OnBuildFromSf2Click" />
+                      <Button x:Name="Sf2GenerateBtn" Classes="primary" Content="Klang optimieren &amp; erzeugen" HorizontalAlignment="Stretch" Click="OnBuildFromSf2Click" />
                     </StackPanel>
                   </Border>
 
@@ -147,7 +153,7 @@
                       <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock x:Name="SidEditorIdText" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <TextBox x:Name="InstNameBox" Width="180" LostFocus="OnInstNameLostFocus" />
-                        <TextBlock x:Name="SidEditorHexText" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11.5" Foreground="{DynamicResource SectionHeaderBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="SidEditorHexText" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
                       </StackPanel>
                       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
                         <Button Content="▶ C3" Padding="9,4" FontSize="11" Click="OnAuditionC3Click" />
@@ -158,9 +164,9 @@
                     </DockPanel>
 
                     <Grid ColumnDefinitions="*,*">
-                      <!-- Left: ADSR Envelope Graph + 4 ADSR Sliders + Registers -->
+                      <!-- Left: ADSR Envelope + Filter + Pulse & Vibrato -->
                       <StackPanel Grid.Column="0" Spacing="8" Margin="0,0,14,0">
-                        <local:AdsrEnvelopeControl x:Name="AdsrVisualizer" Height="130" />
+                        <local:AdsrEnvelopeControl x:Name="AdsrVisualizer" Height="115" />
 
                         <Grid ColumnDefinitions="*,*,*,*">
                           <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
@@ -181,22 +187,77 @@
                           </StackPanel>
                         </Grid>
 
-                        <Grid ColumnDefinitions="*,*,*">
-                          <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,6,0">
-                            <TextBlock Text="FirstWave" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
-                            <TextBox x:Name="InstFirstWaveBox" Text="0x09" LostFocus="OnInstRegisterLostFocus" />
+                        <!-- Visual Filter Card -->
+                        <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="8">
+                          <StackPanel Spacing="6">
+                            <DockPanel>
+                              <CheckBox x:Name="InstFilterEnabledCheck" DockPanel.Dock="Left" Content="SID-Filter aktiv" FontSize="11.5" FontWeight="SemiBold" IsCheckedChanged="OnInstFilterChanged" />
+                              <ComboBox x:Name="InstFilterModeCombo" DockPanel.Dock="Right" HorizontalAlignment="Right" Width="135" SelectedIndex="0" SelectionChanged="OnInstFilterModeChanged">
+                                <ComboBoxItem Content="Tiefpass (LP)" />
+                                <ComboBoxItem Content="Bandpass (BP)" />
+                                <ComboBoxItem Content="Hochpass (HP)" />
+                              </ComboBox>
+                            </DockPanel>
+                            <Grid ColumnDefinitions="*,*">
+                              <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
+                                <TextBlock x:Name="InstCutoffLabel" Text="Cutoff: 128" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstCutoffSlider" Minimum="0" Maximum="255" Value="128" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnInstFilterSliderChanged" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock x:Name="InstResonanceLabel" Text="Resonanz: 0" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstResonanceSlider" Minimum="0" Maximum="15" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnInstFilterSliderChanged" />
+                              </StackPanel>
+                            </Grid>
                           </StackPanel>
-                          <StackPanel Grid.Column="1" Spacing="3" Margin="0,0,6,0">
-                            <TextBlock Text="GateTimer" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
-                            <TextBox x:Name="InstGateTimerBox" Text="0x02" LostFocus="OnInstRegisterLostFocus" />
-                          </StackPanel>
-                          <StackPanel Grid.Column="2" Spacing="3">
-                            <TextBlock Text="VibDelay" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
-                            <TextBox x:Name="InstVibDelayBox" Text="0x00" LostFocus="OnInstRegisterLostFocus" />
-                          </StackPanel>
-                        </Grid>
+                        </Border>
 
-                        <TextBlock x:Name="InstPointersText" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="10.5" Foreground="{DynamicResource MutedTextBrush}" />
+                        <!-- Visual Pulse & Vibrato Card -->
+                        <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="8">
+                          <StackPanel Spacing="6">
+                            <Grid ColumnDefinitions="*,*">
+                              <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
+                                <TextBlock x:Name="InstPulseWidthLabel" Text="Pulsbreite: 50%" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstPulseWidthSlider" Minimum="0" Maximum="4095" Value="2048" IsSnapToTickEnabled="True" TickFrequency="16" ValueChanged="OnInstPulseSliderChanged" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock x:Name="InstPulseLfoLabel" Text="Puls-LFO: 0" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstPulseLfoSlider" Minimum="0" Maximum="64" Value="0" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnInstPulseSliderChanged" />
+                              </StackPanel>
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,*">
+                              <CheckBox x:Name="InstVibEnabledCheck" Grid.Column="0" Content="Vibrato" FontSize="11.5" Margin="0,0,8,0" VerticalAlignment="Center" IsCheckedChanged="OnInstVibChanged" />
+                              <StackPanel Grid.Column="1" Spacing="2" Margin="0,0,8,0">
+                                <TextBlock x:Name="InstVibDelayLabel" Text="Delay: 18" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstVibDelaySlider" Minimum="0" Maximum="255" Value="18" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnInstVibSliderChanged" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="2" Spacing="2">
+                                <TextBlock x:Name="InstVibDepthLabel" Text="Tiefe: 32" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <Slider x:Name="InstVibDepthSlider" Minimum="0" Maximum="127" Value="32" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnInstVibSliderChanged" />
+                              </StackPanel>
+                            </Grid>
+                          </StackPanel>
+                        </Border>
+
+                        <!-- Collapsible Expert Hex Registers -->
+                        <Expander Header="Erweiterte GoatTracker2-Register (Hex)" FontSize="11" Padding="4">
+                          <StackPanel Spacing="6" Margin="0,4,0,0">
+                            <Grid ColumnDefinitions="*,*,*">
+                              <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,6,0">
+                                <TextBlock Text="FirstWave" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <TextBox x:Name="InstFirstWaveBox" Text="0x09" LostFocus="OnInstRegisterLostFocus" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="1" Spacing="3" Margin="0,0,6,0">
+                                <TextBlock Text="GateTimer" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <TextBox x:Name="InstGateTimerBox" Text="0x02" LostFocus="OnInstRegisterLostFocus" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="2" Spacing="3">
+                                <TextBlock Text="VibDelay" FontSize="11" Foreground="{DynamicResource FieldLabelBrush}" />
+                                <TextBox x:Name="InstVibDelayBox" Text="0x00" LostFocus="OnInstRegisterLostFocus" />
+                              </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="InstPointersText" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="10.5" Foreground="{DynamicResource MutedTextBrush}" />
+                          </StackPanel>
+                        </Expander>
                       </StackPanel>
 
                       <!-- Right: Interactive Wavetable & Arpeggio Editor -->
@@ -214,7 +275,7 @@
                           <Button Classes="pillToggle" Content="Drum NOI→TRI" Margin="0,0,0,4" Click="OnArpDrumClick" />
                         </WrapPanel>
 
-                        <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="6" MaxHeight="195">
+                        <Border Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="5" Padding="6" MaxHeight="240">
                           <ScrollViewer>
                             <StackPanel x:Name="WtStepsEditorPanel" Spacing="4" />
                           </ScrollViewer>

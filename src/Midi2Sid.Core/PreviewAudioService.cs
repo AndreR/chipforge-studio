@@ -446,6 +446,35 @@ public static unsafe class PreviewAudioService
     public static string? GetInstrumentRegressionInfo(int instId) =>
         _customRegressionInfo.TryGetValue(instId, out var info) ? info : null;
 
+    public static NativeSidGenome GetInstrumentGenome(int instId, InstrumentDef? ins = null)
+    {
+        if (_customGenomes.TryGetValue(instId, out var g))
+            return g;
+        var fallback = new NativeSidGenome
+        {
+            Ad = ins?.Ad ?? 0x19,
+            Sr = ins?.Sr ?? 0xA6,
+            GateTimer = ins?.GateTimer ?? 0x02,
+            FirstWave = ins?.FirstWave ?? 0x09,
+            VibDelay = ins?.VibDelay ?? 0,
+            HasVib = (ins?.VibDelay ?? 0) > 0 ? (byte)1 : (byte)0,
+            PtInit = (ins?.PtPtr ?? 0) > 0 ? (ushort)0x800 : (ushort)0,
+            MaxGateSec = 4.0f,
+        };
+        return fallback;
+    }
+
+    public static void SetInstrumentGenome(int instId, NativeSidGenome genome) =>
+        _customGenomes[instId] = genome;
+
+    public static NativeFilterSpec GetInstrumentFilter(int instId) =>
+        _customFilters.TryGetValue(instId, out var f)
+            ? f
+            : new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 };
+
+    public static void SetInstrumentFilter(int instId, NativeFilterSpec filter) =>
+        _customFilters[instId] = filter;
+
     public static InstrumentDef BuildInstrumentFromSf2Progs(
         string? sf2Path,
         int[] gmProgs,
@@ -489,28 +518,36 @@ public static unsafe class PreviewAudioService
         }
 
         // 2. Seed genome (with pulse & vibrato enabled so SA can explore full timbre space)
+        bool isNoiseSfx = progs.Any(p => p is 121 or 122 or 125 or 126 or 127);
         var seed = new NativeSidGenome
         {
-            Ad = 0x19,
-            Sr = 0xA6,
+            Ad = isNoiseSfx ? (byte)0x58 : (byte)0x19,
+            Sr = isNoiseSfx ? (byte)0xC4 : (byte)0xA6,
             GateTimer = 0x02,
             FirstWave = 0x09,
-            HasVib = 1,
+            HasVib = isNoiseSfx ? (byte)0 : (byte)1,
             VibDelay = 0x12,
             VibCmp = 0x04,
             VibShift = 0x20,
-            PtInit = 0x400,
+            PtInit = isNoiseSfx ? (ushort)0 : (ushort)0x400,
             PtAttTicks = 8,
             PtAttDelta = 16,
             PtLfoTicks = 24,
             PtLfoSpeed = 12,
-            WtLen = 2,
-            WtLoop = 1,
+            WtLen = isNoiseSfx ? (byte)1 : (byte)2,
+            WtLoop = isNoiseSfx ? (sbyte)0 : (sbyte)1,
             DurRows = 12,
             MaxGateSec = 2.0f
         };
-        seed.WtWave[0] = 0x41; seed.WtNote[0] = 0x00;
-        seed.WtWave[1] = 0x21; seed.WtNote[1] = 0x00;
+        if (isNoiseSfx)
+        {
+            seed.WtWave[0] = 0x81; seed.WtNote[0] = 0xD0;
+        }
+        else
+        {
+            seed.WtWave[0] = 0x41; seed.WtNote[0] = 0x00;
+            seed.WtWave[1] = 0x21; seed.WtNote[1] = 0x00;
+        }
 
         // 3. Build Filter Grid (Bypass + LP/BP/HP cutoffs & resonances + filter envelopes)
         var filterGrid = new List<NativeFilterSpec> { default }; // Bypass

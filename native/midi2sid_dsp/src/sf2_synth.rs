@@ -173,6 +173,39 @@ pub fn render_fallback_probe(
         return out;
     }
 
+    // GM Sound Effects (120..=127): noise-dominant textures (Seashore, Breath, Applause, Gunshot, etc.)
+    if matches!(primary_prog, 121 | 122 | 125 | 126 | 127) {
+        let mut rng_state: u32 = (primary_prog as u32).wrapping_mul(2654435761) ^ 0xA5A5_5A5A;
+        let mut lp = 0.0f32;
+        let alpha = match primary_prog {
+            122 => 0.14, // Seashore: low-passed ocean surf noise
+            121 => 0.22, // Breath Noise
+            125 => 0.18, // Helicopter
+            126 => 0.35, // Applause
+            _ => 0.50,   // Gunshot
+        };
+        let (att_s, rel_r) = match primary_prog {
+            122 => (0.18, 2.5), // Seashore slow swell & fade
+            126 => (0.08, 4.0),
+            127 => (0.002, 16.0),
+            _ => (0.04, 6.0),
+        };
+        for (i, sample) in out.iter_mut().enumerate() {
+            let t = i as f32 / sr as f32;
+            rng_state = rng_state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let raw = ((rng_state >> 9) as f32 / ((1u32 << 23) as f32)) * 2.0 - 1.0;
+            lp += alpha * (raw - lp);
+            let env = if i < gate_samples {
+                if t < att_s { t / att_s.max(1e-4) } else { 1.0 }
+            } else {
+                let t_rel = (i - gate_samples) as f32 / sr as f32;
+                (-t_rel * rel_r).exp()
+            };
+            *sample = (lp * env * 0.95).clamp(-1.0, 1.0);
+        }
+        return out;
+    }
+
     // Melodic deterministic additive synth shaped by GM program family
     let family = primary_prog / 8;
     let (att_sec, decay_rate, sustain_lvl, rel_rate, bright) = match family {

@@ -230,11 +230,13 @@ public partial class AdvancedStudioWindow : Window
 
     private void UpdateSf2ButtonLabel()
     {
-        if (StudioSf2Btn is null) return;
         string? sf2 = _baseOptions.SoundFontPath;
-        StudioSf2Btn.Content = !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
-            ? $"SF2: {Path.GetFileName(sf2)}"
-            : "SF2: Fallback Synth";
+        bool hasSf2 = !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2);
+        string label = hasSf2 ? $"SF2: {Path.GetFileName(sf2)}" : "SF2: Fallback Synth";
+        if (StudioSf2Btn is not null)
+            StudioSf2Btn.Content = label;
+        if (Sf2StatusChipText is not null)
+            Sf2StatusChipText.Text = hasSf2 ? $"SF2: {Path.GetFileName(sf2)}" : "SF2: Fallback (kein .sf2)";
     }
 
     private async void OnBrowseSf2StudioClick(object? sender, RoutedEventArgs e)
@@ -1378,13 +1380,23 @@ public partial class AdvancedStudioWindow : Window
         double bright = _baseOptions.Brightness;
         string? sf2 = _baseOptions.SoundFontPath;
 
-        var built = await Task.Run(() =>
-            PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
+        Sf2GenerateBtn.IsEnabled = false;
+        Sf2GenerateBtn.Content = "Optimiere SID-Klang...";
+        try
+        {
+            var built = await Task.Run(() =>
+                PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
 
-        Sf2BuilderPanel.IsVisible = false;
-        _selectedSidInst = built;
-        RebuildSidInstrumentsUi();
-        RebuildStropheMatrixUi();
+            Sf2BuilderPanel.IsVisible = false;
+            _selectedSidInst = built;
+            RebuildSidInstrumentsUi();
+            RebuildStropheMatrixUi();
+        }
+        finally
+        {
+            Sf2GenerateBtn.Content = "Klang optimieren & erzeugen";
+            Sf2GenerateBtn.IsEnabled = true;
+        }
     }
 
     private void LoadSelectedSidInstrumentIntoEditor(InstrumentDef ins)
@@ -1411,6 +1423,33 @@ public partial class AdvancedStudioWindow : Window
             InstPointersText.Text = regInfo is not null
                 ? regInfo
                 : $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
+
+            var filt = PreviewAudioService.GetInstrumentFilter(ins.Id);
+            InstFilterEnabledCheck.IsChecked = filt.FiltEnabled != 0;
+            InstFilterModeCombo.SelectedIndex = filt.FiltMode switch
+            {
+                Gt2Constants.FilterBp => 1,
+                Gt2Constants.FilterHp => 2,
+                _ => 0,
+            };
+            InstCutoffSlider.Value = filt.FiltCutoff;
+            InstResonanceSlider.Value = Math.Clamp((int)filt.FiltRes, 0, 15);
+            InstCutoffLabel.Text = $"Cutoff: {filt.FiltCutoff}";
+            InstResonanceLabel.Text = $"Resonanz: {Math.Clamp((int)filt.FiltRes, 0, 15)}";
+
+            var genome = PreviewAudioService.GetInstrumentGenome(ins.Id, ins);
+            int pw = Math.Clamp((int)genome.PtInit, 0, 4095);
+            InstPulseWidthSlider.Value = pw;
+            InstPulseWidthLabel.Text = $"Pulsbreite: {(int)Math.Round(pw * 100.0 / 4095.0)}%";
+            int pLfo = Math.Clamp((int)genome.PtLfoSpeed, 0, 64);
+            InstPulseLfoSlider.Value = pLfo;
+            InstPulseLfoLabel.Text = $"Puls-LFO: {pLfo}";
+            InstVibEnabledCheck.IsChecked = genome.HasVib != 0;
+            InstVibDelaySlider.Value = genome.VibDelay;
+            InstVibDelayLabel.Text = $"Delay: {genome.VibDelay}";
+            int vibDepth = Math.Clamp((int)genome.VibShift, 0, 127);
+            InstVibDepthSlider.Value = vibDepth;
+            InstVibDepthLabel.Text = $"Tiefe: {vibDepth}";
 
             UpdateAdsrEditorVisuals(ins);
             RebuildWtStepsEditor(ins);
@@ -1610,6 +1649,76 @@ public partial class AdvancedStudioWindow : Window
         if (TryParseHexByte(InstFirstWaveBox.Text, out byte fw)) _selectedSidInst.FirstWave = fw;
         if (TryParseHexByte(InstGateTimerBox.Text, out byte gt)) _selectedSidInst.GateTimer = gt;
         if (TryParseHexByte(InstVibDelayBox.Text, out byte vd)) _selectedSidInst.VibDelay = vd;
+    }
+
+    private void OnInstFilterChanged(object? sender, RoutedEventArgs e) => ApplyFilterEditorChanges();
+    private void OnInstFilterModeChanged(object? sender, SelectionChangedEventArgs e) => ApplyFilterEditorChanges();
+    private void OnInstFilterSliderChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e) => ApplyFilterEditorChanges();
+
+    private void ApplyFilterEditorChanges()
+    {
+        if (_isUpdatingUi || _selectedSidInst is null)
+            return;
+        byte cutoff = (byte)Math.Clamp((int)Math.Round(InstCutoffSlider.Value), 0, 255);
+        byte res = (byte)Math.Clamp((int)Math.Round(InstResonanceSlider.Value), 0, 15);
+        InstCutoffLabel.Text = $"Cutoff: {cutoff}";
+        InstResonanceLabel.Text = $"Resonanz: {res}";
+
+        bool enabled = InstFilterEnabledCheck.IsChecked == true;
+        byte mode = InstFilterModeCombo.SelectedIndex switch
+        {
+            1 => Gt2Constants.FilterBp,
+            2 => Gt2Constants.FilterHp,
+            _ => Gt2Constants.FilterLp,
+        };
+        var filt = PreviewAudioService.GetInstrumentFilter(_selectedSidInst.Id);
+        filt.FiltEnabled = enabled ? (byte)1 : (byte)0;
+        filt.FiltMode = mode;
+        filt.FiltCutoff = cutoff;
+        filt.FiltRes = res;
+        filt.FiltVoiceMask = 0x07;
+        PreviewAudioService.SetInstrumentFilter(_selectedSidInst.Id, filt);
+        _selectedSidInst.FtPtr = enabled ? Math.Max(1, _selectedSidInst.FtPtr) : 0;
+    }
+
+    private void OnInstPulseSliderChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_isUpdatingUi || _selectedSidInst is null)
+            return;
+        ushort pw = (ushort)Math.Clamp((int)Math.Round(InstPulseWidthSlider.Value), 0, 4095);
+        byte lfo = (byte)Math.Clamp((int)Math.Round(InstPulseLfoSlider.Value), 0, 64);
+        InstPulseWidthLabel.Text = $"Pulsbreite: {(int)Math.Round(pw * 100.0 / 4095.0)}%";
+        InstPulseLfoLabel.Text = $"Puls-LFO: {lfo}";
+
+        var g = PreviewAudioService.GetInstrumentGenome(_selectedSidInst.Id, _selectedSidInst);
+        g.PtInit = pw;
+        g.PtLfoSpeed = lfo;
+        g.PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0;
+        PreviewAudioService.SetInstrumentGenome(_selectedSidInst.Id, g);
+        _selectedSidInst.PtPtr = pw > 0 ? Math.Max(1, _selectedSidInst.PtPtr) : 0;
+    }
+
+    private void OnInstVibChanged(object? sender, RoutedEventArgs e) => ApplyVibEditorChanges();
+    private void OnInstVibSliderChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e) => ApplyVibEditorChanges();
+
+    private void ApplyVibEditorChanges()
+    {
+        if (_isUpdatingUi || _selectedSidInst is null)
+            return;
+        bool hasVib = InstVibEnabledCheck.IsChecked == true;
+        byte delay = (byte)Math.Clamp((int)Math.Round(InstVibDelaySlider.Value), 0, 255);
+        byte depth = (byte)Math.Clamp((int)Math.Round(InstVibDepthSlider.Value), 0, 127);
+        InstVibDelayLabel.Text = $"Delay: {delay}";
+        InstVibDepthLabel.Text = $"Tiefe: {depth}";
+
+        var g = PreviewAudioService.GetInstrumentGenome(_selectedSidInst.Id, _selectedSidInst);
+        g.HasVib = hasVib ? (byte)1 : (byte)0;
+        g.VibDelay = delay;
+        g.VibShift = depth;
+        g.VibCmp = hasVib ? (byte)4 : (byte)0;
+        PreviewAudioService.SetInstrumentGenome(_selectedSidInst.Id, g);
+        _selectedSidInst.VibDelay = hasVib ? delay : (byte)0;
+        InstVibDelayBox.Text = $"0x{_selectedSidInst.VibDelay:X2}";
     }
 
     private void OnAuditionC3Click(object? sender, RoutedEventArgs e) => AuditionSelectedInst(48);
