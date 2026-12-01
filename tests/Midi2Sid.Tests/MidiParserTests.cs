@@ -15,6 +15,18 @@ public class MidiParserTests
         Assert.Equal(4, PyMath.RoundToInt(3.5));
     }
 
+    [Fact]
+    public void EmbeddedLoudnessProfiles_LoadBoth8580And6581FromResources()
+    {
+        var p8580 = MidiParser.GetLoudnessProfile("8580");
+        var p6581 = MidiParser.GetLoudnessProfile("6581");
+
+        Assert.True(p8580.Count >= 71, $"Expected >= 71 8580 entries, got {p8580.Count}");
+        Assert.True(p6581.Count >= 71, $"Expected >= 71 6581 entries, got {p6581.Count}");
+        Assert.True(MidiParser.GetInstLufs(1, 60, profileDict: p8580) > -35.0);
+        Assert.True(MidiParser.GetInstLufs(1, 60, profileDict: p6581) > -35.0);
+    }
+
     [Theory]
     [InlineData(12, 0, 0x60)]
     [InlineData(60, 0, 0x90)]

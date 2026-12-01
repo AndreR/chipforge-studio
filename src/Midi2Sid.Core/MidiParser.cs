@@ -32,21 +32,36 @@ public static partial class MidiParser
     public static string Zx02Exe =>
         Environment.GetEnvironmentVariable("ZX02_EXE") is { Length: > 0 } env ? env : "zx02";
 
-    private static readonly Lazy<Dictionary<string, LoudnessProfileEntry>> LazyLoudnessProfile =
-        new(LoadLoudnessProfile);
+    private static readonly Lazy<Dictionary<string, LoudnessProfileEntry>> LazyLoudnessProfile8580 =
+        new(() => LoadLoudnessProfile("8580"));
 
-    public static Dictionary<string, LoudnessProfileEntry> LoudnessProfile => LazyLoudnessProfile.Value;
+    private static readonly Lazy<Dictionary<string, LoudnessProfileEntry>> LazyLoudnessProfile6581 =
+        new(() => LoadLoudnessProfile("6581"));
 
-    public static Dictionary<string, LoudnessProfileEntry> LoadLoudnessProfile()
+    public static Dictionary<string, LoudnessProfileEntry> LoudnessProfile => LazyLoudnessProfile8580.Value;
+
+    public static Dictionary<string, LoudnessProfileEntry> GetLoudnessProfile(string? sidModel = "8580") =>
+        string.Equals(sidModel, "6581", StringComparison.Ordinal)
+            ? LazyLoudnessProfile6581.Value
+            : LazyLoudnessProfile8580.Value;
+
+    public static Dictionary<string, LoudnessProfileEntry> LoadLoudnessProfile(string sidModel = "8580")
     {
+        string model = string.Equals(sidModel, "6581", StringComparison.Ordinal) ? "6581" : "8580";
         var result = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
-        string profilePath = Path.Combine(AppContext.BaseDirectory, "Assets", "instrument_loudness_profile.json");
-        if (!File.Exists(profilePath))
-            return result;
+        string fileName = $"instrument_loudness_profile_{model}.json";
+        string overridePath = Path.Combine(AppContext.BaseDirectory, "Assets", fileName);
+        if (!File.Exists(overridePath) && model == "8580")
+            overridePath = Path.Combine(AppContext.BaseDirectory, "Assets", "instrument_loudness_profile.json");
 
         try
         {
-            using var stream = File.OpenRead(profilePath);
+            using Stream? stream = File.Exists(overridePath)
+                ? File.OpenRead(overridePath)
+                : typeof(MidiParser).Assembly.GetManifestResourceStream($"Midi2Sid.Core.Assets.{fileName}");
+            if (stream is null)
+                return result;
+
             using var doc = JsonDocument.Parse(stream);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return result;
@@ -62,7 +77,7 @@ public static partial class MidiParser
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"  [WARN] Could not load {profilePath}: {ex.Message}");
+            Console.Error.WriteLine($"  [WARN] Could not load loudness profile ({model}): {ex.Message}");
             return [];
         }
 

@@ -2193,7 +2193,7 @@ public static class ChannelAllocator
         if (numSids >= 2)
             DualSid.AssignDualSidRoles(activeCleanEvents, numSids);
 
-        var songLufsProfile = new Dictionary<string, LoudnessProfileEntry>(MidiParser.LoudnessProfile, StringComparer.Ordinal);
+        var songLufsProfile = new Dictionary<string, LoudnessProfileEntry>(MidiParser.GetLoudnessProfile(sidModel), StringComparer.Ordinal);
 
         AutotuneResult? autotuneRes = null;
         if (autotune && autotuneHook is not null)

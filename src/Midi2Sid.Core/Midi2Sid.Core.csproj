@@ -8,9 +8,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="Assets\instrument_loudness_profile.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
+    <EmbeddedResource Include="Assets\instrument_loudness_profile_8580.json" />
+    <EmbeddedResource Include="Assets\instrument_loudness_profile_6581.json" />
     <None Include="..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>midi2sid_dsp.dll</Link>
