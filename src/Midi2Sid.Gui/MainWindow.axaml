@@ -45,26 +45,26 @@
         <TextBlock Grid.Row="0" Grid.ColumnSpan="4" Text="INPUT &amp; OUTPUT" Classes="sectionHeader" />
 
         <TextBlock Grid.Row="1" Grid.Column="0" Text="MIDI Input / Folder" Classes="fieldLabel" Margin="0,0,8,8" />
-        <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputPathBox" Margin="0,0,8,8" Watermark="Select a .mid/.midi file or a batch folder..." TextChanged="OnInputPathChanged" />
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputPathBox" Margin="0,0,8,8" PlaceholderText="Select a .mid/.midi file or a batch folder..." TextChanged="OnInputPathChanged" />
         <Button Grid.Row="1" Grid.Column="2" Content="Browse MIDI..." Margin="0,0,8,8" Click="OnBrowseMidiClick" />
         <Button Grid.Row="1" Grid.Column="3" Content="Batch Folder..." Margin="0,0,0,8" Click="OnBrowseBatchFolderClick" />
 
         <TextBlock Grid.Row="2" Grid.Column="0" Text="Output .sng Path" Classes="fieldLabel" Margin="0,0,8,8" />
-        <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" x:Name="SngPathBox" Margin="0,0,8,8" Watermark="Auto-derived from input if left blank (or output folder in batch mode)" />
+        <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" x:Name="SngPathBox" Margin="0,0,8,8" PlaceholderText="Auto-derived from input if left blank (or output folder in batch mode)" />
         <Button Grid.Row="2" Grid.Column="3" x:Name="BrowseSngButton" Content="Browse..." Margin="0,0,0,8" Click="OnBrowseSngClick" />
 
         <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="4" ColumnDefinitions="*,*,*" Margin="0,4,0,0">
           <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
             <TextBlock Text="Song Title" Classes="fieldLabel" />
-            <TextBox x:Name="SongTitleBox" Watermark="Auto from MIDI / filename" MaxLength="31" />
+            <TextBox x:Name="SongTitleBox" PlaceholderText="Auto from MIDI / filename" MaxLength="31" />
           </StackPanel>
           <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0">
             <TextBlock Text="Author" Classes="fieldLabel" />
-            <TextBox x:Name="AuthorBox" Watermark="Auto from MIDI metadata" MaxLength="31" />
+            <TextBox x:Name="AuthorBox" PlaceholderText="Auto from MIDI metadata" MaxLength="31" />
           </StackPanel>
           <StackPanel Grid.Column="2" Spacing="4">
             <TextBlock Text="Copyright" Classes="fieldLabel" />
-            <TextBox x:Name="CopyrightBox" Watermark="Auto from MIDI metadata" MaxLength="31" />
+            <TextBox x:Name="CopyrightBox" PlaceholderText="Auto from MIDI metadata" MaxLength="31" />
           </StackPanel>
         </Grid>
       </Grid>
@@ -100,7 +100,7 @@
 
           <StackPanel Grid.Column="3" Spacing="4">
             <TextBlock Text="Max RAM Bytes (Optional)" Classes="fieldLabel" />
-            <TextBox x:Name="MaxRamBytesBox" Watermark="e.g. 5120" />
+            <TextBox x:Name="MaxRamBytesBox" PlaceholderText="e.g. 5120" />
           </StackPanel>
         </Grid>
 
@@ -134,7 +134,7 @@
 
         <Grid ColumnDefinitions="130,*,Auto">
           <TextBlock Grid.Column="0" Text="SoundFont (.sf2)" Classes="fieldLabel" Margin="0,0,8,0" />
-          <TextBox Grid.Column="1" x:Name="SoundFontPathBox" Margin="0,0,8,0" Watermark="Optional .sf2 path for Autotune" IsEnabled="False" />
+          <TextBox Grid.Column="1" x:Name="SoundFontPathBox" Margin="0,0,8,0" PlaceholderText="Optional .sf2 path for Autotune" IsEnabled="False" />
           <Button Grid.Column="2" x:Name="BrowseSoundFontBtn" Content="Browse .sf2..." IsEnabled="False" Click="OnBrowseSoundFontClick" />
         </Grid>
       </StackPanel>
@@ -151,19 +151,19 @@
         <Grid ColumnDefinitions="*,*,*">
           <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
             <TextBlock Grid.Column="0" Text="gt2reloc" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="Gt2RelocPathBox" Margin="0,0,6,0" Watermark="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+            <TextBox Grid.Column="1" x:Name="Gt2RelocPathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
             <Button Grid.Column="2" Content="..." Click="OnBrowseGt2RelocClick" ToolTip.Tip="Browse gt2reloc executable" />
           </Grid>
 
           <Grid Grid.Column="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
             <TextBlock Grid.Column="0" Text="zx02" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="Zx02PathBox" Margin="0,0,6,0" Watermark="Auto / PATH" LostFocus="OnToolPathLostFocus" />
+            <TextBox Grid.Column="1" x:Name="Zx02PathBox" Margin="0,0,6,0" PlaceholderText="Auto / PATH" LostFocus="OnToolPathLostFocus" />
             <Button Grid.Column="2" Content="..." Click="OnBrowseZx02Click" ToolTip.Tip="Browse zx02 executable" />
           </Grid>
 
           <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto">
             <TextBlock Grid.Column="0" Text="vsid" Classes="fieldLabel" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" x:Name="VsidPathBox" Margin="0,0,6,0" Watermark="Optional VICE vsid" LostFocus="OnToolPathLostFocus" />
+            <TextBox Grid.Column="1" x:Name="VsidPathBox" Margin="0,0,6,0" PlaceholderText="Optional VICE vsid" LostFocus="OnToolPathLostFocus" />
             <Button Grid.Column="2" Content="..." Click="OnBrowseVsidClick" ToolTip.Tip="Browse VICE vsid executable" />
           </Grid>
         </Grid>
@@ -206,7 +206,7 @@
                  BorderBrush="#2D3340"
                  VerticalAlignment="Stretch"
                  HorizontalAlignment="Stretch"
-                 Watermark="Conversion output and diagnostics will appear here..." />
+                 PlaceholderText="Conversion output and diagnostics will appear here..." />
       </Grid>
     </Border>
 
