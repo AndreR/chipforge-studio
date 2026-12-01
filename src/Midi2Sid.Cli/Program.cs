@@ -5,6 +5,13 @@ namespace Midi2Sid.Cli;
 
 public static class Program
 {
+    private sealed class CliArgs
+    {
+        public ConversionOptions Options { get; } = new();
+        public string? BatchDir { get; set; }
+        public bool Recursive { get; set; }
+    }
+
     public static int Main(string[] args)
     {
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
@@ -13,8 +20,47 @@ public static class Program
             return args.Length == 0 ? 1 : 0;
         }
 
-        var opts = ParseArgs(args);
-        if (opts is null || string.IsNullOrWhiteSpace(opts.MidiPath))
+        var parsed = ParseArgs(args);
+        if (parsed is null)
+            return 1;
+
+        var pipeline = new ConversionPipeline();
+
+        if (!string.IsNullOrWhiteSpace(parsed.BatchDir))
+        {
+            if (!Directory.Exists(parsed.BatchDir))
+            {
+                Console.Error.WriteLine($"Error: directory not found: {parsed.BatchDir}");
+                return 1;
+            }
+            var searchOpt = parsed.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+            var midFiles = Directory.GetFiles(parsed.BatchDir, "*.mid", searchOpt)
+                .Concat(Directory.GetFiles(parsed.BatchDir, "*.midi", searchOpt))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            Console.WriteLine($"Batch converting {midFiles.Count} MIDI file(s) in '{parsed.BatchDir}'...");
+            int okCount = 0;
+            foreach (string mid in midFiles)
+            {
+                try
+                {
+                    var fileOpts = CloneOptionsForBatch(parsed.Options, mid);
+                    var res = pipeline.Convert(fileOpts);
+                    Console.WriteLine($"  [OK] {Path.GetFileName(mid)} -> {Path.GetFileName(res.SngPath)}");
+                    okCount++;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"  [ERR] {Path.GetFileName(mid)}: {ex.Message}");
+                }
+            }
+            Console.WriteLine($"Batch finished: {okCount}/{midFiles.Count} succeeded.");
+            return okCount == midFiles.Count ? 0 : 1;
+        }
+
+        var opts = parsed.Options;
+        if (string.IsNullOrWhiteSpace(opts.MidiPath))
         {
             Console.Error.WriteLine("Error: missing MIDI input path.");
             return 1;
@@ -26,24 +72,55 @@ public static class Program
             return 1;
         }
 
-        var pipeline = new ConversionPipeline();
-        var res = pipeline.Convert(opts);
-        Console.WriteLine($"  -> SNG: {res.SngPath}");
-        if (res.SidPath is not null)
-            Console.WriteLine($"  -> SID: {res.SidPath} ({res.RelocatedBytes} B)");
-        if (res.Zx02Path is not null)
-            Console.WriteLine($"  -> ZX02: {res.Zx02Path} ({res.Zx02Bytes} B)");
-        if (opts.Score && res.ScoreReport is not null)
+        var singleRes = pipeline.Convert(opts);
+        Console.WriteLine($"  -> SNG: {singleRes.SngPath}");
+        if (singleRes.SidPath is not null)
+            Console.WriteLine($"  -> SID: {singleRes.SidPath} ({singleRes.RelocatedBytes} B)");
+        if (singleRes.Zx02Path is not null)
+            Console.WriteLine($"  -> ZX02: {singleRes.Zx02Path} ({singleRes.Zx02Bytes} B)");
+        if (opts.Score && singleRes.ScoreReport is not null)
         {
-            var s = res.ScoreReport;
+            var s = singleRes.ScoreReport;
             Console.WriteLine($"  -> Score: {s.Total:F1}/100.0 [{s.Tier}] (Poly={s.Breakdown.Polyphony:F1}, Harm={s.Breakdown.Harmonic:F1}, Rhy={s.Breakdown.RhythmPerc:F1}, Dur={s.Breakdown.Duration:F1}, Foot={s.Breakdown.Footprint:F1})");
         }
         return 0;
     }
 
-    private static ConversionOptions? ParseArgs(string[] args)
+    private static ConversionOptions CloneOptionsForBatch(ConversionOptions src, string midPath) => new()
     {
-        var opts = new ConversionOptions();
+        MidiPath = midPath,
+        SongTitle = src.SongTitle,
+        Author = src.Author,
+        Copyright = src.Copyright,
+        TrackerTempo = src.TrackerTempo,
+        PatternLen = src.PatternLen,
+        Accompany = src.Accompany,
+        AccompanyStyle = src.AccompanyStyle,
+        Score = src.Score,
+        Autotune = src.Autotune,
+        SoundFontPath = src.SoundFontPath,
+        SidModel = src.SidModel,
+        SidModels = src.SidModels,
+        NumSids = src.NumSids,
+        Sid2Address = src.Sid2Address,
+        StereoStage = src.StereoStage,
+        MaxRamBytes = src.MaxRamBytes,
+        NoMasterVol = src.NoMasterVol,
+        Multispeed = src.Multispeed,
+        Reverb = src.Reverb,
+        VoiceAlloc = src.VoiceAlloc,
+        Brightness = src.Brightness,
+        FilterRouting = src.FilterRouting,
+        AudibilityMode = src.AudibilityMode,
+        Layering = src.Layering,
+        Gt2RelocPath = src.Gt2RelocPath,
+        Zx02Path = src.Zx02Path,
+    };
+
+    private static CliArgs? ParseArgs(string[] args)
+    {
+        var parsed = new CliArgs();
+        var opts = parsed.Options;
         for (int i = 0; i < args.Length; i++)
         {
             string a = args[i];
@@ -51,6 +128,14 @@ public static class Program
 
             switch (a)
             {
+                case "-d":
+                case "--dir":
+                    parsed.BatchDir = (i + 1 < args.Length && !args[i + 1].StartsWith('-')) ? args[++i] : ".";
+                    break;
+                case "-r":
+                case "--recursive":
+                    parsed.Recursive = true;
+                    break;
                 case "-o":
                 case "--output":
                     opts.SngPath = Next();
@@ -79,6 +164,7 @@ public static class Program
                 case "--accompany-style":
                     opts.AccompanyStyle = Next();
                     break;
+                case "-s":
                 case "--score":
                     opts.Score = true;
                     break;
@@ -97,6 +183,13 @@ public static class Program
                         .Select(OptionEnumExtensions.ParseSidChipModel)
                         .ToArray();
                     break;
+                case "--dual-sid":
+                    opts.NumSids = 2;
+                    break;
+                case "--triple-sid":
+                    opts.NumSids = 3;
+                    break;
+                case "--sids":
                 case "--num-sids":
                     opts.NumSids = int.Parse(Next());
                     break;
@@ -143,12 +236,17 @@ public static class Program
                     opts.Zx02Path = Next();
                     break;
                 default:
-                    if (!a.StartsWith('-') && string.IsNullOrWhiteSpace(opts.MidiPath))
-                        opts.MidiPath = a;
+                    if (!a.StartsWith('-'))
+                    {
+                        if (string.IsNullOrWhiteSpace(opts.MidiPath))
+                            opts.MidiPath = a;
+                        else if (string.IsNullOrWhiteSpace(opts.SngPath))
+                            opts.SngPath = a;
+                    }
                     break;
             }
         }
-        return opts;
+        return parsed;
     }
 
     private static void PrintUsage()
