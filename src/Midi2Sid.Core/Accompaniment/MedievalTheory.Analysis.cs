@@ -78,27 +78,6 @@ public static partial class MedievalTheory
         "tourdion", "galliard", "pavane", "rotta", "troto", "stella", "jig",
     ];
 
-    public static string GetInstrumentFamily(HashSet<int> progsSet)
-    {
-        if (progsSet.Overlaps(GmPrograms.Violins) || progsSet.Overlaps(GmPrograms.Gambas)
-            || progsSet.Overlaps(GmPrograms.Cellos) || progsSet.Overlaps(GmPrograms.Pizzicato))
-            return "string";
-
-        if (progsSet.Overlaps(GmPrograms.Organs) || progsSet.Overlaps(GmPrograms.Cornetts)
-            || progsSet.Overlaps(GmPrograms.Sackbuts) || progsSet.Overlaps(GmPrograms.Choirs)
-            || progsSet.Overlaps(GmPrograms.Bells) || progsSet.Overlaps(GmPrograms.HighBells)
-            || progsSet.Overlaps(GmPrograms.Accordion))
-            return "organ";
-
-        if (progsSet.Overlaps(GmPrograms.Lutes) || progsSet.Overlaps(GmPrograms.Harps)
-            || progsSet.Overlaps(GmPrograms.Virginal) || progsSet.Overlaps(GmPrograms.Pianos)
-            || progsSet.Overlaps(GmPrograms.Honky) || progsSet.Overlaps(GmPrograms.Psaltery)
-            || progsSet.Overlaps(GmPrograms.Dulcimer) || progsSet.Overlaps(GmPrograms.BassLute))
-            return "pluck";
-
-        return "wind";
-    }
-
     private static bool IsTruthyExtra(QuantizedEvent ev, string key) =>
         ev.Extra.TryGetValue(key, out object? val) && val is true;
 

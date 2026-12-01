@@ -209,6 +209,69 @@ public enum AccompanimentMode
     Off
 }
 
+public enum InstrumentFamily
+{
+    String,
+    Organ,
+    Pluck,
+    Wind,
+    Choir
+}
+
+public enum SidChipModel
+{
+    Mos8580,
+    Mos6581
+}
+
+public enum StereoStageMode
+{
+    Orchestral,
+    Spectral
+}
+
+public enum VoiceAllocationMode
+{
+    Auto,
+    Fixed,
+    Poly
+}
+
+public enum FilterRoutingMode
+{
+    Auto,
+    Separate,
+    All
+}
+
+public enum AudibilityMode
+{
+    Conservative,
+    Relaxed
+}
+
+public static class OptionEnumExtensions
+{
+    public static string ToCliString(this SidChipModel m) => m == SidChipModel.Mos6581 ? "6581" : "8580";
+    public static SidChipModel ParseSidChipModel(string? s) =>
+        string.Equals(s?.Trim(), "6581", StringComparison.Ordinal) ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+
+    public static string ToCliString(this StereoStageMode m) => m == StereoStageMode.Spectral ? "spectral" : "orchestral";
+    public static string ToCliString(this VoiceAllocationMode m) => m switch
+    {
+        VoiceAllocationMode.Fixed => "fixed",
+        VoiceAllocationMode.Poly => "poly",
+        _ => "auto",
+    };
+    public static string ToCliString(this FilterRoutingMode m) => m switch
+    {
+        FilterRoutingMode.Separate => "separate",
+        FilterRoutingMode.All => "all",
+        _ => "auto",
+    };
+    public static string ToCliString(this AudibilityMode m) => m == AudibilityMode.Relaxed ? "relaxed" : "conservative";
+}
+
 public sealed class ConversionOptions
 {
     public string MidiPath { get; set; } = "";

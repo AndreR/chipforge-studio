@@ -1243,8 +1243,8 @@ public static partial class ChannelAllocator
         int barRows)
     {
         int age = Math.Max(0, rNow - ev.R0);
-        string fam = SidTables.GetInstrumentFamily(ev.Progs);
-        double decayF = fam == "pluck"
+        InstrumentFamily fam = SidTables.GetInstrumentFamily(ev.Progs);
+        double decayF = fam == InstrumentFamily.Pluck
             ? Math.Max(0.28, Math.Pow(0.84, age))
             : Math.Max(0.68, Math.Pow(0.97, age));
         double attackBoost = age == 0 ? 6.0 : (age == 1 ? 2.0 : 0.0);

@@ -91,7 +91,7 @@ public static partial class ChannelAllocator
         {
             if (ev.PadChordIvs is { Count: > 0 } padIvs && ev.R0 < totalRows)
             {
-                string fam = SidTables.GetInstrumentFamily(ev.Progs);
+                InstrumentFamily fam = SidTables.GetInstrumentFamily(ev.Progs);
                 int[] ivsArr = [.. padIvs];
                 int stepF = GetExtraInt(ev, "roll_step_frames") ?? defChordStepF;
                 string ivsKey = string.Join(",", ivsArr);
@@ -145,9 +145,9 @@ public static partial class ChannelAllocator
                 {
                     int baseP = midNew[0].Pitch;
                     var allMidProgs = midNew.SelectMany(mv => mv.Progs).ToHashSet();
-                    string fam = SidTables.GetInstrumentFamily(allMidProgs);
+                    InstrumentFamily fam = SidTables.GetInstrumentFamily(allMidProgs);
                     bool sameMidTrk = midNew.Select(mv => mv.Trk).Distinct().Count() == 1;
-                    bool allowArpBundle = fam == "pluck";
+                    bool allowArpBundle = fam == InstrumentFamily.Pluck;
                     int minChordBase = (sameMidTrk || midNew.All(mv => mv.PrefCh == 1)) ? 48 : 55;
                     if (baseP >= minChordBase && allowArpBundle)
                     {
@@ -1401,7 +1401,7 @@ public static partial class ChannelAllocator
                             activePitchesNow.Add(co.Pitch);
                     }
                     int endedP = prevEnded.Pitch;
-                    string endedFam = SidTables.GetInstrumentFamily(prevEnded.Progs);
+                    InstrumentFamily endedFam = SidTables.GetInstrumentFamily(prevEnded.Progs);
                     int endedPrio = prevEnded.Prio;
 
                     var sustainCands = distinct.Where(e =>
@@ -1773,8 +1773,8 @@ public static partial class ChannelAllocator
                     continue;
                 if (MusicMath.Mod(ev0.Pitch - ev1.Pitch, 12) != 0)
                     continue;
-                string fam0 = SidTables.GetInstrumentFamily(ev0.Progs);
-                if (fam0 is not ("string" or "wind" or "organ" or "choir") || fam0 != SidTables.GetInstrumentFamily(ev1.Progs))
+                InstrumentFamily fam0 = SidTables.GetInstrumentFamily(ev0.Progs);
+                if (fam0 is not (InstrumentFamily.String or InstrumentFamily.Wind or InstrumentFamily.Organ or InstrumentFamily.Choir) || fam0 != SidTables.GetInstrumentFamily(ev1.Progs))
                     continue;
 
                 double hzEv1 = 440.0 * Math.Pow(2.0, (ev1.Pitch - 69) / 12.0);

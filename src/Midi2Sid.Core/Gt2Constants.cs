@@ -62,4 +62,14 @@ public static class Gt2Constants
     public const byte DefaultGateTimer = 0x02;
     public const byte GateTimerNoHardRestart = 0x80;
     public const byte GateTimerNoGateOff = 0x40;
+
+    // PSID v2/v3/v4 header offsets & flag bits
+    public const int PsidHeaderMinBytes = 124;
+    public const int PsidVersionOffset = 4;
+    public const int PsidFlagsHighOffset = 0x76;
+    public const int PsidFlagsLowOffset = 0x77;
+    public const int PsidSecondSidAddrOffset = 0x7A;
+    public const int PsidThirdSidAddrOffset = 0x7B;
+    public const byte PsidModel8580Bits = 0x20;
+    public const byte PsidModel6581Bits = 0x10;
 }

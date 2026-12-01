@@ -763,15 +763,15 @@ public static class SidTables
         return new SidTableBuildResult(instruments, tables, chordInstMap, fxPtrs);
     }
 
-    public static string GetInstrumentFamily(ISet<int> progsSet)
+    public static InstrumentFamily GetInstrumentFamily(ISet<int> progsSet)
     {
         if (Overlaps(progsSet, GmPrograms.Violins, GmPrograms.Gambas, GmPrograms.Cellos, GmPrograms.Pizzicato))
-            return "string";
+            return InstrumentFamily.String;
         if (Overlaps(progsSet, GmPrograms.Organs, GmPrograms.Cornetts, GmPrograms.Sackbuts, GmPrograms.Choirs, GmPrograms.Bells, GmPrograms.HighBells, GmPrograms.Accordion))
-            return "organ";
+            return InstrumentFamily.Organ;
         if (Overlaps(progsSet, GmPrograms.Lutes, GmPrograms.Harps, GmPrograms.Virginal, GmPrograms.Pianos, GmPrograms.Honky, GmPrograms.Psaltery, GmPrograms.Dulcimer, GmPrograms.BassLute))
-            return "pluck";
-        return "wind";
+            return InstrumentFamily.Pluck;
+        return InstrumentFamily.Wind;
     }
 
     public static int MapProgsAndRoleToInst(

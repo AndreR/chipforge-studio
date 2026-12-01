@@ -201,7 +201,7 @@ public static class Stage2Percussion
             PluckFuseInsts.Contains(instId) ||
             (!sustainedMelInsts.Contains(instId) &&
              chActiveEv[1][rowIdx] is { } active1 &&
-             SidTables.GetInstrumentFamily(active1.Progs) == "pluck");
+             SidTables.GetInstrumentFamily(active1.Progs) == InstrumentFamily.Pluck);
 
         int numCh = chRows.Length;
         var percBusy = new bool[numCh][];

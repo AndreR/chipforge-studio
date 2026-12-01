@@ -833,7 +833,7 @@ public static partial class MedievalTheory
                     ne.Dyn = Math.Min(1.0, Math.Max(0.85, ev.Dyn * 1.06));
                 }
 
-                if (IsTruthyExtra(ev, "is_strum_overtone") && GetInstrumentFamily(ne.Progs) != "pluck")
+                if (IsTruthyExtra(ev, "is_strum_overtone") && SidTables.GetInstrumentFamily(ne.Progs) != InstrumentFamily.Pluck)
                     continue;
 
                 int durR = ne.R1 - ne.R0;

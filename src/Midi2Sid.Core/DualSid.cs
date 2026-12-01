@@ -362,38 +362,38 @@ public static class DualSid
         IEnumerable<string>? sidModels = null)
     {
         byte[] buf = (byte[])sidBytes.Clone();
-        if (buf.Length < 124)
+        if (buf.Length < Gt2Constants.PsidHeaderMinBytes)
             return buf;
         bool isPsid = buf[0] == (byte)'P' && buf[1] == (byte)'S' && buf[2] == (byte)'I' && buf[3] == (byte)'D';
         bool isRsid = buf[0] == (byte)'R' && buf[1] == (byte)'S' && buf[2] == (byte)'I' && buf[3] == (byte)'D';
         if (!isPsid && !isRsid)
             return buf;
 
-        ushort ver = BinaryPrimitives.ReadUInt16BigEndian(buf.AsSpan(4, 2));
+        ushort ver = BinaryPrimitives.ReadUInt16BigEndian(buf.AsSpan(Gt2Constants.PsidVersionOffset, 2));
         int minModels = ver >= 4 ? 3 : (ver >= 3 ? 2 : 1);
         string[] models = ResolveSidModels(sidModel, Math.Max(numSids, minModels), sidModels);
-        byte m1Bits = models[0] == "8580" ? (byte)0x20 : (byte)0x10;
+        byte m1Bits = models[0] == "8580" ? Gt2Constants.PsidModel8580Bits : Gt2Constants.PsidModel6581Bits;
 
         if (ver >= 4 && numSids >= 3)
         {
             byte m2Bits = models[1] == "8580" ? (byte)0x80 : (byte)0x40;
             byte m3Bits = models[2] == "8580" ? (byte)0x02 : (byte)0x01;
-            buf[0x76] = (byte)((buf[0x76] & ~0x03) | m3Bits);
-            buf[0x77] = (byte)((buf[0x77] & ~0xF0) | m1Bits | m2Bits);
+            buf[Gt2Constants.PsidFlagsHighOffset] = (byte)((buf[Gt2Constants.PsidFlagsHighOffset] & ~0x03) | m3Bits);
+            buf[Gt2Constants.PsidFlagsLowOffset] = (byte)((buf[Gt2Constants.PsidFlagsLowOffset] & ~0xF0) | m1Bits | m2Bits);
             buf[0x78] = 0x00; // startPage = 0
             buf[0x79] = 0x00; // pageLength = 0
-            buf[0x7A] = EncodePsidSidAddr(sid2Addr);
-            buf[0x7B] = EncodePsidSidAddr(sid3Addr);
+            buf[Gt2Constants.PsidSecondSidAddrOffset] = EncodePsidSidAddr(sid2Addr);
+            buf[Gt2Constants.PsidThirdSidAddrOffset] = EncodePsidSidAddr(sid3Addr);
         }
         else if (ver >= 3 && numSids >= 2)
         {
             byte m2Bits = models[1] == "8580" ? (byte)0x80 : (byte)0x40;
-            buf[0x77] = (byte)((buf[0x77] & ~0xF0) | m1Bits | m2Bits);
-            buf[0x7A] = EncodePsidSidAddr(sid2Addr);
+            buf[Gt2Constants.PsidFlagsLowOffset] = (byte)((buf[Gt2Constants.PsidFlagsLowOffset] & ~0xF0) | m1Bits | m2Bits);
+            buf[Gt2Constants.PsidSecondSidAddrOffset] = EncodePsidSidAddr(sid2Addr);
         }
         else if (ver >= 2)
         {
-            buf[0x77] = (byte)((buf[0x77] & ~0x30) | m1Bits);
+            buf[Gt2Constants.PsidFlagsLowOffset] = (byte)((buf[Gt2Constants.PsidFlagsLowOffset] & ~0x30) | m1Bits);
         }
 
         return buf;
