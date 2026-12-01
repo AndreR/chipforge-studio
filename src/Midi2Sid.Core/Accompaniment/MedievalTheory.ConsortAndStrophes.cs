@@ -1,0 +1,1051 @@
+namespace Midi2Sid.Core.Accompaniment;
+
+public static partial class MedievalTheory
+{
+    private static List<QuantizedEvent> SynthesizeMultisidConsortVoices(
+        List<QuantizedEvent> newEvents,
+        List<QuantizedEvent> leadEvs,
+        List<BarInfo> barInfo,
+        HashSet<int> scaleSet,
+        int finalis,
+        string effStyle,
+        int barRows,
+        int beatRows,
+        int numBeats,
+        HashSet<int> allProgs,
+        int contraProg,
+        int bassProg,
+        bool isBrass,
+        bool isShawm,
+        bool isKrummOrig,
+        int numSids)
+    {
+        if (barInfo.Count == 0 || newEvents.Count == 0)
+            return [];
+
+        var usedProgs = new HashSet<int>(allProgs) { contraProg, bassProg };
+        int PickDistinct(int[] candidates, int fallback)
+        {
+            foreach (int p in candidates)
+            {
+                if (usedProgs.Add(p))
+                    return p;
+            }
+            return fallback;
+        }
+
+        bool isHaut = isBrass || isShawm || isKrummOrig;
+        int triplumProg, drone5Prog, coriProg, subbassProg;
+        if (effStyle == "organum")
+        {
+            triplumProg = PickDistinct([52, 41, 16, 74], 41);
+            drone5Prog = PickDistinct([19, 16, 42, 70], 19);
+            coriProg = PickDistinct([16, 52, 74, 41], 16);
+            subbassProg = PickDistinct([19, 70, 52, 42], 19);
+        }
+        else if (effStyle == "estampie" && isHaut)
+        {
+            triplumProg = PickDistinct([68, 56, 74, 20], 68);
+            drone5Prog = PickDistinct([20, 57, 70, 42], 20);
+            coriProg = PickDistinct([56, 68, 74, 57], 56);
+            subbassProg = PickDistinct([70, 20, 57, 42], 70);
+        }
+        else if (effStyle == "bordun")
+        {
+            triplumProg = PickDistinct([46, 74, 41, 105], 46);
+            drone5Prog = PickDistinct([70, 20, 42, 32], 70);
+            coriProg = PickDistinct([74, 40, 46, 41], 74);
+            subbassProg = PickDistinct([20, 70, 42, 32], 20);
+        }
+        else
+        {
+            triplumProg = PickDistinct([46, 74, 41, 40, 105], 46);
+            drone5Prog = PickDistinct([42, 32, 46, 70], 42);
+            coriProg = PickDistinct([74, 40, 46, 105], 74);
+            subbassProg = PickDistinct([32, 42, 70, 20], 32);
+        }
+
+        var coreEvs = newEvents.Where(e => !GmPrograms.AllPercProgs.Contains(e.Prog)).ToList();
+        var tenorEvs = coreEvs.Where(e => e.PrefCh == 2 || e.Trk == 99).ToList();
+        var contraEvs = coreEvs.Where(e => e.PrefCh == 1 || e.Trk == 98).ToList();
+
+        static List<QuantizedEvent> SoundingAt(List<QuantizedEvent> evList, int sR, int eR) =>
+            evList.Where(e => e.R0 < eR && e.R1 > sR).ToList();
+
+        int StepScale(int pFrom, int direction = 1)
+        {
+            for (int d = 1; d <= 4; d++)
+            {
+                int cand = pFrom + direction * d;
+                if (scaleSet.Contains(PyMath.Mod(cand, 12)))
+                    return cand;
+            }
+            return pFrom + 2 * direction;
+        }
+
+        static QuantizedEvent MakeMsEv(int r0, int r1, int pitch, int vel, int prog, double dyn, int prio, int trk, int prefCh, int pan)
+        {
+            var ev = new QuantizedEvent
+            {
+                R0 = r0,
+                R1 = r1,
+                Pitch = pitch,
+                Vel = vel,
+                Prog = prog,
+                Progs = [prog],
+                Dyn = dyn,
+                Prio = prio,
+                Trk = trk,
+                PrefCh = prefCh,
+                LockCh = 1,
+                Pan = pan,
+                IsAccompaniment = true,
+            };
+            ev.Extra["is_synth_accompany"] = true;
+            ev.Extra["has_explicit_pan"] = true;
+            return ev;
+        }
+
+        var msEvents = new List<QuantizedEvent>();
+        int? prevTripP = null;
+        int? prevCantP = null;
+        int? prevTenP = null;
+        int? prevConP = null;
+
+        foreach (var bi in barInfo)
+        {
+            int mStart = bi.MStart;
+            int mEnd = bi.MEnd;
+            bool isCadence = bi.IsCadence;
+            bool isOuvertBar = bi.IsOuvert;
+            int pIdx = bi.PhraseIdx;
+            int curBarInPhrase = bi.BarInPhrase;
+
+            var mCore = SoundingAt(coreEvs, mStart, mEnd);
+            if (mCore.Count == 0)
+            {
+                prevTripP = null;
+                prevCantP = null;
+                prevTenP = null;
+                prevConP = null;
+                continue;
+            }
+
+            int barNumBeats = numBeats;
+            int barBeatRows = beatRows;
+            if (effStyle == "estampie" && barRows >= 12 && barRows % 4 == 0 && numBeats == 2)
+            {
+                barNumBeats = 4;
+                barBeatRows = barRows / 4;
+            }
+
+            var beatSpans = new List<(int SR, int ER)>();
+            if (isCadence)
+            {
+                beatSpans.Add((mStart, mEnd));
+            }
+            else
+            {
+                for (int bIdx = 0; bIdx < barNumBeats; bIdx++)
+                {
+                    int sR = mStart + bIdx * barBeatRows;
+                    int eR = Math.Min(mEnd, sR + barBeatRows);
+                    if (sR < mEnd)
+                        beatSpans.Add((sR, eR));
+                }
+            }
+
+            // Voice 4 (Ch 3, trk 96): Triplum / Descant (SID 2 Right)
+            for (int bIdx = 0; bIdx < beatSpans.Count; bIdx++)
+            {
+                var (sR, eR) = beatSpans[bIdx];
+                var bLead = SoundingAt(leadEvs, sR, eR);
+                var bTen = SoundingAt(tenorEvs, sR, eR);
+                var bCon = SoundingAt(contraEvs, sR, eR);
+                var bAll = SoundingAt(coreEvs, sR, eR);
+                if (bAll.Count == 0) continue;
+
+                int mp = bLead.Count > 0 ? bLead[0].Pitch : bAll.Max(e => e.Pitch);
+                int tp = bTen.Count > 0 ? bTen.Min(e => e.Pitch) : bAll.Min(e => e.Pitch);
+                int? cp = bCon.Count > 0 ? bCon[0].Pitch : null;
+                bool isStrong = bIdx == 0;
+
+                int loT = Math.Max(50, tp + 7);
+                int hiT = Math.Min(81, mp + (effStyle is "discantus" or "estampie" ? 4 : 0));
+                if (hiT < loT)
+                    loT = Math.Max(48, hiT - 7);
+
+                int? bestP = null;
+                double bestSc = -999.0;
+                for (int cand = loT; cand <= hiT; cand++)
+                {
+                    if (!scaleSet.Contains(PyMath.Mod(cand, 12))) continue;
+                    if (cand == mp || cand == tp || (cp is int cpv && cand == cpv)) continue;
+
+                    int ivM = PyMath.Mod(Math.Abs(mp - cand), 12);
+                    int ivT = PyMath.Mod(Math.Abs(cand - tp), 12);
+                    int? ivC = cp is int cpv2 ? PyMath.Mod(Math.Abs(cand - cpv2), 12) : null;
+
+                    if (ivT is 1 or 2 or 5 or 6 or 10 or 11) continue;
+                    if (ivM is 1 or 2 or 6 or 10 or 11) continue;
+                    if (ivC is int ivCv && ivCv is 1 or 2 or 6 or 10 or 11) continue;
+
+                    double sc = 0.0;
+                    if (isCadence && !isOuvertBar)
+                    {
+                        sc += (ivT is 0 or 7 && ivM is 0 or 7) ? 14.0 : -12.0;
+                    }
+                    else
+                    {
+                        if (ivT is 0 or 7) sc += isStrong ? 4.5 : 3.0;
+                        else if (ivT is 3 or 4 or 8 or 9) sc += isStrong ? 3.5 : 4.5;
+
+                        if (cp is not null && ivC is int ivCv2)
+                        {
+                            if (ivCv2 is 3 or 4 or 5 or 7 or 8 or 9) sc += 3.2;
+                            else if (ivCv2 == 0) sc -= 2.5;
+                        }
+
+                        if (cp is int cpv3 && cand >= cpv3 + 2 && cand <= mp - 2) sc += 3.5;
+                        else if (cand <= mp - 3) sc += 2.0;
+
+                        if (ivM is 3 or 4 or 8 or 9) sc += 2.6;
+                        else if (ivM is 0 or 7) sc += isStrong ? 1.5 : 0.5;
+                    }
+
+                    if (prevTripP is int prevTp)
+                    {
+                        int dt = cand - prevTp;
+                        int dist = Math.Abs(dt);
+                        if (dist is 6 or 10 or 11) sc -= 9.5;
+                        else if (dist is >= 1 and <= 3) sc += 3.5;
+                        else if (dist == 0) sc += effStyle == "organum" ? 0.6 : -0.4;
+                        else if (dist > 7) sc -= 4.0;
+
+                        if (prevCantP is int prevMp)
+                        {
+                            int dm = mp - prevMp;
+                            int prevIvM = PyMath.Mod(Math.Abs(prevMp - prevTp), 12);
+                            if (ivM is 0 or 7 && prevIvM == ivM && dm != 0 && dt != 0 && (dm > 0) == (dt > 0))
+                                sc -= 14.0;
+                            else if (dm != 0 && dt != 0 && (dm > 0) != (dt > 0))
+                                sc += 3.2;
+                        }
+                        if (prevTenP is int prevTen)
+                        {
+                            int db = tp - prevTen;
+                            int prevIvT = PyMath.Mod(Math.Abs(prevTp - prevTen), 12);
+                            if (ivT is 0 or 7 && prevIvT == ivT && db != 0 && dt != 0 && (db > 0) == (dt > 0))
+                                sc -= 14.0;
+                        }
+                        if (prevConP is int prevCon && cp is int cpv4 && ivC is int ivCv3)
+                        {
+                            int dc = cpv4 - prevCon;
+                            int prevIvC = PyMath.Mod(Math.Abs(prevTp - prevCon), 12);
+                            if (ivCv3 is 0 or 7 && prevIvC == ivCv3 && dc != 0 && dt != 0 && (dc > 0) == (dt > 0))
+                                sc -= 12.0;
+                        }
+                    }
+
+                    if (sc > bestSc)
+                    {
+                        bestSc = sc;
+                        bestP = cand;
+                    }
+                }
+
+                if (bestP is int bpVal && bestSc > -20.0)
+                {
+                    int halfB = (eR - sR) / 2;
+                    bool cantusHeld = bLead.Count == 1 && bLead[0].R0 <= sR && bLead[0].R1 >= eR;
+                    bool didDim = false;
+                    int barPos = barInfo.IndexOf(bi);
+                    if (cantusHeld && !isCadence && halfB >= 2 && effStyle is "discantus" or "estampie" && (barPos + bIdx) % 2 == 1)
+                    {
+                        int stepDir = bpVal > mp - 4 ? -1 : 1;
+                        int pt2 = StepScale(bpVal, stepDir);
+                        if (pt2 >= loT && pt2 <= hiT && pt2 != mp && pt2 != tp && (cp is null || pt2 != cp)
+                            && PyMath.Mod(Math.Abs(pt2 - tp), 12) is not (1 or 2 or 5 or 6 or 10 or 11)
+                            && PyMath.Mod(Math.Abs(pt2 - mp), 12) is not (1 or 2 or 6 or 10 or 11))
+                        {
+                            msEvents.Add(MakeMsEv(sR, sR + halfB, bpVal, 70, triplumProg, 0.68, 6, 96, 3, 96));
+                            msEvents.Add(MakeMsEv(sR + halfB, eR, pt2, 66, triplumProg, 0.64, 6, 96, 3, 96));
+                            prevTripP = pt2;
+                            didDim = true;
+                        }
+                    }
+                    if (!didDim)
+                    {
+                        msEvents.Add(MakeMsEv(sR, eR, bpVal, 70, triplumProg, 0.68, 6, 96, 3, 96));
+                        prevTripP = bpVal;
+                    }
+                    prevCantP = mp;
+                    prevTenP = tp;
+                    prevConP = cp;
+                }
+            }
+
+            // Voice 5 (Ch 4, trk 95): Sub-Bordun / Resonant Fifth-Pedal (SID 2 Right)
+            var barTen = SoundingAt(tenorEvs, mStart, mEnd);
+            int barRootP;
+            if (effStyle == "bordun")
+            {
+                barRootP = 36 + finalis;
+                while (barRootP < 40) barRootP += 12;
+                int fifthP = barRootP + 7;
+                if (!scaleSet.Contains(PyMath.Mod(fifthP, 12)))
+                    fifthP = barRootP + 12;
+                msEvents.Add(MakeMsEv(mStart, mEnd, PyMath.Clamp(fifthP, 33, 64), 66, drone5Prog, 0.64, 5, 95, 4, 92));
+            }
+            else if (effStyle == "organum")
+            {
+                barRootP = barTen.Count > 0 ? barTen.Min(e => e.Pitch) : (36 + finalis);
+                int fifthP = barRootP + 7;
+                if (!scaleSet.Contains(PyMath.Mod(fifthP, 12)))
+                    fifthP = barRootP >= 48 ? barRootP - 12 : barRootP + 12;
+                if (fifthP > 60 && barRootP >= 48)
+                    fifthP = barRootP - 12;
+                msEvents.Add(MakeMsEv(mStart, mEnd, PyMath.Clamp(fifthP, 33, 64), 66, drone5Prog, 0.64, 5, 95, 4, 92));
+            }
+            else if (effStyle == "estampie" && !isCadence && beatSpans.Count >= 2)
+            {
+                barRootP = barTen.Count > 0 ? barTen.Min(e => e.Pitch) : (36 + finalis);
+                int[] offBeats = beatSpans.Count >= 4 ? [1, 3] : [1];
+                foreach (int obI in offBeats)
+                {
+                    var (sR, eR) = beatSpans[obI];
+                    var btHere = SoundingAt(tenorEvs, sR, eR);
+                    int rp = btHere.Count > 0 ? btHere.Min(e => e.Pitch) : barRootP;
+                    int p5 = rp + 7;
+                    if (!scaleSet.Contains(PyMath.Mod(p5, 12)))
+                        p5 = rp < 46 ? rp + 12 : rp - 12;
+                    int artEnd = (eR - sR >= 3) ? Math.Max(sR + 1, eR - 1) : eR;
+                    msEvents.Add(MakeMsEv(sR, artEnd, PyMath.Clamp(p5, 34, 62), 70, drone5Prog, 0.68, 5, 95, 4, 92));
+                }
+            }
+            else
+            {
+                barRootP = barTen.Count > 0 ? barTen.Min(e => e.Pitch) : (36 + finalis);
+                int[] pulseBeats = (isCadence || beatSpans.Count <= 2) ? [0] : [0, beatSpans.Count / 2];
+                foreach (int pbI in pulseBeats)
+                {
+                    var (sR, eR) = beatSpans[pbI];
+                    int spanEnd = (isCadence || pulseBeats.Length == 1)
+                        ? mEnd
+                        : (pbI == 0 ? beatSpans[pulseBeats[1]].SR : mEnd);
+                    var btHere = SoundingAt(tenorEvs, sR, eR);
+                    int rp = btHere.Count > 0 ? btHere.Min(e => e.Pitch) : barRootP;
+                    int p5 = rp + 7;
+                    if (!scaleSet.Contains(PyMath.Mod(p5, 12)))
+                        p5 = rp < 46 ? rp + 12 : rp - 12;
+                    msEvents.Add(MakeMsEv(sR, spanEnd, PyMath.Clamp(p5, 34, 62), pbI == 0 ? 68 : 62, drone5Prog, pbI == 0 ? 0.66 : 0.60, 5, 95, 4, 92));
+                }
+            }
+
+            // Triple-SID Only (SID 3 Center Ch 6 & Ch 7)
+            if (numSids >= 3)
+            {
+                if (isCadence || (pIdx % 2 == 1 && curBarInPhrase >= 1))
+                {
+                    foreach (var le in SoundingAt(leadEvs, mStart, mEnd))
+                    {
+                        int r0C = Math.Max(mStart, le.R0);
+                        int r1C = Math.Min(mEnd, le.R1);
+                        if (r1C <= r0C) continue;
+                        int cP = (effStyle == "organum" && le.Pitch >= 64) ? le.Pitch - 12 : le.Pitch;
+                        msEvents.Add(MakeMsEv(r0C, r1C, PyMath.Clamp(cP, 45, 84), isCadence ? 68 : 64, coriProg, isCadence ? 0.66 : 0.62, 5, 94, 6, 64));
+                    }
+                }
+
+                int subP = barRootP >= 45 ? barRootP - 12 : barRootP;
+                if (isCadence || effStyle is "bordun" or "organum" || curBarInPhrase % 2 == 0)
+                {
+                    msEvents.Add(MakeMsEv(mStart, mEnd, PyMath.Clamp(subP, 31, 52), isCadence ? 72 : 66, subbassProg, isCadence ? 0.70 : 0.64, 5, 93, 7, 64));
+                }
+            }
+        }
+
+        if (effStyle is "bordun" or "organum" && msEvents.Count > 0)
+        {
+            var cadenceEnds = barInfo.Where(bi => bi.IsCadence).Select(bi => bi.MEnd).ToHashSet();
+            var mergedAll = new List<QuantizedEvent>();
+            foreach (int mergeTrk in new[] { 95, 93 })
+            {
+                var tEvs = msEvents.Where(e => e.Trk == mergeTrk).OrderBy(x => x.R0).ToList();
+                var mergedT = new List<QuantizedEvent>();
+                foreach (var e in tEvs)
+                {
+                    bool canMerge =
+                        mergedT.Count > 0
+                        && e.R0 <= mergedT[^1].R1
+                        && e.Pitch == mergedT[^1].Pitch
+                        && e.Prog == mergedT[^1].Prog
+                        && (
+                            effStyle == "bordun"
+                            || (e.R1 - mergedT[^1].R0 <= barRows * 4 && !cadenceEnds.Contains(mergedT[^1].R1))
+                        );
+                    if (canMerge)
+                    {
+                        mergedT[^1].R1 = Math.Max(mergedT[^1].R1, e.R1);
+                        mergedT[^1].Vel = Math.Max(mergedT[^1].Vel, e.Vel);
+                        mergedT[^1].Dyn = Math.Max(mergedT[^1].Dyn, e.Dyn);
+                    }
+                    else
+                    {
+                        mergedT.Add(e);
+                    }
+                }
+                mergedAll.AddRange(mergedT);
+            }
+            var otherMs = msEvents.Where(e => e.Trk is not (95 or 93)).ToList();
+            msEvents = [.. otherMs, .. mergedAll];
+        }
+
+        return msEvents;
+    }
+
+    public static (List<QuantizedEvent> Events, int NewTotalRows, int? StropheStride) ExpandShortPieceStrophes(
+        IReadOnlyList<QuantizedEvent> quantizedEvents,
+        int totalRows,
+        int division = 480,
+        int grid = 120,
+        string? midiPath = null,
+        MidiMetadata? midiMeta = null,
+        string accompanyStyle = "auto",
+        int numSids = 1)
+    {
+        if (quantizedEvents.Count == 0)
+            return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
+
+        var meter = ExtractMeterAndKey(midiMeta, midiPath, quantizedEvents, division, grid);
+        int barRows = meter.BarRows;
+        int beatRows = meter.BeatRows;
+        bool isTriple = meter.IsTriple;
+        bool isCompoundDuple = meter.IsCompoundDuple;
+        int numBeats = meter.NumBeats;
+
+        var melEvs = quantizedEvents.Where(e => !GmPrograms.AllPercProgs.Contains(e.Prog)).ToList();
+        var percEvs = quantizedEvents.Where(e => GmPrograms.AllPercProgs.Contains(e.Prog)).ToList();
+        if (melEvs.Count == 0)
+            return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
+
+        int firstR0 = melEvs.Min(e => e.R0);
+        int pickupRows = DetectPickupRows(melEvs, midiMeta, division, grid, barRows, meter.TsNum, meter.TsDen, firstR0);
+        int maxMelR1 = melEvs.Max(e => e.R1);
+        int stropheStride = (maxMelR1 > barRows && PyMath.Mod(maxMelR1, barRows) is > 0 and <= 2)
+            ? (maxMelR1 / barRows) * barRows
+            : Math.Max(barRows, ((maxMelR1 + barRows - 1) / barRows) * barRows);
+
+        var byTrk = new Dictionary<int, List<QuantizedEvent>>();
+        foreach (var e in melEvs)
+        {
+            if (!byTrk.TryGetValue(e.Trk, out var list))
+            {
+                list = [];
+                byTrk[e.Trk] = list;
+            }
+            list.Add(e);
+        }
+        int maxTLen = byTrk.Values.Max(v => v.Count);
+        int leadTrk = byTrk.Keys.MaxBy(t =>
+            (byTrk[t].Any(x => x.PrefCh == 0) ? 100.0 : 0.0)
+            + byTrk[t].Average(x => x.Pitch)
+            + (byTrk[t].Count >= 0.4 * maxTLen ? 12.0 : -24.0));
+        int? bassTrk = byTrk.Count >= 2
+            ? byTrk.Keys.Where(t => t != leadTrk).MinBy(t => byTrk[t].Average(x => x.Pitch))
+            : null;
+        var trkAvgP = byTrk.ToDictionary(kv => kv.Key, kv => kv.Value.Average(x => x.Pitch));
+
+        var leadByR0 = new Dictionary<int, QuantizedEvent>();
+        foreach (var x in byTrk[leadTrk])
+        {
+            if (!leadByR0.TryGetValue(x.R0, out var cur) || x.Pitch > cur.Pitch)
+                leadByR0[x.R0] = x;
+        }
+        var leadSorted = leadByR0.Keys.OrderBy(k => k).Select(k => leadByR0[k]).ToList();
+
+        var modeInfo = DetectMedievalMode(melEvs, leadSorted, meter.KsSf, meter.KsMi, beatRows);
+        int finalisPc = modeInfo.Finalis;
+        string modeName = modeInfo.ModeName;
+        var scaleSet = modeInfo.ScalePcs.ToHashSet();
+        int taborPitch = 36 + finalisPc;
+        bool isHomogeneousMel = melEvs.Select(e => e.Prog).Distinct().Count() == 1;
+
+        var allProgs = melEvs.SelectMany(e => EffectiveProgs(e)).ToHashSet();
+        string baseName = Path.GetFileName(midiPath ?? string.Empty).ToLowerInvariant();
+        double pieceBpm = (midiMeta is not null && midiMeta.Bpm > 0) ? midiMeta.Bpm : 100.0;
+        var origTrks = melEvs.Where(e => !IsSynthAccompany(e) && e.Trk != 97).Select(e => e.Trk).ToHashSet();
+        bool hasAnySynth = melEvs.Any(IsSynthAccompany);
+        bool isCourtlyPoly = origTrks.Count >= 3 && !hasAnySynth;
+
+        bool isSacred =
+            accompanyStyle == "organum"
+            || SacredKeywords.Any(k => baseName.Contains(k, StringComparison.Ordinal))
+            || (
+                (allProgs.Overlaps(GmPrograms.Organs) || allProgs.Overlaps(GmPrograms.Choirs))
+                && accompanyStyle != "estampie"
+                && !(isCompoundDuple && pieceBpm >= 115.0)
+                && !DanceKeywords.Any(k => baseName.Contains(k, StringComparison.Ordinal))
+            );
+        bool isSerenePiece = isSacred || pieceBpm <= 84.0 || SereneKeywords.Any(k => baseName.Contains(k, StringComparison.Ordinal));
+        bool isHautEnsemble = (allProgs.Overlaps(GmPrograms.Cornetts) || allProgs.Overlaps(GmPrograms.Sackbuts) || allProgs.Overlaps(GmPrograms.Shawms)) && !isSacred;
+
+        int Strophe1ConsortProg(int prog, bool isLead, bool isBass)
+        {
+            if (!isHomogeneousMel || isLead) return prog;
+            if (isSacred) return isBass ? 52 : 16;
+            if (isHautEnsemble)
+            {
+                if (isBass) return GmPrograms.Krummhorn.Contains(prog) ? 20 : 70;
+                return 57;
+            }
+            if (isBass)
+            {
+                if (GmPrograms.Cornetts.Contains(prog) || GmPrograms.Sackbuts.Contains(prog)) return 57;
+                if (GmPrograms.Organs.Contains(prog) || GmPrograms.Krummhorn.Contains(prog) || GmPrograms.Choirs.Contains(prog) || GmPrograms.Shawms.Contains(prog)) return 70;
+                if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog) || GmPrograms.Cellos.Contains(prog)) return 42;
+                return 32;
+            }
+            if (GmPrograms.Cornetts.Contains(prog) || GmPrograms.Sackbuts.Contains(prog)) return 68;
+            if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog) || GmPrograms.Cellos.Contains(prog)) return 41;
+            if ((GmPrograms.Choirs.Contains(prog) || GmPrograms.Organs.Contains(prog) || GmPrograms.Krummhorn.Contains(prog)) && byTrk.Count >= 3) return 41;
+            if (GmPrograms.Flutes.Contains(prog) || GmPrograms.Choirs.Contains(prog)) return 24;
+            if (GmPrograms.Lutes.Contains(prog)) return 105;
+            return 24;
+        }
+
+        int SwapStrophe2Prog(int prog, bool isLead, bool isBass)
+        {
+            if (isSacred)
+            {
+                if (isBass) return prog == 52 ? 70 : 52;
+                if (isLead) return !GmPrograms.Choirs.Contains(prog) ? 52 : 16;
+                return prog != 41 ? 41 : 16;
+            }
+            if (accompanyStyle == "bordun" || allProgs.Overlaps(GmPrograms.Bagpipes) || allProgs.Overlaps(GmPrograms.HurdyGurdy))
+            {
+                if (isBass) return prog != 20 ? 20 : 70;
+                if (isLead)
+                {
+                    if (GmPrograms.Bagpipes.Contains(prog) || GmPrograms.HurdyGurdy.Contains(prog) || GmPrograms.Shawms.Contains(prog)) return 79;
+                    return !GmPrograms.Violins.Contains(prog) ? 40 : 73;
+                }
+                return GmPrograms.Lutes.Contains(prog) ? 105 : 24;
+            }
+            if (isHautEnsemble)
+            {
+                if (isBass) return prog != 20 ? 20 : 70;
+                if (isLead) return !GmPrograms.Cornetts.Contains(prog) ? 59 : 68;
+                return prog != 57 ? 57 : 20;
+            }
+            if (isBass)
+            {
+                if (GmPrograms.Cellos.Contains(prog) || GmPrograms.Gambas.Contains(prog)) return 70;
+                if (GmPrograms.Dulzian.Contains(prog)) return 32;
+                return 42;
+            }
+            if (isLead)
+            {
+                if (GmPrograms.Flutes.Contains(prog) || GmPrograms.Pianos.Contains(prog) || GmPrograms.Virginal.Contains(prog)) return 40;
+                if (GmPrograms.Shawms.Contains(prog) || GmPrograms.Bagpipes.Contains(prog) || GmPrograms.Chalumeau.Contains(prog)) return 79;
+                if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog) || GmPrograms.HurdyGurdy.Contains(prog))
+                    return GmPrograms.Gambas.Contains(prog) ? 73 : (GmPrograms.HurdyGurdy.Contains(prog) ? 79 : 74);
+                if (GmPrograms.Lutes.Contains(prog) || GmPrograms.Harps.Contains(prog) || GmPrograms.Psaltery.Contains(prog) || GmPrograms.Dulcimer.Contains(prog))
+                    return 40;
+                return 73;
+            }
+            if (GmPrograms.Lutes.Contains(prog)) return 105;
+            if (GmPrograms.Psaltery.Contains(prog)) return 46;
+            if (GmPrograms.Harps.Contains(prog)) return 41;
+            if (GmPrograms.Flutes.Contains(prog) || GmPrograms.Chalumeau.Contains(prog)) return 79;
+            if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog) || GmPrograms.Cellos.Contains(prog)) return 24;
+            return 46;
+        }
+
+        HashSet<int> TuttiStrophe3Progs(int prog, bool isLead, bool isBass)
+        {
+            if (isSacred)
+            {
+                if (isBass) return [52];
+                if (isLead)
+                {
+                    if (GmPrograms.Choirs.Contains(prog)) return [52, 41];
+                    if (GmPrograms.Organs.Contains(prog)) return [19, 16];
+                    return [19, 56];
+                }
+                return [19, 16];
+            }
+            if (accompanyStyle == "bordun" || allProgs.Overlaps(GmPrograms.Bagpipes) || allProgs.Overlaps(GmPrograms.HurdyGurdy))
+            {
+                if (isBass) return [20];
+                if (isLead) return [110, 40];
+                if (GmPrograms.Lutes.Contains(prog) || GmPrograms.Pianos.Contains(prog) || GmPrograms.Virginal.Contains(prog) || GmPrograms.Flutes.Contains(prog))
+                    return [24, 32];
+                return [Strophe1ConsortProg(prog, false, false)];
+            }
+            if (isHautEnsemble)
+            {
+                if (isBass) return prog == 70 ? [20] : [70];
+                if (isLead) return (GmPrograms.Cornetts.Contains(prog) || GmPrograms.Sackbuts.Contains(prog) || GmPrograms.Shawms.Contains(prog)) ? [56, 57] : [74, 47];
+                return [57];
+            }
+            if (isBass)
+            {
+                if (GmPrograms.Lutes.Contains(prog) || GmPrograms.Harps.Contains(prog) || GmPrograms.Virginal.Contains(prog) || GmPrograms.Pianos.Contains(prog) || GmPrograms.Flutes.Contains(prog))
+                    return [32];
+                if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog) || GmPrograms.Cellos.Contains(prog))
+                    return [42];
+                return [70];
+            }
+            if (isLead)
+            {
+                if (accompanyStyle == "bordun" || GmPrograms.HurdyGurdy.Contains(prog) || GmPrograms.Bagpipes.Contains(prog))
+                    return [110, 40];
+                if (GmPrograms.Violins.Contains(prog) || GmPrograms.Gambas.Contains(prog))
+                    return GmPrograms.Violins.Contains(prog) ? [40, 46] : [74, 41];
+                if (GmPrograms.Lutes.Contains(prog) || GmPrograms.Harps.Contains(prog) || GmPrograms.Psaltery.Contains(prog)
+                    || GmPrograms.Dulcimer.Contains(prog) || GmPrograms.Pianos.Contains(prog) || GmPrograms.Virginal.Contains(prog))
+                    return [24, 74];
+                if (GmPrograms.Shawms.Contains(prog) || GmPrograms.Chalumeau.Contains(prog) || GmPrograms.Dulzian.Contains(prog))
+                    return [74, 71];
+                return [74, 41];
+            }
+            if (GmPrograms.Lutes.Contains(prog) || GmPrograms.Pianos.Contains(prog) || GmPrograms.Virginal.Contains(prog) || GmPrograms.Flutes.Contains(prog))
+                return [24, 32];
+            return [Strophe1ConsortProg(prog, false, false)];
+        }
+
+        static int PrimaryNonPercProg(HashSet<int> progs)
+        {
+            foreach (int p in progs.OrderBy(x => x))
+            {
+                if (!GmPrograms.AllPercProgs.Contains(p))
+                    return p;
+            }
+            return progs.Min();
+        }
+
+        static QuantizedEvent MakePercEv(int r0, int r1, int pitch, int vel, int prog, double dyn, int prio) => new()
+        {
+            R0 = r0,
+            R1 = r1,
+            Pitch = pitch,
+            Vel = vel,
+            Prog = prog,
+            Progs = [prog],
+            Dyn = dyn,
+            Prio = prio,
+            Trk = 97,
+        };
+
+        if (totalRows > 520)
+        {
+            if (isHomogeneousMel && byTrk.Count == 2)
+            {
+                int phrUnit = Math.Max(16, barRows * 4);
+                int secUnit = Math.Max(phrUnit * 3, ((totalRows / 3) / phrUnit) * phrUnit);
+                int sec1End = secUnit;
+                int sec2End = secUnit * 2;
+
+                var leadEvsAll = byTrk[leadTrk]
+                    .Where(e => !byTrk[leadTrk].Any(o => o.Trk == leadTrk && o.R0 <= e.R0 && e.R0 < o.R1 && o.Pitch > e.Pitch))
+                    .ToList();
+                if (leadEvsAll.Count == 0) leadEvsAll = byTrk[leadTrk];
+
+                var phrDurs = new Dictionary<int, List<int>>();
+                foreach (var e in leadEvsAll)
+                {
+                    int key = e.R0 / phrUnit;
+                    if (!phrDurs.TryGetValue(key, out var list))
+                    {
+                        list = [];
+                        phrDurs[key] = list;
+                    }
+                    list.Add(e.R1 - e.R0);
+                }
+                var phrAvgDur = phrDurs.ToDictionary(kv => kv.Key, kv => kv.Value.Average());
+
+                double overallAvgDur = leadEvsAll.Average(e => e.R1 - e.R0);
+                double overallDensity = leadEvsAll.Count / (double)Math.Max(1, totalRows);
+                double avgLeadPitch = leadEvsAll.Average(e => e.Pitch);
+                bool isMinorMode = modeName is "dorian" or "phrygian" or "aeolian";
+                bool isLyricalSlow = pieceBpm <= 92.0 || (overallAvgDur >= Math.Max(5.5, beatRows * 0.75) && pieceBpm < 110.0);
+                bool isEnergeticMarch = !isSacred && !isLyricalSlow && (pieceBpm >= 108.0 || (isCompoundDuple && pieceBpm >= 96.0) || overallDensity >= 0.28);
+
+                var updated = new List<QuantizedEvent>(melEvs.Count + 32);
+                foreach (var ev in melEvs)
+                {
+                    var ne = ev.Clone();
+                    bool isLead = ev.Trk == leadTrk && !melEvs.Any(o =>
+                        o.Trk == leadTrk && o.R0 <= ev.R0 && o.R1 > ev.R0 && o.Pitch >= ev.Pitch + 3
+                        && !(o.R0 == ev.R0 && Math.Abs(o.R1 - ev.R1) <= 2 && (o.Pitch - ev.Pitch) is 12 or 24));
+                    bool isBass = ev.Trk != leadTrk && !melEvs.Any(o =>
+                        o.Trk == ev.Trk && o.R0 <= ev.R0 && o.R1 > ev.R0 && o.Pitch < ev.Pitch);
+                    double locDur = phrAvgDur.GetValueOrDefault(ev.R0 / phrUnit, 5.0);
+
+                    if (isLead && locDur <= 2.2 && ev.R0 < sec1End)
+                    {
+                        int arpP = (isLyricalSlow || avgLeadPitch >= 67.0) ? 46 : 6;
+                        ne.Prog = arpP;
+                        ne.Progs = [arpP];
+                    }
+                    else if (ev.R0 < sec1End)
+                    {
+                        int p1 = (isLead && isLyricalSlow && (GmPrograms.Pianos.Contains(ev.Prog) || GmPrograms.Virginal.Contains(ev.Prog)))
+                            ? (avgLeadPitch >= 66.0 ? 74 : 41)
+                            : Strophe1ConsortProg(ev.Prog, isLead, isBass);
+                        ne.Prog = p1;
+                        ne.Progs = [p1];
+                    }
+                    else if (ev.R0 < sec2End)
+                    {
+                        int p2;
+                        if (isLead && isEnergeticMarch) p2 = isCompoundDuple ? 40 : 68;
+                        else if (isLead && isLyricalSlow) p2 = (isMinorMode && avgLeadPitch < 66.0) ? 52 : 73;
+                        else p2 = SwapStrophe2Prog(ev.Prog, isLead, isBass);
+                        ne.Prog = p2;
+                        ne.Progs = [p2];
+                    }
+                    else
+                    {
+                        HashSet<int> tProgs;
+                        if (isLead && isEnergeticMarch) tProgs = isCompoundDuple ? [40, 46] : [56, 57];
+                        else if (isLead && isLyricalSlow) tProgs = !isMinorMode ? [74, 41] : [74, 71];
+                        else tProgs = TuttiStrophe3Progs(ev.Prog, isLead, isBass);
+                        ne.Progs = tProgs;
+                        ne.Prog = PrimaryNonPercProg(tProgs);
+                    }
+                    updated.Add(ne);
+                }
+
+                if (percEvs.Count == 0 && !isSerenePiece && isEnergeticMarch)
+                {
+                    int percStart = Math.Max(firstR0 + pickupRows, (pieceBpm >= 115.0 || isCompoundDuple) ? sec1End : sec2End);
+                    for (int bStart = percStart; bStart < maxMelR1 - beatRows; bStart += barRows)
+                    {
+                        if (!melEvs.Any(e => e.R0 < bStart + barRows && e.R1 > bStart)) continue;
+                        updated.Add(MakePercEv(bStart, bStart + 2, taborPitch, 82, 47, 0.78, 7));
+                        if (bStart >= sec2End && (pieceBpm >= 112.0 || isCompoundDuple))
+                        {
+                            int tRow = bStart + (isTriple ? 2 * beatRows : beatRows);
+                            if (tRow < maxMelR1 - 2)
+                                updated.Add(MakePercEv(tRow, tRow + 1, 62, 76, GmPrograms.PercTambourine, 0.74, 5));
+                        }
+                    }
+                }
+                updated.AddRange(percEvs.Select(e => e.Clone()));
+                return (updated, totalRows, null);
+            }
+            return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
+        }
+
+        int numStrophes = totalRows <= 330 ? 3 : 2;
+        bool hasSynthContra = melEvs.Any(e => IsSynthAccompany(e) && e.Trk == 98);
+        bool hasAnyBass = melEvs.Any(e => e.PrefCh == 2 || e.Trk == 99);
+        var ouvertBars = melEvs.Where(e => IsTruthyExtra(e, "is_ouvert")).Select(e => e.R0).ToHashSet();
+
+        var nextLeadEv = new Dictionary<(int Trk, int R0, int Pitch), QuantizedEvent>();
+        for (int li = 0; li < leadSorted.Count - 1; li++)
+        {
+            var curLe = leadSorted[li];
+            var nxtLe = leadSorted[li + 1];
+            if (nxtLe.R0 <= curLe.R1 + 1)
+                nextLeadEv[(curLe.Trk, curLe.R0, curLe.Pitch)] = nxtLe;
+        }
+
+        var expanded = new List<QuantizedEvent>(melEvs.Count * numStrophes + 32);
+        bool hasOrigPerc = percEvs.Count > 0;
+        bool isDanceEligible =
+            !isSerenePiece
+            && !isCourtlyPoly
+            && (accompanyStyle is "estampie" or "bordun" || pieceBpm >= 105.0 || isCompoundDuple);
+
+        for (int sIdx = 0; sIdx < numStrophes; sIdx++)
+        {
+            int rOff = sIdx * stropheStride;
+            bool isFinalStrophe = sIdx == numStrophes - 1;
+
+            foreach (var ev in melEvs)
+            {
+                if (!isFinalStrophe && ev.R0 >= stropheStride) continue;
+                if (numStrophes == 3 && sIdx == 0 && hasSynthContra && hasAnyBass && IsSynthAccompany(ev) && ev.Trk is 98 or 96 or 94)
+                    continue;
+                if (numStrophes == 3 && sIdx == 1 && IsSynthAccompany(ev) && ev.Trk == 94)
+                    continue;
+
+                var ne = ev.Clone();
+                ne.R0 = ev.R0 + rOff;
+                ne.R1 = ev.R1 + rOff;
+                if (!isFinalStrophe && ne.R1 >= rOff + stropheStride)
+                    ne.R1 = Math.Max(ne.R0 + 1, rOff + stropheStride - 1);
+
+                if (IsSynthAccompany(ev) && ev.Trk is 93 or 94 or 95 or 96)
+                {
+                    ne.Progs = new HashSet<int>(EffectiveProgs(ev));
+                    double dynScale = sIdx == 0 ? 0.86 : (!isFinalStrophe ? 0.96 : 1.05);
+                    ne.Dyn = PyMath.Clamp(ev.Dyn * dynScale, 0.45, 1.0);
+                    expanded.Add(ne);
+                    continue;
+                }
+
+                bool hasHigherOnTrk = melEvs.Any(o => o.Trk == ev.Trk && o.R0 <= ev.R0 && ev.R0 < o.R1 && o.Pitch > ev.Pitch);
+                bool isLead = (ev.Trk == leadTrk || ev.PrefCh == 0) && !hasHigherOnTrk;
+                bool isBass = ev.PrefCh == 2 || (bassTrk is int bt && ev.Trk == bt && (byTrk.Count >= 3 || trkAvgP.GetValueOrDefault(ev.Trk, 60.0) < 57.0));
+                int effProg = (!isLead && !isBass && ev.Trk == leadTrk) ? 24 : ev.Prog;
+
+                if (sIdx == 0)
+                {
+                    int p1 = Strophe1ConsortProg(effProg, isLead, isBass);
+                    ne.Prog = p1;
+                    ne.Progs = isHomogeneousMel ? [p1] : new HashSet<int>(EffectiveProgs(ev));
+                    ne.Dyn = Math.Min(1.0, ev.Dyn * 0.94);
+                }
+                else if (sIdx == 1 && !isFinalStrophe)
+                {
+                    int newP = SwapStrophe2Prog(effProg, isLead, isBass);
+                    ne.Prog = newP;
+                    ne.Progs = [newP];
+                    ne.Dyn = Math.Min(1.0, Math.Max(0.75, ev.Dyn * 1.00));
+                }
+                else
+                {
+                    if (numStrophes == 2)
+                    {
+                        if (isLead)
+                        {
+                            var tProgs = TuttiStrophe3Progs(effProg, true, false);
+                            ne.Progs = tProgs;
+                            ne.Prog = PrimaryNonPercProg(tProgs);
+                        }
+                        else
+                        {
+                            int newP = SwapStrophe2Prog(effProg, false, isBass);
+                            ne.Prog = newP;
+                            ne.Progs = [newP];
+                        }
+                    }
+                    else
+                    {
+                        var tProgs = TuttiStrophe3Progs(effProg, isLead, isBass);
+                        ne.Progs = tProgs;
+                        ne.Prog = PrimaryNonPercProg(tProgs);
+                    }
+                    ne.Dyn = Math.Min(1.0, Math.Max(0.85, ev.Dyn * 1.06));
+                }
+
+                if (IsTruthyExtra(ev, "is_strum_overtone") && GetInstrumentFamily(ne.Progs) != "pluck")
+                    continue;
+
+                int durR = ne.R1 - ne.R0;
+                nextLeadEv.TryGetValue((ev.Trk, ev.R0, ev.Pitch), out var nxtLe);
+                int? nxtP = nxtLe?.Pitch;
+                bool canOrnS2 =
+                    sIdx == 1 && isLead && !isSacred
+                    && durR >= Math.Max(4, beatRows)
+                    && ev.R1 < maxMelR1 - barRows
+                    && nxtP is int np2 && Math.Abs(np2 - ev.Pitch) is 3 or 4;
+                bool isPenultLandini =
+                    nxtP is int npL && (npL - ev.Pitch) is 1 or 2
+                    && durR >= Math.Max(4, beatRows);
+                bool canOrnS3 =
+                    sIdx == 2 && numStrophes == 3 && isLead && !isSacred
+                    && nxtP is int np3
+                    && ev.R1 <= maxMelR1 - barRows
+                    && (durR >= barRows || isPenultLandini || (durR >= Math.Max(4, beatRows) && Math.Abs(np3 - ev.Pitch) is 3 or 4));
+
+                if ((canOrnS2 || canOrnS3) && nxtLe is not null && nxtP is int nxtPVal)
+                {
+                    int ornLen = Math.Max(1, Math.Min(2, durR / (canOrnS2 ? 3 : 4)));
+                    int splitRow = ne.R1 - ornLen;
+                    if (splitRow > ne.R0 + 1)
+                    {
+                        int origSplit = splitRow - rOff;
+                        int origEnd = ne.R1 - rOff;
+                        int nxtR0 = nxtLe.R0;
+                        var simEvs = melEvs.Where(o => !ReferenceEquals(o, ev) && (o.Trk != ev.Trk || o.Pitch != ev.Pitch) && o.R0 < origEnd && o.R1 > origSplit).ToList();
+                        var nxtSimEvs = melEvs.Where(o => !ReferenceEquals(o, ev) && (o.Trk != ev.Trk || o.Pitch != ev.Pitch) && o.R0 <= nxtR0 && nxtR0 < o.R1).ToList();
+
+                        var ornAttempts = new List<(int Dir, int[] Steps)>();
+                        if (canOrnS2)
+                        {
+                            ornAttempts.Add((nxtPVal > ev.Pitch ? 1 : -1, [1, 2]));
+                        }
+                        else
+                        {
+                            ornAttempts.Add((nxtPVal > ev.Pitch ? -1 : 1, [1, 2, -1, -2]));
+                            if (Math.Abs(nxtPVal - ev.Pitch) is 3 or 4)
+                                ornAttempts.Add((nxtPVal > ev.Pitch ? 1 : -1, [1, 2]));
+                        }
+
+                        int? passP = null;
+                        foreach (var (passDir, stepTries) in ornAttempts)
+                        {
+                            foreach (int dStep in stepTries)
+                            {
+                                int candPt = ev.Pitch + passDir * dStep;
+                                if (!scaleSet.Contains(PyMath.Mod(candPt, 12)) || candPt == nxtPVal || candPt == ev.Pitch)
+                                    continue;
+                                if (simEvs.Any(o => PyMath.Mod(Math.Abs(candPt - o.Pitch), 12) is 1 or 6 or 11))
+                                    continue;
+
+                                bool createsParallel = false;
+                                int dm = nxtPVal - candPt;
+                                foreach (var o in simEvs)
+                                {
+                                    int ivPass = PyMath.Mod(Math.Abs(candPt - o.Pitch), 12);
+                                    if (ivPass is not (0 or 7)) continue;
+                                    foreach (var no in nxtSimEvs)
+                                    {
+                                        if (no.Trk == o.Trk || no.PrefCh == o.PrefCh)
+                                        {
+                                            int @do = no.Pitch - o.Pitch;
+                                            int ivNxt = PyMath.Mod(Math.Abs(nxtPVal - no.Pitch), 12);
+                                            if (ivNxt == ivPass && dm != 0 && @do != 0 && (dm > 0) == (@do > 0))
+                                            {
+                                                createsParallel = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (createsParallel) break;
+                                }
+                                if (!createsParallel)
+                                {
+                                    passP = candPt;
+                                    break;
+                                }
+                            }
+                            if (passP is not null) break;
+                        }
+
+                        if (passP is int pp)
+                        {
+                            var ornEv = ne.Clone();
+                            ne.R1 = splitRow;
+                            ornEv.R0 = splitRow;
+                            ornEv.Pitch = pp;
+                            ornEv.Progs = new HashSet<int>(ne.Progs);
+                            ornEv.Dyn = Math.Max(0.65, ne.Dyn * 0.92);
+                            expanded.Add(ne);
+                            expanded.Add(ornEv);
+                            continue;
+                        }
+                    }
+                }
+
+                expanded.Add(ne);
+            }
+
+            // Percussion Accompaniment
+            if (hasOrigPerc)
+            {
+                foreach (var pev in percEvs)
+                {
+                    if (!isFinalStrophe && pev.R0 >= stropheStride) continue;
+                    var npEv = pev.Clone();
+                    npEv.R0 = pev.R0 + rOff;
+                    npEv.R1 = pev.R1 + rOff;
+                    if (!isFinalStrophe && npEv.R1 >= rOff + stropheStride)
+                        npEv.R1 = Math.Max(npEv.R0 + 1, rOff + stropheStride - 1);
+                    npEv.Progs = new HashSet<int>(EffectiveProgs(pev));
+                    expanded.Add(npEv);
+                }
+                if (isFinalStrophe && isDanceEligible && !percEvs.Any(p => GmPrograms.Tambourine.Contains(p.Prog) || GmPrograms.Shaker.Contains(p.Prog)))
+                {
+                    for (int bStart = firstR0 + pickupRows; bStart < maxMelR1 - beatRows; bStart += barRows)
+                    {
+                        int tRow = rOff + bStart + (isTriple ? 2 * beatRows : beatRows);
+                        if (tRow < rOff + maxMelR1 - 2 && melEvs.Any(e => e.R0 <= bStart && bStart < e.R1))
+                            expanded.Add(MakePercEv(tRow, tRow + 1, 62, 80, GmPrograms.PercTambourine, 0.78, 5));
+                    }
+                }
+            }
+            else if ((sIdx >= 1 || accompanyStyle == "estampie") && isDanceEligible)
+            {
+                bool isEst = accompanyStyle == "estampie";
+                int qStep = (!isTriple && !isCompoundDuple && barRows >= 12 && barRows % 4 == 0)
+                    ? barRows / 4
+                    : Math.Max(2, beatRows / 2);
+
+                for (int bStart = firstR0 + pickupRows; bStart < maxMelR1; bStart += barRows)
+                {
+                    if (!melEvs.Any(e => e.R0 < bStart + barRows && e.R1 > bStart)) continue;
+                    bool isLastBar = bStart + barRows >= maxMelR1 - 2;
+                    bool isOuvertCadBar = ouvertBars.Any(or0 => bStart <= or0 && or0 < bStart + barRows);
+                    int barIdx = (bStart - (firstR0 + pickupRows)) / Math.Max(1, barRows);
+
+                    if (isEst || isFinalStrophe || numStrophes == 2 || barIdx % 2 == 0)
+                        expanded.Add(MakePercEv(rOff + bStart, rOff + bStart + 2, taborPitch, isEst ? 84 : 82, 47, isEst ? 0.80 : 0.78, 7));
+
+                    if (!isLastBar || isOuvertCadBar)
+                    {
+                        if (isCompoundDuple)
+                        {
+                            int sub = Math.Max(1, beatRows / 3);
+                            int[] cdBeats = numBeats == 4 ? [1, 2, 3] : [1];
+                            foreach (int cdB in cdBeats)
+                            {
+                                int bOff = cdB * beatRows;
+                                if ((isEst || isFinalStrophe || barIdx % 2 == 0) && bStart + bOff < maxMelR1 - 2)
+                                    expanded.Add(MakePercEv(rOff + bStart + bOff, rOff + bStart + bOff + 2, taborPitch, 72, 47, 0.70, 6));
+                            }
+                            if ((isFinalStrophe || (isEst && sIdx >= 1)) && bStart + beatRows + 2 * sub < maxMelR1 - 2)
+                            {
+                                int pId = barIdx % 2 == 0 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
+                                expanded.Add(MakePercEv(rOff + bStart + beatRows + 2 * sub, rOff + bStart + beatRows + 2 * sub + 1, 62, 76, pId, 0.73, 5));
+                            }
+                        }
+                        else if (isTriple)
+                        {
+                            if ((isEst || isFinalStrophe || barIdx % 2 == 1) && bStart + 2 * beatRows < maxMelR1 - 2)
+                                expanded.Add(MakePercEv(rOff + bStart + 2 * beatRows, rOff + bStart + 2 * beatRows + 2, taborPitch, 72, 47, 0.70, 6));
+                            if ((isFinalStrophe || (isEst && sIdx >= 1)) && (isEst || barIdx % 2 == 1) && bStart + beatRows < maxMelR1 - 2)
+                            {
+                                int pId = barIdx % 2 == 0 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
+                                expanded.Add(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 74, pId, 0.72, 5));
+                            }
+                        }
+                        else if (isEst)
+                        {
+                            if (bStart + 2 * qStep < maxMelR1 - 2)
+                                expanded.Add(MakePercEv(rOff + bStart + 2 * qStep, rOff + bStart + 2 * qStep + 2, taborPitch, 74, 47, 0.72, 6));
+                            if (sIdx >= 1)
+                            {
+                                int pB2 = (barIdx % 2 == 0 || !isFinalStrophe) ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
+                                if (bStart + qStep < maxMelR1 - 1)
+                                    expanded.Add(MakePercEv(rOff + bStart + qStep, rOff + bStart + qStep + 1, 62, 76, pB2, 0.73, 5));
+                                if ((isFinalStrophe || barIdx % 2 == 1) && bStart + 3 * qStep < maxMelR1 - 1)
+                                {
+                                    int pB4 = isFinalStrophe ? GmPrograms.PercShaker : GmPrograms.PercTambourine;
+                                    expanded.Add(MakePercEv(rOff + bStart + 3 * qStep, rOff + bStart + 3 * qStep + 1, 62, 74, pB4, 0.71, 5));
+                                }
+                            }
+                            if (barIdx % 2 == 1 && qStep >= 4 && bStart + barRows - (qStep / 2) < maxMelR1 - 1)
+                            {
+                                int pickupR = rOff + bStart + barRows - (qStep / 2);
+                                expanded.Add(MakePercEv(pickupR, pickupR + 1, taborPitch, 70, 47, 0.68, 6));
+                            }
+                        }
+                        else
+                        {
+                            if (barIdx % 2 == 1 && beatRows >= 4)
+                            {
+                                int pickupR = rOff + bStart + barRows - (beatRows / 2);
+                                if (pickupR < rOff + maxMelR1 - 2)
+                                    expanded.Add(MakePercEv(pickupR, pickupR + 2, taborPitch, 70, 47, 0.68, 6));
+                            }
+                            if (isFinalStrophe && barIdx % 4 == 2 && bStart + beatRows < maxMelR1 - 1)
+                            {
+                                int pId = barIdx % 8 == 2 ? GmPrograms.PercTambourine : GmPrograms.PercShaker;
+                                expanded.Add(MakePercEv(rOff + bStart + beatRows, rOff + bStart + beatRows + 1, 62, 72, pId, 0.70, 5));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int newTotalRows = expanded.Count > 0 ? expanded.Max(e => e.R1) + 2 : totalRows;
+        return (expanded, newTotalRows, stropheStride);
+    }
+}

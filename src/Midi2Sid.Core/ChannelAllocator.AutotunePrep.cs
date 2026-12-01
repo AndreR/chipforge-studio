@@ -1,0 +1,300 @@
+namespace Midi2Sid.Core;
+
+public static partial class ChannelAllocator
+{
+    private sealed record AutotunePrepContext(
+        AutotuneResult? AutotuneRes,
+        HashSet<int> CantabileSlurInsts,
+        Dictionary<int, int> InstMaxWtRel,
+        List<(int R0, int R1)> AutotuneSecs,
+        Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap,
+        int PercReservedCh,
+        Dictionary<int, int> SecMaskById,
+        Dictionary<int, Dictionary<int, int>> SecMaskByChipId
+    );
+
+    private static AutotunePrepContext PrepareAutotuneContext(
+        List<QuantizedEvent> activeCleanEvents,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        IReadOnlyDictionary<string, int> fxPtrs,
+        Dictionary<string, LoudnessProfileEntry> songLufsProfile,
+        double secPerRow,
+        string sidModel,
+        int barRows,
+        int multispeed,
+        double brightness,
+        string filterRouting,
+        IReadOnlyList<QuantizedEvent> percEvents,
+        int numSids,
+        string[] chipModels,
+        string stereoStage,
+        bool layering,
+        int? maxRamBytes,
+        bool autotune,
+        int? autotuneMaxClusters,
+        IAutotuneHook? autotuneHook,
+        AutotuneResult? autotuneCache)
+    {
+        AutotuneResult? autotuneRes = null;
+        if (autotune && autotuneHook is not null)
+        {
+            var extraRmProgs = percEvents.Select(ev => ev.Prog).ToHashSet();
+            var req = new AutotuneRequest(
+                activeCleanEvents,
+                instruments,
+                tables,
+                fxPtrs,
+                songLufsProfile,
+                secPerRow,
+                sidModel,
+                barRows,
+                multispeed,
+                brightness,
+                filterRouting,
+                extraRmProgs,
+                percEvents,
+                numSids,
+                chipModels,
+                stereoStage,
+                layering && maxRamBytes is null,
+                autotuneMaxClusters,
+                autotuneCache?.State,
+                autotuneCache is not null && autotuneCache.State is null
+            );
+            autotuneRes = autotuneHook.AutotuneSongInstruments(req);
+            if (autotuneCache is not null && autotuneRes.State is not null)
+                autotuneCache.State = autotuneRes.State;
+        }
+
+        var cantabileSlurInsts = new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 };
+        if (autotune)
+        {
+            for (int iIdx = 1; iIdx <= instruments.Count; iIdx++)
+            {
+                var insDef = instruments[iIdx - 1];
+                if (insDef.IsAutotunedMelodic)
+                {
+                    if (insDef.BaseS >= 8 && ((insDef.GateTimer & (Gt2Constants.GateTimerNoHardRestart | Gt2Constants.GateTimerNoGateOff)) != 0 || insDef.BaseS >= 9))
+                        cantabileSlurInsts.Add(iIdx);
+                    else
+                        cantabileSlurInsts.Remove(iIdx);
+                }
+            }
+        }
+
+        var instMaxWtRel = new Dictionary<int, int>();
+        for (int insI = 1; insI <= instruments.Count; insI++)
+        {
+            int wPtr = instruments[insI - 1].WtPtr;
+            int maxRel = 0;
+            int idxW = wPtr;
+            var visW = new HashSet<int>();
+            while (idxW >= 1 && idxW <= tables.WtL.Count && visW.Add(idxW))
+            {
+                byte lw = tables.WtL[idxW - 1];
+                byte rw = tables.WtR[idxW - 1];
+                if (lw == Gt2Constants.TableEndJump)
+                    break;
+                if (lw is >= 0x10 and < 0xF0 && rw < Gt2Constants.NoteMin && rw > maxRel)
+                    maxRel = rw;
+                idxW++;
+            }
+            instMaxWtRel[insI] = maxRel;
+        }
+
+        var autotuneSecs = autotuneRes?.Sections ?? [];
+        var chipAffinityMap = (autotune && numSids >= 2) ? autotuneRes?.ChipAffinityMap : null;
+        int percReservedCh = (numSids >= 3 && percEvents.Count >= 8) ? 8 : -1;
+        var secFtMapInit = autotune ? autotuneRes?.SectionFtPtrs : null;
+        var secFtMapByChipInit = autotune ? autotuneRes?.SectionFtPtrsByChip : null;
+        var secMaskById = new Dictionary<int, int>();
+        var secMaskByChipId = new Dictionary<int, Dictionary<int, int>>();
+        for (int ci = 0; ci < numSids; ci++)
+            secMaskByChipId[ci] = new Dictionary<int, int>();
+
+        if (secFtMapInit is not null)
+        {
+            foreach (var (sIdF, fpF) in secFtMapInit)
+            {
+                secMaskById[sIdF] = (fpF >= 1 && fpF <= tables.FtR.Count && tables.FtL[fpF - 1] >= 0x80 && tables.FtL[fpF - 1] != Gt2Constants.TableEndJump)
+                    ? (tables.FtR[fpF - 1] & 0x07)
+                    : 0x07;
+            }
+        }
+        if (secFtMapByChipInit is not null)
+        {
+            foreach (var (ci, fmC) in secFtMapByChipInit)
+            {
+                if (!secMaskByChipId.TryGetValue(ci, out var d))
+                {
+                    d = new Dictionary<int, int>();
+                    secMaskByChipId[ci] = d;
+                }
+                foreach (var (sIdF, fpF) in fmC)
+                {
+                    d[sIdF] = (fpF >= 1 && fpF <= tables.FtR.Count && tables.FtL[fpF - 1] >= 0x80 && tables.FtL[fpF - 1] != Gt2Constants.TableEndJump)
+                        ? (tables.FtR[fpF - 1] & 0x07)
+                        : 0x07;
+                }
+            }
+        }
+        else
+        {
+            secMaskByChipId[0] = new Dictionary<int, int>(secMaskById);
+        }
+
+        return new AutotunePrepContext(
+            autotuneRes,
+            cantabileSlurInsts,
+            instMaxWtRel,
+            autotuneSecs,
+            chipAffinityMap,
+            percReservedCh,
+            secMaskById,
+            secMaskByChipId);
+    }
+
+    private static int GetSectionId(List<(int R0, int R1)> autotuneSecs, int rIdx)
+    {
+        if (autotuneSecs.Count == 0)
+            return 0;
+        if (rIdx >= autotuneSecs[^1].R1)
+            return autotuneSecs.Count - 1;
+        for (int si = 0; si < autotuneSecs.Count; si++)
+        {
+            if (autotuneSecs[si].R0 <= rIdx && rIdx < autotuneSecs[si].R1)
+                return si;
+        }
+        return 0;
+    }
+
+    private static (int InstId, int? TunedInst) ResolveInstForEvent(
+        QuantizedEvent evCand,
+        int chCand,
+        int secIdVal,
+        int fluteCntVal,
+        bool isTuttiVal,
+        AutotuneResult? autotuneRes,
+        double secPerRow,
+        bool homogeneousEnsemble)
+    {
+        string pkC = MakeProgKey(evCand.Progs);
+        int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
+        string stC = dbC <= 3 ? "short" : "long";
+        int localCh = PyMath.Mod(chCand, 3);
+
+        if (autotuneRes is { InstMap: { Count: > 0 } imap })
+        {
+            if (imap.TryGetValue((secIdVal, pkC, chCand, dbC, null), out int ti) ||
+                imap.TryGetValue((secIdVal, pkC, localCh, dbC, null), out ti) ||
+                imap.TryGetValue((secIdVal, pkC, null, dbC, null), out ti) ||
+                imap.TryGetValue((secIdVal, pkC, null, null, stC), out ti) ||
+                imap.TryGetValue((secIdVal, pkC, null, null, null), out ti) ||
+                imap.TryGetValue((null, pkC, chCand, dbC, null), out ti) ||
+                imap.TryGetValue((null, pkC, localCh, dbC, null), out ti) ||
+                imap.TryGetValue((null, pkC, null, dbC, null), out ti) ||
+                imap.TryGetValue((null, pkC, null, null, stC), out ti) ||
+                imap.TryGetValue((null, pkC, null, null, null), out ti))
+            {
+                return (ti, ti);
+            }
+        }
+
+        bool d2fl = fluteCntVal >= 2 && localCh > 0 && evCand.Progs.Overlaps(GmPrograms.Flutes);
+        return (SidTables.MapProgsAndRoleToInst(
+            evCand.Progs, localCh, d2fl, homogeneousEnsemble, isTuttiVal, evCand.Vel), null);
+    }
+
+    private static int? GetAutotunedChordInst(
+        int baseInstId,
+        int[] ivsT,
+        int stepF,
+        bool autotune,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        Dictionary<int, int> instMaxWtRel,
+        Dictionary<(int BaseInstId, string IvsKey, int StepF), int> autotunedChordCache,
+        int maxAutotunedChords)
+    {
+        if (!autotune || baseInstId < 1 || baseInstId > instruments.Count)
+            return null;
+        var baseIns = instruments[baseInstId - 1];
+        if (!baseIns.IsAutotunedMelodic)
+            return null;
+        string ivsKey = string.Join(",", ivsT);
+        var key = (baseInstId, ivsKey, stepF);
+        if (autotunedChordCache.TryGetValue(key, out int cached))
+            return cached;
+        if (autotunedChordCache.Count >= maxAutotunedChords)
+            return null;
+
+        byte sustW = (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveGate);
+        int idxWb = baseIns.WtPtr;
+        var visWb = new HashSet<int>();
+        while (idxWb >= 1 && idxWb <= tables.WtL.Count && visWb.Add(idxWb))
+        {
+            byte lwB = tables.WtL[idxWb - 1];
+            if (lwB == Gt2Constants.TableEndJump)
+                break;
+            if (lwB is >= 0x10 and < 0xF0)
+                sustW = lwB;
+            idxWb++;
+        }
+        if (sustW is (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveSaw | Gt2Constants.WaveGate)
+            or (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveSaw | Gt2Constants.WaveTri | Gt2Constants.WaveGate))
+        {
+            sustW = baseIns.PtPtr > 0
+                ? (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveGate)
+                : (byte)(Gt2Constants.WaveSaw | Gt2Constants.WaveGate);
+        }
+
+        byte d0 = (byte)ivsT[0];
+        byte d1 = (byte)ivsT[1];
+        byte? d2 = ivsT.Length >= 3 ? (byte)ivsT[2] : null;
+        var rowsC = new List<(byte W, byte R)>();
+        int sf = Math.Max(1, Math.Min(15, stepF));
+        rowsC.Add((sustW, d0));
+        if (sf >= 2)
+            rowsC.Add(((byte)(sf - 1), d0));
+        rowsC.Add((sustW, d1));
+        if (d2 is { } d2Val)
+        {
+            if (sf >= 2)
+                rowsC.Add(((byte)(sf - 1), d1));
+            rowsC.Add((sustW, d2Val));
+        }
+
+        int newWp = tables.WtL.Count + 1;
+        foreach (var (lwC, rwC) in rowsC)
+        {
+            tables.WtL.Add(lwC);
+            tables.WtR.Add(rwC);
+        }
+        tables.WtL.Add(Gt2Constants.TableEndJump);
+        tables.WtR.Add(0x00);
+
+        string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : (baseIns.Name.Length > 8 ? baseIns.Name[..8] : baseIns.Name).TrimEnd();
+        string ivTag = $"+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
+        string fullNm = $"{baseNm} {ivTag}";
+        int newId = instruments.Count + 1;
+        instruments.Add(new InstrumentDef
+        {
+            Id = newId,
+            Name = fullNm.Length > 15 ? fullNm[..15] : fullNm,
+            Ad = baseIns.Ad,
+            Sr = baseIns.Sr,
+            WtPtr = newWp,
+            PtPtr = baseIns.PtPtr,
+            FtPtr = baseIns.FtPtr,
+            StPtr = baseIns.StPtr,
+            VibDelay = baseIns.VibDelay,
+            GateTimer = baseIns.GateTimer,
+            FirstWave = baseIns.FirstWave,
+            IsChord = true,
+        });
+        instMaxWtRel[newId] = ivsT.Max();
+        autotunedChordCache[key] = newId;
+        return newId;
+    }
+}

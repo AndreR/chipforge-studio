@@ -1,0 +1,1017 @@
+namespace Midi2Sid.Core;
+
+public static partial class Stage3Fx
+{
+    public static readonly double[] SidRelSecTable =
+    [
+        0.006, 0.024, 0.048, 0.072, 0.114, 0.168, 0.204, 0.240,
+        0.300, 0.750, 1.500, 2.400, 3.000, 9.000, 15.000, 24.000
+    ];
+
+    public static readonly HashSet<byte> RingmodLocalBlockingFx =
+    [
+        Gt2Constants.CmdPortaUp,
+        Gt2Constants.CmdPortaDown,
+        Gt2Constants.CmdTonePorta,
+        Gt2Constants.CmdVibrato,
+        Gt2Constants.CmdSetAd,
+        Gt2Constants.CmdSetSr,
+    ];
+
+    public static readonly HashSet<byte> RingmodGlobalSafeFx =
+    [
+        Gt2Constants.CmdNone,
+        Gt2Constants.CmdSetFilterPtr,
+        Gt2Constants.CmdSetMasterVol,
+        Gt2Constants.CmdFunkTempo,
+        Gt2Constants.CmdSetTempo,
+    ];
+
+    public static readonly HashSet<int> RingmodFusedSkipInsts = [36, 37, 38, 48, 49, 69, 71];
+
+    public const int Gt2MaxPatternNoteIdx = 92;
+    public const int Gt2MaxInstruments = Gt2Constants.MaxInstruments;
+    public const int Gt2MaxWtblSafeRows = 250;
+
+    public const byte RingmodSilentAd = 0x00;
+    public const byte RingmodSilentSr = 0x00;
+    public const byte RingmodSilentGt = 0x81;
+    public const byte RingmodSilentFw = Gt2Constants.WaveTest;
+    public const byte RingmodSilentWave = Gt2Constants.WaveTri;
+    public const byte RingmodCarrierWave = Gt2Constants.WaveTri | Gt2Constants.WaveRingMod | Gt2Constants.WaveGate;
+    public const byte RingmodHybridWave = Gt2Constants.WavePulse | Gt2Constants.WaveTri | Gt2Constants.WaveRingMod | Gt2Constants.WaveGate;
+    public const byte RingmodHumWave = Gt2Constants.WaveTri | Gt2Constants.WaveGate;
+
+    public sealed record RingmodProfile(
+        string ProfileKey,
+        int ModSemitones,
+        double MalletPingSec,
+        byte CarrierWave,
+        int Pw12,
+        double MinDurSec);
+
+    public static readonly Dictionary<int, RingmodProfile> RingmodBellProfiles = new()
+    {
+        [14] = new("tubular_8580", 12, 0.0, RingmodHybridWave, 0x0580, 0.0),
+        [8] = new("glock19", 19, 0.0, RingmodCarrierWave, 0, 0.0),
+        [9] = new("glock19", 19, 0.0, RingmodCarrierWave, 0, 0.0),
+        [112] = new("glock19", 19, 0.0, RingmodCarrierWave, 0, 0.0),
+        [GmPrograms.PercHighBell] = new("glock19", 19, 0.0, RingmodCarrierWave, 0, 0.0),
+        [113] = new("metal", 12, 0.0, RingmodCarrierWave, 0, 0.0),
+        [114] = new("metal", 12, 0.0, RingmodCarrierWave, 0, 0.0),
+    };
+
+    public static readonly Dictionary<int, RingmodProfile> RingmodPresetHarmonicProfiles = new()
+    {
+        [19] = new("organ_plenum", 12, 0.0, RingmodHybridWave, 0x0400, 0.25),
+        [20] = new("organ_plenum", 12, 0.0, RingmodHybridWave, 0x0400, 0.25),
+    };
+
+    public static List<(byte W, byte R)> BuildRingmodCarrierWtRows(
+        double malletPingSec = 0.0,
+        double effFps = GmPrograms.PalFps,
+        byte carrierWave = RingmodCarrierWave,
+        bool noiseAttack = false)
+    {
+        var rows = new List<(byte W, byte R)>();
+        if (noiseAttack)
+        {
+            rows.Add((Gt2Constants.WaveNoise | Gt2Constants.WaveGate, 0xCA));
+            rows.Add((carrierWave, 0x00));
+            return rows;
+        }
+        if (malletPingSec > 0.0)
+        {
+            int pingFrames = Math.Max(1, PyMath.RoundToInt(malletPingSec * effFps));
+            rows.Add((carrierWave, 0x0C));
+            int rem = pingFrames - 1;
+            while (rem >= 2)
+            {
+                int dW = Math.Min(0x0F, rem - 1);
+                rows.Add(((byte)dW, 0x80));
+                rem -= (dW + 1);
+            }
+            if (rem == 1)
+                rows.Add((carrierWave, 0x80));
+        }
+        rows.Add((carrierWave, 0x00));
+        return rows;
+    }
+
+    private sealed record RingmodCandidate(
+        int R,
+        int OrigCh,
+        int TargetCh,
+        int TargetModV,
+        int SrcInst,
+        string ProfileKey,
+        double MalletPingSec,
+        byte CWave,
+        int Pw12,
+        bool NoiseAtt,
+        byte CarrierGtNote,
+        byte ModGtNote,
+        int NoteR1,
+        int REnd,
+        bool IsPresetHarm);
+
+    public static int ApplyRingmodBells(
+        TrackerRow[][] chRows,
+        QuantizedEvent?[][] chActiveEv,
+        int[][] chInstAt,
+        int totalRows,
+        List<InstrumentDef> instruments,
+        Dictionary<int, int> instMaxWtRel,
+        SongTables? tables,
+        double secPerRow = 0.08,
+        int multispeed = 1,
+        bool[][]? chTailRing = null,
+        IReadOnlyDictionary<(int Ch, int Row), PercPlacedMeta>? percPlacedMeta = null,
+        string sidModel = "8580",
+        bool autotune = false,
+        ChannelAudibilityMap? audibilityMap = null)
+    {
+        if (totalRows <= 0 || tables is null)
+            return 0;
+
+        var wtL = tables.WtL;
+        var wtR = tables.WtR;
+        bool is8580 = string.Equals(sidModel, "8580", StringComparison.Ordinal);
+        double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
+        double effFps = GmPrograms.PalFps * msScale;
+        double effSpr = Math.Max(0.02, secPerRow > 0.0 ? secPerRow : 0.08);
+        int maxRelLookback = Math.Max(2, Math.Min(16, PyMath.RoundToInt(0.80 / effSpr)));
+
+        var activeProfiles = new Dictionary<int, RingmodProfile>(RingmodBellProfiles);
+        if (!autotune && is8580)
+        {
+            foreach (var kv in RingmodPresetHarmonicProfiles)
+                activeProfiles[kv.Key] = kv.Value;
+        }
+
+        var eligibleSilentProgs = new HashSet<int>(activeProfiles.Keys);
+        if (is8580 && multispeed >= 2)
+            eligibleSilentProgs.Add(GmPrograms.PercCymbal);
+
+        (int? Prog, int R1) ResolveRingmodEvent(int chIdx, int rowIdx)
+        {
+            var ev = chActiveEv[chIdx][rowIdx];
+            if (ev is not null && !GetExtraBool(ev, "is_reverb_echo") && !GetExtraBool(ev, "is_ringmod_mod"))
+            {
+                if (eligibleSilentProgs.Contains(ev.Prog))
+                    return (ev.Prog, Math.Min(totalRows, ev.R1));
+                if (ev.Progs.Count > 0)
+                {
+                    int? hit = null;
+                    foreach (int p in ev.Progs)
+                    {
+                        if (eligibleSilentProgs.Contains(p) && (hit is null || p < hit.Value))
+                            hit = p;
+                    }
+                    if (hit is not null)
+                        return (hit.Value, Math.Min(totalRows, ev.R1));
+                }
+            }
+            if (percPlacedMeta is not null && percPlacedMeta.TryGetValue((chIdx, rowIdx), out var meta))
+            {
+                if (eligibleSilentProgs.Contains(meta.Prog))
+                    return (meta.Prog, Math.Min(totalRows, meta.R1));
+                if (meta.GmDrumNote is (53 or 56 or 67 or 68 or 80 or 81) &&
+                    eligibleSilentProgs.Contains(GmPrograms.PercHighBell))
+                    return (GmPrograms.PercHighBell, Math.Min(totalRows, meta.R1));
+            }
+            return (null, 0);
+        }
+
+        var candidates = new List<RingmodCandidate>();
+        var plannedModOwner = new Dictionary<(int V, int K), int>();
+        var harmonicTotalCounts = new Dictionary<(int Ch, int Inst), int>();
+        var harmonicFreeCounts = new Dictionary<(int Ch, int Inst), int>();
+
+        bool IsVoiceFreeForRingmod(
+            int vIdx, int spanR0, int spanR1, int ownerCh,
+            double carrierDyn = 0.85, int carrierPitch = 60, bool carrierNoise = false)
+        {
+            if (audibilityMap is not null)
+            {
+                double cDb = 20.0 * Math.Log10(Math.Max(1e-4, carrierDyn));
+                if (!audibilityMap.IsMasked(vIdx, spanR0, cDb, carrierPitch, carrierNoise))
+                    return false;
+            }
+            else
+            {
+                int stopK = Math.Max(-1, spanR0 - maxRelLookback - 1);
+                for (int kPrev = spanR0 - 1; kPrev > stopK; kPrev--)
+                {
+                    var evPrev = chActiveEv[vIdx][kPrev];
+                    byte prevNote = chRows[vIdx][kPrev].Note;
+                    bool isNoteRow = prevNote >= Gt2Constants.NoteMin && prevNote <= Gt2Constants.NoteMax && !plannedModOwner.ContainsKey((vIdx, kPrev));
+                    if ((evPrev is not null && !GetExtraBool(evPrev, "is_ringmod_mod")) || isNoteRow)
+                    {
+                        int prevIns = (evPrev is not null ? chInstAt[vIdx][kPrev] : 0);
+                        if (prevIns == 0) prevIns = chRows[vIdx][kPrev].Inst;
+                        int prevR = 8, prevS = 15;
+                        if (prevIns >= 1 && prevIns <= instruments.Count)
+                        {
+                            prevR = instruments[prevIns - 1].BaseR;
+                            prevS = instruments[prevIns - 1].BaseS;
+                        }
+                        double prevDyn = evPrev is not null ? evPrev.Dyn : 0.85;
+                        int relStart = kPrev + 1;
+                        if (evPrev is not null)
+                            relStart = Math.Min(spanR0, Math.Max(relStart, evPrev.R1));
+                        double tRelSec = Math.Max(0.0, (spanR0 - relStart) * effSpr);
+                        double rSec = Math.Max(0.006, SidRelSecTable[Math.Min(15, prevR)]);
+                        double envTail = ((prevS <= 0 && tRelSec >= 0.02) || tRelSec >= rSec)
+                            ? 0.0
+                            : (Math.Max(0.5, prevS) / 15.0) * prevDyn * Math.Exp(-3.0 * tRelSec / rSec);
+                        if (20.0 * Math.Log10(Math.Max(1e-4, envTail)) > -30.0)
+                            return false;
+                        break;
+                    }
+                }
+            }
+
+            double cDb2 = 20.0 * Math.Log10(Math.Max(1e-4, carrierDyn));
+            for (int k = spanR0; k < spanR1; k++)
+            {
+                if (chActiveEv[vIdx][k] is not null)
+                    return false;
+                if (chTailRing is not null && chTailRing[vIdx][k])
+                {
+                    if (audibilityMap is null || !audibilityMap.IsMasked(vIdx, k, cDb2, carrierPitch, carrierNoise))
+                        return false;
+                }
+                if (plannedModOwner.TryGetValue((vIdx, k), out int owner) && owner != ownerCh)
+                    return false;
+                var rowV = chRows[vIdx][k];
+                if ((rowV.Note >= Gt2Constants.NoteMin && rowV.Note <= Gt2Constants.NoteMax) ||
+                    rowV.Note is Gt2Constants.NoteKeyOff or Gt2Constants.NoteKeyOn ||
+                    rowV.Inst != 0)
+                    return false;
+                if (k == spanR0 && !RingmodGlobalSafeFx.Contains(rowV.Cmd))
+                    return false;
+                if (k > spanR0 && RingmodLocalBlockingFx.Contains(rowV.Cmd))
+                    return false;
+            }
+            return true;
+        }
+
+        int numCh = chRows.Length;
+        for (int r = 0; r < totalRows; r++)
+        {
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                var rowC = chRows[ch][r];
+                if (rowC.Note < Gt2Constants.NoteMin || rowC.Note > Gt2Constants.NoteMax || rowC.Inst <= 0)
+                    continue;
+                if (rowC.Cmd == Gt2Constants.CmdTonePorta)
+                    continue;
+
+                var (bellProg, noteR1) = ResolveRingmodEvent(ch, r);
+                int srcInst = rowC.Inst;
+                if (srcInst < 1 || srcInst > instruments.Count)
+                    continue;
+                var srcDef = instruments[srcInst - 1];
+                var atRmVar = srcDef.AutotuneRmVariant;
+                if (bellProg is null && atRmVar is null)
+                    continue;
+
+                if (noteR1 <= r)
+                {
+                    noteR1 = chActiveEv[ch][r] is { } activeEv
+                        ? Math.Min(totalRows, activeEv.R1)
+                        : Math.Min(totalRows, r + 2);
+                }
+                if (noteR1 <= r)
+                    continue;
+
+                if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator ||
+                    RingmodFusedSkipInsts.Contains(srcInst))
+                    continue;
+
+                bool isPresetHarm = bellProg is { } bp && RingmodPresetHarmonicProfiles.ContainsKey(bp);
+                if (isPresetHarm)
+                    harmonicTotalCounts[(ch, srcInst)] = harmonicTotalCounts.GetValueOrDefault((ch, srcInst)) + 1;
+
+                int modV = DualSid.RingmodModulatorOf(ch);
+                int rEnd = Math.Min(totalRows, Math.Max(noteR1, r + 2));
+                for (int kNext = r + 1; kNext < rEnd; kNext++)
+                {
+                    if (chRows[ch][kNext].Note >= Gt2Constants.NoteMin && chRows[ch][kNext].Note <= Gt2Constants.NoteMax)
+                    {
+                        rEnd = kNext;
+                        break;
+                    }
+                }
+
+                double cDyn = chActiveEv[ch][r]?.Dyn ?? 0.85;
+                int cPitch = (rowC.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset;
+                bool cNoise = bellProg == GmPrograms.PercCymbal;
+                int targetCh = ch;
+                int targetModV = modV;
+
+                if (!IsVoiceFreeForRingmod(modV, r, rEnd, ch, cDyn, cPitch, cNoise))
+                {
+                    int otherV = DualSid.RingmodOtherVoiceOf(ch);
+                    bool chCleanForMod = true;
+                    for (int k = r; k < rEnd; k++)
+                    {
+                        if (plannedModOwner.ContainsKey((ch, k)))
+                        {
+                            chCleanForMod = false;
+                            break;
+                        }
+                        if (k > r && (chRows[ch][k].Note is Gt2Constants.NoteKeyOff or Gt2Constants.NoteKeyOn || RingmodLocalBlockingFx.Contains(chRows[ch][k].Cmd)))
+                        {
+                            chCleanForMod = false;
+                            break;
+                        }
+                    }
+                    if (chCleanForMod && IsVoiceFreeForRingmod(otherV, r, rEnd, otherV, cDyn, cPitch, cNoise))
+                    {
+                        targetCh = otherV;
+                        targetModV = ch;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+
+                string profileKey;
+                int modSemitones;
+                double malletPingSec;
+                byte cWave;
+                int pw12;
+                bool noiseAtt;
+
+                if (atRmVar is not null)
+                {
+                    cWave = atRmVar.Wave;
+                    modSemitones = atRmVar.ModSemitones;
+                    pw12 = atRmVar.Pw12;
+                    malletPingSec = atRmVar.MalletPingSec;
+                    noiseAtt = false;
+                    profileKey = $"at_rm_{cWave:x2}_{modSemitones:+0;-0;+0}_{pw12:x3}_{PyMath.RoundToInt(malletPingSec * 1000)}";
+                    if (cWave == RingmodHybridWave && !is8580)
+                    {
+                        cWave = RingmodCarrierWave;
+                        pw12 = 0;
+                        profileKey += "_6581";
+                    }
+                }
+                else if (bellProg == GmPrograms.PercCymbal)
+                {
+                    profileKey = "cymbal_rm";
+                    modSemitones = 15;
+                    malletPingSec = 0.0;
+                    cWave = RingmodHybridWave;
+                    pw12 = 0x0380;
+                    noiseAtt = true;
+                }
+                else if (bellProg is { } bp2 && activeProfiles.TryGetValue(bp2, out var prof))
+                {
+                    profileKey = prof.ProfileKey;
+                    modSemitones = prof.ModSemitones;
+                    malletPingSec = prof.MalletPingSec;
+                    cWave = prof.CarrierWave;
+                    pw12 = prof.Pw12;
+                    noiseAtt = false;
+                    if ((noteR1 - r) * effSpr < prof.MinDurSec)
+                        continue;
+                    if (cWave == RingmodHybridWave && !is8580)
+                    {
+                        cWave = RingmodCarrierWave;
+                        pw12 = 0;
+                        profileKey += "_6581";
+                    }
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (isPresetHarm)
+                    harmonicFreeCounts[(ch, srcInst)] = harmonicFreeCounts.GetValueOrDefault((ch, srcInst)) + 1;
+
+                int carrierIdx = rowC.Note - Gt2Constants.NoteMin;
+                if (modSemitones < 0 && carrierIdx < Math.Abs(modSemitones))
+                    continue;
+                int maxRel = malletPingSec > 0.0 ? 12 : 0;
+                while (carrierIdx >= 12 && carrierIdx + maxRel > Gt2Constants.MaxFreqTableIndex)
+                    carrierIdx -= 12;
+                byte carrierGtNote = (byte)(Gt2Constants.NoteMin + carrierIdx);
+                int modIdx = carrierIdx + modSemitones;
+                while (modIdx > Gt2MaxPatternNoteIdx)
+                    modIdx -= 12;
+                modIdx = PyMath.Clamp(modIdx, 0, Gt2MaxPatternNoteIdx);
+                byte modGtNote = (byte)(Gt2Constants.NoteMin + modIdx);
+
+                candidates.Add(new RingmodCandidate(
+                    r, ch, targetCh, targetModV, srcInst, profileKey, malletPingSec,
+                    cWave, pw12, noiseAtt, carrierGtNote, modGtNote, noteR1, rEnd, isPresetHarm));
+
+                for (int k = r; k < noteR1; k++)
+                {
+                    plannedModOwner[(targetModV, k)] = targetCh;
+                    if (targetCh != ch)
+                        plannedModOwner[(targetCh, k)] = targetCh;
+                }
+            }
+        }
+
+        if (harmonicTotalCounts.Count > 0)
+        {
+            candidates = candidates
+                .Where(c => !c.IsPresetHarm ||
+                    (harmonicFreeCounts.GetValueOrDefault((c.OrigCh, c.SrcInst)) /
+                     (double)Math.Max(1, harmonicTotalCounts.GetValueOrDefault((c.OrigCh, c.SrcInst), 1)) >= 0.80))
+                .ToList();
+        }
+
+        if (candidates.Count == 0)
+            return 0;
+
+        var usedInstsNow = new HashSet<int>();
+        for (int c = 0; c < numCh; c++)
+        {
+            for (int rk = 0; rk < totalRows; rk++)
+            {
+                if (chRows[c][rk].Inst > 0)
+                    usedInstsNow.Add(chRows[c][rk].Inst);
+            }
+        }
+
+        if (usedInstsNow.Count + 2 > Gt2MaxInstruments || wtL.Count + 6 > Gt2MaxWtblSafeRows)
+            return 0;
+
+        int AppendWt(IEnumerable<(byte W, byte R)> rows)
+        {
+            int startPtr = wtL.Count + 1;
+            foreach (var (lw, rw) in rows)
+            {
+                wtL.Add(lw);
+                wtR.Add(rw);
+            }
+            wtL.Add(Gt2Constants.TableEndJump);
+            wtR.Add(0x00);
+            return startPtr;
+        }
+
+        int AllocPw(int pwVal)
+        {
+            if (pwVal <= 0)
+                return 0;
+            var ptL = tables.PtL;
+            var ptR = tables.PtR;
+            if (ptL.Count + 3 > 250)
+                return 0;
+            int pPtr = ptL.Count + 1;
+            ptL.Add((byte)(0x80 | ((pwVal >> 8) & 0x0F)));
+            ptR.Add((byte)(pwVal & 0xFF));
+            ptL.Add(Gt2Constants.TableEndJump);
+            ptR.Add(0x00);
+            return pPtr;
+        }
+
+        int modSpeedPtr = 0;
+        var stL = tables.StL;
+        var stR = tables.StR;
+        if (stL.Count < Gt2Constants.MaxOrderBytes)
+        {
+            int shiftAdd = msScale > 1.0 ? PyMath.RoundToInt(Math.Log2(msScale)) : 0;
+            int vibCmp = Math.Max(4, Math.Min(0x7E, PyMath.RoundToInt(0x0A * msScale) & 0xFE));
+            int vibShift = Math.Min(7, 0x06 + shiftAdd);
+            stL.Add((byte)(0x80 | vibCmp));
+            stR.Add((byte)vibShift);
+            modSpeedPtr = stL.Count;
+        }
+
+        int silentModWp = AppendWt([(RingmodSilentWave, (byte)0x00)]);
+        int silentModId = instruments.Count + 1;
+        instruments.Add(new InstrumentDef
+        {
+            Id = silentModId,
+            Name = "RingMod Silent",
+            Ad = RingmodSilentAd,
+            Sr = RingmodSilentSr,
+            WtPtr = silentModWp,
+            PtPtr = 0,
+            FtPtr = 0,
+            StPtr = modSpeedPtr,
+            VibDelay = 0x00,
+            GateTimer = RingmodSilentGt,
+            FirstWave = RingmodSilentFw,
+            IsWtScaled = true,
+            IsRingmodModulator = true,
+        });
+        instMaxWtRel[silentModId] = 0;
+        int instSlotsUsed = usedInstsNow.Count + 1;
+
+        var carrierWtCache = new Dictionary<(string ProfileKey, byte EffWave, bool NoiseAtt), int>();
+        var carrierPwCache = new Dictionary<int, int>();
+        var carrierInstCache = new Dictionary<(int SrcInst, string ProfileKey), int>();
+        int activated = 0;
+
+        foreach (var cand in candidates)
+        {
+            var ck = (cand.SrcInst, cand.ProfileKey);
+            if (!carrierInstCache.TryGetValue(ck, out int carrierId))
+            {
+                if (instSlotsUsed + 1 > Gt2MaxInstruments)
+                    continue;
+
+                byte effWave = cand.CWave;
+                int effPwPtr = 0;
+                if (effWave == RingmodHybridWave && cand.Pw12 > 0)
+                {
+                    if (!carrierPwCache.TryGetValue(cand.Pw12, out effPwPtr))
+                    {
+                        effPwPtr = AllocPw(cand.Pw12);
+                        carrierPwCache[cand.Pw12] = effPwPtr;
+                    }
+                    if (effPwPtr == 0)
+                        effWave = RingmodCarrierWave;
+                }
+
+                var wtK = (cand.ProfileKey, effWave, cand.NoiseAtt);
+                if (!carrierWtCache.TryGetValue(wtK, out int carrierWp))
+                {
+                    var cWtRows = BuildRingmodCarrierWtRows(cand.MalletPingSec, effFps, effWave, cand.NoiseAtt);
+                    if (wtL.Count + cWtRows.Count + 1 > Gt2MaxWtblSafeRows)
+                        continue;
+                    carrierWp = AppendWt(cWtRows);
+                    carrierWtCache[wtK] = carrierWp;
+                }
+
+                var srcDef = instruments[cand.SrcInst - 1];
+                var cIns = srcDef.Clone();
+                cIns.Id = instruments.Count + 1;
+                string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Bell" : srcDef.Name;
+                string rmNm = (baseNm.Length > 12 ? baseNm[..12] : baseNm) + " RM";
+                cIns.Name = rmNm.Length > 15 ? rmNm[..15] : rmNm;
+                cIns.WtPtr = carrierWp;
+                cIns.PtPtr = effPwPtr;
+                cIns.FtPtr = 0;
+                cIns.StPtr = 0;
+                cIns.VibDelay = 0;
+                cIns.FirstWave = ((srcDef.GateTimer & Gt2Constants.GateTimerNoHardRestart) != 0 || srcDef.FirstWave == Gt2Constants.TableEndJump)
+                    ? srcDef.FirstWave
+                    : Gt2Constants.FirstWaveTestGate;
+                cIns.IsWtScaled = true;
+                cIns.IsRingmodCarrier = true;
+                instruments.Add(cIns);
+                carrierId = cIns.Id;
+                instMaxWtRel[carrierId] = cand.MalletPingSec > 0.0 ? 12 : 0;
+                carrierInstCache[ck] = carrierId;
+                instSlotsUsed++;
+            }
+
+            int r = cand.R;
+            int origCh = cand.OrigCh;
+            int targetCh = cand.TargetCh;
+            int targetModV = cand.TargetModV;
+            int noteR1 = cand.NoteR1;
+
+            if (targetCh != origCh)
+            {
+                if (chRows[origCh][r].Cmd == Gt2Constants.CmdSetSr && chRows[targetCh][r].Cmd == Gt2Constants.CmdNone)
+                {
+                    chRows[targetCh][r].Cmd = chRows[origCh][r].Cmd;
+                    chRows[targetCh][r].Data = chRows[origCh][r].Data;
+                    chRows[origCh][r].Cmd = Gt2Constants.CmdNone;
+                    chRows[origCh][r].Data = 0;
+                }
+                chRows[origCh][r].Note = Gt2Constants.NoteRest;
+                chRows[origCh][r].Inst = 0;
+                for (int k = r; k < noteR1; k++)
+                {
+                    chActiveEv[targetCh][k] = chActiveEv[origCh][k];
+                    chActiveEv[origCh][k] = null;
+                    chInstAt[origCh][k] = 0;
+                }
+                if (noteR1 < totalRows && chRows[origCh][noteR1].Note == Gt2Constants.NoteKeyOff && chRows[origCh][noteR1].Inst == 0)
+                    chRows[origCh][noteR1].Note = Gt2Constants.NoteRest;
+                if (noteR1 < totalRows && chActiveEv[targetCh][noteR1] is null && chRows[targetCh][noteR1].Note == Gt2Constants.NoteRest)
+                    chRows[targetCh][noteR1].Note = Gt2Constants.NoteKeyOff;
+            }
+
+            chRows[targetCh][r].Note = cand.CarrierGtNote;
+            chRows[targetCh][r].Inst = (byte)carrierId;
+            for (int k = r; k < noteR1; k++)
+                chInstAt[targetCh][k] = carrierId;
+
+            chRows[targetModV][r].Note = cand.ModGtNote;
+            chRows[targetModV][r].Inst = (byte)silentModId;
+            var modEv = new QuantizedEvent
+            {
+                R0 = r,
+                R1 = noteR1,
+                Pitch = (cand.ModGtNote - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset,
+                Dyn = 0.0,
+                Extra = new Dictionary<string, object?>
+                {
+                    ["is_ringmod_mod"] = true,
+                    ["carrier_ch"] = targetCh,
+                },
+            };
+            for (int k = r; k < noteR1; k++)
+                chActiveEv[targetModV][k] = modEv;
+            activated++;
+        }
+
+        return activated;
+    }
+
+    public static int ApplyDualVoiceLayering(
+        TrackerRow[][] chRows,
+        QuantizedEvent?[][] chActiveEv,
+        int[][] chInstAt,
+        int totalRows,
+        IReadOnlyList<InstrumentDef> instruments,
+        IReadOnlyDictionary<int, int> instMaxWtRel,
+        ChannelAudibilityMap? audibilityMap = null,
+        bool[][]? chTailRing = null)
+    {
+        int numCh = chRows.Length;
+        if (numCh < 6 || totalRows <= 0)
+            return 0;
+
+        bool hasAnyLayered = instruments.Any(ins => ins.DualLayerInstId > 0);
+        if (!hasAnyLayered)
+            return 0;
+
+        int layeredNotes = 0;
+        for (int r = 0; r < totalRows; r++)
+        {
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                var rowC = chRows[ch][r];
+                if (rowC.Note < Gt2Constants.NoteMin || rowC.Note > Gt2Constants.NoteMax || rowC.Inst <= 0)
+                    continue;
+                int srcId = rowC.Inst;
+                if (srcId > instruments.Count)
+                    continue;
+                var srcDef = instruments[srcId - 1];
+                int layerBId = srcDef.DualLayerInstId;
+                if (layerBId < 1 || layerBId > instruments.Count)
+                    continue;
+                var ev = chActiveEv[ch][r];
+                if (ev is null ||
+                    GetExtraBool(ev, "is_drum") ||
+                    GetExtraBool(ev, "is_reverb_echo") ||
+                    GetExtraBool(ev, "is_ringmod_mod") ||
+                    GetExtraBool(ev, "is_layer_secondary"))
+                    continue;
+
+                int r1 = Math.Min(totalRows, Math.Max(r + 1, ev.R1));
+                for (int kNx = r + 1; kNx < r1; kNx++)
+                {
+                    if (chRows[ch][kNx].Note >= Gt2Constants.NoteMin && chRows[ch][kNx].Note <= Gt2Constants.NoteMax)
+                    {
+                        r1 = kNx;
+                        break;
+                    }
+                }
+                if (r1 <= r)
+                    continue;
+
+                int ownChip = DualSid.SidChipOf(ch);
+                var (cc0, cc1, cc2) = DualSid.ChipChannels(ownChip);
+                int[] candChs = new[] { cc0, cc1, cc2 }.Where(c => c != ch && c < numCh).ToArray();
+
+                double cDyn = ev.Dyn;
+                double cDb = 20.0 * Math.Log10(Math.Max(1e-4, cDyn));
+                int cPitch = ev.Pitch > 0 ? ev.Pitch : ((rowC.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset);
+
+                int? chosenB = null;
+                foreach (int cb in candChs)
+                {
+                    bool freeOk = true;
+                    for (int k = r; k < r1; k++)
+                    {
+                        if (chActiveEv[cb][k] is not null)
+                        {
+                            freeOk = false;
+                            break;
+                        }
+                        var rkB = chRows[cb][k];
+                        if ((rkB.Note >= Gt2Constants.NoteMin && rkB.Note <= Gt2Constants.NoteMax) || rkB.Note == Gt2Constants.NoteKeyOn || rkB.Inst != 0)
+                        {
+                            freeOk = false;
+                            break;
+                        }
+                        if (k == r && rkB.Cmd != Gt2Constants.CmdNone)
+                        {
+                            freeOk = false;
+                            break;
+                        }
+                        if (chTailRing is not null && chTailRing[cb][k])
+                        {
+                            if (audibilityMap is null || !audibilityMap.IsMasked(cb, k, cDb, cPitch))
+                            {
+                                freeOk = false;
+                                break;
+                            }
+                        }
+                        else if (k == r && audibilityMap is not null)
+                        {
+                            if (!audibilityMap.IsMasked(cb, k, cDb, cPitch))
+                            {
+                                freeOk = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (freeOk)
+                    {
+                        chosenB = cb;
+                        break;
+                    }
+                }
+
+                if (chosenB is not { } cbChosen)
+                    continue;
+
+                var bDef = instruments[layerBId - 1];
+                int bNote = MidiParser.MidiPitchToGt(cPitch, instMaxWtRel.GetValueOrDefault(layerBId, 0));
+                chRows[cbChosen][r].Note = (byte)bNote;
+                chRows[cbChosen][r].Inst = (byte)layerBId;
+
+                int bBaseS = bDef.BaseS;
+                int bBaseR = bDef.BaseR;
+                if (bBaseS >= 2 && cDyn < 0.92)
+                {
+                    int scS = Math.Max(1, Math.Min(bBaseS, (int)(bBaseS * cDyn + 0.5)));
+                    if (scS < bBaseS && chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
+                    {
+                        chRows[cbChosen][r].Cmd = Gt2Constants.CmdSetSr;
+                        chRows[cbChosen][r].Data = (byte)((scS << 4) | bBaseR);
+                    }
+                }
+                if (r1 < totalRows && chActiveEv[cbChosen][r1] is null && chRows[cbChosen][r1].Note == Gt2Constants.NoteRest)
+                    chRows[cbChosen][r1].Note = Gt2Constants.NoteKeyOff;
+
+                var layerEv = new QuantizedEvent
+                {
+                    R0 = r,
+                    R1 = r1,
+                    Pitch = cPitch,
+                    Dyn = cDyn,
+                    Prog = ev.Prog,
+                    Progs = [.. ev.Progs],
+                    Extra = new Dictionary<string, object?> { ["is_layer_secondary"] = true },
+                };
+                for (int k = r; k < r1; k++)
+                {
+                    chActiveEv[cbChosen][k] = layerEv;
+                    chInstAt[cbChosen][k] = layerBId;
+                }
+                layeredNotes++;
+            }
+        }
+
+        if (layeredNotes > 0)
+            Console.WriteLine($"  [Dual-Voice Layering] {layeredNotes} Noten dynamisch auf freien SID-Stimmen gelayert.");
+        return layeredNotes;
+    }
+
+    public static int InjectHardwareReverbEcho(
+        TrackerRow[][] chRows,
+        QuantizedEvent?[][] chActiveEv,
+        int totalRows,
+        List<InstrumentDef> instruments,
+        Dictionary<int, int> instMaxWtRel,
+        double secPerRow = 0.08,
+        bool? reverb = null,
+        int? maxRamBytes = null,
+        int barRows = 16,
+        bool[][]? chTailRing = null,
+        SongTables? tables = null,
+        int multispeed = 1)
+    {
+        if (reverb is false || totalRows < 8)
+            return 0;
+
+        int numChR = chRows.Length;
+        var usedInsts = new HashSet<int>();
+        for (int c = 0; c < numChR; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                if (chRows[c][r].Inst > 0)
+                    usedInsts.Add(chRows[c][r].Inst);
+            }
+        }
+        int usedInstCnt = usedInsts.Count;
+        int maxUsedCap = reverb is null ? 61 : Gt2MaxInstruments;
+        if (usedInstCnt >= maxUsedCap)
+            return 0;
+
+        barRows = Math.Max(4, barRows > 0 ? barRows : 16);
+        int beatRows = Math.Max(2, barRows / 4);
+        int delay = Math.Max(1, Math.Min(3, PyMath.RoundToInt(0.14 / Math.Max(0.03, secPerRow > 0.0 ? secPerRow : 0.10))));
+        int minEchoGap = Math.Max(8, barRows / 2);
+
+        var echoCloneCache = new Dictionary<(int SrcId, bool UseHrCh2), int>();
+        var fallbackClone = new Dictionary<bool, int>();
+
+        int GetOrCreateEchoInst(int srcId, int chTarget)
+        {
+            bool useHrCh2 = PyMath.Mod(chTarget, 3) == 2;
+            var ck = (srcId, useHrCh2);
+            if (echoCloneCache.TryGetValue(ck, out int cached))
+                return cached;
+            if (echoCloneCache.Count >= 2)
+            {
+                if (fallbackClone.TryGetValue(useHrCh2, out int fb))
+                    return fb;
+                return echoCloneCache.Values.First();
+            }
+            if (usedInstCnt + echoCloneCache.Count >= Gt2MaxInstruments)
+                return echoCloneCache.Count > 0 ? echoCloneCache.Values.First() : 0;
+
+            var srcDef = instruments[srcId - 1];
+            const byte echoR = 0x07;
+            int echoWp = srcDef.WtPtr;
+            const byte wSust = Gt2Constants.WaveTri | Gt2Constants.WaveGate;
+            double msE = multispeed == 0 ? 0.5 : multispeed;
+            double effFpsE = 50.125 * msE;
+            if (tables is not null)
+            {
+                int gateTicks = Math.Max(1, Math.Min(0x0F, PyMath.RoundToInt(0.018 * effFpsE)));
+                byte wRel = wSust & 0xFE;
+                echoWp = tables.WtL.Count + 1;
+                tables.WtL.Add(wSust); tables.WtR.Add(0x00);
+                tables.WtL.Add((byte)gateTicks); tables.WtR.Add(0x00);
+                tables.WtL.Add(wRel); tables.WtR.Add(0x00);
+                tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x00);
+            }
+
+            byte echoGt = (byte)Math.Max(2, Math.Min(0x0F, PyMath.RoundToInt(2.0 * msE)));
+            var echoIns = srcDef.Clone();
+            int echoId = instruments.Count + 1;
+            echoIns.Id = echoId;
+            string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Echo" : srcDef.Name;
+            string halNm = (baseNm.Length > 11 ? baseNm[..11] : baseNm) + " Hal";
+            echoIns.Name = halNm.Length > 15 ? halNm[..15] : halNm;
+            echoIns.Ad = 0x80;
+            echoIns.Sr = echoR;
+            echoIns.WtPtr = echoWp;
+            echoIns.PtPtr = 0;
+            echoIns.FtPtr = 0;
+            echoIns.StPtr = 0;
+            echoIns.VibDelay = 0;
+            echoIns.GateTimer = echoGt;
+            echoIns.FirstWave = Gt2Constants.TableEndJump;
+            echoIns.IsMelodicClone = true;
+            echoIns.IsWtScaled = true;
+
+            instruments.Add(echoIns);
+            instMaxWtRel[echoId] = instMaxWtRel.GetValueOrDefault(srcId, 0);
+            echoCloneCache[ck] = echoId;
+            fallbackClone.TryAdd(useHrCh2, echoId);
+            return echoId;
+        }
+
+        int lastEchoR = -999;
+        int injected = 0;
+
+        for (int r = 0; r < totalRows; r++)
+        {
+            if (r - lastEchoR < minEchoGap)
+                continue;
+
+            int? leadCh = null;
+            if (numChR == 3)
+            {
+                if (chRows[0][r].Note >= Gt2Constants.NoteMin && chRows[0][r].Note <= Gt2Constants.NoteMax)
+                    leadCh = 0;
+            }
+            else
+            {
+                for (int cL = 0; cL < numChR; cL++)
+                {
+                    if (chRows[cL][r].Note >= Gt2Constants.NoteMin && chRows[cL][r].Note <= Gt2Constants.NoteMax &&
+                        chActiveEv[cL][r]?.PrefCh == 0)
+                    {
+                        leadCh = cL;
+                        break;
+                    }
+                }
+            }
+            if (leadCh is not { } lCh)
+                continue;
+
+            int srcId = chRows[lCh][r].Inst;
+            if (srcId < 1 || srcId > instruments.Count)
+                continue;
+            if (GmPrograms.PercussionTransientInsts.Contains(srcId) ||
+                instruments[srcId - 1].IsChord ||
+                instruments[srcId - 1].IsAutotunedPerc)
+                continue;
+
+            var ev0 = chActiveEv[lCh][r];
+            if (ev0 is null ||
+                GetExtraBool(ev0, "is_drum") ||
+                GetExtraBool(ev0, "is_layer_secondary") ||
+                GmPrograms.AllPercProgs.Contains(ev0.Prog) ||
+                ev0.Dyn < 0.45)
+                continue;
+
+            int evDur = ev0.R1 - ev0.R0;
+            int endR = Math.Min(totalRows, ev0.R1);
+            bool hasRestTail = true;
+            int tailEnd = Math.Min(totalRows, endR + 2);
+            for (int k = endR; k < tailEnd; k++)
+            {
+                if (chActiveEv[lCh][k] is not null)
+                {
+                    hasRestTail = false;
+                    break;
+                }
+            }
+            hasRestTail = hasRestTail && (endR + 2 <= totalRows || endR == totalRows);
+            if (!(evDur >= Math.Max(4, beatRows) || hasRestTail))
+                continue;
+
+            int echoR0 = r + delay;
+            if (echoR0 + 3 > totalRows)
+                break;
+
+            var (oc0, oc1, oc2) = DualSid.ChipChannels(DualSid.SidChipOf(lCh));
+            int[] candChs = (numChR == 3 && maxRamBytes is not null)
+                ? [1]
+                : new[] { oc0, oc1, oc2 }.Where(ce => ce != lCh && ce < numChR).ToArray();
+
+            foreach (int ec in candChs)
+            {
+                int avail = 0;
+                int limitK = Math.Min(totalRows, echoR0 + 6);
+                for (int k = echoR0; k < limitK; k++)
+                {
+                    bool tailBusy = chTailRing is not null && (chTailRing[ec][k] || chTailRing[lCh][k]);
+                    bool clashHere = false;
+                    for (int ocH = 0; ocH < numChR; ocH++)
+                    {
+                        if (ocH == ec)
+                            continue;
+                        var evH = chActiveEv[ocH][k];
+                        if (evH is not null && !GetExtraBool(evH, "is_drum"))
+                        {
+                            int ivH = Math.Abs(evH.Pitch - ev0.Pitch) % 12;
+                            if (ivH is 1 or 6 or 11)
+                            {
+                                clashHere = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (chActiveEv[ec][k] is null &&
+                        !tailBusy &&
+                        !clashHere &&
+                        chRows[ec][k].Note == Gt2Constants.NoteRest &&
+                        chRows[ec][k].Inst == 0 &&
+                        chRows[ec][k].Cmd == Gt2Constants.CmdNone)
+                    {
+                        avail++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                int maxEchoLen = (echoR0 + avail == totalRows) ? avail : (avail - 1);
+                if (maxEchoLen >= 3)
+                {
+                    int echoInstId = GetOrCreateEchoInst(srcId, ec);
+                    if (echoInstId <= 0)
+                        break;
+                    int echoLen = Math.Min(4, maxEchoLen);
+                    int gtEcho = MidiParser.MidiPitchToGt(ev0.Pitch, instMaxWtRel.GetValueOrDefault(echoInstId, 0));
+                    chRows[ec][echoR0].Note = (byte)gtEcho;
+                    chRows[ec][echoR0].Inst = (byte)echoInstId;
+                    chRows[ec][echoR0 + echoLen - 1].Note = Gt2Constants.NoteKeyOff;
+                    var echoEv = new QuantizedEvent
+                    {
+                        R0 = echoR0,
+                        R1 = echoR0 + echoLen - 1,
+                        Pitch = ev0.Pitch,
+                        Dyn = ev0.Dyn * 0.45,
+                        Progs = [.. ev0.Progs],
+                        Extra = new Dictionary<string, object?> { ["is_reverb_echo"] = true },
+                    };
+                    for (int ke = echoR0; ke < echoR0 + echoLen - 1; ke++)
+                        chActiveEv[ec][ke] = echoEv;
+                    lastEchoR = r;
+                    injected++;
+                    break;
+                }
+            }
+        }
+
+        return injected;
+    }
+}
