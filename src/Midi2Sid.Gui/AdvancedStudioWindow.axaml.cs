@@ -111,7 +111,7 @@ public partial class AdvancedStudioWindow : Window
         RebuildTimelineUi();
         RebuildPreviewMutePills();
 
-        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _statusTimer.Tick += (_, _) => PollAudioStatus();
         _statusTimer.Start();
 
@@ -247,7 +247,7 @@ public partial class AdvancedStudioWindow : Window
             row.Classes.Add("subcard");
             var grid = new Grid
             {
-                ColumnDefinitions = ColumnDefinitions.Parse("Auto,Auto,200,*,150")
+                ColumnDefinitions = ColumnDefinitions.Parse("Auto,Auto,200,*,Auto,140")
             };
 
             var chk = new CheckBox
@@ -307,6 +307,24 @@ public partial class AdvancedStudioWindow : Window
             Grid.SetColumn(gmCombo, 3);
             grid.Children.Add(gmCombo);
 
+            var auditionBtn = new Button
+            {
+                Content = "▶",
+                Padding = new Thickness(8, 4),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            ToolTip.SetTip(auditionBtn, "Audition instrument");
+            auditionBtn.Click += (_, _) =>
+            {
+                int prog = ov.ProgramOverride ?? sum.DefaultProgram;
+                bool isPerc = ov.Role == TrackRoleOverride.Percussion || sum.IsPercussion;
+                int pitch = Math.Clamp((sum.MinPitch + sum.MaxPitch) / 2, 36, 84);
+                PreviewAudioService.AuditionGmNote(prog, pitch, _baseOptions.SoundFontPath, isPerc);
+            };
+            Grid.SetColumn(auditionBtn, 4);
+            grid.Children.Add(auditionBtn);
+
             var roleCombo = new ComboBox
             {
                 ItemsSource = Enum.GetNames<TrackRoleOverride>(),
@@ -318,7 +336,7 @@ public partial class AdvancedStudioWindow : Window
                 if (roleCombo.SelectedIndex >= 0)
                     ov.Role = (TrackRoleOverride)roleCombo.SelectedIndex;
             };
-            Grid.SetColumn(roleCombo, 4);
+            Grid.SetColumn(roleCombo, 5);
             grid.Children.Add(roleCombo);
 
             row.Child = grid;
@@ -743,12 +761,21 @@ public partial class AdvancedStudioWindow : Window
 
     // --- Dual Preview Player (MIDI & SID) ---
 
-    private void OnPreviewSourceChanged(object? sender, SelectionChangedEventArgs e)
+    private async void OnPreviewSourceChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_isUpdatingUi || PreviewSourceCombo is null)
             return;
+        var st = PreviewAudioService.GetStatus();
+        bool wasPlaying = st.IsPlaying;
+        double resumeSec = st.TotalFrames > 0 ? st.CurrentSec : 0.0;
+
         _mutedPreviewIndices.Clear();
         RebuildPreviewMutePills();
+
+        if (st.TotalFrames > 0 && !string.IsNullOrWhiteSpace(_baseOptions.MidiPath) && File.Exists(_baseOptions.MidiPath))
+        {
+            await RenderAndLoadPreviewAsync(resumeSec, wasPlaying);
+        }
     }
 
     private void RebuildPreviewMutePills()
@@ -803,6 +830,11 @@ public partial class AdvancedStudioWindow : Window
 
     private async void OnPreviewPlayClick(object? sender, RoutedEventArgs e)
     {
+        await RenderAndLoadPreviewAsync(0.0, autoPlay: true);
+    }
+
+    private async Task RenderAndLoadPreviewAsync(double seekSec, bool autoPlay)
+    {
         if (string.IsNullOrWhiteSpace(_baseOptions.MidiPath) || !File.Exists(_baseOptions.MidiPath))
             return;
 
@@ -835,14 +867,38 @@ public partial class AdvancedStudioWindow : Window
             if (totalFrames > 0)
             {
                 PreviewSeekSlider.Maximum = totalFrames;
-                PreviewSeekSlider.Value = 0;
-                PreviewAudioService.Play();
+                ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
+                PreviewAudioService.Seek(seekFrame);
+                PreviewSeekSlider.Value = seekFrame;
+                if (autoPlay)
+                    PreviewAudioService.Play();
             }
         }
         finally
         {
             PreviewPlayBtn.IsEnabled = true;
         }
+    }
+
+    private async void OnExportWavClick(object? sender, RoutedEventArgs e)
+    {
+        var st = PreviewAudioService.GetStatus();
+        if (st.TotalFrames == 0)
+        {
+            await RenderAndLoadPreviewAsync(0.0, autoPlay: false);
+        }
+        var suggested = !string.IsNullOrWhiteSpace(_baseOptions.MidiPath)
+            ? Path.GetFileNameWithoutExtension(_baseOptions.MidiPath) + (_isSidPreview ? "_sid.wav" : "_midi.wav")
+            : "preview.wav";
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Audio Preview (.wav)",
+            SuggestedFileName = suggested,
+            DefaultExtension = "wav"
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+            PreviewAudioService.ExportWav(path);
     }
 
     private void OnPreviewPauseClick(object? sender, RoutedEventArgs e) => PreviewAudioService.Pause();
@@ -871,6 +927,8 @@ public partial class AdvancedStudioWindow : Window
         {
             PreviewTimeText.Text = "00:00 / 00:00";
         }
+        int vCount = _isSidPreview ? _previewSidVoiceCount : Math.Clamp(_trackSummaries.Count, 1, 9);
+        SidVisualizer.UpdateFrame(st.CurrentSec, vCount, PreviewAudioService.LastPreviewTimeline);
     }
 
     private static string FormatTime(double sec)

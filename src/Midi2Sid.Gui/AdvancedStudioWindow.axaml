@@ -79,9 +79,11 @@
       </TabControl>
     </Border>
 
-    <!-- Row 2: Dual Audio Preview Player (MIDI & SID) -->
+    <!-- Row 2: Dual Audio Preview Player (MIDI & SID) + SID2Video Visualizer -->
     <Border Grid.Row="2" Classes="card" Padding="14,10">
       <StackPanel Spacing="8">
+        <local:SidVisualizerControl x:Name="SidVisualizer" Height="150" />
+
         <DockPanel>
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <ComboBox x:Name="PreviewSourceCombo" Width="155" SelectedIndex="0" SelectionChanged="OnPreviewSourceChanged">
@@ -91,6 +93,7 @@
             <Button x:Name="PreviewPlayBtn" Classes="primary" Content="{ReflectionBinding [PlayPreview], Source={x:Static local:Loc.Instance}}" Click="OnPreviewPlayClick" />
             <Button x:Name="PreviewPauseBtn" Content="{ReflectionBinding [PausePreview], Source={x:Static local:Loc.Instance}}" Click="OnPreviewPauseClick" />
             <Button x:Name="PreviewStopBtn" Content="{ReflectionBinding [StopPreview], Source={x:Static local:Loc.Instance}}" Click="OnPreviewStopClick" />
+            <Button x:Name="ExportWavBtn" Content="{ReflectionBinding [ExportWav], Source={x:Static local:Loc.Instance}}" Click="OnExportWavClick" />
           </StackPanel>
 
           <TextBlock DockPanel.Dock="Right"

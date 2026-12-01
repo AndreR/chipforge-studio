@@ -10,6 +10,14 @@ public sealed record MidiTrackSummary(
     int DefaultProgram,
     bool IsPercussion);
 
+public sealed record PreviewNoteEvent(
+    double StartSec,
+    double EndSec,
+    int VoiceIdx,
+    int Pitch,
+    byte WaveMask,
+    int Prog);
+
 public sealed record AudioPlayerStatus(
     ulong CurrentFrame,
     ulong TotalFrames,
@@ -23,6 +31,7 @@ public sealed record AudioPlayerStatus(
 public static unsafe class PreviewAudioService
 {
     public const uint DefaultSampleRate = 44100;
+    public static IReadOnlyList<PreviewNoteEvent> LastPreviewTimeline { get; private set; } = [];
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
@@ -120,6 +129,7 @@ public static unsafe class PreviewAudioService
         }
 
         var notes = new List<NativeMidiPreviewNote>(1024);
+        var timeline = new List<PreviewNoteEvent>(1024);
         int melodicChCounter = 0;
         for (int ti = 0; ti < parsed.Tracks.Count; ti++)
         {
@@ -142,19 +152,24 @@ public static unsafe class PreviewAudioService
             {
                 double startSec = TickToSec(n.StartTick);
                 double endSec = TickToSec(n.StartTick + Math.Max(1, n.DurTick));
+                double durSec = Math.Max(0.03, endSec - startSec);
                 int prog = ov?.ProgramOverride ?? n.Program;
+                int clampedPitch = Math.Clamp(n.Pitch, 0, 127);
+                int clampedProg = Math.Clamp(prog, 0, 127);
                 notes.Add(new NativeMidiPreviewNote
                 {
                     StartSec = (float)startSec,
-                    DurSec = (float)Math.Max(0.03, endSec - startSec),
+                    DurSec = (float)durSec,
                     Channel = ch,
-                    Pitch = Math.Clamp(n.Pitch, 0, 127),
+                    Pitch = clampedPitch,
                     Vel = Math.Clamp(n.Velocity, 1, 127),
-                    Prog = Math.Clamp(prog, 0, 127),
+                    Prog = clampedProg,
                 });
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ti % 9, clampedPitch, isPerc ? (byte)0x81 : (byte)0x21, clampedProg));
             }
         }
 
+        LastPreviewTimeline = timeline;
         if (notes.Count == 0)
         {
             NativeDsp.midi2sid_audio_stop();
@@ -248,6 +263,7 @@ public static unsafe class PreviewAudioService
 
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
+        var timeline = new List<PreviewNoteEvent>(sounding.Count);
         foreach (var ev in sounding)
         {
             if (ev.Ch < 0 || ev.Ch >= totalVoices)
@@ -264,18 +280,24 @@ public static unsafe class PreviewAudioService
 
             int durRows = Math.Max(1, ev.R1 - ev.R0);
             var genome = BuildGenomeFromInstrument(ins, alloc.Tables, durRows);
+            double startSec = ev.R0 * secPerRow;
+            double durSec = Math.Max(0.03, durRows * secPerRow);
+            int clampedPitch = Math.Clamp(ev.Pitch, 12, 108);
+            byte waveMask = genome.WtWave[0];
             previewNotes.Add(new NativeSidPreviewNote
             {
-                StartSec = (float)(ev.R0 * secPerRow),
-                DurSec = (float)Math.Max(0.03, durRows * secPerRow),
-                Pitch = Math.Clamp(ev.Pitch, 12, 108),
+                StartSec = (float)startSec,
+                DurSec = (float)durSec,
+                Pitch = clampedPitch,
                 DynVal = (float)Math.Clamp(ev.Dyn, 0.1, 1.0),
                 Genome = genome,
                 Filter = default,
                 HasFilter = 0,
             });
+            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog));
         }
 
+        LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
             NativeDsp.midi2sid_audio_stop();
@@ -301,6 +323,38 @@ public static unsafe class PreviewAudioService
     {
         NativeDsp.midi2sid_audio_status(out var frame, out var total, out var sr, out var playing);
         return new AudioPlayerStatus(frame, total, sr, playing != 0);
+    }
+
+    public static void GetScopeAndSpectrum(float[] scopeBuf, float[] spectrumBins)
+    {
+        fixed (float* pScope = scopeBuf)
+        fixed (float* pBins = spectrumBins)
+        {
+            NativeDsp.midi2sid_audio_get_scope(
+                pScope, (nuint)scopeBuf.Length,
+                pBins, (nuint)spectrumBins.Length);
+        }
+    }
+
+    public static bool ExportWav(string path) =>
+        !string.IsNullOrWhiteSpace(path) && NativeDsp.midi2sid_audio_export_wav(path) != 0;
+
+    public static void AuditionGmNote(int gmProg, int pitch = 60, string? sf2Path = null, bool isPerc = false)
+    {
+        var note = new NativeMidiPreviewNote
+        {
+            StartSec = 0.0f,
+            DurSec = 0.45f,
+            Channel = isPerc ? 9 : 0,
+            Pitch = Math.Clamp(pitch, 24, 108),
+            Vel = 105,
+            Prog = Math.Clamp(gmProg, 0, 127),
+        };
+        LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, isPerc ? (byte)0x81 : (byte)0x21, note.Prog)];
+        NativeDsp.midi2sid_audio_load_midi_preview(
+            string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
+            &note, 1, DefaultSampleRate);
+        NativeDsp.midi2sid_audio_play();
     }
 
     private static NativeSidGenome BuildGenomeFromInstrument(InstrumentDef ins, SongTables tables, int durRows)

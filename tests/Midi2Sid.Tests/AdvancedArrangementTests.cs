@@ -121,4 +121,47 @@ public sealed class AdvancedArrangementTests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void RamBudgetAdvisor_SuggestsSavingsWhenOverBudget()
+    {
+        var opts = new ConversionOptions { MaxRamBytes = 4096, Strophes = 3, Reverb = null, Accompany = AccompanimentMode.Auto };
+        var suggestions = RamBudgetAdvisor.Analyze(opts, relocatedBytes: 4800);
+        Assert.NotEmpty(suggestions);
+        Assert.Contains(suggestions, s => s.Action == RamSuggestionAction.ReduceStrophesTo2);
+        Assert.Contains(suggestions, s => s.Action == RamSuggestionAction.DisableReverb);
+
+        Assert.Empty(RamBudgetAdvisor.Analyze(opts, relocatedBytes: 3900));
+    }
+
+    [Fact]
+    public void SidToPrgExporter_WrapsPsidIntoExecutableC64Prg()
+    {
+        string tmpSid = Path.Combine(Path.GetTempPath(), $"m2s_{Guid.NewGuid():N}.sid");
+        string tmpPrg = Path.Combine(Path.GetTempPath(), $"m2s_{Guid.NewGuid():N}.prg");
+        try
+        {
+            byte[] psid = new byte[0x7C + 16];
+            psid[0] = (byte)'P'; psid[1] = (byte)'S'; psid[2] = (byte)'I'; psid[3] = (byte)'D';
+            psid[5] = 0x02; // v2
+            psid[7] = 0x7C; // dataOffset = 0x7C
+            psid[8] = 0x10; psid[9] = 0x00;   // loadAddr = $1000
+            psid[10] = 0x10; psid[11] = 0x00; // initAddr = $1000
+            psid[12] = 0x10; psid[13] = 0x03; // playAddr = $1003
+            psid[0x7C] = 0x60; // RTS
+
+            File.WriteAllBytes(tmpSid, psid);
+            SidToPrgExporter.ExportPrgFromSid(tmpSid, tmpPrg);
+
+            byte[] prg = File.ReadAllBytes(tmpPrg);
+            Assert.True(prg.Length > 0x60);
+            Assert.Equal(0x01, prg[0]); // $0801 lo
+            Assert.Equal(0x08, prg[1]); // $0801 hi
+        }
+        finally
+        {
+            if (File.Exists(tmpSid)) File.Delete(tmpSid);
+            if (File.Exists(tmpPrg)) File.Delete(tmpPrg);
+        }
+    }
 }

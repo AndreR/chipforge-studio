@@ -135,6 +135,11 @@ public sealed class Loc : INotifyPropertyChanged
             ["PlayPreview"] = "Render & Play",
             ["PausePreview"] = "Pause",
             ["StopPreview"] = "Stop",
+            ["ExportWav"] = "Export .wav",
+            ["ExportPrg"] = "Export .prg",
+            ["VideoStandard"] = "TV Standard",
+            ["RamAdvisorTitle"] = "RAM Budget Assistant",
+            ["BatchResultsTitle"] = "Batch Results (Click row to open in Studio)",
         };
 
         _tables["de"] = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -240,6 +245,11 @@ public sealed class Loc : INotifyPropertyChanged
             ["PlayPreview"] = "Rendern & Play",
             ["PausePreview"] = "Pause",
             ["StopPreview"] = "Stop",
+            ["ExportWav"] = ".wav exportieren",
+            ["ExportPrg"] = ".prg exportieren",
+            ["VideoStandard"] = "TV-Norm",
+            ["RamAdvisorTitle"] = "RAM-Budget-Assistent",
+            ["BatchResultsTitle"] = "Batch-Ergebnisse (Klick öffnet im Studio)",
         };
 
         LoadExternalLocales();

@@ -326,6 +326,12 @@ public enum TrackRoleOverride
     Percussion
 }
 
+public enum VideoStandard
+{
+    Pal,
+    Ntsc
+}
+
 public sealed class TrackOverride
 {
     public int TrackIndex { get; set; }
@@ -423,6 +429,7 @@ public sealed class ConversionOptions
     public string? Gt2RelocPath { get; set; }
     public string? Zx02Path { get; set; }
     public int? Strophes { get; set; }
+    public VideoStandard VideoStandard { get; set; } = VideoStandard.Pal;
     public IReadOnlyList<TrackOverride>? TrackOverrides { get; set; }
     public IReadOnlyList<StrophePlanEntry>? StrophePlan { get; set; }
 }

@@ -435,6 +435,16 @@ public sealed class ConversionPipeline
         if (!okReloc)
             log("  -> WARN: External gt2reloc step failed or gt2reloc executable not found; .sng was still written.");
 
+        if (opts.VideoStandard == VideoStandard.Ntsc && File.Exists(sidPath))
+        {
+            byte[] sidBytes = File.ReadAllBytes(sidPath);
+            if (sidBytes.Length >= 0x78 && sidBytes[0] == 'P' && sidBytes[1] == 'S' && sidBytes[2] == 'I' && sidBytes[3] == 'D')
+            {
+                sidBytes[0x77] = (byte)((sidBytes[0x77] & ~0x0C) | 0x08); // Bits 2..3 = 10 (NTSC)
+                File.WriteAllBytes(sidPath, sidBytes);
+            }
+        }
+
         var score = ComputeQualityScoreFromOutput(output, numCh, zxSize);
         string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
         return new ConversionResult

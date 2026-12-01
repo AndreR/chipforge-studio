@@ -759,9 +759,13 @@ public partial class MainWindow : Window
         ConversionProgressBar.IsIndeterminate = jobs.Count == 1;
         OpenOutputFolderButton.IsEnabled = false;
         PlayVsidButton.IsEnabled = false;
+        ExportPrgButton.IsEnabled = false;
         ScoreBadgeBorder.IsVisible = false;
         ScoreBreakdownBorder.IsVisible = false;
         RamBudgetBorder.IsVisible = false;
+        RamAdvisorBorder.IsVisible = false;
+        BatchResultsBorder.IsVisible = false;
+        BatchResultsPanel.Children.Clear();
         _lastSidPath = null;
         _lastOutputDir = null;
 
@@ -774,6 +778,9 @@ public partial class MainWindow : Window
         {
             ConversionResult? lastResult = null;
             int succeeded = 0;
+            bool ramBudgetExceeded = false;
+            int exceededBytes = 0;
+            var batchItems = new List<(string MidiPath, ConversionResult Res)>();
 
             await Task.Run(() =>
             {
@@ -796,6 +803,7 @@ public partial class MainWindow : Window
                         var res = pipeline.Convert(jobOpts, PostLog);
                         lastResult = res;
                         succeeded++;
+                        batchItems.Add((midi, res));
 
                         PostLog($"  -> SNG:  {res.SngPath}");
                         if (res.SidPath is not null)
@@ -811,6 +819,11 @@ public partial class MainWindow : Window
                     catch (Exception ex)
                     {
                         PostLog($"  -> ERROR converting '{Path.GetFileName(midi)}': {ex.Message}");
+                        if (ex.Message.Contains("max-ram-bytes", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ramBudgetExceeded = true;
+                            exceededBytes = (baseOptions.MaxRamBytes ?? 5120) + 512;
+                        }
                     }
                     finally
                     {
@@ -821,7 +834,15 @@ public partial class MainWindow : Window
             }, ct);
 
             if (jobs.Count > 1)
+            {
                 AppendLog($"\nBatch complete: {succeeded}/{jobs.Count} succeeded.");
+                PopulateBatchResults(batchItems);
+            }
+
+            if (ramBudgetExceeded && baseOptions.MaxRamBytes.HasValue)
+            {
+                ShowRamAdvisor(baseOptions, exceededBytes);
+            }
 
             if (lastResult is not null)
             {
@@ -834,6 +855,8 @@ public partial class MainWindow : Window
                 UpdatePlayVsidButtonState();
                 UpdateScoreBadge(lastResult.ScoreReport);
                 UpdateRamBudgetBadge(lastResult.RelocatedBytes, baseOptions.MaxRamBytes);
+                if (baseOptions.MaxRamBytes is { } lim && lastResult.RelocatedBytes > lim)
+                    ShowRamAdvisor(baseOptions, lastResult.RelocatedBytes);
             }
         }
         finally
@@ -911,11 +934,108 @@ public partial class MainWindow : Window
     private void UpdatePlayVsidButtonState()
     {
         var vsid = NullIfBlank(VsidPathBox.Text);
-        PlayVsidButton.IsEnabled = !_isConverting
-            && !string.IsNullOrWhiteSpace(_lastSidPath)
-            && File.Exists(_lastSidPath)
+        bool hasSid = !_isConverting && !string.IsNullOrWhiteSpace(_lastSidPath) && File.Exists(_lastSidPath);
+        ExportPrgButton.IsEnabled = hasSid;
+        PlayVsidButton.IsEnabled = hasSid
             && !string.IsNullOrWhiteSpace(vsid)
             && File.Exists(vsid);
+    }
+
+    private async void OnExportPrgClick(object? sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_lastSidPath) || !File.Exists(_lastSidPath))
+            return;
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Executable C64 PRG (.prg)",
+            SuggestedFileName = Path.GetFileNameWithoutExtension(_lastSidPath) + ".prg",
+            DefaultExtension = "prg"
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        try
+        {
+            SidToPrgExporter.ExportPrgFromSid(_lastSidPath, path);
+            AppendLog($"[PRG] Exported C64 executable: {path}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"ERROR exporting PRG: {ex.Message}");
+        }
+    }
+
+    private void ShowRamAdvisor(ConversionOptions opts, int relocatedBytes)
+    {
+        var suggestions = RamBudgetAdvisor.Analyze(opts, relocatedBytes);
+        if (suggestions.Count == 0)
+            return;
+
+        RamAdvisorButtonsPanel.Children.Clear();
+        foreach (var sug in suggestions)
+        {
+            var btn = new Button
+            {
+                Content = $"{sug.Title} ({sug.EstimatedSavings})",
+                Padding = new Avalonia.Thickness(10, 5),
+                FontSize = 11,
+                Margin = new Avalonia.Thickness(0, 0, 8, 4)
+            };
+            btn.Click += (_, _) =>
+            {
+                switch (sug.Action)
+                {
+                    case RamSuggestionAction.ReduceStrophesTo2:
+                        StrophesCombo.SelectedIndex = 2;
+                        break;
+                    case RamSuggestionAction.DisableStrophes:
+                        StrophesCombo.SelectedIndex = 1;
+                        break;
+                    case RamSuggestionAction.DisableReverb:
+                        ReverbCombo.SelectedIndex = 2;
+                        break;
+                    case RamSuggestionAction.DisableAccompaniment:
+                        AccompanyModeCombo.SelectedIndex = 2;
+                        break;
+                }
+                RamAdvisorBorder.IsVisible = false;
+                OnConvertClick(null, new RoutedEventArgs());
+            };
+            RamAdvisorButtonsPanel.Children.Add(btn);
+        }
+        RamAdvisorBorder.IsVisible = true;
+    }
+
+    private void PopulateBatchResults(List<(string MidiPath, ConversionResult Res)> items)
+    {
+        BatchResultsPanel.Children.Clear();
+        if (items.Count == 0)
+            return;
+
+        foreach (var (midiPath, res) in items.OrderByDescending(x => x.Res.ScoreReport?.Total ?? 0))
+        {
+            string scoreStr = res.ScoreReport is { } s ? $"{s.Total:F1} [{s.Tier}]" : "-";
+            string line = $"{Path.GetFileName(midiPath),-28}  {res.DurationSec,5:F1}s  |  Reloc: {res.RelocatedBytes,5} B  |  ZX02: {res.Zx02Bytes,4} B  |  Score: {scoreStr}";
+            var btn = new Button
+            {
+                Content = line,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+                FontSize = 11,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+                Padding = new Avalonia.Thickness(8, 4)
+            };
+            btn.Click += (_, _) =>
+            {
+                InputPathBox.Text = midiPath;
+                SngPathBox.Text = res.SngPath;
+                OnOpenAdvancedStudioClick(null, new RoutedEventArgs());
+            };
+            BatchResultsPanel.Children.Add(btn);
+        }
+        BatchResultsBorder.IsVisible = true;
     }
 
     private void OnOpenOutputFolderClick(object? sender, RoutedEventArgs e)
@@ -1124,6 +1244,7 @@ public partial class MainWindow : Window
             Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
             Zx02Path = NullIfBlank(Zx02PathBox.Text),
             Strophes = StrophesCombo.SelectedIndex is >= 1 and <= 6 ? StrophesCombo.SelectedIndex : null,
+            VideoStandard = VideoStandardCombo.SelectedIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
             TrackOverrides = _studioTrackOverrides,
             StrophePlan = _studioStrophePlan,
         };
@@ -1182,6 +1303,8 @@ public partial class MainWindow : Window
 
         if (StrophesCombo.SelectedIndex is >= 1 and <= 6)
             args.Add($"--strophes {StrophesCombo.SelectedIndex}");
+        if (VideoStandardCombo.SelectedIndex == 1)
+            args.Add("--video-standard ntsc");
 
         if (NullIfBlank(TempoBox.Text) is { } tempo)
             args.Add($"--tempo {tempo}");
@@ -1284,6 +1407,7 @@ public partial class MainWindow : Window
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
         Strophes = src.Strophes,
+        VideoStandard = src.VideoStandard,
         TrackOverrides = src.TrackOverrides,
         StrophePlan = src.StrophePlan,
     };

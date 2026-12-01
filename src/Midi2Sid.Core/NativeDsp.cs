@@ -226,6 +226,17 @@ public static unsafe partial class NativeDsp
         out uint outSampleRate,
         out byte outIsPlaying);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_get_scope(
+        float* outScope,
+        nuint scopeLen,
+        float* outBins,
+        nuint numBins);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte midi2sid_audio_export_wav(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
     public static bool IsAvailable()
     {
         try

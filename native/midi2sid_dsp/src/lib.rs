@@ -6,8 +6,9 @@ pub mod sf2_synth;
 pub mod sid_model;
 
 use audio_player::{
-    audio_status, load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm,
-    render_sid_preview_pcm, seek_audio, stop_audio, MidiPreviewNote, SidPreviewNote,
+    audio_status, export_current_wav, get_scope_and_spectrum, load_pcm_buffer, pause_audio,
+    play_audio, render_midi_preview_pcm, render_sid_preview_pcm, seek_audio, stop_audio,
+    MidiPreviewNote, SidPreviewNote,
 };
 
 use autotune::{
@@ -105,6 +106,39 @@ pub unsafe extern "C" fn midi2sid_audio_status(
     if !out_is_playing.is_null() {
         *out_is_playing = if playing { 1 } else { 0 };
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_get_scope(
+    out_scope: *mut f32,
+    scope_len: usize,
+    out_bins: *mut f32,
+    num_bins: usize,
+) {
+    let mut empty_s = [];
+    let mut empty_b = [];
+    let s_slice = if out_scope.is_null() || scope_len == 0 {
+        &mut empty_s[..]
+    } else {
+        slice::from_raw_parts_mut(out_scope, scope_len)
+    };
+    let b_slice = if out_bins.is_null() || num_bins == 0 {
+        &mut empty_b[..]
+    } else {
+        slice::from_raw_parts_mut(out_bins, num_bins)
+    };
+    get_scope_and_spectrum(s_slice, b_slice);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_export_wav(path: *const c_char) -> u8 {
+    if path.is_null() {
+        return 0;
+    }
+    let Ok(p_str) = CStr::from_ptr(path).to_str() else {
+        return 0;
+    };
+    if export_current_wav(p_str).is_ok() { 1 } else { 0 }
 }
 
 /// Synthesizes a single `SidGenome` note into `out_buf`.

@@ -3,8 +3,11 @@ use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
+use realfft::RealFftPlanner;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
+use std::fs::File;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -389,4 +392,115 @@ pub fn audio_status() -> (usize, usize, u32, bool) {
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
     let playing = PLAYER.is_playing.load(Ordering::Relaxed);
     (pos, total, sr, playing)
+}
+
+/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead.
+pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
+    out_scope.fill(0.0);
+    out_bins.fill(0.0);
+
+    let (samples, total, sr) = match PLAYER.buffer.lock() {
+        Ok(g) => (Arc::clone(&g.samples), g.total_frames, g.sample_rate),
+        Err(_) => return,
+    };
+    if total == 0 || samples.is_empty() {
+        return;
+    }
+
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
+    let scope_len = out_scope.len();
+    if scope_len > 0 {
+        let start = pos.saturating_sub(scope_len / 2);
+        for (i, dst) in out_scope.iter_mut().enumerate() {
+            let f = start + i;
+            if f < total {
+                let idx = f * 2;
+                let l = samples.get(idx).copied().unwrap_or(0.0);
+                let r = samples.get(idx + 1).copied().unwrap_or(l);
+                *dst = (0.5 * (l + r)).clamp(-1.0, 1.0);
+            }
+        }
+    }
+
+    let num_bins = out_bins.len();
+    if num_bins > 0 {
+        const FFT_N: usize = 512;
+        let start = pos.saturating_sub(FFT_N / 2);
+        let mut input = vec![0.0_f32; FFT_N];
+        for (i, dst) in input.iter_mut().enumerate() {
+            let f = start + i;
+            if f < total {
+                let idx = f * 2;
+                let l = samples.get(idx).copied().unwrap_or(0.0);
+                let r = samples.get(idx + 1).copied().unwrap_or(l);
+                let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
+                *dst = 0.5 * (l + r) * win;
+            }
+        }
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(FFT_N);
+        let mut spectrum = r2c.make_output_vec();
+        if r2c.process(&mut input, &mut spectrum).is_ok() {
+            let nyq = (sr as f32 * 0.5).max(1000.0);
+            let f_min = 55.0_f32;
+            let f_max = 10000.0_f32.min(nyq);
+            let bin_hz = sr as f32 / FFT_N as f32;
+            for (b, dst) in out_bins.iter_mut().enumerate() {
+                let t0 = b as f32 / num_bins as f32;
+                let t1 = (b + 1) as f32 / num_bins as f32;
+                let hz0 = f_min * (f_max / f_min).powf(t0);
+                let hz1 = f_min * (f_max / f_min).powf(t1);
+                let k0 = ((hz0 / bin_hz).floor() as usize).clamp(1, spectrum.len().saturating_sub(1));
+                let k1 = ((hz1 / bin_hz).ceil() as usize).clamp(k0 + 1, spectrum.len());
+                let mut peak = 0.0_f32;
+                for k in k0..k1 {
+                    let mag = spectrum[k].norm() / (FFT_N as f32 * 0.25);
+                    if mag > peak {
+                        peak = mag;
+                    }
+                }
+                let db_norm = ((1.0 + peak * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
+                *dst = db_norm;
+            }
+        }
+    }
+}
+
+/// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
+pub fn export_current_wav(path: &str) -> Result<(), String> {
+    let (samples, total_frames, sr) = PLAYER
+        .buffer
+        .lock()
+        .map(|g| (Arc::clone(&g.samples), g.total_frames, g.sample_rate))
+        .map_err(|_| "Audio buffer mutex poisoned".to_string())?;
+    if total_frames == 0 || samples.is_empty() {
+        return Err("No audio buffer loaded to export.".to_string());
+    }
+
+    let data_bytes = (total_frames * 2 * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sr * 2 * 2;
+
+    let mut file = File::create(path).map_err(|e| format!("Failed to create WAV '{}': {}", path, e))?;
+    file.write_all(b"RIFF").map_err(|e| e.to_string())?;
+    file.write_all(&riff_size.to_le_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
+    file.write_all(&16u32.to_le_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?; // PCM
+    file.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?; // Stereo
+    file.write_all(&sr.to_le_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(&byte_rate.to_le_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(&4u16.to_le_bytes()).map_err(|e| e.to_string())?; // Block align
+    file.write_all(&16u16.to_le_bytes()).map_err(|e| e.to_string())?; // Bits per sample
+    file.write_all(b"data").map_err(|e| e.to_string())?;
+    file.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
+
+    let mut raw = Vec::with_capacity(total_frames * 4);
+    for i in 0..(total_frames * 2) {
+        let s = samples.get(i).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
+        let q = (s * 32767.0).round() as i16;
+        raw.extend_from_slice(&q.to_le_bytes());
+    }
+    file.write_all(&raw).map_err(|e| e.to_string())?;
+    Ok(())
 }

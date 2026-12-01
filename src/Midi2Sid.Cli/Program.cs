@@ -116,6 +116,7 @@ public static class Program
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
         Strophes = src.Strophes,
+        VideoStandard = src.VideoStandard,
         TrackOverrides = src.TrackOverrides,
         StrophePlan = src.StrophePlan,
     };
@@ -238,6 +239,14 @@ public static class Program
                     opts.Strophes = string.Equals(val, "auto", StringComparison.OrdinalIgnoreCase)
                         ? null
                         : int.Parse(val);
+                    break;
+                }
+                case "--video-standard":
+                {
+                    string vs = Next().Trim();
+                    opts.VideoStandard = string.Equals(vs, "ntsc", StringComparison.OrdinalIgnoreCase)
+                        ? VideoStandard.Ntsc
+                        : VideoStandard.Pal;
                     break;
                 }
                 case "--arrangement":
