@@ -86,6 +86,28 @@ fn set_wt_rows(g: &mut SidGenome, rows: &[(u8, u8)]) {
     }
 }
 
+fn simplify_wavetable(g: &mut SidGenome) {
+    if g.wt_loop >= 0 {
+        return;
+    }
+    while g.wt_len > 1 {
+        let len = g.wt_len as usize;
+        let w_last = g.wt_wave[len - 1];
+        let n_last = g.wt_note[len - 1];
+        let w_prev = g.wt_wave[len - 2];
+        let n_prev = g.wt_note[len - 2];
+        if (w_last >= 0x10 && w_last == w_prev && (n_last == n_prev || n_last == 0x80))
+            || (w_last <= 0x0F && n_last == 0x80)
+        {
+            g.wt_wave[len - 1] = 0;
+            g.wt_note[len - 1] = 0;
+            g.wt_len -= 1;
+        } else {
+            break;
+        }
+    }
+}
+
 pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32) -> Vec<SidGenome> {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
@@ -189,6 +211,7 @@ pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32
             cand.pt_lfo_speed = lfo_s;
             sanitize_pulsetable(&mut cand);
             enforce_nohr_noise_invariant(&mut cand, ms);
+            simplify_wavetable(&mut cand);
             candidates.push(cand);
         }
     }
@@ -411,6 +434,7 @@ pub fn mutate_genome(
         let max_len = wt.len().min(5);
         set_wt_rows(&mut g, &wt[..max_len]);
         enforce_nohr_noise_invariant(&mut g, ms);
+        simplify_wavetable(&mut g);
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
             rng.gen_range(-256..=256)
