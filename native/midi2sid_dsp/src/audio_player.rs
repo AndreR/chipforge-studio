@@ -1,0 +1,392 @@
+use crate::sf2_synth::load_soundfont_cached;
+use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use once_cell::sync::Lazy;
+use rayon::prelude::*;
+use rustysynth::{Synthesizer, SynthesizerSettings};
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MidiPreviewNote {
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub channel: i32,
+    pub pitch: i32,
+    pub vel: i32,
+    pub prog: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SidPreviewNote {
+    pub start_sec: f32,
+    pub dur_sec: f32,
+    pub pitch: i32,
+    pub dyn_val: f32,
+    pub genome: SidGenome,
+    pub filter: FilterSpec,
+    pub has_filter: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MidiEvKind {
+    NoteOff = 0,
+    NoteOn = 1,
+}
+
+#[derive(Clone, Copy)]
+struct ScheduledMidiEv {
+    sample_idx: usize,
+    kind: MidiEvKind,
+    channel: i32,
+    pitch: i32,
+    vel: i32,
+    prog: i32,
+}
+
+/// Renders a list of `MidiPreviewNote` into interleaved stereo PCM (`f32`, 2 channels).
+pub fn render_midi_preview_pcm(
+    sf2_path: Option<&str>,
+    notes: &[MidiPreviewNote],
+    sample_rate: u32,
+) -> Vec<f32> {
+    let sr = sample_rate.max(22050);
+    if notes.is_empty() {
+        return Vec::new();
+    }
+
+    let max_end_sec = notes
+        .iter()
+        .map(|n| (n.start_sec.max(0.0) + n.dur_sec.max(0.04)) as f64)
+        .fold(0.0_f64, f64::max)
+        + 0.4;
+    let total_frames = ((max_end_sec * sr as f64).ceil() as usize).max(1);
+
+    if let Some(path) = sf2_path.filter(|s| !s.trim().is_empty()) {
+        if let Ok(sf2) = load_soundfont_cached(path) {
+            let mut settings = SynthesizerSettings::new(sr as i32);
+            settings.enable_reverb_and_chorus = true;
+            if let Ok(mut synth) = Synthesizer::new(&sf2, &settings) {
+                let mut events = Vec::with_capacity(notes.len() * 2);
+                for n in notes {
+                    let s_on = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
+                    let s_off = (((n.start_sec.max(0.0) + n.dur_sec.max(0.03)) as f64) * sr as f64)
+                        .round() as usize;
+                    let ch = n.channel.clamp(0, 15);
+                    let pitch = n.pitch.clamp(0, 127);
+                    let vel = n.vel.clamp(1, 127);
+                    let prog = n.prog.clamp(0, 127);
+                    events.push(ScheduledMidiEv {
+                        sample_idx: s_on,
+                        kind: MidiEvKind::NoteOn,
+                        channel: ch,
+                        pitch,
+                        vel,
+                        prog,
+                    });
+                    events.push(ScheduledMidiEv {
+                        sample_idx: s_off.max(s_on + 1),
+                        kind: MidiEvKind::NoteOff,
+                        channel: ch,
+                        pitch,
+                        vel: 0,
+                        prog,
+                    });
+                }
+                events.sort_by_key(|e| (e.sample_idx, e.kind as u8));
+
+                let mut last_prog = [-1_i32; 16];
+                let mut pcm = vec![0.0_f32; total_frames * 2];
+                let mut ev_idx = 0usize;
+                let block_size = 512usize;
+                let mut left = vec![0.0_f32; block_size];
+                let mut right = vec![0.0_f32; block_size];
+
+                let mut cur_frame = 0usize;
+                while cur_frame < total_frames {
+                    while ev_idx < events.len() && events[ev_idx].sample_idx <= cur_frame {
+                        let ev = events[ev_idx];
+                        match ev.kind {
+                            MidiEvKind::NoteOn => {
+                                if ev.channel != 9 && last_prog[ev.channel as usize] != ev.prog {
+                                    synth.process_midi_message(ev.channel, 0xC0, ev.prog, 0);
+                                    last_prog[ev.channel as usize] = ev.prog;
+                                }
+                                synth.note_on(ev.channel, ev.pitch, ev.vel);
+                            }
+                            MidiEvKind::NoteOff => {
+                                synth.note_off(ev.channel, ev.pitch);
+                            }
+                        }
+                        ev_idx += 1;
+                    }
+
+                    let next_ev = if ev_idx < events.len() {
+                        events[ev_idx].sample_idx
+                    } else {
+                        total_frames
+                    };
+                    let step = (next_ev - cur_frame).clamp(1, block_size);
+                    synth.render(&mut left[..step], &mut right[..step]);
+                    for i in 0..step {
+                        let dst = (cur_frame + i) * 2;
+                        pcm[dst] = left[i];
+                        pcm[dst + 1] = right[i];
+                    }
+                    cur_frame += step;
+                }
+                normalize_stereo_peak(&mut pcm, 0.90);
+                return pcm;
+            }
+        }
+    }
+
+    // Fallback polyphonic synth if no SoundFont is loaded
+    let mut pcm = vec![0.0_f32; total_frames * 2];
+    for n in notes {
+        let start = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
+        let len = ((n.dur_sec.max(0.04) as f64) * sr as f64).round() as usize;
+        let end = (start + len).min(total_frames);
+        let freq = 440.0_f32 * 2.0_f32.powf((n.pitch.clamp(12, 115) as f32 - 69.0) / 12.0);
+        let amp = (n.vel.clamp(1, 127) as f32 / 127.0) * 0.16;
+        let is_perc = n.channel == 9;
+        let attack = (0.01 * sr as f32).max(1.0);
+        let release = (0.05 * sr as f32).max(1.0);
+        let mut rng_state = (n.pitch as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+
+        for f in start..end {
+            let local = (f - start) as f32;
+            let rem = (end - f) as f32;
+            let env = (local / attack).min(1.0) * (rem / release).min(1.0);
+            let s = if is_perc {
+                rng_state = rng_state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((rng_state >> 16) as f32 / 32768.0) - 1.0;
+                noise * (-local / (0.06 * sr as f32)).exp()
+            } else {
+                let phase = (local * freq / sr as f32).fract();
+                let saw = 2.0 * phase - 1.0;
+                let sine = (TAU * phase).sin();
+                0.65 * sine + 0.35 * saw
+            };
+            let v = s * amp * env;
+            pcm[f * 2] += v;
+            pcm[f * 2 + 1] += v;
+        }
+    }
+    normalize_stereo_peak(&mut pcm, 0.88);
+    pcm
+}
+
+/// Renders a list of `SidPreviewNote` into interleaved stereo PCM (`f32`, 2 channels).
+pub fn render_sid_preview_pcm(
+    notes: &[SidPreviewNote],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+) -> Vec<f32> {
+    let sr = sample_rate.max(22050);
+    if notes.is_empty() {
+        return Vec::new();
+    }
+
+    let rendered: Vec<(usize, Vec<f32>)> = notes
+        .par_iter()
+        .map(|n| {
+            let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+            let f_opt = if n.has_filter != 0 {
+                Some(&n.filter)
+            } else {
+                None
+            };
+            let (wav, _) = renderer.synthesize_genome(
+                &n.genome,
+                n.pitch,
+                n.dur_sec.max(0.02) as f64,
+                n.dyn_val.clamp(0.05, 1.0) as f64,
+                1,
+                f_opt,
+                false,
+            );
+            let start_frame = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
+            (start_frame, wav)
+        })
+        .collect();
+
+    let total_frames = rendered
+        .iter()
+        .map(|(st, w)| st + w.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut pcm = vec![0.0_f32; total_frames * 2];
+    for (start, wav) in rendered {
+        for (i, &s) in wav.iter().enumerate() {
+            let idx = (start + i) * 2;
+            if idx + 1 < pcm.len() {
+                pcm[idx] += s * 0.45;
+                pcm[idx + 1] += s * 0.45;
+            }
+        }
+    }
+    normalize_stereo_peak(&mut pcm, 0.90);
+    pcm
+}
+
+fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
+    let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+    if peak > target_peak && peak > 1e-6 {
+        let gain = target_peak / peak;
+        for v in pcm.iter_mut() {
+            *v *= gain;
+        }
+    }
+}
+
+struct SharedAudioBuffer {
+    samples: Arc<Vec<f32>>,
+    total_frames: usize,
+    sample_rate: u32,
+}
+
+struct PlayerControl {
+    buffer: Mutex<SharedAudioBuffer>,
+    frame_pos: AtomicUsize,
+    is_playing: AtomicBool,
+    stream_started: AtomicBool,
+}
+
+static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
+    Arc::new(PlayerControl {
+        buffer: Mutex::new(SharedAudioBuffer {
+            samples: Arc::new(Vec::new()),
+            total_frames: 0,
+            sample_rate: 44100,
+        }),
+        frame_pos: AtomicUsize::new(0),
+        is_playing: AtomicBool::new(false),
+        stream_started: AtomicBool::new(false),
+    })
+});
+
+fn ensure_audio_thread_started() -> bool {
+    if PLAYER.stream_started.swap(true, Ordering::SeqCst) {
+        return true;
+    }
+    let ctrl = Arc::clone(&PLAYER);
+    std::thread::spawn(move || {
+        let host = cpal::default_host();
+        let Some(device) = host.default_output_device() else {
+            return;
+        };
+        let config = cpal::StreamConfig {
+            channels: 2,
+            sample_rate: cpal::SampleRate(44100),
+            buffer_size: cpal::BufferSize::Default,
+        };
+        let err_fn = |_err| {};
+        let ctrl_cb = Arc::clone(&ctrl);
+        let stream = match device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                if !ctrl_cb.is_playing.load(Ordering::Relaxed) {
+                    data.fill(0.0);
+                    return;
+                }
+                let (samples, total_frames) = match ctrl_cb.buffer.lock() {
+                    Ok(g) => (Arc::clone(&g.samples), g.total_frames),
+                    Err(_) => {
+                        data.fill(0.0);
+                        return;
+                    }
+                };
+                if total_frames == 0 || samples.is_empty() {
+                    data.fill(0.0);
+                    ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                    return;
+                }
+
+                let mut pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                for frame in data.chunks_mut(2) {
+                    if pos < total_frames {
+                        let s_idx = pos * 2;
+                        let l = samples.get(s_idx).copied().unwrap_or(0.0);
+                        let r = samples.get(s_idx + 1).copied().unwrap_or(l);
+                        frame[0] = l;
+                        if frame.len() > 1 {
+                            frame[1] = r;
+                        }
+                        pos += 1;
+                    } else {
+                        frame.fill(0.0);
+                        ctrl_cb.is_playing.store(false, Ordering::Relaxed);
+                    }
+                }
+                ctrl_cb.frame_pos.store(pos.min(total_frames), Ordering::Relaxed);
+            },
+            err_fn,
+            None,
+        ) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let _ = stream.play();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
+    true
+}
+
+pub fn load_pcm_buffer(pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
+    let total_frames = pcm_stereo.len() / 2;
+    PLAYER.is_playing.store(false, Ordering::SeqCst);
+    PLAYER.frame_pos.store(0, Ordering::SeqCst);
+    if let Ok(mut g) = PLAYER.buffer.lock() {
+        g.samples = Arc::new(pcm_stereo);
+        g.total_frames = total_frames;
+        g.sample_rate = sample_rate;
+    }
+    ensure_audio_thread_started();
+    total_frames
+}
+
+pub fn play_audio() -> bool {
+    ensure_audio_thread_started();
+    let total = PLAYER.buffer.lock().map(|g| g.total_frames).unwrap_or(0);
+    if total == 0 {
+        return false;
+    }
+    if PLAYER.frame_pos.load(Ordering::Relaxed) >= total {
+        PLAYER.frame_pos.store(0, Ordering::SeqCst);
+    }
+    PLAYER.is_playing.store(true, Ordering::SeqCst);
+    true
+}
+
+pub fn pause_audio() {
+    PLAYER.is_playing.store(false, Ordering::SeqCst);
+}
+
+pub fn stop_audio() {
+    PLAYER.is_playing.store(false, Ordering::SeqCst);
+    PLAYER.frame_pos.store(0, Ordering::SeqCst);
+}
+
+pub fn seek_audio(frame: usize) {
+    let total = PLAYER.buffer.lock().map(|g| g.total_frames).unwrap_or(0);
+    PLAYER.frame_pos.store(frame.min(total), Ordering::SeqCst);
+}
+
+pub fn audio_status() -> (usize, usize, u32, bool) {
+    let (total, sr) = PLAYER
+        .buffer
+        .lock()
+        .map(|g| (g.total_frames, g.sample_rate))
+        .unwrap_or((0, 44100));
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
+    let playing = PLAYER.is_playing.load(Ordering::Relaxed);
+    (pos, total, sr, playing)
+}

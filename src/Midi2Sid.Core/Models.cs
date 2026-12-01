@@ -317,6 +317,79 @@ public static class OptionEnumExtensions
         string.Equals(s?.Trim(), "relaxed", StringComparison.OrdinalIgnoreCase) ? AudibilityMode.Relaxed : AudibilityMode.Conservative;
 }
 
+public enum TrackRoleOverride
+{
+    Auto,
+    Lead,
+    Bass,
+    Accompaniment,
+    Percussion
+}
+
+public sealed class TrackOverride
+{
+    public int TrackIndex { get; set; }
+    public bool Enabled { get; set; } = true;
+    public int? ProgramOverride { get; set; }
+    public TrackRoleOverride Role { get; set; } = TrackRoleOverride.Auto;
+
+    public TrackOverride Clone() => new()
+    {
+        TrackIndex = TrackIndex,
+        Enabled = Enabled,
+        ProgramOverride = ProgramOverride,
+        Role = Role
+    };
+}
+
+public sealed class StropheAccompanimentSlot
+{
+    public string RoleId { get; set; } = "bordun";
+    public int? SourceTrackIndex { get; set; }
+    public int? ProgramOverride { get; set; }
+    public int OctaveShift { get; set; }
+    public double DynamicsScale { get; set; } = 1.0;
+    public bool Muted { get; set; }
+
+    public StropheAccompanimentSlot Clone() => new()
+    {
+        RoleId = RoleId,
+        SourceTrackIndex = SourceTrackIndex,
+        ProgramOverride = ProgramOverride,
+        OctaveShift = OctaveShift,
+        DynamicsScale = DynamicsScale,
+        Muted = Muted
+    };
+}
+
+public sealed class StrophePlanEntry
+{
+    public int StropheIndex { get; set; }
+    public int? LeadProgramOverride { get; set; }
+    public int LeadOctaveShift { get; set; }
+    public double LeadDynamicsScale { get; set; } = 1.0;
+    public bool EnableOrnament { get; set; } = true;
+    public List<StropheAccompanimentSlot> AccompanimentSlots { get; set; } = [];
+
+    public StrophePlanEntry Clone() => new()
+    {
+        StropheIndex = StropheIndex,
+        LeadProgramOverride = LeadProgramOverride,
+        LeadOctaveShift = LeadOctaveShift,
+        LeadDynamicsScale = LeadDynamicsScale,
+        EnableOrnament = EnableOrnament,
+        AccompanimentSlots = AccompanimentSlots.Select(s => s.Clone()).ToList()
+    };
+}
+
+public sealed class ArrangementProject
+{
+    public int Version { get; set; } = 1;
+    public int? Strophes { get; set; }
+    public List<TrackOverride> Tracks { get; set; } = [];
+    public List<StrophePlanEntry>? StrophePlan { get; set; }
+}
+
 public sealed class ConversionOptions
 {
     public string MidiPath { get; set; } = "";
@@ -349,6 +422,9 @@ public sealed class ConversionOptions
     public int AutotuneSeed { get; set; } = 1364;
     public string? Gt2RelocPath { get; set; }
     public string? Zx02Path { get; set; }
+    public int? Strophes { get; set; }
+    public IReadOnlyList<TrackOverride>? TrackOverrides { get; set; }
+    public IReadOnlyList<StrophePlanEntry>? StrophePlan { get; set; }
 }
 
 public sealed class QualityScoreBreakdown

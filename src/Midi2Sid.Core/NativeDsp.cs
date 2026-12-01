@@ -55,6 +55,29 @@ public struct NativeNoteSample
     public float VelocityDyn;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeMidiPreviewNote
+{
+    public float StartSec;
+    public float DurSec;
+    public int Channel;
+    public int Pitch;
+    public int Vel;
+    public int Prog;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeSidPreviewNote
+{
+    public float StartSec;
+    public float DurSec;
+    public int Pitch;
+    public float DynVal;
+    public NativeSidGenome Genome;
+    public NativeFilterSpec Filter;
+    public byte HasFilter;
+}
+
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
@@ -168,6 +191,40 @@ public static unsafe partial class NativeDsp
         byte isPerc,
         float* outBuf,
         nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_audio_load_midi_preview(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        NativeMidiPreviewNote* notes,
+        nuint numNotes,
+        uint sampleRate);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_audio_load_sid_preview(
+        NativeSidPreviewNote* notes,
+        nuint numNotes,
+        uint sampleRate,
+        byte is6581,
+        int multispeed);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte midi2sid_audio_play();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_pause();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_stop();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_seek(nuint frameIndex);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_status(
+        out nuint outFrame,
+        out nuint outTotalFrames,
+        out uint outSampleRate,
+        out byte outIsPlaying);
 
     public static bool IsAvailable()
     {

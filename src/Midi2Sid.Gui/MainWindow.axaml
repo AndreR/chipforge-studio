@@ -37,6 +37,13 @@
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button x:Name="AdvancedStudioButton"
+                    Content="{ReflectionBinding [AdvancedStudio], Source={x:Static local:Loc.Instance}}"
+                    Padding="10,5"
+                    FontSize="11"
+                    FontWeight="SemiBold"
+                    CornerRadius="6"
+                    Click="OnOpenAdvancedStudioClick" />
             <Border Background="{DynamicResource SubCardBgBrush}"
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
@@ -229,7 +236,7 @@
         <!-- Tab 2: Audio & Arrangement -->
         <TabItem Header="{ReflectionBinding [TabAudio], Source={x:Static local:Loc.Instance}}">
           <StackPanel Spacing="10" Margin="4,8,4,0">
-            <Grid ColumnDefinitions="*,*,*,*">
+            <Grid ColumnDefinitions="*,*,*,*,*">
               <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
                 <TextBlock Text="{ReflectionBinding [VoiceAlloc], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
                 <ComboBox x:Name="VoiceAllocCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
@@ -256,9 +263,22 @@
                 </ComboBox>
               </StackPanel>
 
-              <StackPanel Grid.Column="3" Spacing="4">
+              <StackPanel Grid.Column="3" Spacing="4" Margin="0,0,10,0">
                 <TextBlock Text="{ReflectionBinding [TempoOverride], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
                 <TextBox x:Name="TempoBox" PlaceholderText="Auto" TextChanged="OnAnyTextOptionChanged" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="4" Spacing="4">
+                <TextBlock Text="{ReflectionBinding [Strophes], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" />
+                <ComboBox x:Name="StrophesCombo" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAnySelectionChanged">
+                  <ComboBoxItem Content="Auto" />
+                  <ComboBoxItem Content="1 (Off)" />
+                  <ComboBoxItem Content="2" />
+                  <ComboBoxItem Content="3" />
+                  <ComboBoxItem Content="4" />
+                  <ComboBoxItem Content="5" />
+                  <ComboBoxItem Content="6" />
+                </ComboBox>
               </StackPanel>
             </Grid>
 

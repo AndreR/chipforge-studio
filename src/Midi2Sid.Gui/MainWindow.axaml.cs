@@ -48,6 +48,8 @@ public partial class MainWindow : Window
     private bool _isConverting;
     private string? _lastOutputDir;
     private string? _lastSidPath;
+    private List<TrackOverride>? _studioTrackOverrides;
+    private List<StrophePlanEntry>? _studioStrophePlan;
 
     private static string SettingsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -179,6 +181,28 @@ public partial class MainWindow : Window
     {
         SaveToolSettings();
         UpdatePlayVsidButtonState();
+    }
+
+    private async void OnOpenAdvancedStudioClick(object? sender, RoutedEventArgs e)
+    {
+        if (!TryBuildBaseOptions(out var baseOpts, out var err) || baseOpts is null)
+        {
+            AppendLog($"ERROR: {err}");
+            return;
+        }
+        baseOpts.MidiPath = InputPathBox.Text?.Trim() ?? "";
+        var studio = new AdvancedStudioWindow(baseOpts, baseOpts.Strophes, _studioTrackOverrides, _studioStrophePlan);
+        await studio.ShowDialog(this);
+        if (studio.Applied)
+        {
+            _studioTrackOverrides = studio.ResultTrackOverrides;
+            _studioStrophePlan = studio.ResultStrophePlan;
+            _isInitializing = true;
+            StrophesCombo.SelectedIndex = studio.ResultStrophes is >= 1 and <= 6 ? studio.ResultStrophes.Value : 0;
+            _isInitializing = false;
+            UpdateCliPreview();
+            AppendLog("[Studio] Applied custom tracks & strophe arrangement.");
+        }
     }
 
     private void OnThemeToggleClick(object? sender, RoutedEventArgs e)
@@ -378,6 +402,8 @@ public partial class MainWindow : Window
     private void OnInputPathChanged(object? sender, TextChangedEventArgs e)
     {
         var path = InputPathBox.Text?.Trim() ?? "";
+        _studioTrackOverrides = null;
+        _studioStrophePlan = null;
         _isBatchFolder = !string.IsNullOrEmpty(path) && Directory.Exists(path);
         ModeIndicatorText.Text = _isBatchFolder ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
         BrowseSngButton.Content = _isBatchFolder ? "Out Folder..." : Loc.Instance["Browse"];
@@ -1075,6 +1101,9 @@ public partial class MainWindow : Window
             Score = ScoreCheck.IsChecked == true,
             Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
             Zx02Path = NullIfBlank(Zx02PathBox.Text),
+            Strophes = StrophesCombo.SelectedIndex is >= 1 and <= 6 ? StrophesCombo.SelectedIndex : null,
+            TrackOverrides = _studioTrackOverrides,
+            StrophePlan = _studioStrophePlan,
         };
         return true;
     }
@@ -1128,6 +1157,9 @@ public partial class MainWindow : Window
         int ms = (int)(MultispeedInput.Value ?? 1);
         if (ms != 1)
             args.Add($"--multispeed {ms}");
+
+        if (StrophesCombo.SelectedIndex is >= 1 and <= 6)
+            args.Add($"--strophes {StrophesCombo.SelectedIndex}");
 
         if (NullIfBlank(TempoBox.Text) is { } tempo)
             args.Add($"--tempo {tempo}");
@@ -1229,6 +1261,9 @@ public partial class MainWindow : Window
         Score = src.Score,
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
+        Strophes = src.Strophes,
+        TrackOverrides = src.TrackOverrides,
+        StrophePlan = src.StrophePlan,
     };
 
     private static string? NullIfBlank(string? value) =>

@@ -412,9 +412,15 @@ public static partial class MedievalTheory
         string? midiPath = null,
         MidiMetadata? midiMeta = null,
         string accompanyStyle = "auto",
-        int numSids = 1)
+        int numSids = 1,
+        int? forcedStrophes = null,
+        IReadOnlyList<StrophePlanEntry>? strophePlan = null)
     {
         if (quantizedEvents.Count == 0)
+            return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
+
+        bool hasCustomPlan = strophePlan is { Count: > 0 };
+        if (forcedStrophes == 1 && !hasCustomPlan)
             return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
 
         var meter = ExtractMeterAndKey(midiMeta, midiPath, quantizedEvents, division, grid);
@@ -638,7 +644,7 @@ public static partial class MedievalTheory
             Trk = 97,
         };
 
-        if (totalRows > 520)
+        if (totalRows > 520 && !forcedStrophes.HasValue && !hasCustomPlan)
         {
             if (isHomogeneousMel && byTrk.Count == 2)
             {
@@ -739,7 +745,11 @@ public static partial class MedievalTheory
             return ([.. quantizedEvents.Select(e => e.Clone())], totalRows, null);
         }
 
-        int numStrophes = totalRows <= 330 ? 3 : 2;
+        int numStrophes = hasCustomPlan
+            ? Math.Clamp(strophePlan!.Count, 1, 8)
+            : forcedStrophes is >= 2
+                ? Math.Clamp(forcedStrophes.Value, 2, 8)
+                : (totalRows <= 330 ? 3 : 2);
         bool hasSynthContra = melEvs.Any(e => IsSynthAccompany(e) && e.Trk == 98);
         bool hasAnyBass = melEvs.Any(e => e.PrefCh == 2 || e.Trk == 99);
         var ouvertBars = melEvs.Where(e => e.IsOuvert).Select(e => e.R0).ToHashSet();
@@ -764,20 +774,74 @@ public static partial class MedievalTheory
         {
             int rOff = sIdx * stropheStride;
             bool isFinalStrophe = sIdx == numStrophes - 1;
+            var planEntry = (hasCustomPlan && sIdx < strophePlan!.Count) ? strophePlan[sIdx] : null;
 
             foreach (var ev in melEvs)
             {
                 if (!isFinalStrophe && ev.R0 >= stropheStride) continue;
-                if (numStrophes == 3 && sIdx == 0 && hasSynthContra && hasAnyBass && IsSynthAccompany(ev) && ev.Trk is 98 or 96 or 94)
-                    continue;
-                if (numStrophes == 3 && sIdx == 1 && IsSynthAccompany(ev) && ev.Trk == 94)
-                    continue;
+                if (planEntry is null)
+                {
+                    if (numStrophes == 3 && sIdx == 0 && hasSynthContra && hasAnyBass && IsSynthAccompany(ev) && ev.Trk is 98 or 96 or 94)
+                        continue;
+                    if (numStrophes == 3 && sIdx == 1 && IsSynthAccompany(ev) && ev.Trk == 94)
+                        continue;
+                }
+
+                bool hasHigherOnTrk = melEvs.Any(o => o.Trk == ev.Trk && o.R0 <= ev.R0 && ev.R0 < o.R1 && o.Pitch > ev.Pitch);
+                bool isLead = (ev.Trk == leadTrk || ev.PrefCh == 0) && !hasHigherOnTrk;
+                bool isBass = ev.PrefCh == 2 || (bassTrk is int bt && ev.Trk == bt && (byTrk.Count >= 3 || trkAvgP.GetValueOrDefault(ev.Trk, 60.0) < 57.0));
+
+                StropheAccompanimentSlot? matchedSlot = null;
+                if (planEntry is not null && !isLead)
+                {
+                    matchedSlot = FindMatchingAccompanimentSlot(planEntry, ev, isBass);
+                    if (matchedSlot is { Muted: true })
+                        continue;
+                }
 
                 var ne = ev.Clone();
                 ne.R0 = ev.R0 + rOff;
                 ne.R1 = ev.R1 + rOff;
                 if (!isFinalStrophe && ne.R1 >= rOff + stropheStride)
                     ne.R1 = Math.Max(ne.R0 + 1, rOff + stropheStride - 1);
+
+                if (planEntry is not null)
+                {
+                    if (isLead)
+                    {
+                        if (planEntry.LeadProgramOverride is { } lProg)
+                        {
+                            ne.Prog = lProg;
+                            ne.Progs = [lProg];
+                        }
+                        else
+                        {
+                            ne.Progs = new HashSet<int>(EffectiveProgs(ev));
+                        }
+                        if (planEntry.LeadOctaveShift != 0)
+                            ne.Pitch = Math.Clamp(ne.Pitch + planEntry.LeadOctaveShift * 12, 24, 108);
+                        ne.Dyn = MusicMath.Clamp(ev.Dyn * planEntry.LeadDynamicsScale, 0.20, 1.0);
+                        expanded.Add(ne);
+                        continue;
+                    }
+                    if (matchedSlot is not null)
+                    {
+                        if (matchedSlot.ProgramOverride is { } aProg)
+                        {
+                            ne.Prog = aProg;
+                            ne.Progs = [aProg];
+                        }
+                        else
+                        {
+                            ne.Progs = new HashSet<int>(EffectiveProgs(ev));
+                        }
+                        if (matchedSlot.OctaveShift != 0)
+                            ne.Pitch = Math.Clamp(ne.Pitch + matchedSlot.OctaveShift * 12, 24, 108);
+                        ne.Dyn = MusicMath.Clamp(ev.Dyn * matchedSlot.DynamicsScale, 0.20, 1.0);
+                        expanded.Add(ne);
+                        continue;
+                    }
+                }
 
                 if (IsSynthAccompany(ev) && ev.Trk is 93 or 94 or 95 or 96)
                 {
@@ -788,9 +852,6 @@ public static partial class MedievalTheory
                     continue;
                 }
 
-                bool hasHigherOnTrk = melEvs.Any(o => o.Trk == ev.Trk && o.R0 <= ev.R0 && ev.R0 < o.R1 && o.Pitch > ev.Pitch);
-                bool isLead = (ev.Trk == leadTrk || ev.PrefCh == 0) && !hasHigherOnTrk;
-                bool isBass = ev.PrefCh == 2 || (bassTrk is int bt && ev.Trk == bt && (byTrk.Count >= 3 || trkAvgP.GetValueOrDefault(ev.Trk, 60.0) < 57.0));
                 int effProg = (!isLead && !isBass && ev.Trk == leadTrk) ? 24 : ev.Prog;
 
                 if (sIdx == 0)
@@ -937,6 +998,11 @@ public static partial class MedievalTheory
             }
 
             // Percussion Accompaniment
+            var percSlot = planEntry?.AccompanimentSlots.FirstOrDefault(s =>
+                string.Equals(s.RoleId, "percussion", StringComparison.OrdinalIgnoreCase));
+            if (percSlot is { Muted: true })
+                continue;
+
             if (hasOrigPerc)
             {
                 foreach (var pev in percEvs)
@@ -1047,5 +1113,89 @@ public static partial class MedievalTheory
 
         int newTotalRows = expanded.Count > 0 ? expanded.Max(e => e.R1) + 2 : totalRows;
         return (expanded, newTotalRows, stropheStride);
+    }
+
+    private static StropheAccompanimentSlot? FindMatchingAccompanimentSlot(
+        StrophePlanEntry planEntry,
+        QuantizedEvent ev,
+        bool isBass)
+    {
+        var byTrack = planEntry.AccompanimentSlots.FirstOrDefault(s => s.SourceTrackIndex == ev.Trk);
+        if (byTrack is not null)
+            return byTrack;
+
+        string role = ev.Trk switch
+        {
+            93 => "arpeggio",
+            94 or 98 => "discantus",
+            95 or 96 => "bordun",
+            99 => "bass",
+            _ => isBass ? "bass" : "organum"
+        };
+        return planEntry.AccompanimentSlots.FirstOrDefault(s =>
+            string.Equals(s.RoleId, role, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static List<StrophePlanEntry> BuildDefaultStrophePlan(
+        IReadOnlyList<QuantizedEvent> quantizedEvents,
+        int totalRows,
+        int? forcedStrophes = null)
+    {
+        int count = forcedStrophes is >= 1
+            ? Math.Clamp(forcedStrophes.Value, 1, 8)
+            : (totalRows <= 330 ? 3 : 2);
+
+        int defaultLeadProg = quantizedEvents
+            .Where(e => !GmPrograms.AllPercProgs.Contains(e.Prog) && e.Trk < 90)
+            .Select(e => (int?)e.Prog)
+            .FirstOrDefault() ?? 73;
+
+        var plan = new List<StrophePlanEntry>(count);
+        for (int sIdx = 0; sIdx < count; sIdx++)
+        {
+            bool isFinal = sIdx == count - 1;
+            var slots = new List<StropheAccompanimentSlot>
+            {
+                new()
+                {
+                    RoleId = "bordun",
+                    ProgramOverride = sIdx == 0 ? 46 : 24,
+                    DynamicsScale = sIdx == 0 ? 0.85 : 1.0,
+                    Muted = count == 3 && sIdx == 0
+                },
+                new()
+                {
+                    RoleId = "discantus",
+                    ProgramOverride = isFinal ? 74 : 73,
+                    DynamicsScale = isFinal ? 1.05 : 0.92,
+                    Muted = sIdx == 0
+                },
+                new()
+                {
+                    RoleId = "bass",
+                    ProgramOverride = 42,
+                    DynamicsScale = 0.95,
+                    Muted = false
+                },
+                new()
+                {
+                    RoleId = "percussion",
+                    ProgramOverride = 47,
+                    DynamicsScale = isFinal ? 1.0 : 0.85,
+                    Muted = sIdx == 0
+                }
+            };
+
+            plan.Add(new StrophePlanEntry
+            {
+                StropheIndex = sIdx + 1,
+                LeadProgramOverride = defaultLeadProg,
+                LeadOctaveShift = 0,
+                LeadDynamicsScale = sIdx == 0 ? 0.94 : (isFinal ? 1.05 : 1.0),
+                EnableOrnament = isFinal,
+                AccompanimentSlots = slots
+            });
+        }
+        return plan;
     }
 }

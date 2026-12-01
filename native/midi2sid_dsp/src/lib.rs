@@ -1,8 +1,14 @@
+pub mod audio_player;
 pub mod autotune;
 pub mod drums;
 pub mod loss;
 pub mod sf2_synth;
 pub mod sid_model;
+
+use audio_player::{
+    audio_status, load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm,
+    render_sid_preview_pcm, seek_audio, stop_audio, MidiPreviewNote, SidPreviewNote,
+};
 
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa,
@@ -19,6 +25,86 @@ use std::slice;
 #[no_mangle]
 pub extern "C" fn midi2sid_dsp_version() -> u32 {
     1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_load_midi_preview(
+    sf2_path: *const c_char,
+    notes: *const MidiPreviewNote,
+    num_notes: usize,
+    sample_rate: u32,
+) -> usize {
+    if notes.is_null() || num_notes == 0 {
+        return load_pcm_buffer(Vec::new(), sample_rate.max(22050));
+    }
+    let sf2_opt = if sf2_path.is_null() {
+        None
+    } else {
+        CStr::from_ptr(sf2_path).to_str().ok()
+    };
+    let slice = slice::from_raw_parts(notes, num_notes);
+    let sr = sample_rate.max(22050);
+    let pcm = render_midi_preview_pcm(sf2_opt, slice, sr);
+    load_pcm_buffer(pcm, sr)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_load_sid_preview(
+    notes: *const SidPreviewNote,
+    num_notes: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+) -> usize {
+    if notes.is_null() || num_notes == 0 {
+        return load_pcm_buffer(Vec::new(), sample_rate.max(22050));
+    }
+    let slice = slice::from_raw_parts(notes, num_notes);
+    let sr = sample_rate.max(22050);
+    let pcm = render_sid_preview_pcm(slice, sr, is_6581 != 0, multispeed);
+    load_pcm_buffer(pcm, sr)
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_play() -> u8 {
+    if play_audio() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_pause() {
+    pause_audio();
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_stop() {
+    stop_audio();
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_seek(frame_index: usize) {
+    seek_audio(frame_index);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_status(
+    out_frame: *mut usize,
+    out_total_frames: *mut usize,
+    out_sample_rate: *mut u32,
+    out_is_playing: *mut u8,
+) {
+    let (pos, total, sr, playing) = audio_status();
+    if !out_frame.is_null() {
+        *out_frame = pos;
+    }
+    if !out_total_frames.is_null() {
+        *out_total_frames = total;
+    }
+    if !out_sample_rate.is_null() {
+        *out_sample_rate = sr;
+    }
+    if !out_is_playing.is_null() {
+        *out_is_playing = if playing { 1 } else { 0 };
+    }
 }
 
 /// Synthesizes a single `SidGenome` note into `out_buf`.
@@ -711,5 +797,41 @@ mod tests {
             )
         };
         assert_eq!(rc_err, -1);
+    }
+
+    #[test]
+    fn preview_renderers_produce_non_empty_stereo_pcm() {
+        let midi_notes = [MidiPreviewNote {
+            start_sec: 0.0,
+            dur_sec: 0.25,
+            channel: 0,
+            pitch: 60,
+            vel: 100,
+            prog: 0,
+        }];
+        let midi_pcm = render_midi_preview_pcm(None, &midi_notes, 44100);
+        assert!(midi_pcm.len() > 20000);
+        assert!(midi_pcm.iter().any(|&v| v.abs() > 0.01));
+
+        let sid_notes = [SidPreviewNote {
+            start_sec: 0.0,
+            dur_sec: 0.25,
+            pitch: 60,
+            dyn_val: 0.9,
+            genome: SidGenome {
+                ad: 0x18,
+                sr: 0xA6,
+                firstwave: 0x09,
+                gatetimer: 0x02,
+                wt_len: 1,
+                wt_wave: [0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+            filter: FilterSpec::default(),
+            has_filter: 0,
+        }];
+        let sid_pcm = render_sid_preview_pcm(&sid_notes, 44100, false, 1);
+        assert!(sid_pcm.len() > 20000);
+        assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
     }
 }

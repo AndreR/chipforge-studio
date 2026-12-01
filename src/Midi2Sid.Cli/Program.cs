@@ -115,6 +115,9 @@ public static class Program
         Layering = src.Layering,
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
+        Strophes = src.Strophes,
+        TrackOverrides = src.TrackOverrides,
+        StrophePlan = src.StrophePlan,
     };
 
     private static CliArgs? ParseArgs(string[] args)
@@ -229,6 +232,20 @@ public static class Program
                 case "--no-layering":
                     opts.Layering = false;
                     break;
+                case "--strophes":
+                {
+                    string val = Next().Trim();
+                    opts.Strophes = string.Equals(val, "auto", StringComparison.OrdinalIgnoreCase)
+                        ? null
+                        : int.Parse(val);
+                    break;
+                }
+                case "--arrangement":
+                {
+                    var proj = ArrangementProjectSerializer.Load(Next());
+                    ArrangementProjectSerializer.ApplyToOptions(proj, opts);
+                    break;
+                }
                 case "--gt2reloc":
                     opts.Gt2RelocPath = Next();
                     break;
@@ -255,6 +272,6 @@ public static class Program
         Console.WriteLine("Usage: Midi2Sid.Cli [options] <input.mid>");
         Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
         Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
-        Console.WriteLine("         --autotune, --sf2 <path>, --multispeed N, --score");
+        Console.WriteLine("         --autotune, --sf2 <path>, --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
     }
 }

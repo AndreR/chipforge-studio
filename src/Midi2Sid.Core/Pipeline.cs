@@ -177,7 +177,7 @@ public sealed class ConversionPipeline
         sngPath = SidTables.MakeGt2SafeSngPath(sngPath);
 
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
-        var tracks = parsed.Tracks;
+        var tracks = ApplyTrackOverridesToRawTracks(parsed.Tracks, opts.TrackOverrides);
         int division = parsed.Division;
         double bpm = parsed.MainBpm;
         var tempos = parsed.Tempos;
@@ -206,6 +206,7 @@ public sealed class ConversionPipeline
         double grid = MidiParser.DetectOptimalGrid(tracks, division, bpm, multispeed: multispeed, maxRows: gridMaxRows);
         var (baseEvents, minT, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
             tracks, grid: grid, division: division, tempos: tempos, multispeed: multispeed, trackPan: trackPan, numSids: numSids);
+        ApplyTrackRolesToQuantizedEvents(baseEvents, opts.TrackOverrides);
         midiMeta.MinTick = minT;
 
         var meter = MedievalTheory.ExtractMeterAndKey(midiMeta, opts.MidiPath, baseEvents, division, (int)Math.Round(grid));
@@ -249,15 +250,16 @@ public sealed class ConversionPipeline
                 qEvs = accRes.Events;
                 resolvedStyle = accRes.ResolvedStyleId;
                 totRows = accRes.TotalRows > 0 ? accRes.TotalRows : totRows;
+            }
 
-                if (expandStrophes)
-                {
-                    var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
-                        qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids);
-                    qEvs = stropheRes.Events;
-                    totRows = stropheRes.NewTotalRows;
-                    stropheStride = stropheRes.StropheStride;
-                }
+            if (expandStrophes && opts.Strophes != 1 && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+            {
+                var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
+                    qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids,
+                    forcedStrophes: opts.Strophes, strophePlan: opts.StrophePlan);
+                qEvs = stropheRes.Events;
+                totRows = stropheRes.NewTotalRows;
+                stropheStride = stropheRes.StropheStride;
             }
 
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
@@ -634,6 +636,83 @@ public sealed class ConversionPipeline
             foreach (var p in new[] { tmpSng, tmpSid, tmpBin, tmpZx })
             {
                 try { if (File.Exists(p)) File.Delete(p); } catch { }
+            }
+        }
+    }
+
+    private static List<List<MidiNoteRaw>> ApplyTrackOverridesToRawTracks(
+        List<List<MidiNoteRaw>> rawTracks,
+        IReadOnlyList<TrackOverride>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0)
+            return rawTracks;
+
+        var byIdx = overrides.ToDictionary(o => o.TrackIndex);
+        var result = new List<List<MidiNoteRaw>>(rawTracks.Count);
+        for (int ti = 0; ti < rawTracks.Count; ti++)
+        {
+            if (!byIdx.TryGetValue(ti, out var ov))
+            {
+                result.Add(rawTracks[ti]);
+                continue;
+            }
+            if (!ov.Enabled)
+            {
+                result.Add([]);
+                continue;
+            }
+            if (ov.ProgramOverride is { } prog)
+            {
+                int clamped = Math.Clamp(prog, 0, 127);
+                result.Add(rawTracks[ti].Select(n => n with { Program = clamped }).ToList());
+            }
+            else
+            {
+                result.Add(rawTracks[ti]);
+            }
+        }
+        return result;
+    }
+
+    private static void ApplyTrackRolesToQuantizedEvents(
+        List<QuantizedEvent> events,
+        IReadOnlyList<TrackOverride>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0)
+            return;
+
+        var byIdx = overrides.ToDictionary(o => o.TrackIndex);
+        foreach (var ev in events)
+        {
+            if (!byIdx.TryGetValue(ev.Trk, out var ov) || ov.Role == TrackRoleOverride.Auto)
+                continue;
+
+            switch (ov.Role)
+            {
+                case TrackRoleOverride.Lead:
+                    ev.IsMelodyRole = true;
+                    ev.IsBassRole = false;
+                    ev.IsAccompaniment = false;
+                    ev.PrefCh = 0;
+                    break;
+                case TrackRoleOverride.Bass:
+                    ev.IsBassRole = true;
+                    ev.IsMelodyRole = false;
+                    ev.IsAccompaniment = true;
+                    ev.PrefCh = 2;
+                    break;
+                case TrackRoleOverride.Accompaniment:
+                    ev.IsAccompaniment = true;
+                    ev.IsMelodyRole = false;
+                    break;
+                case TrackRoleOverride.Percussion:
+                    ev.PrefCh = 1;
+                    if (!GmPrograms.AllPercProgs.Contains(ev.Prog))
+                    {
+                        ev.Prog = GmPrograms.PercTimpani;
+                        ev.Progs = [GmPrograms.PercTimpani];
+                    }
+                    break;
             }
         }
     }
