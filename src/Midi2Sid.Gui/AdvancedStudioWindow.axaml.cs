@@ -75,7 +75,8 @@ public partial class AdvancedStudioWindow : Window
     private int? _playingTrackIndex;
     private InstrumentDef? _selectedSidInst;
     private int _selectedStropheIndex;
-    private readonly HashSet<PhysicalKey> _heldPianoKeys = [];
+    private int? _activeAuditionMidi;
+    private readonly Dictionary<PhysicalKey, int> _heldPianoNotes = [];
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
@@ -104,7 +105,19 @@ public partial class AdvancedStudioWindow : Window
         AddHandler(DragDrop.DropEvent, OnDrop);
         AddHandler(KeyDownEvent, OnStudioKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnStudioKeyUp, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        PianoKeyboard.NoteTriggered += pitch => AuditionSelectedInst(pitch, 1.6f);
+        PianoKeyboard.NoteTriggered += pitch =>
+        {
+            _activeAuditionMidi = pitch;
+            AuditionSelectedInst(pitch, 5.0f);
+        };
+        PianoKeyboard.NoteReleased += pitch =>
+        {
+            if (_activeAuditionMidi == pitch)
+            {
+                _activeAuditionMidi = null;
+                PreviewAudioService.StopAudition();
+            }
+        };
         _baseOptions = baseOptions;
         _strophes = initialStrophes;
         _trackSummaries = [];
@@ -1850,28 +1863,35 @@ public partial class AdvancedStudioWindow : Window
 
         if (semitoneOffset is int off)
         {
-            if (!_heldPianoKeys.Add(e.PhysicalKey))
+            if (_heldPianoNotes.ContainsKey(e.PhysicalKey))
             {
                 e.Handled = true; // Ignore OS key-repeat so held notes don't stutter/cut off
                 return;
             }
             int midi = PianoKeyboard.BaseMidi + off;
+            _heldPianoNotes[e.PhysicalKey] = midi;
+            _activeAuditionMidi = midi;
             PianoKeyboard.HighlightMidi(midi, autoClear: false);
-            AuditionSelectedInst(midi, 1.6f);
+            AuditionSelectedInst(midi, 5.0f);
             e.Handled = true;
         }
     }
 
     private void OnStudioKeyUp(object? sender, KeyEventArgs e)
     {
-        if (_heldPianoKeys.Remove(e.PhysicalKey))
+        if (_heldPianoNotes.Remove(e.PhysicalKey, out int releasedMidi))
         {
-            PianoKeyboard.ClearHighlight();
+            PianoKeyboard.ClearHighlight(releasedMidi);
+            if (_heldPianoNotes.Count == 0 && _activeAuditionMidi == releasedMidi)
+            {
+                _activeAuditionMidi = null;
+                PreviewAudioService.StopAudition();
+            }
             e.Handled = true;
         }
     }
 
-    private void AuditionSelectedInst(int pitch, float gateSec = 1.6f)
+    private void AuditionSelectedInst(int pitch, float gateSec = 5.0f)
     {
         if (_selectedSidInst is null) return;
         bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;

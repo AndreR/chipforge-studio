@@ -368,7 +368,7 @@ public static unsafe class PreviewAudioService
         var tables = _lastTables ?? new SongTables();
         var genome = BuildGenomeFromInstrument(ins, tables, 12);
         var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-        float clampedGate = Math.Clamp(gateSec, 0.15f, 3.0f);
+        float clampedGate = Math.Clamp(gateSec, 0.15f, 6.0f);
         var note = new NativeSidPreviewNote
         {
             StartSec = 0.0f,
@@ -383,6 +383,8 @@ public static unsafe class PreviewAudioService
         NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
         NativeDsp.midi2sid_audio_play();
     }
+
+    public static void StopAudition() => NativeDsp.midi2sid_audio_stop();
 
     public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
     {

@@ -304,7 +304,7 @@ fn ensure_audio_thread_started() -> bool {
         let mut last_l = 0.0_f32;
         let mut last_r = 0.0_f32;
         let ramp_up = 1.0_f32 / (0.003 * device_sr as f32).max(1.0);
-        let ramp_down = 1.0_f32 / (0.006 * device_sr as f32).max(1.0);
+        let ramp_down = 1.0_f32 / (0.018 * device_sr as f32).max(1.0);
 
         let stream = match device.build_output_stream(
             &config,

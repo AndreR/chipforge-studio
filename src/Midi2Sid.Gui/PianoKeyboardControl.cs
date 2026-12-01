@@ -20,9 +20,11 @@ public sealed class PianoKeyboardControl : Control
     private int _baseMidi = 48; // C3..C5 (25 keys)
     private int? _activeMidi;
     private int? _hoverMidi;
+    private int? _pressedMidi;
     private DispatcherTimer? _flashTimer;
 
     public event Action<int>? NoteTriggered;
+    public event Action<int>? NoteReleased;
 
     public int BaseMidi
     {
@@ -102,6 +104,7 @@ public sealed class PianoKeyboardControl : Control
             return;
         if (HitTestMidi(e.GetPosition(this)) is int midi)
         {
+            _pressedMidi = midi;
             HighlightMidi(midi, autoClear: false);
             NoteTriggered?.Invoke(midi);
             e.Handled = true;
@@ -112,6 +115,11 @@ public sealed class PianoKeyboardControl : Control
     {
         base.OnPointerReleased(e);
         ClearHighlight();
+        if (_pressedMidi is int midi)
+        {
+            _pressedMidi = null;
+            NoteReleased?.Invoke(midi);
+        }
     }
 
     private int? HitTestMidi(Point pt)
