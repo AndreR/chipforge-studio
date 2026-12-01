@@ -14,6 +14,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>midi2sid_dsp.dll</Link>
     </None>
+    <None Include="..\..\native\midi2sid_dsp\target\release_avx2\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_avx2\release\midi2sid_dsp.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>midi2sid_dsp_avx2.dll</Link>
+    </None>
   </ItemGroup>
 
 </Project>

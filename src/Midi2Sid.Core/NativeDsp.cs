@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 
 namespace Midi2Sid.Core;
 
@@ -81,6 +82,31 @@ public struct NativeSidPreviewNote
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
+    public static string ActiveSimdProfile { get; }
+
+    static NativeDsp()
+    {
+        bool useAvx2 = OperatingSystem.IsWindows()
+            && RuntimeInformation.ProcessArchitecture == Architecture.X64
+            && Avx2.IsSupported
+            && Fma.IsSupported;
+
+        string avx2Path = Path.Combine(AppContext.BaseDirectory, "midi2sid_dsp_avx2.dll");
+        if (useAvx2 && File.Exists(avx2Path))
+        {
+            ActiveSimdProfile = "AVX2+FMA";
+            NativeLibrary.SetDllImportResolver(typeof(NativeDsp).Assembly, (name, _, _) =>
+            {
+                if (name == LibName && NativeLibrary.TryLoad(avx2Path, out nint handle))
+                    return handle;
+                return IntPtr.Zero;
+            });
+        }
+        else
+        {
+            ActiveSimdProfile = "SSE2";
+        }
+    }
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern uint midi2sid_dsp_version();
