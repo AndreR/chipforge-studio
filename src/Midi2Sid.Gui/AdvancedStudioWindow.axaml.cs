@@ -1462,18 +1462,50 @@ public partial class AdvancedStudioWindow : Window
 
     private static readonly (string Label, byte Wave)[] WaveChoices =
     [
-        ("HR ($09)", 0x09),
-        ("TRI ($11)", 0x11),
-        ("SAW ($21)", 0x21),
-        ("PUL ($41)", 0x41),
-        ("NOI ($81)", 0x81),
-        ("T+S ($31)", 0x31),
-        ("T+P ($51)", 0x51),
-        ("S+P ($61)", 0x61),
-        ("RING ($15)", 0x15),
-        ("SYNC ($23)", 0x23),
-        ("GATE ($01)", 0x01),
+        ("TRI · Dreieck ($11)", 0x11),
+        ("SAW · Sägezahn ($21)", 0x21),
+        ("PUL · Puls ($41)", 0x41),
+        ("NOI · Rauschen ($81)", 0x81),
+        ("T+S · Dreieck+Säge ($31)", 0x31),
+        ("T+P · Dreieck+Puls ($51)", 0x51),
+        ("S+P · Säge+Puls ($61)", 0x61),
+        ("T+S+P · Alle 3 ($71)", 0x71),
+        ("RING · Ring-Mod ($15)", 0x15),
+        ("SYNC · Hard-Sync ($23)", 0x23),
+        ("TRI Release ($10)", 0x10),
+        ("SAW Release ($20)", 0x20),
+        ("PUL Release ($40)", 0x40),
+        ("NOI Release ($80)", 0x80),
+        ("Halten: 1 Tick ($01)", 0x01),
+        ("Halten: 2 Ticks ($02)", 0x02),
+        ("Halten: 3 Ticks ($03)", 0x03),
+        ("Halten: 4 Ticks ($04)", 0x04),
+        ("Halten: 6 Ticks ($06)", 0x06),
+        ("Halten: 8 Ticks ($08)", 0x08),
+        ("Halten: 9 Ticks ($09)", 0x09),
+        ("Halten: 12 Ticks ($0C)", 0x0C),
+        ("Halten: 15 Ticks ($0F)", 0x0F),
     ];
+
+    private static readonly (string Label, byte Note)[] WtNoteChoices = BuildWtNoteChoices();
+
+    private static (string Label, byte Note)[] BuildWtNoteChoices()
+    {
+        var list = new List<(string, byte)> { ("Unverändert ($80)", 0x80) };
+        for (int st = -12; st <= -1; st++)
+            list.Add(($"{st} HT", (byte)((128 + st) & 0x7F)));
+        list.Add(("±00 HT (Grundton)", 0x00));
+        for (int st = 1; st <= 24; st++)
+            list.Add(($"+{st:D2} HT", (byte)st));
+        string[] noteNames = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
+        for (int midi = 12; midi <= 95; midi++)
+        {
+            byte gtAbs = (byte)(0x80 + midi);
+            string nName = $"{noteNames[midi % 12]}{midi / 12}";
+            list.Add(($"Fix {nName} (${gtAbs:X2})", gtAbs));
+        }
+        return list.ToArray();
+    }
 
     private void RebuildWtStepsEditor(InstrumentDef ins)
     {
@@ -1493,7 +1525,7 @@ public partial class AdvancedStudioWindow : Window
         {
             int capIdx = i;
             var (w, n) = activeSteps[i];
-            var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,*,82,30") };
+            var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("30,*,132,76") };
 
             var lbl = new TextBlock
             {
@@ -1505,10 +1537,21 @@ public partial class AdvancedStudioWindow : Window
             Grid.SetColumn(lbl, 0);
             row.Children.Add(lbl);
 
+            var stepWaves = WaveChoices.ToList();
+            int wIdx = stepWaves.FindIndex(wc => wc.Wave == w);
+            if (wIdx < 0)
+            {
+                string customLbl = w is >= 0x01 and <= 0x0F
+                    ? $"Halten: {w} Ticks (${w:X2})"
+                    : $"Spezial (${w:X2})";
+                stepWaves.Add((customLbl, w));
+                wIdx = stepWaves.Count - 1;
+            }
+
             var waveCombo = new ComboBox
             {
-                ItemsSource = WaveChoices.Select(wc => wc.Label).ToList(),
-                SelectedIndex = Math.Max(0, Array.FindIndex(WaveChoices, wc => wc.Wave == w)),
+                ItemsSource = stepWaves.Select(wc => wc.Label).ToList(),
+                SelectedIndex = wIdx,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(0, 0, 6, 0)
             };
@@ -1516,18 +1559,25 @@ public partial class AdvancedStudioWindow : Window
             {
                 if (waveCombo.SelectedIndex >= 0)
                 {
-                    activeSteps[capIdx] = (WaveChoices[waveCombo.SelectedIndex].Wave, activeSteps[capIdx].Note);
+                    activeSteps[capIdx] = (stepWaves[waveCombo.SelectedIndex].Wave, activeSteps[capIdx].Note);
                     CommitSteps();
                 }
             };
             Grid.SetColumn(waveCombo, 1);
             row.Children.Add(waveCombo);
 
-            var arpItems = Enumerable.Range(0, 25).Select(st => $"+{st:D2} st").ToList();
+            var stepNotes = WtNoteChoices.ToList();
+            int nIdx = stepNotes.FindIndex(nc => nc.Note == n);
+            if (nIdx < 0)
+            {
+                stepNotes.Add(($"Raw (${n:X2})", n));
+                nIdx = stepNotes.Count - 1;
+            }
+
             var arpCombo = new ComboBox
             {
-                ItemsSource = arpItems,
-                SelectedIndex = Math.Clamp((int)n, 0, 24),
+                ItemsSource = stepNotes.Select(nc => nc.Label).ToList(),
+                SelectedIndex = nIdx,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(0, 0, 6, 0)
             };
@@ -1535,14 +1585,35 @@ public partial class AdvancedStudioWindow : Window
             {
                 if (arpCombo.SelectedIndex >= 0)
                 {
-                    activeSteps[capIdx] = (activeSteps[capIdx].Wave, (byte)arpCombo.SelectedIndex);
+                    activeSteps[capIdx] = (activeSteps[capIdx].Wave, stepNotes[arpCombo.SelectedIndex].Note);
                     CommitSteps();
                 }
             };
             Grid.SetColumn(arpCombo, 2);
             row.Children.Add(arpCombo);
 
-            var delBtn = new Button { Content = "✕", Padding = new Thickness(0), Width = 26, HorizontalContentAlignment = HorizontalAlignment.Center };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right };
+            var upBtn = new Button { Content = "▲", Padding = new Thickness(0), Width = 23, FontSize = 10, IsEnabled = i > 0, HorizontalContentAlignment = HorizontalAlignment.Center };
+            upBtn.Click += (_, _) =>
+            {
+                if (capIdx > 0)
+                {
+                    (activeSteps[capIdx - 1], activeSteps[capIdx]) = (activeSteps[capIdx], activeSteps[capIdx - 1]);
+                    CommitSteps();
+                    RebuildWtStepsEditor(ins);
+                }
+            };
+            var downBtn = new Button { Content = "▼", Padding = new Thickness(0), Width = 23, FontSize = 10, IsEnabled = i + 1 < activeSteps.Count, HorizontalContentAlignment = HorizontalAlignment.Center };
+            downBtn.Click += (_, _) =>
+            {
+                if (capIdx + 1 < activeSteps.Count)
+                {
+                    (activeSteps[capIdx], activeSteps[capIdx + 1]) = (activeSteps[capIdx + 1], activeSteps[capIdx]);
+                    CommitSteps();
+                    RebuildWtStepsEditor(ins);
+                }
+            };
+            var delBtn = new Button { Content = "✕", Padding = new Thickness(0), Width = 24, IsEnabled = activeSteps.Count > 1, HorizontalContentAlignment = HorizontalAlignment.Center };
             delBtn.Click += (_, _) =>
             {
                 if (activeSteps.Count > 1)
@@ -1553,8 +1624,11 @@ public partial class AdvancedStudioWindow : Window
                     RebuildWtStepsEditor(ins);
                 }
             };
-            Grid.SetColumn(delBtn, 3);
-            row.Children.Add(delBtn);
+            actions.Children.Add(upBtn);
+            actions.Children.Add(downBtn);
+            actions.Children.Add(delBtn);
+            Grid.SetColumn(actions, 3);
+            row.Children.Add(actions);
 
             WtStepsEditorPanel.Children.Add(row);
         }
