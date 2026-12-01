@@ -380,9 +380,11 @@ public static unsafe class PreviewAudioService
             HasFilter = hasFilt ? (byte)1 : (byte)0,
         };
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, clampedGate, 0, note.Pitch, genome.WtWave[0], 0)];
-        NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
+        NativeDsp.midi2sid_audio_load_sid_audition(in note, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
         NativeDsp.midi2sid_audio_play();
     }
+
+    public static void ReleaseAudition() => NativeDsp.midi2sid_audio_release_audition();
 
     public static void StopAudition() => NativeDsp.midi2sid_audio_stop();
 

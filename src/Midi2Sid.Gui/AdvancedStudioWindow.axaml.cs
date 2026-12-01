@@ -115,7 +115,7 @@ public partial class AdvancedStudioWindow : Window
             if (_activeAuditionMidi == pitch)
             {
                 _activeAuditionMidi = null;
-                PreviewAudioService.StopAudition();
+                PreviewAudioService.ReleaseAudition();
             }
         };
         _baseOptions = baseOptions;
@@ -1885,7 +1885,7 @@ public partial class AdvancedStudioWindow : Window
             if (_heldPianoNotes.Count == 0 && _activeAuditionMidi == releasedMidi)
             {
                 _activeAuditionMidi = null;
-                PreviewAudioService.StopAudition();
+                PreviewAudioService.ReleaseAudition();
             }
             e.Handled = true;
         }

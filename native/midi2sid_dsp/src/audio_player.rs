@@ -259,6 +259,7 @@ struct PlayerControl {
     frame_pos: AtomicUsize,
     loop_start: AtomicUsize,
     loop_end: AtomicUsize,
+    release_start_frame: AtomicUsize,
     speed_pct: AtomicU32,
     is_playing: AtomicBool,
     stream_started: AtomicBool,
@@ -274,6 +275,7 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
         frame_pos: AtomicUsize::new(0),
         loop_start: AtomicUsize::new(0),
         loop_end: AtomicUsize::new(0),
+        release_start_frame: AtomicUsize::new(0),
         speed_pct: AtomicU32::new(100),
         is_playing: AtomicBool::new(false),
         stream_started: AtomicBool::new(false),
@@ -303,6 +305,10 @@ fn ensure_audio_thread_started() -> bool {
         let mut env_gain = 0.0_f32;
         let mut last_l = 0.0_f32;
         let mut last_r = 0.0_f32;
+        let mut xfade_rem = 0_usize;
+        let mut xfade_from_l = 0.0_f32;
+        let mut xfade_from_r = 0.0_f32;
+        let xfade_len = ((0.004 * device_sr as f32).round() as usize).max(16);
         let ramp_up = 1.0_f32 / (0.003 * device_sr as f32).max(1.0);
         let ramp_down = 1.0_f32 / (0.018 * device_sr as f32).max(1.0);
 
@@ -346,6 +352,11 @@ fn ensure_audio_thread_started() -> bool {
 
                 let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
                 if shared_pos != last_seen_frame {
+                    if last_seen_frame != usize::MAX && env_gain > 0.05 {
+                        xfade_rem = xfade_len;
+                        xfade_from_l = last_l;
+                        xfade_from_r = last_r;
+                    }
                     frac_cursor = shared_pos as f64;
                 }
 
@@ -368,8 +379,14 @@ fn ensure_audio_thread_started() -> bool {
                         let r0 = samples.get(idx0 * 2 + 1).copied().unwrap_or(l0);
                         let l1 = samples.get(idx1 * 2).copied().unwrap_or(l0);
                         let r1 = samples.get(idx1 * 2 + 1).copied().unwrap_or(r0);
-                        let l = l0 + (l1 - l0) * t;
-                        let r = r0 + (r1 - r0) * t;
+                        let mut l = l0 + (l1 - l0) * t;
+                        let mut r = r0 + (r1 - r0) * t;
+                        if xfade_rem > 0 {
+                            let alpha = 1.0 - (xfade_rem as f32 / xfade_len as f32);
+                            l = xfade_from_l + (l - xfade_from_l) * alpha;
+                            r = xfade_from_r + (r - xfade_from_r) * alpha;
+                            xfade_rem -= 1;
+                        }
                         env_gain = (env_gain + ramp_up).min(1.0);
                         last_l = l;
                         last_r = r;
@@ -455,6 +472,9 @@ pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     }
     PLAYER.is_playing.store(false, Ordering::SeqCst);
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
+    PLAYER.loop_start.store(0, Ordering::SeqCst);
+    PLAYER.loop_end.store(0, Ordering::SeqCst);
+    PLAYER.release_start_frame.store(0, Ordering::SeqCst);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.samples = Arc::new(pcm_stereo);
         g.total_frames = total_frames;
@@ -484,6 +504,27 @@ pub fn pause_audio() {
 pub fn stop_audio() {
     PLAYER.is_playing.store(false, Ordering::SeqCst);
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
+    PLAYER.loop_start.store(0, Ordering::SeqCst);
+    PLAYER.loop_end.store(0, Ordering::SeqCst);
+    PLAYER.release_start_frame.store(0, Ordering::SeqCst);
+}
+
+pub fn configure_audition_sustain_release(sustain_start: usize, sustain_end: usize, release_start: usize) {
+    PLAYER.loop_start.store(sustain_start, Ordering::SeqCst);
+    PLAYER.loop_end.store(sustain_end, Ordering::SeqCst);
+    PLAYER.release_start_frame.store(release_start, Ordering::SeqCst);
+}
+
+pub fn trigger_audition_release() {
+    PLAYER.loop_start.store(0, Ordering::SeqCst);
+    PLAYER.loop_end.store(0, Ordering::SeqCst);
+    let rel = PLAYER.release_start_frame.swap(0, Ordering::SeqCst);
+    if rel > 0 && PLAYER.is_playing.load(Ordering::Relaxed) {
+        let cur = PLAYER.frame_pos.load(Ordering::Relaxed);
+        if cur < rel {
+            PLAYER.frame_pos.store(rel, Ordering::SeqCst);
+        }
+    }
 }
 
 pub fn seek_audio(frame: usize) {
