@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            rust_lib: midi2sid_dsp.dll
+            archive: zip
+          - os: ubuntu-latest
+            rid: linux-x64
+            rust_lib: libmidi2sid_dsp.so
+            archive: tar.gz
+          - os: macos-latest
+            rid: osx-arm64
+            rust_lib: libmidi2sid_dsp.dylib
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust DSP
+        run: cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release
+
+      - name: Publish CLI & GUI
+        run: |
+          dotnet publish src/Midi2Sid.Cli/Midi2Sid.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/${{ matrix.rid }}
+          dotnet publish src/Midi2Sid.Gui/Midi2Sid.Gui.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/${{ matrix.rid }}
+
+      - name: Bundle Native DSP Library
+        shell: pwsh
+        run: Copy-Item "native/midi2sid_dsp/target/release/${{ matrix.rust_lib }}" "dist/${{ matrix.rid }}/${{ matrix.rust_lib }}" -Force
+
+      - name: Create Archive (ZIP)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath "midi2sid-${{ github.ref_name }}-${{ matrix.rid }}.zip"
+
+      - name: Create Archive (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        run: tar -czf "midi2sid-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: midi2sid-${{ github.ref_name }}-${{ matrix.rid }}.*
