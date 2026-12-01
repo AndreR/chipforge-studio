@@ -260,6 +260,7 @@ struct PlayerControl {
     loop_start: AtomicUsize,
     loop_end: AtomicUsize,
     release_start_frame: AtomicUsize,
+    buffer_gen: std::sync::atomic::AtomicU64,
     speed_pct: AtomicU32,
     is_playing: AtomicBool,
     stream_started: AtomicBool,
@@ -276,6 +277,7 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
         loop_start: AtomicUsize::new(0),
         loop_end: AtomicUsize::new(0),
         release_start_frame: AtomicUsize::new(0),
+        buffer_gen: std::sync::atomic::AtomicU64::new(0),
         speed_pct: AtomicU32::new(100),
         is_playing: AtomicBool::new(false),
         stream_started: AtomicBool::new(false),
@@ -302,6 +304,7 @@ fn ensure_audio_thread_started() -> bool {
         let ctrl_cb = Arc::clone(&ctrl);
         let mut frac_cursor = 0.0_f64;
         let mut last_seen_frame = usize::MAX;
+        let mut last_seen_gen = u64::MAX;
         let mut env_gain = 0.0_f32;
         let mut last_l = 0.0_f32;
         let mut last_r = 0.0_f32;
@@ -350,8 +353,17 @@ fn ensure_audio_thread_started() -> bool {
                     return;
                 }
 
+                let cur_gen = ctrl_cb.buffer_gen.load(Ordering::Relaxed);
                 let shared_pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
-                if shared_pos != last_seen_frame {
+                if cur_gen != last_seen_gen {
+                    last_seen_gen = cur_gen;
+                    last_seen_frame = shared_pos;
+                    frac_cursor = shared_pos as f64;
+                    env_gain = 0.0;
+                    xfade_rem = 0;
+                    last_l = 0.0;
+                    last_r = 0.0;
+                } else if shared_pos != last_seen_frame {
                     if last_seen_frame != usize::MAX && env_gain > 0.05 {
                         xfade_rem = xfade_len;
                         xfade_from_l = last_l;
@@ -455,17 +467,19 @@ pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
             pcm_stereo[f * 2 + 1] = yr.clamp(-1.0, 1.0);
         }
 
-        // Micro fade-in (5 ms) & fade-out (10 ms) so buffer edges always meet zero cleanly
-        let fade_in = ((sample_rate as f32 * 0.005) as usize).min(total_frames / 4);
+        // Smooth S-curve fade-in (12 ms) & fade-out (20 ms) so buffer edges always meet zero cleanly
+        let fade_in = ((sample_rate as f32 * 0.012) as usize).min(total_frames / 4);
         for f in 0..fade_in {
-            let g = f as f32 / fade_in.max(1) as f32;
+            let t = f as f32 / fade_in.max(1) as f32;
+            let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
             pcm_stereo[f * 2] *= g;
             pcm_stereo[f * 2 + 1] *= g;
         }
-        let fade_out = ((sample_rate as f32 * 0.010) as usize).min(total_frames / 4);
+        let fade_out = ((sample_rate as f32 * 0.020) as usize).min(total_frames / 4);
         for k in 0..fade_out {
             let idx = total_frames - 1 - k;
-            let g = k as f32 / fade_out.max(1) as f32;
+            let t = k as f32 / fade_out.max(1) as f32;
+            let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
             pcm_stereo[idx * 2] *= g;
             pcm_stereo[idx * 2 + 1] *= g;
         }
@@ -475,6 +489,7 @@ pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
     PLAYER.release_start_frame.store(0, Ordering::SeqCst);
+    PLAYER.buffer_gen.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.samples = Arc::new(pcm_stereo);
         g.total_frames = total_frames;

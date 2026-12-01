@@ -80,16 +80,19 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_audition(
     let mut n = *note;
     n.start_sec = 0.0;
     n.dur_sec = 4.0;
+    n.genome.max_gate_sec = 6.0;
     let pcm = render_sid_preview_pcm(&[n], sr, is_6581 != 0, multispeed);
     let total_frames = load_pcm_buffer(pcm, sr);
     let rel_start = ((4.0_f64 * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
     let has_sustain = (n.genome.sr >> 4) > 0;
-    if has_sustain && rel_start > (1.5 * sr as f64) as usize {
-        let sus_start = (1.2 * sr as f64).round() as usize;
-        let sus_end = (3.6 * sr as f64).round() as usize;
+    if has_sustain && total_frames > rel_start + (sr as usize / 50) {
+        let sus_start = (1.0 * sr as f64).round() as usize;
+        let sus_end = (3.4 * sr as f64).round() as usize;
         audio_player::configure_audition_sustain_release(sus_start, sus_end, rel_start);
-    } else {
+    } else if total_frames > rel_start + (sr as usize / 50) {
         audio_player::configure_audition_sustain_release(0, 0, rel_start);
+    } else {
+        audio_player::configure_audition_sustain_release(0, 0, 0);
     }
     total_frames
 }
