@@ -84,8 +84,8 @@ public static partial class ChannelAllocator
 
         double msAlloc = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
         int defChordStepF = Math.Max(2, Math.Min(64, MusicMath.RoundToInt(1.0 * msAlloc)));
-        var chordCounter = new Dictionary<(string IvsKey, string Fam, int StepF), (ChordSpec Spec, int Count)>();
-        var rowChordSpec = new (int BaseP, int[] Ivs, string Fam, int StepF, int CR0, int CR1, double CDyn, HashSet<int> AbsIds)?[totalRows];
+        var chordCounter = new Dictionary<(string IvsKey, InstrumentFamily Fam, int StepF), (ChordSpec Spec, int Count)>();
+        var rowChordSpec = new (int BaseP, int[] Ivs, InstrumentFamily Fam, int StepF, int CR0, int CR1, double CDyn, HashSet<int> AbsIds)?[totalRows];
 
         foreach (var ev in cleanEvents)
         {
@@ -1908,9 +1908,9 @@ public static partial class ChannelAllocator
         // 3b-1: Octave-Bass Flipping
         var octBassSlots = new HashSet<(int Ch, int R)>();
         int[] bassChPool = effVoiceAlloc == "poly" ? [2, 1, 0] : [2];
-        var bassTotalByGrp = new Dictionary<(int SecId, int Ch, string Fam), int>();
-        var bassEligByGrp = new Dictionary<(int SecId, int Ch, string Fam), List<(int R, int Cb, QuantizedEvent EvB, int InsB)>>();
-        var bassHitsByGrp = new Dictionary<(int SecId, int Ch, string Fam), int>();
+        var bassTotalByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
+        var bassEligByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), List<(int R, int Cb, QuantizedEvent EvB, int InsB)>>();
+        var bassHitsByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
 
         for (int r = 0; r < totalRows; r++)
         {
@@ -1994,8 +1994,8 @@ public static partial class ChannelAllocator
 
         // 3b-2: 2-Voice Harmonic Multiplexing
         int[] muxChPool = effVoiceAlloc == "poly" ? [1, 2, 0] : [1, 0];
-        var muxTotalByGrp = new Dictionary<(int SecId, int Ch, string Fam), int>();
-        var muxEligByGrp = new Dictionary<(int SecId, int Ch, string Fam), List<(int R, int Cm, QuantizedEvent EvM, int InsM, int[] DroppedIvs)>>();
+        var muxTotalByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
+        var muxEligByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), List<(int R, int Cm, QuantizedEvent EvM, int InsM, int[] DroppedIvs)>>();
 
         for (int r = 0; r < totalRows; r++)
         {
