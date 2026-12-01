@@ -23,6 +23,7 @@ internal sealed class GuiToolSettings
     public string? Gt2RelocPath { get; set; }
     public string? Zx02Path { get; set; }
     public string? VsidPath { get; set; }
+    public string? Language { get; set; }
 }
 
 public partial class MainWindow : Window
@@ -42,9 +43,31 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        PopulateLanguages();
         PopulateAccompanimentStyles();
         LoadToolSettings();
         Closing += (_, _) => SaveToolSettings();
+    }
+
+    private void PopulateLanguages()
+    {
+        LanguageCombo.ItemsSource = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
+        LanguageCombo.SelectedIndex = 0;
+    }
+
+    private void OnLanguageSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (LanguageCombo.SelectedItem is string langCode)
+        {
+            Loc.Instance.SetLanguage(langCode);
+            int prevIdx = AccompanyStyleCombo.SelectedIndex;
+            PopulateAccompanimentStyles();
+            if (prevIdx >= 0 && prevIdx < _styleOptions.Count)
+                AccompanyStyleCombo.SelectedIndex = prevIdx;
+            ModeIndicatorText.Text = _isBatchFolder ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
+            ConvertButton.Content = _isConverting ? Loc.Instance["Converting"] : Loc.Instance["Convert"];
+            SaveToolSettings();
+        }
     }
 
     private void PopulateAccompanimentStyles()
@@ -52,8 +75,8 @@ public partial class MainWindow : Window
         _styleOptions.Clear();
         _styleOptions.Add(new AccompanimentStyleOption(
             "auto",
-            "Auto (Best Match)",
-            "Automatically scores all registered styles against the MIDI and picks the best fit."));
+            Loc.Instance["AutoStyleName"],
+            Loc.Instance["AutoStyleDesc"]));
 
         var registry = AccompanimentStyleRegistry.CreateDefault();
         foreach (var style in registry.Styles)
@@ -79,6 +102,16 @@ public partial class MainWindow : Window
             Gt2RelocPathBox.Text = settings.Gt2RelocPath ?? "";
             Zx02PathBox.Text = settings.Zx02Path ?? "";
             VsidPathBox.Text = settings.VsidPath ?? "";
+            if (!string.IsNullOrWhiteSpace(settings.Language))
+            {
+                Loc.Instance.SetLanguage(settings.Language);
+                string upper = Loc.Instance.CurrentLanguage.ToUpperInvariant();
+                if (LanguageCombo.ItemsSource is IList<string> langs)
+                {
+                    int idx = langs.IndexOf(upper);
+                    if (idx >= 0) LanguageCombo.SelectedIndex = idx;
+                }
+            }
         }
         catch
         {
@@ -99,6 +132,7 @@ public partial class MainWindow : Window
                 Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
                 Zx02Path = NullIfBlank(Zx02PathBox.Text),
                 VsidPath = NullIfBlank(VsidPathBox.Text),
+                Language = Loc.Instance.CurrentLanguage,
             };
             var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(SettingsFilePath, json);
