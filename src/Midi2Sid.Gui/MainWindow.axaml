@@ -383,6 +383,19 @@
               </Grid>
             </Grid>
 
+            <Grid ColumnDefinitions="*,*">
+              <Grid Grid.Column="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,10,0">
+                <TextBlock Grid.Column="0" Text="GoatTracker2" Classes="fieldLabel" Margin="0,0,6,0" />
+                <TextBox Grid.Column="1" x:Name="Gt2ExePathBox" Margin="0,0,6,0" PlaceholderText="Optional gt2ultra / goattrk2" LostFocus="OnToolPathLostFocus" />
+                <Button Grid.Column="2" Content="..." Click="OnBrowseGt2ExeClick" />
+              </Grid>
+
+              <Grid Grid.Column="1" ColumnDefinitions="Auto,*">
+                <TextBlock Grid.Column="0" Text="Ultimate 64 IP" Classes="fieldLabel" Margin="0,0,6,0" />
+                <TextBox Grid.Column="1" x:Name="U64IpBox" PlaceholderText="e.g. 192.168.1.64 or u64.local" LostFocus="OnToolPathLostFocus" />
+              </Grid>
+            </Grid>
+
             <Grid ColumnDefinitions="Auto,*,Auto">
               <TextBlock Grid.Column="0" Text="{ReflectionBinding [CliPreview], Source={x:Static local:Loc.Instance}}" Classes="fieldLabel" Margin="0,0,8,0" />
               <TextBox Grid.Column="1" x:Name="CliPreviewBox" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="11" Margin="0,0,8,0" />
@@ -405,7 +418,9 @@
             <Button x:Name="CancelButton" Content="{ReflectionBinding [Cancel], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnCancelClick" ToolTip.Tip="Esc" />
             <Button x:Name="OpenOutputFolderButton" Content="{ReflectionBinding [OpenOutputFolder], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenOutputFolderClick" />
             <Button x:Name="PlayVsidButton" Content="{ReflectionBinding [PlayInVsid], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayVsidClick" />
+            <Button x:Name="OpenGt2Button" Content="{ReflectionBinding [OpenInGt2], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnOpenGt2Click" />
             <Button x:Name="ExportPrgButton" Content="{ReflectionBinding [ExportPrg], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnExportPrgClick" />
+            <Button x:Name="PlayU64Button" Content="{ReflectionBinding [PlayOnU64], Source={x:Static local:Loc.Instance}}" IsEnabled="False" Click="OnPlayU64Click" />
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">

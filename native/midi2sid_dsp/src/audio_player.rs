@@ -8,7 +8,7 @@ use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[repr(C)]
@@ -257,6 +257,9 @@ struct SharedAudioBuffer {
 struct PlayerControl {
     buffer: Mutex<SharedAudioBuffer>,
     frame_pos: AtomicUsize,
+    loop_start: AtomicUsize,
+    loop_end: AtomicUsize,
+    speed_pct: AtomicU32,
     is_playing: AtomicBool,
     stream_started: AtomicBool,
 }
@@ -269,6 +272,9 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
             sample_rate: 44100,
         }),
         frame_pos: AtomicUsize::new(0),
+        loop_start: AtomicUsize::new(0),
+        loop_end: AtomicUsize::new(0),
+        speed_pct: AtomicU32::new(100),
         is_playing: AtomicBool::new(false),
         stream_started: AtomicBool::new(false),
     })
@@ -312,7 +318,16 @@ fn ensure_audio_thread_started() -> bool {
                 }
 
                 let mut pos = ctrl_cb.frame_pos.load(Ordering::Relaxed);
+                let l_start = ctrl_cb.loop_start.load(Ordering::Relaxed);
+                let l_end = ctrl_cb.loop_end.load(Ordering::Relaxed);
+                let has_loop = l_end > l_start && l_end <= total_frames;
+                let spd = ctrl_cb.speed_pct.load(Ordering::Relaxed).clamp(25, 200);
+                let mut frac_acc = 0u32;
+
                 for frame in data.chunks_mut(2) {
+                    if has_loop && pos >= l_end {
+                        pos = l_start;
+                    }
                     if pos < total_frames {
                         let s_idx = pos * 2;
                         let l = samples.get(s_idx).copied().unwrap_or(0.0);
@@ -321,7 +336,11 @@ fn ensure_audio_thread_started() -> bool {
                         if frame.len() > 1 {
                             frame[1] = r;
                         }
-                        pos += 1;
+                        frac_acc += spd;
+                        while frac_acc >= 100 {
+                            pos += 1;
+                            frac_acc -= 100;
+                        }
                     } else {
                         frame.fill(0.0);
                         ctrl_cb.is_playing.store(false, Ordering::Relaxed);
@@ -383,6 +402,15 @@ pub fn seek_audio(frame: usize) {
     PLAYER.frame_pos.store(frame.min(total), Ordering::SeqCst);
 }
 
+pub fn set_audio_loop(start_frame: usize, end_frame: usize) {
+    PLAYER.loop_start.store(start_frame, Ordering::SeqCst);
+    PLAYER.loop_end.store(end_frame, Ordering::SeqCst);
+}
+
+pub fn set_audio_speed(speed_pct: u32) {
+    PLAYER.speed_pct.store(speed_pct.clamp(25, 200), Ordering::SeqCst);
+}
+
 pub fn audio_status() -> (usize, usize, u32, bool) {
     let (total, sr) = PLAYER
         .buffer
@@ -396,6 +424,12 @@ pub fn audio_status() -> (usize, usize, u32, bool) {
 
 /// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead.
 pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed);
+    get_scope_and_spectrum_at(pos, out_scope, out_bins);
+}
+
+/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins at a specific frame position.
+pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bins: &mut [f32]) {
     out_scope.fill(0.0);
     out_bins.fill(0.0);
 
@@ -407,7 +441,7 @@ pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
         return;
     }
 
-    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
+    let pos = frame_pos.min(total);
     let scope_len = out_scope.len();
     if scope_len > 0 {
         let start = pos.saturating_sub(scope_len / 2);

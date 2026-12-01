@@ -66,4 +66,79 @@ public static class RamBudgetAdvisor
 
         return list;
     }
+
+    public static (bool Success, ConversionOptions FittedOptions, ConversionResult? Result) TryAutoFit(
+        ConversionOptions baseOpts,
+        Action<string> log)
+    {
+        if (baseOpts.MaxRamBytes is not { } limit || limit <= 0)
+            return (false, baseOpts, null);
+
+        var candidates = new List<(string Label, Action<ConversionOptions> Mutate)>
+        {
+            ("PatternLen = 32", o => o.PatternLen = 32),
+            ("Reverb = Off", o => o.Reverb = false),
+            ("Strophes = 2", o => o.Strophes = 2),
+            ("Strophes = 1 (Off)", o => o.Strophes = 1),
+            ("Accompany = Off", o => o.Accompany = AccompanimentMode.Off),
+        };
+
+        var current = CloneForAutoFit(baseOpts);
+        var pipeline = new ConversionPipeline();
+        foreach (var (label, mutate) in candidates)
+        {
+            mutate(current);
+            log($"[Auto-Fit] Trying: {label} (target <= {limit} B)...");
+            try
+            {
+                var res = pipeline.Convert(current, log);
+                if (res.RelocatedBytes > 0 && res.RelocatedBytes <= limit)
+                {
+                    log($"[Auto-Fit] Success! Relocated {res.RelocatedBytes} B <= {limit} B.");
+                    return (true, current, res);
+                }
+            }
+            catch (Exception ex) when (ex.Message.Contains("max-ram-bytes", StringComparison.OrdinalIgnoreCase))
+            {
+                // Keep tightening
+            }
+        }
+        return (false, current, null);
+    }
+
+    private static ConversionOptions CloneForAutoFit(ConversionOptions src) => new()
+    {
+        MidiPath = src.MidiPath,
+        SngPath = src.SngPath,
+        SongTitle = src.SongTitle,
+        Author = src.Author,
+        Copyright = src.Copyright,
+        TrackerTempo = src.TrackerTempo,
+        PatternLen = src.PatternLen,
+        Accompany = src.Accompany,
+        AccompanyStyle = src.AccompanyStyle,
+        Score = src.Score,
+        Autotune = src.Autotune,
+        SoundFontPath = src.SoundFontPath,
+        SidModel = src.SidModel,
+        SidModels = src.SidModels,
+        NumSids = src.NumSids,
+        Sid2Address = src.Sid2Address,
+        StereoStage = src.StereoStage,
+        MaxRamBytes = src.MaxRamBytes,
+        NoMasterVol = src.NoMasterVol,
+        Multispeed = src.Multispeed,
+        Reverb = src.Reverb,
+        VoiceAlloc = src.VoiceAlloc,
+        Brightness = src.Brightness,
+        FilterRouting = src.FilterRouting,
+        AudibilityMode = src.AudibilityMode,
+        Layering = src.Layering,
+        Strophes = src.Strophes,
+        VideoStandard = src.VideoStandard,
+        TrackOverrides = src.TrackOverrides,
+        StrophePlan = src.StrophePlan,
+        Gt2RelocPath = src.Gt2RelocPath,
+        Zx02Path = src.Zx02Path,
+    };
 }

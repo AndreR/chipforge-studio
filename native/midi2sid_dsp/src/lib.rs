@@ -6,9 +6,9 @@ pub mod sf2_synth;
 pub mod sid_model;
 
 use audio_player::{
-    audio_status, export_current_wav, get_scope_and_spectrum, load_pcm_buffer, pause_audio,
-    play_audio, render_midi_preview_pcm, render_sid_preview_pcm, seek_audio, stop_audio,
-    MidiPreviewNote, SidPreviewNote,
+    audio_status, export_current_wav, get_scope_and_spectrum, get_scope_and_spectrum_at,
+    load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm, render_sid_preview_pcm,
+    seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewNote, SidPreviewNote,
 };
 
 use autotune::{
@@ -128,6 +128,39 @@ pub unsafe extern "C" fn midi2sid_audio_get_scope(
         slice::from_raw_parts_mut(out_bins, num_bins)
     };
     get_scope_and_spectrum(s_slice, b_slice);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_get_scope_at(
+    frame_pos: usize,
+    out_scope: *mut f32,
+    scope_len: usize,
+    out_bins: *mut f32,
+    num_bins: usize,
+) {
+    let mut empty_s = [];
+    let mut empty_b = [];
+    let s_slice = if out_scope.is_null() || scope_len == 0 {
+        &mut empty_s[..]
+    } else {
+        slice::from_raw_parts_mut(out_scope, scope_len)
+    };
+    let b_slice = if out_bins.is_null() || num_bins == 0 {
+        &mut empty_b[..]
+    } else {
+        slice::from_raw_parts_mut(out_bins, num_bins)
+    };
+    get_scope_and_spectrum_at(frame_pos, s_slice, b_slice);
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_set_loop(start_frame: usize, end_frame: usize) {
+    set_audio_loop(start_frame, end_frame);
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_audio_set_speed(speed_pct: u32) {
+    set_audio_speed(speed_pct);
 }
 
 #[no_mangle]

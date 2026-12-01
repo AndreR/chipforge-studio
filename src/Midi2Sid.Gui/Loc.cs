@@ -140,6 +140,11 @@ public sealed class Loc : INotifyPropertyChanged
             ["VideoStandard"] = "TV Standard",
             ["RamAdvisorTitle"] = "RAM Budget Assistant",
             ["BatchResultsTitle"] = "Batch Results (Click row to open in Studio)",
+            ["ExportMp4"] = "Export .mp4",
+            ["TabSidInstruments"] = "SID Instruments",
+            ["AutoFitRam"] = "Auto-Fit RAM",
+            ["OpenInGt2"] = "Open in GT2",
+            ["PlayOnU64"] = "Play on C64",
         };
 
         _tables["de"] = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -250,6 +255,11 @@ public sealed class Loc : INotifyPropertyChanged
             ["VideoStandard"] = "TV-Norm",
             ["RamAdvisorTitle"] = "RAM-Budget-Assistent",
             ["BatchResultsTitle"] = "Batch-Ergebnisse (Klick öffnet im Studio)",
+            ["ExportMp4"] = ".mp4 exportieren",
+            ["TabSidInstruments"] = "SID-Instrumente",
+            ["AutoFitRam"] = "Auto-Fit RAM",
+            ["OpenInGt2"] = "In GT2 öffnen",
+            ["PlayOnU64"] = "Auf C64 abspielen",
         };
 
         LoadExternalLocales();

@@ -30,6 +30,8 @@ internal sealed class GuiToolSettings
     public string? Gt2RelocPath { get; set; }
     public string? Zx02Path { get; set; }
     public string? VsidPath { get; set; }
+    public string? Gt2ExePath { get; set; }
+    public string? Ultimate64Host { get; set; }
     public string? Language { get; set; }
     public string? Theme { get; set; }
 }
@@ -48,6 +50,7 @@ public partial class MainWindow : Window
     private bool _isConverting;
     private string? _lastOutputDir;
     private string? _lastSidPath;
+    private string? _lastSngPath;
     private List<TrackOverride>? _studioTrackOverrides;
     private List<StrophePlanEntry>? _studioStrophePlan;
     private AdvancedStudioWindow? _studioWindow;
@@ -134,6 +137,8 @@ public partial class MainWindow : Window
             Gt2RelocPathBox.Text = settings.Gt2RelocPath ?? "";
             Zx02PathBox.Text = settings.Zx02Path ?? "";
             VsidPathBox.Text = settings.VsidPath ?? "";
+            Gt2ExePathBox.Text = settings.Gt2ExePath ?? "";
+            U64IpBox.Text = settings.Ultimate64Host ?? "";
             if (!string.IsNullOrWhiteSpace(settings.Language))
             {
                 Loc.Instance.SetLanguage(settings.Language);
@@ -166,6 +171,8 @@ public partial class MainWindow : Window
                 Gt2RelocPath = NullIfBlank(Gt2RelocPathBox.Text),
                 Zx02Path = NullIfBlank(Zx02PathBox.Text),
                 VsidPath = NullIfBlank(VsidPathBox.Text),
+                Gt2ExePath = NullIfBlank(Gt2ExePathBox.Text),
+                Ultimate64Host = NullIfBlank(U64IpBox.Text),
                 Language = Loc.Instance.CurrentLanguage,
                 Theme = _themeMode,
             };
@@ -672,6 +679,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnBrowseGt2ExeClick(object? sender, RoutedEventArgs e)
+    {
+        var path = await PickExecutableAsync("Select GoatTracker2 Executable");
+        if (path is not null)
+        {
+            Gt2ExePathBox.Text = path;
+            SaveToolSettings();
+            UpdatePlayVsidButtonState();
+        }
+    }
+
     private async Task<string?> PickExecutableAsync(string title)
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -767,6 +785,7 @@ public partial class MainWindow : Window
         BatchResultsBorder.IsVisible = false;
         BatchResultsPanel.Children.Clear();
         _lastSidPath = null;
+        _lastSngPath = null;
         _lastOutputDir = null;
 
         _logLines.Clear();
@@ -847,6 +866,7 @@ public partial class MainWindow : Window
             if (lastResult is not null)
             {
                 _lastOutputDir = Path.GetDirectoryName(lastResult.SngPath);
+                _lastSngPath = File.Exists(lastResult.SngPath) ? lastResult.SngPath : null;
                 _lastSidPath = !string.IsNullOrWhiteSpace(lastResult.SidPath) && File.Exists(lastResult.SidPath)
                     ? lastResult.SidPath
                     : null;
@@ -934,11 +954,56 @@ public partial class MainWindow : Window
     private void UpdatePlayVsidButtonState()
     {
         var vsid = NullIfBlank(VsidPathBox.Text);
+        var gt2 = NullIfBlank(Gt2ExePathBox.Text);
+        var u64 = NullIfBlank(U64IpBox.Text);
         bool hasSid = !_isConverting && !string.IsNullOrWhiteSpace(_lastSidPath) && File.Exists(_lastSidPath);
+        bool hasSng = !_isConverting && !string.IsNullOrWhiteSpace(_lastSngPath) && File.Exists(_lastSngPath);
+
         ExportPrgButton.IsEnabled = hasSid;
+        PlayU64Button.IsEnabled = hasSid && !string.IsNullOrWhiteSpace(u64);
+        OpenGt2Button.IsEnabled = hasSng && !string.IsNullOrWhiteSpace(gt2) && File.Exists(gt2);
         PlayVsidButton.IsEnabled = hasSid
             && !string.IsNullOrWhiteSpace(vsid)
             && File.Exists(vsid);
+    }
+
+    private void OnOpenGt2Click(object? sender, RoutedEventArgs e)
+    {
+        var gt2 = NullIfBlank(Gt2ExePathBox.Text);
+        if (string.IsNullOrWhiteSpace(gt2) || string.IsNullOrWhiteSpace(_lastSngPath))
+            return;
+        try
+        {
+            var psi = new ProcessStartInfo { FileName = gt2, UseShellExecute = false };
+            psi.ArgumentList.Add(_lastSngPath);
+            Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"ERROR launching GoatTracker2: {ex.Message}");
+        }
+    }
+
+    private async void OnPlayU64Click(object? sender, RoutedEventArgs e)
+    {
+        var host = NullIfBlank(U64IpBox.Text);
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(_lastSidPath))
+            return;
+
+        PlayU64Button.IsEnabled = false;
+        try
+        {
+            await Ultimate64Client.PlaySidOrPrgAsync(host, _lastSidPath);
+            AppendLog($"[C64] Pushed '{Path.GetFileName(_lastSidPath)}' to Ultimate 64 ({host}).");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"ERROR pushing to Ultimate 64: {ex.Message}");
+        }
+        finally
+        {
+            UpdatePlayVsidButtonState();
+        }
     }
 
     private async void OnExportPrgClick(object? sender, RoutedEventArgs e)
@@ -974,6 +1039,35 @@ public partial class MainWindow : Window
             return;
 
         RamAdvisorButtonsPanel.Children.Clear();
+        var autoFitBtn = new Button
+        {
+            Content = Loc.Instance["AutoFitRam"],
+            Padding = new Avalonia.Thickness(10, 5),
+            FontSize = 11,
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+            Margin = new Avalonia.Thickness(0, 0, 8, 4)
+        };
+        autoFitBtn.Click += async (_, _) =>
+        {
+            autoFitBtn.IsEnabled = false;
+            var resTuple = await Task.Run(() => RamBudgetAdvisor.TryAutoFit(opts, PostLog));
+            if (resTuple.Success && resTuple.Result is { } fittedRes)
+            {
+                RamAdvisorBorder.IsVisible = false;
+                UpdateScoreBadge(fittedRes.ScoreReport);
+                UpdateRamBudgetBadge(fittedRes.RelocatedBytes, opts.MaxRamBytes);
+                _lastSidPath = fittedRes.SidPath;
+                _lastSngPath = fittedRes.SngPath;
+                UpdatePlayVsidButtonState();
+            }
+            else
+            {
+                AppendLog("[Auto-Fit] Could not fit within RAM budget with automatic steps.");
+                autoFitBtn.IsEnabled = true;
+            }
+        };
+        RamAdvisorButtonsPanel.Children.Add(autoFitBtn);
+
         foreach (var sug in suggestions)
         {
             var btn = new Button

@@ -52,6 +52,18 @@ public sealed class SidVisualizerControl : Control
         InvalidateVisual();
     }
 
+    public void UpdateFrameAt(ulong framePos, double currentSec, int voiceCount, IReadOnlyList<PreviewNoteEvent> timeline)
+    {
+        _currentSec = currentSec;
+        _voiceCount = Math.Clamp(voiceCount, 1, 9);
+        _timeline = timeline;
+        PreviewAudioService.GetScopeAndSpectrumAt(framePos, _scope, _bins);
+        for (int i = 0; i < _bins.Length; i++)
+        {
+            _smoothBins[i] = _smoothBins[i] * 0.55f + _bins[i] * 0.45f;
+        }
+    }
+
     public override void Render(DrawingContext context)
     {
         var bounds = Bounds;

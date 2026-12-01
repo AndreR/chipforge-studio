@@ -69,6 +69,8 @@ public partial class AdvancedStudioWindow : Window
     private readonly HashSet<int> _mutedPreviewIndices = [];
     private int _previewSidVoiceCount = 3;
     private bool _isUpdatingUi;
+    private ulong _loopStartFrame;
+    private ulong _loopEndFrame;
 
     public event Action<AdvancedStudioWindow>? ArrangementApplied;
     public event Action<string>? MidiSelected;
@@ -873,10 +875,190 @@ public partial class AdvancedStudioWindow : Window
                 if (autoPlay)
                     PreviewAudioService.Play();
             }
+            RebuildSidInstrumentsUi();
         }
         finally
         {
             PreviewPlayBtn.IsEnabled = true;
+        }
+    }
+
+    private async void OnRefreshSidInstrumentsClick(object? sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_baseOptions.MidiPath) || !File.Exists(_baseOptions.MidiPath))
+            return;
+        var opts = BuildEffectiveOptions();
+        await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
+        RebuildSidInstrumentsUi();
+    }
+
+    private void RebuildSidInstrumentsUi()
+    {
+        if (SidInstrumentsPanel is null)
+            return;
+        SidInstrumentsPanel.Children.Clear();
+        var insts = PreviewAudioService.LastSidInstruments;
+        if (insts.Count == 0)
+        {
+            SidInstrumentsPanel.Children.Add(new TextBlock
+            {
+                Text = "Click 'Analyze / Refresh SID Instruments' or play SID Preview to inspect instruments.",
+                FontSize = 12,
+                Foreground = Brushes.Gray
+            });
+            return;
+        }
+
+        bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;
+        foreach (var ins in insts)
+        {
+            var card = new Border();
+            card.Classes.Add("subcard");
+            var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("50,*,120,120,90,90,Auto") };
+
+            var idTxt = new TextBlock { Text = $"#{ins.Id:D2}", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(idTxt, 0);
+            grid.Children.Add(idTxt);
+
+            var nameTxt = new TextBlock { Text = ins.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            Grid.SetColumn(nameTxt, 1);
+            grid.Children.Add(nameTxt);
+
+            var adBox = new TextBox { Text = $"0x{ins.Ad:X2}", Margin = new Thickness(0, 0, 8, 0) };
+            ToolTip.SetTip(adBox, "AD (Attack/Decay hex)");
+            adBox.LostFocus += (_, _) =>
+            {
+                if (TryParseHexByte(adBox.Text, out byte b)) ins.Ad = b;
+            };
+            Grid.SetColumn(adBox, 2);
+            grid.Children.Add(adBox);
+
+            var srBox = new TextBox { Text = $"0x{ins.Sr:X2}", Margin = new Thickness(0, 0, 8, 0) };
+            ToolTip.SetTip(srBox, "SR (Sustain/Release hex)");
+            srBox.LostFocus += (_, _) =>
+            {
+                if (TryParseHexByte(srBox.Text, out byte b)) ins.Sr = b;
+            };
+            Grid.SetColumn(srBox, 3);
+            grid.Children.Add(srBox);
+
+            var fwTxt = new TextBlock { Text = $"Wave ${ins.FirstWave:X2}", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(fwTxt, 4);
+            grid.Children.Add(fwTxt);
+
+            var gtTxt = new TextBlock { Text = $"Gate ${ins.GateTimer:X2}", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(gtTxt, 5);
+            grid.Children.Add(gtTxt);
+
+            var playBtn = new Button { Content = "▶", Padding = new Thickness(10, 4) };
+            playBtn.Click += (_, _) => PreviewAudioService.AuditionSidInstrument(ins, 60, is6581, _baseOptions.Multispeed);
+            Grid.SetColumn(playBtn, 6);
+            grid.Children.Add(playBtn);
+
+            card.Child = grid;
+            SidInstrumentsPanel.Children.Add(card);
+        }
+    }
+
+    private static bool TryParseHexByte(string? text, out byte value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var s = text.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
+        else if (s.StartsWith('$')) s = s[1..];
+        return byte.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+    }
+
+    private void OnPreviewSpeedChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingUi || PreviewSpeedCombo is null)
+            return;
+        uint pct = PreviewSpeedCombo.SelectedIndex switch
+        {
+            0 => 50,
+            1 => 75,
+            _ => 100
+        };
+        PreviewAudioService.SetSpeed(pct);
+    }
+
+    private void OnSetLoopAClick(object? sender, RoutedEventArgs e)
+    {
+        _loopStartFrame = PreviewAudioService.GetStatus().CurrentFrame;
+        if (_loopEndFrame <= _loopStartFrame) _loopEndFrame = 0;
+        PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+        UpdateLoopLabel();
+    }
+
+    private void OnSetLoopBClick(object? sender, RoutedEventArgs e)
+    {
+        _loopEndFrame = PreviewAudioService.GetStatus().CurrentFrame;
+        if (_loopEndFrame > _loopStartFrame)
+            PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+        UpdateLoopLabel();
+    }
+
+    private void OnClearLoopClick(object? sender, RoutedEventArgs e)
+    {
+        _loopStartFrame = 0;
+        _loopEndFrame = 0;
+        PreviewAudioService.SetLoop(0, 0);
+        UpdateLoopLabel();
+    }
+
+    private void UpdateLoopLabel()
+    {
+        if (_loopEndFrame > _loopStartFrame)
+        {
+            double a = _loopStartFrame / (double)PreviewAudioService.DefaultSampleRate;
+            double b = _loopEndFrame / (double)PreviewAudioService.DefaultSampleRate;
+            LoopStatusText.Text = $"Loop: {FormatTime(a)}–{FormatTime(b)}";
+        }
+        else if (_loopStartFrame > 0)
+        {
+            double a = _loopStartFrame / (double)PreviewAudioService.DefaultSampleRate;
+            LoopStatusText.Text = $"A: {FormatTime(a)}";
+        }
+        else
+        {
+            LoopStatusText.Text = "";
+        }
+    }
+
+    private async void OnExportMp4Click(object? sender, RoutedEventArgs e)
+    {
+        var st = PreviewAudioService.GetStatus();
+        if (st.TotalFrames == 0)
+            await RenderAndLoadPreviewAsync(0.0, autoPlay: false);
+
+        var suggested = !string.IsNullOrWhiteSpace(_baseOptions.MidiPath)
+            ? Path.GetFileNameWithoutExtension(_baseOptions.MidiPath) + "_sid.mp4"
+            : "preview.mp4";
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Visualizer Video (.mp4)",
+            SuggestedFileName = suggested,
+            DefaultExtension = "mp4"
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        ExportMp4Btn.IsEnabled = false;
+        try
+        {
+            int vCount = _isSidPreview ? _previewSidVoiceCount : Math.Clamp(_trackSummaries.Count, 1, 9);
+            var timeline = PreviewAudioService.LastPreviewTimeline.ToList();
+            await Task.Run(() => SidVideoExporter.ExportMp4(path, vCount, timeline));
+        }
+        catch (Exception ex)
+        {
+            MidiFileTitleText.Text = $"MP4 Error: {ex.Message}";
+        }
+        finally
+        {
+            ExportMp4Btn.IsEnabled = true;
         }
     }
 

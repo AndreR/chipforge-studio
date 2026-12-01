@@ -32,6 +32,8 @@ public static unsafe class PreviewAudioService
 {
     public const uint DefaultSampleRate = 44100;
     public static IReadOnlyList<PreviewNoteEvent> LastPreviewTimeline { get; private set; } = [];
+    public static IReadOnlyList<InstrumentDef> LastSidInstruments { get; private set; } = [];
+    private static SongTables? _lastTables;
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
@@ -261,6 +263,9 @@ public static unsafe class PreviewAudioService
             layering: opts.Layering,
             numSids: numSids);
 
+        LastSidInstruments = alloc.Instruments;
+        _lastTables = alloc.Tables;
+
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
         var timeline = new List<PreviewNoteEvent>(sounding.Count);
@@ -318,6 +323,8 @@ public static unsafe class PreviewAudioService
     public static void Pause() => NativeDsp.midi2sid_audio_pause();
     public static void Stop() => NativeDsp.midi2sid_audio_stop();
     public static void Seek(ulong frame) => NativeDsp.midi2sid_audio_seek((nuint)frame);
+    public static void SetLoop(ulong startFrame, ulong endFrame) => NativeDsp.midi2sid_audio_set_loop((nuint)startFrame, (nuint)endFrame);
+    public static void SetSpeed(uint speedPct) => NativeDsp.midi2sid_audio_set_speed(speedPct);
 
     public static AudioPlayerStatus GetStatus()
     {
@@ -334,6 +341,37 @@ public static unsafe class PreviewAudioService
                 pScope, (nuint)scopeBuf.Length,
                 pBins, (nuint)spectrumBins.Length);
         }
+    }
+
+    public static void GetScopeAndSpectrumAt(ulong framePos, float[] scopeBuf, float[] spectrumBins)
+    {
+        fixed (float* pScope = scopeBuf)
+        fixed (float* pBins = spectrumBins)
+        {
+            NativeDsp.midi2sid_audio_get_scope_at(
+                (nuint)framePos,
+                pScope, (nuint)scopeBuf.Length,
+                pBins, (nuint)spectrumBins.Length);
+        }
+    }
+
+    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1)
+    {
+        var tables = _lastTables ?? new SongTables();
+        var genome = BuildGenomeFromInstrument(ins, tables, 12);
+        var note = new NativeSidPreviewNote
+        {
+            StartSec = 0.0f,
+            DurSec = 0.45f,
+            Pitch = Math.Clamp(pitch, 24, 96),
+            DynVal = 0.95f,
+            Genome = genome,
+            Filter = default,
+            HasFilter = 0,
+        };
+        LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, genome.WtWave[0], 0)];
+        NativeDsp.midi2sid_audio_load_sid_preview(&note, 1, DefaultSampleRate, is6581 ? (byte)1 : (byte)0, multispeed);
+        NativeDsp.midi2sid_audio_play();
     }
 
     public static bool ExportWav(string path) =>

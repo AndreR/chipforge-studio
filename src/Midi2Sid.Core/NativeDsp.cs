@@ -234,6 +234,20 @@ public static unsafe partial class NativeDsp
         nuint numBins);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_get_scope_at(
+        nuint framePos,
+        float* outScope,
+        nuint scopeLen,
+        float* outBins,
+        nuint numBins);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_set_loop(nuint startFrame, nuint endFrame);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_set_speed(uint speedPct);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte midi2sid_audio_export_wav(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 
