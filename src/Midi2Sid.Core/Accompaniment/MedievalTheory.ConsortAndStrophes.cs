@@ -809,6 +809,8 @@ public static partial class MedievalTheory
                 {
                     if (isLead)
                     {
+                        if (planEntry.LeadSidInstrumentId is { } lSid)
+                            ne.ForcedInst = lSid;
                         if (planEntry.LeadProgramOverride is { } lProg)
                         {
                             ne.Prog = lProg;
@@ -826,6 +828,8 @@ public static partial class MedievalTheory
                     }
                     if (matchedSlot is not null)
                     {
+                        if (matchedSlot.SidInstrumentId is { } aSid)
+                            ne.ForcedInst = aSid;
                         if (matchedSlot.ProgramOverride is { } aProg)
                         {
                             ne.Prog = aProg;

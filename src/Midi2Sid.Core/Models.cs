@@ -353,6 +353,7 @@ public sealed class StropheAccompanimentSlot
     public string RoleId { get; set; } = "bordun";
     public int? SourceTrackIndex { get; set; }
     public int? ProgramOverride { get; set; }
+    public int? SidInstrumentId { get; set; }
     public int OctaveShift { get; set; }
     public double DynamicsScale { get; set; } = 1.0;
     public bool Muted { get; set; }
@@ -362,6 +363,7 @@ public sealed class StropheAccompanimentSlot
         RoleId = RoleId,
         SourceTrackIndex = SourceTrackIndex,
         ProgramOverride = ProgramOverride,
+        SidInstrumentId = SidInstrumentId,
         OctaveShift = OctaveShift,
         DynamicsScale = DynamicsScale,
         Muted = Muted
@@ -372,6 +374,7 @@ public sealed class StrophePlanEntry
 {
     public int StropheIndex { get; set; }
     public int? LeadProgramOverride { get; set; }
+    public int? LeadSidInstrumentId { get; set; }
     public int LeadOctaveShift { get; set; }
     public double LeadDynamicsScale { get; set; } = 1.0;
     public bool EnableOrnament { get; set; } = true;
@@ -381,6 +384,7 @@ public sealed class StrophePlanEntry
     {
         StropheIndex = StropheIndex,
         LeadProgramOverride = LeadProgramOverride,
+        LeadSidInstrumentId = LeadSidInstrumentId,
         LeadOctaveShift = LeadOctaveShift,
         LeadDynamicsScale = LeadDynamicsScale,
         EnableOrnament = EnableOrnament,

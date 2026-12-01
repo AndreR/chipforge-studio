@@ -108,6 +108,7 @@ public partial class AdvancedStudioWindow : Window
 
         LoadMidi(baseOptions.MidiPath, initialTrackOverrides, initialStrophePlan);
         UpdateSf2ButtonLabel();
+        PopulateSf2BuilderCombos();
 
         _isUpdatingUi = true;
         StudioAutotuneCheck.IsChecked = baseOptions.Autotune;
@@ -160,8 +161,13 @@ public partial class AdvancedStudioWindow : Window
             ? initialStrophePlan.Select(s => s.Clone()).ToList()
             : (hasMidi ? PreviewAudioService.BuildDefaultStrophePlan(BuildEffectiveOptions()) : []);
 
+        PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(
+            _baseOptions.SidModel == SidChipModel.Mos6581,
+            _baseOptions.Multispeed);
+
         _mutedPreviewIndices.Clear();
         RebuildTracksUi();
+        RebuildSidInstrumentsUi();
         RebuildStropheMatrixUi();
         RebuildTimelineUi();
         RebuildPreviewMutePills();
@@ -592,6 +598,14 @@ public partial class AdvancedStudioWindow : Window
 
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(rightBtns, Dock.Right);
+        var addNewInstBtn = new Button { Content = "+ Neues SID-Instr." };
+        addNewInstBtn.Click += (_, _) =>
+        {
+            var created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
+            OpenSidInstrumentInEditor(created.Id);
+        };
+        rightBtns.Children.Add(addNewInstBtn);
+
         var addSlotBtn = new Button { Content = Loc.Instance["AddSlot"] };
         addSlotBtn.Click += (_, _) =>
         {
@@ -628,23 +642,40 @@ public partial class AdvancedStudioWindow : Window
         var leadStack = new StackPanel { Spacing = 6 };
         leadStack.Children.Add(new TextBlock { Text = "LEAD MELODY", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#38BDF8") });
 
-        var leadGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,95,88,Auto") };
-        var leadGmWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 8, 0) };
-        leadGmWrap.Children.Add(new TextBlock { Text = Loc.Instance["ColInstrument"], FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
-        var leadGm = new ComboBox
+        var leadGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("*,36,95,88,Auto") };
+        var leadGmWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 6, 0) };
+        leadGmWrap.Children.Add(new TextBlock { Text = "SID-Instrument", FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
+        var sidInstItems = BuildSidInstrumentDropdownItems();
+        var leadSidCombo = new ComboBox
         {
-            ItemsSource = BuildGmItemsWithAuto(73),
-            SelectedIndex = entry.LeadProgramOverride.HasValue ? entry.LeadProgramOverride.Value + 1 : 0,
+            ItemsSource = sidInstItems,
+            SelectedIndex = FindSidInstrumentDropdownIndex(entry.LeadSidInstrumentId),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        leadGm.SelectionChanged += (_, _) =>
+        leadSidCombo.SelectionChanged += (_, _) =>
         {
-            entry.LeadProgramOverride = leadGm.SelectedIndex > 0 ? leadGm.SelectedIndex - 1 : null;
+            entry.LeadSidInstrumentId = leadSidCombo.SelectedIndex > 0
+                ? PreviewAudioService.LastSidInstruments[leadSidCombo.SelectedIndex - 1].Id
+                : null;
             RebuildTimelineUi();
         };
-        leadGmWrap.Children.Add(leadGm);
+        leadGmWrap.Children.Add(leadSidCombo);
         Grid.SetColumn(leadGmWrap, 0);
         leadGrid.Children.Add(leadGmWrap);
+
+        var editLeadSidBtn = new Button
+        {
+            Content = "✎",
+            Padding = new Thickness(0),
+            Width = 30,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        ToolTip.SetTip(editLeadSidBtn, "Edit SID instrument");
+        editLeadSidBtn.Click += (_, _) => OpenSidInstrumentInEditor(entry.LeadSidInstrumentId);
+        Grid.SetColumn(editLeadSidBtn, 1);
+        leadGrid.Children.Add(editLeadSidBtn);
 
         var leadOctWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 8, 0) };
         leadOctWrap.Children.Add(new TextBlock { Text = "Oktave", FontSize = 11, Foreground = Brush.Parse("#9CA8BC") });
@@ -660,7 +691,7 @@ public partial class AdvancedStudioWindow : Window
                 entry.LeadOctaveShift = OctaveOptions[leadOct.SelectedIndex];
         };
         leadOctWrap.Children.Add(leadOct);
-        Grid.SetColumn(leadOctWrap, 1);
+        Grid.SetColumn(leadOctWrap, 2);
         leadGrid.Children.Add(leadOctWrap);
 
         var leadDynWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 10, 0) };
@@ -677,7 +708,7 @@ public partial class AdvancedStudioWindow : Window
                 entry.LeadDynamicsScale = DynOptions[leadDyn.SelectedIndex];
         };
         leadDynWrap.Children.Add(leadDyn);
-        Grid.SetColumn(leadDynWrap, 2);
+        Grid.SetColumn(leadDynWrap, 3);
         leadGrid.Children.Add(leadDynWrap);
 
         var ornChk = new CheckBox
@@ -688,7 +719,7 @@ public partial class AdvancedStudioWindow : Window
             Margin = new Thickness(0, 0, 0, 4)
         };
         ornChk.IsCheckedChanged += (_, _) => entry.EnableOrnament = ornChk.IsChecked == true;
-        Grid.SetColumn(ornChk, 3);
+        Grid.SetColumn(ornChk, 4);
         leadGrid.Children.Add(ornChk);
 
         leadStack.Children.Add(leadGrid);
@@ -701,7 +732,7 @@ public partial class AdvancedStudioWindow : Window
 
         if (entry.AccompanimentSlots.Count > 0)
         {
-            var hdr = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,115,105,*,90,82,34"), Margin = new Thickness(6, 0, 6, 0) };
+            var hdr = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,110,95,*,34,88,80,34"), Margin = new Thickness(6, 0, 6, 0) };
             void AddSlotHdr(string t, int c)
             {
                 var tb = new TextBlock { Text = t, FontSize = 10.5, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#6E7A8E") };
@@ -711,9 +742,9 @@ public partial class AdvancedStudioWindow : Window
             AddSlotHdr("M", 0);
             AddSlotHdr(Loc.Instance["ColRole"], 1);
             AddSlotHdr("Quelle", 2);
-            AddSlotHdr(Loc.Instance["ColInstrument"], 3);
-            AddSlotHdr("Oktave", 4);
-            AddSlotHdr("Dynamik", 5);
+            AddSlotHdr("SID-Instrument", 3);
+            AddSlotHdr("Oktave", 5);
+            AddSlotHdr("Dynamik", 6);
             StropheMatrixPanel.Children.Add(hdr);
         }
 
@@ -728,7 +759,7 @@ public partial class AdvancedStudioWindow : Window
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(6, 5)
             };
-            var sGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,115,105,*,90,82,34") };
+            var sGrid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,110,95,*,34,88,80,34") };
 
             var muteBtn = new Button
             {
@@ -784,20 +815,35 @@ public partial class AdvancedStudioWindow : Window
             Grid.SetColumn(srcBox, 2);
             sGrid.Children.Add(srcBox);
 
-            var slotGm = new ComboBox
+            var slotSidCombo = new ComboBox
             {
-                ItemsSource = BuildGmItemsWithAuto(46),
-                SelectedIndex = slot.ProgramOverride.HasValue ? slot.ProgramOverride.Value + 1 : 0,
+                ItemsSource = sidInstItems,
+                SelectedIndex = FindSidInstrumentDropdownIndex(slot.SidInstrumentId),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, 4, 0)
             };
-            slotGm.SelectionChanged += (_, _) =>
+            slotSidCombo.SelectionChanged += (_, _) =>
             {
-                slot.ProgramOverride = slotGm.SelectedIndex > 0 ? slotGm.SelectedIndex - 1 : null;
+                slot.SidInstrumentId = slotSidCombo.SelectedIndex > 0
+                    ? PreviewAudioService.LastSidInstruments[slotSidCombo.SelectedIndex - 1].Id
+                    : null;
                 RebuildTimelineUi();
             };
-            Grid.SetColumn(slotGm, 3);
-            sGrid.Children.Add(slotGm);
+            Grid.SetColumn(slotSidCombo, 3);
+            sGrid.Children.Add(slotSidCombo);
+
+            var editSlotSidBtn = new Button
+            {
+                Content = "✎",
+                Padding = new Thickness(0),
+                Width = 28,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            ToolTip.SetTip(editSlotSidBtn, "Edit SID instrument");
+            editSlotSidBtn.Click += (_, _) => OpenSidInstrumentInEditor(slot.SidInstrumentId);
+            Grid.SetColumn(editSlotSidBtn, 4);
+            sGrid.Children.Add(editSlotSidBtn);
 
             var sOct = new ComboBox
             {
@@ -811,7 +857,7 @@ public partial class AdvancedStudioWindow : Window
                 if (sOct.SelectedIndex >= 0)
                     slot.OctaveShift = OctaveOptions[sOct.SelectedIndex];
             };
-            Grid.SetColumn(sOct, 4);
+            Grid.SetColumn(sOct, 5);
             sGrid.Children.Add(sOct);
 
             var sDyn = new ComboBox
@@ -826,7 +872,7 @@ public partial class AdvancedStudioWindow : Window
                 if (sDyn.SelectedIndex >= 0)
                     slot.DynamicsScale = DynOptions[sDyn.SelectedIndex];
             };
-            Grid.SetColumn(sDyn, 5);
+            Grid.SetColumn(sDyn, 6);
             sGrid.Children.Add(sDyn);
 
             int capSlot = aIdx;
@@ -837,7 +883,7 @@ public partial class AdvancedStudioWindow : Window
                 RebuildStropheMatrixUi();
                 RebuildTimelineUi();
             };
-            Grid.SetColumn(delSlot, 6);
+            Grid.SetColumn(delSlot, 7);
             sGrid.Children.Add(delSlot);
 
             slotRow.Child = sGrid;
@@ -1260,13 +1306,92 @@ public partial class AdvancedStudioWindow : Window
         LoadSelectedSidInstrumentIntoEditor(_selectedSidInst);
     }
 
+    private List<string> BuildSidInstrumentDropdownItems()
+    {
+        var items = new List<string> { "Auto (GM)" };
+        foreach (var ins in PreviewAudioService.LastSidInstruments)
+            items.Add($"#{ins.Id:D2} {ins.Name}");
+        return items;
+    }
+
+    private int FindSidInstrumentDropdownIndex(int? sidInstId)
+    {
+        if (sidInstId is not { } id)
+            return 0;
+        int idx = PreviewAudioService.LastSidInstruments.FindIndex(i => i.Id == id);
+        return idx >= 0 ? idx + 1 : 0;
+    }
+
+    private void OpenSidInstrumentInEditor(int? sidInstId)
+    {
+        if (sidInstId is { } id)
+        {
+            var found = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == id);
+            if (found is not null)
+                _selectedSidInst = found;
+        }
+        RebuildSidInstrumentsUi();
+        StudioTabControl.SelectedIndex = 2;
+    }
+
+    private void PopulateSf2BuilderCombos()
+    {
+        var items = new List<string> { "(None)" };
+        items.AddRange(GmNames);
+        Sf2Prog1Combo.ItemsSource = GmNames;
+        Sf2Prog1Combo.SelectedIndex = 73; // Flute
+        Sf2Prog2Combo.ItemsSource = items;
+        Sf2Prog2Combo.SelectedIndex = 0;
+        Sf2Prog3Combo.ItemsSource = items;
+        Sf2Prog3Combo.SelectedIndex = 0;
+    }
+
+    private void OnToggleSf2BuilderClick(object? sender, RoutedEventArgs e)
+    {
+        Sf2BuilderPanel.IsVisible = !Sf2BuilderPanel.IsVisible;
+    }
+
+    private void OnNewFreeSidInstClick(object? sender, RoutedEventArgs e)
+    {
+        var created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
+        _selectedSidInst = created;
+        RebuildSidInstrumentsUi();
+        RebuildStropheMatrixUi();
+    }
+
+    private async void OnBuildFromSf2Click(object? sender, RoutedEventArgs e)
+    {
+        var progs = new List<int>();
+        if (Sf2Prog1Combo.SelectedIndex >= 0) progs.Add(Sf2Prog1Combo.SelectedIndex);
+        if (Sf2Prog2Combo.SelectedIndex > 0) progs.Add(Sf2Prog2Combo.SelectedIndex - 1);
+        if (Sf2Prog3Combo.SelectedIndex > 0) progs.Add(Sf2Prog3Combo.SelectedIndex - 1);
+        if (progs.Count == 0) progs.Add(73);
+
+        string name = string.Join("+", progs.Select(p =>
+            (p >= 0 && p < GmNames.Length && GmNames[p].Length > 4) ? GmNames[p][4..].Split(' ')[0] : $"P{p}"));
+
+        bool is6581 = _baseOptions.SidModel == SidChipModel.Mos6581;
+        int ms = _baseOptions.Multispeed;
+        double bright = _baseOptions.Brightness;
+        string? sf2 = _baseOptions.SoundFontPath;
+
+        var built = await Task.Run(() =>
+            PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
+
+        Sf2BuilderPanel.IsVisible = false;
+        _selectedSidInst = built;
+        RebuildSidInstrumentsUi();
+        RebuildStropheMatrixUi();
+    }
+
     private void LoadSelectedSidInstrumentIntoEditor(InstrumentDef ins)
     {
         _isUpdatingUi = true;
         try
         {
             SidEditorContent.IsVisible = true;
-            SidEditorTitleText.Text = $"#{ins.Id:D2} {ins.Name}";
+            SidEditorIdText.Text = $"#{ins.Id:D2}";
+            InstNameBox.Text = ins.Name;
             int a = (ins.Ad >> 4) & 0x0F;
             int d = ins.Ad & 0x0F;
             int s = (ins.Sr >> 4) & 0x0F;
@@ -1281,20 +1406,168 @@ public partial class AdvancedStudioWindow : Window
             InstVibDelayBox.Text = $"0x{ins.VibDelay:X2}";
             InstPointersText.Text = $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
 
-            var wtSteps = PreviewAudioService.GetInstrumentWavetableSteps(ins);
-            WtStepsText.Text = wtSteps.Count == 0
-                ? "(Empty Wavetable)"
-                : string.Join('\n', wtSteps.Select(st =>
-                    st.Wave == 0xFF
-                        ? $"{st.Step:D2}: FF  LOOP -> {st.Note:D2}"
-                        : $"{st.Step:D2}: ${st.Wave:X2} ({DescribeWave(st.Wave)})  Note ${st.Note:X2}"));
-
             UpdateAdsrEditorVisuals(ins);
+            RebuildWtStepsEditor(ins);
         }
         finally
         {
             _isUpdatingUi = false;
         }
+    }
+
+    private static readonly (string Label, byte Wave)[] WaveChoices =
+    [
+        ("HR ($09)", 0x09),
+        ("TRI ($11)", 0x11),
+        ("SAW ($21)", 0x21),
+        ("PUL ($41)", 0x41),
+        ("NOI ($81)", 0x81),
+        ("T+S ($31)", 0x31),
+        ("T+P ($51)", 0x51),
+        ("S+P ($61)", 0x61),
+        ("RING ($15)", 0x15),
+        ("SYNC ($23)", 0x23),
+        ("GATE ($01)", 0x01),
+    ];
+
+    private void RebuildWtStepsEditor(InstrumentDef ins)
+    {
+        WtStepsEditorPanel.Children.Clear();
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(ins);
+        var activeSteps = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
+        int loopStep = raw.FirstOrDefault(s => s.Wave == 0xFF).Note;
+
+        void CommitSteps()
+        {
+            var merged = activeSteps.ToList();
+            merged.Add((0xFF, (byte)Math.Clamp(loopStep, 0, activeSteps.Count)));
+            PreviewAudioService.SetInstrumentWavetableSteps(ins, merged);
+        }
+
+        for (int i = 0; i < activeSteps.Count; i++)
+        {
+            int capIdx = i;
+            var (w, n) = activeSteps[i];
+            var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("34,*,82,30") };
+
+            var lbl = new TextBlock
+            {
+                Text = $"{i + 1:D2}:",
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(lbl, 0);
+            row.Children.Add(lbl);
+
+            var waveCombo = new ComboBox
+            {
+                ItemsSource = WaveChoices.Select(wc => wc.Label).ToList(),
+                SelectedIndex = Math.Max(0, Array.FindIndex(WaveChoices, wc => wc.Wave == w)),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            waveCombo.SelectionChanged += (_, _) =>
+            {
+                if (waveCombo.SelectedIndex >= 0)
+                {
+                    activeSteps[capIdx] = (WaveChoices[waveCombo.SelectedIndex].Wave, activeSteps[capIdx].Note);
+                    CommitSteps();
+                }
+            };
+            Grid.SetColumn(waveCombo, 1);
+            row.Children.Add(waveCombo);
+
+            var arpItems = Enumerable.Range(0, 25).Select(st => $"+{st:D2} st").ToList();
+            var arpCombo = new ComboBox
+            {
+                ItemsSource = arpItems,
+                SelectedIndex = Math.Clamp((int)n, 0, 24),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            arpCombo.SelectionChanged += (_, _) =>
+            {
+                if (arpCombo.SelectedIndex >= 0)
+                {
+                    activeSteps[capIdx] = (activeSteps[capIdx].Wave, (byte)arpCombo.SelectedIndex);
+                    CommitSteps();
+                }
+            };
+            Grid.SetColumn(arpCombo, 2);
+            row.Children.Add(arpCombo);
+
+            var delBtn = new Button { Content = "✕", Padding = new Thickness(0), Width = 26, HorizontalContentAlignment = HorizontalAlignment.Center };
+            delBtn.Click += (_, _) =>
+            {
+                if (activeSteps.Count > 1)
+                {
+                    activeSteps.RemoveAt(capIdx);
+                    if (loopStep > activeSteps.Count) loopStep = activeSteps.Count;
+                    CommitSteps();
+                    RebuildWtStepsEditor(ins);
+                }
+            };
+            Grid.SetColumn(delBtn, 3);
+            row.Children.Add(delBtn);
+
+            WtStepsEditorPanel.Children.Add(row);
+        }
+
+        _isUpdatingUi = true;
+        var loopItems = new List<string> { "0 (Aus)" };
+        loopItems.AddRange(Enumerable.Range(1, activeSteps.Count).Select(s => s.ToString()));
+        WtLoopStepCombo.ItemsSource = loopItems;
+        WtLoopStepCombo.SelectedIndex = Math.Clamp(loopStep, 0, activeSteps.Count);
+        _isUpdatingUi = false;
+    }
+
+    private void OnAddWtStepClick(object? sender, RoutedEventArgs e)
+    {
+        if (_selectedSidInst is null) return;
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(_selectedSidInst);
+        var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
+        byte loop = raw.FirstOrDefault(s => s.Wave == 0xFF).Note;
+        if (active.Count < 15)
+            active.Add((0x41, 0x00));
+        active.Add((0xFF, loop));
+        PreviewAudioService.SetInstrumentWavetableSteps(_selectedSidInst, active);
+        RebuildWtStepsEditor(_selectedSidInst);
+    }
+
+    private void OnWtLoopChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingUi || _selectedSidInst is null || WtLoopStepCombo.SelectedIndex < 0)
+            return;
+        var raw = PreviewAudioService.GetInstrumentWavetableSteps(_selectedSidInst);
+        var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
+        active.Add((0xFF, (byte)WtLoopStepCombo.SelectedIndex));
+        PreviewAudioService.SetInstrumentWavetableSteps(_selectedSidInst, active);
+    }
+
+    private void ApplyWtPreset(params (byte Wave, byte Note)[] steps)
+    {
+        if (_selectedSidInst is null) return;
+        PreviewAudioService.SetInstrumentWavetableSteps(_selectedSidInst, steps);
+        RebuildWtStepsEditor(_selectedSidInst);
+    }
+
+    private void OnArpMajorClick(object? sender, RoutedEventArgs e) =>
+        ApplyWtPreset((0x41, 0), (0x41, 4), (0x41, 7), (0xFF, 1));
+    private void OnArpMinorClick(object? sender, RoutedEventArgs e) =>
+        ApplyWtPreset((0x41, 0), (0x41, 3), (0x41, 7), (0xFF, 1));
+    private void OnArpOctaveClick(object? sender, RoutedEventArgs e) =>
+        ApplyWtPreset((0x21, 0), (0x21, 12), (0xFF, 1));
+    private void OnArpDrumClick(object? sender, RoutedEventArgs e) =>
+        ApplyWtPreset((0x81, 0), (0x11, 0), (0x11, 0), (0xFF, 0));
+
+    private void OnInstNameLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingUi || _selectedSidInst is null || string.IsNullOrWhiteSpace(InstNameBox.Text))
+            return;
+        _selectedSidInst.Name = InstNameBox.Text.Trim();
+        RebuildSidInstrumentsUi();
+        RebuildStropheMatrixUi();
     }
 
     private void UpdateAdsrEditorVisuals(InstrumentDef ins)

@@ -32,8 +32,9 @@ public static unsafe class PreviewAudioService
 {
     public const uint DefaultSampleRate = 44100;
     public static IReadOnlyList<PreviewNoteEvent> LastPreviewTimeline { get; private set; } = [];
-    public static IReadOnlyList<InstrumentDef> LastSidInstruments { get; private set; } = [];
+    public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
     private static SongTables? _lastTables;
+    private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
@@ -376,8 +377,26 @@ public static unsafe class PreviewAudioService
         NativeDsp.midi2sid_audio_play();
     }
 
+    public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
+    {
+        if (LastSidInstruments.Count > 0 && _lastTables is not null)
+            return;
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), is6581 ? "6581" : "8580", multispeed);
+        LastSidInstruments = built.Instruments;
+        _lastTables = built.Tables;
+    }
+
+    public static void SetInstrumentWavetableSteps(InstrumentDef ins, IReadOnlyList<(byte Wave, byte Note)> steps)
+    {
+        _customWavetables[ins.Id] = [.. steps];
+    }
+
     public static List<(int Step, byte Wave, byte Note)> GetInstrumentWavetableSteps(InstrumentDef ins)
     {
+        if (_customWavetables.TryGetValue(ins.Id, out var custom))
+        {
+            return custom.Select((s, i) => (i + 1, s.Wave, s.Note)).ToList();
+        }
         var steps = new List<(int, byte, byte)>();
         var tables = _lastTables;
         if (tables is null || ins.WtPtr <= 0)
@@ -395,6 +414,112 @@ public static unsafe class PreviewAudioService
             step++;
         }
         return steps;
+    }
+
+    public static InstrumentDef CreateCustomInstrument(string name = "Custom SID")
+    {
+        int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
+        var ins = new InstrumentDef
+        {
+            Id = nextId,
+            Name = name,
+            Ad = 0x1A,
+            Sr = 0xA6,
+            FirstWave = 0x09,
+            GateTimer = 0x02,
+            VibDelay = 0x14,
+            WtPtr = 1
+        };
+        _customWavetables[ins.Id] = [(0x41, 0x00), (0xFF, 0x01)];
+        var list = LastSidInstruments.ToList();
+        list.Add(ins);
+        LastSidInstruments = list;
+        return ins;
+    }
+
+    public static InstrumentDef BuildInstrumentFromSf2Progs(
+        string? sf2Path,
+        int[] gmProgs,
+        string name,
+        bool is6581,
+        int multispeed = 1,
+        double brightness = 0.0)
+    {
+        int[] progs = gmProgs.Length > 0 ? gmProgs : [73];
+        const uint sr = 44100;
+        const int pitch = 60;
+        const float gateSec = 0.45f;
+        const float totalSec = 0.65f;
+
+        nuint needed;
+        fixed (int* pProgs = progs)
+        {
+            needed = NativeDsp.midi2sid_render_sf2_probe(
+                string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
+                pProgs, (nuint)progs.Length, pitch, gateSec, totalSec, sr, 0, null, 0);
+        }
+        float[] refWav = new float[Math.Max(1, (int)needed)];
+        fixed (int* pProgs = progs)
+        fixed (float* pWav = refWav)
+        {
+            NativeDsp.midi2sid_render_sf2_probe(
+                string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
+                pProgs, (nuint)progs.Length, pitch, gateSec, totalSec, sr, 0, pWav, (nuint)refWav.Length);
+        }
+
+        var seed = new NativeSidGenome
+        {
+            Ad = 0x19,
+            Sr = 0xA6,
+            GateTimer = 0x02,
+            FirstWave = 0x09,
+            WtLen = 2,
+            WtLoop = 1,
+            DurRows = 12,
+            MaxGateSec = 2.0f
+        };
+        seed.WtWave[0] = 0x41; seed.WtNote[0] = 0x00;
+        seed.WtWave[1] = 0x21; seed.WtNote[1] = 0x00;
+
+        var sample = new NativeNoteSample { MidiPitch = pitch, GateSec = gateSec, VelocityDyn = 0.95f };
+        NativeSidGenome best = seed;
+        fixed (float* pWav = refWav)
+        {
+            float* ptr = pWav;
+            nuint len = (nuint)refWav.Length;
+            NativeDsp.midi2sid_optimize_instrument(
+                &ptr, &len, &sample, 1,
+                in seed, default,
+                120, 1364, 1, sr,
+                is6581 ? (byte)1 : (byte)0, multispeed, (float)brightness,
+                out best, out _, out _);
+        }
+
+        int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
+        var ins = new InstrumentDef
+        {
+            Id = nextId,
+            Name = name,
+            Ad = best.Ad,
+            Sr = best.Sr,
+            GateTimer = best.GateTimer,
+            FirstWave = best.FirstWave,
+            VibDelay = best.VibDelay,
+            WtPtr = 1
+        };
+
+        var wt = new List<(byte Wave, byte Note)>();
+        int wtLen = Math.Clamp((int)best.WtLen, 1, 16);
+        for (int i = 0; i < wtLen; i++)
+            wt.Add((best.WtWave[i], best.WtNote[i]));
+        byte loopTarget = best.WtLoop >= 0 && best.WtLoop < wtLen ? (byte)(best.WtLoop + 1) : (byte)0;
+        wt.Add((0xFF, loopTarget));
+        _customWavetables[ins.Id] = wt;
+
+        var list = LastSidInstruments.ToList();
+        list.Add(ins);
+        LastSidInstruments = list;
+        return ins;
     }
 
     public static bool ExportWav(string path) =>
@@ -431,7 +556,22 @@ public static unsafe class PreviewAudioService
         };
 
         int wtCount = 0;
-        if (ins.WtPtr > 0)
+        if (_customWavetables.TryGetValue(ins.Id, out var customWt))
+        {
+            for (int i = 0; i < customWt.Count && wtCount < 16; i++)
+            {
+                var (w, n) = customWt[i];
+                if (w == 0xFF)
+                {
+                    g.WtLoop = (sbyte)(n > 0 ? Math.Min(wtCount - 1, n - 1) : -1);
+                    break;
+                }
+                g.WtWave[wtCount] = w;
+                g.WtNote[wtCount] = n;
+                wtCount++;
+            }
+        }
+        else if (ins.WtPtr > 0)
         {
             int idx = ins.WtPtr - 1;
             while (idx < tables.WtL.Count && wtCount < 16)
