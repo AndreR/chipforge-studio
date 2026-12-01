@@ -402,13 +402,10 @@ public static partial class MidiParser
                     Pb = n.PitchBend,
                     Pan = notePan,
                     RawDrumNote = n.RawDrumNote,
-                    Extra = new Dictionary<string, object?>
-                    {
-                        ["orig_vel"] = n.Velocity,
-                        ["orig_dyn"] = dyn,
-                        ["has_explicit_pan"] = trkHasPan,
-                        ["is_trem_pad"] = isTremPadTrk,
-                    },
+                    OrigVel = n.Velocity,
+                    OrigDyn = dyn,
+                    HasExplicitPan = trkHasPan,
+                    IsTremPad = isTremPadTrk,
                 };
                 alignedNotes.Add(ev);
             }
@@ -466,7 +463,7 @@ public static partial class MidiParser
                     {
                         e.RawStk = beatStk;
                         e.R0 = beatR0;
-                        e.Extra["roll_step_frames"] = rollStepF;
+                        e.RollStepFrames = rollStepF;
                         e.R1 = sharedEnd ? maxR1 : Math.Max(beatR0 + 2, e.R1);
                     }
                     idxR = k;
@@ -725,7 +722,7 @@ public static partial class MidiParser
                             {
                                 var esCopy = es.Clone();
                                 esCopy.Trk = tDom;
-                                esCopy.Extra["_from_shadow"] = true;
+                                esCopy.FromShadow = true;
                                 evsDom.Add(esCopy);
                                 quantizedEvents.Add(esCopy);
                                 addedToDom = true;
@@ -740,14 +737,14 @@ public static partial class MidiParser
                         {
                             for (int idxD = 0; idxD < evsDom.Count - 1; idxD++)
                             {
-                                if (evsDom[idxD].Extra.TryGetValue("_from_shadow", out var fs) && fs is true &&
+                                if (evsDom[idxD].FromShadow &&
                                     evsDom[idxD].R1 > evsDom[idxD + 1].R0 && evsDom[idxD + 1].R0 > evsDom[idxD].R0)
                                 {
                                     evsDom[idxD].R1 = evsDom[idxD + 1].R0;
                                 }
                             }
                             foreach (var ed in evsDom)
-                                ed.Extra.Remove("_from_shadow");
+                                ed.FromShadow = false;
                             var newB = new Dictionary<(int, int), List<QuantizedEvent>>();
                             foreach (var ed in evsDom)
                             {
@@ -1168,8 +1165,8 @@ public static partial class MidiParser
         void MergeDedupEv(QuantizedEvent ex, QuantizedEvent ev, bool isP)
         {
             ex.R1 = Math.Max(ex.R1, ev.R1);
-            bool evTremPad = ev.Extra.TryGetValue("is_trem_pad", out var evTpObj) && evTpObj is true;
-            bool exTremPad = ex.Extra.TryGetValue("is_trem_pad", out var exTpObj) && exTpObj is true;
+            bool evTremPad = ev.IsTremPad;
+            bool exTremPad = ex.IsTremPad;
             bool evHigherVoice = !isP && !evTremPad && ev.Trk != ex.Trk &&
                                  byTrkAvgP.GetValueOrDefault(ev.Trk, 0.0) > byTrkAvgP.GetValueOrDefault(ex.Trk, 0.0) + 1.0;
             bool exHigherVoice = !isP && !exTremPad && ev.Trk != ex.Trk &&
@@ -1187,20 +1184,20 @@ public static partial class MidiParser
             if (!isP)
                 ex.Progs.UnionWith(ev.Progs);
             ex.Vel = Math.Max(ex.Vel, ev.Vel);
-            int evOrigVel = ev.Extra.TryGetValue("orig_vel", out var eov) && eov is int iv ? iv : ev.Vel;
-            int exOrigVel = ex.Extra.TryGetValue("orig_vel", out var xov) && xov is int ixv ? ixv : ex.Vel;
-            ex.Extra["orig_vel"] = Math.Max(exOrigVel, evOrigVel);
+            int evOrigVel = ev.OrigVel ?? ev.Vel;
+            int exOrigVel = ex.OrigVel ?? ex.Vel;
+            ex.OrigVel = Math.Max(exOrigVel, evOrigVel);
 
             ex.Dyn = Math.Max(ex.Dyn, ev.Dyn);
-            double evOrigDyn = ev.Extra.TryGetValue("orig_dyn", out var eod) && eod is double id ? id : ev.Dyn;
-            double exOrigDyn = ex.Extra.TryGetValue("orig_dyn", out var xod) && xod is double ixd ? ixd : ex.Dyn;
-            ex.Extra["orig_dyn"] = Math.Max(exOrigDyn, evOrigDyn);
+            double evOrigDyn = ev.OrigDyn ?? ev.Dyn;
+            double exOrigDyn = ex.OrigDyn ?? ex.Dyn;
+            ex.OrigDyn = Math.Max(exOrigDyn, evOrigDyn);
 
             ex.Cc1 = Math.Max(ex.Cc1, ev.Cc1);
             if (ex.Pb == 0 && ev.Pb != 0)
                 ex.Pb = ev.Pb;
-            if (ev.Extra.ContainsKey("is_trem_pad") && !evTremPad)
-                ex.Extra["is_trem_pad"] = false;
+            if (!evTremPad)
+                ex.IsTremPad = false;
 
             if (ev.PrefCh is not null && (ex.PrefCh is null || evWins))
                 ex.PrefCh = ev.PrefCh;
@@ -1209,11 +1206,14 @@ public static partial class MidiParser
             if (ev.PadChordIvs is not null && (ex.PadChordIvs is null || evWins))
                 ex.PadChordIvs = [.. ev.PadChordIvs];
 
-            foreach (string optK in (ReadOnlySpan<string>)["roll_step_frames", "is_synth_accompany", "is_coda_synth", "is_drum"])
-            {
-                if (ev.Extra.TryGetValue(optK, out var optV) && (!ex.Extra.ContainsKey(optK) || evWins))
-                    ex.Extra[optK] = optV;
-            }
+            if (ev.RollStepFrames is not null && (ex.RollStepFrames is null || evWins))
+                ex.RollStepFrames = ev.RollStepFrames;
+            if (ev.IsSynthAccompany)
+                ex.IsSynthAccompany = true;
+            if (ev.IsCodaSynth)
+                ex.IsCodaSynth = true;
+            if (ev.IsDrum)
+                ex.IsDrum = true;
             foreach (var (pK, vK) in ev.ProgVels)
                 ex.ProgVels[pK] = Math.Max(ex.ProgVels.GetValueOrDefault(pK, 0), vK);
             foreach (var (pK, dK) in ev.ProgDyns)

@@ -89,10 +89,13 @@ public static class Program
                     opts.SoundFontPath = Next();
                     break;
                 case "--sid-model":
-                    opts.SidModel = Next();
+                    opts.SidModel = OptionEnumExtensions.ParseSidChipModel(Next());
                     break;
                 case "--sid-models":
-                    opts.SidModels = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    opts.SidModels = Next()
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(OptionEnumExtensions.ParseSidChipModel)
+                        .ToArray();
                     break;
                 case "--num-sids":
                     opts.NumSids = int.Parse(Next());
@@ -101,7 +104,7 @@ public static class Program
                     opts.Sid2Address = Convert.ToInt32(Next().Replace("$", "0x"), 16);
                     break;
                 case "--stereo-stage":
-                    opts.StereoStage = Next();
+                    opts.StereoStage = OptionEnumExtensions.ParseStereoStageMode(Next());
                     break;
                 case "--max-ram-bytes":
                     opts.MaxRamBytes = int.Parse(Next());
@@ -119,16 +122,16 @@ public static class Program
                     opts.Reverb = false;
                     break;
                 case "--voice-alloc":
-                    opts.VoiceAlloc = Next();
+                    opts.VoiceAlloc = OptionEnumExtensions.ParseVoiceAllocationMode(Next());
                     break;
                 case "--brightness":
                     opts.Brightness = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture);
                     break;
                 case "--filter-routing":
-                    opts.FilterRouting = Next();
+                    opts.FilterRouting = OptionEnumExtensions.ParseFilterRoutingMode(Next());
                     break;
                 case "--audibility-mode":
-                    opts.AudibilityMode = Next();
+                    opts.AudibilityMode = OptionEnumExtensions.ParseAudibilityMode(Next());
                     break;
                 case "--no-layering":
                     opts.Layering = false;

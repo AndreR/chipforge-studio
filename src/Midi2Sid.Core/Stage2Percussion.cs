@@ -20,12 +20,6 @@ public static class Stage2Percussion
 
     private static readonly HashSet<int> PluckFuseInsts = [6, 7, 14, 15, 16, 25, 34, 59];
 
-    private static bool GetExtraBool(QuantizedEvent ev, string key) =>
-        ev.Extra.TryGetValue(key, out object? val) && val is true;
-
-    private static double GetExtraDouble(QuantizedEvent ev, string key, double fallback) =>
-        ev.Extra.TryGetValue(key, out object? val) ? Convert.ToDouble(val) : fallback;
-
     /// <summary>
     /// Universal KTH Performance-Rule Phrase-Arch &amp; Melodic-Contour Dynamics for Flat-Velocity MIDIs:
     /// Checked per original non-synthetic track so flat tracks in mixed MIDIs still get phrase shaping,
@@ -39,7 +33,7 @@ public static class Stage2Percussion
             if (e.R1 > e.R0 &&
                 !GmPrograms.AllPercProgs.Contains(e.Prog) &&
                 !e.IsAccompaniment &&
-                !GetExtraBool(e, "is_synth_accompany"))
+                !e.IsSynthAccompany)
             {
                 if (!byTrkDyn.TryGetValue(e.Trk, out var list))
                 {
@@ -64,8 +58,8 @@ public static class Stage2Percussion
 
             foreach (var e in trkEvs)
             {
-                double v = GetExtraDouble(e, "orig_vel", e.Vel);
-                double d = GetExtraDouble(e, "orig_dyn", e.Dyn);
+                double v = e.OrigVel ?? e.Vel;
+                double d = e.OrigDyn ?? e.Dyn;
                 velsM.Add(v);
                 dynsM.Add(d);
                 sumV += v;
@@ -1084,7 +1078,7 @@ public static class Stage2Percussion
         var byTrkProg = new Dictionary<(int Trk, int Prog), List<QuantizedEvent>>();
         foreach (var ev in droppedMelEvents)
         {
-            if (GetExtraBool(ev, "is_drum") || GmPrograms.AllPercProgs.Contains(ev.Prog))
+            if (ev.IsDrum || GmPrograms.AllPercProgs.Contains(ev.Prog))
                 continue;
             if (ev.Dyn < 0.55 || ev.R1 <= ev.R0)
                 continue;
@@ -1182,8 +1176,8 @@ public static class Stage2Percussion
                     usedInstsNow.Add(insId);
                 var evAt = chActiveEv[c][r];
                 if (insId > 0 && evAt is not null &&
-                    !GetExtraBool(evAt, "is_drum") &&
-                    !GetExtraBool(evAt, "is_reverb_echo") &&
+                    !evAt.IsDrum &&
+                    !evAt.IsReverbEcho &&
                     insId <= instruments.Count &&
                     !instruments[insId - 1].IsChord &&
                     !instruments[insId - 1].IsAutotunedPerc &&
@@ -1236,11 +1230,11 @@ public static class Stage2Percussion
                     if (oc == candC)
                         continue;
                     var evOc = chActiveEv[oc][r0E];
-                    if (evOc is not null && !GetExtraBool(evOc, "is_drum") && evOc.Pitch == ev.Pitch)
+                    if (evOc is not null && !evOc.IsDrum && evOc.Pitch == ev.Pitch)
                         return false;
                 }
                 if (candC == 1 && ev.Pitch < 48 &&
-                    chActiveEv[2][r0E] is { } ev2 && !GetExtraBool(ev2, "is_drum") && ev.Pitch < ev2.Pitch)
+                    chActiveEv[2][r0E] is { } ev2 && !ev2.IsDrum && ev.Pitch < ev2.Pitch)
                     return false;
             }
             return true;

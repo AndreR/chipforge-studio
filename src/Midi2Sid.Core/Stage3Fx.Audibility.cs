@@ -114,9 +114,6 @@ public static partial class Stage3Fx
         392.0, 977.0, 1954.0, 3126.0, 3907.0, 11720.0, 19532.0, 31251.0
     ];
 
-    private static bool GetExtraBool(QuantizedEvent ev, string key) =>
-        ev.Extra.TryGetValue(key, out object? val) && val is true;
-
     public static ChannelAudibilityMap ComputeChannelAudibilityMap(
         TrackerRow[][] chRows,
         QuantizedEvent?[][] chActiveEv,
@@ -219,7 +216,7 @@ public static partial class Stage3Fx
 
                 if (nB >= Gt2Constants.NoteMin && nB <= Gt2Constants.NoteMax && insId > 0)
                 {
-                    if (ev is not null && GetExtraBool(ev, "is_ringmod_mod"))
+                    if (ev is not null && ev.IsRingmodMod)
                     {
                         counter = 0.0;
                         curDyn = 0.0;

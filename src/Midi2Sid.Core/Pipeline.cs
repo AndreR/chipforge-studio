@@ -164,7 +164,10 @@ public sealed class ConversionPipeline
 
         int numSids = Math.Clamp(opts.NumSids, 1, 3);
         int numCh = numSids * 3;
-        var chipModels = DualSid.ResolveSidModels(opts.SidModel, numSids, opts.SidModels);
+        var chipModels = DualSid.ResolveSidModels(
+            opts.SidModel.ToCliString(),
+            numSids,
+            opts.SidModels?.Select(m => m.ToCliString()));
         string sidModel = chipModels[0];
         int multispeed = Math.Clamp(opts.Multispeed, 0, 16);
 
@@ -273,13 +276,13 @@ public sealed class ConversionPipeline
                 multispeed: multispeed,
                 reverb: effReverb,
                 maxRamBytes: opts.MaxRamBytes,
-                voiceAlloc: opts.VoiceAlloc,
+                voiceAlloc: opts.VoiceAlloc.ToCliString(),
                 brightness: opts.Brightness,
-                filterRouting: opts.FilterRouting,
-                audibilityMode: opts.AudibilityMode,
+                filterRouting: opts.FilterRouting.ToCliString(),
+                audibilityMode: opts.AudibilityMode.ToCliString(),
                 numSids: numSids,
                 sidModels: chipModels,
-                stereoStage: opts.StereoStage,
+                stereoStage: opts.StereoStage.ToCliString(),
                 layering: opts.Layering,
                 returnSounding: true,
                 autotuneHook: effectiveAutotuneHook);

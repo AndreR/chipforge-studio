@@ -563,9 +563,9 @@ public static partial class Stage3Fx
                 {
                     var ev = chActiveEv[c][r];
                     if (ev is not null &&
-                        !GetExtraBool(ev, "is_reverb_echo") &&
-                        !GetExtraBool(ev, "is_ringmod_mod") &&
-                        !GetExtraBool(ev, "is_drum"))
+                        !ev.IsReverbEcho &&
+                        !ev.IsRingmodMod &&
+                        !ev.IsDrum)
                     {
                         sumD += ev.Dyn;
                         cntD++;
@@ -908,7 +908,7 @@ public static partial class Stage3Fx
                 {
                     int cm = chipChArr[idxL];
                     var evM = chActiveEv[cm][r];
-                    if (evM is not null && !GetExtraBool(evM, "is_reverb_echo"))
+                    if (evM is not null && !evM.IsReverbEcho)
                         mask |= (1 << idxL);
                 }
                 activeMaskByRow[r] = mask;
@@ -1028,7 +1028,7 @@ public static partial class Stage3Fx
                     if (infoP is null || infoP.Mode is not (Gt2Constants.FilterLp or Gt2Constants.FilterLpBp))
                         continue;
                     var ev2P = chActiveEv[c2][r];
-                    if (ev2P is null || GetExtraBool(ev2P, "is_reverb_echo") || GetExtraBool(ev2P, "is_drum"))
+                    if (ev2P is null || ev2P.IsReverbEcho || ev2P.IsDrum)
                         continue;
                     int effMaskP = infoP.ResMask & 0x07;
                     if ((effMaskP & 0x04) == 0)

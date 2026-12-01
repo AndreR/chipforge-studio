@@ -24,12 +24,6 @@ public static partial class ChannelAllocator
     private static readonly double[] SidAttS =
         [0.002, 0.008, 0.016, 0.024, 0.038, 0.056, 0.068, 0.080, 0.100, 0.250, 0.500, 0.800];
 
-    private static bool GetExtraBool(QuantizedEvent ev, string key) =>
-        ev.Extra.TryGetValue(key, out object? val) && val is true;
-
-    private static int? GetExtraInt(QuantizedEvent ev, string key) =>
-        ev.Extra.TryGetValue(key, out object? val) && val is int i ? i : null;
-
     private static string MakeProgKey(IEnumerable<int> progs) =>
         string.Join(",", progs.OrderBy(p => p));
 
@@ -58,7 +52,7 @@ public static partial class ChannelAllocator
         foreach (var ev in quantizedEvents)
         {
             bool isP = IsPerc(ev);
-            bool isSynthAcc = ev.IsAccompaniment || GetExtraBool(ev, "is_synth_accompany");
+            bool isSynthAcc = ev.IsAccompaniment || ev.IsSynthAccompany;
             int? chScope = (ev.LockCh is not null || isSynthAcc) ? ev.PrefCh : null;
             var key = (0, ev.R0, ev.Pitch, 0, isP ? ev.Prog : 0, isP, chScope);
             if (!dedupMap.TryGetValue(key, out var existing))
@@ -74,8 +68,8 @@ public static partial class ChannelAllocator
             }
             else
             {
-                bool evTrem = GetExtraBool(ev, "is_trem_pad");
-                bool exTrem = GetExtraBool(existing, "is_trem_pad");
+                bool evTrem = ev.IsTremPad;
+                bool exTrem = existing.IsTremPad;
                 bool durMatch = Math.Abs(ev.R1 - existing.R1) <= 1 ||
                                 ev.Trk == existing.Trk ||
                                 (Math.Min(ev.R1 - ev.R0, existing.R1 - existing.R0) >= 16 &&
@@ -88,7 +82,7 @@ public static partial class ChannelAllocator
                     if (exTrem && !evTrem)
                     {
                         existing.Trk = ev.Trk;
-                        existing.Extra["is_trem_pad"] = false;
+                        existing.IsTremPad = false;
                     }
                     existing.R1 = Math.Max(existing.R1, ev.R1);
                     bool evHigherVoice = !isP && !evTrem && ev.Trk != existing.Trk &&
@@ -310,7 +304,7 @@ public static partial class ChannelAllocator
                         }
                         else
                         {
-                            bool isRolledChord = ev.Extra.ContainsKey("roll_step_frames") && grpTr.Count >= 3;
+                            bool isRolledChord = ev.RollStepFrames is not null && grpTr.Count >= 3;
                             if (numSids == 1 && octNotes.Contains(ev.Pitch) && ev.Pitch != maxP && !isRolledChord)
                                 continue;
                         }
@@ -1116,7 +1110,7 @@ public static partial class ChannelAllocator
                             for (int idxSb = 0; idxSb < evsSb.Count; idxSb++)
                             {
                                 var e = evsSb[idxSb];
-                                if (GetExtraBool(e, "is_coda_synth"))
+                                if (e.IsCodaSynth)
                                     continue;
                                 if (e.Pitch >= 55 && cleanEvents.Any(o => !ReferenceEquals(o, e) && o.Pitch < 55 && o.R0 <= e.R0 && e.R0 < o.R1))
                                 {
@@ -1141,13 +1135,13 @@ public static partial class ChannelAllocator
                         var symPadTrks = candTrks.Where(t =>
                             !symBassTrks.Contains(t) &&
                             !byT[t].Any(e => GmPrograms.Cornetts.Contains(e.Prog) || GmPrograms.Shawms.Contains(e.Prog) || GmPrograms.Flutes.Contains(e.Prog)) &&
-                            ((trkStats[t].Poly >= 0.45 && trkStats[t].AvgPitch < 66.0) || byT[t].Any(e => GetExtraBool(e, "is_trem_pad")))).ToList();
+                            ((trkStats[t].Poly >= 0.45 && trkStats[t].AvgPitch < 66.0) || byT[t].Any(e => e.IsTremPad))).ToList();
 
                         foreach (int t in symPadTrks)
                         {
                             foreach (var e in byT[t])
                             {
-                                if (GetExtraBool(e, "is_coda_synth"))
+                                if (e.IsCodaSynth)
                                     continue;
                                 e.PrefCh = symBassTrks.Count > 0 ? 1 : (e.Pitch < 50 ? 2 : 1);
                                 e.Prio = e.Pitch < 50 ? 3 : 4;
@@ -1197,7 +1191,7 @@ public static partial class ChannelAllocator
 
                         foreach (var e in topMelNotes)
                         {
-                            if (GetExtraBool(e, "is_coda_synth"))
+                            if (e.IsCodaSynth)
                                 continue;
                             int durE = e.R1 - e.R0;
                             var ovlMoving = movingMelNotes.Where(o => !ReferenceEquals(o, e) && o.Trk != e.Trk && o.R0 < e.R1 && o.R1 > e.R0).ToList();

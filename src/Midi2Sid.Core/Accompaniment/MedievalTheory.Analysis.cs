@@ -78,11 +78,8 @@ public static partial class MedievalTheory
         "tourdion", "galliard", "pavane", "rotta", "troto", "stella", "jig",
     ];
 
-    private static bool IsTruthyExtra(QuantizedEvent ev, string key) =>
-        ev.Extra.TryGetValue(key, out object? val) && val is true;
-
     private static bool IsSynthAccompany(QuantizedEvent ev) =>
-        ev.IsAccompaniment || IsTruthyExtra(ev, "is_synth_accompany");
+        ev.IsAccompaniment || ev.IsSynthAccompany;
 
     private static bool IsLockCh(QuantizedEvent ev) =>
         ev.LockCh is not null && ev.LockCh != 0;

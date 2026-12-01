@@ -119,7 +119,7 @@ public class CoreParityTests
                     MidiPath = midPath,
                     SngPath = sngMulti,
                     NumSids = numSids,
-                    SidModel = "8580",
+                    SidModel = SidChipModel.Mos8580,
                     Accompany = AccompanimentMode.On,
                     AccompanyStyle = "discantus",
                 });

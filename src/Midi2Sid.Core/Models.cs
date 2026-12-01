@@ -72,7 +72,20 @@ public sealed class QuantizedEvent
     public Dictionary<int, int> ProgVels { get; set; } = [];
     public Dictionary<int, double> ProgDyns { get; set; } = [];
     public Dictionary<int, double> ProgWeights { get; set; } = [];
-    public Dictionary<string, object?> Extra { get; set; } = [];
+    public bool FromShadow { get; set; }
+    public bool HasExplicitPan { get; set; }
+    public bool IsCodaSynth { get; set; }
+    public bool IsDrum { get; set; }
+    public bool IsLayerSecondary { get; set; }
+    public bool IsOuvert { get; set; }
+    public bool IsReverbEcho { get; set; }
+    public bool IsRingmodMod { get; set; }
+    public bool IsStrumOvertone { get; set; }
+    public bool IsSynthAccompany { get; set; }
+    public bool IsTremPad { get; set; }
+    public double? OrigDyn { get; set; }
+    public int? OrigVel { get; set; }
+    public int? RollStepFrames { get; set; }
 
     public QuantizedEvent Clone() => new()
     {
@@ -109,7 +122,20 @@ public sealed class QuantizedEvent
         ProgVels = new Dictionary<int, int>(ProgVels),
         ProgDyns = new Dictionary<int, double>(ProgDyns),
         ProgWeights = new Dictionary<int, double>(ProgWeights),
-        Extra = new Dictionary<string, object?>(Extra),
+        FromShadow = FromShadow,
+        HasExplicitPan = HasExplicitPan,
+        IsCodaSynth = IsCodaSynth,
+        IsDrum = IsDrum,
+        IsLayerSecondary = IsLayerSecondary,
+        IsOuvert = IsOuvert,
+        IsReverbEcho = IsReverbEcho,
+        IsRingmodMod = IsRingmodMod,
+        IsStrumOvertone = IsStrumOvertone,
+        IsSynthAccompany = IsSynthAccompany,
+        IsTremPad = IsTremPad,
+        OrigDyn = OrigDyn,
+        OrigVel = OrigVel,
+        RollStepFrames = RollStepFrames,
     };
 }
 
@@ -257,19 +283,38 @@ public static class OptionEnumExtensions
         string.Equals(s?.Trim(), "6581", StringComparison.Ordinal) ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
 
     public static string ToCliString(this StereoStageMode m) => m == StereoStageMode.Spectral ? "spectral" : "orchestral";
+    public static StereoStageMode ParseStereoStageMode(string? s) =>
+        string.Equals(s?.Trim(), "spectral", StringComparison.OrdinalIgnoreCase) ? StereoStageMode.Spectral : StereoStageMode.Orchestral;
+
     public static string ToCliString(this VoiceAllocationMode m) => m switch
     {
         VoiceAllocationMode.Fixed => "fixed",
         VoiceAllocationMode.Poly => "poly",
         _ => "auto",
     };
+    public static VoiceAllocationMode ParseVoiceAllocationMode(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "fixed" => VoiceAllocationMode.Fixed,
+        "poly" => VoiceAllocationMode.Poly,
+        _ => VoiceAllocationMode.Auto,
+    };
+
     public static string ToCliString(this FilterRoutingMode m) => m switch
     {
         FilterRoutingMode.Separate => "separate",
         FilterRoutingMode.All => "all",
         _ => "auto",
     };
+    public static FilterRoutingMode ParseFilterRoutingMode(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "separate" => FilterRoutingMode.Separate,
+        "all" => FilterRoutingMode.All,
+        _ => FilterRoutingMode.Auto,
+    };
+
     public static string ToCliString(this AudibilityMode m) => m == AudibilityMode.Relaxed ? "relaxed" : "conservative";
+    public static AudibilityMode ParseAudibilityMode(string? s) =>
+        string.Equals(s?.Trim(), "relaxed", StringComparison.OrdinalIgnoreCase) ? AudibilityMode.Relaxed : AudibilityMode.Conservative;
 }
 
 public sealed class ConversionOptions
@@ -286,19 +331,19 @@ public sealed class ConversionOptions
     public bool Score { get; set; }
     public bool Autotune { get; set; }
     public string? SoundFontPath { get; set; }
-    public string SidModel { get; set; } = "8580";
-    public string[]? SidModels { get; set; }
+    public SidChipModel SidModel { get; set; } = SidChipModel.Mos8580;
+    public SidChipModel[]? SidModels { get; set; }
     public int NumSids { get; set; } = 1;
     public int Sid2Address { get; set; } = 0xD420;
-    public string StereoStage { get; set; } = "orchestral";
+    public StereoStageMode StereoStage { get; set; } = StereoStageMode.Orchestral;
     public int? MaxRamBytes { get; set; }
     public bool NoMasterVol { get; set; }
     public int Multispeed { get; set; } = 1;
     public bool? Reverb { get; set; }
-    public string VoiceAlloc { get; set; } = "auto";
+    public VoiceAllocationMode VoiceAlloc { get; set; } = VoiceAllocationMode.Auto;
     public double Brightness { get; set; }
-    public string FilterRouting { get; set; } = "auto";
-    public string AudibilityMode { get; set; } = "conservative";
+    public FilterRoutingMode FilterRouting { get; set; } = FilterRoutingMode.Auto;
+    public AudibilityMode AudibilityMode { get; set; } = AudibilityMode.Conservative;
     public bool Layering { get; set; } = true;
     public int AutotuneIterations { get; set; } = 140;
     public int AutotuneSeed { get; set; } = 1364;

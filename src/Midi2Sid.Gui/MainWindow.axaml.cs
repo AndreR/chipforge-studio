@@ -380,7 +380,7 @@ public partial class MainWindow : Window
             maxRamBytes = parsedMaxRam;
         }
 
-        var sidModel = (SidModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "8580";
+        var sidModel = OptionEnumExtensions.ParseSidChipModel((SidModelCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
         var numSids = int.TryParse((NumSidsCombo.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var ns) ? ns : 1;
         var multispeed = (int)(MultispeedInput.Value ?? 1);
         var accompanyMode = AccompanyModeCombo.SelectedIndex switch

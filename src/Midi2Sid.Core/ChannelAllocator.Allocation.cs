@@ -93,7 +93,7 @@ public static partial class ChannelAllocator
             {
                 InstrumentFamily fam = SidTables.GetInstrumentFamily(ev.Progs);
                 int[] ivsArr = [.. padIvs];
-                int stepF = GetExtraInt(ev, "roll_step_frames") ?? defChordStepF;
+                int stepF = ev.RollStepFrames ?? defChordStepF;
                 string ivsKey = string.Join(",", ivsArr);
                 var ck = (ivsKey, fam, stepF);
                 chordCounter[ck] = chordCounter.TryGetValue(ck, out var cur)
@@ -163,7 +163,7 @@ public static partial class ChannelAllocator
                         if (ivs.Count >= 2)
                         {
                             int[] ivsArr = [0, .. ivs.Skip(1).OrderBy(x => x)];
-                            int? rollStep = midNew.Select(mv => GetExtraInt(mv, "roll_step_frames")).FirstOrDefault(x => x is not null);
+                            int? rollStep = midNew.Select(mv => mv.RollStepFrames).FirstOrDefault(x => x is not null);
                             int stepF = rollStep ?? defChordStepF;
                             int chordDurR = Math.Max(1, midNew.Max(mv => mv.R1) - r);
                             double availGateS = Math.Max(0.040, chordDurR * secPerRow - 0.035);
@@ -563,7 +563,7 @@ public static partial class ChannelAllocator
                     bool canPlayTruePoly = (numSids >= 2 || allowCh2) &&
                                            distinct.Count <= numCh &&
                                            remUnassigned <= freeChCnt &&
-                                           !ev.Extra.ContainsKey("roll_step_frames");
+                                           ev.RollStepFrames is null;
 
                     if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid))
                     {
@@ -1589,12 +1589,12 @@ public static partial class ChannelAllocator
             foreach (var ev in rEvs)
             {
                 if ((!evAssignedCh.TryGetValue(ev.Id, out int? ac) || ac is null) &&
-                    !GetExtraBool(ev, "is_drum") &&
+                    !ev.IsDrum &&
                     !GmPrograms.AllPercProgs.Contains(ev.Prog) &&
                     ev.Dyn >= 0.55 &&
                     ev.R1 > ev.R0 &&
                     !ev.IsChord &&
-                    !GetExtraBool(ev, "is_reverb_echo"))
+                    !ev.IsReverbEcho)
                 {
                     droppedMelEvents.Add(ev);
                 }
@@ -1763,7 +1763,7 @@ public static partial class ChannelAllocator
                 var ev0 = chActiveEv[cA][r];
                 if (ev1 is null || ev0 is null)
                     continue;
-                if (GetExtraBool(ev1, "is_drum") || GetExtraBool(ev0, "is_drum") || ev1.IsChord || GetExtraBool(ev1, "is_layer_secondary"))
+                if (ev1.IsDrum || ev0.IsDrum || ev1.IsChord || ev1.IsLayerSecondary)
                     continue;
                 int ins1 = chInstAt[cB][r] != 0 ? chInstAt[cB][r] : chRows[cB][r].Inst;
                 if (GmPrograms.PercussionTransientInsts.Contains(ins1) ||
@@ -1920,7 +1920,7 @@ public static partial class ChannelAllocator
                 if (chRows[cB][r].Note is not (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax))
                     continue;
                 var evB = chActiveEv[cB][r];
-                if (evB is null || GetExtraBool(evB, "is_drum") || evB.Pitch > 57)
+                if (evB is null || evB.IsDrum || evB.Pitch > 57)
                     continue;
                 var grpB = (secIdR, cB, SidTables.GetInstrumentFamily(evB.Progs));
                 bassTotalByGrp[grpB] = bassTotalByGrp.GetValueOrDefault(grpB) + 1;
@@ -2007,7 +2007,7 @@ public static partial class ChannelAllocator
                 if (chRows[cM][r].Note is not (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax))
                     continue;
                 var evM = chActiveEv[cM][r];
-                if (evM is null || GetExtraBool(evM, "is_drum") || evM.IsChord)
+                if (evM is null || evM.IsDrum || evM.IsChord)
                     continue;
                 var grpM = (secIdR, cM, SidTables.GetInstrumentFamily(evM.Progs));
                 muxTotalByGrp[grpM] = muxTotalByGrp.GetValueOrDefault(grpM) + 1;
@@ -2099,8 +2099,8 @@ public static partial class ChannelAllocator
                         if (oc == cM) continue;
                         var evO = chActiveEv[oc][r];
                         if (evO is not null &&
-                            !GetExtraBool(evO, "is_drum") &&
-                            !GetExtraBool(evO, "is_reverb_echo") &&
+                            !evO.IsDrum &&
+                            !evO.IsReverbEcho &&
                             !GmPrograms.AllPercProgs.Contains(evO.Prog))
                         {
                             int ivO = evO.Pitch - evM.Pitch;
@@ -2175,7 +2175,7 @@ public static partial class ChannelAllocator
             for (int r = 0; r < totalRows; r++)
             {
                 var evR = chActiveEv[c][r];
-                if (evR is not null && (GetExtraBool(evR, "is_reverb_echo") || GetExtraBool(evR, "is_ringmod_mod")))
+                if (evR is not null && (evR.IsReverbEcho || evR.IsRingmodMod))
                     evR = null;
                 if (!ReferenceEquals(evR, curEvS))
                 {

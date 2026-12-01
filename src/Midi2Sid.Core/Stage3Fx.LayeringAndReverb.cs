@@ -156,7 +156,7 @@ public static partial class Stage3Fx
         (int? Prog, int R1) ResolveRingmodEvent(int chIdx, int rowIdx)
         {
             var ev = chActiveEv[chIdx][rowIdx];
-            if (ev is not null && !GetExtraBool(ev, "is_reverb_echo") && !GetExtraBool(ev, "is_ringmod_mod"))
+            if (ev is not null && !ev.IsReverbEcho && !ev.IsRingmodMod)
             {
                 if (eligibleSilentProgs.Contains(ev.Prog))
                     return (ev.Prog, Math.Min(totalRows, ev.R1));
@@ -206,7 +206,7 @@ public static partial class Stage3Fx
                     var evPrev = chActiveEv[vIdx][kPrev];
                     byte prevNote = chRows[vIdx][kPrev].Note;
                     bool isNoteRow = prevNote >= Gt2Constants.NoteMin && prevNote <= Gt2Constants.NoteMax && !plannedModOwner.ContainsKey((vIdx, kPrev));
-                    if ((evPrev is not null && !GetExtraBool(evPrev, "is_ringmod_mod")) || isNoteRow)
+                    if ((evPrev is not null && !evPrev.IsRingmodMod) || isNoteRow)
                     {
                         int prevIns = (evPrev is not null ? chInstAt[vIdx][kPrev] : 0);
                         if (prevIns == 0) prevIns = chRows[vIdx][kPrev].Inst;
@@ -610,11 +610,7 @@ public static partial class Stage3Fx
                 R1 = noteR1,
                 Pitch = (cand.ModGtNote - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset,
                 Dyn = 0.0,
-                Extra = new Dictionary<string, object?>
-                {
-                    ["is_ringmod_mod"] = true,
-                    ["carrier_ch"] = targetCh,
-                },
+                IsRingmodMod = true,
             };
             for (int k = r; k < noteR1; k++)
                 chActiveEv[targetModV][k] = modEv;
@@ -659,10 +655,10 @@ public static partial class Stage3Fx
                     continue;
                 var ev = chActiveEv[ch][r];
                 if (ev is null ||
-                    GetExtraBool(ev, "is_drum") ||
-                    GetExtraBool(ev, "is_reverb_echo") ||
-                    GetExtraBool(ev, "is_ringmod_mod") ||
-                    GetExtraBool(ev, "is_layer_secondary"))
+                    ev.IsDrum ||
+                    ev.IsReverbEcho ||
+                    ev.IsRingmodMod ||
+                    ev.IsLayerSecondary)
                     continue;
 
                 int r1 = Math.Min(totalRows, Math.Max(r + 1, ev.R1));
@@ -761,7 +757,7 @@ public static partial class Stage3Fx
                     Dyn = cDyn,
                     Prog = ev.Prog,
                     Progs = [.. ev.Progs],
-                    Extra = new Dictionary<string, object?> { ["is_layer_secondary"] = true },
+                    IsLayerSecondary = true,
                 };
                 for (int k = r; k < r1; k++)
                 {
@@ -914,8 +910,8 @@ public static partial class Stage3Fx
 
             var ev0 = chActiveEv[lCh][r];
             if (ev0 is null ||
-                GetExtraBool(ev0, "is_drum") ||
-                GetExtraBool(ev0, "is_layer_secondary") ||
+                ev0.IsDrum ||
+                ev0.IsLayerSecondary ||
                 GmPrograms.AllPercProgs.Contains(ev0.Prog) ||
                 ev0.Dyn < 0.45)
                 continue;
@@ -958,7 +954,7 @@ public static partial class Stage3Fx
                         if (ocH == ec)
                             continue;
                         var evH = chActiveEv[ocH][k];
-                        if (evH is not null && !GetExtraBool(evH, "is_drum"))
+                        if (evH is not null && !evH.IsDrum)
                         {
                             int ivH = Math.Abs(evH.Pitch - ev0.Pitch) % 12;
                             if (ivH is 1 or 6 or 11)
@@ -1001,7 +997,7 @@ public static partial class Stage3Fx
                         Pitch = ev0.Pitch,
                         Dyn = ev0.Dyn * 0.45,
                         Progs = [.. ev0.Progs],
-                        Extra = new Dictionary<string, object?> { ["is_reverb_echo"] = true },
+                        IsReverbEcho = true,
                     };
                     for (int ke = echoR0; ke < echoR0 + echoLen - 1; ke++)
                         chActiveEv[ec][ke] = echoEv;

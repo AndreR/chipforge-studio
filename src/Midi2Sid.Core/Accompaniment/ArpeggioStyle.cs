@@ -129,8 +129,8 @@ public sealed class ArpeggioStyle : IAccompanimentStyle
                 PrefCh = 2,
                 LockCh = 1,
                 IsAccompaniment = true,
+                IsSynthAccompany = true,
             };
-            bassEv.Extra["is_synth_accompany"] = true;
             resultEvents.Add(bassEv);
 
             int p0 = 48 + scalePcs[rootIdx];
@@ -166,8 +166,8 @@ public sealed class ArpeggioStyle : IAccompanimentStyle
                     LockCh = 1,
                     IsAccompaniment = true,
                     NoTie = true,
+                    IsSynthAccompany = true,
                 };
-                arpEv.Extra["is_synth_accompany"] = true;
                 resultEvents.Add(arpEv);
                 stepIdx++;
             }

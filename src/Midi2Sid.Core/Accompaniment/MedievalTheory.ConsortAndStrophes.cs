@@ -100,9 +100,9 @@ public static partial class MedievalTheory
                 LockCh = 1,
                 Pan = pan,
                 IsAccompaniment = true,
+                IsSynthAccompany = true,
+                HasExplicitPan = true,
             };
-            ev.Extra["is_synth_accompany"] = true;
-            ev.Extra["has_explicit_pan"] = true;
             return ev;
         }
 
@@ -742,7 +742,7 @@ public static partial class MedievalTheory
         int numStrophes = totalRows <= 330 ? 3 : 2;
         bool hasSynthContra = melEvs.Any(e => IsSynthAccompany(e) && e.Trk == 98);
         bool hasAnyBass = melEvs.Any(e => e.PrefCh == 2 || e.Trk == 99);
-        var ouvertBars = melEvs.Where(e => IsTruthyExtra(e, "is_ouvert")).Select(e => e.R0).ToHashSet();
+        var ouvertBars = melEvs.Where(e => e.IsOuvert).Select(e => e.R0).ToHashSet();
 
         var nextLeadEv = new Dictionary<(int Trk, int R0, int Pitch), QuantizedEvent>();
         for (int li = 0; li < leadSorted.Count - 1; li++)
@@ -833,7 +833,7 @@ public static partial class MedievalTheory
                     ne.Dyn = Math.Min(1.0, Math.Max(0.85, ev.Dyn * 1.06));
                 }
 
-                if (IsTruthyExtra(ev, "is_strum_overtone") && SidTables.GetInstrumentFamily(ne.Progs) != InstrumentFamily.Pluck)
+                if (ev.IsStrumOvertone && SidTables.GetInstrumentFamily(ne.Progs) != InstrumentFamily.Pluck)
                     continue;
 
                 int durR = ne.R1 - ne.R0;

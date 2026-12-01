@@ -367,8 +367,8 @@ public static partial class MedievalTheory
                 PrefCh = prefCh,
                 LockCh = lockCh ? 1 : null,
                 IsAccompaniment = true,
+                IsSynthAccompany = true,
             };
-            ev.Extra["is_synth_accompany"] = true;
             return ev;
         }
 
@@ -628,7 +628,7 @@ public static partial class MedievalTheory
 
                     var evCa = MakeSynthEv(sR, eR, bestP, 75, useProg, 0.74, 5, synthTrk, synthPrefCh);
                     if (isOuvertBar)
-                        evCa.Extra["is_ouvert"] = true;
+                        evCa.IsOuvert = true;
                     newEvents.Add(evCa);
                 }
 
@@ -745,7 +745,7 @@ public static partial class MedievalTheory
                     barBassSpans.Add((r0T, r1T, pT));
                     var evT = MakeSynthEv(r0T, r1T, pT, velT, bassProg, dynT, 4, 99, 2);
                     if (tagOuvert)
-                        evT.Extra["is_ouvert"] = true;
+                        evT.IsOuvert = true;
                     newEvents.Add(evT);
                 }
 
@@ -1026,7 +1026,7 @@ public static partial class MedievalTheory
                     prevBeatBp = curBpRes;
                     var evU = MakeSynthEv(resSR, resER, cpU, 78, curContraProg, 0.76, 6, 98, 1);
                     if (isOuvUlt)
-                        evU.Extra["is_ouvert"] = true;
+                        evU.IsOuvert = true;
                     newEvents.Add(evU);
 
                     if (!isOuvUlt
@@ -1038,7 +1038,7 @@ public static partial class MedievalTheory
                         if (scaleSet.Contains(MusicMath.Mod(cpU + 7, 12)) && cpU + 7 <= mpRes - 2)
                         {
                             var evOver = MakeSynthEv(resSR, resER, cpU + 7, 75, curContraProg, 0.73, 6, 98, 1);
-                            evOver.Extra["is_strum_overtone"] = true;
+                            evOver.IsStrumOvertone = true;
                             newEvents.Add(evOver);
                         }
                     }
@@ -1473,7 +1473,7 @@ public static partial class MedievalTheory
                             && basOk)
                         {
                             var evOver = MakeSynthEv(sR, eR, cpHi, 73, curContraProg, 0.71, 6, 98, 1);
-                            evOver.Extra["is_strum_overtone"] = true;
+                            evOver.IsStrumOvertone = true;
                             newEvents.Add(evOver);
                             break;
                         }
@@ -1505,8 +1505,8 @@ public static partial class MedievalTheory
                     merged99[^1].R1 = Math.Max(merged99[^1].R1, e.R1);
                     merged99[^1].Vel = Math.Max(merged99[^1].Vel, e.Vel);
                     merged99[^1].Dyn = Math.Max(merged99[^1].Dyn, e.Dyn);
-                    if (IsTruthyExtra(e, "is_ouvert"))
-                        merged99[^1].Extra["is_ouvert"] = true;
+                    if (e.IsOuvert)
+                        merged99[^1].IsOuvert = true;
                 }
                 else
                 {
