@@ -962,6 +962,121 @@ impl ExternalFilterFp {
 }
 
 // ============================================================================
+// 4th-Order Butterworth Anti-Aliasing Low-Pass Decimator (Stage 2 at 4 * sr)
+// ============================================================================
+
+#[derive(Clone, Debug)]
+pub struct BiquadDf2T {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadDf2T {
+    pub fn lowpass(fc_hz: f64, fs_hz: f64, q: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * fc_hz / fs_hz;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 - cos_w0) * 0.5) / a0;
+        let b1 = (1.0 - cos_w0) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+        Self {
+            b0: b0 as f32,
+            b1: b1 as f32,
+            b2: b2 as f32,
+            a1: a1 as f32,
+            a2: a2 as f32,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ButterworthLp4 {
+    s1: BiquadDf2T,
+    s2: BiquadDf2T,
+}
+
+impl ButterworthLp4 {
+    pub const Q1: f64 = 0.54119610;
+    pub const Q2: f64 = 1.30656296;
+
+    pub fn new(fc_hz: f64, fs_hz: f64) -> Self {
+        let fc = fc_hz.clamp(20.0, fs_hz * 0.48);
+        Self {
+            s1: BiquadDf2T::lowpass(fc, fs_hz, Self::Q1),
+            s2: BiquadDf2T::lowpass(fc, fs_hz, Self::Q2),
+        }
+    }
+
+    pub fn for_decimation_4x(target_sr: u32) -> Self {
+        let sr = target_sr.max(8000) as f64;
+        let fc = (0.43 * sr).min(18_500.0);
+        let fs = 4.0 * sr;
+        Self::new(fc, fs)
+    }
+
+    pub fn for_decimation_2x(target_sr: u32) -> Self {
+        let sr = target_sr.max(8000) as f64;
+        let fc = (0.43 * sr).min(18_500.0);
+        let fs = 2.0 * sr;
+        Self::new(fc, fs)
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.s1.reset();
+        self.s2.reset();
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y1 = self.s1.process(x);
+        self.s2.process(y1)
+    }
+}
+
+/// Downsamples a waveform by exact integer factor 2x using a 4th-order Butterworth LP at `0.43 * (src_sr / 2)`.
+pub fn downsample_2x_butterworth(wav: &[f32], src_sr: u32) -> Vec<f32> {
+    if wav.len() < 2 {
+        return wav.to_vec();
+    }
+    let half_sr = (src_sr / 2).max(8000);
+    let mut lp = ButterworthLp4::for_decimation_2x(half_sr);
+    let mut out = Vec::with_capacity(wav.len() / 2);
+    for (i, &x) in wav.iter().enumerate() {
+        let y = lp.process(x);
+        if (i & 1) == 1 {
+            out.push(y);
+        }
+    }
+    out
+}
+
+// ============================================================================
 // Single-Voice Cycle-Accurate reSID-fp Synthesizer (with optional modulator voice
 // for Sync/Ringmod + exact FilterFp + ExternalFilterFp + anti-aliased decimation)
 // ============================================================================
@@ -978,11 +1093,20 @@ pub struct SidFpSingleVoice {
     filter_cycle_gate: u8,
     cycle_accum: f64,
     cycles_per_sample: f64,
+    cycles_per_sample_4x: f64,
+    pub aa_decimation: bool,
+    aa_filter: ButterworthLp4,
+    sample_rate: u32,
 }
 
 impl SidFpSingleVoice {
     pub fn new(is_6581: bool, sample_rate: u32) -> Self {
-        let sr = sample_rate.max(8000) as f64;
+        Self::new_ex(is_6581, sample_rate, false)
+    }
+
+    pub fn new_ex(is_6581: bool, sample_rate: u32, aa_decimation: bool) -> Self {
+        let sr_u32 = sample_rate.max(8000);
+        let sr = sr_u32 as f64;
         let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
         let voice_dc = chip_tables(is_6581).voice_dc;
         let mut extfilt = ExternalFilterFp::new(fclk);
@@ -999,12 +1123,27 @@ impl SidFpSingleVoice {
             filter_cycle_gate: 0,
             cycle_accum: 0.0,
             cycles_per_sample: PAL_CLOCK_HZ / sr,
+            cycles_per_sample_4x: PAL_CLOCK_HZ / (4.0 * sr),
+            aa_decimation,
+            aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
+            sample_rate: sr_u32,
         }
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
-        let sr = sample_rate.max(8000) as f64;
+        let sr_u32 = sample_rate.max(8000);
+        let sr = sr_u32 as f64;
+        self.sample_rate = sr_u32;
         self.cycles_per_sample = PAL_CLOCK_HZ / sr;
+        self.cycles_per_sample_4x = PAL_CLOCK_HZ / (4.0 * sr);
+        self.aa_filter = ButterworthLp4::for_decimation_4x(sr_u32);
+    }
+
+    pub fn set_aa_decimation(&mut self, enabled: bool) {
+        if self.aa_decimation != enabled {
+            self.aa_decimation = enabled;
+            self.aa_filter.reset();
+        }
     }
 
     pub fn reset(&mut self) {
@@ -1016,6 +1155,7 @@ impl SidFpSingleVoice {
         self.last_voice_sample = self.voice_dc;
         self.filter_cycle_gate = 0;
         self.cycle_accum = 0.0;
+        self.aa_filter.reset();
     }
 
     #[inline]
@@ -1024,13 +1164,9 @@ impl SidFpSingleVoice {
         self.env.write_control_reg(ctrl);
     }
 
-    /// Render one PCM sample by clocking the SID chip for the exact fractional number
-    /// of 985,248.4 Hz PAL cycles and boxcar-averaging the half-rate (492.6 kHz)
-    /// output of `FilterFp -> ExternalFilterFp`.
-    /// Returns normalized sample in roughly `[-1.0, +1.0]` for a single voice.
     #[inline]
-    pub fn render_sample(&mut self, use_mod: bool) -> f32 {
-        self.cycle_accum += self.cycles_per_sample;
+    fn clock_boxcar_step(&mut self, use_mod: bool, cycles_step: f64) -> f32 {
+        self.cycle_accum += cycles_step;
         let n_cycles = self.cycle_accum as u32;
         self.cycle_accum -= n_cycles as f64;
 
@@ -1068,11 +1204,27 @@ impl SidFpSingleVoice {
         }
     }
 
-    /// Render one dry (pre-filter, no DC offset) PCM sample in `[-1.0, +1.0]`
-    /// by clocking oscillator + envelope at exact 985,248.4 Hz and boxcar-averaging.
+    /// Render one PCM sample by clocking the SID chip for the exact fractional number
+    /// of 985,248.4 Hz PAL cycles and decimating (boxcar by default, or 2-stage 4x
+    /// boxcar + 4th-order Butterworth LP when `aa_decimation` is enabled).
+    /// Returns normalized sample in roughly `[-1.0, +1.0]` for a single voice.
     #[inline]
-    pub fn render_sample_dry(&mut self, use_mod: bool) -> (f32, f32) {
-        self.cycle_accum += self.cycles_per_sample;
+    pub fn render_sample(&mut self, use_mod: bool) -> f32 {
+        if !self.aa_decimation {
+            return self.clock_boxcar_step(use_mod, self.cycles_per_sample);
+        }
+        let mut out = 0.0f32;
+        for sub in 0..4 {
+            let s = self.clock_boxcar_step(use_mod, self.cycles_per_sample_4x);
+            out = self.aa_filter.process(s);
+            let _ = sub;
+        }
+        out
+    }
+
+    #[inline]
+    fn clock_boxcar_dry_step(&mut self, use_mod: bool, cycles_step: f64) -> (f32, f32) {
+        self.cycle_accum += cycles_step;
         let n_cycles = self.cycle_accum as u32;
         self.cycle_accum -= n_cycles as f64;
 
@@ -1102,6 +1254,25 @@ impl SidFpSingleVoice {
             0.0
         };
         (sample, env_peak / 255.0)
+    }
+
+    /// Render one dry (pre-filter, no DC offset) PCM sample in `[-1.0, +1.0]`
+    /// by clocking oscillator + envelope at exact 985,248.4 Hz.
+    #[inline]
+    pub fn render_sample_dry(&mut self, use_mod: bool) -> (f32, f32) {
+        if !self.aa_decimation {
+            return self.clock_boxcar_dry_step(use_mod, self.cycles_per_sample);
+        }
+        let mut out = 0.0f32;
+        let mut peak = 0.0f32;
+        for _ in 0..4 {
+            let (s, ep) = self.clock_boxcar_dry_step(use_mod, self.cycles_per_sample_4x);
+            if ep > peak {
+                peak = ep;
+            }
+            out = self.aa_filter.process(s);
+        }
+        (out, peak)
     }
 }
 

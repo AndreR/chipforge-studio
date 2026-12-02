@@ -188,20 +188,36 @@ public class NativeDspTests
     [Fact]
     public unsafe void SearchOptions_LayoutAndEffortPresets_MatchPhase3Spec()
     {
-        Assert.Equal(20, sizeof(NativeSearchOptions));
+        Assert.Equal(24, sizeof(NativeSearchOptions));
 
         var fast = SearchOptionsPresets.Fast();
+        Assert.Equal((uint)24, fast.Options.StructSize);
+        Assert.Equal((uint)22050, fast.SampleRateHint);
         Assert.Equal((byte)0, fast.Options.EnableOnsetAlign);
         Assert.Equal((byte)0, fast.Options.EnableAnalyticalSeeds);
         Assert.Equal((byte)0, fast.Options.EnableCoordPolish);
+        Assert.Equal((byte)0, fast.Options.EnableAaDecimation);
+        Assert.Equal((byte)0, fast.Options.Enable48kPolish);
 
-        foreach (var eff in new[] { AutotuneEffort.Normal, AutotuneEffort.Thorough, AutotuneEffort.Exhaustive })
+        var normal = SearchOptionsPresets.Normal();
+        Assert.Equal((uint)24, normal.Options.StructSize);
+        Assert.Equal((uint)22050, normal.SampleRateHint);
+        Assert.Equal((byte)1, normal.Options.EnableOnsetAlign);
+        Assert.Equal((byte)1, normal.Options.EnableAnalyticalSeeds);
+        Assert.Equal((byte)1, normal.Options.EnableCoordPolish);
+        Assert.Equal((byte)1, normal.Options.EnableAaDecimation);
+        Assert.Equal((byte)0, normal.Options.Enable48kPolish);
+
+        foreach (var eff in new[] { AutotuneEffort.Thorough, AutotuneEffort.Exhaustive })
         {
             var cfg = SearchOptionsPresets.Get(eff);
-            Assert.Equal((uint)20, cfg.Options.StructSize);
+            Assert.Equal((uint)24, cfg.Options.StructSize);
+            Assert.Equal((uint)48000, cfg.SampleRateHint);
             Assert.Equal((byte)1, cfg.Options.EnableOnsetAlign);
             Assert.Equal((byte)1, cfg.Options.EnableAnalyticalSeeds);
             Assert.Equal((byte)1, cfg.Options.EnableCoordPolish);
+            Assert.Equal((byte)1, cfg.Options.EnableAaDecimation);
+            Assert.Equal((byte)1, cfg.Options.Enable48kPolish);
         }
     }
 }

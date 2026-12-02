@@ -37,6 +37,11 @@ pub struct SearchOptions {
     pub enable_onset_align: u8,
     pub enable_analytical_seeds: u8,
     pub enable_coord_polish: u8,
+    pub enable_aa_decimation: u8,
+    pub enable_48k_polish: u8,
+    pub _pad0: u8,
+    pub _pad1: u8,
+    pub _pad2: u8,
 }
 
 impl Default for SearchOptions {
@@ -58,6 +63,11 @@ impl Default for SearchOptions {
             enable_onset_align: 0,
             enable_analytical_seeds: 0,
             enable_coord_polish: 0,
+            enable_aa_decimation: 0,
+            enable_48k_polish: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         }
     }
 }
@@ -1259,10 +1269,33 @@ pub fn eval_single_genome(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
 ) -> f32 {
+    eval_single_genome_ex(
+        genome,
+        samples,
+        ref_feats,
+        section_filter,
+        voices_mode,
+        brightness,
+        renderer,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn eval_single_genome_ex(
+    genome: &SidGenome,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decimation: bool,
+) -> f32 {
     let mut cand_feats = Vec::with_capacity(samples.len());
     let mut dyns = Vec::with_capacity(samples.len());
     for s in samples {
-        let (wav_c, env_peak) = renderer.synthesize_genome(
+        let (wav_c, env_peak) = renderer.synthesize_genome_ex(
             genome,
             s.midi_pitch,
             s.gate_sec as f64,
@@ -1270,6 +1303,7 @@ pub fn eval_single_genome(
             voices_mode,
             section_filter,
             true,
+            aa_decimation,
         );
         cand_feats.push(compute_audio_features(
             &wav_c,
@@ -1295,6 +1329,7 @@ fn eval_population_cached(
     multispeed: i32,
     brightness: f32,
     renderer: &FastGt2SidRenderer,
+    aa_decimation: bool,
 ) -> (SidGenome, f32) {
     let mut keys: Vec<GenomeCacheKey> = Vec::with_capacity(cands.len());
     let mut uncached: Vec<(GenomeCacheKey, SidGenome)> = Vec::new();
@@ -1312,7 +1347,7 @@ fn eval_population_cached(
         let evaluated: Vec<(GenomeCacheKey, f32)> = uncached
             .into_par_iter()
             .map(|(ck, g)| {
-                let v = eval_single_genome(
+                let v = eval_single_genome_ex(
                     &g,
                     samples,
                     ref_feats,
@@ -1320,6 +1355,7 @@ fn eval_population_cached(
                     voices_mode,
                     brightness,
                     renderer,
+                    aa_decimation,
                 );
                 (ck, v)
             })
@@ -1344,6 +1380,36 @@ fn eval_population_cached(
     (best_g, best_l)
 }
 
+#[inline]
+fn record_top_candidate(
+    top: &mut Vec<(f32, SidGenome)>,
+    loss: f32,
+    genome: SidGenome,
+    cap: usize,
+    voices_mode: i32,
+    multispeed: i32,
+) {
+    let key = genome_cache_key(&genome, voices_mode, multispeed);
+    if let Some(pos) = top
+        .iter()
+        .position(|(_, g)| genome_cache_key(g, voices_mode, multispeed) == key)
+    {
+        if loss < top[pos].0 {
+            top[pos] = (loss, genome);
+        }
+    } else if top.len() < cap {
+        top.push((loss, genome));
+    } else if let Some((max_i, &(max_l, _))) = top
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+    {
+        if loss < max_l {
+            top[max_i] = (loss, genome);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sa_restart(
     r_seed_loss: f32,
@@ -1364,6 +1430,8 @@ fn run_sa_restart(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    aa_decimation: bool,
+    mut top_local: Option<&mut Vec<(f32, SidGenome)>>,
 ) -> (f32, SidGenome) {
     let mut cur_genome = r_seed;
     let mut cur_loss = r_seed_loss;
@@ -1371,6 +1439,9 @@ fn run_sa_restart(
     let mut plateau_best_loss = cur_loss;
     let mut restart_best_genome = cur_genome;
     let mut no_improve = 0usize;
+    if let Some(ref mut top) = top_local {
+        record_top_candidate(top, cur_loss, cur_genome, 6, voices_mode, multispeed);
+    }
 
     for step_i in 0..steps_per_restart {
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
@@ -1384,7 +1455,7 @@ fn run_sa_restart(
             let l = if let Some(&v) = eval_cache.get(&ck) {
                 v
             } else {
-                let v = eval_single_genome(
+                let v = eval_single_genome_ex(
                     &cand,
                     samples,
                     ref_feats,
@@ -1392,6 +1463,7 @@ fn run_sa_restart(
                     voices_mode,
                     brightness,
                     renderer,
+                    aa_decimation,
                 );
                 eval_cache.insert(ck.clone(), v);
                 if let Some(ref mut log) = new_entries {
@@ -1421,8 +1493,13 @@ fn run_sa_restart(
                 multispeed,
                 brightness,
                 renderer,
+                aa_decimation,
             )
         };
+
+        if let Some(ref mut top) = top_local {
+            record_top_candidate(top, loss, cand_genome, 6, voices_mode, multispeed);
+        }
 
         if loss < restart_best_loss {
             restart_best_loss = loss;
@@ -1489,10 +1566,53 @@ pub fn optimize_instrument_sa_ex(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> (f32, f32, SidGenome) {
+    let (init_l, best_l, best_g, _) = optimize_instrument_sa_top_k(
+        samples,
+        ref_feats,
+        seed_genome,
+        section_filter,
+        iterations,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+        1,
+    );
+    (init_l, best_l, best_g)
+}
+
+fn genome_bytes_tiebreak(g: &SidGenome) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(
+            g as *const SidGenome as *const u8,
+            std::mem::size_of::<SidGenome>(),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_instrument_sa_top_k(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genome: &SidGenome,
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    top_k: usize,
+) -> (f32, f32, SidGenome, Vec<SidGenome>) {
+    let aa_decimation = opts.enable_aa_decimation != 0;
+    let collect_top_k = top_k > 1;
     let mut rng = SmallRng::seed_from_u64(task_seed);
     let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
 
-    let init_loss = eval_single_genome(
+    let init_loss = eval_single_genome_ex(
         seed_genome,
         samples,
         ref_feats,
@@ -1500,6 +1620,7 @@ pub fn optimize_instrument_sa_ex(
         voices_mode,
         brightness,
         renderer,
+        aa_decimation,
     );
     eval_cache.insert(genome_cache_key(seed_genome, voices_mode, multispeed), init_loss);
 
@@ -1546,7 +1667,7 @@ pub fn optimize_instrument_sa_ex(
     let sweep_losses: Vec<f32> = sweep_candidates[1..]
         .par_iter()
         .map(|cand| {
-            eval_single_genome(
+            eval_single_genome_ex(
                 cand,
                 samples,
                 ref_feats,
@@ -1554,6 +1675,7 @@ pub fn optimize_instrument_sa_ex(
                 voices_mode,
                 brightness,
                 renderer,
+                aa_decimation,
             )
         })
         .collect();
@@ -1595,9 +1717,16 @@ pub fn optimize_instrument_sa_ex(
         0.0
     };
 
+    let mut cand_pool: Vec<(f32, SidGenome)> = Vec::new();
+    if collect_top_k {
+        for &(sl, _, sg) in scored_seeds.iter().take(top_k) {
+            cand_pool.push((sl, sg));
+        }
+    }
+
     if opts.parallel_restarts != 0 {
         let base_cache = &eval_cache;
-        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>)> = (0..n_restarts)
+        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> = (0..n_restarts)
             .into_par_iter()
             .map(|r_i| {
                 let (r_loss, _, r_seed) = scored_seeds[r_i];
@@ -1606,6 +1735,7 @@ pub fn optimize_instrument_sa_ex(
                 let mut r_rng = SmallRng::seed_from_u64(
                     task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
                 );
+                let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
                 let (best_l, best_g) = run_sa_restart(
                     r_loss,
                     r_seed,
@@ -1625,15 +1755,21 @@ pub fn optimize_instrument_sa_ex(
                     brightness,
                     renderer,
                     opts,
+                    aa_decimation,
+                    top_local.as_mut(),
                 );
-                (best_l, r_i, best_g, new_entries)
+                (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
             })
             .collect();
 
         // Merge deterministically by (loss, restart index)
-        for (best_l, _r_i, best_g, new_entries) in restart_results {
+        for (best_l, _r_i, best_g, new_entries, top_local) in restart_results {
             for (ck, v) in new_entries {
                 eval_cache.insert(ck, v);
+            }
+            if collect_top_k {
+                cand_pool.push((best_l, best_g));
+                cand_pool.extend(top_local);
             }
             if best_l < global_best_loss {
                 global_best_loss = best_l;
@@ -1643,6 +1779,7 @@ pub fn optimize_instrument_sa_ex(
     } else {
         for r_i in 0..n_restarts {
             let (r_loss, _, r_seed) = scored_seeds[r_i];
+            let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
             let (best_l, best_g) = run_sa_restart(
                 r_loss,
                 r_seed,
@@ -1662,7 +1799,15 @@ pub fn optimize_instrument_sa_ex(
                 brightness,
                 renderer,
                 opts,
+                aa_decimation,
+                top_local.as_mut(),
             );
+            if collect_top_k {
+                cand_pool.push((best_l, best_g));
+                if let Some(tl) = top_local {
+                    cand_pool.extend(tl);
+                }
+            }
             if best_l < global_best_loss {
                 global_best_loss = best_l;
                 global_best_genome = best_g;
@@ -1684,7 +1829,7 @@ pub fn optimize_instrument_sa_ex(
             let l = if let Some(&v) = eval_cache.get(&ck) {
                 v
             } else {
-                let v = eval_single_genome(
+                let v = eval_single_genome_ex(
                     &cand,
                     samples,
                     ref_feats,
@@ -1692,6 +1837,7 @@ pub fn optimize_instrument_sa_ex(
                     voices_mode,
                     brightness,
                     renderer,
+                    aa_decimation,
                 );
                 eval_cache.insert(ck, v);
                 v
@@ -1719,8 +1865,12 @@ pub fn optimize_instrument_sa_ex(
                 multispeed,
                 brightness,
                 renderer,
+                aa_decimation,
             )
         };
+        if collect_top_k {
+            cand_pool.push((loss, cand_genome));
+        }
         if loss < global_best_loss {
             global_best_loss = loss;
             global_best_genome = cand_genome;
@@ -1746,6 +1896,7 @@ pub fn optimize_instrument_sa_ex(
             brightness,
             renderer,
             opts,
+            aa_decimation,
         );
         if coord_l < global_best_loss {
             global_best_loss = coord_l;
@@ -1753,7 +1904,31 @@ pub fn optimize_instrument_sa_ex(
         }
     }
 
-    (init_loss, global_best_loss, global_best_genome)
+    if !collect_top_k {
+        return (init_loss, global_best_loss, global_best_genome, Vec::new());
+    }
+
+    cand_pool.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| genome_bytes_tiebreak(&a.1).cmp(genome_bytes_tiebreak(&b.1)))
+    });
+    let mut top_unique = Vec::with_capacity(top_k);
+    let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
+    // Always include the final winner first
+    if seen_top.insert(genome_cache_key(&global_best_genome, voices_mode, multispeed)) {
+        top_unique.push(global_best_genome);
+    }
+    for (_, g) in cand_pool {
+        if top_unique.len() >= top_k {
+            break;
+        }
+        let k = genome_cache_key(&g, voices_mode, multispeed);
+        if seen_top.insert(k) {
+            top_unique.push(g);
+        }
+    }
+
+    (init_loss, global_best_loss, global_best_genome, top_unique)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1769,6 +1944,7 @@ fn coordinate_descent_polish(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    aa_decimation: bool,
 ) -> (f32, SidGenome) {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
@@ -1790,6 +1966,7 @@ fn coordinate_descent_polish(
             multispeed,
             brightness,
             renderer,
+            aa_decimation,
         );
         if cl < *cur_loss {
             *cur_loss = cl;
@@ -1991,6 +2168,149 @@ fn coordinate_descent_polish(
                 })
                 .collect();
             eval_axis(vc_cands, &mut best, &mut best_loss);
+        }
+    }
+
+    (best_loss, best)
+}
+
+/// Focused 1-pass coordinate-descent polish at full rate (48 kHz) over base waveform `wt_w0`,
+/// `ad`, `sr`, and `pt_init` [64, 16, 4].
+#[allow(clippy::too_many_arguments)]
+pub fn focused_48k_coord_polish(
+    init_genome: SidGenome,
+    init_loss: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, SidGenome) {
+    let ms = multispeed.max(0);
+    let aa_decimation = opts.enable_aa_decimation != 0;
+    let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+    eval_cache.insert(genome_cache_key(&init_genome, voices_mode, multispeed), init_loss);
+    let mut best = init_genome;
+    let mut best_loss = init_loss;
+
+    let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
+        if cands.is_empty() {
+            return false;
+        }
+        let (cg, cl) = eval_population_cached(
+            &cands,
+            &mut eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+        );
+        if cl < *cur_loss {
+            *cur_loss = cl;
+            *cur_best = cg;
+            true
+        } else {
+            false
+        }
+    };
+
+    let finalize_adsr = |c: &mut SidGenome| {
+        enforce_nohr_noise_invariant(c, ms);
+        if opts.enable_cmd_setad_setsr != 0 {
+            clamp_cmd_setsr_invariant(c);
+        }
+    };
+
+    // 1. Base / single-row waveform (wt_w0)
+    let wt_len = (best.wt_len as usize).min(16);
+    let base_idx = if wt_len <= 1 {
+        Some(0usize)
+    } else {
+        (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
+    };
+    if let Some(bi) = base_idx {
+        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+        let w_cands: Vec<SidGenome> = wave_pool
+            .iter()
+            .map(|&w| {
+                let mut c = best;
+                if c.wt_len == 0 {
+                    c.wt_len = 1;
+                    c.wt_loop = -1;
+                    c.wt_note[0] = 0x00;
+                }
+                c.wt_wave[bi] = w;
+                sanitize_pulsetable(&mut c);
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        eval_axis(w_cands, &mut best, &mut best_loss);
+    }
+
+    // 2. Attack A (0..=11) & Decay D (0..=15)
+    let a_cands: Vec<SidGenome> = (0u8..=11u8)
+        .map(|a| {
+            let mut c = best;
+            c.ad = (a << 4) | (c.ad & 0x0F);
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(a_cands, &mut best, &mut best_loss);
+
+    let d_cands: Vec<SidGenome> = (0u8..=15u8)
+        .map(|d| {
+            let mut c = best;
+            c.ad = (c.ad & 0xF0) | d;
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(d_cands, &mut best, &mut best_loss);
+
+    // 3. Sustain S (0..=15) & Release R (0..=15)
+    let s_cands: Vec<SidGenome> = (0u8..=15u8)
+        .map(|s| {
+            let mut c = best;
+            c.sr = (s << 4) | (c.sr & 0x0F);
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(s_cands, &mut best, &mut best_loss);
+
+    let r_cands: Vec<SidGenome> = (0u8..=15u8)
+        .map(|r| {
+            let mut c = best;
+            c.sr = (c.sr & 0xF0) | r;
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(r_cands, &mut best, &mut best_loss);
+
+    // 4. Pulse width pt_init (coarse-to-fine 64 / 16 / 4)
+    if genome_uses_pulse(&best) {
+        for step in [64i32, 16, 4] {
+            let pw_cands: Vec<SidGenome> = [-3i32, -2, -1, 1, 2, 3]
+                .iter()
+                .map(|&k| {
+                    let mut c = best;
+                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0180, 0x08C0) as u16;
+                    sanitize_pulsetable(&mut c);
+                    c
+                })
+                .collect();
+            eval_axis(pw_cands, &mut best, &mut best_loss);
         }
     }
 

@@ -14,12 +14,15 @@ use audio_player::{
 };
 
 use autotune::{
-    eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa,
-    optimize_instrument_sa_ex, refine_legato_retrigger, trim_preroll_silence, NoteSample,
+    eval_filter_grid_parallel, eval_single_genome_ex,
+    focused_48k_coord_polish, optimize_instrument_sa, optimize_instrument_sa_ex,
+    optimize_instrument_sa_top_k, refine_legato_retrigger, trim_preroll_silence, NoteSample,
     SearchOptions,
 };
 use drums::optimize_drum_patch;
 use loss::{compute_audio_features, AudioFeatures};
+use rayon::prelude::*;
+use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{render_fallback_probe, render_sf2_probe};
 use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
 use std::ffi::CStr;
@@ -282,6 +285,41 @@ pub unsafe extern "C" fn midi2sid_eval_loss(
     voices_mode: i32,
     brightness: f32,
 ) -> f32 {
+    midi2sid_eval_loss_ex(
+        ref_wavs,
+        ref_lens,
+        samples,
+        num_samples,
+        genome,
+        filter,
+        sample_rate,
+        is_6581,
+        multispeed,
+        voices_mode,
+        brightness,
+        0,
+        0,
+    )
+}
+
+/// Extended version of `midi2sid_eval_loss` supporting anti-aliased decimation (`enable_aa_decimation`)
+/// and onset pre-roll alignment (`enable_onset_align`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_eval_loss_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    voices_mode: i32,
+    brightness: f32,
+    enable_aa_decimation: u8,
+    enable_onset_align: u8,
+) -> f32 {
     if ref_wavs.is_null() || ref_lens.is_null() || samples.is_null() || genome.is_null() || num_samples == 0 {
         return -1.0;
     }
@@ -296,17 +334,35 @@ pub unsafe extern "C" fn midi2sid_eval_loss(
         if wav_ptrs[i].is_null() || lens[i] == 0 {
             return -1.0;
         }
-        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let w_raw = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let (w, effective_gate) = if enable_onset_align != 0 {
+            let w_trim = trim_preroll_silence(w_raw, sample_rate);
+            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
+            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
+            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
+            (w_trim, eff_g)
+        } else {
+            (w_raw, samp_slice[i].gate_sec as f64)
+        };
         ref_feats.push(compute_audio_features(
             w,
             sample_rate,
             samp_slice[i].midi_pitch,
-            Some(samp_slice[i].gate_sec as f64),
+            Some(effective_gate),
             1.0,
         ));
     }
     let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-    eval_single_genome(g, samp_slice, &ref_feats, f_opt, voices_mode, brightness, &renderer)
+    eval_single_genome_ex(
+        g,
+        samp_slice,
+        &ref_feats,
+        f_opt,
+        voices_mode,
+        brightness,
+        &renderer,
+        enable_aa_decimation != 0,
+    )
 }
 
 /// Optimizes an instrument `SidGenome` using coarse sweep + multi-restart Simulated Annealing + polish.
@@ -436,7 +492,10 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
         if caller_sz == 0 {
             *opts
         } else {
-            let copy_len = caller_sz.min(expected_sz);
+            // Phase 3a 20-byte SearchOptions had 19 defined bytes + 1 trailing padding byte at offset 19.
+            // Clamp copy_len to 19 when caller_sz == 20 so trailing padding cannot clobber enable_aa_decimation.
+            let defined_caller_sz = if caller_sz == 20 { 19 } else { caller_sz };
+            let copy_len = defined_caller_sz.min(expected_sz);
             let mut base = SearchOptions::default();
             let dst = slice::from_raw_parts_mut(
                 &mut base as *mut SearchOptions as *mut u8,
@@ -449,7 +508,7 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
         }
     };
 
-    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    let mut trimmed_refs: Vec<(&[f32], f64)> = Vec::with_capacity(num_samples);
     for i in 0..num_samples {
         if wav_ptrs[i].is_null() || lens[i] == 0 {
             return -1;
@@ -464,29 +523,121 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
         } else {
             (w_raw, samp_slice[i].gate_sec as f64)
         };
-        ref_feats.push(compute_audio_features(
+        trimmed_refs.push((w, effective_gate));
+    }
+
+    let mut ref_feats_full: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for (i, &(w, eff_g)) in trimmed_refs.iter().enumerate() {
+        ref_feats_full.push(compute_audio_features(
             w,
             sample_rate,
             samp_slice[i].midi_pitch,
-            Some(effective_gate),
+            Some(eff_g),
             1.0,
         ));
     }
 
-    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-    let (init_l, best_l, best_g) = optimize_instrument_sa_ex(
-        samp_slice,
-        &ref_feats,
-        seed_g,
-        f_opt,
-        iterations as usize,
-        task_seed,
-        voices_mode,
-        multispeed,
-        brightness,
-        &renderer,
-        &search_opts,
-    );
+    let (init_l, best_l, best_g) = if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let half_sr = (sample_rate / 2).max(8000);
+        let aa_decim = search_opts.enable_aa_decimation != 0;
+
+        let mut ref_feats_half: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+        for (i, &(w_full, eff_g)) in trimmed_refs.iter().enumerate() {
+            let w_half = downsample_2x_butterworth(w_full, sample_rate);
+            ref_feats_half.push(compute_audio_features(
+                &w_half,
+                half_sr,
+                samp_slice[i].midi_pitch,
+                Some(eff_g),
+                1.0,
+            ));
+        }
+
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+        let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+
+        let init_loss_full = eval_single_genome_ex(
+            seed_g,
+            samp_slice,
+            &ref_feats_full,
+            f_opt,
+            voices_mode,
+            brightness,
+            &renderer_full,
+            aa_decim,
+        );
+
+        let (_init_half, _best_half, _best_g_half, top_cands) = optimize_instrument_sa_top_k(
+            samp_slice,
+            &ref_feats_half,
+            seed_g,
+            f_opt,
+            iterations as usize,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_half,
+            &search_opts,
+            6,
+        );
+
+        let scored_full: Vec<(f32, usize, SidGenome)> = top_cands
+            .par_iter()
+            .enumerate()
+            .map(|(idx, &cand)| {
+                let l = eval_single_genome_ex(
+                    &cand,
+                    samp_slice,
+                    &ref_feats_full,
+                    f_opt,
+                    voices_mode,
+                    brightness,
+                    &renderer_full,
+                    aa_decim,
+                );
+                (l, idx, cand)
+            })
+            .collect();
+
+        let mut best_full_loss = init_loss_full;
+        let mut best_full_genome = *seed_g;
+        for (l, _idx, cand) in scored_full {
+            if l < best_full_loss {
+                best_full_loss = l;
+                best_full_genome = cand;
+            }
+        }
+
+        let (polished_l, polished_g) = focused_48k_coord_polish(
+            best_full_genome,
+            best_full_loss,
+            samp_slice,
+            &ref_feats_full,
+            f_opt,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_full,
+            &search_opts,
+        );
+        (init_loss_full, polished_l, polished_g)
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+        optimize_instrument_sa_ex(
+            samp_slice,
+            &ref_feats_full,
+            seed_g,
+            f_opt,
+            iterations as usize,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer,
+            &search_opts,
+        )
+    };
     *out_best_genome = best_g;
     if !out_init_loss.is_null() {
         *out_init_loss = init_l;
@@ -1306,7 +1457,7 @@ mod tests {
                 cand_feats.push(compute_audio_features(&wc, sr, p, Some(gate as f64), ep));
                 samples.push(NoteSample { midi_pitch: p, gate_sec: gate, velocity_dyn: 0.8 });
             }
-            let l = eval_single_genome(&g, &samples, &ref_feats, None, 1, 0.0, &renderer);
+            let l = crate::autotune::eval_single_genome(&g, &samples, &ref_feats, None, 1, 0.0, &renderer);
             println!(
                 "SR={sr} loss={l:.4} | cand[1] rise_ms={:.2} post_flux_rms={:.4} sust_c={:.3} hf_erb={:.3} interharm={:.4}",
                 cand_feats[1].onset_rise_ms, cand_feats[1].onset_post_flux_rms,
@@ -1517,8 +1668,29 @@ mod tests {
             sweep_counts_in_budget: u8,
             polish_pct: u8,
         }
+        #[repr(C)]
+        struct OldSearchOptions20 {
+            struct_size: u32,
+            max_wt_rows: u8,
+            allow_wt_loop: u8,
+            allow_noise_chiff_crisp: u8,
+            enable_cmd_setad_setsr: u8,
+            enable_cmd_porta: u8,
+            enable_wave_alternation: u8,
+            wildcard_pct: u8,
+            restarts: u8,
+            population: u8,
+            parallel_restarts: u8,
+            sweep_counts_in_budget: u8,
+            polish_pct: u8,
+            enable_onset_align: u8,
+            enable_analytical_seeds: u8,
+            enable_coord_polish: u8,
+            _trailing_pad_poison: u8,
+        }
         assert_eq!(std::mem::size_of::<OldSearchOptions16>(), 16);
-        assert_eq!(std::mem::size_of::<SearchOptions>(), 20);
+        assert_eq!(std::mem::size_of::<OldSearchOptions20>(), 20);
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 24);
 
         let sr = 22050u32;
         let gate = 0.70f32;
@@ -1546,15 +1718,37 @@ mod tests {
             sweep_counts_in_budget: 1,
             polish_pct: 25,
         };
+        let old_opts_20 = OldSearchOptions20 {
+            struct_size: 20,
+            max_wt_rows: 5,
+            allow_wt_loop: 0,
+            allow_noise_chiff_crisp: 0,
+            enable_cmd_setad_setsr: 0,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 0,
+            wildcard_pct: 0,
+            restarts: 3,
+            population: 1,
+            parallel_restarts: 0,
+            sweep_counts_in_budget: 1,
+            polish_pct: 25,
+            enable_onset_align: 0,
+            enable_analytical_seeds: 0,
+            enable_coord_polish: 0,
+            _trailing_pad_poison: 0xA5,
+        };
 
         let ptrs = [wav.as_ptr()];
         let lens = [wav.len()];
         let mut g_null = SidGenome::default();
         let mut g_old = SidGenome::default();
+        let mut g_old20 = SidGenome::default();
         let mut init_null = 0.0f32;
         let mut best_null = 0.0f32;
         let mut init_old = 0.0f32;
         let mut best_old = 0.0f32;
+        let mut init_old20 = 0.0f32;
+        let mut best_old20 = 0.0f32;
 
         unsafe {
             assert_eq!(
@@ -1572,9 +1766,175 @@ mod tests {
                 ),
                 0
             );
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_old20, &mut init_old20, &mut best_old20,
+                    &old_opts_20 as *const OldSearchOptions20 as *const SearchOptions
+                ),
+                0
+            );
         }
         assert_eq!(init_null.to_bits(), init_old.to_bits());
         assert_eq!(best_null.to_bits(), best_old.to_bits());
         assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_old));
+        assert_eq!(init_null.to_bits(), init_old20.to_bits());
+        assert_eq!(best_null.to_bits(), best_old20.to_bits());
+        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_old20));
+    }
+
+    #[test]
+    fn test_aa_decimation_dc_gain_and_cross_rate_hf_consistency() {
+        use crate::resid_fp::SidFpSingleVoice;
+
+        // 1. Low-frequency amplitude (DC gain = 1.0) on SidFpSingleVoice & FastGt2SidRenderer
+        let mut sid_box = SidFpSingleVoice::new_ex(false, 24000, false);
+        let mut sid_aa = SidFpSingleVoice::new_ex(false, 24000, true);
+        for s in [&mut sid_box, &mut sid_aa] {
+            s.env.write_attack_decay(0x00);
+            s.env.write_sustain_release(0xF0);
+            s.wave.write_freq(1800); // ~105 Hz
+            s.write_control(0x11);   // Triangle
+        }
+        let mut sum_box = 0.0f64;
+        let mut sum_aa = 0.0f64;
+        let n_samp = 4800usize;
+        for _ in 0..n_samp {
+            let vb = sid_box.render_sample(false) as f64;
+            let va = sid_aa.render_sample(false) as f64;
+            sum_box += vb * vb;
+            sum_aa += va * va;
+        }
+        let rms_box = (sum_box / n_samp as f64).sqrt();
+        let rms_aa = (sum_aa / n_samp as f64).sqrt();
+        let gain_diff_db = (20.0 * (rms_aa / rms_box.max(1e-9)).log10()).abs();
+        assert!(
+            gain_diff_db < 0.5,
+            "AA decimator low-freq RMS should match boxcar within <0.5 dB (diff={gain_diff_db:.3} dB)"
+        );
+
+        // Verify reset() zeroes AA filter state cleanly
+        sid_aa.reset();
+        let after_reset = sid_aa.render_sample(false).abs();
+        assert!(after_reset < 1e-4, "expected near-zero after reset, got {after_reset}");
+
+        // 2. Cross-rate discrepancy (24 kHz vs 48 kHz) on 8580 sawtooth (0x21) & pulse (0x41)
+        let r24 = FastGt2SidRenderer::new(24000, false, 1);
+        let r48 = FastGt2SidRenderer::new(48000, false, 1);
+
+        for &wave in &[0x21u8, 0x41u8] {
+            let mut g = SidGenome::default();
+            g.ad = 0x09;
+            g.sr = 0xE8;
+            g.wt_len = 1;
+            g.wt_wave[0] = wave;
+            g.pt_init = 0x0380;
+            g.pt_lfo_speed = 0;
+
+            let (w24_box, p24_box) = r24.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, false);
+            let (w48_box, p48_box) = r48.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, false);
+            let f24_box = compute_audio_features(&w24_box, 24000, 72, Some(0.50), p24_box);
+            let f48_box = compute_audio_features(&w48_box, 48000, 72, Some(0.50), p48_box);
+            let loss_box = compute_patch_loss(&[f48_box.clone()], &[f24_box.clone()], &g, &[1.0], 0.0);
+
+            let (w24_aa, p24_aa) = r24.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, true);
+            let (w48_aa, p48_aa) = r48.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, true);
+            let f24_aa = compute_audio_features(&w24_aa, 24000, 72, Some(0.50), p24_aa);
+            let f48_aa = compute_audio_features(&w48_aa, 48000, 72, Some(0.50), p48_aa);
+            let loss_aa = compute_patch_loss(&[f48_aa.clone()], &[f24_aa.clone()], &g, &[1.0], 0.0);
+
+            let erb22_diff_box = (f48_box.sust_erb[22] - f24_box.sust_erb[22]).abs();
+            let erb22_diff_aa = (f48_aa.sust_erb[22] - f24_aa.sust_erb[22]).abs();
+            let erb23_diff_box = (f48_box.sust_erb[23] - f24_box.sust_erb[23]).abs();
+            let erb23_diff_aa = (f48_aa.sust_erb[23] - f24_aa.sust_erb[23]).abs();
+            let hf_err_box: f32 = (18..24).map(|b| (f48_box.sust_erb[b] - f24_box.sust_erb[b]).abs()).sum::<f32>() / 6.0;
+            let hf_err_aa: f32 = (18..24).map(|b| (f48_aa.sust_erb[b] - f24_aa.sust_erb[b]).abs()).sum::<f32>() / 6.0;
+            println!(
+                "wave=0x{wave:02X}: box(loss={loss_box:.4}, erb22={erb22_diff_box:.4}, erb23={erb23_diff_box:.4}, hf={hf_err_box:.4}, ih24={:.4}, ih48={:.4}, sc24={:.3}, sc48={:.3}, pf24={:.4}, pf48={:.4}) | AA(loss={loss_aa:.4}, erb22={erb22_diff_aa:.4}, erb23={erb23_diff_aa:.4}, hf={hf_err_aa:.4}, ih24={:.4}, ih48={:.4}, sc24={:.3}, sc48={:.3}, pf24={:.4}, pf48={:.4})",
+                f24_box.interharm_ratio, f48_box.interharm_ratio, f24_box.sust_centroid, f48_box.sust_centroid, f24_box.onset_post_flux_rms, f48_box.onset_post_flux_rms,
+                f24_aa.interharm_ratio, f48_aa.interharm_ratio, f24_aa.sust_centroid, f48_aa.sust_centroid, f24_aa.onset_post_flux_rms, f48_aa.onset_post_flux_rms,
+            );
+            assert!(
+                hf_err_aa < hf_err_box * 0.50,
+                "AA decimation should strongly reduce cross-rate 24k vs 48k HF discrepancy for 0x{wave:02X} (box={hf_err_box:.4}, aa={hf_err_aa:.4})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_two_stage_48k_polish_deterministic_and_monotonic() {
+        let sr = 48000u32;
+        let gate = 0.50f32;
+        let renderer48 = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x16;
+        target_g.sr = 0xB5;
+        target_g.wt_wave[0] = 0x41;
+        target_g.pt_init = 0x0360;
+        target_g.pt_lfo_ticks = 24;
+        target_g.pt_lfo_speed = 6;
+
+        let (ref_wav, _) = renderer48.synthesize_genome_ex(&target_g, 60, gate as f64, 0.8, 1, None, true, true);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+
+        let mut bad_seed = SidGenome::default();
+        bad_seed.ad = 0x49;
+        bad_seed.sr = 0x5A;
+        bad_seed.wt_wave[0] = 0x11;
+        bad_seed.pt_init = 0x0740;
+
+        let opts_48k = SearchOptions {
+            max_wt_rows: 8,
+            allow_wt_loop: 1,
+            enable_analytical_seeds: 1,
+            enable_coord_polish: 1,
+            enable_aa_decimation: 1,
+            enable_48k_polish: 1,
+            population: 8,
+            restarts: 2,
+            parallel_restarts: 1,
+            sweep_counts_in_budget: 0,
+            ..SearchOptions::default()
+        };
+
+        let lens = [ref_wav.len()];
+
+        let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool16 = rayon::ThreadPoolBuilder::new().num_threads(16).build().unwrap();
+
+        let mut g1 = SidGenome::default();
+        let mut init1 = 0.0f32;
+        let mut best1 = 0.0f32;
+        let mut g16 = SidGenome::default();
+        let mut init16 = 0.0f32;
+        let mut best16 = 0.0f32;
+
+        pool1.install(|| unsafe {
+            let ptrs = [ref_wav.as_ptr()];
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &bad_seed, std::ptr::null(),
+                    80, 2026, 1, sr, 0, 1, 0.0, &mut g1, &mut init1, &mut best1, &opts_48k
+                ),
+                0
+            );
+        });
+        pool16.install(|| unsafe {
+            let ptrs = [ref_wav.as_ptr()];
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &bad_seed, std::ptr::null(),
+                    80, 2026, 1, sr, 0, 1, 0.0, &mut g16, &mut init16, &mut best16, &opts_48k
+                ),
+                0
+            );
+        });
+
+        assert_eq!(init1.to_bits(), init16.to_bits(), "48k 2-stage init_loss determinism");
+        assert_eq!(best1.to_bits(), best16.to_bits(), "48k 2-stage best_loss determinism");
+        assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16), "48k 2-stage genome determinism");
+        assert!(best1 <= init1, "48k 2-stage polish must improve or preserve init_loss ({best1} <= {init1})");
+        assert!(best1 < init1 * 0.5, "expected strong improvement on 48k AA target ({init1} -> {best1})");
     }
 }

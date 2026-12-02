@@ -1,4 +1,4 @@
-use crate::resid_fp::{chip_tables, ExternalFilterFp, FilterFp, SidFpSingleVoice, PAL_CLOCK_HZ};
+use crate::resid_fp::{chip_tables, ButterworthLp4, ExternalFilterFp, FilterFp, SidFpSingleVoice, PAL_CLOCK_HZ};
 
 pub static RESID_WAVETABLES: &[u8] = include_bytes!("../assets/resid_wavetables.bin");
 
@@ -546,7 +546,8 @@ impl FastGt2SidRenderer {
     }
 
     /// Apply exact reSID-fp `FilterFp` + `ExternalFilterFp` at half SID clock rate (492.6 kHz)
-    /// to a normalized single-voice dry buffer.
+    /// to a normalized single-voice dry buffer. When `aa_decimation` is true, `dry_out` is
+    /// expected at `4 * self.sr` and Stage 2 applies a 4th-order Butterworth LP before 4x decimation.
     fn apply_resid_fp_filter(
         &self,
         dry_out: &[f32],
@@ -554,6 +555,7 @@ impl FastGt2SidRenderer {
         frame_cut: &[u8],
         frame_res: &[u8],
         frame_fmode: &[u8],
+        aa_decimation: bool,
     ) -> Vec<f32> {
         let n = dry_out.len();
         if n == 0 {
@@ -566,10 +568,17 @@ impl FastGt2SidRenderer {
         const FULL_SCALE: f32 = 2047.0 * 255.0;
         const INV_SCALE: f32 = 1.0 / FULL_SCALE;
 
-        let spf = self.samples_per_frame.max(1);
-        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64);
+        let os = if aa_decimation { 4usize } else { 1usize };
+        let spf = self.samples_per_frame.max(1) * os;
+        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64 * os as f64);
         let mut cyc_acc = 0.0f64;
-        let mut out = vec![0.0f32; n];
+        let n_out = if aa_decimation { n / 4 } else { n };
+        let mut out = vec![0.0f32; n_out];
+        let mut aa_lp = if aa_decimation {
+            Some(ButterworthLp4::for_decimation_4x(self.sr))
+        } else {
+            None
+        };
         let mut prev_f = usize::MAX;
         let n_frames = frame_cut.len().max(1);
 
@@ -619,7 +628,18 @@ impl FastGt2SidRenderer {
                 extfilt.clock(fout);
                 sum += extfilt.output();
             }
-            out[i] = (sum * inv_nc) * INV_SCALE;
+            let sample = (sum * inv_nc) * INV_SCALE;
+            if let Some(ref mut lp) = aa_lp {
+                let y = lp.process(sample);
+                if (i & 3) == 3 {
+                    let out_idx = i >> 2;
+                    if out_idx < out.len() {
+                        out[out_idx] = y;
+                    }
+                }
+            } else {
+                out[i] = sample;
+            }
         }
         out
     }
@@ -636,18 +656,20 @@ impl FastGt2SidRenderer {
         spf: usize,
         voices_mode: i32,
         ring_mod_ratio: f64,
+        aa_decimation: bool,
     ) -> (Vec<f32>, f32) {
-        let mut sid = SidFpSingleVoice::new(self.is_6581, self.sr);
+        let synth_sr = if aa_decimation { self.sr * 4 } else { self.sr };
+        let mut sid = SidFpSingleVoice::new(self.is_6581, synth_sr);
         let need_mod = frame_ctrl.iter().any(|&c| (c & 0x06) != 0);
         let rm_ratio = if ring_mod_ratio > 0.01 { ring_mod_ratio } else { 1.0 };
 
         let mut sid2 = if voices_mode >= 2 {
-            Some(SidFpSingleVoice::new(self.is_6581, self.sr))
+            Some(SidFpSingleVoice::new(self.is_6581, synth_sr))
         } else {
             None
         };
         let mut sid3 = if voices_mode >= 3 {
-            Some(SidFpSingleVoice::new(self.is_6581, self.sr))
+            Some(SidFpSingleVoice::new(self.is_6581, synth_sr))
         } else {
             None
         };
@@ -718,6 +740,27 @@ impl FastGt2SidRenderer {
         voices_mode: i32,
         trim_test_f0: bool,
     ) -> (Vec<f32>, usize, bool, f32) {
+        self.synthesize_prefilter_dry_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            false,
+        )
+    }
+
+    pub fn synthesize_prefilter_dry_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+    ) -> (Vec<f32>, usize, bool, f32) {
         let total_sec = gate_sec + 0.45;
         let n_frames = ((total_sec * self.eff_fps).round() as usize).max(6);
         let raw_gt = genome.gatetimer;
@@ -733,7 +776,9 @@ impl FastGt2SidRenderer {
         };
         let gate_frames = eff_gate_frames + if trim_test_f0 && has_test_f0 { 1 } else { 0 };
         let spf = self.samples_per_frame;
-        let n_samples = n_frames * spf;
+        let os = if aa_decimation { 4usize } else { 1usize };
+        let spf_dry = spf * os;
+        let n_samples = n_frames * spf_dry;
 
         let wt_len = (genome.wt_len as usize).min(16);
         let wt_loop: Option<usize> = if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
@@ -936,9 +981,10 @@ impl FastGt2SidRenderer {
             &frame_ad,
             &frame_sr,
             n_samples,
-            spf,
+            spf_dry,
             voices_mode,
             genome.ring_mod_ratio as f64,
+            aa_decimation,
         );
         (dry_out, n_frames, has_test_f0, env_peak)
     }
@@ -951,6 +997,27 @@ impl FastGt2SidRenderer {
         section_filter: Option<&FilterSpec>,
         role_ch: u8,
         trim_test_f0: bool,
+    ) -> Vec<f32> {
+        self.apply_filter_to_dry_ex(
+            dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            role_ch,
+            trim_test_f0,
+            false,
+        )
+    }
+
+    pub fn apply_filter_to_dry_ex(
+        &self,
+        dry_out: &[f32],
+        n_frames: usize,
+        has_test_f0: bool,
+        section_filter: Option<&FilterSpec>,
+        role_ch: u8,
+        trim_test_f0: bool,
+        aa_decimation: bool,
     ) -> Vec<f32> {
         let voice_bit = 1u8 << (role_ch & 0x07);
         let voice_is_filtered = match section_filter {
@@ -969,6 +1036,7 @@ impl FastGt2SidRenderer {
             &frame_cut,
             &frame_res,
             &frame_fmode,
+            aa_decimation,
         );
 
         let n = out.len();
@@ -1314,6 +1382,7 @@ impl FastGt2SidRenderer {
             spf,
             1,
             c_rm_ratio,
+            false,
         );
         dry_full.resize(n_samp_req, 0.0);
         dry_full
@@ -1329,21 +1398,46 @@ impl FastGt2SidRenderer {
         section_filter: Option<&FilterSpec>,
         trim_test_f0: bool,
     ) -> (Vec<f32>, f32) {
-        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry(
+        self.synthesize_genome_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            section_filter,
+            trim_test_f0,
+            false,
+        )
+    }
+
+    pub fn synthesize_genome_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+    ) -> (Vec<f32>, f32) {
+        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_ex(
             genome,
             midi_pitch,
             gate_sec,
             velocity_dyn,
             voices_mode,
             trim_test_f0,
+            aa_decimation,
         );
-        let out = self.apply_filter_to_dry(
+        let out = self.apply_filter_to_dry_ex(
             &dry_out,
             n_frames,
             has_test_f0,
             section_filter,
             genome.role_ch,
             trim_test_f0,
+            aa_decimation,
         );
         (out, env_peak)
     }

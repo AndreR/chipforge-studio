@@ -60,9 +60,10 @@ public static class BenchP2Command
             "exp-a" => RunExperimentA(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
             "ablation" => RunAblation(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
             "ablation-p3" => RunAblationP3(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
+            "ablation-p3b" => RunAblationP3b(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
             "multistart" => RunMultiStartViolinOboe(outDir, sf2Path, is6581, modelNorm, seedMode, build, bestStaticMap),
             "scaling" => RunScaling(outDir, sf2Path, is6581, modelNorm, seedMode, build, bestStaticMap),
-            _ => throw new ArgumentException($"Invalid --mode '{mode}'. Expected exp-a|ablation|ablation-p3|multistart|scaling."),
+            _ => throw new ArgumentException($"Invalid --mode '{mode}'. Expected exp-a|ablation|ablation-p3|ablation-p3b|multistart|scaling."),
         };
     }
 
@@ -134,6 +135,46 @@ public static class BenchP2Command
                 return NativeDsp.midi2sid_eval_loss(
                     pp, pl, ps, (nuint)n, in genome, in filter,
                     sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < n; i++)
+                if (handles[i].IsAllocated) handles[i].Free();
+        }
+    }
+
+    private static unsafe float EvalLossExAtRate(
+        float[][] refs,
+        NativeNoteSample[] samples,
+        NativeSidGenome genome,
+        NativeFilterSpec filter,
+        uint sampleRate,
+        bool is6581,
+        bool enableAaDecimation,
+        bool enableOnsetAlign)
+    {
+        int n = refs.Length;
+        var handles = new GCHandle[n];
+        var ptrs = new float*[n];
+        var lens = new nuint[n];
+        try
+        {
+            for (int i = 0; i < n; i++)
+            {
+                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
+                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)refs[i].Length;
+            }
+            fixed (float** pp = ptrs)
+            fixed (nuint* pl = lens)
+            fixed (NativeNoteSample* ps = samples)
+            {
+                return NativeDsp.midi2sid_eval_loss_ex(
+                    pp, pl, ps, (nuint)n, in genome, in filter,
+                    sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f,
+                    enableAaDecimation ? (byte)1 : (byte)0,
+                    enableOnsetAlign ? (byte)1 : (byte)0);
             }
         }
         finally
@@ -817,6 +858,226 @@ public static class BenchP2Command
         });
 
         Console.WriteLine($"[bench-p2] Phase 3 Ablation done in {swTotal.Elapsed.TotalSeconds:F2}s -> {outDir}");
+        return 0;
+    }
+
+    private static int RunAblationP3b(
+        string outDir,
+        string sf2Path,
+        bool is6581,
+        string modelNorm,
+        int workers,
+        string seedMode,
+        SidTableBuildResult build,
+        Dictionary<int, (int InstId, float Loss)>? bestStaticMap)
+    {
+        var swTotal = Stopwatch.StartNew();
+        int[] allProgs = [.. NormalPrograms, .. ExoticPrograms];
+        uint budget = 1200; // Thorough's iteration budget
+        var refsCache = RenderRefs(sf2Path, allProgs, [22050, 48000]);
+        var samples = MakeSamples();
+        var sectionFilter = new NativeFilterSpec();
+
+        NativeSearchOptions MakeBaseP3a()
+        {
+            var o = SearchOptionsPresets.Thorough().Options;
+            o.EnableAaDecimation = 0;
+            o.Enable48kPolish = 0;
+            return o;
+        }
+
+        var arms = new List<(string Name, string Desc, uint Rate, NativeSearchOptions Opts)>();
+        {
+            var o = MakeBaseP3a();
+            arms.Add(("arm0_p3a_22k_boxcar", "22050 Hz, aa=0, polish48k=0 (Phase 3a baseline)", 22050, o));
+        }
+        {
+            var o = MakeBaseP3a();
+            o.EnableAaDecimation = 1;
+            arms.Add(("arm1_22k_aa", "22050 Hz, aa=1, polish48k=0", 22050, o));
+        }
+        {
+            var o = SearchOptionsPresets.Thorough().Options;
+            o.EnableAaDecimation = 1;
+            o.Enable48kPolish = 1;
+            arms.Add(("arm2_48k_2stage", "48000 Hz, aa=1, polish48k=1 (24k AA SA + 48k AA polish)", 48000, o));
+        }
+
+        var records = new List<(
+            int ArmIdx,
+            int ProgIdx,
+            string ArmName,
+            uint OptRate,
+            int Prog,
+            string Group,
+            float InitLossNative,
+            float OptLossNative,
+            float Common48kAaAligned,
+            float Common48kAaUnaligned,
+            double WallSec,
+            int SeedInstId,
+            NativeSidGenome BestG,
+            GenomeDto Dto)>();
+        var sync = new object();
+        int done = 0;
+        int total = arms.Count * allProgs.Length;
+
+        var items = new List<(int ArmIdx, int ProgIdx, string ArmName, string Desc, uint Rate, NativeSearchOptions Opts, int Prog, string Group, NativeSidGenome SeedG, int SeedInstId)>();
+        for (int a = 0; a < arms.Count; a++)
+        {
+            for (int p = 0; p < allProgs.Length; p++)
+            {
+                int prog = allProgs[p];
+                string grp = p < NormalPrograms.Length ? "normal" : "exotic";
+                var (seedG, seedId, _) = GetSeed(prog, seedMode, build, bestStaticMap);
+                items.Add((a, p, arms[a].Name, arms[a].Desc, arms[a].Rate, arms[a].Opts, prog, grp, seedG, seedId));
+            }
+        }
+
+        Parallel.ForEach(
+            items,
+            new ParallelOptions { MaxDegreeOfParallelism = workers },
+            item =>
+            {
+                var opts = item.Opts;
+                var refs = refsCache[(item.Prog, item.Rate)];
+                var sw = Stopwatch.StartNew();
+                var (bestG, initL, optL) = Optimizer.OptimizeInstrumentEx(
+                    refs, samples, item.SeedG, sectionFilter, budget, (ulong)(1364 + item.Prog), item.Rate, is6581, in opts);
+                sw.Stop();
+
+                var refs48 = refsCache[(item.Prog, 48000)];
+                float loss48kAligned = EvalLossExAtRate(refs48, samples, bestG, sectionFilter, 48000, is6581, enableAaDecimation: true, enableOnsetAlign: true);
+                float loss48kUnaligned = EvalLossExAtRate(refs48, samples, bestG, sectionFilter, 48000, is6581, enableAaDecimation: true, enableOnsetAlign: false);
+
+                var dto = GenomeCodec.ToDto(bestG);
+                lock (sync)
+                {
+                    records.Add((
+                        item.ArmIdx, item.ProgIdx, item.ArmName, item.Rate, item.Prog, item.Group,
+                        initL, optL, loss48kAligned, loss48kUnaligned,
+                        sw.Elapsed.TotalSeconds, item.SeedInstId, bestG, dto));
+                    done++;
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "  [ablation-p3b {0,2}/{1}] {2,-20} prog={3,3} rate={4} opt={5:F4} 48kAA_al={6:F4} 48kAA_un={7:F4} t={8:F2}s",
+                        done, total, item.ArmName, item.Prog, item.Rate, optL, loss48kAligned, loss48kUnaligned, sw.Elapsed.TotalSeconds));
+                }
+            });
+
+        swTotal.Stop();
+
+        var ordered = records.OrderBy(r => r.ArmIdx).ThenBy(r => r.ProgIdx).ToList();
+        Csv.Write(Path.Combine(outDir, "ablation_p3b.csv"),
+            [
+                "arm", "opt_rate", "program", "group", "program_name",
+                "init_loss_native", "opt_loss_native", "common_48k_aa_aligned", "common_48k_aa_unaligned",
+                "wall_sec", "ad", "sr", "pt_init", "wt_len", "wt_loop", "wt_rows", "genome_hex"
+            ],
+            ordered.Select(r => (IReadOnlyList<object?>)[
+                r.ArmName, r.OptRate, r.Prog, r.Group, GmProgramNames.GetName(r.Prog),
+                Math.Round(r.InitLossNative, 6), Math.Round(r.OptLossNative, 6),
+                Math.Round(r.Common48kAaAligned, 6), Math.Round(r.Common48kAaUnaligned, 6),
+                Math.Round(r.WallSec, 4), r.Dto.Ad, r.Dto.Sr, r.Dto.PtInit, r.Dto.WtLen, r.Dto.WtLoop,
+                GenomeCodec.FormatWtRowsCompact(r.Dto), r.Dto.Hex
+            ]));
+
+        // Save arm2_48k_2stage bank for roundtrip parity verification
+        var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
+        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        var arm2Cells = ordered
+            .Where(r => r.ArmName == "arm2_48k_2stage")
+            .Select(r => new GmBankCommand.GmBankCell(
+                Program: r.Prog,
+                ProgramName: GmProgramNames.GetName(r.Prog),
+                Reg: "mid",
+                Dur: "long",
+                Pitches: ProbePitches,
+                SeedInstrumentId: r.SeedInstId,
+                InitLoss: r.InitLossNative,
+                BestLoss: r.Common48kAaAligned,
+                Seconds: Math.Round(r.WallSec, 4),
+                Genome: r.Dto,
+                Runs: null))
+            .ToList();
+        var bankFile = new GmBankCommand.GmBankFile(
+            new GmBankCommand.GmBankMetadata(
+                Sf2FileName: Path.GetFileName(sf2Path),
+                Sf2SizeBytes: sf2Size,
+                Sf2Sha256First1MbPlusSize: sf2Sha1Mb,
+                SampleRate: 48000,
+                Model: modelNorm,
+                Iterations: (int)budget,
+                Restarts: 4,
+                Workers: workers,
+                SeedMode: seedMode,
+                NativeDspVersion: dspVersion,
+                ToolVersion: "Midi2Sid.Tools/ablation-p3b",
+                UtcTimestamp: DateTime.UtcNow.ToString("O"),
+                Effort: "thorough"),
+            arm2Cells);
+        Json.WriteFileAtomic(Path.Combine(outDir, "arm2_48k_2stage_bank.json"), bankFile);
+
+        var byArm = ordered.GroupBy(r => r.ArmName).ToDictionary(g => g.Key, g => g.ToList());
+        double baseMeanAl = byArm["arm0_p3a_22k_boxcar"].Average(r => (double)r.Common48kAaAligned);
+        double baseMeanUn = byArm["arm0_p3a_22k_boxcar"].Average(r => (double)r.Common48kAaUnaligned);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# Phase 3b Ablation Summary (16 Programs, Thorough Budget = 1200 iters, pop=16, r=4, par=1)");
+        sb.AppendLine();
+        sb.AppendLine($"- **Total Wall:** {swTotal.Elapsed.TotalSeconds:F2}s | **Model:** MOS {modelNorm} | **Seed:** `{seedMode}` | **SIMD:** `{NativeDsp.ActiveSimdProfile}`");
+        sb.AppendLine();
+        sb.AppendLine("| Arm | Description | Rate | Mean 48k AA (Al.) | Median 48k AA (Al.) | Normal (8) | Exotic (8) | Delta vs Arm 0 | Mean 48k AA (Unal.) | Avg Wall (s) |");
+        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+        foreach (var (name, desc, rate, _) in arms)
+        {
+            var list = byArm[name];
+            var alList = list.Select(r => (double)r.Common48kAaAligned).ToList();
+            var unList = list.Select(r => (double)r.Common48kAaUnaligned).ToList();
+            double mAl = alList.Average();
+            double medAl = Median(alList);
+            double mNorm = list.Where(r => r.Group == "normal").Average(r => (double)r.Common48kAaAligned);
+            double mEx = list.Where(r => r.Group == "exotic").Average(r => (double)r.Common48kAaAligned);
+            double delta = mAl - baseMeanAl;
+            double mUn = unList.Average();
+            double avgW = list.Average(r => r.WallSec);
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "| `{0}` | {1} | {2} | {3:F4} | {4:F4} | {5:F4} | {6:F4} | {7:+0.0000;-0.0000;0.0000} | {8:F4} | {9:F2} |",
+                name, desc, rate, mAl, medAl, mNorm, mEx, delta, mUn, avgW));
+        }
+
+        File.WriteAllText(Path.Combine(outDir, "ablation_p3b_summary.md"), sb.ToString());
+        Json.WriteFile(Path.Combine(outDir, "ablation_p3b.json"), new
+        {
+            total_seconds = Math.Round(swTotal.Elapsed.TotalSeconds, 3),
+            simd_profile = NativeDsp.ActiveSimdProfile,
+            base_mean_48k_aa_aligned = Math.Round(baseMeanAl, 6),
+            base_mean_48k_aa_unaligned = Math.Round(baseMeanUn, 6),
+            arms = arms.Select(a => new
+            {
+                arm = a.Name,
+                desc = a.Desc,
+                rate = a.Rate,
+                mean_48k_aa_aligned = Math.Round(byArm[a.Name].Average(r => (double)r.Common48kAaAligned), 6),
+                median_48k_aa_aligned = Math.Round(Median(byArm[a.Name].Select(r => (double)r.Common48kAaAligned).ToList()), 6),
+                mean_48k_aa_unaligned = Math.Round(byArm[a.Name].Average(r => (double)r.Common48kAaUnaligned), 6),
+                mean_normal_48k_aa_aligned = Math.Round(byArm[a.Name].Where(r => r.Group == "normal").Average(r => (double)r.Common48kAaAligned), 6),
+                mean_exotic_48k_aa_aligned = Math.Round(byArm[a.Name].Where(r => r.Group == "exotic").Average(r => (double)r.Common48kAaAligned), 6),
+                avg_wall_sec = Math.Round(byArm[a.Name].Average(r => r.WallSec), 4),
+            }),
+            programs = allProgs.Select(p => new
+            {
+                program = p,
+                name = GmProgramNames.GetName(p),
+                arm0_48k_aa_aligned = Math.Round(byArm["arm0_p3a_22k_boxcar"].First(r => r.Prog == p).Common48kAaAligned, 6),
+                arm1_48k_aa_aligned = Math.Round(byArm["arm1_22k_aa"].First(r => r.Prog == p).Common48kAaAligned, 6),
+                arm2_48k_aa_aligned = Math.Round(byArm["arm2_48k_2stage"].First(r => r.Prog == p).Common48kAaAligned, 6),
+                arm0_48k_aa_unaligned = Math.Round(byArm["arm0_p3a_22k_boxcar"].First(r => r.Prog == p).Common48kAaUnaligned, 6),
+                arm1_48k_aa_unaligned = Math.Round(byArm["arm1_22k_aa"].First(r => r.Prog == p).Common48kAaUnaligned, 6),
+                arm2_48k_aa_unaligned = Math.Round(byArm["arm2_48k_2stage"].First(r => r.Prog == p).Common48kAaUnaligned, 6),
+            }),
+        });
+
+        Console.WriteLine($"[bench-p2] Phase 3b Ablation done in {swTotal.Elapsed.TotalSeconds:F2}s -> {outDir}");
         return 0;
     }
 

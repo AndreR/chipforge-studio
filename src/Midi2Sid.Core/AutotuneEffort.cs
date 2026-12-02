@@ -40,6 +40,8 @@ public static class SearchOptionsPresets
         opts.EnableOnsetAlign = 1;
         opts.EnableAnalyticalSeeds = 1;
         opts.EnableCoordPolish = 1;
+        opts.EnableAaDecimation = 1;
+        opts.Enable48kPolish = 0;
         return new(Iterations: 400, Options: opts, SampleRateHint: 22050);
     }
 
@@ -61,9 +63,9 @@ public static class SearchOptionsPresets
         opts.EnableOnsetAlign = 1;
         opts.EnableAnalyticalSeeds = 1;
         opts.EnableCoordPolish = 1;
-        // resid_fp boxcar decimation has ~3.5 dB HF rolloff divergence at 32/48 kHz vs 22050 Hz until Phase 3 adds
-        // anti-aliased decimation; keep Thorough/Exhaustive at 22050 Hz for loss-calibration consistency and ~2.5x speed.
-        return new(Iterations: 1200, Options: opts, SampleRateHint: 22050);
+        opts.EnableAaDecimation = 1;
+        opts.Enable48kPolish = 1;
+        return new(Iterations: 1200, Options: opts, SampleRateHint: 48000);
     }
 
     public static AutotuneEffortConfig Exhaustive()
@@ -84,8 +86,9 @@ public static class SearchOptionsPresets
         opts.EnableOnsetAlign = 1;
         opts.EnableAnalyticalSeeds = 1;
         opts.EnableCoordPolish = 1;
-        // See Thorough(): keep SampleRateHint at 22050 Hz until Phase 3 anti-aliased decimation.
-        return new(Iterations: 4000, Options: opts, SampleRateHint: 22050);
+        opts.EnableAaDecimation = 1;
+        opts.Enable48kPolish = 1;
+        return new(Iterations: 4000, Options: opts, SampleRateHint: 48000);
     }
 
     public static AutotuneEffort Parse(string name) => name.Trim().ToLowerInvariant() switch

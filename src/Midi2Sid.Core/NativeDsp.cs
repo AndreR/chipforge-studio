@@ -98,6 +98,11 @@ public struct NativeSearchOptions
     public byte EnableOnsetAlign;
     public byte EnableAnalyticalSeeds;
     public byte EnableCoordPolish;
+    public byte EnableAaDecimation;
+    public byte Enable48kPolish;
+    public byte Pad0;
+    public byte Pad1;
+    public byte Pad2;
 
     public static unsafe NativeSearchOptions CreateDefault() => new()
     {
@@ -117,6 +122,11 @@ public struct NativeSearchOptions
         EnableOnsetAlign = 0,
         EnableAnalyticalSeeds = 0,
         EnableCoordPolish = 0,
+        EnableAaDecimation = 0,
+        Enable48kPolish = 0,
+        Pad0 = 0,
+        Pad1 = 0,
+        Pad2 = 0,
     };
 }
 
@@ -277,6 +287,22 @@ public static unsafe partial class NativeDsp
         int multispeed,
         int voicesMode,
         float brightness);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern float midi2sid_eval_loss_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness,
+        byte enableAaDecimation,
+        byte enableOnsetAlign);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_instrument(
