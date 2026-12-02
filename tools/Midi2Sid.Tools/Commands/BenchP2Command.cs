@@ -59,9 +59,10 @@ public static class BenchP2Command
         {
             "exp-a" => RunExperimentA(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
             "ablation" => RunAblation(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
+            "ablation-p3" => RunAblationP3(outDir, sf2Path, is6581, modelNorm, workers, seedMode, build, bestStaticMap),
             "multistart" => RunMultiStartViolinOboe(outDir, sf2Path, is6581, modelNorm, seedMode, build, bestStaticMap),
             "scaling" => RunScaling(outDir, sf2Path, is6581, modelNorm, seedMode, build, bestStaticMap),
-            _ => throw new ArgumentException($"Invalid --mode '{mode}'. Expected exp-a|ablation|multistart|scaling."),
+            _ => throw new ArgumentException($"Invalid --mode '{mode}'. Expected exp-a|ablation|ablation-p3|multistart|scaling."),
         };
     }
 
@@ -551,6 +552,271 @@ public static class BenchP2Command
         });
 
         Console.WriteLine($"[bench-p2] Ablation done in {swTotal.Elapsed.TotalSeconds:F2}s -> {outDir}");
+        return 0;
+    }
+
+    private static double MeasurePrerollTrimmedMs(float[] wav, uint sr)
+    {
+        if (wav.Length < 64 || sr == 0)
+            return 0.0;
+        float maxAbs = 0f;
+        for (int i = 0; i < wav.Length; i++)
+        {
+            float a = MathF.Abs(wav[i]);
+            if (a > maxAbs) maxAbs = a;
+        }
+        if (maxAbs < 1e-5f)
+            return 0.0;
+        float thresh = maxAbs * 0.005f;
+        int maxTrim = Math.Min((int)Math.Round(0.045 * sr), Math.Max(0, wav.Length - 64));
+        int firstIdx = -1;
+        for (int i = 0; i < maxTrim; i++)
+        {
+            if (MathF.Abs(wav[i]) >= thresh)
+            {
+                firstIdx = i;
+                break;
+            }
+        }
+        int lead = (int)Math.Round(0.001 * sr);
+        int trimStart = firstIdx >= 0 ? Math.Max(0, firstIdx - lead) : maxTrim;
+        if (trimStart <= 0 || wav.Length - trimStart < 64)
+            return 0.0;
+        return trimStart * 1000.0 / sr;
+    }
+
+    private static int RunAblationP3(
+        string outDir,
+        string sf2Path,
+        bool is6581,
+        string modelNorm,
+        int workers,
+        string seedMode,
+        SidTableBuildResult build,
+        Dictionary<int, (int InstId, float Loss)>? bestStaticMap)
+    {
+        var swTotal = Stopwatch.StartNew();
+        int[] allProgs = [.. NormalPrograms, .. ExoticPrograms];
+        uint rate = 22050;
+        uint budget = 1200; // Thorough's iteration budget
+        var refsCache = RenderRefs(sf2Path, allProgs, [rate]);
+        var samples = MakeSamples();
+        var sectionFilter = new NativeFilterSpec();
+
+        NativeSearchOptions MakeBaseThoroughP2()
+        {
+            var o = SearchOptionsPresets.Thorough().Options;
+            o.EnableOnsetAlign = 0;
+            o.EnableAnalyticalSeeds = 0;
+            o.EnableCoordPolish = 0;
+            return o;
+        }
+
+        var arms = new List<(string Name, string Desc, NativeSearchOptions Opts)>();
+        {
+            var o = MakeBaseThoroughP2();
+            arms.Add(("arm0_p2_thorough", "Phase-2 Thorough (all Phase-3 flags = 0)", o));
+        }
+        {
+            var o = MakeBaseThoroughP2();
+            o.EnableAnalyticalSeeds = 1;
+            arms.Add(("arm1_analytical_seeds", "+ enable_analytical_seeds = 1", o));
+        }
+        {
+            var o = MakeBaseThoroughP2();
+            o.EnableCoordPolish = 1;
+            arms.Add(("arm2_coord_polish", "+ enable_coord_polish = 1", o));
+        }
+        {
+            var o = MakeBaseThoroughP2();
+            o.EnableAnalyticalSeeds = 1;
+            o.EnableCoordPolish = 1;
+            arms.Add(("arm3_seeds_plus_coord", "+ analytical_seeds + coord_polish (unaligned)", o));
+        }
+        {
+            var o = MakeBaseThoroughP2();
+            o.EnableAnalyticalSeeds = 1;
+            o.EnableCoordPolish = 1;
+            o.EnableOnsetAlign = 1;
+            arms.Add(("arm4_all_p3", "+ analytical_seeds + coord_polish + onset_align", o));
+        }
+
+        var trimMsByProg = new Dictionary<int, double[]>();
+        foreach (int prog in allProgs)
+        {
+            var refs = refsCache[(prog, rate)];
+            trimMsByProg[prog] = refs.Select(r => MeasurePrerollTrimmedMs(r, rate)).ToArray();
+        }
+
+        var records = new List<(int ArmIdx, int ProgIdx, string ArmName, int Prog, string Group, float InitLoss, float OptLoss, float Unaligned22kLoss, double WallSec, int SeedInstId, NativeSidGenome BestG, GenomeDto Dto)>();
+        var sync = new object();
+        int done = 0;
+        int total = arms.Count * allProgs.Length;
+
+        var items = new List<(int ArmIdx, int ProgIdx, string ArmName, NativeSearchOptions Opts, int Prog, string Group, NativeSidGenome SeedG, int SeedInstId)>();
+        for (int a = 0; a < arms.Count; a++)
+        {
+            for (int p = 0; p < allProgs.Length; p++)
+            {
+                int prog = allProgs[p];
+                string grp = p < NormalPrograms.Length ? "normal" : "exotic";
+                var (seedG, seedId, _) = GetSeed(prog, seedMode, build, bestStaticMap);
+                items.Add((a, p, arms[a].Name, arms[a].Opts, prog, grp, seedG, seedId));
+            }
+        }
+
+        Parallel.ForEach(
+            items,
+            new ParallelOptions { MaxDegreeOfParallelism = workers },
+            item =>
+            {
+                var opts = item.Opts;
+                var refs = refsCache[(item.Prog, rate)];
+                var sw = Stopwatch.StartNew();
+                var (bestG, initL, optL) = Optimizer.OptimizeInstrumentEx(
+                    refs, samples, item.SeedG, sectionFilter, budget, (ulong)(1364 + item.Prog), rate, is6581, in opts);
+                sw.Stop();
+
+                float unalignedLoss = opts.EnableOnsetAlign != 0
+                    ? EvalLossAtRate(refs, samples, bestG, sectionFilter, rate, is6581)
+                    : optL;
+
+                var dto = GenomeCodec.ToDto(bestG);
+                lock (sync)
+                {
+                    records.Add((item.ArmIdx, item.ProgIdx, item.ArmName, item.Prog, item.Group, initL, optL, unalignedLoss, sw.Elapsed.TotalSeconds, item.SeedInstId, bestG, dto));
+                    done++;
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "  [ablation-p3 {0,2}/{1}] {2,-21} prog={3,3} opt={4:F4} unaligned22k={5:F4} t={6:F2}s",
+                        done, total, item.ArmName, item.Prog, optL, unalignedLoss, sw.Elapsed.TotalSeconds));
+                }
+            });
+
+        swTotal.Stop();
+
+        var ordered = records.OrderBy(r => r.ArmIdx).ThenBy(r => r.ProgIdx).ToList();
+        Csv.Write(Path.Combine(outDir, "ablation_p3.csv"),
+            ["arm", "program", "group", "program_name", "init_loss", "opt_loss", "unaligned_22k_loss", "trim_p48_ms", "trim_p60_ms", "trim_p72_ms", "trim_mean_ms", "wall_sec", "ad", "sr", "wt_len", "wt_loop", "wt_rows", "genome_hex"],
+            ordered.Select(r =>
+            {
+                var tr = trimMsByProg[r.Prog];
+                return (IReadOnlyList<object?>)[
+                    r.ArmName, r.Prog, r.Group, GmProgramNames.GetName(r.Prog),
+                    Math.Round(r.InitLoss, 6), Math.Round(r.OptLoss, 6), Math.Round(r.Unaligned22kLoss, 6),
+                    Math.Round(tr[0], 3), Math.Round(tr[1], 3), Math.Round(tr[2], 3), Math.Round(tr.Average(), 3),
+                    Math.Round(r.WallSec, 4), r.Dto.Ad, r.Dto.Sr, r.Dto.WtLen, r.Dto.WtLoop,
+                    GenomeCodec.FormatWtRowsCompact(r.Dto), r.Dto.Hex
+                ];
+            }));
+
+        // Save Arm 3 and Arm 4 banks for roundtrip parity verification
+        var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
+        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        foreach (string bankArm in new[] { "arm3_seeds_plus_coord", "arm4_all_p3" })
+        {
+            var armCells = ordered
+                .Where(r => r.ArmName == bankArm)
+                .Select(r => new GmBankCommand.GmBankCell(
+                    Program: r.Prog,
+                    ProgramName: GmProgramNames.GetName(r.Prog),
+                    Reg: "mid",
+                    Dur: "long",
+                    Pitches: ProbePitches,
+                    SeedInstrumentId: r.SeedInstId,
+                    InitLoss: r.InitLoss,
+                    BestLoss: r.OptLoss,
+                    Seconds: Math.Round(r.WallSec, 4),
+                    Genome: r.Dto,
+                    Runs: null))
+                .ToList();
+            var bankFile = new GmBankCommand.GmBankFile(
+                new GmBankCommand.GmBankMetadata(
+                    Sf2FileName: Path.GetFileName(sf2Path),
+                    Sf2SizeBytes: sf2Size,
+                    Sf2Sha256First1MbPlusSize: sf2Sha1Mb,
+                    SampleRate: rate,
+                    Model: modelNorm,
+                    Iterations: (int)budget,
+                    Restarts: 4,
+                    Workers: workers,
+                    SeedMode: seedMode,
+                    NativeDspVersion: dspVersion,
+                    ToolVersion: "Midi2Sid.Tools/ablation-p3",
+                    UtcTimestamp: DateTime.UtcNow.ToString("O"),
+                    Effort: "thorough"),
+                armCells);
+            Json.WriteFileAtomic(Path.Combine(outDir, $"{bankArm}_bank.json"), bankFile);
+        }
+
+        var byArm = ordered.GroupBy(r => r.ArmName).ToDictionary(g => g.Key, g => g.ToList());
+        double baseMean = byArm["arm0_p2_thorough"].Average(r => (double)r.Unaligned22kLoss);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# Phase 3 Search Quality Boosters – Ablation Summary (16 Programs, 22050 Hz, Thorough Budget = 1200 iters, pop=16, r=4, par=1)");
+        sb.AppendLine();
+        sb.AppendLine($"- **Total Wall:** {swTotal.Elapsed.TotalSeconds:F2}s | **Model:** MOS {modelNorm} | **Seed:** `{seedMode}` | **SIMD:** `{NativeDsp.ActiveSimdProfile}`");
+        sb.AppendLine();
+        sb.AppendLine("| Arm | Description | Mean All (16) | Median All | Mean Normal (8) | Mean Exotic (8) | Delta vs Arm 0 | Avg Wall (s) |");
+        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|");
+        foreach (var (name, desc, _) in arms)
+        {
+            var list = byArm[name];
+            var uList = list.Select(r => (double)r.Unaligned22kLoss).ToList();
+            double mAll = uList.Average();
+            double medAll = Median(uList);
+            double mNorm = list.Where(r => r.Group == "normal").Average(r => (double)r.Unaligned22kLoss);
+            double mEx = list.Where(r => r.Group == "exotic").Average(r => (double)r.Unaligned22kLoss);
+            double delta = mAll - baseMean;
+            double avgW = list.Average(r => r.WallSec);
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "| `{0}` | {1} | {2:F4} | {3:F4} | {4:F4} | {5:F4} | {6:+0.0000;-0.0000;0.0000} | {7:F2} |",
+                name, desc, mAll, medAll, mNorm, mEx, delta, avgW));
+            if (name == "arm4_all_p3")
+            {
+                var aList = list.Select(r => (double)r.OptLoss).ToList();
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "| `arm4_all_p3 (aligned)` | Arm 4 evaluated on aligned ref | {0:F4} | {1:F4} | {2:F4} | {3:F4} | — | {4:F2} |",
+                    aList.Average(),
+                    Median(aList),
+                    list.Where(r => r.Group == "normal").Average(r => (double)r.OptLoss),
+                    list.Where(r => r.Group == "exotic").Average(r => (double)r.OptLoss),
+                    avgW));
+            }
+        }
+
+        File.WriteAllText(Path.Combine(outDir, "ablation_p3_summary.md"), sb.ToString());
+        Json.WriteFile(Path.Combine(outDir, "ablation_p3.json"), new
+        {
+            total_seconds = Math.Round(swTotal.Elapsed.TotalSeconds, 3),
+            simd_profile = NativeDsp.ActiveSimdProfile,
+            arms = arms.Select(a => new
+            {
+                arm = a.Name,
+                desc = a.Desc,
+                mean_unaligned_all = Math.Round(byArm[a.Name].Average(r => (double)r.Unaligned22kLoss), 6),
+                median_unaligned_all = Math.Round(Median(byArm[a.Name].Select(r => (double)r.Unaligned22kLoss).ToList()), 6),
+                mean_aligned_all = Math.Round(byArm[a.Name].Average(r => (double)r.OptLoss), 6),
+                median_aligned_all = Math.Round(Median(byArm[a.Name].Select(r => (double)r.OptLoss).ToList()), 6),
+                mean_normal_unaligned = Math.Round(byArm[a.Name].Where(r => r.Group == "normal").Average(r => (double)r.Unaligned22kLoss), 6),
+                mean_exotic_unaligned = Math.Round(byArm[a.Name].Where(r => r.Group == "exotic").Average(r => (double)r.Unaligned22kLoss), 6),
+                avg_wall_sec = Math.Round(byArm[a.Name].Average(r => r.WallSec), 4),
+            }),
+            programs = allProgs.Select(p => new
+            {
+                program = p,
+                name = GmProgramNames.GetName(p),
+                trim_ms = trimMsByProg[p].Select(x => Math.Round(x, 3)).ToArray(),
+                trim_mean_ms = Math.Round(trimMsByProg[p].Average(), 3),
+                arm0 = Math.Round(byArm["arm0_p2_thorough"].First(r => r.Prog == p).OptLoss, 6),
+                arm1 = Math.Round(byArm["arm1_analytical_seeds"].First(r => r.Prog == p).OptLoss, 6),
+                arm2 = Math.Round(byArm["arm2_coord_polish"].First(r => r.Prog == p).OptLoss, 6),
+                arm3 = Math.Round(byArm["arm3_seeds_plus_coord"].First(r => r.Prog == p).OptLoss, 6),
+                arm4_aligned = Math.Round(byArm["arm4_all_p3"].First(r => r.Prog == p).OptLoss, 6),
+                arm4_unaligned = Math.Round(byArm["arm4_all_p3"].First(r => r.Prog == p).Unaligned22kLoss, 6),
+            }),
+        });
+
+        Console.WriteLine($"[bench-p2] Phase 3 Ablation done in {swTotal.Elapsed.TotalSeconds:F2}s -> {outDir}");
         return 0;
     }
 
