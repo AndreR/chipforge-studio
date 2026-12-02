@@ -17,6 +17,44 @@ pub struct NoteSample {
     pub velocity_dyn: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub struct_size: u32,
+    pub max_wt_rows: u8,
+    pub allow_wt_loop: u8,
+    pub allow_noise_chiff_crisp: u8,
+    pub enable_cmd_setad_setsr: u8,
+    pub enable_cmd_porta: u8,
+    pub enable_wave_alternation: u8,
+    pub wildcard_pct: u8,
+    pub restarts: u8,
+    pub population: u8,
+    pub parallel_restarts: u8,
+    pub sweep_counts_in_budget: u8,
+    pub polish_pct: u8,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            struct_size: std::mem::size_of::<Self>() as u32,
+            max_wt_rows: 5,
+            allow_wt_loop: 0,
+            allow_noise_chiff_crisp: 0,
+            enable_cmd_setad_setsr: 0,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 0,
+            wildcard_pct: 0,
+            restarts: 3,
+            population: 1,
+            parallel_restarts: 0,
+            sweep_counts_in_budget: 1,
+            polish_pct: 25,
+        }
+    }
+}
+
 #[derive(Hash, Eq, PartialEq, Clone)]
 struct GenomeCacheKey {
     ad: u8,
@@ -75,14 +113,36 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
 }
 
 fn set_wt_rows(g: &mut SidGenome, rows: &[(u8, u8)]) {
+    set_wt_rows_with_loop(g, rows, -1);
+}
+
+fn set_wt_rows_with_loop(g: &mut SidGenome, rows: &[(u8, u8)], wt_loop: i8) {
     let n = rows.len().min(16);
     g.wt_len = n as u8;
-    g.wt_loop = -1;
+    g.wt_loop = if wt_loop >= 0 && (wt_loop as usize) < n {
+        wt_loop
+    } else {
+        -1
+    };
     g.wt_wave = [0; 16];
     g.wt_note = [0; 16];
     for (i, &(w, note)) in rows[..n].iter().enumerate() {
         g.wt_wave[i] = w;
         g.wt_note[i] = note;
+    }
+}
+
+fn clamp_cmd_setsr_invariant(g: &mut SidGenome) {
+    let max_s = (g.sr >> 4) & 0x0F;
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        if g.wt_wave[i] == 0xF6 {
+            let s_cmd = (g.wt_note[i] >> 4) & 0x0F;
+            let r_cmd = g.wt_note[i] & 0x0F;
+            if s_cmd > max_s {
+                g.wt_note[i] = (max_s << 4) | r_cmd;
+            }
+        }
     }
 }
 
@@ -109,6 +169,14 @@ fn simplify_wavetable(g: &mut SidGenome) {
 }
 
 pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32) -> Vec<SidGenome> {
+    generate_coarse_sweep_candidates_ex(seed_genome, multispeed, &SearchOptions::default())
+}
+
+pub fn generate_coarse_sweep_candidates_ex(
+    seed_genome: &SidGenome,
+    multispeed: i32,
+    opts: &SearchOptions,
+) -> Vec<SidGenome> {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
     let mut candidates = vec![*seed_genome];
@@ -141,7 +209,7 @@ pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32
         wt_archetypes.push(vec![(0x81, 0xC0)]);
         wt_archetypes.push(vec![(0x81, 0xD0)]);
     }
-    if ms >= 2 {
+    if ms >= 2 || opts.allow_noise_chiff_crisp != 0 {
         wt_archetypes.push(vec![(0x81, 0xD6), (0x21, 0x00)]);
         wt_archetypes.push(vec![(0x81, 0xD4), (0x11, 0x00), (d4, 0x80), (0x21, 0x00)]);
     }
@@ -255,6 +323,164 @@ pub fn mutate_genome(
     temperature: f64,
     multispeed: i32,
 ) -> SidGenome {
+    mutate_genome_ex(base_genome, rng, temperature, multispeed, &SearchOptions::default())
+}
+
+pub fn generate_random_genome(
+    rng: &mut SmallRng,
+    seed_genome: &SidGenome,
+    multispeed: i32,
+    opts: &SearchOptions,
+) -> SidGenome {
+    let ms = multispeed.max(0);
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let max_wt_cap = (opts.max_wt_rows as usize).clamp(1, 16);
+    let mut g = *seed_genome;
+
+    let can_long_fx = if g.max_gate_sec > 0.0 {
+        g.max_gate_sec >= 0.35
+    } else if g.dur_rows >= 0 {
+        g.dur_rows >= 6
+    } else {
+        true
+    };
+
+    let a = rng.gen_range(0u8..=11u8);
+    let d = rng.gen_range(0u8..=15u8);
+    let s = rng.gen_range(0u8..=15u8);
+    let r = rng.gen_range(0u8..=15u8);
+    g.ad = (a << 4) | d;
+    g.sr = (s << 4) | r;
+
+    let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
+    let onset_modes = [(gt_hr, 0x09u8), (gt_hr, 0xFFu8), (gt_nohr, 0xFFu8)];
+    let onset = onset_modes[rng.gen_range(0..onset_modes.len())];
+    g.gatetimer = onset.0;
+    g.firstwave = onset.1;
+
+    let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+    let allow_noise = ms >= 2 || (opts.allow_noise_chiff_crisp != 0 && a <= 2);
+    let allow_loop = (opts.allow_wt_loop != 0 || opts.enable_wave_alternation != 0) && can_long_fx;
+
+    let mut wt: Vec<(u8, u8)> = Vec::with_capacity(max_wt_cap);
+    let mut wt_loop: i8 = -1;
+
+    let mode = rng.gen_range(0..4);
+    if mode == 0 || max_wt_cap < 2 {
+        let w = wave_pool[rng.gen_range(0..wave_pool.len())];
+        wt.push((w, 0x00));
+    } else if mode == 1 && allow_loop && max_wt_cap >= 3 {
+        let w1 = wave_pool[rng.gen_range(0..wave_pool.len())];
+        let w2 = wave_pool[rng.gen_range(0..wave_pool.len())];
+        if opts.enable_wave_alternation != 0 && rng.gen_bool(0.45) {
+            let offs = [12u8, 7, 5, 4, 3, 2];
+            let off2 = offs[rng.gen_range(0..offs.len())];
+            let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            if max_wt_cap >= 4 {
+                wt.push((w1, 0x00));
+                wt.push((d_t, 0x80));
+                wt.push((w2, off2));
+                if max_wt_cap >= 4 {
+                    wt.push((d_t, 0x80));
+                }
+                wt_loop = 0;
+            } else {
+                wt.push((w1, 0x00));
+                wt.push((w2, off2));
+                wt_loop = 0;
+            }
+        } else {
+            let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            wt.push((w1, 0x00));
+            let loop_start = wt.len() as i8;
+            wt.push((w1, 0x80));
+            if max_wt_cap >= 5 {
+                wt.push((d_t, 0x80));
+                wt.push((w2, 0x80));
+                wt.push((d_t, 0x80));
+                wt_loop = loop_start;
+            } else {
+                wt.push((w2, 0x80));
+                wt_loop = loop_start;
+            }
+        }
+    } else {
+        let att_w = if allow_noise && rng.gen_bool(0.35) {
+            0x81u8
+        } else {
+            wave_pool[rng.gen_range(0..wave_pool.len())]
+        };
+        let att_n = if att_w == 0x81 {
+            rng.gen_range(0xD0u8..0xE0u8)
+        } else if rng.gen_bool(0.25) {
+            0x0C
+        } else {
+            0x00
+        };
+        wt.push((att_w, att_n));
+        let n_stages = rng.gen_range(1..=((max_wt_cap - 1) / 2).max(1).min(4));
+        for st_i in 0..n_stages {
+            if wt.len() + 2 <= max_wt_cap && (st_i > 0 || rng.gen_bool(0.65)) {
+                let d_t = ((rng.gen_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                wt.push((d_t, 0x80));
+            }
+            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.gen_bool(0.45) {
+                let s_low = rng.gen_range(0..s);
+                let r_cmd = rng.gen_range(0u8..=15u8);
+                wt.push((0xF6, (s_low << 4) | r_cmd));
+            } else if wt.len() + 1 <= max_wt_cap {
+                let w = wave_pool[rng.gen_range(0..wave_pool.len())];
+                wt.push((w, 0x00));
+            }
+        }
+    }
+
+    let final_len = wt.len().min(max_wt_cap);
+    set_wt_rows_with_loop(&mut g, &wt[..final_len], wt_loop);
+
+    g.pt_init = rng.gen_range(0x0200u16..=0x08C0u16);
+    if rng.gen_bool(0.55) {
+        g.pt_att_ticks = ((rng.gen_range(2..=14) as f64 * ms_scale).round() as i32).clamp(1, 127) as u8;
+        let delta = rng.gen_range(-24i8..=24i8);
+        g.pt_att_delta = if delta == 0 { 12 } else { delta };
+    } else {
+        g.pt_att_ticks = 0;
+        g.pt_att_delta = 0;
+    }
+    if rng.gen_bool(0.60) {
+        g.pt_lfo_ticks = ((rng.gen_range(12..=36) as f64 * ms_scale).round() as i32).clamp(2, 127) as u8;
+        g.pt_lfo_speed = ((rng.gen_range(3..=18) as f64 / ms_scale).round() as i32).clamp(1, 28) as u8;
+    } else {
+        g.pt_lfo_ticks = 0;
+        g.pt_lfo_speed = 0;
+    }
+
+    if can_long_fx && rng.gen_bool(0.45) {
+        g.has_vib = 1;
+        g.vibdelay = ((rng.gen_range(8..=24) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
+        g.vib_cmp = if rng.gen_bool(0.5) { 2 } else { 4 };
+        g.vib_shift = rng.gen_range(4u8..=6u8);
+    } else {
+        g.has_vib = 0;
+        g.vibdelay = 0;
+    }
+
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, ms);
+    simplify_wavetable(&mut g);
+    if opts.enable_cmd_setad_setsr != 0 {
+        clamp_cmd_setsr_invariant(&mut g);
+    }
+    g
+}
+
+pub fn mutate_genome_ex(
+    base_genome: &SidGenome,
+    rng: &mut SmallRng,
+    temperature: f64,
+    multispeed: i32,
+    opts: &SearchOptions,
+) -> SidGenome {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
     let mut g = *base_genome;
@@ -328,12 +554,15 @@ pub fn mutate_genome(
         g.ad = ((a as u8) << 4) | (d as u8);
         g.sr = ((s as u8) << 4) | (r as u8);
         enforce_nohr_noise_invariant(&mut g, ms);
+        if opts.enable_cmd_setad_setsr != 0 {
+            clamp_cmd_setsr_invariant(&mut g);
+        }
     } else if choice == 1 {
         let wt_len = (g.wt_len as usize).min(16);
         let mut wt: Vec<(u8, u8)> = (0..wt_len).map(|i| (g.wt_wave[i], g.wt_note[i])).collect();
         let sust_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
         let sust_w = sust_pool[rng.gen_range(0..sust_pool.len())];
-        let wave_rows: Vec<(u8, u8)> = wt.iter().copied().filter(|&(w, _)| w > 0x0F).collect();
+        let wave_rows: Vec<(u8, u8)> = wt.iter().copied().filter(|&(w, _)| (0x10..0xF0).contains(&w)).collect();
         let cur_off0 = if wave_rows.len() >= 2 && wave_rows[0].1 < 0x80 {
             wave_rows[0].1
         } else {
@@ -345,16 +574,54 @@ pub fn mutate_genome(
             0x00
         };
 
+        let a_nib = (g.ad >> 4) & 0x0F;
         let has_noise = wt.iter().any(|&(w, _)| w == 0x81);
-        let allow_rosin = has_noise || ms >= 2;
+        let allow_rosin = has_noise || ms >= 2 || (opts.allow_noise_chiff_crisp != 0 && a_nib <= 2);
         let delay_idxs: Vec<usize> = wt
             .iter()
             .enumerate()
             .filter_map(|(i, &(w, _))| if (0x01..=0x0F).contains(&w) { Some(i) } else { None })
             .collect();
         let can_morph = can_long_fx;
+        let max_wt_cap = (opts.max_wt_rows as usize).clamp(1, 16);
+        let preserve_loop_flag = opts.allow_wt_loop != 0 || opts.enable_wave_alternation != 0;
+        let has_ext_wt_ops = max_wt_cap > 5
+            || opts.allow_wt_loop != 0
+            || opts.enable_cmd_setad_setsr != 0
+            || opts.enable_wave_alternation != 0;
 
-        let sub_op = rng.gen_range(0..if can_morph { 6 } else { 4 });
+        let sub_op: i32 = if !has_ext_wt_ops {
+            rng.gen_range(0i32..if can_morph { 6 } else { 4 })
+        } else {
+            let mut ops: Vec<i32> = if can_morph {
+                vec![0, 1, 2, 3, 4, 5]
+            } else {
+                vec![0, 1, 2, 3]
+            };
+            if max_wt_cap > 5 {
+                ops.push(6);
+                ops.push(7);
+                if wt.len() >= 4 {
+                    ops.push(8);
+                }
+            }
+            if opts.allow_wt_loop != 0 && can_long_fx {
+                ops.push(9);
+                ops.push(9);
+            }
+            if opts.enable_wave_alternation != 0 && can_long_fx {
+                ops.push(10);
+                ops.push(11);
+            }
+            if opts.enable_cmd_setad_setsr != 0 && can_long_fx {
+                ops.push(12);
+                ops.push(12);
+            }
+            ops[rng.gen_range(0..ops.len())]
+        };
+
+        let mut new_wt_loop: i8 = -1;
+
         if sub_op == 0 {
             let mut trans_cands = vec![0x41u8, 0x51, 0x21, 0x11];
             if allow_rosin {
@@ -407,6 +674,9 @@ pub fn mutate_genome(
             }
             let new_d = (cur_d + d_step).clamp(1, 15) as u8;
             wt[d_i] = (new_d, 0x80);
+            if preserve_loop_flag {
+                new_wt_loop = g.wt_loop;
+            }
         } else if sub_op == 5 && can_morph {
             let d1 = ((rng.gen_range(2..7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             let d2 = ((rng.gen_range(3..8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
@@ -417,24 +687,250 @@ pub fn mutate_genome(
             } else {
                 wt = vec![(0x11, 0x00), (d1, 0x80), (sust_w, 0x00)];
             }
+        } else if sub_op == 6 {
+            // Extend existing WT by inserting a stage, or build a 6-8 row multi-stage morph
+            let mid_pool = [0x11u8, 0x21, 0x41, 0x51, 0x61];
+            if wt.len() + 2 <= max_wt_cap && wt.len() >= 2 && rng.gen_bool(0.65) {
+                let d_new = ((rng.gen_range(2..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let w_new = mid_pool[rng.gen_range(0..mid_pool.len())];
+                let insert_pos = rng.gen_range(1..wt.len());
+                wt.insert(insert_pos, (d_new, 0x80));
+                wt.insert(insert_pos + 1, (w_new, 0x00));
+                if preserve_loop_flag && g.wt_loop >= 0 {
+                    new_wt_loop = if (insert_pos as i8) <= g.wt_loop {
+                        g.wt_loop + 2
+                    } else {
+                        g.wt_loop
+                    };
+                }
+            } else {
+                let d1 = ((rng.gen_range(1..=5) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let d2 = ((rng.gen_range(2..=7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let d3 = ((rng.gen_range(3..=10) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let att_w = if allow_rosin && rng.gen_bool(0.30) {
+                    0x81u8
+                } else {
+                    mid_pool[rng.gen_range(0..mid_pool.len())]
+                };
+                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { off0 };
+                let m1 = mid_pool[rng.gen_range(0..mid_pool.len())];
+                let m2 = mid_pool[rng.gen_range(0..mid_pool.len())];
+                wt = vec![
+                    (att_w, att_n),
+                    (d1, 0x80),
+                    (m1, 0x00),
+                    (d2, 0x80),
+                    (m2, 0x00),
+                    (d3, 0x80),
+                    (sust_w, 0x00),
+                ];
+            }
+        } else if sub_op == 7 && !wt.is_empty() {
+            // In-place tweak of a single row
+            let idx = rng.gen_range(0..wt.len());
+            let (rw, rn) = wt[idx];
+            if (0x01..=0x0F).contains(&rw) {
+                let step = if rng.gen_bool(0.5) { 1i32 } else { -1i32 };
+                wt[idx] = (((rw as i32) + step).clamp(1, 15) as u8, 0x80);
+            } else if (0x10..0xF0).contains(&rw) {
+                let new_w = if idx == 0 && allow_rosin && rng.gen_bool(0.20) {
+                    0x81
+                } else {
+                    sust_w
+                };
+                let new_n = if new_w == 0x81 {
+                    rng.gen_range(0xD0u8..0xE0u8)
+                } else {
+                    rn
+                };
+                wt[idx] = (new_w, new_n);
+            }
+            if preserve_loop_flag {
+                new_wt_loop = g.wt_loop;
+            }
+        } else if sub_op == 8 && wt.len() >= 4 {
+            // Trim an intermediate stage
+            let rm_i = rng.gen_range(1..wt.len() - 1);
+            wt.remove(rm_i);
+            if preserve_loop_flag && g.wt_loop >= 0 {
+                let gl = g.wt_loop as usize;
+                new_wt_loop = if gl == rm_i {
+                    gl.min(wt.len() - 1) as i8
+                } else if gl > rm_i {
+                    (gl - 1) as i8
+                } else {
+                    g.wt_loop
+                };
+            }
+        } else if sub_op == 9 && opts.allow_wt_loop != 0 && can_long_fx {
+            // General WT loop operator: toggle, set, or shift loop target
+            if g.wt_loop >= 0 && rng.gen_bool(0.25) {
+                new_wt_loop = -1;
+            } else if wt.len() >= 2 {
+                // Prefer looping on a >=2-row tail and keep note=0x80 in wave-only loops so vibrato stays smooth
+                let max_l = wt.len().saturating_sub(2);
+                let l_idx = if max_l == 0 { 0 } else { rng.gen_range(0..=max_l) };
+                for r_i in l_idx..wt.len() {
+                    if (0x10..0xF0).contains(&wt[r_i].0) && wt[r_i].1 == 0x00 && r_i > 0 {
+                        wt[r_i].1 = 0x80;
+                    }
+                }
+                new_wt_loop = l_idx as i8;
+            } else if max_wt_cap >= 3 {
+                let w2 = sust_pool[rng.gen_range(0..sust_pool.len())];
+                let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                wt = vec![(wt[0].0, 0x00), (d_t, 0x80), (w2, 0x80), (d_t, 0x80)];
+                new_wt_loop = 0;
+            }
+        } else if sub_op == 10 && opts.enable_wave_alternation != 0 && can_long_fx {
+            // Periodic waveform alternation (pseudo-chorus / PWM shimmer)
+            let pairs: [(u8, u8); 7] = [
+                (0x41, 0x21),
+                (0x51, 0x41),
+                (0x61, 0x21),
+                (0x41, 0x11),
+                (0x51, 0x11),
+                (0x21, 0x11),
+                (0x61, 0x41),
+            ];
+            let (w1, w2) = pairs[rng.gen_range(0..pairs.len())];
+            let use_att = max_wt_cap >= 5 && rng.gen_bool(0.45);
+            let use_delay = if use_att {
+                max_wt_cap >= 5 && rng.gen_bool(0.65)
+            } else {
+                max_wt_cap >= 4 && rng.gen_bool(0.75)
+            };
+            wt.clear();
+            if use_att {
+                let att_w = if allow_rosin && rng.gen_bool(0.30) { 0x81 } else { sust_w };
+                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { off0 };
+                wt.push((att_w, att_n));
+                if max_wt_cap >= 6 && rng.gen_bool(0.50) {
+                    let d_att = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                    wt.push((d_att, 0x80));
+                }
+            }
+            let loop_start = wt.len() as i8;
+            if use_delay && wt.len() + 4 <= max_wt_cap {
+                let d_alt = ((rng.gen_range(1..=3) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                wt.push((w1, if loop_start == 0 { 0x00 } else { 0x80 }));
+                wt.push((d_alt, 0x80));
+                wt.push((w2, 0x80));
+                wt.push((d_alt, 0x80));
+            } else {
+                wt.push((w1, if loop_start == 0 { 0x00 } else { 0x80 }));
+                wt.push((w2, 0x80));
+            }
+            new_wt_loop = loop_start;
+        } else if sub_op == 11 && opts.enable_wave_alternation != 0 && can_long_fx {
+            // Note-offset alternation loop (octave/fifth/trill/arpeggio)
+            let offs = [12u8, 12, 7, 7, 5, 4, 3, 2, 1];
+            let off2 = offs[rng.gen_range(0..offs.len())];
+            let w1 = sust_pool[rng.gen_range(0..sust_pool.len())];
+            let w2 = if rng.gen_bool(0.5) {
+                w1
+            } else {
+                sust_pool[rng.gen_range(0..sust_pool.len())]
+            };
+            let use_att = max_wt_cap >= 5 && rng.gen_bool(0.35);
+            wt.clear();
+            if use_att {
+                let att_w = if allow_rosin && rng.gen_bool(0.25) { 0x81 } else { 0x11 };
+                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { 0x00 };
+                wt.push((att_w, att_n));
+            }
+            let loop_start = wt.len() as i8;
+            if max_wt_cap >= wt.len() + 4 && rng.gen_bool(0.70) {
+                let d_arp = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                wt.push((w1, 0x00));
+                wt.push((d_arp, 0x80));
+                wt.push((w2, off2));
+                wt.push((d_arp, 0x80));
+            } else if max_wt_cap >= wt.len() + 3 && rng.gen_bool(0.45) {
+                let off3 = offs[rng.gen_range(0..offs.len())];
+                wt.push((w1, 0x00));
+                wt.push((w2, off2));
+                wt.push((w1, off3));
+            } else {
+                wt.push((w1, 0x00));
+                wt.push((w2, off2));
+            }
+            new_wt_loop = loop_start;
+        } else if sub_op == 12 && opts.enable_cmd_setad_setsr != 0 && can_long_fx {
+            // Mid-note SETAD (0xF5) / SETSR (0xF6, sustain-lowering ONLY)
+            let s_cur = (g.sr >> 4) & 0x0F;
+            let r_cur = g.sr & 0x0F;
+            let a_cur = (g.ad >> 4) & 0x0F;
+            let d_cur = g.ad & 0x0F;
+            let sr_cmd_idx = wt.iter().position(|&(w, _)| w == 0xF6);
+            if let Some(ci) = sr_cmd_idx {
+                let new_s = if s_cur > 0 { rng.gen_range(0..=s_cur) } else { 0 };
+                let new_r = if rng.gen_bool(0.5) { r_cur } else { rng.gen_range(0u8..=15u8) };
+                wt[ci] = (0xF6, (new_s << 4) | new_r);
+                if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.gen_bool(0.5) {
+                    let step = if rng.gen_bool(0.5) { 2i32 } else { -2i32 };
+                    wt[ci - 1].0 = ((wt[ci - 1].0 as i32) + step).clamp(1, 15) as u8;
+                }
+                if preserve_loop_flag {
+                    new_wt_loop = g.wt_loop;
+                }
+            } else {
+                let base_w = if !wave_rows.is_empty() {
+                    wave_rows[wave_rows.len() - 1].0
+                } else {
+                    sust_w
+                };
+                let d_mid = ((rng.gen_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let s_low = if s_cur > 0 { rng.gen_range(0..s_cur) } else { 0 };
+                let new_sr = (s_low << 4) | r_cur;
+                let include_setad = max_wt_cap >= 4 && rng.gen_bool(0.45);
+                let new_d = rng.gen_range(3u8..=13u8).max(d_cur.min(13));
+                let new_ad = (a_cur << 4) | new_d;
+                if wt.len() + if include_setad { 3 } else { 2 } <= max_wt_cap && wt.len() >= 1 && g.wt_loop < 0 {
+                    wt.push((d_mid, 0x80));
+                    if include_setad {
+                        wt.push((0xF5, new_ad));
+                    }
+                    wt.push((0xF6, new_sr));
+                } else {
+                    let att_w = if !wt.is_empty() && (0x10..0xF0).contains(&wt[0].0) { wt[0].0 } else { sust_w };
+                    let att_n = if !wt.is_empty() && att_w == wt[0].0 { wt[0].1 } else { 0x00 };
+                    wt = if att_w != base_w && max_wt_cap >= 5 {
+                        vec![(att_w, att_n), (base_w, 0x00), (d_mid, 0x80), (0xF6, new_sr)]
+                    } else if include_setad && max_wt_cap >= 4 {
+                        vec![(base_w, 0x00), (d_mid, 0x80), (0xF5, new_ad), (0xF6, new_sr)]
+                    } else {
+                        vec![(base_w, 0x00), (d_mid, 0x80), (0xF6, new_sr)]
+                    };
+                }
+            }
         } else if wave_rows.len() >= 2 {
             for r_i in (0..wt.len()).rev() {
-                if wt[r_i].0 > 0x0F {
-                    wt[r_i] = (sust_w, 0x00);
+                if (0x10..0xF0).contains(&wt[r_i].0) {
+                    wt[r_i] = (sust_w, if preserve_loop_flag && g.wt_loop >= 0 && r_i >= g.wt_loop as usize && wt[r_i].1 == 0x80 { 0x80 } else { 0x00 });
                     break;
                 }
             }
-            if !wt.is_empty() && wt[0].0 > 0x0F && wt[0].0 != 0x81 {
+            if !wt.is_empty() && (0x10..0xF0).contains(&wt[0].0) && wt[0].0 != 0x81 {
                 wt[0] = (wt[0].0, off0);
+            }
+            if preserve_loop_flag {
+                new_wt_loop = g.wt_loop;
             }
         } else {
             wt = vec![(sust_w, 0x00)];
         }
 
-        let max_len = wt.len().min(5);
-        set_wt_rows(&mut g, &wt[..max_len]);
+        let max_len = wt.len().min(max_wt_cap);
+        if new_wt_loop >= 0 && (new_wt_loop as usize) >= max_len {
+            new_wt_loop = -1;
+        }
+        set_wt_rows_with_loop(&mut g, &wt[..max_len], new_wt_loop);
         enforce_nohr_noise_invariant(&mut g, ms);
         simplify_wavetable(&mut g);
+        if opts.enable_cmd_setad_setsr != 0 {
+            clamp_cmd_setsr_invariant(&mut g);
+        }
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
             rng.gen_range(-256..=256)
@@ -568,6 +1064,171 @@ pub fn eval_single_genome(
     compute_patch_loss(ref_feats, &cand_feats, genome, &dyns, brightness)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn eval_population_cached(
+    cands: &[SidGenome],
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    new_entries: Option<&mut Vec<(GenomeCacheKey, f32)>>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+) -> (SidGenome, f32) {
+    let mut keys: Vec<GenomeCacheKey> = Vec::with_capacity(cands.len());
+    let mut uncached: Vec<(GenomeCacheKey, SidGenome)> = Vec::new();
+    let mut queued: HashSet<GenomeCacheKey> = HashSet::new();
+
+    for &g in cands {
+        let ck = genome_cache_key(&g, voices_mode, multispeed);
+        if !eval_cache.contains_key(&ck) && queued.insert(ck.clone()) {
+            uncached.push((ck.clone(), g));
+        }
+        keys.push(ck);
+    }
+
+    if !uncached.is_empty() {
+        let evaluated: Vec<(GenomeCacheKey, f32)> = uncached
+            .into_par_iter()
+            .map(|(ck, g)| {
+                let v = eval_single_genome(
+                    &g,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    brightness,
+                    renderer,
+                );
+                (ck, v)
+            })
+            .collect();
+        if let Some(log) = new_entries {
+            log.extend(evaluated.iter().cloned());
+        }
+        for (ck, v) in evaluated {
+            eval_cache.insert(ck, v);
+        }
+    }
+
+    let mut best_g = cands[0];
+    let mut best_l = eval_cache[&keys[0]];
+    for i in 1..cands.len() {
+        let l = eval_cache[&keys[i]];
+        if l < best_l {
+            best_l = l;
+            best_g = cands[i];
+        }
+    }
+    (best_g, best_l)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sa_restart(
+    r_seed_loss: f32,
+    r_seed: SidGenome,
+    seed_genome: &SidGenome,
+    steps_per_restart: usize,
+    plateau_patience: usize,
+    pop: usize,
+    p_wild: f64,
+    rng: &mut SmallRng,
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    mut new_entries: Option<&mut Vec<(GenomeCacheKey, f32)>>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, SidGenome) {
+    let mut cur_genome = r_seed;
+    let mut cur_loss = r_seed_loss;
+    let mut restart_best_loss = cur_loss;
+    let mut plateau_best_loss = cur_loss;
+    let mut restart_best_genome = cur_genome;
+    let mut no_improve = 0usize;
+
+    for step_i in 0..steps_per_restart {
+        let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
+        let (cand_genome, loss) = if pop <= 1 {
+            let cand = if p_wild > 0.0 && rng.gen::<f64>() < p_wild {
+                generate_random_genome(rng, seed_genome, multispeed, opts)
+            } else {
+                mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+            };
+            let ck = genome_cache_key(&cand, voices_mode, multispeed);
+            let l = if let Some(&v) = eval_cache.get(&ck) {
+                v
+            } else {
+                let v = eval_single_genome(
+                    &cand,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    brightness,
+                    renderer,
+                );
+                eval_cache.insert(ck.clone(), v);
+                if let Some(ref mut log) = new_entries {
+                    log.push((ck, v));
+                }
+                v
+            };
+            (cand, l)
+        } else {
+            let mut pop_cands = Vec::with_capacity(pop);
+            for _ in 0..pop {
+                let cand = if p_wild > 0.0 && rng.gen::<f64>() < p_wild {
+                    generate_random_genome(rng, seed_genome, multispeed, opts)
+                } else {
+                    mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+                };
+                pop_cands.push(cand);
+            }
+            eval_population_cached(
+                &pop_cands,
+                eval_cache,
+                new_entries.as_deref_mut(),
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+            )
+        };
+
+        if loss < restart_best_loss {
+            restart_best_loss = loss;
+            restart_best_genome = cand_genome;
+        }
+        if loss < plateau_best_loss - 1e-4 {
+            plateau_best_loss = loss;
+            no_improve = 0;
+        } else {
+            no_improve += 1;
+        }
+
+        let diff = ((loss - cur_loss) as f64).max(0.0);
+        if loss <= cur_loss || rng.gen::<f64>() < (-diff / (0.012 * temp)).exp() {
+            cur_genome = cand_genome;
+            cur_loss = loss;
+        }
+        if no_improve >= plateau_patience {
+            break;
+        }
+    }
+
+    (restart_best_loss, restart_best_genome)
+}
+
 pub fn optimize_instrument_sa(
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
@@ -579,6 +1240,35 @@ pub fn optimize_instrument_sa(
     multispeed: i32,
     brightness: f32,
     renderer: &FastGt2SidRenderer,
+) -> (f32, f32, SidGenome) {
+    optimize_instrument_sa_ex(
+        samples,
+        ref_feats,
+        seed_genome,
+        section_filter,
+        iterations,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        &SearchOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_instrument_sa_ex(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genome: &SidGenome,
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
 ) -> (f32, f32, SidGenome) {
     let mut rng = SmallRng::seed_from_u64(task_seed);
     let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
@@ -597,7 +1287,30 @@ pub fn optimize_instrument_sa(
     let mut global_best_genome = *seed_genome;
     let mut global_best_loss = init_loss;
 
-    let sweep_candidates = generate_coarse_sweep_candidates(seed_genome, multispeed);
+    let mut sweep_candidates = generate_coarse_sweep_candidates_ex(seed_genome, multispeed, opts);
+    let base_sweep_len = sweep_candidates.len();
+    if opts.wildcard_pct > 0 {
+        let n_wild = ((opts.wildcard_pct as usize) * base_sweep_len + 99) / 100;
+        let mut seen: HashSet<GenomeCacheKey> = sweep_candidates
+            .iter()
+            .map(|c| genome_cache_key(c, voices_mode, multispeed))
+            .collect();
+        let mut wild_rng = SmallRng::seed_from_u64(task_seed ^ 0x9E37_79B9_7F4A_7C15);
+        let max_attempts = n_wild.saturating_mul(4).max(n_wild);
+        let mut added = 0usize;
+        for _ in 0..max_attempts {
+            if added >= n_wild {
+                break;
+            }
+            let wg = generate_random_genome(&mut wild_rng, seed_genome, multispeed, opts);
+            let wk = genome_cache_key(&wg, voices_mode, multispeed);
+            if seen.insert(wk) {
+                sweep_candidates.push(wg);
+                added += 1;
+            }
+        }
+    }
+
     let sweep_losses: Vec<f32> = sweep_candidates[1..]
         .par_iter()
         .map(|cand| {
@@ -629,70 +1342,153 @@ pub fn optimize_instrument_sa(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.1.cmp(&b.1))
     });
-    let n_restarts = scored_seeds.len().min(3);
+    let req_restarts = (opts.restarts as usize).max(1);
+    let n_restarts = scored_seeds.len().min(req_restarts);
 
-    let rem_budget = iterations.saturating_sub(sweep_candidates.len()).max(24);
-    let polish_budget = (rem_budget / 4).max(12);
+    let rem_budget = if opts.sweep_counts_in_budget == 0 {
+        iterations.max(24)
+    } else {
+        iterations.saturating_sub(sweep_candidates.len()).max(24)
+    };
+    let polish_pct = (opts.polish_pct as usize).min(100);
+    let polish_budget = (rem_budget * polish_pct / 100).max(12);
     let anneal_budget = rem_budget.saturating_sub(polish_budget).max(12);
     let steps_per_restart = (anneal_budget / n_restarts.max(1)).max(10);
     let plateau_patience = (steps_per_restart / 2).max(10);
 
-    let mut eval_cached = |g: &SidGenome| -> f32 {
-        let ck = genome_cache_key(g, voices_mode, multispeed);
-        if let Some(&v) = eval_cache.get(&ck) {
-            return v;
-        }
-        let v = eval_single_genome(
-            g,
-            samples,
-            ref_feats,
-            section_filter,
-            voices_mode,
-            brightness,
-            renderer,
-        );
-        eval_cache.insert(ck, v);
-        v
+    let pop = (opts.population as usize).max(1);
+    let p_wild = if opts.wildcard_pct > 0 {
+        (opts.wildcard_pct as f64 / 100.0) * 0.25
+    } else {
+        0.0
     };
 
-    for r_i in 0..n_restarts {
-        let (r_loss, _, r_seed) = scored_seeds[r_i];
-        let mut cur_genome = r_seed;
-        let mut cur_loss = r_loss;
-        let mut restart_best_loss = cur_loss;
-        let mut no_improve = 0usize;
+    if opts.parallel_restarts != 0 {
+        let base_cache = &eval_cache;
+        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>)> = (0..n_restarts)
+            .into_par_iter()
+            .map(|r_i| {
+                let (r_loss, _, r_seed) = scored_seeds[r_i];
+                let mut local_cache = base_cache.clone();
+                let mut new_entries = Vec::new();
+                let mut r_rng = SmallRng::seed_from_u64(
+                    task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
+                );
+                let (best_l, best_g) = run_sa_restart(
+                    r_loss,
+                    r_seed,
+                    seed_genome,
+                    steps_per_restart,
+                    plateau_patience,
+                    pop,
+                    p_wild,
+                    &mut r_rng,
+                    &mut local_cache,
+                    Some(&mut new_entries),
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    opts,
+                );
+                (best_l, r_i, best_g, new_entries)
+            })
+            .collect();
 
-        for step_i in 0..steps_per_restart {
-            let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
-            let cand_genome = mutate_genome(&cur_genome, &mut rng, temp, multispeed);
-            let loss = eval_cached(&cand_genome);
-
-            if loss < global_best_loss {
-                global_best_loss = loss;
-                global_best_genome = cand_genome;
+        // Merge deterministically by (loss, restart index)
+        for (best_l, _r_i, best_g, new_entries) in restart_results {
+            for (ck, v) in new_entries {
+                eval_cache.insert(ck, v);
             }
-            if loss < restart_best_loss - 1e-4 {
-                restart_best_loss = loss;
-                no_improve = 0;
-            } else {
-                no_improve += 1;
+            if best_l < global_best_loss {
+                global_best_loss = best_l;
+                global_best_genome = best_g;
             }
-
-            let diff = ((loss - cur_loss) as f64).max(0.0);
-            if loss <= cur_loss || rng.gen::<f64>() < (-diff / (0.012 * temp)).exp() {
-                cur_genome = cand_genome;
-                cur_loss = loss;
-            }
-            if no_improve >= plateau_patience {
-                break;
+        }
+    } else {
+        for r_i in 0..n_restarts {
+            let (r_loss, _, r_seed) = scored_seeds[r_i];
+            let (best_l, best_g) = run_sa_restart(
+                r_loss,
+                r_seed,
+                seed_genome,
+                steps_per_restart,
+                plateau_patience,
+                pop,
+                p_wild,
+                &mut rng,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+            );
+            if best_l < global_best_loss {
+                global_best_loss = best_l;
+                global_best_genome = best_g;
             }
         }
     }
 
+    let mut polish_rng = if opts.parallel_restarts != 0 {
+        SmallRng::seed_from_u64(task_seed ^ 0xD1B5_4A32_D192_ED03)
+    } else {
+        rng
+    };
+
     let mut no_improve_polish = 0usize;
     for _ in 0..polish_budget {
-        let cand_genome = mutate_genome(&global_best_genome, &mut rng, 0.20, multispeed);
-        let loss = eval_cached(&cand_genome);
+        let (cand_genome, loss) = if pop <= 1 {
+            let cand = mutate_genome_ex(&global_best_genome, &mut polish_rng, 0.20, multispeed, opts);
+            let ck = genome_cache_key(&cand, voices_mode, multispeed);
+            let l = if let Some(&v) = eval_cache.get(&ck) {
+                v
+            } else {
+                let v = eval_single_genome(
+                    &cand,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    brightness,
+                    renderer,
+                );
+                eval_cache.insert(ck, v);
+                v
+            };
+            (cand, l)
+        } else {
+            let mut pop_cands = Vec::with_capacity(pop);
+            for _ in 0..pop {
+                pop_cands.push(mutate_genome_ex(
+                    &global_best_genome,
+                    &mut polish_rng,
+                    0.20,
+                    multispeed,
+                    opts,
+                ));
+            }
+            eval_population_cached(
+                &pop_cands,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+            )
+        };
         if loss < global_best_loss {
             global_best_loss = loss;
             global_best_genome = cand_genome;
@@ -707,6 +1503,7 @@ pub fn optimize_instrument_sa(
 
     (init_loss, global_best_loss, global_best_genome)
 }
+
 
 pub fn eval_filter_grid_parallel(
     samples: &[NoteSample],

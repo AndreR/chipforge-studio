@@ -79,6 +79,41 @@ public struct NativeSidPreviewNote
     public byte HasFilter;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeSearchOptions
+{
+    public uint StructSize;
+    public byte MaxWtRows;
+    public byte AllowWtLoop;
+    public byte AllowNoiseChiffCrisp;
+    public byte EnableCmdSetadSetsr;
+    public byte EnableCmdPorta;
+    public byte EnableWaveAlternation;
+    public byte WildcardPct;
+    public byte Restarts;
+    public byte Population;
+    public byte ParallelRestarts;
+    public byte SweepCountsInBudget;
+    public byte PolishPct;
+
+    public static unsafe NativeSearchOptions CreateDefault() => new()
+    {
+        StructSize = (uint)sizeof(NativeSearchOptions),
+        MaxWtRows = 5,
+        AllowWtLoop = 0,
+        AllowNoiseChiffCrisp = 0,
+        EnableCmdSetadSetsr = 0,
+        EnableCmdPorta = 0,
+        EnableWaveAlternation = 0,
+        WildcardPct = 0,
+        Restarts = 3,
+        Population = 1,
+        ParallelRestarts = 0,
+        SweepCountsInBudget = 1,
+        PolishPct = 25,
+    };
+}
+
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
@@ -86,6 +121,19 @@ public static unsafe partial class NativeDsp
 
     static NativeDsp()
     {
+        string? overridePath = Environment.GetEnvironmentVariable("MIDI2SID_DSP_PATH");
+        if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
+        {
+            ActiveSimdProfile = $"Override({Path.GetFileName(overridePath)})";
+            NativeLibrary.SetDllImportResolver(typeof(NativeDsp).Assembly, (name, _, _) =>
+            {
+                if (name == LibName && NativeLibrary.TryLoad(overridePath, out nint handle))
+                    return handle;
+                return IntPtr.Zero;
+            });
+            return;
+        }
+
         bool useAvx2 = OperatingSystem.IsWindows()
             && RuntimeInformation.ProcessArchitecture == Architecture.X64
             && Avx2.IsSupported
@@ -159,6 +207,26 @@ public static unsafe partial class NativeDsp
         out NativeSidGenome outBestGenome,
         out float outInitLoss,
         out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_optimize_instrument_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        in NativeSidGenome seedGenome,
+        in NativeFilterSpec sectionFilter,
+        uint iterations,
+        ulong taskSeed,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        out NativeSidGenome outBestGenome,
+        out float outInitLoss,
+        out float outBestLoss,
+        in NativeSearchOptions opts);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_eval_filter_grid(

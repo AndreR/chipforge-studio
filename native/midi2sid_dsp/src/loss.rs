@@ -1102,18 +1102,70 @@ pub fn compute_patch_loss(
             let mut eff_rel = 0.0f64;
             let mut is_abs = false;
             let mut sust_w = 0u8;
-            for i in 0..wt_len {
-                let w_b = genome.wt_wave[i];
-                let n_b = genome.wt_note[i];
-                if (0x10..0xF0).contains(&w_b) {
-                    sust_w = w_b;
+            if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
+                // Loop-aware pitch evaluation: keep command rows (>= 0xF0) ignored,
+                // and for looped note-offset alternations (e.g., +0/+12 or +0/+7)
+                // anchor on the minimum relative offset in the loop so +0-grounded
+                // shimmer/arpeggio loops are not falsely penalized as transposed.
+                let loop_start = genome.wt_loop as usize;
+                for i in 0..loop_start {
+                    let w_b = genome.wt_wave[i];
+                    let n_b = genome.wt_note[i];
+                    if (0x10..0xF0).contains(&w_b) {
+                        sust_w = w_b;
+                    }
+                    if w_b < 0xF0 && n_b != 0x80 {
+                        if n_b < 0x80 {
+                            eff_rel = n_b as f64;
+                            is_abs = false;
+                        } else {
+                            is_abs = true;
+                        }
+                    }
                 }
-                if w_b < 0xF0 && n_b != 0x80 {
-                    if n_b < 0x80 {
-                        eff_rel = n_b as f64;
-                        is_abs = false;
-                    } else {
+                let mut loop_has_note = false;
+                let mut loop_min_rel = f64::INFINITY;
+                let mut loop_has_abs = false;
+                for i in loop_start..wt_len {
+                    let w_b = genome.wt_wave[i];
+                    let n_b = genome.wt_note[i];
+                    if (0x10..0xF0).contains(&w_b) {
+                        sust_w = w_b;
+                    }
+                    if w_b < 0xF0 && n_b != 0x80 {
+                        loop_has_note = true;
+                        if n_b < 0x80 {
+                            let v = n_b as f64;
+                            if v < loop_min_rel {
+                                loop_min_rel = v;
+                            }
+                        } else {
+                            loop_has_abs = true;
+                        }
+                    }
+                }
+                if loop_has_note {
+                    if loop_has_abs && loop_min_rel.is_infinite() {
                         is_abs = true;
+                    } else if !loop_min_rel.is_infinite() {
+                        eff_rel = loop_min_rel;
+                        is_abs = loop_has_abs;
+                    }
+                }
+            } else {
+                for i in 0..wt_len {
+                    let w_b = genome.wt_wave[i];
+                    let n_b = genome.wt_note[i];
+                    if (0x10..0xF0).contains(&w_b) {
+                        sust_w = w_b;
+                    }
+                    if w_b < 0xF0 && n_b != 0x80 {
+                        if n_b < 0x80 {
+                            eff_rel = n_b as f64;
+                            is_abs = false;
+                        } else {
+                            is_abs = true;
+                        }
                     }
                 }
             }

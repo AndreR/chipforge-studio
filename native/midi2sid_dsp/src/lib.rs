@@ -15,7 +15,7 @@ use audio_player::{
 
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa,
-    refine_legato_retrigger, NoteSample,
+    optimize_instrument_sa_ex, refine_legato_retrigger, NoteSample, SearchOptions,
 };
 use drums::optimize_drum_patch;
 use loss::{compute_audio_features, AudioFeatures};
@@ -375,6 +375,106 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument(
         multispeed,
         brightness,
         &renderer,
+    );
+    *out_best_genome = best_g;
+    if !out_init_loss.is_null() {
+        *out_init_loss = init_l;
+    }
+    if !out_best_loss.is_null() {
+        *out_best_loss = best_l;
+    }
+    0
+}
+
+/// Extended version of `midi2sid_optimize_instrument` accepting `SearchOptions` (null => defaults).
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    seed_genome: *const SidGenome,
+    section_filter: *const FilterSpec,
+    iterations: u32,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    out_best_genome: *mut SidGenome,
+    out_init_loss: *mut f32,
+    out_best_loss: *mut f32,
+    opts: *const SearchOptions,
+) -> i32 {
+    if ref_wavs.is_null()
+        || ref_lens.is_null()
+        || samples.is_null()
+        || seed_genome.is_null()
+        || out_best_genome.is_null()
+        || num_samples == 0
+    {
+        return -1;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let seed_g = &*seed_genome;
+    let f_opt = if section_filter.is_null() {
+        None
+    } else {
+        Some(&*section_filter)
+    };
+
+    let search_opts = if opts.is_null() {
+        SearchOptions::default()
+    } else {
+        let raw = &*opts;
+        let expected_sz = std::mem::size_of::<SearchOptions>();
+        if raw.struct_size != 0 && (raw.struct_size as usize) < expected_sz {
+            let mut base = SearchOptions::default();
+            let dst = slice::from_raw_parts_mut(
+                &mut base as *mut SearchOptions as *mut u8,
+                expected_sz,
+            );
+            let src = slice::from_raw_parts(opts as *const u8, raw.struct_size as usize);
+            dst[..src.len()].copy_from_slice(src);
+            base.struct_size = expected_sz as u32;
+            base
+        } else {
+            *raw
+        }
+    };
+
+    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return -1;
+        }
+        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        ref_feats.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(samp_slice[i].gate_sec as f64),
+            1.0,
+        ));
+    }
+
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let (init_l, best_l, best_g) = optimize_instrument_sa_ex(
+        samp_slice,
+        &ref_feats,
+        seed_g,
+        f_opt,
+        iterations as usize,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        &renderer,
+        &search_opts,
     );
     *out_best_genome = best_g;
     if !out_init_loss.is_null() {
@@ -948,5 +1048,228 @@ mod tests {
         let sid_pcm = render_sid_preview_pcm(&sid_notes, 44100, false, 1);
         assert!(sid_pcm.len() > 20000);
         assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
+    }
+
+    fn genome_to_hex(g: &SidGenome) -> String {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                g as *const SidGenome as *const u8,
+                std::mem::size_of::<SidGenome>(),
+            )
+        };
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn test_bit_identity_guard_default_options() {
+        let cases: [(i32, &[i32], f32, bool, i32, u64, usize, u32, u32, &str); 3] = [
+            (
+                0,
+                &[48, 60, 72],
+                0.70,
+                false,
+                1,
+                1364,
+                140,
+                0x3f05b54d,
+                0x3e7eea11,
+                "195a0209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+            ),
+            (
+                24,
+                &[48, 60, 72],
+                0.45,
+                true,
+                1,
+                1388,
+                140,
+                0x3fa7d298,
+                0x3e8ea1a5,
+                "36fa02ff000011020403ff001106110000000000000000000000000000800000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+            ),
+            (
+                52,
+                &[60],
+                0.70,
+                false,
+                2,
+                1416,
+                140,
+                0x3fe2c74f,
+                0x3e713af5,
+                "48f784ff000000080701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
+            ),
+        ];
+        for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
+            let sr = 22050u32;
+            let total_sec = gate + 0.25;
+            let mut wavs = Vec::new();
+            let mut samples = Vec::new();
+            let mut ref_feats = Vec::new();
+            for &p in pitches {
+                let wav = render_fallback_probe(&[prog], p, gate, total_sec, sr, false);
+                ref_feats.push(compute_audio_features(&wav, sr, p, Some(gate as f64), 1.0));
+                wavs.push(wav);
+                samples.push(NoteSample { midi_pitch: p, gate_sec: gate, velocity_dyn: 0.8 });
+            }
+            let mut seed_g = SidGenome::default();
+            seed_g.ad = 0x19;
+            seed_g.sr = 0xA8;
+            seed_g.wt_len = 2;
+            seed_g.wt_wave[0] = 0x41;
+            seed_g.wt_wave[1] = 0x21;
+            let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+
+            let (init_old, best_old, g_old) = optimize_instrument_sa(
+                &samples, &ref_feats, &seed_g, None, iters, task_seed, 1, ms, 0.0, &renderer,
+            );
+            let (init_ex, best_ex, g_ex) = optimize_instrument_sa_ex(
+                &samples, &ref_feats, &seed_g, None, iters, task_seed, 1, ms, 0.0, &renderer, &SearchOptions::default(),
+            );
+
+            assert_eq!(init_old.to_bits(), exp_init_bits, "case {idx} init_old");
+            assert_eq!(best_old.to_bits(), exp_best_bits, "case {idx} best_old hex={}", genome_to_hex(&g_old));
+            assert_eq!(genome_to_hex(&g_old), exp_hex, "case {idx} hex_old");
+
+            assert_eq!(init_ex.to_bits(), init_old.to_bits(), "case {idx} init_ex vs old");
+            assert_eq!(best_ex.to_bits(), best_old.to_bits(), "case {idx} best_ex vs old");
+            assert_eq!(genome_to_hex(&g_ex), genome_to_hex(&g_old), "case {idx} hex_ex vs old");
+
+            // Also verify FFI midi2sid_optimize_instrument_ex with null opts reproduces bit-identical output
+            let wav_ptrs: Vec<*const f32> = wavs.iter().map(|w| w.as_ptr()).collect();
+            let wav_lens: Vec<usize> = wavs.iter().map(|w| w.len()).collect();
+            let mut ffi_g = SidGenome::default();
+            let mut ffi_init = 0.0f32;
+            let mut ffi_best = 0.0f32;
+            let rc = unsafe {
+                midi2sid_optimize_instrument_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    &seed_g,
+                    std::ptr::null(),
+                    iters as u32,
+                    task_seed,
+                    1,
+                    sr,
+                    if is_6581 { 1 } else { 0 },
+                    ms,
+                    0.0,
+                    &mut ffi_g,
+                    &mut ffi_init,
+                    &mut ffi_best,
+                    std::ptr::null(),
+                )
+            };
+            assert_eq!(rc, 0);
+            assert_eq!(ffi_init.to_bits(), exp_init_bits, "case {idx} ffi init");
+            assert_eq!(ffi_best.to_bits(), exp_best_bits, "case {idx} ffi best");
+            assert_eq!(genome_to_hex(&ffi_g), exp_hex, "case {idx} ffi hex");
+        }
+    }
+
+    #[test]
+    fn test_extended_search_determinism_across_thread_counts() {
+        let sr = 22050u32;
+        let gate = 0.70f32;
+        let wav = render_fallback_probe(&[40], 60, gate, gate + 0.25, sr, false);
+        let ref_feat = compute_audio_features(&wav, sr, 60, Some(gate as f64), 1.0);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+        let seed_g = SidGenome::default();
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let opts = SearchOptions {
+            max_wt_rows: 12,
+            allow_wt_loop: 1,
+            allow_noise_chiff_crisp: 1,
+            enable_cmd_setad_setsr: 1,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 1,
+            wildcard_pct: 15,
+            restarts: 4,
+            population: 8,
+            parallel_restarts: 1,
+            sweep_counts_in_budget: 0,
+            polish_pct: 25,
+            ..SearchOptions::default()
+        };
+
+        let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool16 = rayon::ThreadPoolBuilder::new().num_threads(16).build().unwrap();
+
+        let (init1, best1, g1) = pool1.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+            )
+        });
+        let (init16, best16, g16) = pool16.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+            )
+        });
+        let (_init16_b, best16_b, g16_b) = pool16.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+            )
+        });
+
+        assert_eq!(init1.to_bits(), init16.to_bits());
+        assert_eq!(best1.to_bits(), best16.to_bits());
+        assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16));
+        assert_eq!(best16.to_bits(), best16_b.to_bits());
+        assert_eq!(genome_to_hex(&g16), genome_to_hex(&g16_b));
+        assert!(best1 <= init1);
+    }
+
+    #[test]
+    fn test_setsr_invariant_and_loop_pitch_loss() {
+        use rand::rngs::SmallRng;
+        use rand::SeedableRng;
+
+        let opts = SearchOptions {
+            max_wt_rows: 10,
+            enable_cmd_setad_setsr: 1,
+            allow_wt_loop: 1,
+            enable_wave_alternation: 1,
+            ..SearchOptions::default()
+        };
+        let mut rng = SmallRng::seed_from_u64(999);
+        let mut g = SidGenome::default();
+        g.sr = 0xA6;
+        for step in 0..250 {
+            let temp = if step % 2 == 0 { 0.8 } else { 0.25 };
+            g = crate::autotune::mutate_genome_ex(&g, &mut rng, temp, 1, &opts);
+            let base_s = (g.sr >> 4) & 0x0F;
+            let n = (g.wt_len as usize).min(16);
+            for i in 0..n {
+                if g.wt_wave[i] == 0xF6 {
+                    let cmd_s = (g.wt_note[i] >> 4) & 0x0F;
+                    assert!(
+                        cmd_s <= base_s,
+                        "0xF6 sustain nibble {cmd_s} exceeded instrument S={base_s}"
+                    );
+                }
+            }
+        }
+
+        // Loop pitch loss test: +0/+12 shimmer loop should have pitch_loss=0 (ignored by loop check),
+        // while +12/+12 transposed loop should still be penalized, and 0xF5/0xF6 ignored.
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut g_shimmer = SidGenome::default();
+        g_shimmer.wt_len = 4;
+        g_shimmer.wt_loop = 0;
+        g_shimmer.wt_wave[..4].copy_from_slice(&[0x41, 0x02, 0x41, 0x02]);
+        g_shimmer.wt_note[..4].copy_from_slice(&[0x00, 0x80, 0x0C, 0x80]);
+
+        let mut g_transposed = g_shimmer;
+        g_transposed.wt_note[0] = 0x0C;
+
+        let (w_s, p_s) = renderer.synthesize_genome(&g_shimmer, 60, 0.4, 1.0, 1, None, true);
+        let f_s = compute_audio_features(&w_s, 22050, 60, Some(0.4), p_s);
+        let loss_shimmer_self = compute_patch_loss(&[f_s.clone()], &[f_s.clone()], &g_shimmer, &[1.0], 0.0);
+        let loss_transposed = compute_patch_loss(&[f_s.clone()], &[f_s], &g_transposed, &[1.0], 0.0);
+        assert!(loss_shimmer_self < 1e-6, "grounded +0/+12 shimmer should have ~0 self loss, got {loss_shimmer_self}");
+        assert!(loss_transposed > 0.8, "permanently +12 transposed loop should still be penalized, got {loss_transposed}");
     }
 }
