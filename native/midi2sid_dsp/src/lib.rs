@@ -22,7 +22,7 @@ use autotune::{
     trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
     SearchOptions,
 };
-use drums::{optimize_drum_patch, optimize_drum_patch_ex};
+use drums::{optimize_drum_cross_sid_2v, optimize_drum_patch, optimize_drum_patch_ex, Drum2SidResult};
 use loss::{compute_audio_features, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
@@ -1274,6 +1274,44 @@ pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
     if !out_best_loss.is_null() {
         *out_best_loss = best_l;
     }
+    0
+}
+
+/// Optimizes a 2-SID percussion patch (Layer 1 = best 1v `(g1, f1)` at vol 15, Layer 2 =
+/// independent 2nd SID `(g2, f2)` at 4-bit `$D418` `vol2` in `1..=15`).
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_optimize_drum_2sid_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    seed_genome: *const SidGenome,
+    iterations: u32,
+    task_seed: u64,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    out_result: *mut Drum2SidResult,
+) -> i32 {
+    if ref_wav.is_null()
+        || ref_len == 0
+        || sample.is_null()
+        || seed_genome.is_null()
+        || out_result.is_null()
+    {
+        return -1;
+    }
+    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
+    *out_result = optimize_drum_cross_sid_2v(
+        wav_slice,
+        &*sample,
+        &*seed_genome,
+        iterations,
+        task_seed,
+        sample_rate,
+        is_6581 != 0,
+        multispeed,
+    );
     0
 }
 
@@ -3296,5 +3334,82 @@ mod tests {
             "drum_ex should strongly reduce loss (init={init_loss}, best={best_loss})"
         );
         assert_eq!(out_filter.filt_enabled, 1, "HP target should select an enabled filter");
+    }
+
+    #[test]
+    fn test_midi2sid_optimize_drum_2sid_and_rescue() {
+        assert_eq!(std::mem::size_of::<Drum2SidResult>(), 164);
+
+        let sr = 48000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Two-layer percussion target: sustained/decaying low-mid body + highpass crisp noise sizzle
+        let mut g_body = SidGenome::default();
+        g_body.role_ch = 2;
+        g_body.ad = 0x09;
+        g_body.sr = 0x58;
+        g_body.firstwave = 0x09;
+        g_body.wt_len = 1;
+        g_body.wt_wave[0] = 0x11;
+        g_body.wt_note[0] = 0xAA;
+
+        let mut g_noise = SidGenome::default();
+        g_noise.role_ch = 2;
+        g_noise.ad = 0x06;
+        g_noise.sr = 0x05;
+        g_noise.firstwave = 0x09;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        g_noise.wt_note[0] = 0xDF;
+        let f_noise = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xC0,
+            filt_cutoff: 0x70,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let (y1, _) = renderer.synthesize_genome_with_len_ex(
+            &g_body, 38, 0.25, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let (y2, _) = renderer.synthesize_genome_with_len_ex(
+            &g_noise, 38, 0.25, 1.0, 1, Some(&f_noise), true, true, Some(0.50),
+        );
+        let n = y1.len().min(y2.len());
+        let ref_wav: Vec<f32> = (0..n).map(|i| (15.0 * y1[i] + 10.0 * y2[i]) / 25.0).collect();
+
+        let sample = NoteSample {
+            midi_pitch: 38,
+            gate_sec: 0.25,
+            velocity_dyn: 1.0,
+        };
+        let seed = SidGenome::default();
+        let mut res = Drum2SidResult::default();
+        let rc = unsafe {
+            midi2sid_optimize_drum_2sid_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &seed,
+                60,
+                4242,
+                sr,
+                0,
+                1,
+                &mut res,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(res.loss_1v.is_finite());
+        assert!(res.loss_2sid.is_finite());
+        assert_eq!(res.has_2sid, 1, "2-layer body+HP-noise target should trigger has_2sid=1");
+        assert!((1..=15).contains(&res.vol2));
+        assert!(
+            res.loss_2sid <= res.loss_1v - 0.12,
+            "2-SID loss {} should beat 1v loss {} by >= 0.12",
+            res.loss_2sid,
+            res.loss_1v
+        );
     }
 }
