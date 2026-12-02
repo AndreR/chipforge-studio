@@ -125,9 +125,23 @@ public sealed class TrackerGridControl : Control
 
     public double ViewportOffsetX { get; set; }
     public double ViewportOffsetY { get; set; }
+    public double ViewportWidth { get; set; }
     public double ViewportHeight { get; set; } = 600;
 
-    public double ActiveColWidth => IsWideMode ? WideColWidth : CompactColWidth;
+    public double ActiveColWidth
+    {
+        get
+        {
+            if (IsWideMode) return WideColWidth;
+            if (Snapshot is { } snap && ViewportWidth > GutterWidth + 200)
+            {
+                int visVoices = Math.Max(1, GetVisibleChannelRange(snap).VisVoices);
+                double fit = (ViewportWidth - GutterWidth - 18) / visVoices;
+                return Math.Clamp(fit, CompactColWidth, 168.0);
+            }
+            return CompactColWidth;
+        }
+    }
 
     public event Action<int, int, TrackerSubColumn, bool, bool>? CellClicked;
     public event Action<int, int>? CellContextMenuRequested;

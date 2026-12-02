@@ -27,7 +27,16 @@ public partial class TrackerView : UserControl
         {
             TrackerGrid.ViewportOffsetX = GridScroll.Offset.X;
             TrackerGrid.ViewportOffsetY = GridScroll.Offset.Y;
+            TrackerGrid.ViewportWidth = GridScroll.Viewport.Width;
             TrackerGrid.ViewportHeight = GridScroll.Viewport.Height;
+            TrackerGrid.InvalidateVisual();
+        };
+
+        GridScroll.SizeChanged += (_, _) =>
+        {
+            TrackerGrid.ViewportWidth = GridScroll.Viewport.Width;
+            TrackerGrid.ViewportHeight = GridScroll.Viewport.Height;
+            TrackerGrid.InvalidateMeasure();
             TrackerGrid.InvalidateVisual();
         };
 
@@ -205,6 +214,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.SinglePatternLength = trk.FocusedPatternLength;
         TrackerGrid.ViewportOffsetX = GridScroll.Offset.X;
         TrackerGrid.ViewportOffsetY = GridScroll.Offset.Y;
+        TrackerGrid.ViewportWidth = GridScroll.Viewport.Width;
         TrackerGrid.ViewportHeight = GridScroll.Viewport.Height;
 
         if (measureChanged)

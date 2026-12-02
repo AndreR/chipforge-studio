@@ -95,10 +95,10 @@
             <StackPanel Grid.Row="1" Spacing="10" Margin="12">
               <StackPanel Spacing="4">
                 <TextBlock Classes="label" Text="{l:T MidiInputFolder}" />
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
                   <TextBox Grid.Column="0" Text="{Binding Session.InputPath}" PlaceholderText="{l:T InputPlaceholder}" />
-                  <Button Grid.Column="1" Content="{l:T BrowseMidi}" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
-                  <Button Grid.Column="2" Content="{l:T BatchFolder}" Click="OnBrowseBatchClick" />
+                  <Button Grid.Column="1" Padding="8,5" Content="{l:T BrowseMidi}" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
+                  <Button Grid.Column="2" Padding="8,5" Content="{l:T BatchFolder}" Click="OnBrowseBatchClick" />
                 </Grid>
               </StackPanel>
 

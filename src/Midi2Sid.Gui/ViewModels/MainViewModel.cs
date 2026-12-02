@@ -139,14 +139,26 @@ public sealed partial class MainViewModel : ObservableObject
         if (value != Workspace.Synth)
             CanReturnToTracker = false;
         if (value == Workspace.Timeline)
+        {
             Timeline.Rebuild();
+            if (Midi2Sid.Core.PreviewAudioService.LastPreviewTimeline.Count == 0 && Session.HasActiveSong && !Preview.IsRendering)
+                _ = EnsureTimelinePreviewAsync();
+        }
         else if (value == Workspace.Tracker)
         {
             Tracker.RefreshFromPreview();
-            if (!Tracker.HasSnapshot && Session.HasMidi)
+            if (!Tracker.HasSnapshot && Session.HasActiveSong)
                 _ = Tracker.EnsureSnapshotAsync();
         }
         ScheduleSave();
+    }
+
+    private async System.Threading.Tasks.Task EnsureTimelinePreviewAsync()
+    {
+        if (!Preview.IsSidPreview)
+            await Preview.SetSourceAsync(true, triggerRender: false);
+        await Preview.RenderAndLoadAsync(0.0, autoPlay: false);
+        Timeline.Rebuild();
     }
 
     partial void OnConsoleOpenChanged(bool value) => ScheduleSave();

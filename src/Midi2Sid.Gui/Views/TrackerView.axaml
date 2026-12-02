@@ -74,17 +74,18 @@
 
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Classes="card" Padding="10,6">
-      <DockPanel LastChildFill="False">
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <TextBlock Text="{l:T WsTracker}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" />
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="{l:T TrackerNewSong}" Click="OnNewStandaloneSongClick"
-                  ToolTip.Tip="{l:T TrackerNewSongTip}" />
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="{l:T TrackerTemplates}"
+      <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
+          <TextBlock Text="{l:T WsTracker}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,2,0" />
+          <Button Classes="ghost dense" Padding="8,2" MinHeight="22" FontSize="10.5"
+                  Content="Song ▾"
                   ToolTip.Tip="{l:T TrackerTemplatesTip}">
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                <MenuItem Header="{l:T TrackerNewSong}" Click="OnNewStandaloneSongClick" />
+                <MenuItem Header="{l:T TrackerOpenSng}" Click="OnImportSngClick" />
+                <MenuItem Header="{l:T TrackerExportMid}" IsEnabled="{Binding Tracker.HasSnapshot}" Click="OnExportMidiClick" />
+                <Separator />
                 <MenuItem Header="{l:T TrackerTplC64Game}" Tag="c64_game" Click="OnSongTemplateClick" />
                 <MenuItem Header="{l:T TrackerTplOrchestral}" Tag="orchestral_3sid" Click="OnSongTemplateClick" />
                 <MenuItem Header="{l:T TrackerTplMedievalWaltz}" Tag="medieval_waltz" Click="OnSongTemplateClick" />
@@ -93,20 +94,13 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-          <ComboBox Width="102" MinHeight="22" Padding="6,1" FontSize="10.5"
+          <ComboBox Width="96" MinHeight="22" Padding="6,1" FontSize="10.5"
                     ItemsSource="{Binding Tracker.SubtuneNames}"
                     SelectedIndex="{Binding Tracker.SelectedSubtuneIndex}"
                     ToolTip.Tip="{l:T TrackerSubtuneTip}" />
           <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
                   Content="{l:T TrackerAddSubtune}" Click="OnAddSubtuneClick"
                   ToolTip.Tip="{l:T TrackerAddSubtuneTip}" />
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="{l:T TrackerOpenSng}" Click="OnImportSngClick"
-                  ToolTip.Tip="{l:T TrackerOpenSngTip}" />
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="{l:T TrackerExportMid}" Click="OnExportMidiClick"
-                  IsEnabled="{Binding Tracker.HasSnapshot}"
-                  ToolTip.Tip="{l:T TrackerExportMidTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="▶ U64" Click="OnStreamU64Click"
                   ToolTip.Tip="{l:T TrackerStreamU64Tip}" />
@@ -128,12 +122,9 @@
             <Button Classes="ghost dense" Padding="6,1" MinHeight="22" FontSize="10"
                     Content="{l:T TrackerAddBars}" Click="OnAddBarsClick" ToolTip.Tip="{l:T TrackerAddBarsTip}" />
           </StackPanel>
-          <Border Background="#171E2C" BorderBrush="#263146" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-            <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE" Text="{Binding Tracker.StatsText}" />
-          </Border>
-        </StackPanel>
+        </FlexPanel>
 
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="5" RowSpacing="4">
           <Border Classes="segGroup">
             <StackPanel Orientation="Horizontal">
               <RadioButton Classes="seg" GroupName="trkMode" Content="{l:T TrackerModePatterns}"
@@ -191,8 +182,8 @@
               <TextBlock Text="Metro" VerticalAlignment="Center" />
             </StackPanel>
           </ToggleButton>
-        </StackPanel>
-      </DockPanel>
+        </FlexPanel>
+      </FlexPanel>
     </Border>
 
     <!-- ═════════════ C64 / GT2 Hardware Budget Strip ═════════════ -->
@@ -731,8 +722,32 @@
     <!-- ═════════════ Bottom Cell Status & Edit Bar ═════════════ -->
     <Border Grid.Row="4" Classes="card" Padding="10,4">
       <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
-        <DockPanel Grid.Row="0" LastChildFill="True">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+        <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <ItemsControl ItemsSource="{Binding Tracker.Bookmarks}" IsVisible="{Binding Tracker.HasBookmarks}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="core:TrackerBookmark">
+                  <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10"
+                          Foreground="#38BDF8" Tag="{Binding Row}"
+                          Click="OnJumpBookmarkClick"
+                          ToolTip.Tip="{l:T TrackerJumpBookmarkTip}">
+                    <TextBlock Text="{Binding Label}" />
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <TextBlock Classes="mono" FontSize="11" Foreground="#DCE5F3"
+                       Text="{Binding Tracker.SelectedCellSummary}"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="5" RowSpacing="4">
             <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
                     Content="{l:T TrackerMarkerBtn}"
                     ToolTip.Tip="{l:T TrackerMarkerTip}">
@@ -888,32 +903,8 @@
                       Content="{l:T TrackerResetAllBtn}" Click="OnResetAllClick"
                       ToolTip.Tip="{l:T TrackerResetAllTip}" />
             </StackPanel>
-          </StackPanel>
-
-          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-            <ItemsControl ItemsSource="{Binding Tracker.Bookmarks}" IsVisible="{Binding Tracker.HasBookmarks}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <StackPanel Orientation="Horizontal" Spacing="4" />
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="core:TrackerBookmark">
-                  <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10"
-                          Foreground="#38BDF8" Tag="{Binding Row}"
-                          Click="OnJumpBookmarkClick"
-                          ToolTip.Tip="{l:T TrackerJumpBookmarkTip}">
-                    <TextBlock Text="{Binding Label}" />
-                  </Button>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-
-            <TextBlock Classes="mono" FontSize="11" Foreground="#DCE5F3"
-                       Text="{Binding Tracker.SelectedCellSummary}"
-                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-          </StackPanel>
-        </DockPanel>
+          </FlexPanel>
+        </FlexPanel>
 
         <!-- Live SID Hardware Register Strip ($D400–$D418) -->
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
