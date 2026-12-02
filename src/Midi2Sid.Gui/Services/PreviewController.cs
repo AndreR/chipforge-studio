@@ -99,6 +99,7 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private double _loopEndSec;
     [ObservableProperty] private string _loopText = "";
     [ObservableProperty] private int? _playingTrackIndex;
+    [ObservableProperty] private StropheAccompanimentSlot? _auditioningSlot;
     [ObservableProperty] private bool _isExporting;
 
     public ObservableCollection<MonitorChannel> Channels { get; } = [];
@@ -201,6 +202,7 @@ public sealed partial class PreviewController : ObservableObject
     {
         PreviewAudioService.Stop();
         PlayingTrackIndex = null;
+        AuditioningSlot = null;
         PositionSec = 0;
     }
 
@@ -250,6 +252,73 @@ public sealed partial class PreviewController : ObservableObject
         PreviewAudioService.Play();
     }
 
+    /// <summary>Auditions a single accompaniment slot isolated in SID mode without altering the strophe's mute states.</summary>
+    public async Task ToggleSlotAuditionAsync(int stropheIndex, StropheAccompanimentSlot slot)
+    {
+        if (ReferenceEquals(AuditioningSlot, slot) && PreviewAudioService.GetStatus().IsPlaying)
+        {
+            Stop();
+            _previewDirty = true;
+            return;
+        }
+        if (!_session.HasMidi || IsRendering)
+            return;
+
+        if (!IsSidPreview)
+            await SetSourceAsync(isSid: true, triggerRender: false);
+
+        IsRendering = true;
+        _reRenderTimer.Stop();
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            int n = Math.Max(1, _session.StrophePlan.Count);
+            int sIdx = Math.Clamp(stropheIndex, 0, n - 1);
+            int slotIdx = sIdx < _session.StrophePlan.Count
+                ? _session.StrophePlan[sIdx].AccompanimentSlots.IndexOf(slot)
+                : -1;
+            if (slotIdx < 0 || opts.StrophePlan is null || sIdx >= opts.StrophePlan.Count)
+                return;
+
+            // Isolate only the chosen slot in its strophe without touching the user's real plan
+            var isolatedPlan = opts.StrophePlan.Select(p => p.Clone()).ToList();
+            for (int i = 0; i < isolatedPlan.Count; i++)
+            {
+                isolatedPlan[i].LeadMuted = true;
+                for (int j = 0; j < isolatedPlan[i].AccompanimentSlots.Count; j++)
+                    isolatedPlan[i].AccompanimentSlots[j].Muted = !(i == sIdx && j == slotIdx);
+            }
+            opts.StrophePlan = isolatedPlan;
+
+            int voiceCount = _session.VoiceCount;
+            var allVoices = Enumerable.Range(0, voiceCount).ToHashSet();
+            ulong totalFrames = await Task.Run(() => PreviewAudioService.LoadSidPreview(opts, allVoices).TotalFrames);
+
+            PlayingTrackIndex = null;
+            AuditioningSlot = slot;
+            _previewDirty = true; // Next normal Play will restore the full arrangement
+            if (totalFrames > 0)
+            {
+                double totalSec = totalFrames / (double)PreviewAudioService.DefaultSampleRate;
+                double startSec = totalSec * sIdx / n;
+                double endSec = totalSec * (sIdx + 1) / n;
+                if (n > 1)
+                    SetLoop(startSec, endSec);
+                Seek(startSec);
+                PreviewAudioService.Play();
+            }
+            SidInstrumentsRefreshed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR auditioning slot: {ex.Message}");
+        }
+        finally
+        {
+            IsRendering = false;
+        }
+    }
+
     public async Task RenderAndLoadAsync(double seekSec, bool autoPlay)
     {
         if (!_session.HasMidi || IsRendering)
@@ -278,6 +347,7 @@ public sealed partial class PreviewController : ObservableObject
             });
 
             PlayingTrackIndex = null;
+            AuditioningSlot = null;
             if (totalFrames > 0)
             {
                 ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);

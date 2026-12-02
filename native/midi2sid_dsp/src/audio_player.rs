@@ -241,6 +241,30 @@ pub fn render_sid_preview_pcm(
 
 pub const MAX_SCOPE_VOICES: usize = 9;
 
+/// 0 = Mono, 1 = VICE Hardware Stereo (100/0, 0/100, 100/100), 2 = Headphone Crossfeed (85/25, 25/85, 80/80).
+static VICE_STEREO_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_vice_stereo_mode(mode: u8) {
+    VICE_STEREO_MODE.store(mode, Ordering::SeqCst);
+}
+
+#[inline]
+fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
+    match stereo_mode {
+        1 => match voice_idx / 3 {
+            0 => (1.0, 0.0), // SID 1 ($D400): 100% Left, 0% Right (VICE c64sound.c)
+            1 => (0.0, 1.0), // SID 2 ($D420): 0% Left, 100% Right (VICE c64sound.c)
+            _ => (1.0, 1.0), // SID 3 ($D440): 100% Left, 100% Right (VICE c64sound.c)
+        },
+        2 => match voice_idx / 3 {
+            0 => (0.85, 0.25), // SID 1: Headphone Left with gentle crossfeed
+            1 => (0.25, 0.85), // SID 2: Headphone Right with gentle crossfeed
+            _ => (0.80, 0.80), // SID 3: Headphone Center
+        },
+        _ => (1.0, 1.0),
+    }
+}
+
 /// Renders a list of `SidPreviewNote` into interleaved stereo PCM plus per-voice `i16` mono tracks
 /// (only allocated for voices that actually contain notes) for real hardware-faithful oscilloscopes.
 pub fn render_sid_preview_pcm_with_voices(
@@ -305,15 +329,17 @@ pub fn render_sid_preview_pcm_with_voices(
         })
         .collect();
 
+    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
     for (v_idx, start, wav) in rendered {
         let has_v = v_idx < MAX_SCOPE_VOICES && !voice_f32[v_idx].is_empty();
+        let (gl, gr) = vice_chip_gains(v_idx, stereo_mode);
         for (i, &s) in wav.iter().enumerate() {
             let f = start + i;
             let idx = f * 2;
             if idx + 1 < pcm.len() {
                 let scaled = s * 0.45;
-                pcm[idx] += scaled;
-                pcm[idx + 1] += scaled;
+                pcm[idx] += scaled * gl;
+                pcm[idx + 1] += scaled * gr;
                 if has_v && f < voice_f32[v_idx].len() {
                     voice_f32[v_idx][f] += s;
                 }
@@ -403,7 +429,7 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
     })
 });
 
-const LIVE_RING_LEN: usize = 512;
+const LIVE_RING_LEN: usize = 2048;
 
 struct LiveRing {
     buf: [f32; LIVE_RING_LEN],
@@ -898,39 +924,69 @@ fn fill_scope_and_fft_from_mono(mono: &[f32], sr: u32, out_scope: &mut [f32], ou
     }
     let num_bins = out_bins.len();
     if num_bins > 0 {
-        const FFT_N: usize = 512;
+        const FFT_N: usize = 2048;
         let mut input = vec![0.0_f32; FFT_N];
         let start = mono.len().saturating_sub(FFT_N);
-        for (i, dst) in input.iter_mut().enumerate() {
-            let v = mono.get(start + i).copied().unwrap_or(0.0);
-            let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
-            *dst = v * win;
+        let avail = mono.len().min(FFT_N);
+        let pad = FFT_N - avail;
+        for i in 0..avail {
+            let v = mono[start + i];
+            let win = 0.5 * (1.0 - (TAU * (pad + i) as f32 / (FFT_N - 1) as f32).cos());
+            input[pad + i] = v * win;
         }
-        let mut planner = RealFftPlanner::<f32>::new();
-        let r2c = planner.plan_fft_forward(FFT_N);
-        let mut spectrum = r2c.make_output_vec();
-        if r2c.process(&mut input, &mut spectrum).is_ok() {
-            let nyq = (sr as f32 * 0.5).max(1000.0);
-            let f_min = 55.0_f32;
-            let f_max = 10000.0_f32.min(nyq);
-            let bin_hz = sr as f32 / FFT_N as f32;
-            for (b, dst) in out_bins.iter_mut().enumerate() {
-                let t0 = b as f32 / num_bins as f32;
-                let t1 = (b + 1) as f32 / num_bins as f32;
-                let hz0 = f_min * (f_max / f_min).powf(t0);
-                let hz1 = f_min * (f_max / f_min).powf(t1);
-                let k0 = ((hz0 / bin_hz).floor() as usize).clamp(1, spectrum.len().saturating_sub(1));
-                let k1 = ((hz1 / bin_hz).ceil() as usize).clamp(k0 + 1, spectrum.len());
-                let mut peak = 0.0_f32;
-                for k in k0..k1 {
-                    let mag = spectrum[k].norm() / (FFT_N as f32 * 0.25);
-                    if mag > peak {
-                        peak = mag;
-                    }
+        compute_log_spectrum_bins(&mut input, sr, out_bins);
+    }
+}
+
+fn compute_log_spectrum_bins(input: &mut [f32], sr: u32, out_bins: &mut [f32]) {
+    let fft_n = input.len();
+    let num_bins = out_bins.len();
+    if fft_n < 16 || num_bins == 0 {
+        return;
+    }
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(fft_n);
+    let mut spectrum = r2c.make_output_vec();
+    if r2c.process(input, &mut spectrum).is_err() {
+        return;
+    }
+    let nyq = (sr as f32 * 0.5).max(1000.0);
+    let f_min = 55.0_f32;
+    let f_max = 10000.0_f32.min(nyq);
+    let bin_hz = sr as f32 / fft_n as f32;
+    let norm_div = fft_n as f32 * 0.25;
+    let max_k = spectrum.len().saturating_sub(1);
+
+    for (b, dst) in out_bins.iter_mut().enumerate() {
+        let t0 = b as f32 / num_bins as f32;
+        let t1 = (b + 1) as f32 / num_bins as f32;
+        let hz0 = f_min * (f_max / f_min).powf(t0);
+        let hz1 = f_min * (f_max / f_min).powf(t1);
+        let fk0 = (hz0 / bin_hz).clamp(1.0, max_k as f32);
+        let fk1 = (hz1 / bin_hz).clamp(fk0, max_k as f32);
+
+        let mag = if fk1 - fk0 < 1.0 {
+            // Sub-bin linear interpolation for narrow low-frequency log bands
+            let f_mid = ((hz0 * hz1).sqrt() / bin_hz).clamp(1.0, max_k as f32);
+            let k_lo = (f_mid.floor() as usize).min(max_k);
+            let k_hi = (k_lo + 1).min(max_k);
+            let frac = f_mid - k_lo as f32;
+            let m0 = spectrum[k_lo].norm() / norm_div;
+            let m1 = spectrum[k_hi].norm() / norm_div;
+            m0 * (1.0 - frac) + m1 * frac
+        } else {
+            let k0 = (fk0.floor() as usize).clamp(1, max_k);
+            let k1 = (fk1.ceil() as usize).clamp(k0 + 1, spectrum.len());
+            let mut peak = 0.0_f32;
+            for k in k0..k1 {
+                let m = spectrum[k].norm() / norm_div;
+                if m > peak {
+                    peak = m;
                 }
-                *dst = ((1.0 + peak * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
             }
-        }
+            peak
+        };
+        *dst = ((1.0 + mag * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
     }
 }
 
@@ -964,7 +1020,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
 
     let num_bins = out_bins.len();
     if num_bins > 0 {
-        const FFT_N: usize = 512;
+        const FFT_N: usize = 2048;
         let start = pos.saturating_sub(FFT_N / 2);
         let mut input = vec![0.0_f32; FFT_N];
         for (i, dst) in input.iter_mut().enumerate() {
@@ -977,32 +1033,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
                 *dst = 0.5 * (l + r) * win;
             }
         }
-        let mut planner = RealFftPlanner::<f32>::new();
-        let r2c = planner.plan_fft_forward(FFT_N);
-        let mut spectrum = r2c.make_output_vec();
-        if r2c.process(&mut input, &mut spectrum).is_ok() {
-            let nyq = (sr as f32 * 0.5).max(1000.0);
-            let f_min = 55.0_f32;
-            let f_max = 10000.0_f32.min(nyq);
-            let bin_hz = sr as f32 / FFT_N as f32;
-            for (b, dst) in out_bins.iter_mut().enumerate() {
-                let t0 = b as f32 / num_bins as f32;
-                let t1 = (b + 1) as f32 / num_bins as f32;
-                let hz0 = f_min * (f_max / f_min).powf(t0);
-                let hz1 = f_min * (f_max / f_min).powf(t1);
-                let k0 = ((hz0 / bin_hz).floor() as usize).clamp(1, spectrum.len().saturating_sub(1));
-                let k1 = ((hz1 / bin_hz).ceil() as usize).clamp(k0 + 1, spectrum.len());
-                let mut peak = 0.0_f32;
-                for k in k0..k1 {
-                    let mag = spectrum[k].norm() / (FFT_N as f32 * 0.25);
-                    if mag > peak {
-                        peak = mag;
-                    }
-                }
-                let db_norm = ((1.0 + peak * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
-                *dst = db_norm;
-            }
-        }
+        compute_log_spectrum_bins(&mut input, sr, out_bins);
     }
 }
 

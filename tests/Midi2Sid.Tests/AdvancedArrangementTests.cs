@@ -402,4 +402,138 @@ public sealed class AdvancedArrangementTests
         Assert.DoesNotContain(res, e => e.Trk == 99);
         Assert.Contains(res, e => GmPrograms.AllPercProgs.Contains(e.Prog));
     }
+
+    [Fact]
+    public void StrophePlan_BassActivityLevels_ScaleFromNormalToBeatsToEighths()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0,  R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 99, R0 = 0,  R1 = 16, Pitch = 45, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 4, Trk = 99, R0 = 16, R1 = 32, Pitch = 43, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true }
+        };
+
+        int RunBass(double act)
+        {
+            var plan = new List<StrophePlanEntry>
+            {
+                new() { StropheIndex = 1, LeadMuted = true, AccompanimentSlots = [new() { RoleId = "bass", ActivityScale = act, Muted = false }] }
+            };
+            var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: plan);
+            return res.Count(e => e.Trk == 99);
+        }
+
+        int cNormal = RunBass(1.00);
+        int cLively = RunBass(1.25);
+        int cBusy   = RunBass(1.45);
+        Assert.True(cLively > cNormal, $"Expected Bewegt > Normal for bass ({cLively} vs {cNormal})");
+        Assert.True(cBusy > cLively,   $"Expected Lebendig > Bewegt for bass ({cBusy} vs {cLively})");
+    }
+
+    [Fact]
+    public void StrophePlan_MultiLevelOrnaments_IncreaseNoteDensityAcrossLevels0To3()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0,  R1 = 16, Pitch = 62, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0, R0 = 16, R1 = 32, Pitch = 65, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 0, R0 = 32, R1 = 48, Pitch = 69, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 4, Trk = 0, R0 = 48, R1 = 64, Pitch = 62, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 }
+        };
+
+        int RunLeadOrn(int lvl)
+        {
+            var plan = new List<StrophePlanEntry>
+            {
+                new() { StropheIndex = 1, LeadOrnamentLevel = lvl, AccompanimentSlots = [] }
+            };
+            var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 64, forcedStrophes: 1, strophePlan: plan);
+            return res.Count(e => e.Trk == 0);
+        }
+
+        int n0 = RunLeadOrn(0);
+        int n1 = RunLeadOrn(1);
+        int n2 = RunLeadOrn(2);
+        int n3 = RunLeadOrn(3);
+        Assert.True(n1 > n0, $"Expected Subtle > Off ({n1} vs {n0})");
+        Assert.True(n2 > n1, $"Expected Medium > Subtle ({n2} vs {n1})");
+        Assert.True(n3 > n2, $"Expected Rich > Medium ({n3} vs {n2})");
+    }
+
+    [Fact]
+    public void StrophePlan_ActivityLivelyPlusOrnament_CombinesBoth()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0,  R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 99, R0 = 0,  R1 = 16, Pitch = 45, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 4, Trk = 99, R0 = 16, R1 = 32, Pitch = 43, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true }
+        };
+
+        var planLivelyOnly = new List<StrophePlanEntry>
+        {
+            new() { StropheIndex = 1, LeadMuted = true, AccompanimentSlots = [new() { RoleId = "bass", ActivityScale = 1.25, OrnamentLevel = 0, Muted = false }] }
+        };
+        var planLivelyOrn = new List<StrophePlanEntry>
+        {
+            new() { StropheIndex = 1, LeadMuted = true, AccompanimentSlots = [new() { RoleId = "bass", ActivityScale = 1.25, OrnamentLevel = 2, Muted = false }] }
+        };
+
+        var (resOnly, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planLivelyOnly);
+        var (resOrn, _, _)  = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planLivelyOrn);
+
+        int cOnly = resOnly.Count(e => e.Trk == 99);
+        int cOrn  = resOrn.Count(e => e.Trk == 99);
+        Assert.True(cOrn > cOnly, $"Expected Bewegt + Ornament to produce more notes than Bewegt alone ({cOrn} vs {cOnly})");
+    }
+
+    [Fact]
+    public void StrophePlan_LeadKeepsPrefCh0_AndSecondaryHighTrackStaysOnCh1()
+    {
+        // Mirrors c166.MID: Track 0 (Violin) is continuous lead, Track 1 (Recorder) is higher but only in first half.
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10 },
+            new() { Id = 2, Trk = 0, R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10 },
+            new() { Id = 3, Trk = 0, R0 = 32, R1 = 48, Pitch = 65, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10 },
+            new() { Id = 4, Trk = 1, R0 = 0,  R1 = 16, Pitch = 84, Prog = 74, Vel = 85, Dyn = 0.80, Prio = 8 }
+        };
+        var plan = MedievalTheory.BuildDefaultStrophePlan(evs, 48, forcedStrophes: 1);
+        var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 48, forcedStrophes: 1, strophePlan: plan);
+
+        Assert.All(res.Where(e => e.Trk == 0), e => Assert.Equal(0, e.PrefCh));
+        Assert.All(res.Where(e => e.Trk == 1), e => Assert.Equal(1, e.PrefCh));
+    }
+
+    [Fact]
+    public void StrophePlan_StereoPan_RoutesVoicesToViceHardwareSidChips()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0, R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10 },
+            new() { Id = 2, Trk = 95, R0 = 0, R1 = 16, Pitch = 50, Prog = 46, Vel = 80, Dyn = 0.75, Prio = 6, IsAccompaniment = true },
+            new() { Id = 3, Trk = 99, R0 = 0, R1 = 16, Pitch = 45, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6, IsAccompaniment = true }
+        };
+        var plan = new List<StrophePlanEntry>
+        {
+            new()
+            {
+                StropheIndex = 1,
+                LeadStereoPan = 2, // Center -> SID 3 (Ch 6..8)
+                AccompanimentSlots =
+                [
+                    new() { RoleId = "bordun", StereoPan = 3, Muted = false }, // Right -> SID 2 (Ch 3..5)
+                    new() { RoleId = "bass",   StereoPan = 1, Muted = false }  // Left  -> SID 1 (Ch 0..2)
+                ]
+            }
+        };
+
+        var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 16, numSids: 3, forcedStrophes: 1, strophePlan: plan);
+
+        Assert.All(res.Where(e => e.Trk == 0),  e => { Assert.Equal(6, e.PrefCh); Assert.Equal(6, e.LockCh); });
+        Assert.All(res.Where(e => e.Trk == 95), e => { Assert.Equal(4, e.PrefCh); Assert.Equal(4, e.LockCh); });
+        Assert.All(res.Where(e => e.Trk == 99), e => { Assert.Equal(2, e.PrefCh); Assert.Equal(2, e.LockCh); });
+    }
 }

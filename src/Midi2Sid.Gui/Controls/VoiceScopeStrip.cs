@@ -96,6 +96,10 @@ public partial class VoiceScopeStrip : WidgetBase
     [GeneratedStyledProperty(DefaultValue = true)]
     public partial bool ShowSpectrum { get; set; }
 
+    /// <summary>When true on multi-SID, annotate chip headers with VICE stereo routing (L/R/C).</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool ViceStereo { get; set; }
+
     private static readonly IImmutableSolidColorBrush FallbackMute = new ImmutableSolidColorBrush(Color.Parse("#E8C547"));
     private static readonly IImmutableSolidColorBrush OnBadge = new ImmutableSolidColorBrush(Color.Parse("#14100A"));
 
@@ -121,7 +125,7 @@ public partial class VoiceScopeStrip : WidgetBase
         FontSizeProperty.OverrideDefaultValue<VoiceScopeStrip>(9.5);
         ClipToBoundsProperty.OverrideDefaultValue<VoiceScopeStrip>(true);
         AffectsRender<VoiceScopeStrip>(TraceColorsProperty, ScopeBackgroundProperty, GridColorProperty, FrameColorProperty,
-            MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty);
+            MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty, ViceStereoProperty);
     }
 
     /// <inheritdoc />
@@ -361,8 +365,12 @@ public partial class VoiceScopeStrip : WidgetBase
             if (_sid && v > 0 && v % 3 == 0) x += groupGap - gap;
             if (_sid && v % 3 == 0)
             {
+                int chipIdx = v / 3;
                 int inGroup = Math.Min(3, n - v);
-                groupRects.Add((new Rect(x, pad, inGroup * cellW + (inGroup - 1) * gap, groupH), $"SID {v / 3 + 1}"));
+                string chipLbl = ViceStereo && groups >= 2
+                    ? chipIdx switch { 0 => "SID 1 · L", 1 => "SID 2 · R", _ => "SID 3 · C" }
+                    : $"SID {chipIdx + 1}";
+                groupRects.Add((new Rect(x, pad, inGroup * cellW + (inGroup - 1) * gap, groupH), chipLbl));
             }
             var fr = new Rect(x, top, cellW, cellH);
             var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);

@@ -91,4 +91,27 @@ public partial class ArrangementView : UserControl
         if (Vm is not null && sender is Button { Tag: SlotVm slot })
             Vm.Arrangement.RemoveSlot(slot);
     }
+
+    private void OnCycleSlotOrnClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SlotVm slot })
+            slot.CycleOrnament();
+    }
+
+    private async void OnAuditionSlotClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm?.Arrangement.Selected is { } sel && sender is Button { Tag: SlotVm slot })
+            await Vm.Preview.ToggleSlotAuditionAsync(sel.Position, slot.Slot);
+    }
+
+    private void OnCycleLeadPanClick(object? sender, RoutedEventArgs e)
+    {
+        Vm?.Arrangement.Selected?.CycleLeadPan();
+    }
+
+    private void OnCycleSlotPanClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SlotVm slot })
+            slot.CyclePan();
+    }
 }

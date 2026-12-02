@@ -357,7 +357,15 @@ public sealed class StropheAccompanimentSlot
     public int OctaveShift { get; set; }
     public double DynamicsScale { get; set; } = 1.0;
     public double ActivityScale { get; set; } = 1.0;
-    public bool EnableOrnament { get; set; }
+    /// <summary>0 = Off, 1 = Subtle (single passing note), 2 = Medium (mordent/turn), 3 = Rich (trill/run).</summary>
+    public int OrnamentLevel { get; set; }
+    /// <summary>0 = Auto, 1 = Left (SID 1), 2 = Center (SID 3), 3 = Right (SID 2).</summary>
+    public int StereoPan { get; set; }
+    public bool EnableOrnament
+    {
+        get => OrnamentLevel > 0;
+        set => OrnamentLevel = value ? Math.Max(1, OrnamentLevel) : 0;
+    }
     public bool Muted { get; set; }
 
     public StropheAccompanimentSlot Clone() => new()
@@ -369,7 +377,8 @@ public sealed class StropheAccompanimentSlot
         OctaveShift = OctaveShift,
         DynamicsScale = DynamicsScale,
         ActivityScale = ActivityScale,
-        EnableOrnament = EnableOrnament,
+        OrnamentLevel = OrnamentLevel,
+        StereoPan = StereoPan,
         Muted = Muted
     };
 }
@@ -382,7 +391,15 @@ public sealed class StrophePlanEntry
     public int LeadOctaveShift { get; set; }
     public double LeadDynamicsScale { get; set; } = 1.0;
     public bool LeadMuted { get; set; }
-    public bool EnableOrnament { get; set; } = true;
+    /// <summary>0 = Off, 1 = Subtle (passing/Landini), 2 = Medium (mordent/turn), 3 = Rich (trill/run).</summary>
+    public int LeadOrnamentLevel { get; set; } = 1;
+    /// <summary>0 = Auto, 1 = Left (SID 1), 2 = Center (SID 3), 3 = Right (SID 2).</summary>
+    public int LeadStereoPan { get; set; }
+    public bool EnableOrnament
+    {
+        get => LeadOrnamentLevel > 0;
+        set => LeadOrnamentLevel = value ? Math.Max(1, LeadOrnamentLevel) : 0;
+    }
     public List<StropheAccompanimentSlot> AccompanimentSlots { get; set; } = [];
 
     public StrophePlanEntry Clone() => new()
@@ -393,7 +410,8 @@ public sealed class StrophePlanEntry
         LeadOctaveShift = LeadOctaveShift,
         LeadDynamicsScale = LeadDynamicsScale,
         LeadMuted = LeadMuted,
-        EnableOrnament = EnableOrnament,
+        LeadOrnamentLevel = LeadOrnamentLevel,
+        LeadStereoPan = LeadStereoPan,
         AccompanimentSlots = AccompanimentSlots.Select(s => s.Clone()).ToList()
     };
 }
@@ -425,6 +443,13 @@ public sealed class ConversionOptions
     public int NumSids { get; set; } = 1;
     public int Sid2Address { get; set; } = 0xD420;
     public StereoStageMode StereoStage { get; set; } = StereoStageMode.Orchestral;
+    /// <summary>0 = Mono, 1 = VICE Hardware Stereo (100/0), 2 = Headphone Crossfeed (85/25).</summary>
+    public int ViceStereoPreviewMode { get; set; }
+    public bool ViceStereoPreview
+    {
+        get => ViceStereoPreviewMode > 0;
+        set => ViceStereoPreviewMode = value ? Math.Max(1, ViceStereoPreviewMode) : 0;
+    }
     public int? MaxRamBytes { get; set; }
     public bool NoMasterVol { get; set; }
     public int Multispeed { get; set; } = 1;

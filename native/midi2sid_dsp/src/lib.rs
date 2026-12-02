@@ -114,6 +114,11 @@ pub unsafe extern "C" fn midi2sid_audio_get_voice_scope(
 }
 
 #[no_mangle]
+pub extern "C" fn midi2sid_audio_set_vice_stereo(mode: u8) {
+    audio_player::set_vice_stereo_mode(mode);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn midi2sid_audio_live_note_on(
     note: *const SidPreviewNote,
     is_6581: u8,

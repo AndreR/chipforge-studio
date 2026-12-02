@@ -55,16 +55,18 @@
     <Style Selector="ToggleButton.expanderToggle:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
     </Style>
-    <Style Selector="ToggleButton.ornToggle">
+    <Style Selector="Button.ornCycle">
       <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="4" />
-      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="Padding" Value="4,3" />
+      <Setter Property="MinWidth" Value="32" />
       <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
     </Style>
-    <Style Selector="ToggleButton.ornToggle:checked /template/ ContentPresenter#PART_ContentPresenter">
+    <Style Selector="Button.ornCycle.active /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
@@ -322,7 +324,7 @@
                 </Border>
               </StackPanel>
               <Border Classes="strip" Classes.disabled="{Binding Arrangement.Selected.LeadMuted}" Padding="0,6,10,6">
-                <Grid ColumnDefinitions="6,32,*,32,118,150,Auto" ColumnSpacing="10">
+                <Grid ColumnDefinitions="6,32,*,32,118,150,Auto,Auto" ColumnSpacing="10">
                   <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left" />
 
                   <ToggleButton Grid.Column="1" Classes="ms mute" Content="M" VerticalAlignment="Bottom" Margin="0,0,0,2"
@@ -356,8 +358,21 @@
                              Value="{Binding Arrangement.Selected.LeadDynamics}" Height="24" />
                   </StackPanel>
 
-                  <CheckBox Grid.Column="6" Classes="switch" Content="{l:T Ornament}" VerticalAlignment="Bottom" Margin="4,0,0,2"
-                            IsChecked="{Binding Arrangement.Selected.Ornament}" ToolTip.Tip="{l:T OrnamentTip}" />
+                  <StackPanel Grid.Column="6" Spacing="3" MinWidth="104">
+                    <TextBlock Classes="label" Text="{l:T Ornament}" />
+                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
+                              ItemsSource="{Binding Arrangement.OrnamentLevelItems}"
+                              SelectedIndex="{Binding Arrangement.Selected.LeadOrnamentLevel}"
+                              ToolTip.Tip="{l:T OrnamentTip}" />
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="7" Spacing="3" IsVisible="{Binding Session.IsMultiSid}">
+                    <TextBlock Classes="label" Text="{l:T ColPan}" HorizontalAlignment="Center" />
+                    <Button Classes="ornCycle" Classes.active="{Binding Arrangement.Selected.HasLeadStereoPan}"
+                            Content="{Binding Arrangement.Selected.LeadPanBadge}"
+                            Click="OnCycleLeadPanClick"
+                            ToolTip.Tip="{Binding Arrangement.Selected.LeadPanTooltip}" />
+                  </StackPanel>
                 </Grid>
               </Border>
             </StackPanel>
@@ -366,16 +381,18 @@
             <StackPanel Spacing="5">
               <TextBlock Classes="section" Text="{l:T SectionAccompSlots}" />
 
-              <Grid ColumnDefinitions="6,56,104,84,*,30,104,138,118,40,28" ColumnSpacing="7" Margin="1,2,9,0"
+              <Grid ColumnDefinitions="6,56,28,100,82,*,30,102,132,114,36,36,28" ColumnSpacing="6" Margin="1,2,9,0"
                     IsVisible="{Binding Arrangement.Slots.Count, Converter={x:Static l:Conv.Positive}}">
                 <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="M / S" HorizontalAlignment="Center" />
-                <TextBlock Grid.Column="2" Classes="muted" FontSize="10" Text="{l:T ColRole}" />
-                <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColSource}" />
-                <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
-                <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
-                <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColActivity}" />
-                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
-                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColRole}" />
+                <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSource}" />
+                <TextBlock Grid.Column="5" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
+                <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
+                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColActivity}" />
+                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
+                <TextBlock Grid.Column="10" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="11" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
+                           IsVisible="{Binding Session.IsMultiSid}" />
               </Grid>
 
               <ItemsControl ItemsSource="{Binding Arrangement.Slots}">
@@ -387,7 +404,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SlotVm">
                     <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
-                      <Grid ColumnDefinitions="6,56,104,84,*,30,104,138,118,40,28" ColumnSpacing="7">
+                      <Grid ColumnDefinitions="6,56,28,100,82,*,30,102,132,114,36,36,28" ColumnSpacing="6">
                         <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding RoleBrush}" HorizontalAlignment="Left" />
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -395,44 +412,56 @@
                           <ToggleButton Classes="ms solo" Content="S" IsChecked="{Binding IsSolo}" ToolTip.Tip="{l:T SoloSlotTip}" />
                         </StackPanel>
 
-                        <ComboBox Grid.Column="2" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        <Button Grid.Column="2" Classes="icon small" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Click="OnAuditionSlotClick" Tag="{Binding}" ToolTip.Tip="{l:T AuditionSlotTip}">
+                          <PathIcon Classes="sm" Width="11" Height="11" Data="{StaticResource IconPlay}" />
+                        </Button>
+
+                        <ComboBox Grid.Column="3" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                   ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Arrangement.RoleItems}"
                                   SelectedIndex="{Binding RoleIndex}" />
 
-                        <ComboBox Grid.Column="3" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                   ItemsSource="{Binding SourceItems}" SelectedIndex="{Binding SourceIndex}" />
 
-                        <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        <ComboBox Grid.Column="5" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                   ItemsSource="{Binding InstrumentItems}" SelectedIndex="{Binding InstrumentIndex}" />
 
-                        <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center"
+                        <Button Grid.Column="6" Classes="icon small" VerticalAlignment="Center"
                                 Click="OnEditSlotInstClick" Tag="{Binding}" ToolTip.Tip="{l:T EditSidInstTip}">
                           <PathIcon Classes="sm" Data="{StaticResource IconEdit}" />
                         </Button>
 
-                        <c:ValueStepper Grid.Column="6" Minimum="-2" Maximum="2" DefaultValue="0"
+                        <c:ValueStepper Grid.Column="7" Minimum="-2" Maximum="2" DefaultValue="0"
                                         Value="{Binding OctaveShift}" VerticalAlignment="Center"
                                         Loaded="OnOctaveStepperLoaded" />
 
-                        <Grid Grid.Column="7" ColumnDefinitions="*,52" ColumnSpacing="4" VerticalAlignment="Center">
+                        <Grid Grid.Column="8" ColumnDefinitions="*,52" ColumnSpacing="4" VerticalAlignment="Center">
                           <c:Fader Grid.Column="0" Minimum="0.25" Maximum="1.50" DefaultValue="1.0" Step="0.05"
                                    ShowValue="False" Value="{Binding Activity}" Height="24" />
                           <TextBlock Grid.Column="1" Classes="muted" FontSize="10.5" HorizontalAlignment="Right" VerticalAlignment="Center"
                                      Text="{Binding ActivityLabel}" />
                         </Grid>
 
-                        <Grid Grid.Column="8" ColumnDefinitions="*,36" ColumnSpacing="4" VerticalAlignment="Center">
+                        <Grid Grid.Column="9" ColumnDefinitions="*,36" ColumnSpacing="4" VerticalAlignment="Center">
                           <c:Fader Grid.Column="0" Minimum="0.5" Maximum="1.25" DefaultValue="1.0" Step="0.05"
                                    ShowValue="False" Value="{Binding Dynamics}" Height="24" />
                           <TextBlock Grid.Column="1" Classes="mono muted" FontSize="10.5" HorizontalAlignment="Right" VerticalAlignment="Center"
                                      Text="{Binding Dynamics, Converter={x:Static l:Conv.Percent}}" />
                         </Grid>
 
-                        <ToggleButton Grid.Column="9" Classes="ornToggle" Content="{l:T ColOrnShort}"
-                                      IsChecked="{Binding Ornament}" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                      ToolTip.Tip="{l:T SlotOrnTip}" />
+                        <Button Grid.Column="10" Classes="ornCycle" Classes.active="{Binding HasOrnament}"
+                                Content="{Binding OrnamentBadge}" Click="OnCycleSlotOrnClick" Tag="{Binding}"
+                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                ToolTip.Tip="{Binding OrnamentTooltip}" />
 
-                        <Button Grid.Column="10" Classes="ghost icon small danger" VerticalAlignment="Center"
+                        <Button Grid.Column="11" Classes="ornCycle" Classes.active="{Binding HasStereoPan}"
+                                Content="{Binding PanBadge}" Click="OnCycleSlotPanClick" Tag="{Binding}"
+                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Session.IsMultiSid}"
+                                ToolTip.Tip="{Binding PanTooltip}" />
+
+                        <Button Grid.Column="12" Classes="ghost icon small danger" VerticalAlignment="Center"
                                 Click="OnRemoveSlotClick" Tag="{Binding}" ToolTip.Tip="{l:T RemoveSlotTip}">
                           <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
                         </Button>

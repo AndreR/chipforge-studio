@@ -432,6 +432,9 @@ public static unsafe partial class NativeDsp
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void midi2sid_audio_set_vice_stereo(byte mode);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void midi2sid_audio_live_note_on(
         in NativeSidPreviewNote note,
         byte is6581,
