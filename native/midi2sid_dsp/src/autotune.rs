@@ -17,6 +17,14 @@ pub(crate) fn use_rayon_parallel() -> bool {
     rayon::current_num_threads() > 1
 }
 
+/// Returns `true` when Rayon parallelism should be used for an optimization call.
+/// `max_inner_threads == 1` forces inline execution directly on the caller's OS thread
+/// (ideal for large multi-worker batches), while `0` uses global Rayon work-stealing.
+#[inline]
+pub(crate) fn should_use_rayon(max_inner_threads: u8) -> bool {
+    max_inner_threads != 1 && use_rayon_parallel()
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NoteSample {
@@ -46,9 +54,10 @@ pub struct SearchOptions {
     pub enable_coord_polish: u8,
     pub enable_aa_decimation: u8,
     pub enable_48k_polish: u8,
+    /// `0` = global Rayon work-stealing, `1` = inline single-thread per caller worker.
+    pub max_inner_threads: u8,
     pub _pad0: u8,
     pub _pad1: u8,
-    pub _pad2: u8,
 }
 
 impl Default for SearchOptions {
@@ -72,9 +81,9 @@ impl Default for SearchOptions {
             enable_coord_polish: 0,
             enable_aa_decimation: 0,
             enable_48k_polish: 0,
+            max_inner_threads: 0,
             _pad0: 0,
             _pad1: 0,
-            _pad2: 0,
         }
     }
 }
@@ -1337,6 +1346,7 @@ fn eval_population_cached(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     aa_decimation: bool,
+    use_par: bool,
 ) -> (SidGenome, f32) {
     let mut keys: Vec<GenomeCacheKey> = Vec::with_capacity(cands.len());
     let mut uncached: Vec<(GenomeCacheKey, SidGenome)> = Vec::new();
@@ -1364,7 +1374,7 @@ fn eval_population_cached(
             );
             (ck, v)
         };
-        let evaluated: Vec<(GenomeCacheKey, f32)> = if use_rayon_parallel() {
+        let evaluated: Vec<(GenomeCacheKey, f32)> = if use_par {
             uncached.into_par_iter().map(eval_one).collect()
         } else {
             uncached.into_iter().map(eval_one).collect()
@@ -1503,6 +1513,7 @@ fn run_sa_restart(
                 brightness,
                 renderer,
                 aa_decimation,
+                should_use_rayon(opts.max_inner_threads),
             )
         };
 
@@ -1673,6 +1684,7 @@ pub fn optimize_instrument_sa_top_k(
         }
     }
 
+    let use_par = should_use_rayon(opts.max_inner_threads);
     let eval_cand = |cand: &SidGenome| {
         eval_single_genome_ex(
             cand,
@@ -1685,7 +1697,7 @@ pub fn optimize_instrument_sa_top_k(
             aa_decimation,
         )
     };
-    let sweep_losses: Vec<f32> = if use_rayon_parallel() {
+    let sweep_losses: Vec<f32> = if use_par {
         sweep_candidates[1..].par_iter().map(eval_cand).collect()
     } else {
         sweep_candidates[1..].iter().map(eval_cand).collect()
@@ -1770,7 +1782,7 @@ pub fn optimize_instrument_sa_top_k(
             (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
         };
         let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
-            if use_rayon_parallel() {
+            if use_par {
                 (0..n_restarts).into_par_iter().map(run_restart).collect()
             } else {
                 (0..n_restarts).map(run_restart).collect()
@@ -1880,6 +1892,7 @@ pub fn optimize_instrument_sa_top_k(
                 brightness,
                 renderer,
                 aa_decimation,
+                use_par,
             )
         };
         if collect_top_k {
@@ -1981,6 +1994,7 @@ fn coordinate_descent_polish(
             brightness,
             renderer,
             aa_decimation,
+            should_use_rayon(opts.max_inner_threads),
         );
         if cl < *cur_loss {
             *cur_loss = cl;
@@ -2226,6 +2240,7 @@ pub fn focused_48k_coord_polish(
             brightness,
             renderer,
             aa_decimation,
+            should_use_rayon(opts.max_inner_threads),
         );
         if cl < *cur_loss {
             *cur_loss = cl;

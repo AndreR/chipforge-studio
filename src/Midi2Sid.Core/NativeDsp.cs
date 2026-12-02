@@ -100,9 +100,10 @@ public struct NativeSearchOptions
     public byte EnableCoordPolish;
     public byte EnableAaDecimation;
     public byte Enable48kPolish;
+    /// <summary>0 = global Rayon work-stealing; 1 = inline single-thread per caller worker.</summary>
+    public byte MaxInnerThreads;
     public byte Pad0;
     public byte Pad1;
-    public byte Pad2;
 
     public static unsafe NativeSearchOptions CreateDefault() => new()
     {
@@ -124,9 +125,9 @@ public struct NativeSearchOptions
         EnableCoordPolish = 0,
         EnableAaDecimation = 0,
         Enable48kPolish = 0,
+        MaxInnerThreads = 0,
         Pad0 = 0,
         Pad1 = 0,
-        Pad2 = 0,
     };
 }
 

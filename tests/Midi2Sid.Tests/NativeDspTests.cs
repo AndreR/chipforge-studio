@@ -198,6 +198,7 @@ public class NativeDspTests
         Assert.Equal((byte)0, fast.Options.EnableCoordPolish);
         Assert.Equal((byte)0, fast.Options.EnableAaDecimation);
         Assert.Equal((byte)0, fast.Options.Enable48kPolish);
+        Assert.Equal((byte)0, fast.Options.MaxInnerThreads);
 
         var normal = SearchOptionsPresets.Normal();
         Assert.Equal((uint)24, normal.Options.StructSize);
@@ -207,6 +208,7 @@ public class NativeDspTests
         Assert.Equal((byte)1, normal.Options.EnableCoordPolish);
         Assert.Equal((byte)1, normal.Options.EnableAaDecimation);
         Assert.Equal((byte)0, normal.Options.Enable48kPolish);
+        Assert.Equal((byte)0, normal.Options.MaxInnerThreads);
 
         foreach (var eff in new[] { AutotuneEffort.Thorough, AutotuneEffort.Exhaustive })
         {
@@ -218,6 +220,47 @@ public class NativeDspTests
             Assert.Equal((byte)1, cfg.Options.EnableCoordPolish);
             Assert.Equal((byte)1, cfg.Options.EnableAaDecimation);
             Assert.Equal((byte)1, cfg.Options.Enable48kPolish);
+            Assert.Equal((byte)0, cfg.Options.MaxInnerThreads);
+        }
+    }
+
+    [Fact]
+    public unsafe void MaxInnerThreads_InlineMatchesGlobalRayon_BitIdentical()
+    {
+        var seedG = MakeGenome(0x41, ad: 0x19, sr: 0xA8);
+        var f = new NativeFilterSpec();
+        int[] progs = [40];
+        float[] refWav = new float[22050];
+        fixed (int* pProgs = progs)
+        fixed (float* pRef = refWav)
+        {
+            nuint len = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, 1, 60, 0.35f, 0.60f, 22050, 0, pRef, (nuint)refWav.Length);
+            float*[] ptrs = [pRef];
+            nuint[] lens = [len];
+            var sample = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 0.8f };
+            var optsGlobal = SearchOptionsPresets.Normal().Options;
+            var optsInline = optsGlobal;
+            optsInline.MaxInnerThreads = 1;
+
+            fixed (float** ppPtrs = ptrs)
+            fixed (nuint* pLens = lens)
+            {
+                int rc0 = NativeDsp.midi2sid_optimize_instrument_ex(
+                    ppPtrs, pLens, &sample, 1, in seedG, in f, 60, 1364UL, 1, 22050, 0, 1, 0f,
+                    out var g0, out float i0, out float b0, in optsGlobal);
+                int rc1 = NativeDsp.midi2sid_optimize_instrument_ex(
+                    ppPtrs, pLens, &sample, 1, in seedG, in f, 60, 1364UL, 1, 22050, 0, 1, 0f,
+                    out var g1, out float i1, out float b1, in optsInline);
+
+                Assert.Equal(0, rc0);
+                Assert.Equal(0, rc1);
+                Assert.Equal(BitConverter.SingleToInt32Bits(i0), BitConverter.SingleToInt32Bits(i1));
+                Assert.Equal(BitConverter.SingleToInt32Bits(b0), BitConverter.SingleToInt32Bits(b1));
+                Assert.Equal(g0.Ad, g1.Ad);
+                Assert.Equal(g0.Sr, g1.Sr);
+                Assert.Equal(g0.PtInit, g1.PtInit);
+                Assert.Equal(g0.WtLen, g1.WtLen);
+            }
         }
     }
 }

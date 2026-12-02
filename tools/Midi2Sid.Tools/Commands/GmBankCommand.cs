@@ -68,6 +68,9 @@ public static class GmBankCommand
             : defaultIters;
         int workers = Math.Max(1, ap.GetInt("workers", 1));
         int restarts = Math.Max(1, ap.GetInt("restarts", 1));
+        string intraMode = (ap.GetString("intra-threads", "auto")!).ToLowerInvariant();
+        if (intraMode is not ("auto" or "0" or "1"))
+            throw new ArgumentException($"Invalid --intra-threads '{intraMode}'. Expected auto|0|1.");
 
         int[] programs = ParsePrograms(ap.GetString("programs", "all")!);
         string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, RegisterSpecs.Keys, "regs");
@@ -126,8 +129,6 @@ public static class GmBankCommand
         }
 
         Console.WriteLine($"[gm-bank] Out={jsonPath}");
-        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
-
         int totalRequested = programs.Length * regs.Length * durs.Length;
         int skipped = 0;
         int newlyComputed = 0;
@@ -201,6 +202,10 @@ public static class GmBankCommand
             }
         }
 
+        byte maxInnerThreads = ResolveIntraThreads(intraMode, pendingCells.Count, workers, Environment.ProcessorCount);
+        string intraDesc = intraMode == "auto" ? $"auto->{maxInnerThreads}" : intraMode;
+        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Intra={intraDesc} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
+
         if (pendingCells.Count > 0)
         {
             // Warm up SF2_CACHE and reSID tables once on the main thread before parallel dispatch
@@ -252,6 +257,17 @@ public static class GmBankCommand
                         if (preset is { } pConfig)
                         {
                             var searchOpts = pConfig.Options;
+                            searchOpts.MaxInnerThreads = maxInnerThreads;
+                            optResult = Optimizer.OptimizeInstrumentEx(
+                                refs, samples, sc.SeedGenome, sectionFilter,
+                                (uint)iters, taskSeed, sampleRate, is6581,
+                                in searchOpts,
+                                multispeed: 1, voicesMode: 1, brightness: 0f);
+                        }
+                        else if (maxInnerThreads != 0)
+                        {
+                            var searchOpts = NativeSearchOptions.CreateDefault();
+                            searchOpts.MaxInnerThreads = maxInnerThreads;
                             optResult = Optimizer.OptimizeInstrumentEx(
                                 refs, samples, sc.SeedGenome, sectionFilter,
                                 (uint)iters, taskSeed, sampleRate, is6581,
@@ -338,6 +354,21 @@ public static class GmBankCommand
             swTotal.Elapsed.TotalSeconds, cellsPerMin, newlyComputed, skipped, finalSnap.Cells.Count, jsonPath));
         return 0;
     }
+
+    /// <summary>
+    /// Chooses per-worker inner threading (`0` = global Rayon work-stealing, `1` = inline on caller thread).
+    /// Large batches with many workers run inline to saturate SMT across cells without pool overhead,
+    /// whereas small/medium batches keep global Rayon work-stealing to accelerate restarts and tail cells.
+    /// </summary>
+    private static byte ResolveIntraThreads(string mode, int pendingCellsCount, int workers, int cpuCount) => mode switch
+    {
+        "0" => 0,
+        "1" => 1,
+        "auto" => pendingCellsCount > Math.Max(1, cpuCount) && workers >= Math.Max(2, (Math.Max(1, cpuCount) * 3) / 4)
+            ? (byte)1
+            : (byte)0,
+        _ => throw new ArgumentException($"Invalid --intra-threads '{mode}'. Expected auto|0|1."),
+    };
 
     private sealed record SeedCandidate(string SeedMode, int SeedInstId, NativeSidGenome SeedGenome);
 

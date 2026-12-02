@@ -642,7 +642,7 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
             (l, idx, cand)
         };
         let scored_full: Vec<(f32, usize, SidGenome)> =
-            if crate::autotune::use_rayon_parallel() {
+            if crate::autotune::should_use_rayon(search_opts.max_inner_threads) {
                 top_cands.par_iter().enumerate().map(eval_top).collect()
             } else {
                 top_cands.iter().enumerate().map(eval_top).collect()
@@ -1427,7 +1427,16 @@ mod tests {
         });
         let (_init16_b, best16_b, g16_b) = pool16.install(|| {
             optimize_instrument_sa_ex(
-                &[sample], &[ref_feat], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+            )
+        });
+        let opts_inline = SearchOptions {
+            max_inner_threads: 1,
+            ..opts
+        };
+        let (init16_inline, best16_inline, g16_inline) = pool16.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts_inline,
             )
         });
 
@@ -1436,6 +1445,9 @@ mod tests {
         assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16));
         assert_eq!(best16.to_bits(), best16_b.to_bits());
         assert_eq!(genome_to_hex(&g16), genome_to_hex(&g16_b));
+        assert_eq!(init16_inline.to_bits(), init16.to_bits());
+        assert_eq!(best16_inline.to_bits(), best16.to_bits());
+        assert_eq!(genome_to_hex(&g16_inline), genome_to_hex(&g16));
         assert!(best1 <= init1);
     }
 
