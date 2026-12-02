@@ -18,6 +18,22 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>midi2sid_dsp_avx2.dll</Link>
     </None>
+    <None Include="..\..\native\midi2sid_dsp\target\release_v3\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_v3\release\midi2sid_dsp.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>midi2sid_dsp_v3.dll</Link>
+    </None>
+    <None Include="..\..\native\midi2sid_dsp\target\release_v4\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_v4\release\midi2sid_dsp.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>midi2sid_dsp_v4.dll</Link>
+    </None>
+    <None Include="..\..\native\midi2sid_dsp\target\zen3\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\zen3\release\midi2sid_dsp.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>midi2sid_dsp_zen3.dll</Link>
+    </None>
+    <None Include="..\..\native\midi2sid_dsp\target\native\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\native\release\midi2sid_dsp.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>midi2sid_dsp_native.dll</Link>
+    </None>
   </ItemGroup>
 
 </Project>

@@ -1272,4 +1272,43 @@ mod tests {
         assert!(loss_shimmer_self < 1e-6, "grounded +0/+12 shimmer should have ~0 self loss, got {loss_shimmer_self}");
         assert!(loss_transposed > 0.8, "permanently +12 transposed loop should still be penalized, got {loss_transposed}");
     }
+
+    #[test]
+    fn test_loss_sample_rate_invariance() {
+        let pitches = [48, 60, 72];
+        let gate = 0.70f32;
+        let mut g = SidGenome::default();
+        g.ad = 0x14;
+        g.sr = 0xB8;
+        g.wt_wave[0] = 0x21;
+
+        let mut losses = Vec::new();
+        for &sr in &[22050u32, 32000u32, 48000u32] {
+            let renderer = FastGt2SidRenderer::new(sr, false, 1);
+            let mut ref_feats = Vec::new();
+            let mut cand_feats = Vec::new();
+            let mut samples = Vec::new();
+            for &p in &pitches {
+                let wav = render_fallback_probe(&[81], p, gate, gate + 0.25, sr, false);
+                ref_feats.push(compute_audio_features(&wav, sr, p, Some(gate as f64), 1.0));
+                let (wc, ep) = renderer.synthesize_genome(&g, p, gate as f64, 0.8, 1, None, true);
+                cand_feats.push(compute_audio_features(&wc, sr, p, Some(gate as f64), ep));
+                samples.push(NoteSample { midi_pitch: p, gate_sec: gate, velocity_dyn: 0.8 });
+            }
+            let l = eval_single_genome(&g, &samples, &ref_feats, None, 1, 0.0, &renderer);
+            println!(
+                "SR={sr} loss={l:.4} | cand[1] rise_ms={:.2} post_flux_rms={:.4} sust_c={:.3} hf_erb={:.3} interharm={:.4}",
+                cand_feats[1].onset_rise_ms, cand_feats[1].onset_post_flux_rms,
+                cand_feats[1].sust_centroid, cand_feats[1].sust_erb[23], cand_feats[1].interharm_ratio
+            );
+            losses.push((sr, l));
+        }
+        let l22 = losses[0].1;
+        let l32 = losses[1].1;
+        let l48 = losses[2].1;
+        assert!(
+            (l32 - l22).abs() < 0.12 && (l48 - l22).abs() < 0.12,
+            "loss should stay consistent across sample rates (22k={l22}, 32k={l32}, 48k={l48})"
+        );
+    }
 }

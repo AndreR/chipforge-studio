@@ -41,6 +41,15 @@ jobs:
       - name: Build Rust DSP
         run: cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release
 
+      - name: Build Rust DSP (x86-64-v3 & x86-64-v4)
+        if: matrix.rid == 'win-x64' || matrix.rid == 'linux-x64'
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
+          cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release --target-dir native/midi2sid_dsp/target/release_v3
+          $env:RUSTFLAGS = "-C target-cpu=x86-64-v4"
+          cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release --target-dir native/midi2sid_dsp/target/release_v4
+
       - name: Publish CLI & GUI
         run: |
           dotnet publish src/Midi2Sid.Cli/Midi2Sid.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o dist/${{ matrix.rid }}
@@ -48,7 +57,15 @@ jobs:
 
       - name: Bundle Native DSP Library
         shell: pwsh
-        run: Copy-Item "native/midi2sid_dsp/target/release/${{ matrix.rust_lib }}" "dist/${{ matrix.rid }}/${{ matrix.rust_lib }}" -Force
+        run: |
+          Copy-Item "native/midi2sid_dsp/target/release/${{ matrix.rust_lib }}" "dist/${{ matrix.rid }}/${{ matrix.rust_lib }}" -Force
+          if ("${{ matrix.rid }}" -eq "win-x64") {
+            Copy-Item "native/midi2sid_dsp/target/release_v3/release/midi2sid_dsp.dll" "dist/${{ matrix.rid }}/midi2sid_dsp_v3.dll" -Force
+            Copy-Item "native/midi2sid_dsp/target/release_v4/release/midi2sid_dsp.dll" "dist/${{ matrix.rid }}/midi2sid_dsp_v4.dll" -Force
+          } elseif ("${{ matrix.rid }}" -eq "linux-x64") {
+            Copy-Item "native/midi2sid_dsp/target/release_v3/release/libmidi2sid_dsp.so" "dist/${{ matrix.rid }}/libmidi2sid_dsp_v3.so" -Force
+            Copy-Item "native/midi2sid_dsp/target/release_v4/release/libmidi2sid_dsp.so" "dist/${{ matrix.rid }}/libmidi2sid_dsp_v4.so" -Force
+          }
 
       - name: Create Archive (ZIP)
         if: matrix.archive == 'zip'

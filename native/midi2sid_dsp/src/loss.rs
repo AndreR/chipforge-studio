@@ -183,8 +183,11 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
         erb_bin_ranges[b_i] = if start < end { (start, end) } else { (0, 0) };
     }
 
-    let s_win_raw = ((2.5 * sr as f64 / f0.max(65.0)).round() as usize).max(128);
-    let s_win = next_5_smooth_even(s_win_raw).min(640);
+    let sr_scale = (sr as f64 / 22050.0).max(0.25);
+    let s_min = (128.0 * sr_scale).round() as usize;
+    let s_max = next_5_smooth_even((640.0 * sr_scale).round() as usize);
+    let s_win_raw = ((2.5 * sr as f64 / f0.max(65.0)).round() as usize).max(s_min);
+    let s_win = next_5_smooth_even(s_win_raw).min(s_max);
     let s_window = hanning_window(s_win);
     let s_nbins = s_win / 2 + 1;
     let s_df = sr as f64 / s_win as f64;
@@ -206,7 +209,9 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
         s_band_ranges[b_i] = if start < end { (start, end) } else { (0, 0) };
     }
 
-    let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(64, 320);
+    let e_min = (64.0 * sr_scale).round() as usize;
+    let e_max = (320.0 * sr_scale).round() as usize;
+    let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(e_min, e_max);
 
     let (vib_lo_bin, vib_hi_bin) = if f0 >= 55.0 {
         let mut vib_h = 1usize;
@@ -236,13 +241,13 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
         vec![false; n_bins]
     };
 
+    let hi_f_cap = ((sr as f64) * 0.45).min(22050.0 * 0.45);
     let interharm_mask: Vec<bool> = if f0 >= 3.5 * df {
         let lo_f = (f0 * 0.72).max(220.0);
-        let hi_f = (sr as f64) * 0.45;
         freqs
             .iter()
             .enumerate()
-            .map(|(b, &fr)| (fr as f64) >= lo_f && (fr as f64) <= hi_f && !in_harmonic_bins[b])
+            .map(|(b, &fr)| (fr as f64) >= lo_f && (fr as f64) <= hi_f_cap && !in_harmonic_bins[b])
             .collect()
     } else {
         vec![false; n_bins]
@@ -250,7 +255,7 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
 
     let valid_f_mask: Vec<bool> = freqs
         .iter()
-        .map(|&fr| (fr as f64) >= f0 * 0.75 && (fr as f64) <= (sr as f64) * 0.45)
+        .map(|&fr| (fr as f64) >= f0 * 0.75 && (fr as f64) <= hi_f_cap)
         .collect();
 
     let mut planner = RealFftPlanner::<f32>::new();
@@ -546,7 +551,7 @@ pub fn compute_audio_features(
     let gs_val = gate_sec.unwrap_or(0.220);
     let onset_sec_cap = gs_val.min(0.220);
     let rise_sec_cap = gs_val.min(0.95).max(onset_sec_cap);
-    let e_hop = 32usize;
+    let e_hop = ((32.0 * (sr as f64 / 22050.0)).round() as usize).max(8);
     let e_win = masks.e_win;
     let e_len = wav.len().min((onset_sec_cap * sr as f64).round() as usize + e_win).max(e_win + e_hop * 3);
     let n_eframes = ((e_len - e_win) / e_hop + 1).max(4);
@@ -602,7 +607,7 @@ pub fn compute_audio_features(
         onset_rise_ms = onset_rise_ms.min(3.0 + (1.0 - init_energy.min(1.0)) * 6.0);
     }
 
-    let s_hop = 64usize;
+    let s_hop = ((64.0 * (sr as f64 / 22050.0)).round() as usize).max(16);
     let s_win = masks.s_win;
     let _s_nbins = s_win / 2 + 1;
     let onset_samp_len = wav

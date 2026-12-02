@@ -125,35 +125,118 @@ public static unsafe partial class NativeDsp
         if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
         {
             ActiveSimdProfile = $"Override({Path.GetFileName(overridePath)})";
-            NativeLibrary.SetDllImportResolver(typeof(NativeDsp).Assembly, (name, _, _) =>
-            {
-                if (name == LibName && NativeLibrary.TryLoad(overridePath, out nint handle))
-                    return handle;
-                return IntPtr.Zero;
-            });
+            RegisterDllPath(overridePath);
             return;
         }
 
-        bool useAvx2 = OperatingSystem.IsWindows()
-            && RuntimeInformation.ProcessArchitecture == Architecture.X64
-            && Avx2.IsSupported
-            && Fma.IsSupported;
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+        {
+            ActiveSimdProfile = RuntimeInformation.ProcessArchitecture.ToString();
+            return;
+        }
 
-        string avx2Path = Path.Combine(AppContext.BaseDirectory, "midi2sid_dsp_avx2.dll");
-        if (useAvx2 && File.Exists(avx2Path))
+        // 1. Local -C target-cpu=native build (only present when explicitly built locally)
+        string nativePath = Path.Combine(AppContext.BaseDirectory, VariantFileName("native"));
+        if (File.Exists(nativePath))
+        {
+            ActiveSimdProfile = "Native";
+            RegisterDllPath(nativePath);
+            return;
+        }
+
+        // 2. Generic x86-64-v4 (AVX-512)
+        string v4Path = Path.Combine(AppContext.BaseDirectory, VariantFileName("v4"));
+        if (IsX86_64V4Supported() && File.Exists(v4Path))
+        {
+            ActiveSimdProfile = "x86-64-v4 (AVX-512)";
+            RegisterDllPath(v4Path);
+            return;
+        }
+
+        // 3. AMD Zen 3+ tuned build (safe on AuthenticAMD Family >= 0x19)
+        string zen3Path = Path.Combine(AppContext.BaseDirectory, VariantFileName("zen3"));
+        if (IsAmdZen3OrNewer() && File.Exists(zen3Path))
+        {
+            ActiveSimdProfile = "Zen3";
+            RegisterDllPath(zen3Path);
+            return;
+        }
+
+        // 4. Generic x86-64-v3 (AVX2 + FMA + BMI1/2 + LZCNT)
+        string v3Path = Path.Combine(AppContext.BaseDirectory, VariantFileName("v3"));
+        if (IsX86_64V3Supported() && File.Exists(v3Path))
+        {
+            ActiveSimdProfile = "x86-64-v3 (AVX2+FMA)";
+            RegisterDllPath(v3Path);
+            return;
+        }
+
+        // 5. Legacy AVX2+FMA alias (target/release_avx2 -> midi2sid_dsp_avx2.dll)
+        string avx2Path = Path.Combine(AppContext.BaseDirectory, VariantFileName("avx2"));
+        if (Avx2.IsSupported && Fma.IsSupported && File.Exists(avx2Path))
         {
             ActiveSimdProfile = "AVX2+FMA";
-            NativeLibrary.SetDllImportResolver(typeof(NativeDsp).Assembly, (name, _, _) =>
-            {
-                if (name == LibName && NativeLibrary.TryLoad(avx2Path, out nint handle))
-                    return handle;
-                return IntPtr.Zero;
-            });
+            RegisterDllPath(avx2Path);
+            return;
         }
-        else
+
+        ActiveSimdProfile = "SSE2";
+    }
+
+    private static void RegisterDllPath(string fullPath)
+    {
+        NativeLibrary.SetDllImportResolver(typeof(NativeDsp).Assembly, (name, _, _) =>
         {
-            ActiveSimdProfile = "SSE2";
-        }
+            if (name == LibName && NativeLibrary.TryLoad(fullPath, out nint handle))
+                return handle;
+            return IntPtr.Zero;
+        });
+    }
+
+    private static string VariantFileName(string suffix)
+    {
+        if (OperatingSystem.IsWindows())
+            return $"midi2sid_dsp_{suffix}.dll";
+        if (OperatingSystem.IsLinux())
+            return $"libmidi2sid_dsp_{suffix}.so";
+        if (OperatingSystem.IsMacOS())
+            return $"libmidi2sid_dsp_{suffix}.dylib";
+        return $"midi2sid_dsp_{suffix}.dll";
+    }
+
+    private static bool IsX86_64V3Supported() =>
+        Avx2.IsSupported
+        && Fma.IsSupported
+        && Bmi1.IsSupported
+        && Bmi2.IsSupported
+        && Lzcnt.IsSupported
+        && Popcnt.IsSupported;
+
+    private static bool IsX86_64V4Supported() =>
+        IsX86_64V3Supported()
+        && Avx512F.IsSupported
+        && Avx512F.VL.IsSupported
+        && Avx512BW.IsSupported
+        && Avx512BW.VL.IsSupported
+        && Avx512CD.IsSupported
+        && Avx512DQ.IsSupported
+        && Avx512DQ.VL.IsSupported;
+
+    private static bool IsAmdZen3OrNewer()
+    {
+        if (!X86Base.IsSupported || !IsX86_64V3Supported())
+            return false;
+
+        var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+        if (ebx != 0x68747541 || edx != 0x69746E65 || ecx != 0x444D4163 || maxLeaf < 1)
+            return false;
+
+        var (eax1, _, _, _) = X86Base.CpuId(1, 0);
+        int baseFamily = (eax1 >> 8) & 0x0F;
+        int extFamily = (eax1 >> 20) & 0xFF;
+        int family = baseFamily == 0x0F ? baseFamily + extFamily : baseFamily;
+
+        return family >= 0x19;
     }
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
