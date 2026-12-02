@@ -290,6 +290,21 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
     val
 }
 
+fn percentile_active(vals: &[f32], pct_num: usize, pct_den: usize, min_frac_of_max: f32) -> f32 {
+    let max_v = vals.iter().copied().fold(0.0f32, f32::max);
+    if max_v <= 0.0 {
+        return 0.0;
+    }
+    let thresh = max_v * min_frac_of_max;
+    let mut active: Vec<f32> = vals.iter().copied().filter(|&v| v >= thresh).collect();
+    if active.len() < 2 {
+        return max_v;
+    }
+    active.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let idx = ((active.len() - 1) * pct_num) / pct_den;
+    active[idx]
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioFeatures {
     pub rms: Vec<f32>,
@@ -327,6 +342,10 @@ pub struct AudioFeatures {
     pub early_centroid: f32,
     pub sust_centroid: f32,
     pub centroid_drop: f32,
+    pub max_interior_spike: f32,
+    pub max_interior_step: f32,
+    pub mean_interior_step: f32,
+    pub max_interior_spec_jump: f32,
     pub gate_frames: usize,
     pub n_frames: usize,
 }
@@ -398,7 +417,10 @@ pub fn compute_audio_features(
     };
 
     let max_rms = rms_env.iter().copied().fold(0.0f32, f32::max);
-    let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (max_rms + 1e-6)).collect();
+    let p95_rms = percentile_active(&rms_env, 95, 100, 0.05)
+        .max(max_rms * 0.25)
+        .max(1e-6);
+    let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (p95_rms + 1e-6)).collect();
 
     let rise_frame = norm_rms[..gate_f]
         .iter()
@@ -937,6 +959,68 @@ pub fn compute_audio_features(
         (0.0, 0.0)
     };
 
+    // 6. Mid-note Smoothness / Anti-Click Guard (20 ms RMS + ERB spectral flux)
+    let hop_20 = (sr / 50).max(1) as usize;
+    let gate_s = gate_sec.unwrap_or((gate_f as f64) / PAL_FPS);
+    let i0_20 = ((0.04 * sr as f64).round() as usize).min(wav.len());
+    let i1_20 = (((gate_s - 0.04).max(0.06) * sr as f64).round() as usize).min(wav.len());
+    let mut max_interior_spike = 0.0f32;
+    let mut max_interior_step = 0.0f32;
+    let mut mean_interior_step = 0.0f32;
+    if i1_20 > i0_20 {
+        let n_20 = (i1_20 - i0_20) / hop_20;
+        if n_20 >= 3 {
+            let mut env20 = Vec::with_capacity(n_20);
+            for k in 0..n_20 {
+                let a = i0_20 + k * hop_20;
+                let mut sq = 0.0f32;
+                for &v in &wav[a..a + hop_20] {
+                    sq += v * v;
+                }
+                env20.push((sq / hop_20 as f32 + 1e-10).sqrt());
+            }
+            let max_env20 = env20.iter().copied().fold(0.0f32, f32::max);
+            let p90_20 = percentile_active(&env20, 90, 100, 0.05)
+                .max(max_env20 * 0.25)
+                .max(1e-6);
+            for i in 1..(n_20 - 1) {
+                let sp = (env20[i] - 0.5 * (env20[i - 1] + env20[i + 1])).max(0.0) / p90_20;
+                if sp > max_interior_spike {
+                    max_interior_spike = sp;
+                }
+            }
+            let mut step_sum = 0.0f32;
+            for i in 1..n_20 {
+                let st = (env20[i] - env20[i - 1]).abs() / p90_20;
+                if st > max_interior_step {
+                    max_interior_step = st;
+                }
+                step_sum += st;
+            }
+            mean_interior_step = step_sum / (n_20 - 1) as f32;
+        }
+    }
+
+    let spec_f0 = ((0.06 * PAL_FPS).round() as usize).max(1);
+    let spec_f1 = (((gate_s - 0.04).max(0.08) * PAL_FPS).round() as usize)
+        .min(gate_f)
+        .min(n_frames);
+    let mut max_interior_spec_jump = 0.0f32;
+    if spec_f1 > spec_f0 + 1 {
+        for f in (spec_f0 + 1)..spec_f1 {
+            if norm_rms[f - 1] >= 0.05 && norm_rms[f] >= 0.05 {
+                let mut l1 = 0.0f32;
+                for b in 0..24 {
+                    l1 += (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
+                }
+                let avg_l1 = l1 / 24.0;
+                if avg_l1 > max_interior_spec_jump {
+                    max_interior_spec_jump = avg_l1;
+                }
+            }
+        }
+    }
+
     AudioFeatures {
         rms: norm_rms,
         raw_rms,
@@ -973,6 +1057,10 @@ pub fn compute_audio_features(
         early_centroid,
         sust_centroid,
         centroid_drop,
+        max_interior_spike,
+        max_interior_step,
+        mean_interior_step,
+        max_interior_spec_jump,
         gate_frames: gate_f,
         n_frames,
     }
@@ -1276,6 +1364,16 @@ pub fn compute_patch_loss(
         let att_c_loss = (((ref_f.att_centroid - cand_f.att_centroid) as f64) / 1.8).powi(2);
         let c_drop_loss = (((ref_f.centroid_drop - cand_f.centroid_drop) as f64) / 1.5).powi(2);
 
+        // 7. Excess Mid-Note Discontinuity / Anti-Click Penalties (relative to reference)
+        let spike_ex = (cand_f.max_interior_spike as f64 - ref_f.max_interior_spike as f64 - 0.05).max(0.0);
+        let step_max_ex = (cand_f.max_interior_step as f64 - ref_f.max_interior_step as f64 - 0.07).max(0.0);
+        let step_mean_ex = (cand_f.mean_interior_step as f64 - ref_f.mean_interior_step as f64 - 0.03).max(0.0);
+        let spec_jump_ex = (cand_f.max_interior_spec_jump as f64 - ref_f.max_interior_spec_jump as f64 - 0.10).max(0.0);
+        let smoothness_guard_loss = 1.2 * spike_ex
+            + 0.8 * step_max_ex
+            + 0.35 * step_mean_ex
+            + 0.6 * spec_jump_ex;
+
         let sample_loss = headroom_loss
             + 0.10 * env_loss
             + 0.16 * onset_env_loss
@@ -1300,7 +1398,8 @@ pub fn compute_patch_loss(
             + 0.03 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
-            + 0.02 * c_drop_loss;
+            + 0.02 * c_drop_loss
+            + smoothness_guard_loss;
 
         total_loss += sample_loss * dur_weight;
         total_weight += dur_weight;

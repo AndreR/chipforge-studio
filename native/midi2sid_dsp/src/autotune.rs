@@ -165,21 +165,91 @@ fn set_wt_rows_with_loop(g: &mut SidGenome, rows: &[(u8, u8)], wt_loop: i8) {
     }
 }
 
+#[inline]
+fn safe_setsr_max_s(base_s: u8) -> u8 {
+    // Matches `min_s_floor` in sid_model.rs (`(base_s / 2).clamp(1, 4)` when `base_s >= 2`),
+    // guaranteeing `s_cmd <= scaled_s_idx` across all playback velocities (no SID ADSR wrap-to-zero).
+    if base_s >= 2 {
+        (base_s / 2).min(4)
+    } else {
+        0
+    }
+}
+
 fn clamp_cmd_setsr_invariant(g: &mut SidGenome) {
-    let max_s = (g.sr >> 4) & 0x0F;
+    let safe_max_s = safe_setsr_max_s((g.sr >> 4) & 0x0F);
     let n = (g.wt_len as usize).min(16);
+    let mut loop_has_adsr_cmd = false;
+    let loop_start = if g.wt_loop >= 0 {
+        Some(g.wt_loop as usize)
+    } else {
+        None
+    };
+
     for i in 0..n {
-        if g.wt_wave[i] == 0xF6 {
+        let w = g.wt_wave[i];
+        if w == 0xF6 {
             let s_cmd = (g.wt_note[i] >> 4) & 0x0F;
             let r_cmd = g.wt_note[i] & 0x0F;
-            if s_cmd > max_s {
-                g.wt_note[i] = (max_s << 4) | r_cmd;
+            if s_cmd > safe_max_s {
+                g.wt_note[i] = (safe_max_s << 4) | r_cmd;
             }
         }
+        if (w == 0xF5 || w == 0xF6) && loop_start.is_some_and(|ls| i >= ls) {
+            loop_has_adsr_cmd = true;
+        }
+    }
+
+    if loop_has_adsr_cmd {
+        g.wt_loop = -1;
+    }
+}
+
+fn merge_consecutive_delays(g: &mut SidGenome) {
+    let n = (g.wt_len as usize).min(16);
+    if n < 2 {
+        return;
+    }
+    let mut merged: Vec<(u8, u8)> = Vec::with_capacity(n);
+    let mut old_to_new: [usize; 16] = [0; 16];
+    let mut i = 0usize;
+    while i < n {
+        let w = g.wt_wave[i];
+        let note = g.wt_note[i];
+        old_to_new[i] = merged.len();
+        if (0x01..=0x0F).contains(&w) {
+            let mut sum = w as u16;
+            let mut j = i + 1;
+            while j < n && (0x01..=0x0F).contains(&g.wt_wave[j]) && g.wt_note[j] == 0x80 {
+                old_to_new[j] = merged.len();
+                sum += g.wt_wave[j] as u16;
+                j += 1;
+            }
+            let mut first = true;
+            while sum > 15 {
+                merged.push((15, if first { note } else { 0x80 }));
+                first = false;
+                sum -= 15;
+            }
+            merged.push((sum as u8, if first { note } else { 0x80 }));
+            i = j;
+        } else {
+            merged.push((w, note));
+            i += 1;
+        }
+    }
+    if merged.len() != n {
+        let new_loop = if g.wt_loop >= 0 && (g.wt_loop as usize) < n {
+            old_to_new[g.wt_loop as usize] as i8
+        } else {
+            g.wt_loop
+        };
+        set_wt_rows_with_loop(g, &merged, new_loop);
     }
 }
 
 fn simplify_wavetable(g: &mut SidGenome) {
+    merge_consecutive_delays(g);
     if g.wt_loop >= 0 {
         return;
     }
@@ -670,7 +740,8 @@ pub fn generate_random_genome(
                 wt.push((d_t, 0x80));
             }
             if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
-                let s_low = rng.random_range(0..s);
+                let safe_max_s = safe_setsr_max_s(s);
+                let s_low = rng.random_range(0..=safe_max_s);
                 let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
             } else if wt.len() + 1 <= max_wt_cap {
@@ -713,9 +784,7 @@ pub fn generate_random_genome(
     sanitize_pulsetable(&mut g);
     enforce_nohr_noise_invariant(&mut g, ms);
     simplify_wavetable(&mut g);
-    if opts.enable_cmd_setad_setsr != 0 {
-        clamp_cmd_setsr_invariant(&mut g);
-    }
+    clamp_cmd_setsr_invariant(&mut g);
     g
 }
 
@@ -798,10 +867,6 @@ pub fn mutate_genome_ex(
         }
         g.ad = ((a as u8) << 4) | (d as u8);
         g.sr = ((s as u8) << 4) | (r as u8);
-        enforce_nohr_noise_invariant(&mut g, ms);
-        if opts.enable_cmd_setad_setsr != 0 {
-            clamp_cmd_setsr_invariant(&mut g);
-        }
     } else if choice == 1 {
         let wt_len = (g.wt_len as usize).min(16);
         let mut wt: Vec<(u8, u8)> = (0..wt_len).map(|i| (g.wt_wave[i], g.wt_note[i])).collect();
@@ -1012,15 +1077,27 @@ pub fn mutate_genome_ex(
             if g.wt_loop >= 0 && rng.random_bool(0.25) {
                 new_wt_loop = -1;
             } else if wt.len() >= 2 {
-                // Prefer looping on a >=2-row tail and keep note=0x80 in wave-only loops so vibrato stays smooth
+                // Never place a loop start on/before 0xF5/0xF6 one-shot ADSR commands.
+                let min_safe_loop = wt
+                    .iter()
+                    .rposition(|&(w, _)| w == 0xF5 || w == 0xF6)
+                    .map_or(0, |idx| idx + 1);
                 let max_l = wt.len().saturating_sub(2);
-                let l_idx = if max_l == 0 { 0 } else { rng.random_range(0..=max_l) };
-                for r_i in l_idx..wt.len() {
-                    if (0x10..0xF0).contains(&wt[r_i].0) && wt[r_i].1 == 0x00 && r_i > 0 {
-                        wt[r_i].1 = 0x80;
+                if min_safe_loop <= max_l {
+                    let l_idx = if max_l == min_safe_loop {
+                        min_safe_loop
+                    } else {
+                        rng.random_range(min_safe_loop..=max_l)
+                    };
+                    for r_i in l_idx..wt.len() {
+                        if (0x10..0xF0).contains(&wt[r_i].0) && wt[r_i].1 == 0x00 && r_i > 0 {
+                            wt[r_i].1 = 0x80;
+                        }
                     }
+                    new_wt_loop = l_idx as i8;
+                } else {
+                    new_wt_loop = -1;
                 }
-                new_wt_loop = l_idx as i8;
             } else if max_wt_cap >= 3 {
                 let w2 = sust_pool[rng.random_range(0..sust_pool.len())];
                 let d_t = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
@@ -1108,17 +1185,16 @@ pub fn mutate_genome_ex(
             let a_cur = (g.ad >> 4) & 0x0F;
             let d_cur = g.ad & 0x0F;
             let sr_cmd_idx = wt.iter().position(|&(w, _)| w == 0xF6);
+            let safe_max_s = safe_setsr_max_s(s_cur);
             if let Some(ci) = sr_cmd_idx {
-                let new_s = if s_cur > 0 { rng.random_range(0..=s_cur) } else { 0 };
+                let new_s = rng.random_range(0..=safe_max_s);
                 let new_r = if rng.random_bool(0.5) { r_cur } else { rng.random_range(0u8..=15u8) };
                 wt[ci] = (0xF6, (new_s << 4) | new_r);
                 if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.random_bool(0.5) {
                     let step = if rng.random_bool(0.5) { 2i32 } else { -2i32 };
                     wt[ci - 1].0 = ((wt[ci - 1].0 as i32) + step).clamp(1, 15) as u8;
                 }
-                if preserve_loop_flag {
-                    new_wt_loop = g.wt_loop;
-                }
+                new_wt_loop = -1;
             } else {
                 let base_w = if !wave_rows.is_empty() {
                     wave_rows[wave_rows.len() - 1].0
@@ -1126,7 +1202,7 @@ pub fn mutate_genome_ex(
                     sust_w
                 };
                 let d_mid = ((rng.random_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let s_low = if s_cur > 0 { rng.random_range(0..s_cur) } else { 0 };
+                let s_low = rng.random_range(0..=safe_max_s);
                 let new_sr = (s_low << 4) | r_cur;
                 let include_setad = max_wt_cap >= 4 && rng.random_bool(0.45);
                 let new_d = rng.random_range(3u8..=13u8).max(d_cur.min(13));
@@ -1171,11 +1247,6 @@ pub fn mutate_genome_ex(
             new_wt_loop = -1;
         }
         set_wt_rows_with_loop(&mut g, &wt[..max_len], new_wt_loop);
-        enforce_nohr_noise_invariant(&mut g, ms);
-        simplify_wavetable(&mut g);
-        if opts.enable_cmd_setad_setsr != 0 {
-            clamp_cmd_setsr_invariant(&mut g);
-        }
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
             rng.random_range(-256..=256)
@@ -1273,6 +1344,10 @@ pub fn mutate_genome_ex(
             g.vib_shift = sp.min(7) as u8;
         }
     }
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, ms);
+    simplify_wavetable(&mut g);
+    clamp_cmd_setsr_invariant(&mut g);
     g
 }
 
@@ -2007,9 +2082,7 @@ fn coordinate_descent_polish(
 
     let finalize_adsr = |c: &mut SidGenome| {
         enforce_nohr_noise_invariant(c, ms);
-        if opts.enable_cmd_setad_setsr != 0 {
-            clamp_cmd_setsr_invariant(c);
-        }
+        clamp_cmd_setsr_invariant(c);
     };
 
     // Pass 1 & 2 over ADSR nibbles + onset mode (early exit if no improvement)
@@ -2253,9 +2326,7 @@ pub fn focused_48k_coord_polish(
 
     let finalize_adsr = |c: &mut SidGenome| {
         enforce_nohr_noise_invariant(c, ms);
-        if opts.enable_cmd_setad_setsr != 0 {
-            clamp_cmd_setsr_invariant(c);
-        }
+        clamp_cmd_setsr_invariant(c);
     };
 
     // 1. Base / single-row waveform (wt_w0)

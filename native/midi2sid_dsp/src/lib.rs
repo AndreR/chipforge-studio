@@ -1288,9 +1288,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f05b54d,
-                0x3e7ec3cf,
-                "19590209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f113f0e,
+                0x3e796a3e,
+                "3a870209000000040601ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1300,9 +1300,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3fa7d298,
-                0x3e8e829a,
-                "2afa02ff000009020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3fa6d153,
+                0x3e99bdfa,
+                "39e982ff000000020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1312,9 +1312,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3fe2c74f,
-                0x3e65cd23,
-                "4dda84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
+                0x3fe7449d,
+                0x3e69fc35,
+                "4cdb84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -1474,9 +1474,17 @@ mod tests {
             for i in 0..n {
                 if g.wt_wave[i] == 0xF6 {
                     let cmd_s = (g.wt_note[i] >> 4) & 0x0F;
+                    let safe_max = if base_s >= 2 { (base_s / 2).min(4) } else { 0 };
                     assert!(
-                        cmd_s <= base_s,
-                        "0xF6 sustain nibble {cmd_s} exceeded instrument S={base_s}"
+                        cmd_s <= safe_max,
+                        "0xF6 sustain nibble {cmd_s} exceeded safe_max_s={safe_max} for S={base_s}"
+                    );
+                }
+                if g.wt_loop >= 0 && i >= (g.wt_loop as usize) {
+                    assert!(
+                        g.wt_wave[i] != 0xF5 && g.wt_wave[i] != 0xF6,
+                        "0xF5/0xF6 command at index {i} forbidden inside wt_loop={}",
+                        g.wt_loop
                     );
                 }
             }
@@ -2003,5 +2011,97 @@ mod tests {
         assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16), "48k 2-stage genome determinism");
         assert!(best1 <= init1, "48k 2-stage polish must improve or preserve init_loss ({best1} <= {init1})");
         assert!(best1 < init1 * 0.5, "expected strong improvement on 48k AA target ({init1} -> {best1})");
+    }
+
+    #[test]
+    fn test_anti_click_and_p95_envelope_penalizes_spiky_sustain() {
+        let sr = 48000u32;
+        let gate = 0.70f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_smooth = SidGenome::default();
+        g_smooth.ad = 0x50;
+        g_smooth.sr = 0xCC;
+        g_smooth.pt_init = 0x0760;
+        g_smooth.wt_len = 1;
+        g_smooth.wt_wave[0] = 0x51;
+
+        let mut g_spiky = g_smooth;
+        g_spiky.wt_len = 5;
+        g_spiky.wt_wave[..5].copy_from_slice(&[0x51, 0x07, 0x41, 0x01, 0x51]);
+        g_spiky.wt_note[..5].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x80]);
+
+        let ref_wav = render_fallback_probe(&[40], 60, gate, gate + 0.25, sr, false);
+        let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), 1.0);
+
+        let (w_smooth, ep_smooth) = renderer.synthesize_genome(&g_smooth, 60, gate as f64, 0.8, 1, None, true);
+        let (w_spiky, ep_spiky) = renderer.synthesize_genome(&g_spiky, 60, gate as f64, 0.8, 1, None, true);
+
+        let f_smooth = compute_audio_features(&w_smooth, sr, 60, Some(gate as f64), ep_smooth);
+        let f_spiky = compute_audio_features(&w_spiky, sr, 60, Some(gate as f64), ep_spiky);
+
+        let loss_smooth = compute_patch_loss(&[ref_feat.clone()], &[f_smooth.clone()], &g_smooth, &[0.8], 0.0);
+        let loss_spiky = compute_patch_loss(&[ref_feat], &[f_spiky.clone()], &g_spiky, &[0.8], 0.0);
+
+        assert!(
+            f_spiky.max_interior_spike > f_smooth.max_interior_spike + 0.10,
+            "expected spiky sustain to trigger max_interior_spike ({:.3} vs smooth {:.3})",
+            f_spiky.max_interior_spike, f_smooth.max_interior_spike
+        );
+        assert!(
+            loss_spiky > loss_smooth + 0.15,
+            "expected anti-click guard to strongly penalize 1-tick 0x41 glitch (spiky={loss_spiky:.4} vs smooth={loss_smooth:.4})"
+        );
+    }
+
+    #[test]
+    fn test_wt_invariants_delay_merge_loop_cmd_and_no_setsr_wrap() {
+        use crate::autotune::mutate_genome_ex;
+        use rand::rngs::SmallRng;
+        use rand::SeedableRng;
+
+        let renderer = FastGt2SidRenderer::new(48000, false, 1);
+
+        // 1. Consecutive delays 0x04 + 0x08 collapse cleanly into 0x0C, and loop covering 0xF5/0xF6 is cleared.
+        let mut g = SidGenome::default();
+        g.sr = 0xAA;
+        g.wt_len = 5;
+        g.wt_loop = 1;
+        g.wt_wave[..5].copy_from_slice(&[0x41, 0x04, 0x08, 0xF6, 0x11]);
+        g.wt_note[..5].copy_from_slice(&[0x00, 0x80, 0x80, 0x96, 0x80]);
+
+        let opts = SearchOptions {
+            max_wt_rows: 16,
+            enable_cmd_setad_setsr: 1,
+            allow_wt_loop: 1,
+            ..SearchOptions::default()
+        };
+        let mut rng = SmallRng::seed_from_u64(42);
+        for _ in 0..40 {
+            let m = mutate_genome_ex(&g, &mut rng, 0.3, 1, &opts);
+            let n = (m.wt_len as usize).min(16);
+            for i in 0..n.saturating_sub(1) {
+                if (0x01..=0x0F).contains(&m.wt_wave[i]) && (0x01..=0x0F).contains(&m.wt_wave[i + 1]) {
+                    assert_ne!(m.wt_note[i + 1], 0x80, "consecutive pure delays should be merged: {:?}", &m.wt_wave[..n]);
+                }
+            }
+            if m.wt_loop >= 0 {
+                for i in (m.wt_loop as usize)..n {
+                    assert!(m.wt_wave[i] != 0xF5 && m.wt_wave[i] != 0xF6, "loop includes 0xF5/0xF6");
+                }
+            }
+        }
+
+        // 2. Verify clamped 0xF6 at sr=0xAA never wraps to silence at velocity_dyn=0.50 (unlike unsafe s_cmd=9).
+        let mut g_safe = SidGenome::default();
+        g_safe.ad = 0x14;
+        g_safe.sr = 0xAA;
+        g_safe.wt_len = 3;
+        g_safe.wt_wave[..3].copy_from_slice(&[0x41, 0x0C, 0xF6]);
+        g_safe.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x46]); // safe s_cmd=4 <= min_s_floor=4
+        let (wav_safe, _) = renderer.synthesize_genome(&g_safe, 60, 0.70, 0.50, 1, None, true);
+        let tail = &wav_safe[(48000 * 55 / 100)..(48000 * 68 / 100)];
+        let tail_rms = (tail.iter().map(|&x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(tail_rms > 0.05, "safe 0xF6 sustain wrapped/silenced at low velocity (tail_rms={tail_rms})");
     }
 }
