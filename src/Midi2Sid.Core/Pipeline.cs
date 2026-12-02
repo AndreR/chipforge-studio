@@ -233,7 +233,7 @@ public sealed class ConversionPipeline
                     sl.SourceTrackIndex is null &&
                     !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
 
-            if (opts.Accompany != AccompanimentMode.Off || hasActiveSynthSlotInPlan)
+            if (opts.Accompany != AccompanimentMode.Off)
             {
                 var ctx = new AccompanimentContext
                 {
@@ -261,9 +261,11 @@ public sealed class ConversionPipeline
             if (expandStrophes && (opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
                 && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
             {
+                var effectivePlan = SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
+
                 var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                     qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids,
-                    forcedStrophes: opts.Strophes, strophePlan: opts.StrophePlan);
+                    forcedStrophes: opts.Strophes, strophePlan: effectivePlan);
                 qEvs = stropheRes.Events;
                 totRows = stropheRes.NewTotalRows;
                 stropheStride = stropheRes.StropheStride;
@@ -691,7 +693,28 @@ public sealed class ConversionPipeline
         return result;
     }
 
-    private static void ApplyTrackRolesToQuantizedEvents(
+    internal static IReadOnlyList<StrophePlanEntry>? SanitizePlanForAccompanyMode(
+        IReadOnlyList<StrophePlanEntry>? plan,
+        AccompanimentMode mode)
+    {
+        if (mode != AccompanimentMode.Off || plan is not { Count: > 0 })
+            return plan;
+
+        // Explicit Accompany=Off disables generated accompaniment slots while preserving
+        // Lead + original MIDI tracks (SourceTrackIndex != null) in the strophe plan.
+        return plan.Select(sp =>
+        {
+            var clone = sp.Clone();
+            foreach (var sl in clone.AccompanimentSlots)
+            {
+                if (sl.SourceTrackIndex is null)
+                    sl.Muted = true;
+            }
+            return clone;
+        }).ToList();
+    }
+
+    internal static void ApplyTrackRolesToQuantizedEvents(
         List<QuantizedEvent> events,
         IReadOnlyList<TrackOverride>? overrides)
     {

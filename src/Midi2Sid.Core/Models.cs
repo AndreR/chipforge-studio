@@ -420,6 +420,8 @@ public sealed class ArrangementProject
 {
     public int Version { get; set; } = 1;
     public int? Strophes { get; set; }
+    public AccompanimentMode? Accompany { get; set; }
+    public string? AccompanyStyle { get; set; }
     public List<TrackOverride> Tracks { get; set; } = [];
     public List<StrophePlanEntry>? StrophePlan { get; set; }
 }

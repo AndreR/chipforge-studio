@@ -536,4 +536,213 @@ public sealed class AdvancedArrangementTests
         Assert.All(res.Where(e => e.Trk == 95), e => { Assert.Equal(4, e.PrefCh); Assert.Equal(4, e.LockCh); });
         Assert.All(res.Where(e => e.Trk == 99), e => { Assert.Equal(2, e.PrefCh); Assert.Equal(2, e.LockCh); });
     }
+
+    [Fact]
+    public void StrophePlan_LowActivityPlusOrnament_AppliesOrnamentsToBassAndPercussion()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0,  R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 99, R0 = 0,  R1 = 16, Pitch = 45, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 4, Trk = 99, R0 = 16, R1 = 32, Pitch = 43, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true }
+        };
+
+        foreach (double lowAct in new[] { 0.40, 0.65 })
+        {
+            var planOff = new List<StrophePlanEntry>
+            {
+                new()
+                {
+                    StropheIndex = 1,
+                    LeadMuted = true,
+                    AccompanimentSlots =
+                    [
+                        new() { RoleId = "bass",       ActivityScale = lowAct, OrnamentLevel = 0, Muted = false },
+                        new() { RoleId = "percussion", ActivityScale = lowAct, OrnamentLevel = 0, Muted = false }
+                    ]
+                }
+            };
+            var planOrn = new List<StrophePlanEntry>
+            {
+                new()
+                {
+                    StropheIndex = 1,
+                    LeadMuted = true,
+                    AccompanimentSlots =
+                    [
+                        new() { RoleId = "bass",       ActivityScale = lowAct, OrnamentLevel = 2, Muted = false },
+                        new() { RoleId = "percussion", ActivityScale = lowAct, OrnamentLevel = 2, Muted = false }
+                    ]
+                }
+            };
+
+            var (resOff, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planOff);
+            var (resOrn, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planOrn);
+
+            int bassOff = resOff.Count(e => e.Trk == 99);
+            int bassOrn = resOrn.Count(e => e.Trk == 99);
+            int percOff = resOff.Count(e => GmPrograms.AllPercProgs.Contains(e.Prog));
+            int percOrn = resOrn.Count(e => GmPrograms.AllPercProgs.Contains(e.Prog));
+
+            Assert.True(bassOrn > bassOff, $"Expected low activity ({lowAct}) + Ornament II > Off for bass ({bassOrn} vs {bassOff})");
+            Assert.True(percOrn > percOff, $"Expected low activity ({lowAct}) + Ornament II > Off for percussion ({percOrn} vs {percOff})");
+        }
+    }
+
+    [Fact]
+    public void StrophePlan_MultiSlotPercussionAndUnfedRoles_SpreadAcrossSidChipsAndApplyOctaveShift()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0, R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 }
+        };
+        var plan = new List<StrophePlanEntry>
+        {
+            new()
+            {
+                StropheIndex = 1,
+                LeadMuted = true,
+                AccompanimentSlots =
+                [
+                    new() { RoleId = "percussion", SidInstrumentId = 26, OctaveShift = 0,  Muted = false },
+                    new() { RoleId = "percussion", SidInstrumentId = 28, OctaveShift = 1,  Muted = false },
+                    new() { RoleId = "organum",    SidInstrumentId = 17, Muted = false },
+                    new() { RoleId = "organum",    SidInstrumentId = 19, Muted = false }
+                ]
+            }
+        };
+
+        var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, numSids: 3, forcedStrophes: 1, strophePlan: plan);
+
+        var p1 = res.Where(e => e.ForcedInst == 26).ToList();
+        var p2 = res.Where(e => e.ForcedInst == 28).ToList();
+        Assert.NotEmpty(p1);
+        Assert.NotEmpty(p2);
+        Assert.All(p2, e => Assert.Equal(5, e.LockCh)); // SID 2 · V3
+        Assert.True(p2.Average(e => e.Pitch) >= p1.Average(e => e.Pitch) + 10, "Expected OctaveShift +1 on second percussion slot");
+
+        var o1 = res.Where(e => e.ForcedInst == 17).ToList();
+        var o2 = res.Where(e => e.ForcedInst == 19).ToList();
+        Assert.NotEmpty(o1);
+        Assert.NotEmpty(o2);
+        Assert.All(o1, e => Assert.Equal(1, e.PrefCh)); // SID 1 · V2
+        Assert.All(o2, e => Assert.Equal(4, e.LockCh)); // SID 2 · V2
+    }
+
+    [Fact]
+    public void StrophePlan_LeadOrnamentLevel1_WorksEvenWithRestsBetweenNotes()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0,  R1 = 8,  Pitch = 62, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0, R0 = 16, R1 = 24, Pitch = 65, Prog = 73, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 }
+        };
+        var planOff = new List<StrophePlanEntry> { new() { StropheIndex = 1, LeadOrnamentLevel = 0, AccompanimentSlots = [] } };
+        var planLvl1 = new List<StrophePlanEntry> { new() { StropheIndex = 1, LeadOrnamentLevel = 1, AccompanimentSlots = [] } };
+
+        var (resOff, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planOff);
+        var (resLvl1, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: planLvl1);
+
+        Assert.True(resLvl1.Count(e => e.Trk == 0) > resOff.Count(e => e.Trk == 0));
+    }
+
+    [Fact]
+    public void Stage2Percussion_HonorsForcedInstAndLockChForMultiSlotPercussion()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 97, R0 = 0,  R1 = 2,  Pitch = 40, Prog = 47, Vel = 110, Dyn = 0.95, Prio = 7,  ForcedInst = 26, PrefCh = 2, LockCh = 2 },
+            new() { Id = 3, Trk = 97, R0 = 0,  R1 = 2,  Pitch = 52, Prog = 47, Vel = 110, Dyn = 0.95, Prio = 7,  ForcedInst = 28, PrefCh = 5, LockCh = 5 }
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(evs, totalRows: 16, numSids: 2, returnSounding: true);
+
+        Assert.Equal(26, alloc.ChRows[2][0].Inst); // SID 1 · V3 uses ForcedInst 26
+        Assert.Equal(28, alloc.ChRows[5][0].Inst); // SID 2 · V3 uses ForcedInst 28
+    }
+
+    [Fact]
+    public void ChannelAllocator_PreservesUnisonLayersWithDifferentForcedInst()
+    {
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 99, R0 = 0, R1 = 8, Pitch = 45, Prog = 42, Vel = 110, Dyn = 1.0, Prio = 6, ForcedInst = 8,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 2, Trk = 99, R0 = 0, R1 = 8, Pitch = 45, Prog = 42, Vel = 110, Dyn = 1.0, Prio = 6, ForcedInst = 63, PrefCh = 2, IsAccompaniment = true }
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(evs, totalRows: 16, numSids: 1, returnSounding: true);
+        var instsAtRow0 = Enumerable.Range(0, 3).Select(c => (int)alloc.ChRows[c][0].Inst).Where(i => i > 0).ToHashSet();
+
+        Assert.Contains(8, instsAtRow0);
+        Assert.Contains(63, instsAtRow0);
+    }
+
+    [Fact]
+    public void SanitizePlanForAccompanyMode_OffMutesGeneratedSlotsButKeepsOriginalMidiTracks()
+    {
+        var plan = new List<StrophePlanEntry>
+        {
+            new()
+            {
+                StropheIndex = 1,
+                LeadMuted = false,
+                AccompanimentSlots =
+                [
+                    new() { RoleId = "discantus", SourceTrackIndex = 1, Muted = false },
+                    new() { RoleId = "bass",      SourceTrackIndex = null, Muted = false },
+                    new() { RoleId = "percussion",SourceTrackIndex = null, Muted = false }
+                ]
+            }
+        };
+
+        var sanitized = ConversionPipeline.SanitizePlanForAccompanyMode(plan, AccompanimentMode.Off)!;
+        Assert.False(sanitized[0].LeadMuted);
+        Assert.False(sanitized[0].AccompanimentSlots[0].Muted); // Original MIDI track stays active
+        Assert.True(sanitized[0].AccompanimentSlots[1].Muted);  // Generated bass muted
+        Assert.True(sanitized[0].AccompanimentSlots[2].Muted);  // Generated percussion muted
+    }
+
+    [Fact]
+    public void ArrangementProjectSerializer_RoundTripsAccompanyAndStyleAndSlotFields()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"m2s_proj_{Guid.NewGuid():N}.m2s.json");
+        try
+        {
+            var proj = new ArrangementProject
+            {
+                Strophes = 2,
+                Accompany = AccompanimentMode.On,
+                AccompanyStyle = "estampie",
+                StrophePlan =
+                [
+                    new()
+                    {
+                        StropheIndex = 1,
+                        LeadOrnamentLevel = 2,
+                        LeadStereoPan = 2,
+                        AccompanimentSlots =
+                        [
+                            new() { RoleId = "bass", ActivityScale = 0.65, OrnamentLevel = 3, StereoPan = 1 }
+                        ]
+                    }
+                ]
+            };
+            ArrangementProjectSerializer.Save(tmp, proj);
+            var loaded = ArrangementProjectSerializer.Load(tmp);
+
+            Assert.Equal(AccompanimentMode.On, loaded.Accompany);
+            Assert.Equal("estampie", loaded.AccompanyStyle);
+            Assert.Equal(2, loaded.StrophePlan![0].LeadOrnamentLevel);
+            Assert.Equal(2, loaded.StrophePlan![0].LeadStereoPan);
+            Assert.Equal(3, loaded.StrophePlan![0].AccompanimentSlots[0].OrnamentLevel);
+            Assert.Equal(1, loaded.StrophePlan![0].AccompanimentSlots[0].StereoPan);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
 }

@@ -79,6 +79,7 @@ public static unsafe class PreviewAudioService
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 4000);
         var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
             tracks, grid: grid, division: parsed.Division, tempos: parsed.Tempos, multispeed: ms, trackPan: trackPan, numSids: opts.NumSids);
+        ConversionPipeline.ApplyTrackRolesToQuantizedEvents(baseEvents, opts.TrackOverrides);
 
         var meter = MedievalTheory.ExtractMeterAndKey(parsed.Metadata, opts.MidiPath, baseEvents, parsed.Division, (int)Math.Round(grid));
         var qEvs = baseEvents;
@@ -220,6 +221,7 @@ public static unsafe class PreviewAudioService
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 6000);
         var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
             tracks, grid: grid, division: parsed.Division, tempos: parsed.Tempos, multispeed: ms, trackPan: trackPan, numSids: numSids);
+        ConversionPipeline.ApplyTrackRolesToQuantizedEvents(baseEvents, opts.TrackOverrides);
 
         var meter = MedievalTheory.ExtractMeterAndKey(parsed.Metadata, opts.MidiPath, baseEvents, parsed.Division, (int)Math.Round(grid));
         double domUs = parsed.MainBpm > 10.0 ? (60_000_000.0 / parsed.MainBpm) : 500_000.0;
@@ -235,7 +237,7 @@ public static unsafe class PreviewAudioService
                 sl.SourceTrackIndex is null &&
                 !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
 
-        if (opts.Accompany != AccompanimentMode.Off || hasActiveSynthSlotInPlan)
+        if (opts.Accompany != AccompanimentMode.Off)
         {
             var registry = AccompanimentStyleRegistry.CreateDefault();
             var ctx = new AccompanimentContext
@@ -264,14 +266,19 @@ public static unsafe class PreviewAudioService
         if ((opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
             && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
         {
+            var effectivePlan = ConversionPipeline.SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
             var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                 qEvs, origTotalRows, parsed.Division, (int)Math.Round(grid), opts.MidiPath, parsed.Metadata, resolvedStyle, numSids,
-                forcedStrophes: opts.Strophes, strophePlan: opts.StrophePlan);
+                forcedStrophes: opts.Strophes, strophePlan: effectivePlan);
             qEvs = stropheRes.Events;
             totRows = stropheRes.NewTotalRows;
         }
 
-        string sidModelStr = opts.SidModel == SidChipModel.Mos6581 ? "6581" : "8580";
+        var chipModels = DualSid.ResolveSidModels(
+            opts.SidModel.ToCliString(),
+            numSids,
+            opts.SidModels?.Select(m => m.ToCliString()));
+        string sidModelStr = chipModels[0];
         IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null;
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
@@ -289,7 +296,9 @@ public static unsafe class PreviewAudioService
             filterRouting: opts.FilterRouting.ToCliString(),
             audibilityMode: opts.AudibilityMode.ToCliString(),
             layering: opts.Layering,
-            numSids: numSids);
+            numSids: numSids,
+            sidModels: chipModels,
+            stereoStage: opts.StereoStage.ToCliString());
 
         LastSidInstruments = alloc.Instruments;
         _lastTables = alloc.Tables;

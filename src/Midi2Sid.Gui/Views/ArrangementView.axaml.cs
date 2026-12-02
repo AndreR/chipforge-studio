@@ -11,7 +11,6 @@ public partial class ArrangementView : UserControl
     public ArrangementView()
     {
         InitializeComponent();
-        LeadOctaveStepper.Formatter = ValueStepper.OctaveFormatter;
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;
@@ -74,10 +73,28 @@ public partial class ArrangementView : UserControl
             await Vm.Preview.ToggleTrackAuditionAsync(track.TrackIndex);
     }
 
-    private void OnEditLeadInstClick(object? sender, RoutedEventArgs e)
+    private void OnEditMidiVoiceInstClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm?.Arrangement.Selected is { } sel)
-            Vm.Arrangement.RequestEditInstrument(sel.Entry.LeadSidInstrumentId);
+        if (Vm is not null && sender is Button { Tag: MidiVoiceVm mv })
+            Vm.Arrangement.RequestEditInstrument(mv.SidInstrumentId);
+    }
+
+    private async void OnAuditionMidiVoiceClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm?.Arrangement.Selected is { } sel && sender is Button { Tag: MidiVoiceVm mv })
+            await Vm.Preview.ToggleSlotAuditionAsync(sel.Position, mv.Slot);
+    }
+
+    private void OnCycleMidiVoiceOrnClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: MidiVoiceVm mv })
+            mv.CycleOrnament();
+    }
+
+    private void OnCycleMidiVoicePanClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: MidiVoiceVm mv })
+            mv.CyclePan();
     }
 
     private void OnEditSlotInstClick(object? sender, RoutedEventArgs e)

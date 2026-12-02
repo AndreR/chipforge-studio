@@ -230,8 +230,10 @@ public static class Stage2Percussion
 
             if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
                 pInst = mappedInst;
+            if (pev.ForcedInst is { } forcedId && forcedId >= 1 && forcedId <= instruments.Count)
+                pInst = forcedId;
 
-            int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
+            int effPPitch = (isTimp && pev.Pitch > 72) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
             if (isBell && effPPitch > 71)
                 effPPitch = 71;
             else if (isWood && effPPitch > 59)
@@ -460,7 +462,9 @@ public static class Stage2Percussion
                         int pevVel = pev.Vel;
                         bool isHf = pr == GmPrograms.PercCymbal || pr == GmPrograms.PercSnare ||
                                     GmPrograms.HighBells.Contains(pr) || GmPrograms.Shaker.Contains(pr);
-                        int[] effOrd = isHf ? trialOrd.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray() : trialOrd;
+                        int[] effOrd = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
+                            ? [lockedC]
+                            : (isHf ? trialOrd.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray() : trialOrd);
                         foreach (int c in effOrd)
                         {
                             if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, simBusy, simInst, simVel, simUsed, simNotes))
@@ -508,9 +512,9 @@ public static class Stage2Percussion
                 return bestRes;
             }
 
-            var streamBars = new Dictionary<(int Kind, int Val), Dictionary<int, List<QuantizedEvent>>>();
-            var streamMinPrio = new Dictionary<(int Kind, int Val), int>();
-            var streamTotalHits = new Dictionary<(int Kind, int Val), int>();
+            var streamBars = new Dictionary<(int Kind, int Val, int LockCh, int ForcedInst), Dictionary<int, List<QuantizedEvent>>>();
+            var streamMinPrio = new Dictionary<(int Kind, int Val, int LockCh, int ForcedInst), int>();
+            var streamTotalHits = new Dictionary<(int Kind, int Val, int LockCh, int ForcedInst), int>();
 
             foreach (var pev in percEvents)
             {
@@ -518,7 +522,9 @@ public static class Stage2Percussion
                 if (r >= 0 && r < totalRows)
                 {
                     int bIdx = MusicMath.FloorDiv(r, effBarRows);
-                    var sKey = pev.RawDrumNote is { } dn ? (0, dn) : (1, pev.Prog);
+                    var sKey = pev.RawDrumNote is { } dn
+                        ? (0, dn, pev.LockCh ?? -1, pev.ForcedInst ?? -1)
+                        : (1, pev.Prog, pev.LockCh ?? -1, pev.ForcedInst ?? -1);
                     if (!streamBars.TryGetValue(sKey, out var bDict))
                     {
                         bDict = new Dictionary<int, List<QuantizedEvent>>();
@@ -565,7 +571,9 @@ public static class Stage2Percussion
                             var (pr, pInst, effPPitch, pNote, pDur, isAccent) = ResolvePercParams(pev);
                             int pevVel = pev.Vel;
                             int[] coreOrd;
-                            if (GmPrograms.Timpani.Contains(pr) && cymbalRows.Contains(r))
+                            if (pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh)
+                                coreOrd = [lockedC];
+                            else if (GmPrograms.Timpani.Contains(pr) && cymbalRows.Contains(r))
                                 coreOrd = [.. baseFreeOrder.Where(c => c != primaryPercCh), primaryPercCh];
                             else if (pr == GmPrograms.PercSnare)
                                 coreOrd = baseFreeOrder.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray();
@@ -616,7 +624,10 @@ public static class Stage2Percussion
                                 int r = pev.R0;
                                 var (pr, pInst, effPPitch, pNote, pDur, isAccent) = ResolvePercParams(pev);
                                 int pevVel = pev.Vel;
-                                foreach (int c in baseFreeOrder)
+                                int[] phraseOrd = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
+                                    ? [lockedC]
+                                    : baseFreeOrder;
+                                foreach (int c in phraseOrd)
                                 {
                                     if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, percBusy, percBusyInst, percBusyVel, usedPercByRow, null))
                                     {
@@ -771,8 +782,10 @@ public static class Stage2Percussion
 
                 if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
                     pInst = mappedInst;
+                if (pev.ForcedInst is { } forcedId && forcedId >= 1 && forcedId <= instruments.Count)
+                    pInst = forcedId;
 
-                int effPPitch = (isTimp && pev.Pitch > 55) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
+                int effPPitch = (isTimp && pev.Pitch > 72) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
                 if (isBell && effPPitch > 71)
                     effPPitch = 71;
                 else if (isWood && effPPitch > 59)
@@ -780,7 +793,9 @@ public static class Stage2Percussion
                 int pNote = MidiParser.MidiPitchToGt(effPPitch, instMaxWtRel.GetValueOrDefault(pInst, 0));
                 int pDur = (isTimp || isSnare || isCymbal || isBell) ? 2 : 1;
 
-                int[] freeOrder = (isTimp || isSnare) ? [2, 1] : [1, 2, 0];
+                int[] freeOrder = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
+                    ? [lockedC]
+                    : ((isTimp || isSnare) ? [2, 1] : [1, 2, 0]);
                 const int primaryPercCh = -1;
                 bool placed = false;
 

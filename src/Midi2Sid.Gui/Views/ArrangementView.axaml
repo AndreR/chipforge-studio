@@ -129,99 +129,6 @@
         </StackPanel>
       </Border>
 
-      <!-- Collapsible Original MIDI Tracks Overview (top: source input, live-linked with Tracks workspace) -->
-      <Border Classes="card" IsVisible="{Binding Tracks.HasTracks}">
-        <StackPanel>
-          <Border Classes="cardHeader" Padding="0">
-            <ToggleButton Classes="expanderToggle"
-                          IsChecked="{Binding Arrangement.ShowMidiTracks}">
-              <DockPanel Background="Transparent">
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                  <TextBlock Classes="mono" FontSize="12" Foreground="{DynamicResource AccentBrush}" Text="▾" IsVisible="{Binding Arrangement.ShowMidiTracks}" />
-                  <TextBlock Classes="mono" FontSize="12" Foreground="{DynamicResource AccentBrush}" Text="▸" IsVisible="{Binding !Arrangement.ShowMidiTracks}" />
-                  <TextBlock Classes="section" Text="{l:T SectionOrigMidiTracks}" VerticalAlignment="Center" />
-                  <TextBlock Classes="mono muted" FontSize="10.5" Text="{Binding Tracks.Summary}" VerticalAlignment="Center" />
-                </StackPanel>
-                <TextBlock DockPanel.Dock="Right" Classes="muted" FontSize="10.5" Text="{l:T OrigMidiTracksHint}"
-                           HorizontalAlignment="Right" VerticalAlignment="Center" />
-              </DockPanel>
-            </ToggleButton>
-          </Border>
-
-          <StackPanel Margin="12,10,12,12" Spacing="5" IsVisible="{Binding Arrangement.ShowMidiTracks}">
-            <Grid ColumnDefinitions="6,74,56,196,92,*,36,126" ColumnSpacing="8" Margin="1,0,9,2">
-              <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="{l:T ColTrack}" />
-              <TextBlock Grid.Column="2" Classes="muted" FontSize="10" Text="{l:T ColMs}" />
-              <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColDetails}" />
-              <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColTarget}" />
-              <TextBlock Grid.Column="5" Classes="muted" FontSize="10" Text="{l:T ColInstrument}" />
-              <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColAudition}" HorizontalAlignment="Center" />
-              <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColRole}" />
-            </Grid>
-
-            <ItemsControl ItemsSource="{Binding Tracks.Tracks}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <StackPanel Spacing="4" />
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:TrackVm">
-                  <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
-                    <Grid ColumnDefinitions="6,74,56,196,92,*,36,126" ColumnSpacing="8">
-                      <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
-
-                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <TextBlock FontWeight="SemiBold" FontSize="12" Text="{Binding Name}" VerticalAlignment="Center" />
-                        <Border Classes="badge accent" Padding="4,0" IsVisible="{Binding IsPercussion}">
-                          <TextBlock FontSize="9.5" FontWeight="SemiBold" Text="DR" Foreground="{DynamicResource AccentBrush}" />
-                        </Border>
-                      </StackPanel>
-
-                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <ToggleButton Classes="ms mute" Content="M" IsChecked="{Binding IsMuted}" ToolTip.Tip="{l:T MuteTrackTip}" />
-                        <ToggleButton Classes="ms solo" Content="S" IsChecked="{Binding IsSolo}" ToolTip.Tip="{l:T SoloTrackTip}" />
-                      </StackPanel>
-
-                      <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
-                        <DockPanel>
-                          <TextBlock DockPanel.Dock="Left" Classes="mono muted" FontSize="10" Text="{Binding NotesText}" />
-                          <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Text="{Binding RangeText}" HorizontalAlignment="Right" />
-                        </DockPanel>
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                          <c:RangeBar Grid.Column="0" Low="{Binding Low}" High="{Binding High}" BarBrush="{Binding ColorBrush}" Height="7" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="1" Classes="mono muted" FontSize="9.5" Text="{Binding CoverageText}" VerticalAlignment="Center" />
-                        </Grid>
-                      </StackPanel>
-
-                      <Border Grid.Column="4" Classes="voiceBadge" Classes.warn="{Binding IsDetectedLead}"
-                              HorizontalAlignment="Left" VerticalAlignment="Center">
-                        <TextBlock Classes="mono" FontSize="10" Text="{Binding TargetBadgeText}" />
-                      </Border>
-
-                      <ComboBox Grid.Column="5" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                ItemsSource="{Binding GmItems}" SelectedIndex="{Binding ProgramIndex}" />
-
-                      <Button Grid.Column="6" Classes="icon small" VerticalAlignment="Center" HorizontalAlignment="Center"
-                              Click="OnAuditionTrackClick" Tag="{Binding}" ToolTip.Tip="{l:T AuditionTrackTip}">
-                        <Panel>
-                          <PathIcon Classes="sm" Data="{StaticResource IconPlay}" IsVisible="{Binding !IsAuditioning}" />
-                          <PathIcon Classes="sm" Data="{StaticResource IconStop}" Foreground="{DynamicResource AccentBrush}" IsVisible="{Binding IsAuditioning}" />
-                        </Panel>
-                      </Button>
-
-                      <ComboBox Grid.Column="7" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Tracks.RoleNames}"
-                                SelectedIndex="{Binding RoleIndex}" />
-                    </Grid>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-        </StackPanel>
-      </Border>
-
       <!-- Strophes horizontal clip timeline -->
       <Border Classes="card" IsVisible="{Binding Arrangement.HasPlan}">
         <Grid RowDefinitions="Auto,*">
@@ -314,84 +221,100 @@
 
           <StackPanel Grid.Row="1" Spacing="12" Margin="12">
 
-            <!-- Lead Melody Strip -->
+            <!-- Section 1: Original MIDI Voices (Lead + all secondary MIDI tracks stacked cleanly) -->
             <StackPanel Spacing="5">
-              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Classes="section" Text="{l:T SectionLeadMelody}" VerticalAlignment="Center" />
-                <Border Classes="voiceBadge warn" VerticalAlignment="Center"
-                        IsVisible="{Binding Arrangement.LeadSourceSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                  <TextBlock Classes="mono" FontSize="10" Text="{Binding Arrangement.LeadSourceSummary}" />
-                </Border>
-              </StackPanel>
-              <Border Classes="strip" Classes.disabled="{Binding Arrangement.Selected.LeadMuted}" Padding="0,6,10,6">
-                <Grid ColumnDefinitions="6,32,*,32,118,150,Auto,Auto" ColumnSpacing="10">
-                  <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left" />
+              <TextBlock Classes="section" Text="{l:T SectionLeadMelody}" />
 
-                  <ToggleButton Grid.Column="1" Classes="ms mute" Content="M" VerticalAlignment="Bottom" Margin="0,0,0,2"
-                                IsChecked="{Binding Arrangement.Selected.LeadMuted}" ToolTip.Tip="{l:T MuteLeadTip}" />
+              <Grid ColumnDefinitions="6,56,28,198,*,30,104,132,36,36,28" ColumnSpacing="6" Margin="1,2,9,0">
+                <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="M / S" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColTrack}" />
+                <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
+                <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
+                <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
+                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
+                           IsVisible="{Binding Session.IsMultiSid}" />
+              </Grid>
 
-                  <StackPanel Grid.Column="2" Spacing="3">
-                    <TextBlock Classes="label" Text="{l:T ColSidInstrument}" />
-                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
-                              ItemsSource="{Binding Arrangement.InstrumentItems}"
-                              SelectedIndex="{Binding Arrangement.Selected.LeadInstrumentIndex}" />
-                  </StackPanel>
+              <ItemsControl ItemsSource="{Binding Arrangement.MidiVoices}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="5" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MidiVoiceVm">
+                    <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
+                      <Grid ColumnDefinitions="6,56,28,198,*,30,104,132,36,36,28" ColumnSpacing="6">
+                        <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
 
-                  <Button Grid.Column="3" Classes="icon small" VerticalAlignment="Bottom" Margin="0,0,0,1"
-                          Click="OnEditLeadInstClick" ToolTip.Tip="{l:T EditSidInstTip}">
-                    <PathIcon Classes="sm" Data="{StaticResource IconEdit}" />
-                  </Button>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">
+                          <ToggleButton Classes="ms mute" Content="M" IsChecked="{Binding IsMuted}" />
+                          <ToggleButton Classes="ms solo" Content="S" IsChecked="{Binding IsSolo}" ToolTip.Tip="{l:T SoloSlotTip}" />
+                        </StackPanel>
 
-                  <StackPanel Grid.Column="4" Spacing="3">
-                    <TextBlock Classes="label" Text="{l:T ColOctave}" />
-                    <c:ValueStepper Name="LeadOctaveStepper" Minimum="-2" Maximum="2" DefaultValue="0"
-                                    Value="{Binding Arrangement.Selected.LeadOctave}" />
-                  </StackPanel>
+                        <Button Grid.Column="2" Classes="icon small" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Click="OnAuditionMidiVoiceClick" Tag="{Binding}" ToolTip.Tip="{l:T AuditionSlotTip}">
+                          <PathIcon Classes="sm" Width="11" Height="11" Data="{StaticResource IconPlay}" />
+                        </Button>
 
-                  <StackPanel Grid.Column="5" Spacing="3">
-                    <DockPanel>
-                      <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T ColDynamics}" />
-                      <TextBlock DockPanel.Dock="Right" Classes="value"
-                                 Text="{Binding Arrangement.Selected.LeadDynamics, Converter={x:Static l:Conv.Percent}}" HorizontalAlignment="Right" />
-                    </DockPanel>
-                    <c:Fader Minimum="0.5" Maximum="1.25" DefaultValue="1.0" Step="0.05" ShowValue="False"
-                             Value="{Binding Arrangement.Selected.LeadDynamics}" Height="24" />
-                  </StackPanel>
+                        <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
+                          <TextBlock FontWeight="SemiBold" FontSize="11.5" Text="{Binding TrackTitle}" TextTrimming="CharacterEllipsis" />
+                          <Border Classes="voiceBadge" Classes.warn="{Binding IsLead}" HorizontalAlignment="Left">
+                            <TextBlock Classes="mono" FontSize="9.5" Text="{Binding MetaBadge}" />
+                          </Border>
+                        </StackPanel>
 
-                  <StackPanel Grid.Column="6" Spacing="3" MinWidth="104">
-                    <TextBlock Classes="label" Text="{l:T Ornament}" />
-                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
-                              ItemsSource="{Binding Arrangement.OrnamentLevelItems}"
-                              SelectedIndex="{Binding Arrangement.Selected.LeadOrnamentLevel}"
-                              ToolTip.Tip="{l:T OrnamentTip}" />
-                  </StackPanel>
+                        <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  ItemsSource="{Binding InstrumentItems}" SelectedIndex="{Binding InstrumentIndex}" />
 
-                  <StackPanel Grid.Column="7" Spacing="3" IsVisible="{Binding Session.IsMultiSid}">
-                    <TextBlock Classes="label" Text="{l:T ColPan}" HorizontalAlignment="Center" />
-                    <Button Classes="ornCycle" Classes.active="{Binding Arrangement.Selected.HasLeadStereoPan}"
-                            Content="{Binding Arrangement.Selected.LeadPanBadge}"
-                            Click="OnCycleLeadPanClick"
-                            ToolTip.Tip="{Binding Arrangement.Selected.LeadPanTooltip}" />
-                  </StackPanel>
-                </Grid>
-              </Border>
+                        <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center"
+                                Click="OnEditMidiVoiceInstClick" Tag="{Binding}" ToolTip.Tip="{l:T EditSidInstTip}">
+                          <PathIcon Classes="sm" Data="{StaticResource IconEdit}" />
+                        </Button>
+
+                        <c:ValueStepper Grid.Column="6" Minimum="-2" Maximum="2" DefaultValue="0"
+                                        Value="{Binding OctaveShift}" VerticalAlignment="Center"
+                                        Loaded="OnOctaveStepperLoaded" />
+
+                        <Grid Grid.Column="7" ColumnDefinitions="*,36" ColumnSpacing="4" VerticalAlignment="Center">
+                          <c:Fader Grid.Column="0" Minimum="0.5" Maximum="1.25" DefaultValue="1.0" Step="0.05"
+                                   ShowValue="False" Value="{Binding Dynamics}" Height="24" />
+                          <TextBlock Grid.Column="1" Classes="mono muted" FontSize="10.5" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                     Text="{Binding Dynamics, Converter={x:Static l:Conv.Percent}}" />
+                        </Grid>
+
+                        <Button Grid.Column="8" Classes="ornCycle" Classes.active="{Binding HasOrnament}"
+                                Content="{Binding OrnamentBadge}" Click="OnCycleMidiVoiceOrnClick" Tag="{Binding}"
+                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                ToolTip.Tip="{Binding OrnamentTooltip}" />
+
+                        <Button Grid.Column="9" Classes="ornCycle" Classes.active="{Binding HasStereoPan}"
+                                Content="{Binding PanBadge}" Click="OnCycleMidiVoicePanClick" Tag="{Binding}"
+                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Session.IsMultiSid}"
+                                ToolTip.Tip="{Binding PanTooltip}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </StackPanel>
 
-            <!-- Accompaniment Slots -->
+            <!-- Section 2: Generated Accompaniment (synthesized roles only, no confusing Source column) -->
             <StackPanel Spacing="5">
               <TextBlock Classes="section" Text="{l:T SectionAccompSlots}" />
 
-              <Grid ColumnDefinitions="6,56,28,100,82,*,30,102,132,114,36,36,28" ColumnSpacing="6" Margin="1,2,9,0"
+              <Grid ColumnDefinitions="6,56,28,116,*,30,104,136,116,36,36,28" ColumnSpacing="6" Margin="1,2,9,0"
                     IsVisible="{Binding Arrangement.Slots.Count, Converter={x:Static l:Conv.Positive}}">
                 <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="M / S" HorizontalAlignment="Center" />
                 <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColRole}" />
-                <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSource}" />
-                <TextBlock Grid.Column="5" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
-                <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
-                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColActivity}" />
-                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
-                <TextBlock Grid.Column="10" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
-                <TextBlock Grid.Column="11" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
+                <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
+                <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
+                <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColActivity}" />
+                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
+                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="10" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
                            IsVisible="{Binding Session.IsMultiSid}" />
               </Grid>
 
@@ -404,7 +327,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SlotVm">
                     <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
-                      <Grid ColumnDefinitions="6,56,28,100,82,*,30,102,132,114,36,36,28" ColumnSpacing="6">
+                      <Grid ColumnDefinitions="6,56,28,116,*,30,104,136,116,36,36,28" ColumnSpacing="6">
                         <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding RoleBrush}" HorizontalAlignment="Left" />
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -422,46 +345,43 @@
                                   SelectedIndex="{Binding RoleIndex}" />
 
                         <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                  ItemsSource="{Binding SourceItems}" SelectedIndex="{Binding SourceIndex}" />
-
-                        <ComboBox Grid.Column="5" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                   ItemsSource="{Binding InstrumentItems}" SelectedIndex="{Binding InstrumentIndex}" />
 
-                        <Button Grid.Column="6" Classes="icon small" VerticalAlignment="Center"
+                        <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center"
                                 Click="OnEditSlotInstClick" Tag="{Binding}" ToolTip.Tip="{l:T EditSidInstTip}">
                           <PathIcon Classes="sm" Data="{StaticResource IconEdit}" />
                         </Button>
 
-                        <c:ValueStepper Grid.Column="7" Minimum="-2" Maximum="2" DefaultValue="0"
+                        <c:ValueStepper Grid.Column="6" Minimum="-2" Maximum="2" DefaultValue="0"
                                         Value="{Binding OctaveShift}" VerticalAlignment="Center"
                                         Loaded="OnOctaveStepperLoaded" />
 
-                        <Grid Grid.Column="8" ColumnDefinitions="*,52" ColumnSpacing="4" VerticalAlignment="Center">
+                        <Grid Grid.Column="7" ColumnDefinitions="*,52" ColumnSpacing="4" VerticalAlignment="Center">
                           <c:Fader Grid.Column="0" Minimum="0.25" Maximum="1.50" DefaultValue="1.0" Step="0.05"
                                    ShowValue="False" Value="{Binding Activity}" Height="24" />
                           <TextBlock Grid.Column="1" Classes="muted" FontSize="10.5" HorizontalAlignment="Right" VerticalAlignment="Center"
                                      Text="{Binding ActivityLabel}" />
                         </Grid>
 
-                        <Grid Grid.Column="9" ColumnDefinitions="*,36" ColumnSpacing="4" VerticalAlignment="Center">
+                        <Grid Grid.Column="8" ColumnDefinitions="*,36" ColumnSpacing="4" VerticalAlignment="Center">
                           <c:Fader Grid.Column="0" Minimum="0.5" Maximum="1.25" DefaultValue="1.0" Step="0.05"
                                    ShowValue="False" Value="{Binding Dynamics}" Height="24" />
                           <TextBlock Grid.Column="1" Classes="mono muted" FontSize="10.5" HorizontalAlignment="Right" VerticalAlignment="Center"
                                      Text="{Binding Dynamics, Converter={x:Static l:Conv.Percent}}" />
                         </Grid>
 
-                        <Button Grid.Column="10" Classes="ornCycle" Classes.active="{Binding HasOrnament}"
+                        <Button Grid.Column="9" Classes="ornCycle" Classes.active="{Binding HasOrnament}"
                                 Content="{Binding OrnamentBadge}" Click="OnCycleSlotOrnClick" Tag="{Binding}"
                                 VerticalAlignment="Center" HorizontalAlignment="Center"
                                 ToolTip.Tip="{Binding OrnamentTooltip}" />
 
-                        <Button Grid.Column="11" Classes="ornCycle" Classes.active="{Binding HasStereoPan}"
+                        <Button Grid.Column="10" Classes="ornCycle" Classes.active="{Binding HasStereoPan}"
                                 Content="{Binding PanBadge}" Click="OnCycleSlotPanClick" Tag="{Binding}"
                                 VerticalAlignment="Center" HorizontalAlignment="Center"
                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Session.IsMultiSid}"
                                 ToolTip.Tip="{Binding PanTooltip}" />
 
-                        <Button Grid.Column="12" Classes="ghost icon small danger" VerticalAlignment="Center"
+                        <Button Grid.Column="11" Classes="ghost icon small danger" VerticalAlignment="Center"
                                 Click="OnRemoveSlotClick" Tag="{Binding}" ToolTip.Tip="{l:T RemoveSlotTip}">
                           <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
                         </Button>

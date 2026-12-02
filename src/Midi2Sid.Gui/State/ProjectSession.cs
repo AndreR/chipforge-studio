@@ -420,7 +420,18 @@ public sealed partial class ProjectSession : ObservableObject
     {
         var proj = ArrangementProjectSerializer.Load(path);
         _suspendOptionEvents = true;
-        try { StrophesIndex = proj.Strophes is >= 1 and <= 6 ? proj.Strophes.Value : 0; }
+        try
+        {
+            StrophesIndex = proj.Strophes is >= 1 and <= 6 ? proj.Strophes.Value : 0;
+            if (proj.Accompany is { } acc)
+                AccompanyModeIndex = acc switch { AccompanimentMode.On => 1, AccompanimentMode.Off => 2, _ => 0 };
+            if (!string.IsNullOrWhiteSpace(proj.AccompanyStyle))
+            {
+                int styleIdx = StyleOptions.ToList().FindIndex(s =>
+                    string.Equals(s.Id, proj.AccompanyStyle, StringComparison.OrdinalIgnoreCase));
+                if (styleIdx >= 0) AccompanyStyleIndex = styleIdx;
+            }
+        }
         finally { _suspendOptionEvents = false; }
 
         var byTrk = proj.Tracks.ToDictionary(t => t.TrackIndex);
@@ -449,6 +460,8 @@ public sealed partial class ProjectSession : ObservableObject
         var proj = new ArrangementProject
         {
             Strophes = StrophesValue,
+            Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
+            AccompanyStyle = AccompanyStyleId,
             Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
             StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
         };
@@ -582,6 +595,7 @@ public sealed partial class ProjectSession : ObservableObject
         NumSids = src.NumSids,
         Sid2Address = src.Sid2Address,
         StereoStage = src.StereoStage,
+        ViceStereoPreviewMode = src.ViceStereoPreviewMode,
         Multispeed = src.Multispeed,
         TrackerTempo = src.TrackerTempo,
         VoiceAlloc = src.VoiceAlloc,

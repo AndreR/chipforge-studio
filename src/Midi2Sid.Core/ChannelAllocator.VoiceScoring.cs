@@ -47,14 +47,15 @@ public static partial class ChannelAllocator
         foreach (var kv in rawTrkPSum)
             rawTrkAvgP[kv.Key] = kv.Value / rawTrkPCnt[kv.Key];
 
-        // Merge unison notes starting at the same (r0, pitch, is_perc)
-        var dedupMap = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int? ChScope), QuantizedEvent>();
+        // Merge unison notes starting at the same (r0, pitch, is_perc, chScope, forcedInst)
+        var dedupMap = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int? ChScope, int ForcedInst), QuantizedEvent>();
         foreach (var ev in quantizedEvents)
         {
             bool isP = IsPerc(ev);
             bool isSynthAcc = ev.IsAccompaniment || ev.IsSynthAccompany;
             int? chScope = (ev.LockCh is not null || isSynthAcc) ? ev.PrefCh : null;
-            var key = (0, ev.R0, ev.Pitch, 0, isP ? ev.Prog : 0, isP, chScope);
+            int forcedKey = ev.ForcedInst ?? 0;
+            var key = (0, ev.R0, ev.Pitch, 0, isP ? ev.Prog : 0, isP, chScope, forcedKey);
             if (!dedupMap.TryGetValue(key, out var existing))
             {
                 var copyEv = ev.Clone();
@@ -130,7 +131,7 @@ public static partial class ChannelAllocator
                 }
                 else
                 {
-                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, isP ? ev.Prog : 0, isP, chScope);
+                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, isP ? ev.Prog : 0, isP, chScope, forcedKey);
                     var copyEv = ev.Clone();
                     if (copyEv.Progs.Count == 0)
                         copyEv.Progs.Add(copyEv.Prog);

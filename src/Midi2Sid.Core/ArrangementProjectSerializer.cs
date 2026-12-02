@@ -34,6 +34,10 @@ public static class ArrangementProjectSerializer
     public static void ApplyToOptions(ArrangementProject project, ConversionOptions options)
     {
         options.Strophes = project.Strophes;
+        if (project.Accompany is { } acc)
+            options.Accompany = acc;
+        if (!string.IsNullOrWhiteSpace(project.AccompanyStyle))
+            options.AccompanyStyle = project.AccompanyStyle;
         options.TrackOverrides = project.Tracks.Select(t => t.Clone()).ToList();
         options.StrophePlan = project.StrophePlan?.Select(s => s.Clone()).ToList();
     }

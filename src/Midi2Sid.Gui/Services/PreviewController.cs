@@ -38,6 +38,7 @@ public sealed partial class PreviewController : ObservableObject
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _reRenderTimer;
     private bool _previewDirty = true;
+    private bool _auditioningLead;
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
 
@@ -203,6 +204,7 @@ public sealed partial class PreviewController : ObservableObject
         PreviewAudioService.Stop();
         PlayingTrackIndex = null;
         AuditioningSlot = null;
+        _auditioningLead = false;
         PositionSec = 0;
     }
 
@@ -252,10 +254,12 @@ public sealed partial class PreviewController : ObservableObject
         PreviewAudioService.Play();
     }
 
-    /// <summary>Auditions a single accompaniment slot isolated in SID mode without altering the strophe's mute states.</summary>
-    public async Task ToggleSlotAuditionAsync(int stropheIndex, StropheAccompanimentSlot slot)
+    /// <summary>Auditions a single accompaniment slot (or lead if slot is null) isolated in SID mode without altering the strophe's mute states.</summary>
+    public async Task ToggleSlotAuditionAsync(int stropheIndex, StropheAccompanimentSlot? slot)
     {
-        if (ReferenceEquals(AuditioningSlot, slot) && PreviewAudioService.GetStatus().IsPlaying)
+        bool sameLead = slot is null && _auditioningLead && PreviewAudioService.GetStatus().IsPlaying;
+        bool sameSlot = slot is not null && ReferenceEquals(AuditioningSlot, slot) && PreviewAudioService.GetStatus().IsPlaying;
+        if (sameLead || sameSlot)
         {
             Stop();
             _previewDirty = true;
@@ -274,21 +278,23 @@ public sealed partial class PreviewController : ObservableObject
             var opts = _session.BuildPreviewOptions();
             int n = Math.Max(1, _session.StrophePlan.Count);
             int sIdx = Math.Clamp(stropheIndex, 0, n - 1);
-            int slotIdx = sIdx < _session.StrophePlan.Count
+            int slotIdx = (slot is not null && sIdx < _session.StrophePlan.Count)
                 ? _session.StrophePlan[sIdx].AccompanimentSlots.IndexOf(slot)
                 : -1;
-            if (slotIdx < 0 || opts.StrophePlan is null || sIdx >= opts.StrophePlan.Count)
+            if ((slot is not null && slotIdx < 0) || opts.StrophePlan is null || sIdx >= opts.StrophePlan.Count)
                 return;
 
-            // Isolate only the chosen slot in its strophe without touching the user's real plan
+            // Isolate only the chosen voice (lead or slot) in its strophe without touching the user's real plan
             var isolatedPlan = opts.StrophePlan.Select(p => p.Clone()).ToList();
             for (int i = 0; i < isolatedPlan.Count; i++)
             {
-                isolatedPlan[i].LeadMuted = true;
+                isolatedPlan[i].LeadMuted = !(slot is null && i == sIdx);
                 for (int j = 0; j < isolatedPlan[i].AccompanimentSlots.Count; j++)
-                    isolatedPlan[i].AccompanimentSlots[j].Muted = !(i == sIdx && j == slotIdx);
+                    isolatedPlan[i].AccompanimentSlots[j].Muted = !(slot is not null && i == sIdx && j == slotIdx);
             }
             opts.StrophePlan = isolatedPlan;
+            if (slot is { SourceTrackIndex: null } && opts.Accompany == AccompanimentMode.Off)
+                opts.Accompany = AccompanimentMode.On;
 
             int voiceCount = _session.VoiceCount;
             var allVoices = Enumerable.Range(0, voiceCount).ToHashSet();
@@ -296,6 +302,7 @@ public sealed partial class PreviewController : ObservableObject
 
             PlayingTrackIndex = null;
             AuditioningSlot = slot;
+            _auditioningLead = slot is null;
             _previewDirty = true; // Next normal Play will restore the full arrangement
             if (totalFrames > 0)
             {
@@ -311,7 +318,7 @@ public sealed partial class PreviewController : ObservableObject
         }
         catch (Exception ex)
         {
-            _log.Append($"ERROR auditioning slot: {ex.Message}");
+            _log.Append($"ERROR auditioning voice: {ex.Message}");
         }
         finally
         {
@@ -348,6 +355,7 @@ public sealed partial class PreviewController : ObservableObject
 
             PlayingTrackIndex = null;
             AuditioningSlot = null;
+            _auditioningLead = false;
             if (totalFrames > 0)
             {
                 ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);

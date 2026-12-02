@@ -109,10 +109,10 @@ public static partial class ChannelAllocator
             if (acts.Count == 0)
                 continue;
 
-            var byPitch = new Dictionary<(int? PrefCh, int Pitch), QuantizedEvent>();
+            var byPitch = new Dictionary<(int? PrefCh, int Pitch, int ForcedInst), QuantizedEvent>();
             foreach (var ev in acts)
             {
-                var p = (ev.PrefCh, ev.Pitch);
+                var p = (ev.PrefCh, ev.Pitch, ev.ForcedInst ?? 0);
                 if (!byPitch.TryGetValue(p, out var cur) ||
                     (ev.R0, ev.Prio, ev.R1).CompareTo((cur.R0, cur.Prio, cur.R1)) > 0)
                 {
@@ -732,7 +732,7 @@ public static partial class ChannelAllocator
                         else if (prefCh == 2)
                         {
                             primaryPref = [2];
-                            spillPref = ev.Pitch >= 53 ? [1] : [];
+                            spillPref = (ev.Pitch >= 53 || ev.ForcedInst is not null) ? [1] : [];
                         }
                         else
                         {
@@ -747,6 +747,8 @@ public static partial class ChannelAllocator
                         foreach (var e in distinct)
                         {
                             if (e.Id == eid || e.Pitch != ev.Pitch)
+                                continue;
+                            if (ev.ForcedInst is not null && e.ForcedInst != ev.ForcedInst)
                                 continue;
                             if (evAssignedCh.TryGetValue(e.Id, out int? ocN) && ocN is { } oc && oc != candCh && curEvId[oc] == e.Id)
                             {

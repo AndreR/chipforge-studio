@@ -9,6 +9,179 @@ using Midi2Sid.Gui.State;
 
 namespace Midi2Sid.Gui.ViewModels;
 
+/// <summary>An original MIDI voice row (either Lead or a secondary MIDI track) inside a strophe.</summary>
+public sealed partial class MidiVoiceVm : ObservableObject
+{
+    private readonly ArrangementViewModel _owner;
+    private readonly StrophePlanEntry _entry;
+
+    public MidiVoiceVm(
+        ArrangementViewModel owner,
+        StrophePlanEntry entry,
+        StropheAccompanimentSlot? slot,
+        string trackTitle,
+        string metaBadge,
+        IBrush colorBrush,
+        bool isLead)
+    {
+        _owner = owner;
+        _entry = entry;
+        Slot = slot;
+        TrackTitle = trackTitle;
+        MetaBadge = metaBadge;
+        ColorBrush = colorBrush;
+        IsLead = isLead;
+    }
+
+    public StropheAccompanimentSlot? Slot { get; }
+    public bool IsLead { get; }
+    public string TrackTitle { get; }
+    public string MetaBadge { get; }
+    public IBrush ColorBrush { get; }
+    public List<string> InstrumentItems => _owner.InstrumentItems;
+    public int? SidInstrumentId => IsLead ? _entry.LeadSidInstrumentId : Slot?.SidInstrumentId;
+
+    public bool IsMuted
+    {
+        get => IsLead ? _entry.LeadMuted : (Slot?.Muted ?? false);
+        set
+        {
+            if (IsMuted == value) return;
+            if (IsLead) _entry.LeadMuted = value;
+            else if (Slot is not null) Slot.Muted = value;
+            OnPropertyChanged();
+            _owner.OnSlotMuteChanged();
+        }
+    }
+
+    public bool IsSolo
+    {
+        get => _owner.IsMidiVoiceSolo(this);
+        set => _owner.SetMidiVoiceSolo(this, value);
+    }
+
+    public int InstrumentIndex
+    {
+        get => ArrangementViewModel.FindInstrumentIndex(SidInstrumentId);
+        set
+        {
+            if (value < 0) return;
+            int? id = ArrangementViewModel.InstrumentIdAt(value);
+            if (SidInstrumentId == id) return;
+            if (IsLead) _entry.LeadSidInstrumentId = id;
+            else if (Slot is not null) Slot.SidInstrumentId = id;
+            OnPropertyChanged();
+            _owner.OnEdited();
+        }
+    }
+
+    public int OctaveShift
+    {
+        get => IsLead ? _entry.LeadOctaveShift : (Slot?.OctaveShift ?? 0);
+        set
+        {
+            int v = Math.Clamp(value, -2, 2);
+            if (OctaveShift == v) return;
+            if (IsLead) _entry.LeadOctaveShift = v;
+            else if (Slot is not null) Slot.OctaveShift = v;
+            OnPropertyChanged();
+            _owner.OnEdited();
+        }
+    }
+
+    public double Dynamics
+    {
+        get => IsLead ? _entry.LeadDynamicsScale : (Slot?.DynamicsScale ?? 1.0);
+        set
+        {
+            double v = Math.Round(Math.Clamp(value, 0.5, 1.25), 2);
+            if (Math.Abs(Dynamics - v) < 0.0001) return;
+            if (IsLead) _entry.LeadDynamicsScale = v;
+            else if (Slot is not null) Slot.DynamicsScale = v;
+            OnPropertyChanged();
+            _owner.OnEdited();
+        }
+    }
+
+    public int OrnamentLevel
+    {
+        get => Math.Clamp(IsLead ? _entry.LeadOrnamentLevel : (Slot?.OrnamentLevel ?? 0), 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (OrnamentLevel == v) return;
+            if (IsLead) _entry.LeadOrnamentLevel = v;
+            else if (Slot is not null) Slot.OrnamentLevel = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasOrnament));
+            OnPropertyChanged(nameof(OrnamentBadge));
+            OnPropertyChanged(nameof(OrnamentTooltip));
+            _owner.OnEdited();
+        }
+    }
+
+    public bool HasOrnament => OrnamentLevel > 0;
+    public string OrnamentBadge => OrnamentLevel switch { 1 => "I", 2 => "II", >= 3 => "III", _ => "—" };
+    public string OrnamentTooltip
+    {
+        get
+        {
+            string lvl = OrnamentLevel switch
+            {
+                1 => Loc.Instance["OrnSubtle"],
+                2 => Loc.Instance["OrnMedium"],
+                >= 3 => Loc.Instance["OrnRich"],
+                _ => Loc.Instance["OrnOff"]
+            };
+            return $"{Loc.Instance["Ornament"]}: {lvl} — {Loc.Instance["OrnamentTip"]}";
+        }
+    }
+
+    public void CycleOrnament() => OrnamentLevel = (OrnamentLevel + 1) % 4;
+
+    public int StereoPan
+    {
+        get => Math.Clamp(IsLead ? _entry.LeadStereoPan : (Slot?.StereoPan ?? 0), 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (StereoPan == v) return;
+            if (IsLead) _entry.LeadStereoPan = v;
+            else if (Slot is not null) Slot.StereoPan = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasStereoPan));
+            OnPropertyChanged(nameof(PanBadge));
+            OnPropertyChanged(nameof(PanTooltip));
+            _owner.OnEdited();
+        }
+    }
+
+    public bool HasStereoPan => StereoPan > 0;
+    public string PanBadge => StereoPan switch { 1 => "L", 2 => "C", 3 => "R", _ => "·" };
+    public string PanTooltip => $"{Loc.Instance["ColPan"]}: {ArrangementViewModel.FormatPanName(StereoPan)} — {Loc.Instance["PanCycleTip"]}";
+
+    public void CyclePan()
+    {
+        int next = (StereoPan + 1) % 4;
+        if (next == 2 && _owner.NumSids < 3) next = 3;
+        StereoPan = next;
+    }
+
+    internal void NotifyMuteSoloChanged()
+    {
+        OnPropertyChanged(nameof(IsMuted));
+        OnPropertyChanged(nameof(IsSolo));
+    }
+
+    internal void RefreshLists()
+    {
+        OnPropertyChanged(nameof(InstrumentItems));
+        OnPropertyChanged(nameof(InstrumentIndex));
+        OnPropertyChanged(nameof(OrnamentTooltip));
+        OnPropertyChanged(nameof(PanTooltip));
+    }
+}
+
 /// <summary>Accompaniment slot strip inside a strophe.</summary>
 public sealed partial class SlotVm : ObservableObject
 {
@@ -257,9 +430,9 @@ public sealed partial class StropheVm : ObservableObject
     public IEnumerable<StropheLane> Lanes =>
         new[] { new StropheLane("Lead", Entry.LeadSidInstrumentId is { } id ? ArrangementViewModel.InstrumentName(id) : "Auto", Catalog.TraceBrush(0), Entry.LeadMuted) }
         .Concat(Entry.AccompanimentSlots.Select(s => new StropheLane(
-            s.RoleId,
+            s.SourceTrackIndex is { } trk ? $"{Loc.Instance["ColTrack"]} {trk}" : s.RoleId,
             s.SidInstrumentId is { } sid ? ArrangementViewModel.InstrumentName(sid) : s.ProgramOverride is { } p ? Catalog.GmShortName(p) : "Auto",
-            Catalog.RoleBrush(s.RoleId), s.Muted)));
+            s.SourceTrackIndex is { } ti ? Catalog.TraceBrush(ti) : Catalog.RoleBrush(s.RoleId), s.Muted)));
 
     [ObservableProperty] private bool _isSelected;
 
@@ -393,6 +566,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
         {
             StrophesItems = BuildStrophesItems();
             OrnamentLevelItems = BuildOrnamentLevelItems();
+            foreach (var mv in MidiVoices) mv.RefreshLists();
             foreach (var s in Slots) s.RefreshLists();
         };
         StrophesItems = BuildStrophesItems();
@@ -401,6 +575,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
     }
 
     public ObservableCollection<StropheVm> Strophes { get; } = [];
+    public ObservableCollection<MidiVoiceVm> MidiVoices { get; } = [];
     public ObservableCollection<SlotVm> Slots { get; } = [];
     public List<string> RoleItems { get; } = [.. Catalog.AccompRoles];
     [ObservableProperty] private List<string> _strophesItems = [];
@@ -457,6 +632,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
         var items = new List<string> { "Auto (GM)" };
         items.AddRange(PreviewAudioService.LastSidInstruments.Select(i => $"#{i.Id:D2}  {i.Name}"));
         InstrumentItems = items;
+        foreach (var mv in MidiVoices) mv.RefreshLists();
         foreach (var s in Slots) s.RefreshLists();
         foreach (var s in Strophes) s.RefreshSummary();
     }
@@ -508,15 +684,63 @@ public sealed partial class ArrangementViewModel : ObservableObject
         Selected = Strophes.Count == 0 ? null : Strophes[Math.Clamp(prevSel, 0, Strophes.Count - 1)];
     }
 
+    private void PopulateSelectedStropheLists(StropheVm? value)
+    {
+        MidiVoices.Clear();
+        Slots.Clear();
+        if (value is null) return;
+
+        // 1. Lead original MIDI track
+        var activeTracks = _session.TrackSummaries
+            .Select((s, i) => (Summary: s, Override: i < _session.TrackOverrides.Count ? _session.TrackOverrides[i] : null, Pos: i))
+            .Where(x => (x.Override is null || x.Override.Enabled) && !x.Summary.IsPercussion && x.Override?.Role != TrackRoleOverride.Percussion)
+            .ToList();
+        string leadTitle = "Lead";
+        string leadMeta = "Lead";
+        IBrush leadBrush = Catalog.TraceBrush(0);
+        if (activeTracks.Count > 0)
+        {
+            int maxLen = activeTracks.Max(x => x.Summary.NoteCount);
+            var lead = activeTracks.MaxBy(x =>
+                (x.Override?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+                + x.Summary.AvgPitch
+                + (x.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
+            int prog = lead.Override?.ProgramOverride ?? lead.Summary.DefaultProgram;
+            string cov = $"{(int)Math.Round(lead.Summary.StartFrac * 100)}–{(int)Math.Round(lead.Summary.EndFrac * 100)}%";
+            leadTitle = $"{Loc.Instance["ColTrack"]} {lead.Summary.TrackIndex} · {Catalog.GmShortName(prog)}";
+            leadMeta = $"Lead · {cov}";
+            leadBrush = Catalog.TraceBrush(lead.Pos);
+        }
+        MidiVoices.Add(new MidiVoiceVm(this, value.Entry, null, leadTitle, leadMeta, leadBrush, isLead: true));
+
+        // 2. Additional original MIDI tracks (slots with SourceTrackIndex != null)
+        foreach (var slot in value.Entry.AccompanimentSlots)
+        {
+            if (slot.SourceTrackIndex is { } trkIdx)
+            {
+                int pos = _session.TrackSummaries.FindIndex(t => t.TrackIndex == trkIdx);
+                var sum = pos >= 0 ? _session.TrackSummaries[pos] : null;
+                int prog = slot.ProgramOverride ?? sum?.DefaultProgram ?? 73;
+                string title = $"{Loc.Instance["ColTrack"]} {trkIdx} · {Catalog.GmShortName(prog)}";
+                string meta = sum is not null
+                    ? $"{(int)Math.Round(sum.StartFrac * 100)}–{(int)Math.Round(sum.EndFrac * 100)}%"
+                    : "MIDI";
+                IBrush brush = Catalog.TraceBrush(pos >= 0 ? pos : trkIdx);
+                MidiVoices.Add(new MidiVoiceVm(this, value.Entry, slot, title, meta, brush, isLead: false));
+            }
+            else
+            {
+                Slots.Add(new SlotVm(this, slot));
+            }
+        }
+    }
+
     partial void OnSelectedChanged(StropheVm? value)
     {
         foreach (var s in Strophes) s.IsSelected = s == value;
-        Slots.Clear();
         OnPropertyChanged(nameof(CanMoveLeft));
         OnPropertyChanged(nameof(CanMoveRight));
-        if (value is null) return;
-        foreach (var slot in value.Entry.AccompanimentSlots)
-            Slots.Add(new SlotVm(this, slot));
+        PopulateSelectedStropheLists(value);
     }
 
     internal void OnEdited()
@@ -527,14 +751,44 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     internal void OnSlotMuteChanged()
     {
+        foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
         foreach (var s in Slots) s.NotifyMuteSoloChanged();
         OnEdited();
+    }
+
+    internal bool IsMidiVoiceSolo(MidiVoiceVm voice)
+    {
+        if (Selected is null || voice.IsMuted) return false;
+        return MidiVoices.All(m => ReferenceEquals(m, voice) || m.IsMuted)
+            && Slots.All(s => s.Slot.Muted);
+    }
+
+    internal void SetMidiVoiceSolo(MidiVoiceVm voice, bool solo)
+    {
+        if (Selected is null) return;
+        if (solo)
+        {
+            Selected.Entry.LeadMuted = !voice.IsLead;
+            foreach (var sl in Selected.Entry.AccompanimentSlots)
+                sl.Muted = !ReferenceEquals(sl, voice.Slot);
+        }
+        else
+        {
+            Selected.Entry.LeadMuted = false;
+            foreach (var sl in Selected.Entry.AccompanimentSlots)
+                sl.Muted = false;
+        }
+        Selected.RefreshSummary();
+        foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
+        foreach (var s in Slots) s.NotifyMuteSoloChanged();
+        _session.MarkArrangementEdited();
     }
 
     internal bool IsSlotSolo(SlotVm slot)
     {
         if (Selected is null || slot.Slot.Muted) return false;
-        return Selected.Entry.LeadMuted && Slots.All(s => ReferenceEquals(s, slot) || s.Slot.Muted);
+        return Selected.Entry.LeadMuted
+            && Selected.Entry.AccompanimentSlots.All(s => ReferenceEquals(s, slot.Slot) || s.Muted);
     }
 
     internal void SetSlotSolo(SlotVm slot, bool solo)
@@ -543,18 +797,25 @@ public sealed partial class ArrangementViewModel : ObservableObject
         if (solo)
         {
             Selected.Entry.LeadMuted = true;
-            foreach (var s in Slots)
-                s.Slot.Muted = !ReferenceEquals(s, slot);
+            foreach (var sl in Selected.Entry.AccompanimentSlots)
+                sl.Muted = !ReferenceEquals(sl, slot.Slot);
         }
         else
         {
             Selected.Entry.LeadMuted = false;
-            foreach (var s in Slots)
-                s.Slot.Muted = false;
+            foreach (var sl in Selected.Entry.AccompanimentSlots)
+                sl.Muted = false;
         }
         Selected.RefreshSummary();
+        foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
         foreach (var s in Slots) s.NotifyMuteSoloChanged();
         _session.MarkArrangementEdited();
+    }
+
+    private void RenumberStrophePlan()
+    {
+        for (int i = 0; i < _session.StrophePlan.Count; i++)
+            _session.StrophePlan[i].StropheIndex = i + 1;
     }
 
     public void DuplicateSelectedStrophe()
@@ -563,9 +824,10 @@ public sealed partial class ArrangementViewModel : ObservableObject
         int idx = Selected.Position;
         var clone = Selected.Entry.Clone();
         _session.StrophePlan.Insert(idx + 1, clone);
+        RenumberStrophePlan();
+        _session.MarkArrangementEdited();
         if (_session.StrophePlan.Count <= 6)
             _session.StrophesIndex = _session.StrophePlan.Count;
-        _session.MarkArrangementEdited();
         Rebuild();
         Selected = Strophes[Math.Min(idx + 1, Strophes.Count - 1)];
     }
@@ -579,6 +841,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
         var item = _session.StrophePlan[idx];
         _session.StrophePlan.RemoveAt(idx);
         _session.StrophePlan.Insert(target, item);
+        RenumberStrophePlan();
         _session.MarkArrangementEdited();
         Rebuild();
         Selected = Strophes[target];
@@ -592,44 +855,58 @@ public sealed partial class ArrangementViewModel : ObservableObject
         {
             case "solo":
                 e.LeadMuted = false;
-                e.EnableOrnament = false;
+                e.LeadOrnamentLevel = 0;
                 foreach (var sl in e.AccompanimentSlots)
                 {
-                    sl.Muted = sl.RoleId != "bordun";
-                    sl.ActivityScale = 0.50;
+                    sl.Muted = sl.SourceTrackIndex.HasValue || sl.RoleId != "bordun";
+                    if (!sl.SourceTrackIndex.HasValue)
+                    {
+                        sl.ActivityScale = 0.50;
+                        sl.OrnamentLevel = 0;
+                    }
                 }
                 break;
             case "chamber":
                 e.LeadMuted = false;
-                e.EnableOrnament = false;
+                e.LeadOrnamentLevel = 0;
                 foreach (var sl in e.AccompanimentSlots)
                 {
-                    sl.Muted = sl.RoleId == "percussion";
-                    sl.ActivityScale = 0.90;
+                    sl.Muted = !sl.SourceTrackIndex.HasValue && sl.RoleId == "percussion";
+                    if (!sl.SourceTrackIndex.HasValue)
+                    {
+                        sl.ActivityScale = 0.90;
+                        sl.OrnamentLevel = 0;
+                    }
                 }
                 break;
             case "tutti":
                 e.LeadMuted = false;
-                e.EnableOrnament = true;
+                e.LeadOrnamentLevel = 2;
                 foreach (var sl in e.AccompanimentSlots)
                 {
                     sl.Muted = false;
-                    sl.ActivityScale = 1.25;
+                    if (!sl.SourceTrackIndex.HasValue)
+                    {
+                        sl.ActivityScale = 1.25;
+                        sl.OrnamentLevel = Math.Max(1, sl.OrnamentLevel);
+                    }
                 }
                 break;
             case "interlude":
                 e.LeadMuted = true;
-                e.EnableOrnament = false;
+                e.LeadOrnamentLevel = 0;
                 foreach (var sl in e.AccompanimentSlots)
                 {
-                    sl.Muted = false;
-                    sl.ActivityScale = 1.15;
+                    sl.Muted = sl.SourceTrackIndex.HasValue;
+                    if (!sl.SourceTrackIndex.HasValue)
+                    {
+                        sl.ActivityScale = 1.15;
+                        sl.OrnamentLevel = 0;
+                    }
                 }
                 break;
         }
-        Slots.Clear();
-        foreach (var sl in e.AccompanimentSlots)
-            Slots.Add(new SlotVm(this, sl));
+        PopulateSelectedStropheLists(Selected);
         Selected.RefreshSummary();
         _session.MarkArrangementEdited();
     }
@@ -637,11 +914,11 @@ public sealed partial class ArrangementViewModel : ObservableObject
     public void AddStrophe()
     {
         var template = _session.StrophePlan.LastOrDefault()?.Clone() ?? new StrophePlanEntry();
-        template.StropheIndex = _session.StrophePlan.Count + 1;
         _session.StrophePlan.Add(template);
+        RenumberStrophePlan();
+        _session.MarkArrangementEdited();
         if (_session.StrophePlan.Count <= 6)
             _session.StrophesIndex = _session.StrophePlan.Count;
-        _session.MarkArrangementEdited();
         Rebuild();
         Selected = Strophes.LastOrDefault();
     }
@@ -651,7 +928,10 @@ public sealed partial class ArrangementViewModel : ObservableObject
         if (Selected is null || _session.StrophePlan.Count <= 1) return;
         int idx = Selected.Position;
         _session.StrophePlan.RemoveAt(idx);
+        RenumberStrophePlan();
         _session.MarkArrangementEdited();
+        if (_session.StrophePlan.Count <= 6)
+            _session.StrophesIndex = _session.StrophePlan.Count;
         Rebuild();
         Selected = Strophes.Count == 0 ? null : Strophes[Math.Max(0, idx - 1)];
     }
