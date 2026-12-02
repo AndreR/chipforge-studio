@@ -336,12 +336,17 @@ pub struct AudioFeatures {
     pub spec_roughness: f32,
     pub amp_roughness: f32,
     pub sust_vib_cents: f32,
+    pub max_win_vib_cents: f32,
+    pub late_vib_cents: f32,
+    pub p95_pitch_dev_cents: f32,
     pub sub_rumble: f32,
     pub interharm_ratio: f32,
     pub att_centroid: f32,
     pub early_centroid: f32,
     pub sust_centroid: f32,
     pub centroid_drop: f32,
+    pub early_decay_curve: [f32; 15],
+    pub early_decay_len: usize,
     pub max_interior_spike: f32,
     pub max_interior_step: f32,
     pub mean_interior_step: f32,
@@ -779,14 +784,56 @@ pub fn compute_audio_features(
         0.0
     };
 
-    // 3b. Direct Sustain Vibrato Depth Measurement
-    let vib_s0 = (att_end + 3).max(10);
+    // 3b. Direct Sustain Vibrato Depth, Sliding-Window/Late Vibrato & Pitch Stability Measurement
+    let pitch_s0 = ((0.15 * PAL_FPS).round() as usize).max(3).min(gate_f);
+    let vib_s0 = (att_end + 3).max(10).max(pitch_s0);
     let mut sust_vib_cents = 0.0f32;
-    if gate_f >= vib_s0 + 12 && masks.vib_hi_bin > masks.vib_lo_bin + 1 {
-        let n_vf = gate_f - vib_s0;
-        let mut f_inst = Vec::with_capacity(n_vf);
+    let mut max_win_vib_cents = 0.0f32;
+    let mut late_vib_cents = 0.0f32;
+    let mut p95_pitch_dev_cents = 0.0f32;
+
+    let measure_vib_fft = |cents_sl: &[f32], planner: &mut RealFftPlanner<f32>| -> f32 {
+        let len = cents_sl.len();
+        if len < 6 {
+            return 0.0;
+        }
+        let mean_c = cents_sl.iter().sum::<f32>() / len as f32;
+        let c_win = hanning_window(len);
+        let fft_v = planner.plan_fft_forward(len);
+        let mut v_in = fft_v.make_input_vec();
+        let mut v_out = fft_v.make_output_vec();
+        let mut v_scr = fft_v.make_scratch_vec();
+        for i in 0..len {
+            v_in[i] = (cents_sl[i] - mean_c) * c_win[i];
+        }
+        let _ = fft_v.process_with_scratch(&mut v_in, &mut v_out, &mut v_scr);
+        let c_df = PAL_FPS as f32 / len as f32;
+        let mut sum_v2 = 0.0f32;
+        let mut any_v = false;
+        for (b, c) in v_out.iter().enumerate() {
+            let cf = b as f32 * c_df;
+            if (3.0..=9.5).contains(&cf) {
+                sum_v2 += c.re * c.re + c.im * c.im;
+                any_v = true;
+            }
+        }
+        if any_v {
+            let v_rms = (sum_v2 * 2.0).sqrt() / ((len as f32) * 0.612).max(1.0);
+            v_rms.min(60.0)
+        } else {
+            0.0
+        }
+    };
+
+    if gate_f >= pitch_s0 + 6 && masks.vib_hi_bin > masks.vib_lo_bin + 1 {
+        let mut f_inst: Vec<f32> = Vec::with_capacity(gate_f - pitch_s0);
+        let mut frame_idxs: Vec<usize> = Vec::with_capacity(gate_f - pitch_s0);
         let df_f = sr as f32 / win_len as f32;
-        for f in vib_s0..gate_f {
+        for f in pitch_s0..gate_f {
+            // Skip near-silent tail frames so random spectral floor noise never creates fake vibrato.
+            if norm_rms[f] < 0.04 {
+                continue;
+            }
             let row = &spec_mat[f * n_bins..(f + 1) * n_bins];
             let mut pk_abs = masks.vib_lo_bin;
             let mut pk_val = -1.0f32;
@@ -806,40 +853,53 @@ pub fn compute_audio_features(
                 0.0
             };
             f_inst.push((pk_abs as f32 + delta) * df_f);
+            frame_idxs.push(f);
         }
-        let mut sorted_f = f_inst.clone();
-        sorted_f.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let f_med = if n_vf % 2 == 1 {
-            sorted_f[n_vf / 2]
-        } else {
-            0.5 * (sorted_f[n_vf / 2 - 1] + sorted_f[n_vf / 2])
-        };
-        if f_med > 50.0 {
-            let cents: Vec<f32> = f_inst.iter().map(|&fi| 1200.0 * (fi / f_med).max(1e-3).log2()).collect();
-            let mean_c = cents.iter().sum::<f32>() / n_vf as f32;
-            let c_win = hanning_window(n_vf);
-            let mut planner = RealFftPlanner::<f32>::new();
-            let fft_v = planner.plan_fft_forward(n_vf);
-            let mut v_in = fft_v.make_input_vec();
-            let mut v_out = fft_v.make_output_vec();
-            let mut v_scr = fft_v.make_scratch_vec();
-            for i in 0..n_vf {
-                v_in[i] = (cents[i] - mean_c) * c_win[i];
-            }
-            let _ = fft_v.process_with_scratch(&mut v_in, &mut v_out, &mut v_scr);
-            let c_df = PAL_FPS as f32 / n_vf as f32;
-            let mut sum_v2 = 0.0f32;
-            let mut any_v = false;
-            for (b, c) in v_out.iter().enumerate() {
-                let cf = b as f32 * c_df;
-                if (3.0..=9.5).contains(&cf) {
-                    sum_v2 += c.re * c.re + c.im * c.im;
-                    any_v = true;
+        if f_inst.len() >= 6 {
+            let mut sorted_f = f_inst.clone();
+            sorted_f.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n_fi = f_inst.len();
+            let f_med = if n_fi % 2 == 1 {
+                sorted_f[n_fi / 2]
+            } else {
+                0.5 * (sorted_f[n_fi / 2 - 1] + sorted_f[n_fi / 2])
+            };
+            if f_med > 50.0 {
+                let cents: Vec<f32> = f_inst.iter().map(|&fi| 1200.0 * (fi / f_med).max(1e-3).log2()).collect();
+                let mut abs_cents: Vec<f32> = cents.iter().map(|&c| c.abs()).collect();
+                abs_cents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(60.0);
+
+                let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
+                let vib_sl = &cents[vib_off..];
+                if vib_sl.len() >= 10 {
+                    let mut planner = RealFftPlanner::<f32>::new();
+                    sust_vib_cents = measure_vib_fft(vib_sl, &mut planner);
+                    let half_off = vib_sl.len() / 2;
+                    if vib_sl.len() - half_off >= 6 {
+                        late_vib_cents = measure_vib_fft(&vib_sl[half_off..], &mut planner);
+                    } else {
+                        late_vib_cents = sust_vib_cents;
+                    }
+                    let win_w = 12usize.min(vib_sl.len());
+                    max_win_vib_cents = sust_vib_cents;
+                    if vib_sl.len() >= win_w {
+                        let mut pos = 0usize;
+                        while pos + win_w <= vib_sl.len() {
+                            let wv = measure_vib_fft(&vib_sl[pos..pos + win_w], &mut planner);
+                            if wv > max_win_vib_cents {
+                                max_win_vib_cents = wv;
+                            }
+                            pos += 2;
+                        }
+                        if vib_sl.len() > win_w && (vib_sl.len() - win_w) % 2 != 0 {
+                            let wv = measure_vib_fft(&vib_sl[vib_sl.len() - win_w..], &mut planner);
+                            if wv > max_win_vib_cents {
+                                max_win_vib_cents = wv;
+                            }
+                        }
+                    }
                 }
-            }
-            if any_v {
-                let v_rms = (sum_v2 * 2.0).sqrt() / ((n_vf as f32) * 0.612).max(1.0);
-                sust_vib_cents = v_rms.min(60.0);
             }
         }
     }
@@ -943,6 +1003,12 @@ pub fn compute_audio_features(
     } else {
         0.0
     };
+
+    let mut early_decay_curve = [0.0f32; 15];
+    let early_decay_len = gate_f.min(16).saturating_sub(1).min(15);
+    for k in 0..early_decay_len {
+        early_decay_curve[k] = norm_rms[1 + k];
+    }
 
     let (raw_rms, raw_peak) = if !wav.is_empty() {
         let mut sum_sq = 0.0f32;
@@ -1051,12 +1117,17 @@ pub fn compute_audio_features(
         spec_roughness,
         amp_roughness,
         sust_vib_cents,
+        max_win_vib_cents,
+        late_vib_cents,
+        p95_pitch_dev_cents,
         sub_rumble,
         interharm_ratio,
         att_centroid,
         early_centroid,
         sust_centroid,
         centroid_drop,
+        early_decay_curve,
+        early_decay_len,
         max_interior_spike,
         max_interior_step,
         mean_interior_step,
@@ -1142,6 +1213,23 @@ pub fn compute_patch_loss(
                 + ((ref_f.sust_late_rms - cand_f.sust_late_rms) as f64).powi(2))
             + 0.25 * ((ref_f.rel_rms - cand_f.rel_rms) as f64).powi(2)
             + 0.45 * ((ref_f.rel_late_rms - cand_f.rel_late_rms) as f64).powi(2);
+
+        let n_ed = ref_f.early_decay_len.min(cand_f.early_decay_len);
+        let early_decay_loss = if n_ed >= 2 {
+            let mut l1_sum = 0.0f64;
+            let mut slope_sum = 0.0f64;
+            for k in 0..n_ed {
+                l1_sum += (ref_f.early_decay_curve[k] - cand_f.early_decay_curve[k]).abs() as f64;
+                if k + 1 < n_ed {
+                    let rs = ref_f.early_decay_curve[k + 1] - ref_f.early_decay_curve[k];
+                    let cs = cand_f.early_decay_curve[k + 1] - cand_f.early_decay_curve[k];
+                    slope_sum += (rs - cs).abs() as f64;
+                }
+            }
+            (l1_sum / n_ed as f64) + 1.5 * (slope_sum / (n_ed - 1) as f64)
+        } else {
+            0.0
+        };
 
         // 2. MR-STFT Onset Spectrogram & Click/Flux Continuity
         let ns_spec = ref_f.n_sframes.min(cand_f.n_sframes);
@@ -1284,6 +1372,14 @@ pub fn compute_patch_loss(
         let early_h_loss = early_h_sum / 16.0;
         let sust_h_loss = sust_h_sum / 16.0;
         let rel_h_loss = rel_h_sum / 16.0;
+        let mut low_h14_sum = 0.0f64;
+        for i in 0..4 {
+            let de = (ref_f.early_harm[i] - cand_f.early_harm[i]) as f64;
+            let dse = (ref_f.sust_harm_early[i] - cand_f.sust_harm_early[i]) as f64;
+            let dsl = (ref_f.sust_harm_late[i] - cand_f.sust_harm_late[i]) as f64;
+            low_h14_sum += 0.25 * de * de + 0.35 * dse * dse + 0.40 * dsl * dsl;
+        }
+        let low_h14_loss = low_h14_sum / 4.0;
 
         // 4. 24-Band ERB Spectrum
         let b_clamp = brightness.clamp(-1.0, 1.0) * 0.10;
@@ -1353,8 +1449,13 @@ pub fn compute_patch_loss(
         let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.04).max(0.0);
         let impurity_loss = 10.0 * sub_excess * sub_excess + 5.0 * inter_excess * inter_excess;
 
-        let vib_loss = if ref_f.gate_frames >= 24 {
-            (((ref_f.sust_vib_cents - cand_f.sust_vib_cents) as f64) / 18.0).powi(2)
+        let vib_loss = if ref_f.gate_frames >= 20 {
+            let base_v = (((ref_f.sust_vib_cents - cand_f.sust_vib_cents) as f64) / 18.0).powi(2);
+            let win_ex = ((cand_f.max_win_vib_cents - ref_f.max_win_vib_cents - 4.0).max(0.0) as f64 / 10.0).powi(2);
+            let win_diff = (((ref_f.max_win_vib_cents - cand_f.max_win_vib_cents) as f64) / 20.0).powi(2) * 0.5;
+            let late_ex = ((cand_f.late_vib_cents - ref_f.late_vib_cents - 3.0).max(0.0) as f64 / 10.0).powi(2);
+            let pdev_ex = ((cand_f.p95_pitch_dev_cents - ref_f.p95_pitch_dev_cents - 6.0).max(0.0) as f64 / 15.0).powi(2);
+            base_v + win_ex + win_diff + late_ex + pdev_ex
         } else {
             0.0
         };
@@ -1375,7 +1476,8 @@ pub fn compute_patch_loss(
             + 0.6 * spec_jump_ex;
 
         let sample_loss = headroom_loss
-            + 0.10 * env_loss
+            + 0.16 * env_loss
+            + 0.18 * early_decay_loss
             + 0.16 * onset_env_loss
             + 0.18 * onset_punch_loss
             + 0.07 * decay_drop_loss
@@ -1387,6 +1489,7 @@ pub fn compute_patch_loss(
             + 0.08 * pitch_loss
             + 0.05 * early_h_loss
             + 0.15 * sust_h_loss
+            + 0.12 * low_h14_loss
             + 0.03 * rel_h_loss
             + 0.22 * sust_erb_loss
             + 0.05 * att_erb_loss
@@ -1395,7 +1498,7 @@ pub fn compute_patch_loss(
             + 0.40 * hf_harsh_loss
             + 0.06 * roughness_loss
             + 0.04 * impurity_loss
-            + 0.03 * vib_loss
+            + 0.06 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
             + 0.02 * c_drop_loss

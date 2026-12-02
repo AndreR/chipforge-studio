@@ -28,7 +28,7 @@ public static class GmBankCommand
     private static readonly Dictionary<string, (int Order, float GateSec)> DurationSpecs = new(StringComparer.OrdinalIgnoreCase)
     {
         ["short"] = (0, 0.18f),
-        ["long"] = (1, 0.70f),
+        ["long"] = (1, 1.00f),
     };
 
     public static int Run(string[] args)
@@ -310,6 +310,47 @@ public static class GmBankCommand
                         }
                     }
                 }
+                FilterDto? preferredFilterDto = null;
+                GenomeDto? filteredGenomeDto = null;
+                float? filteredLoss = null;
+                GmBankVariantDto? variant2vDto = null;
+                GmBankVariantDto? variant3vDto = null;
+
+                if (preset is { } pCfgVariants && effort is not AutotuneEffort.Fast)
+                {
+                    var varOpts = pCfgVariants.Options;
+                    varOpts.MaxInnerThreads = maxInnerThreads;
+                    if (maxWtRowsOverride is { } mwrV)
+                        varOpts.MaxWtRows = (byte)mwrV;
+                    var varRes = Optimizer.RefineInstrumentVariantsEx(
+                        refs, samples, bestGenome, sampleRate, is6581, in varOpts,
+                        multispeed: 1, brightness: 0f);
+
+                    if (varRes.HasFiltered1v != 0)
+                    {
+                        preferredFilterDto = FilterCodec.ToDto(varRes.Filtered1vFilter);
+                        filteredGenomeDto = GenomeCodec.ToDto(varRes.Filtered1vGenome);
+                        filteredLoss = varRes.Filtered1vLoss;
+                    }
+                    if (varRes.Has2v != 0)
+                    {
+                        variant2vDto = new GmBankVariantDto(
+                            VoicesMode: 2,
+                            IsRingmod: varRes.V2IsRingmod != 0,
+                            Loss: varRes.V2Loss,
+                            Genome: GenomeCodec.ToDto(varRes.V2Genome),
+                            Filter: varRes.V2Filter.FiltEnabled != 0 ? FilterCodec.ToDto(varRes.V2Filter) : null);
+                    }
+                    if (varRes.Has3v != 0)
+                    {
+                        variant3vDto = new GmBankVariantDto(
+                            VoicesMode: 3,
+                            IsRingmod: false,
+                            Loss: varRes.V3Loss,
+                            Genome: GenomeCodec.ToDto(varRes.V3Genome),
+                            Filter: varRes.V3Filter.FiltEnabled != 0 ? FilterCodec.ToDto(varRes.V3Filter) : null);
+                    }
+                }
                 swCell.Stop();
 
                 var cell = new GmBankCell(
@@ -323,7 +364,12 @@ public static class GmBankCommand
                     BestLoss: bestRunLoss,
                     Seconds: Math.Round(swCell.Elapsed.TotalSeconds, 4),
                     Genome: GenomeCodec.ToDto(bestGenome),
-                    Runs: runs);
+                    Runs: runs,
+                    PreferredFilter: preferredFilterDto,
+                    FilteredGenome: filteredGenomeDto,
+                    FilteredLoss: filteredLoss,
+                    Variant2v: variant2vDto,
+                    Variant3v: variant3vDto);
 
                 lock (sync)
                 {
@@ -332,10 +378,18 @@ public static class GmBankCommand
                     Json.WriteFileAtomic(jsonPath, BuildSnapshot());
 
                     double impr = bestInitLoss > 0f ? (bestInitLoss - bestRunLoss) / bestInitLoss * 100.0 : 0.0;
+                    string varInfo = "";
+                    if (filteredLoss is { } fl && preferredFilterDto is { } pf)
+                        varInfo += string.Format(CultureInfo.InvariantCulture, " filt={0:F4}({1}@{2})", fl, pf.FiltMode, pf.FiltCutoff);
+                    if (variant2vDto is { } v2)
+                        varInfo += string.Format(CultureInfo.InvariantCulture, " 2v={0:F4}({1})", v2.Loss, v2.IsRingmod ? "RM" : "ens");
+                    if (variant3vDto is { } v3)
+                        varInfo += string.Format(CultureInfo.InvariantCulture, " 3v={0:F4}", v3.Loss);
+
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) runs={10} cell_t={11:F2}s",
+                        "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) runs={10} cell_t={11:F2}s{12}",
                         skipped + newlyComputed, totalRequested, item.Program, Truncate(item.ProgramName, 20), item.Reg, item.Dur,
-                        bestSeedInstId, bestInitLoss, bestRunLoss, -impr, runs.Count, swCell.Elapsed.TotalSeconds));
+                        bestSeedInstId, bestInitLoss, bestRunLoss, -impr, runs.Count, swCell.Elapsed.TotalSeconds, varInfo));
                 }
             });
 
@@ -413,6 +467,13 @@ public static class GmBankCommand
         float BestLoss,
         double Seconds);
 
+    public sealed record GmBankVariantDto(
+        int VoicesMode,
+        bool IsRingmod,
+        float Loss,
+        GenomeDto Genome,
+        FilterDto? Filter = null);
+
     public sealed record GmBankCell(
         int Program,
         string ProgramName,
@@ -424,7 +485,12 @@ public static class GmBankCommand
         float BestLoss,
         double Seconds,
         GenomeDto Genome,
-        List<GmBankRunRecord>? Runs = null);
+        List<GmBankRunRecord>? Runs = null,
+        FilterDto? PreferredFilter = null,
+        GenomeDto? FilteredGenome = null,
+        float? FilteredLoss = null,
+        GmBankVariantDto? Variant2v = null,
+        GmBankVariantDto? Variant3v = null);
 
     public sealed record GmBankFile(
         GmBankMetadata Metadata,
@@ -464,9 +530,13 @@ public static class GmBankCommand
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "- **Mittlere Verbesserung (`init -> best`):** {0:F4} -> {1:F4} (Δ = {2:F4}, mittlere rel. Reduktion = {3:F2}%)",
                 meanInit, meanBest, meanAbsGain, meanRelPct));
+            int nFilt = cells.Count(c => c.FilteredLoss.HasValue);
+            int n2v = cells.Count(c => c.Variant2v is not null);
+            int n3v = cells.Count(c => c.Variant3v is not null);
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "- **Zeit pro Zelle (Mittel über Bank):** {0:F2}s (Summe Zellenzeit: {1:F2}s)",
                 meanSec, totalCellSec));
+            sb.AppendLine($"- **Optionale Varianten:** `preferred_filter`={nFilt}/{cells.Count}, `2v`={n2v}/{cells.Count}, `3v`={n3v}/{cells.Count}");
             sb.AppendLine();
             sb.AppendLine("## Die 20 schlechtesten Zellen (höchster `best_loss`)");
             sb.AppendLine();

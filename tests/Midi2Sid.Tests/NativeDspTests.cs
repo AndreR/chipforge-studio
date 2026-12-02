@@ -263,4 +263,43 @@ public class NativeDspTests
             }
         }
     }
+
+    [Fact]
+    public unsafe void RefineInstrumentVariantsEx_StructLayout252AndPreferredFilterSmokeTest()
+    {
+        Assert.Equal(252, sizeof(NativeInstrumentVariantsResult));
+
+        var targetG = MakeGenome(0x21, ad: 0x26, sr: 0xA6);
+        var targetF = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = 0x90,
+            FiltCutoff = 0x44,
+            FiltRes = 3,
+            FiltVoiceMask = 0x07,
+        };
+        float[] refWav = new float[48000];
+        fixed (float* pRef = refWav)
+        {
+            nuint len = NativeDsp.midi2sid_synth_genome(
+                in targetG, in targetF, 60, 0.70f, 0.8f, 1, 48000, 0, 1, 1,
+                pRef, (nuint)refWav.Length, out _);
+            float*[] ptrs = [pRef];
+            nuint[] lens = [len];
+            var sample = new NativeNoteSample { MidiPitch = 60, GateSec = 0.70f, VelocityDyn = 0.8f };
+            var dryWinner = MakeGenome(0x11, ad: 0x26, sr: 0xA6);
+            var opts = SearchOptionsPresets.Normal().Options;
+
+            fixed (float** ppPtrs = ptrs)
+            fixed (nuint* pLens = lens)
+            {
+                int rc = NativeDsp.midi2sid_refine_instrument_variants_ex(
+                    ppPtrs, pLens, &sample, 1, in dryWinner, 48000, 0, 1, 0f, in opts, out var res);
+                Assert.Equal(0, rc);
+                Assert.Equal((byte)1, res.HasFiltered1v);
+                Assert.True(res.Filtered1vLoss < res.Dry1vLoss - 0.015f);
+                Assert.Equal((byte)1, res.Filtered1vFilter.FiltEnabled);
+            }
+        }
+    }
 }

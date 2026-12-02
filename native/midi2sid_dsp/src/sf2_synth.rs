@@ -114,8 +114,10 @@ pub fn render_sf2_probe(
         }
     }
 
-    if peak > 1.0 {
-        let scale = 0.98 / peak;
+    // Peak-normalize non-silent SF2 probe renders (`peak > 1e-5`) to 0.85 so quiet presets
+    // (e.g. MuseScore Piano ~ -51 dB) stay well above loss floors and match A/B WAV loudness.
+    if peak > 1e-5 {
+        let scale = 0.85 / peak;
         for s in &mut mono {
             *s *= scale;
         }

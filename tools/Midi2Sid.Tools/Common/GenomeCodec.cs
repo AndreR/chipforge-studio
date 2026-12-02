@@ -140,3 +140,55 @@ public static class GenomeCodec
     public static string FormatWtRowsCompact(GenomeDto dto) =>
         string.Join(";", dto.WtRows.Select(r => $"{r.Wave}:{r.Note}"));
 }
+
+public sealed record FilterDto(
+    byte FiltEnabled,
+    string FiltMode,
+    string FiltCutoff,
+    byte FiltRes,
+    string FiltVoiceMask,
+    string FiltEnvStart,
+    byte FiltEnvTicks,
+    sbyte FiltEnvStep,
+    sbyte FiltEnvDelta,
+    byte FiltLfoTicks,
+    byte FiltLfoSpeed);
+
+public static class FilterCodec
+{
+    public static FilterDto ToDto(NativeFilterSpec f) => new(
+        FiltEnabled: f.FiltEnabled,
+        FiltMode: $"0x{f.FiltMode:X2}",
+        FiltCutoff: $"0x{f.FiltCutoff:X2}",
+        FiltRes: f.FiltRes,
+        FiltVoiceMask: $"0x{f.FiltVoiceMask:X2}",
+        FiltEnvStart: $"0x{f.FiltEnvStart:X2}",
+        FiltEnvTicks: f.FiltEnvTicks,
+        FiltEnvStep: f.FiltEnvStep,
+        FiltEnvDelta: f.FiltEnvDelta,
+        FiltLfoTicks: f.FiltLfoTicks,
+        FiltLfoSpeed: f.FiltLfoSpeed);
+
+    public static NativeFilterSpec FromDto(FilterDto dto) => new()
+    {
+        FiltEnabled = dto.FiltEnabled,
+        FiltMode = ParseHexByte(dto.FiltMode),
+        FiltCutoff = ParseHexByte(dto.FiltCutoff),
+        FiltRes = dto.FiltRes,
+        FiltVoiceMask = ParseHexByte(dto.FiltVoiceMask),
+        FiltEnvStart = ParseHexByte(dto.FiltEnvStart),
+        FiltEnvTicks = dto.FiltEnvTicks,
+        FiltEnvStep = dto.FiltEnvStep,
+        FiltEnvDelta = dto.FiltEnvDelta,
+        FiltLfoTicks = dto.FiltLfoTicks,
+        FiltLfoSpeed = dto.FiltLfoSpeed,
+    };
+
+    private static byte ParseHexByte(string s)
+    {
+        string trimmed = s.Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return Convert.ToByte(trimmed[2..], 16);
+        return byte.Parse(trimmed);
+    }
+}

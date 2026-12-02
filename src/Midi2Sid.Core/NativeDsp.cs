@@ -131,6 +131,29 @@ public struct NativeSearchOptions
     };
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeInstrumentVariantsResult
+{
+    public byte HasFiltered1v;
+    public byte Has2v;
+    public byte Has3v;
+    public byte Pad0;
+    public float Dry1vLoss;
+    public NativeSidGenome Filtered1vGenome;
+    public NativeFilterSpec Filtered1vFilter;
+    public float Filtered1vLoss;
+    public NativeSidGenome V2Genome;
+    public NativeFilterSpec V2Filter;
+    public float V2Loss;
+    public byte V2IsRingmod;
+    public byte Pad1a;
+    public byte Pad1b;
+    public byte Pad1c;
+    public NativeSidGenome V3Genome;
+    public NativeFilterSpec V3Filter;
+    public float V3Loss;
+}
+
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
@@ -360,6 +383,20 @@ public static unsafe partial class NativeDsp
         int voicesMode,
         float brightness,
         float* outLosses);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_refine_instrument_variants_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        in NativeSidGenome dryWinner,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeInstrumentVariantsResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_drum(

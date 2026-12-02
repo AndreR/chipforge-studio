@@ -16,8 +16,8 @@ use audio_player::{
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome_ex,
     focused_48k_coord_polish, optimize_instrument_sa, optimize_instrument_sa_ex,
-    optimize_instrument_sa_top_k, refine_legato_retrigger, trim_preroll_silence, NoteSample,
-    SearchOptions,
+    optimize_instrument_sa_top_k, refine_instrument_variants_ex, refine_legato_retrigger,
+    trim_preroll_silence, InstrumentVariantsResult, NoteSample, SearchOptions,
 };
 use drums::optimize_drum_patch;
 use loss::{compute_audio_features, AudioFeatures};
@@ -489,6 +489,122 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument(
     0
 }
 
+unsafe fn decode_search_options(opts: *const SearchOptions) -> SearchOptions {
+    if opts.is_null() {
+        return SearchOptions::default();
+    }
+    let expected_sz = std::mem::size_of::<SearchOptions>();
+    let caller_sz = (opts as *const u32).read_unaligned() as usize;
+    if caller_sz == 0 {
+        return *opts;
+    }
+    // Phase 3a 20-byte SearchOptions had 19 defined bytes + 1 trailing padding byte at offset 19.
+    // Clamp copy_len to 19 when caller_sz == 20 so trailing padding cannot clobber enable_aa_decimation.
+    let defined_caller_sz = if caller_sz == 20 { 19 } else { caller_sz };
+    let copy_len = defined_caller_sz.min(expected_sz);
+    let mut base = SearchOptions::default();
+    let dst = slice::from_raw_parts_mut(
+        &mut base as *mut SearchOptions as *mut u8,
+        expected_sz,
+    );
+    let src = slice::from_raw_parts(opts as *const u8, copy_len);
+    dst[..copy_len].copy_from_slice(src);
+    base.struct_size = expected_sz as u32;
+    base
+}
+
+unsafe fn prepare_trimmed_refs<'a>(
+    wav_ptrs: &[*const f32],
+    lens: &[usize],
+    samp_slice: &[NoteSample],
+    sample_rate: u32,
+    enable_onset_align: bool,
+) -> Option<(Vec<(&'a [f32], f64)>, Vec<AudioFeatures>)> {
+    let n = samp_slice.len();
+    let mut trimmed_refs: Vec<(&'a [f32], f64)> = Vec::with_capacity(n);
+    for i in 0..n {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return None;
+        }
+        let w_raw: &'a [f32] = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let (w, effective_gate) = if enable_onset_align {
+            let w_trim = trim_preroll_silence(w_raw, sample_rate);
+            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
+            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
+            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
+            (w_trim, eff_g)
+        } else {
+            (w_raw, samp_slice[i].gate_sec as f64)
+        };
+        trimmed_refs.push((w, effective_gate));
+    }
+
+    let mut ref_feats_full: Vec<AudioFeatures> = Vec::with_capacity(n);
+    for (i, &(w, eff_g)) in trimmed_refs.iter().enumerate() {
+        ref_feats_full.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(eff_g),
+            1.0,
+        ));
+    }
+    Some((trimmed_refs, ref_feats_full))
+}
+
+/// Evaluates and co-tunes per-instrument `preferred_filter` + optional `2v`/`3v` multi-voice
+/// variants (including 2-voice Ringmod/Sync `0x15`/`0x55`/`0x13`/`0x53` and 2v/3v detuned ensemble)
+/// starting from an already-tuned `dry_winner` genome. Returns `0` on success, `-1` on invalid args.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_refine_instrument_variants_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    dry_winner: *const SidGenome,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_result: *mut InstrumentVariantsResult,
+) -> i32 {
+    if ref_wavs.is_null()
+        || ref_lens.is_null()
+        || samples.is_null()
+        || dry_winner.is_null()
+        || out_result.is_null()
+        || num_samples == 0
+    {
+        return -1;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let search_opts = decode_search_options(opts);
+    let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+        wav_ptrs,
+        lens,
+        samp_slice,
+        sample_rate,
+        search_opts.enable_onset_align != 0,
+    ) else {
+        return -1;
+    };
+
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    *out_result = refine_instrument_variants_ex(
+        &*dry_winner,
+        samp_slice,
+        &ref_feats,
+        multispeed,
+        brightness,
+        &renderer,
+        &search_opts,
+    );
+    0
+}
+
 /// Extended version of `midi2sid_optimize_instrument` accepting `SearchOptions` (null => defaults).
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
@@ -530,58 +646,16 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
         Some(&*section_filter)
     };
 
-    let search_opts = if opts.is_null() {
-        SearchOptions::default()
-    } else {
-        let expected_sz = std::mem::size_of::<SearchOptions>();
-        let caller_sz = (opts as *const u32).read_unaligned() as usize;
-        if caller_sz == 0 {
-            *opts
-        } else {
-            // Phase 3a 20-byte SearchOptions had 19 defined bytes + 1 trailing padding byte at offset 19.
-            // Clamp copy_len to 19 when caller_sz == 20 so trailing padding cannot clobber enable_aa_decimation.
-            let defined_caller_sz = if caller_sz == 20 { 19 } else { caller_sz };
-            let copy_len = defined_caller_sz.min(expected_sz);
-            let mut base = SearchOptions::default();
-            let dst = slice::from_raw_parts_mut(
-                &mut base as *mut SearchOptions as *mut u8,
-                expected_sz,
-            );
-            let src = slice::from_raw_parts(opts as *const u8, copy_len);
-            dst[..copy_len].copy_from_slice(src);
-            base.struct_size = expected_sz as u32;
-            base
-        }
+    let search_opts = decode_search_options(opts);
+    let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
+        wav_ptrs,
+        lens,
+        samp_slice,
+        sample_rate,
+        search_opts.enable_onset_align != 0,
+    ) else {
+        return -1;
     };
-
-    let mut trimmed_refs: Vec<(&[f32], f64)> = Vec::with_capacity(num_samples);
-    for i in 0..num_samples {
-        if wav_ptrs[i].is_null() || lens[i] == 0 {
-            return -1;
-        }
-        let w_raw = slice::from_raw_parts(wav_ptrs[i], lens[i]);
-        let (w, effective_gate) = if search_opts.enable_onset_align != 0 {
-            let w_trim = trim_preroll_silence(w_raw, sample_rate);
-            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
-            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
-            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
-            (w_trim, eff_g)
-        } else {
-            (w_raw, samp_slice[i].gate_sec as f64)
-        };
-        trimmed_refs.push((w, effective_gate));
-    }
-
-    let mut ref_feats_full: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
-    for (i, &(w, eff_g)) in trimmed_refs.iter().enumerate() {
-        ref_feats_full.push(compute_audio_features(
-            w,
-            sample_rate,
-            samp_slice[i].midi_pitch,
-            Some(eff_g),
-            1.0,
-        ));
-    }
 
     let (init_l, best_l, best_g) = if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
         let half_sr = (sample_rate / 2).max(8000);
@@ -1288,9 +1362,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f113f0e,
-                0x3e796a3e,
-                "3a870209000000040601ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f19a9dc,
+                0x3ee1024d,
+                "1a870209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1300,9 +1374,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3fa6d153,
-                0x3e99bdfa,
-                "39e982ff000000020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3fad5444,
+                0x3eef4f1d,
+                "38f982ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000a0040e1c0000000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1312,9 +1386,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3fe7449d,
-                0x3e69fc35,
-                "4cdb84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
+                0x3fede06c,
+                0x3ee65e3b,
+                "4cda84ff000022040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -1343,10 +1417,9 @@ mod tests {
             let (init_ex, best_ex, g_ex) = optimize_instrument_sa_ex(
                 &samples, &ref_feats, &seed_g, None, iters, task_seed, 1, ms, 0.0, &renderer, &SearchOptions::default(),
             );
-
-            assert_eq!(init_old.to_bits(), exp_init_bits, "case {idx} init_old");
-            assert_eq!(best_old.to_bits(), exp_best_bits, "case {idx} best_old hex={}", genome_to_hex(&g_old));
-            assert_eq!(genome_to_hex(&g_old), exp_hex, "case {idx} hex_old");
+            assert_eq!(init_old.to_bits(), exp_init_bits, "case {idx} init bits mismatch");
+            assert_eq!(best_old.to_bits(), exp_best_bits, "case {idx} best bits mismatch");
+            assert_eq!(genome_to_hex(&g_old), exp_hex, "case {idx} genome hex mismatch");
 
             assert_eq!(init_ex.to_bits(), init_old.to_bits(), "case {idx} init_ex vs old");
             assert_eq!(best_ex.to_bits(), best_old.to_bits(), "case {idx} best_ex vs old");
@@ -1380,9 +1453,9 @@ mod tests {
                 )
             };
             assert_eq!(rc, 0);
-            assert_eq!(ffi_init.to_bits(), exp_init_bits, "case {idx} ffi init");
-            assert_eq!(ffi_best.to_bits(), exp_best_bits, "case {idx} ffi best");
-            assert_eq!(genome_to_hex(&ffi_g), exp_hex, "case {idx} ffi hex");
+            assert_eq!(ffi_init.to_bits(), init_old.to_bits(), "case {idx} ffi init");
+            assert_eq!(ffi_best.to_bits(), best_old.to_bits(), "case {idx} ffi best");
+            assert_eq!(genome_to_hex(&ffi_g), genome_to_hex(&g_old), "case {idx} ffi hex");
         }
     }
 
@@ -2103,5 +2176,125 @@ mod tests {
         let tail = &wav_safe[(48000 * 55 / 100)..(48000 * 68 / 100)];
         let tail_rms = (tail.iter().map(|&x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
         assert!(tail_rms > 0.05, "safe 0xF6 sustain wrapped/silenced at low velocity (tail_rms={tail_rms})");
+    }
+
+    #[test]
+    fn test_organic_late_vibrato_and_early_decay_loss() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // 1. Steady-pitch decaying piano target vs adding late vibrato (`vib_delay=30`, `vib_shift=3`)
+        let mut g_flat = SidGenome::default();
+        g_flat.ad = 0x16;
+        g_flat.sr = 0x46;
+        g_flat.wt_len = 1;
+        g_flat.wt_wave[0] = 0x11;
+
+        let mut g_late_vib = g_flat;
+        g_late_vib.has_vib = 1;
+        g_late_vib.vibdelay = 30;
+        g_late_vib.vib_cmp = 8;
+        g_late_vib.vib_shift = 3;
+
+        let (w_ref_flat, ep_rf) = renderer.synthesize_genome(&g_flat, 60, gate as f64, 0.8, 1, None, true);
+        let f_ref_flat = compute_audio_features(&w_ref_flat, sr, 60, Some(gate as f64), ep_rf);
+        let (w_cand_vib, ep_cv) = renderer.synthesize_genome(&g_late_vib, 60, gate as f64, 0.8, 1, None, true);
+        let f_cand_vib = compute_audio_features(&w_cand_vib, sr, 60, Some(gate as f64), ep_cv);
+
+        assert!(
+            f_cand_vib.max_win_vib_cents > f_ref_flat.max_win_vib_cents + 10.0,
+            "sliding-window vibrato should detect late 0.60s vibrato ({:.1} vs {:.1})",
+            f_cand_vib.max_win_vib_cents, f_ref_flat.max_win_vib_cents
+        );
+        let loss_flat_on_flat = compute_patch_loss(&[f_ref_flat.clone()], &[f_ref_flat.clone()], &g_flat, &[0.8], 0.0);
+        let loss_latevib_on_flat = compute_patch_loss(&[f_ref_flat.clone()], &[f_cand_vib.clone()], &g_late_vib, &[0.8], 0.0);
+        assert!(
+            loss_latevib_on_flat > loss_flat_on_flat + 0.10,
+            "steady target must naturally penalize unwanted late vibrato (late_vib={loss_latevib_on_flat:.4} vs flat={loss_flat_on_flat:.4})"
+        );
+
+        // On a vibrato reference, matching vibrato beats flat naturally
+        let loss_flat_on_vib = compute_patch_loss(&[f_cand_vib.clone()], &[f_ref_flat], &g_flat, &[0.8], 0.0);
+        let loss_latevib_on_vib = compute_patch_loss(&[f_cand_vib.clone()], &[f_cand_vib], &g_late_vib, &[0.8], 0.0);
+        assert!(
+            loss_latevib_on_vib < loss_flat_on_vib - 0.05,
+            "vibrato target must naturally prefer matching vibrato (vib={loss_latevib_on_vib:.4} vs flat={loss_flat_on_vib:.4})"
+        );
+
+        // 2. Early attack-decay curve: exponential drop beats a 250 ms flat sustain plateau
+        let mut g_plateau = SidGenome::default();
+        g_plateau.ad = 0x12;
+        g_plateau.sr = 0xA5;
+        g_plateau.wt_len = 3;
+        g_plateau.wt_wave[..3].copy_from_slice(&[0x11, 0x0C, 0xF6]);
+        g_plateau.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x19]);
+
+        let mut g_exp = SidGenome::default();
+        g_exp.ad = 0x17;
+        g_exp.sr = 0x26;
+        g_exp.wt_len = 1;
+        g_exp.wt_wave[0] = 0x11;
+
+        let (w_exp, ep_e) = renderer.synthesize_genome(&g_exp, 60, gate as f64, 0.8, 1, None, true);
+        let f_exp = compute_audio_features(&w_exp, sr, 60, Some(gate as f64), ep_e);
+        let (w_plat, ep_p) = renderer.synthesize_genome(&g_plateau, 60, gate as f64, 0.8, 1, None, true);
+        let f_plat = compute_audio_features(&w_plat, sr, 60, Some(gate as f64), ep_p);
+
+        let l_plat_vs_exp = compute_patch_loss(&[f_exp.clone()], &[f_plat], &g_plateau, &[0.8], 0.0);
+        assert!(l_plat_vs_exp > 0.15, "flat plateau must score poorly against decaying envelope ({l_plat_vs_exp:.4})");
+    }
+
+    #[test]
+    fn test_refine_instrument_variants_preferred_filter_and_ringmod() {
+        assert_eq!(std::mem::size_of::<InstrumentVariantsResult>(), 252);
+        let sr = 48000u32;
+        let gate = 0.70f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+        let opts = SearchOptions {
+            enable_aa_decimation: 1,
+            enable_coord_polish: 1,
+            enable_onset_align: 1,
+            ..SearchOptions::default()
+        };
+
+        // 1. LP-filtered Saw reference -> dry triangle winner should upgrade via filtered saw candidate
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x26;
+        target_g.sr = 0xA6;
+        target_g.wt_len = 1;
+        target_g.wt_wave[0] = 0x21;
+        let target_f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x44,
+            filt_res: 3,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
+        let (ref_wav, _) = renderer.synthesize_genome_ex(&target_g, 60, gate as f64, 0.8, 1, Some(&target_f), true, true);
+        let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), 1.0);
+
+        let mut dry_winner = target_g;
+        dry_winner.wt_wave[0] = 0x11; // un-filtered triangle dry approximation
+        let var_res = refine_instrument_variants_ex(&dry_winner, &[sample], &[ref_feat], 1, 0.0, &renderer, &opts);
+        assert_eq!(var_res.has_filtered_1v, 1, "expected preferred_filter to beat dry triangle ({} vs {})", var_res.filtered_1v_loss, var_res.dry_1v_loss);
+        assert!(var_res.filtered_1v_loss < var_res.dry_1v_loss - 0.015);
+        assert_eq!(var_res.filtered_1v_filter.filt_enabled, 1);
+
+        // 2. Ringmod 0x15 bell target -> refine_instrument_variants_ex discovers 2v Ringmod variant
+        let mut rm_target = SidGenome::default();
+        rm_target.ad = 0x09;
+        rm_target.sr = 0x25;
+        rm_target.wt_len = 1;
+        rm_target.wt_wave[0] = 0x15;
+        rm_target.ring_mod_ratio = 2.0f32.powf(7.0 / 12.0);
+        let (rm_wav, _) = renderer.synthesize_genome_ex(&rm_target, 60, gate as f64, 0.8, 1, None, true, true);
+        let rm_feat = compute_audio_features(&rm_wav, sr, 60, Some(gate as f64), 1.0);
+        let var_rm = refine_instrument_variants_ex(&dry_winner, &[sample], &[rm_feat], 1, 0.0, &renderer, &opts);
+        assert_eq!(var_rm.has_2v, 1, "expected 2v variant for Ringmod target");
+        assert_eq!(var_rm.v2_is_ringmod, 1, "expected Track A Ringmod/Sync to win for bell target");
+        assert!(var_rm.v2_loss < var_rm.dry_1v_loss - 0.02);
     }
 }
