@@ -588,10 +588,11 @@ public static class GenomeTables
         int? baseProg = null,
         bool isPerc = false,
         NativeFilterSpec? perNoteFilter = null,
-        bool is6581 = false)
+        bool is6581 = false,
+        bool forcePulseTable = false)
     {
         int wtPtr = emitter.AppendWavetable(tables, in g);
-        int ptPtr = GenomeUsesPulse(in g) ? emitter.AppendPulseTable(tables, in g) : 0;
+        int ptPtr = (forcePulseTable || GenomeUsesPulse(in g)) ? emitter.AppendPulseTable(tables, in g) : 0;
 
         bool hasVib = g.VibDelay > 0 || g.HasVib != 0;
         byte vibDelay = hasVib ? (g.VibDelay > 0 ? g.VibDelay : (byte)1) : (byte)0;

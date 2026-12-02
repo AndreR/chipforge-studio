@@ -190,7 +190,8 @@ public static class RoundtripCommand
         int? instId = GenomeTables.ExportGenomeAsInstrument(
             instruments, tables, emitter, in gOrig, name,
             perNoteFilter: fOrig.FiltEnabled != 0 ? fOrig : null,
-            is6581: is6581);
+            is6581: is6581,
+            forcePulseTable: voicesMode >= 2);
         if (instId is null)
             throw new InvalidOperationException($"ExportGenomeAsInstrument returned null for {name}");
 
