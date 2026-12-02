@@ -1342,6 +1342,8 @@ public static partial class ChannelAllocator
                                             cloneIns.IsMelodicClone = true;
                                             instruments.Add(cloneIns);
                                             cid = cloneIns.Id;
+                                            if (cloneIns.LufsProfile is not null)
+                                                songLufsProfile[cid.ToString()] = cloneIns.LufsProfile;
                                             instMaxWtRel[cid] = instMaxWtRel.GetValueOrDefault(inst, 0);
                                             if (cantabileSlurInsts.Contains(inst))
                                                 cantabileSlurInsts.Add(cid);

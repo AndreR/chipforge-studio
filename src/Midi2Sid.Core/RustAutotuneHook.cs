@@ -5,6 +5,9 @@ namespace Midi2Sid.Core;
 
 public sealed class RustAutotuneHook : IAutotuneHook
 {
+    internal const double DefaultMaxMergeLossIncrease = 0.05;
+    internal static double MaxMergeLossIncrease { get; set; } = DefaultMaxMergeLossIncrease;
+
     private readonly string? _soundFontPath;
     private readonly int _iterations;
     private readonly ulong _seed;
@@ -384,12 +387,19 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // Agglomerative clustering by acoustic GenomeDistance when groups exceed clusterBudget
+        // Agglomerative clustering by loss increase on sample union when groups exceed clusterBudget
         if (optimizedEntries.Count > clusterBudget)
-            optimizedEntries = ClusterEntriesAgglomerative(optimizedEntries, clusterBudget);
+        {
+            optimizedEntries = ClusterEntriesAgglomerative(
+                optimizedEntries, clusterBudget,
+                _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+        }
 
         // Post-optimization cross-section genome deduplication, per-note filter envelopes, RingMod & Dual-Voice layering
         var committedGenomes = new List<(NativeSidGenome Genome, int InstId)>();
+        var lufsProfiles = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
+        bool primaryIs6581Chip = primaryIs6581 != 0;
+
         foreach (var entry in optimizedEntries)
         {
             int? mergedInstId = null;
@@ -414,6 +424,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 {
                     committedGenomes.Add((entry.Genome, idVal));
                     var instDef = instruments[idVal - 1];
+                    var effectiveFilter = entry.FilterUsed;
 
                     // Per-note filter envelope refinement when section filter is bypassed
                     if (allowFilter && entry.FilterUsed.FiltEnabled == 0)
@@ -423,14 +434,21 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
                         if (perNoteFilt is { } pnf)
                         {
-                            int ftPtr = emitter.AppendFilterProgram(tables, in pnf, primaryIs6581 != 0);
+                            int ftPtr = emitter.AppendFilterProgram(tables, in pnf, primaryIs6581Chip);
                             if (ftPtr > 0)
                             {
                                 instDef.FtPtr = ftPtr;
                                 instDef.IsPerNoteFilter = true;
+                                effectiveFilter = pnf;
                             }
                         }
                     }
+
+                    var entryGenome = entry.Genome;
+                    var melProfile = LoudnessProfiler.MeasureGenomeProfile(
+                        in entryGenome, in effectiveFilter, primaryIs6581Chip, request.Multispeed);
+                    instDef.LufsProfile = melProfile;
+                    lufsProfiles[idVal.ToString()] = melProfile;
 
                     // RingMod Bell Variant evaluation
                     bool isRmProg = entry.Progs.Any(p => GmPrograms.RingModBellProgs.Contains(p) || request.ExtraRingmodProgs.Contains(p));
@@ -460,7 +478,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
                                 baseProg: entry.BaseProg,
                                 isPerc: false);
                             if (layerId is { } lId)
+                            {
                                 instDef.DualLayerInstId = lId;
+                                var entryFilterUsed = entry.FilterUsed;
+                                var layerProfile = LoudnessProfiler.MeasureGenomeProfile(
+                                    in layerG, in entryFilterUsed, primaryIs6581Chip, request.Multispeed);
+                                instruments[lId - 1].LufsProfile = layerProfile;
+                                lufsProfiles[lId.ToString()] = layerProfile;
+                            }
                         }
                     }
                 }
@@ -470,6 +495,17 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
                 instMap.TryAdd((null, entry.ProgKey, null, null, entry.ShortOrLong), idVal);
                 instMap.TryAdd((null, entry.ProgKey, null, null, null), idVal);
+
+                if (entry.MemberAliases is { Count: > 0 } aliases)
+                {
+                    foreach (var (mProgKey, mShortOrLong, mSecs) in aliases)
+                    {
+                        foreach (int secId in mSecs)
+                            instMap.TryAdd((secId, mProgKey, null, null, mShortOrLong), idVal);
+                        instMap.TryAdd((null, mProgKey, null, null, mShortOrLong), idVal);
+                        instMap.TryAdd((null, mProgKey, null, null, null), idVal);
+                    }
+                }
             }
         }
 
@@ -481,6 +517,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             .OrderByDescending(g => g.Count())
             .Take(6)
             .ToList();
+        var emptyDrumFilter = new NativeFilterSpec();
 
         foreach (var pGrp in percGroups)
         {
@@ -519,6 +556,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 if (newPercId is { } pid)
                 {
                     percInstMap[drumNote] = pid;
+                    var drumProfile = LoudnessProfiler.MeasureGenomeProfile(
+                        in bestP, in emptyDrumFilter, primaryIs6581Chip, request.Multispeed);
+                    instruments[pid - 1].LufsProfile = drumProfile;
+                    lufsProfiles[pid.ToString()] = drumProfile;
+
                     if (request.Layering && percInstMap.Count < 12)
                     {
                         var layerDrumG = bestP;
@@ -532,7 +574,13 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             baseProg: null,
                             isPerc: true);
                         if (drumLayerId is { } dlId)
+                        {
                             instruments[pid - 1].DrumLayerInstId = dlId;
+                            var drumLayerProfile = LoudnessProfiler.MeasureGenomeProfile(
+                                in layerDrumG, in emptyDrumFilter, primaryIs6581Chip, request.Multispeed);
+                            instruments[dlId - 1].LufsProfile = drumLayerProfile;
+                            lufsProfiles[dlId.ToString()] = drumLayerProfile;
+                        }
                     }
                 }
             }
@@ -545,6 +593,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             SectionFtPtrs = sectionFtPtrs.Count > 0 ? sectionFtPtrs : null,
             SectionFtPtrsByChip = sectionFtPtrs.Count > 0 ? sectionFtPtrsByChip : null,
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
+            LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
         };
     }
 
@@ -764,7 +813,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         GenomeTables.ExportGenomeAsInstrument(
             instruments, tables, emitter, in g, name, baseProg: baseProg, isPerc: isPerc);
 
-    private sealed class OptimizedGroupEntry
+    internal sealed class OptimizedGroupEntry
     {
         public required string ProgKey { get; init; }
         public required int[] Progs { get; init; }
@@ -775,6 +824,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         public required List<int> SectionIds { get; init; }
         public NativeFilterSpec FilterUsed { get; set; }
         public NativeSidGenome Genome { get; set; }
+        public List<(string ProgKey, string ShortOrLong, List<int> SectionIds)>? MemberAliases { get; init; }
     }
 
     private static float ComputeRoutingShockPenalty(NativeFilterSpec prevF, NativeFilterSpec candF)
@@ -828,7 +878,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         }
     }
 
-    private static unsafe float EvalGenomeLoss(
+    internal static unsafe float EvalGenomeLoss(
         List<float[]> refWavs,
         NativeNoteSample[] samples,
         NativeSidGenome genome,
@@ -941,61 +991,218 @@ public sealed class RustAutotuneHook : IAutotuneHook
         return bestLoss < baseLoss - 0.015f ? best : null;
     }
 
-    private static List<OptimizedGroupEntry> ClusterEntriesAgglomerative(List<OptimizedGroupEntry> entries, int maxClusters)
+    private sealed class ClusterState
     {
-        var clusters = entries.Select(e => new List<OptimizedGroupEntry> { e }).ToList();
+        public required int Id { get; init; }
+        public required List<OptimizedGroupEntry> Members { get; init; }
+        public required List<float[]> UnionRefWavs { get; init; }
+        public required NativeNoteSample[] UnionSamples { get; init; }
+        public required List<int> UnionSectionIds { get; init; }
+        public required OptimizedGroupEntry Rep { get; init; }
+        public required float RepLoss { get; init; }
+    }
+
+    private static (List<float[]> Wavs, NativeNoteSample[] Samples) BuildUnionSamples(IEnumerable<OptimizedGroupEntry> members)
+    {
+        var wavs = new List<float[]>();
+        var samples = new List<NativeNoteSample>();
+        foreach (var m in members)
+        {
+            int count = Math.Min(m.RefWavs.Count, m.Samples.Length);
+            for (int i = 0; i < count; i++)
+            {
+                var w = m.RefWavs[i];
+                var s = m.Samples[i];
+                bool duplicate = false;
+                for (int k = 0; k < wavs.Count; k++)
+                {
+                    if (ReferenceEquals(wavs[k], w)
+                        && samples[k].MidiPitch == s.MidiPitch
+                        && Math.Abs(samples[k].GateSec - s.GateSec) < 1e-6f
+                        && Math.Abs(samples[k].VelocityDyn - s.VelocityDyn) < 1e-6f)
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate)
+                {
+                    wavs.Add(w);
+                    samples.Add(s);
+                }
+            }
+        }
+        return (wavs, [.. samples]);
+    }
+
+    internal static List<OptimizedGroupEntry> ClusterEntriesAgglomerative(
+        List<OptimizedGroupEntry> entries,
+        int maxClusters,
+        uint sampleRate = 22050,
+        byte is6581 = 0,
+        int multispeed = 1,
+        float brightness = 0.0f,
+        double? maxMergeLossIncrease = null)
+    {
+        if (entries.Count <= 1 || entries.Count <= maxClusters)
+            return entries;
+
+        double threshold = maxMergeLossIncrease ?? MaxMergeLossIncrease;
+        int nextClusterId = 0;
+        var clusters = new List<ClusterState>(entries.Count);
+
+        foreach (var e in entries)
+        {
+            var (uWavs, uSamples) = BuildUnionSamples([e]);
+            float ownLoss = uSamples.Length > 0
+                ? EvalGenomeLoss(uWavs, uSamples, e.Genome, e.FilterUsed, sampleRate, is6581, multispeed, 1, brightness)
+                : 0.0f;
+            clusters.Add(new ClusterState
+            {
+                Id = nextClusterId++,
+                Members = [e],
+                UnionRefWavs = uWavs,
+                UnionSamples = uSamples,
+                UnionSectionIds = e.SectionIds.Distinct().OrderBy(x => x).ToList(),
+                Rep = e,
+                RepLoss = ownLoss,
+            });
+        }
+
+        var pairCache = new Dictionary<(int IdA, int IdB), (double Cost, float LossWithA, float LossWithB)>();
+
+        (double Cost, float LossWithA, float LossWithB) GetPairCost(ClusterState a, ClusterState b)
+        {
+            var key = a.Id < b.Id ? (a.Id, b.Id) : (b.Id, a.Id);
+            if (pairCache.TryGetValue(key, out var cached))
+                return a.Id < b.Id ? cached : (cached.Cost, cached.LossWithB, cached.LossWithA);
+
+            var (unionWavs, unionSamples) = BuildUnionSamples([.. a.Members, .. b.Members]);
+            float lossA = EvalGenomeLoss(unionWavs, unionSamples, a.Rep.Genome, a.Rep.FilterUsed, sampleRate, is6581, multispeed, 1, brightness);
+            float lossB = EvalGenomeLoss(unionWavs, unionSamples, b.Rep.Genome, b.Rep.FilterUsed, sampleRate, is6581, multispeed, 1, brightness);
+            double betterLoss = Math.Min(lossA, lossB);
+
+            int nA = a.UnionSamples.Length;
+            int nB = b.UnionSamples.Length;
+            double baseline = (a.RepLoss * (double)nA + b.RepLoss * (double)nB) / Math.Max(1, nA + nB);
+            double cost = betterLoss - baseline;
+
+            if (a.Id < b.Id)
+                pairCache[key] = (cost, lossA, lossB);
+            else
+                pairCache[key] = (cost, lossB, lossA);
+
+            return (cost, lossA, lossB);
+        }
+
         while (clusters.Count > maxClusters)
         {
-            int bestI = 0, bestJ = 1;
-            double bestDist = double.MaxValue;
+            int bestI = 0;
+            int bestJ = 1;
+            double bestCost = double.MaxValue;
+            float bestLossA = 0.0f;
+            float bestLossB = 0.0f;
+
             for (int i = 0; i < clusters.Count; i++)
             {
                 for (int j = i + 1; j < clusters.Count; j++)
                 {
-                    double d = GenomeDistance(clusters[i][0].Genome, clusters[j][0].Genome);
-                    if (d < bestDist)
+                    var (cost, lA, lB) = GetPairCost(clusters[i], clusters[j]);
+                    if (cost < bestCost)
                     {
-                        bestDist = d;
+                        bestCost = cost;
                         bestI = i;
                         bestJ = j;
+                        bestLossA = lA;
+                        bestLossB = lB;
                     }
                 }
             }
-            clusters[bestI].AddRange(clusters[bestJ]);
+
+            if (bestCost > threshold)
+                break;
+
+            var cI = clusters[bestI];
+            var cJ = clusters[bestJ];
+            var mergedMembers = new List<OptimizedGroupEntry>(cI.Members.Count + cJ.Members.Count);
+            mergedMembers.AddRange(cI.Members);
+            mergedMembers.AddRange(cJ.Members);
+
+            var (mergedWavs, mergedSamples) = BuildUnionSamples(mergedMembers);
+            var mergedSections = mergedMembers.SelectMany(x => x.SectionIds).Distinct().OrderBy(x => x).ToList();
+
+            OptimizedGroupEntry bestRep;
+            float bestRepLoss;
+            if (mergedMembers.Count == 2)
+            {
+                if (bestLossA <= bestLossB)
+                {
+                    bestRep = cI.Rep;
+                    bestRepLoss = bestLossA;
+                }
+                else
+                {
+                    bestRep = cJ.Rep;
+                    bestRepLoss = bestLossB;
+                }
+            }
+            else
+            {
+                bestRep = mergedMembers[0];
+                bestRepLoss = float.MaxValue;
+                foreach (var m in mergedMembers)
+                {
+                    float mLoss = EvalGenomeLoss(
+                        mergedWavs, mergedSamples, m.Genome, m.FilterUsed,
+                        sampleRate, is6581, multispeed, 1, brightness);
+                    if (mLoss < bestRepLoss)
+                    {
+                        bestRepLoss = mLoss;
+                        bestRep = m;
+                    }
+                }
+            }
+
+            // Prune stale cache entries referencing merged cluster IDs
+            var staleKeys = pairCache.Keys.Where(k => k.IdA == cI.Id || k.IdB == cI.Id || k.IdA == cJ.Id || k.IdB == cJ.Id).ToList();
+            foreach (var sk in staleKeys)
+                pairCache.Remove(sk);
+
+            clusters[bestI] = new ClusterState
+            {
+                Id = nextClusterId++,
+                Members = mergedMembers,
+                UnionRefWavs = mergedWavs,
+                UnionSamples = mergedSamples,
+                UnionSectionIds = mergedSections,
+                Rep = bestRep,
+                RepLoss = bestRepLoss,
+            };
             clusters.RemoveAt(bestJ);
         }
 
         var merged = new List<OptimizedGroupEntry>(clusters.Count);
         foreach (var cl in clusters)
         {
-            var rep = cl[0];
-            var allSecs = cl.SelectMany(x => x.SectionIds).Distinct().ToList();
+            var rep = cl.Rep;
+            var aliases = cl.Members
+                .Select(m => (m.ProgKey, m.ShortOrLong, m.SectionIds.Distinct().OrderBy(x => x).ToList()))
+                .ToList();
             merged.Add(new OptimizedGroupEntry
             {
                 ProgKey = rep.ProgKey,
                 Progs = rep.Progs,
                 ShortOrLong = rep.ShortOrLong,
                 BaseProg = rep.BaseProg,
-                RefWavs = rep.RefWavs,
-                Samples = rep.Samples,
-                SectionIds = allSecs,
+                RefWavs = cl.UnionRefWavs,
+                Samples = cl.UnionSamples,
+                SectionIds = cl.UnionSectionIds,
                 FilterUsed = rep.FilterUsed,
                 Genome = rep.Genome,
+                MemberAliases = aliases,
             });
         }
         return merged;
-    }
-
-    private static unsafe double GenomeDistance(NativeSidGenome a, NativeSidGenome b)
-    {
-        double dist = Math.Abs(((a.Ad >> 4) & 0xF) - ((b.Ad >> 4) & 0xF)) * 0.4
-                    + Math.Abs((a.Ad & 0xF) - (b.Ad & 0xF)) * 0.25
-                    + Math.Abs(((a.Sr >> 4) & 0xF) - ((b.Sr >> 4) & 0xF)) * 0.35
-                    + Math.Abs((a.Sr & 0xF) - (b.Sr & 0xF)) * 0.25;
-        if (a.WtLen == 0 || b.WtLen == 0 || a.WtWave[0] != b.WtWave[0])
-            dist += 3.0;
-        dist += Math.Abs(a.PtInit - b.PtInit) / 1024.0;
-        return dist;
     }
 
     private static NativeFilterSpec[] BuildFineFilterGrid(NativeFilterSpec[] baseGrid, NativeFilterSpec center)
