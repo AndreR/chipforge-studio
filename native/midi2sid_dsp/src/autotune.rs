@@ -5,7 +5,7 @@ use crate::sid_model::{
     SID_ATT_MS_TBL, SID_RATE_PERIODS,
 };
 use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
@@ -574,16 +574,16 @@ pub fn generate_random_genome(
         true
     };
 
-    let a = rng.gen_range(0u8..=11u8);
-    let d = rng.gen_range(0u8..=15u8);
-    let s = rng.gen_range(0u8..=15u8);
-    let r = rng.gen_range(0u8..=15u8);
+    let a = rng.random_range(0u8..=11u8);
+    let d = rng.random_range(0u8..=15u8);
+    let s = rng.random_range(0u8..=15u8);
+    let r = rng.random_range(0u8..=15u8);
     g.ad = (a << 4) | d;
     g.sr = (s << 4) | r;
 
     let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
     let onset_modes = [(gt_hr, 0x09u8), (gt_hr, 0xFFu8), (gt_nohr, 0xFFu8)];
-    let onset = onset_modes[rng.gen_range(0..onset_modes.len())];
+    let onset = onset_modes[rng.random_range(0..onset_modes.len())];
     g.gatetimer = onset.0;
     g.firstwave = onset.1;
 
@@ -594,17 +594,17 @@ pub fn generate_random_genome(
     let mut wt: Vec<(u8, u8)> = Vec::with_capacity(max_wt_cap);
     let mut wt_loop: i8 = -1;
 
-    let mode = rng.gen_range(0..4);
+    let mode = rng.random_range(0..4);
     if mode == 0 || max_wt_cap < 2 {
-        let w = wave_pool[rng.gen_range(0..wave_pool.len())];
+        let w = wave_pool[rng.random_range(0..wave_pool.len())];
         wt.push((w, 0x00));
     } else if mode == 1 && allow_loop && max_wt_cap >= 3 {
-        let w1 = wave_pool[rng.gen_range(0..wave_pool.len())];
-        let w2 = wave_pool[rng.gen_range(0..wave_pool.len())];
-        if opts.enable_wave_alternation != 0 && rng.gen_bool(0.45) {
+        let w1 = wave_pool[rng.random_range(0..wave_pool.len())];
+        let w2 = wave_pool[rng.random_range(0..wave_pool.len())];
+        if opts.enable_wave_alternation != 0 && rng.random_bool(0.45) {
             let offs = [12u8, 7, 5, 4, 3, 2];
-            let off2 = offs[rng.gen_range(0..offs.len())];
-            let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let off2 = offs[rng.random_range(0..offs.len())];
+            let d_t = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             if max_wt_cap >= 4 {
                 wt.push((w1, 0x00));
                 wt.push((d_t, 0x80));
@@ -619,7 +619,7 @@ pub fn generate_random_genome(
                 wt_loop = 0;
             }
         } else {
-            let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let d_t = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             wt.push((w1, 0x00));
             let loop_start = wt.len() as i8;
             wt.push((w1, 0x80));
@@ -634,31 +634,31 @@ pub fn generate_random_genome(
             }
         }
     } else {
-        let att_w = if allow_noise && rng.gen_bool(0.35) {
+        let att_w = if allow_noise && rng.random_bool(0.35) {
             0x81u8
         } else {
-            wave_pool[rng.gen_range(0..wave_pool.len())]
+            wave_pool[rng.random_range(0..wave_pool.len())]
         };
         let att_n = if att_w == 0x81 {
-            rng.gen_range(0xD0u8..0xE0u8)
-        } else if rng.gen_bool(0.25) {
+            rng.random_range(0xD0u8..0xE0u8)
+        } else if rng.random_bool(0.25) {
             0x0C
         } else {
             0x00
         };
         wt.push((att_w, att_n));
-        let n_stages = rng.gen_range(1..=((max_wt_cap - 1) / 2).max(1).min(4));
+        let n_stages = rng.random_range(1..=((max_wt_cap - 1) / 2).max(1).min(4));
         for st_i in 0..n_stages {
-            if wt.len() + 2 <= max_wt_cap && (st_i > 0 || rng.gen_bool(0.65)) {
-                let d_t = ((rng.gen_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            if wt.len() + 2 <= max_wt_cap && (st_i > 0 || rng.random_bool(0.65)) {
+                let d_t = ((rng.random_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt.push((d_t, 0x80));
             }
-            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.gen_bool(0.45) {
-                let s_low = rng.gen_range(0..s);
-                let r_cmd = rng.gen_range(0u8..=15u8);
+            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
+                let s_low = rng.random_range(0..s);
+                let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
             } else if wt.len() + 1 <= max_wt_cap {
-                let w = wave_pool[rng.gen_range(0..wave_pool.len())];
+                let w = wave_pool[rng.random_range(0..wave_pool.len())];
                 wt.push((w, 0x00));
             }
         }
@@ -667,28 +667,28 @@ pub fn generate_random_genome(
     let final_len = wt.len().min(max_wt_cap);
     set_wt_rows_with_loop(&mut g, &wt[..final_len], wt_loop);
 
-    g.pt_init = rng.gen_range(0x0200u16..=0x08C0u16);
-    if rng.gen_bool(0.55) {
-        g.pt_att_ticks = ((rng.gen_range(2..=14) as f64 * ms_scale).round() as i32).clamp(1, 127) as u8;
-        let delta = rng.gen_range(-24i8..=24i8);
+    g.pt_init = rng.random_range(0x0200u16..=0x08C0u16);
+    if rng.random_bool(0.55) {
+        g.pt_att_ticks = ((rng.random_range(2..=14) as f64 * ms_scale).round() as i32).clamp(1, 127) as u8;
+        let delta = rng.random_range(-24i8..=24i8);
         g.pt_att_delta = if delta == 0 { 12 } else { delta };
     } else {
         g.pt_att_ticks = 0;
         g.pt_att_delta = 0;
     }
-    if rng.gen_bool(0.60) {
-        g.pt_lfo_ticks = ((rng.gen_range(12..=36) as f64 * ms_scale).round() as i32).clamp(2, 127) as u8;
-        g.pt_lfo_speed = ((rng.gen_range(3..=18) as f64 / ms_scale).round() as i32).clamp(1, 28) as u8;
+    if rng.random_bool(0.60) {
+        g.pt_lfo_ticks = ((rng.random_range(12..=36) as f64 * ms_scale).round() as i32).clamp(2, 127) as u8;
+        g.pt_lfo_speed = ((rng.random_range(3..=18) as f64 / ms_scale).round() as i32).clamp(1, 28) as u8;
     } else {
         g.pt_lfo_ticks = 0;
         g.pt_lfo_speed = 0;
     }
 
-    if can_long_fx && rng.gen_bool(0.45) {
+    if can_long_fx && rng.random_bool(0.45) {
         g.has_vib = 1;
-        g.vibdelay = ((rng.gen_range(8..=24) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
-        g.vib_cmp = if rng.gen_bool(0.5) { 2 } else { 4 };
-        g.vib_shift = rng.gen_range(4u8..=6u8);
+        g.vibdelay = ((rng.random_range(8..=24) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
+        g.vib_cmp = if rng.random_bool(0.5) { 2 } else { 4 };
+        g.vib_shift = rng.random_range(4u8..=6u8);
     } else {
         g.has_vib = 0;
         g.vibdelay = 0;
@@ -734,7 +734,7 @@ pub fn mutate_genome_ex(
         allowed[n_allowed] = 3;
         n_allowed += 1;
     }
-    let choice = allowed[rng.gen_range(0..n_allowed)];
+    let choice = allowed[rng.random_range(0..n_allowed)];
     let step_scale: i32 = if temperature >= 0.55 { 3 } else { 1 };
 
     if choice == 0 {
@@ -746,8 +746,8 @@ pub fn mutate_genome_ex(
         let onset_modes = [(gt_hr, 0x09u8), (gt_hr, 0xFFu8), (gt_nohr, 0xFFu8)];
         let cur_onset = (g.gatetimer, g.firstwave);
         if temperature < 0.35 {
-            let which = rng.gen_range(0..5);
-            let delta = if rng.gen_bool(0.5) { 1 } else { -1 };
+            let which = rng.random_range(0..5);
+            let delta = if rng.random_bool(0.5) { 1 } else { -1 };
             match which {
                 0 => a = (a + delta).clamp(0, 11),
                 1 => d = (d + delta).clamp(0, 15),
@@ -756,25 +756,25 @@ pub fn mutate_genome_ex(
                 _ => {
                     let alt: Vec<(u8, u8)> = onset_modes.iter().copied().filter(|&m| m != cur_onset).collect();
                     let pick = if alt.is_empty() {
-                        onset_modes[rng.gen_range(0..onset_modes.len())]
+                        onset_modes[rng.random_range(0..onset_modes.len())]
                     } else {
-                        alt[rng.gen_range(0..alt.len())]
+                        alt[rng.random_range(0..alt.len())]
                     };
                     g.gatetimer = pick.0;
                     g.firstwave = pick.1;
                 }
             }
         } else {
-            a = (a + rng.gen_range(-step_scale..=step_scale)).clamp(0, 11);
-            d = (d + rng.gen_range(-2..=2)).clamp(0, 15);
-            s = (s + rng.gen_range(-2..=2)).clamp(0, 15);
-            r = (r + rng.gen_range(-2..=2)).clamp(0, 15);
-            if rng.gen::<f64>() < 0.25 {
+            a = (a + rng.random_range(-step_scale..=step_scale)).clamp(0, 11);
+            d = (d + rng.random_range(-2..=2)).clamp(0, 15);
+            s = (s + rng.random_range(-2..=2)).clamp(0, 15);
+            r = (r + rng.random_range(-2..=2)).clamp(0, 15);
+            if rng.random::<f64>() < 0.25 {
                 let alt: Vec<(u8, u8)> = onset_modes.iter().copied().filter(|&m| m != cur_onset).collect();
                 let pick = if alt.is_empty() {
-                    onset_modes[rng.gen_range(0..onset_modes.len())]
+                    onset_modes[rng.random_range(0..onset_modes.len())]
                 } else {
-                    alt[rng.gen_range(0..alt.len())]
+                    alt[rng.random_range(0..alt.len())]
                 };
                 g.gatetimer = pick.0;
                 g.firstwave = pick.1;
@@ -790,14 +790,14 @@ pub fn mutate_genome_ex(
         let wt_len = (g.wt_len as usize).min(16);
         let mut wt: Vec<(u8, u8)> = (0..wt_len).map(|i| (g.wt_wave[i], g.wt_note[i])).collect();
         let sust_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
-        let sust_w = sust_pool[rng.gen_range(0..sust_pool.len())];
+        let sust_w = sust_pool[rng.random_range(0..sust_pool.len())];
         let wave_rows: Vec<(u8, u8)> = wt.iter().copied().filter(|&(w, _)| (0x10..0xF0).contains(&w)).collect();
         let cur_off0 = if wave_rows.len() >= 2 && wave_rows[0].1 < 0x80 {
             wave_rows[0].1
         } else {
             0x00
         };
-        let off0 = if cur_off0 != 0x00 && rng.gen::<f64>() < 0.45 {
+        let off0 = if cur_off0 != 0x00 && rng.random::<f64>() < 0.45 {
             cur_off0
         } else {
             0x00
@@ -820,7 +820,7 @@ pub fn mutate_genome_ex(
             || opts.enable_wave_alternation != 0;
 
         let sub_op: i32 = if !has_ext_wt_ops {
-            rng.gen_range(0i32..if can_morph { 6 } else { 4 })
+            rng.random_range(0i32..if can_morph { 6 } else { 4 })
         } else {
             let mut ops: Vec<i32> = if can_morph {
                 vec![0, 1, 2, 3, 4, 5]
@@ -846,7 +846,7 @@ pub fn mutate_genome_ex(
                 ops.push(12);
                 ops.push(12);
             }
-            ops[rng.gen_range(0..ops.len())]
+            ops[rng.random_range(0..ops.len())]
         };
 
         let mut new_wt_loop: i8 = -1;
@@ -856,12 +856,12 @@ pub fn mutate_genome_ex(
             if allow_rosin {
                 trans_cands.push(0x81);
             }
-            let att_w = trans_cands[rng.gen_range(0..trans_cands.len())];
+            let att_w = trans_cands[rng.random_range(0..trans_cands.len())];
             let att_n = if att_w == 0x81 {
                 if has_noise && !wt.is_empty() && wt[0].0 == 0x81 {
                     wt[0].1
                 } else {
-                    rng.gen_range(0xD0u8..0xE0u8)
+                    rng.random_range(0xD0u8..0xE0u8)
                 }
             } else {
                 off0
@@ -874,29 +874,29 @@ pub fn mutate_genome_ex(
             if allow_rosin {
                 trans_cands.push(0x81);
             }
-            let att_w = trans_cands[rng.gen_range(0..trans_cands.len())];
+            let att_w = trans_cands[rng.random_range(0..trans_cands.len())];
             let att_n = if att_w == 0x81 {
                 if has_noise && !wt.is_empty() && wt[0].0 == 0x81 {
                     wt[0].1
                 } else {
-                    rng.gen_range(0xD0u8..0xE0u8)
+                    rng.random_range(0xD0u8..0xE0u8)
                 }
             } else {
                 off0
             };
             let chiff_pool = [0x21u8, 0x41, 0x11, 0x51];
-            let chiff_w = chiff_pool[rng.gen_range(0..chiff_pool.len())];
-            if can_morph && rng.gen::<f64>() < 0.65 {
-                let d_ticks = ((rng.gen_range(2..9) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let chiff_w = chiff_pool[rng.random_range(0..chiff_pool.len())];
+            if can_morph && rng.random::<f64>() < 0.65 {
+                let d_ticks = ((rng.random_range(2..9) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt = vec![(att_w, att_n), (d_ticks, 0x80), (chiff_w, 0x00), (sust_w, 0x00)];
             } else {
                 wt = vec![(att_w, att_n), (chiff_w, 0x00), (sust_w, 0x00)];
             }
         } else if sub_op == 4 && !delay_idxs.is_empty() {
-            let d_i = delay_idxs[rng.gen_range(0..delay_idxs.len())];
+            let d_i = delay_idxs[rng.random_range(0..delay_idxs.len())];
             let cur_d = (wt[d_i].0 & 0x0F) as i32;
             let raw_step_pool = [-2i32, -1, 1, 2];
-            let raw_step = raw_step_pool[rng.gen_range(0..raw_step_pool.len())];
+            let raw_step = raw_step_pool[rng.random_range(0..raw_step_pool.len())];
             let mut d_step = (raw_step as f64 * ms_scale).round() as i32;
             if d_step == 0 {
                 d_step = if raw_step > 0 { 1 } else { -1 };
@@ -907,11 +907,11 @@ pub fn mutate_genome_ex(
                 new_wt_loop = g.wt_loop;
             }
         } else if sub_op == 5 && can_morph {
-            let d1 = ((rng.gen_range(2..7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-            let d2 = ((rng.gen_range(3..8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let d1 = ((rng.random_range(2..7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let d2 = ((rng.random_range(3..8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             let mid_pool = [0x41u8, 0x51, 0x61];
-            let mid_w = mid_pool[rng.gen_range(0..mid_pool.len())];
-            if rng.gen::<f64>() < 0.50 {
+            let mid_w = mid_pool[rng.random_range(0..mid_pool.len())];
+            if rng.random::<f64>() < 0.50 {
                 wt = vec![(0x11, 0x00), (d1, 0x80), (mid_w, 0x00), (d2, 0x80), (sust_w, 0x00)];
             } else {
                 wt = vec![(0x11, 0x00), (d1, 0x80), (sust_w, 0x00)];
@@ -919,10 +919,10 @@ pub fn mutate_genome_ex(
         } else if sub_op == 6 {
             // Extend existing WT by inserting a stage, or build a 6-8 row multi-stage morph
             let mid_pool = [0x11u8, 0x21, 0x41, 0x51, 0x61];
-            if wt.len() + 2 <= max_wt_cap && wt.len() >= 2 && rng.gen_bool(0.65) {
-                let d_new = ((rng.gen_range(2..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let w_new = mid_pool[rng.gen_range(0..mid_pool.len())];
-                let insert_pos = rng.gen_range(1..wt.len());
+            if wt.len() + 2 <= max_wt_cap && wt.len() >= 2 && rng.random_bool(0.65) {
+                let d_new = ((rng.random_range(2..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let w_new = mid_pool[rng.random_range(0..mid_pool.len())];
+                let insert_pos = rng.random_range(1..wt.len());
                 wt.insert(insert_pos, (d_new, 0x80));
                 wt.insert(insert_pos + 1, (w_new, 0x00));
                 if preserve_loop_flag && g.wt_loop >= 0 {
@@ -933,17 +933,17 @@ pub fn mutate_genome_ex(
                     };
                 }
             } else {
-                let d1 = ((rng.gen_range(1..=5) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let d2 = ((rng.gen_range(2..=7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let d3 = ((rng.gen_range(3..=10) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let att_w = if allow_rosin && rng.gen_bool(0.30) {
+                let d1 = ((rng.random_range(1..=5) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let d2 = ((rng.random_range(2..=7) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let d3 = ((rng.random_range(3..=10) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let att_w = if allow_rosin && rng.random_bool(0.30) {
                     0x81u8
                 } else {
-                    mid_pool[rng.gen_range(0..mid_pool.len())]
+                    mid_pool[rng.random_range(0..mid_pool.len())]
                 };
-                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { off0 };
-                let m1 = mid_pool[rng.gen_range(0..mid_pool.len())];
-                let m2 = mid_pool[rng.gen_range(0..mid_pool.len())];
+                let att_n = if att_w == 0x81 { rng.random_range(0xD0u8..0xE0u8) } else { off0 };
+                let m1 = mid_pool[rng.random_range(0..mid_pool.len())];
+                let m2 = mid_pool[rng.random_range(0..mid_pool.len())];
                 wt = vec![
                     (att_w, att_n),
                     (d1, 0x80),
@@ -956,19 +956,19 @@ pub fn mutate_genome_ex(
             }
         } else if sub_op == 7 && !wt.is_empty() {
             // In-place tweak of a single row
-            let idx = rng.gen_range(0..wt.len());
+            let idx = rng.random_range(0..wt.len());
             let (rw, rn) = wt[idx];
             if (0x01..=0x0F).contains(&rw) {
-                let step = if rng.gen_bool(0.5) { 1i32 } else { -1i32 };
+                let step = if rng.random_bool(0.5) { 1i32 } else { -1i32 };
                 wt[idx] = (((rw as i32) + step).clamp(1, 15) as u8, 0x80);
             } else if (0x10..0xF0).contains(&rw) {
-                let new_w = if idx == 0 && allow_rosin && rng.gen_bool(0.20) {
+                let new_w = if idx == 0 && allow_rosin && rng.random_bool(0.20) {
                     0x81
                 } else {
                     sust_w
                 };
                 let new_n = if new_w == 0x81 {
-                    rng.gen_range(0xD0u8..0xE0u8)
+                    rng.random_range(0xD0u8..0xE0u8)
                 } else {
                     rn
                 };
@@ -979,7 +979,7 @@ pub fn mutate_genome_ex(
             }
         } else if sub_op == 8 && wt.len() >= 4 {
             // Trim an intermediate stage
-            let rm_i = rng.gen_range(1..wt.len() - 1);
+            let rm_i = rng.random_range(1..wt.len() - 1);
             wt.remove(rm_i);
             if preserve_loop_flag && g.wt_loop >= 0 {
                 let gl = g.wt_loop as usize;
@@ -993,12 +993,12 @@ pub fn mutate_genome_ex(
             }
         } else if sub_op == 9 && opts.allow_wt_loop != 0 && can_long_fx {
             // General WT loop operator: toggle, set, or shift loop target
-            if g.wt_loop >= 0 && rng.gen_bool(0.25) {
+            if g.wt_loop >= 0 && rng.random_bool(0.25) {
                 new_wt_loop = -1;
             } else if wt.len() >= 2 {
                 // Prefer looping on a >=2-row tail and keep note=0x80 in wave-only loops so vibrato stays smooth
                 let max_l = wt.len().saturating_sub(2);
-                let l_idx = if max_l == 0 { 0 } else { rng.gen_range(0..=max_l) };
+                let l_idx = if max_l == 0 { 0 } else { rng.random_range(0..=max_l) };
                 for r_i in l_idx..wt.len() {
                     if (0x10..0xF0).contains(&wt[r_i].0) && wt[r_i].1 == 0x00 && r_i > 0 {
                         wt[r_i].1 = 0x80;
@@ -1006,8 +1006,8 @@ pub fn mutate_genome_ex(
                 }
                 new_wt_loop = l_idx as i8;
             } else if max_wt_cap >= 3 {
-                let w2 = sust_pool[rng.gen_range(0..sust_pool.len())];
-                let d_t = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let w2 = sust_pool[rng.random_range(0..sust_pool.len())];
+                let d_t = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt = vec![(wt[0].0, 0x00), (d_t, 0x80), (w2, 0x80), (d_t, 0x80)];
                 new_wt_loop = 0;
             }
@@ -1022,26 +1022,26 @@ pub fn mutate_genome_ex(
                 (0x21, 0x11),
                 (0x61, 0x41),
             ];
-            let (w1, w2) = pairs[rng.gen_range(0..pairs.len())];
-            let use_att = max_wt_cap >= 5 && rng.gen_bool(0.45);
+            let (w1, w2) = pairs[rng.random_range(0..pairs.len())];
+            let use_att = max_wt_cap >= 5 && rng.random_bool(0.45);
             let use_delay = if use_att {
-                max_wt_cap >= 5 && rng.gen_bool(0.65)
+                max_wt_cap >= 5 && rng.random_bool(0.65)
             } else {
-                max_wt_cap >= 4 && rng.gen_bool(0.75)
+                max_wt_cap >= 4 && rng.random_bool(0.75)
             };
             wt.clear();
             if use_att {
-                let att_w = if allow_rosin && rng.gen_bool(0.30) { 0x81 } else { sust_w };
-                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { off0 };
+                let att_w = if allow_rosin && rng.random_bool(0.30) { 0x81 } else { sust_w };
+                let att_n = if att_w == 0x81 { rng.random_range(0xD0u8..0xE0u8) } else { off0 };
                 wt.push((att_w, att_n));
-                if max_wt_cap >= 6 && rng.gen_bool(0.50) {
-                    let d_att = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                if max_wt_cap >= 6 && rng.random_bool(0.50) {
+                    let d_att = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                     wt.push((d_att, 0x80));
                 }
             }
             let loop_start = wt.len() as i8;
             if use_delay && wt.len() + 4 <= max_wt_cap {
-                let d_alt = ((rng.gen_range(1..=3) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let d_alt = ((rng.random_range(1..=3) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt.push((w1, if loop_start == 0 { 0x00 } else { 0x80 }));
                 wt.push((d_alt, 0x80));
                 wt.push((w2, 0x80));
@@ -1054,29 +1054,29 @@ pub fn mutate_genome_ex(
         } else if sub_op == 11 && opts.enable_wave_alternation != 0 && can_long_fx {
             // Note-offset alternation loop (octave/fifth/trill/arpeggio)
             let offs = [12u8, 12, 7, 7, 5, 4, 3, 2, 1];
-            let off2 = offs[rng.gen_range(0..offs.len())];
-            let w1 = sust_pool[rng.gen_range(0..sust_pool.len())];
-            let w2 = if rng.gen_bool(0.5) {
+            let off2 = offs[rng.random_range(0..offs.len())];
+            let w1 = sust_pool[rng.random_range(0..sust_pool.len())];
+            let w2 = if rng.random_bool(0.5) {
                 w1
             } else {
-                sust_pool[rng.gen_range(0..sust_pool.len())]
+                sust_pool[rng.random_range(0..sust_pool.len())]
             };
-            let use_att = max_wt_cap >= 5 && rng.gen_bool(0.35);
+            let use_att = max_wt_cap >= 5 && rng.random_bool(0.35);
             wt.clear();
             if use_att {
-                let att_w = if allow_rosin && rng.gen_bool(0.25) { 0x81 } else { 0x11 };
-                let att_n = if att_w == 0x81 { rng.gen_range(0xD0u8..0xE0u8) } else { 0x00 };
+                let att_w = if allow_rosin && rng.random_bool(0.25) { 0x81 } else { 0x11 };
+                let att_n = if att_w == 0x81 { rng.random_range(0xD0u8..0xE0u8) } else { 0x00 };
                 wt.push((att_w, att_n));
             }
             let loop_start = wt.len() as i8;
-            if max_wt_cap >= wt.len() + 4 && rng.gen_bool(0.70) {
-                let d_arp = ((rng.gen_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            if max_wt_cap >= wt.len() + 4 && rng.random_bool(0.70) {
+                let d_arp = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt.push((w1, 0x00));
                 wt.push((d_arp, 0x80));
                 wt.push((w2, off2));
                 wt.push((d_arp, 0x80));
-            } else if max_wt_cap >= wt.len() + 3 && rng.gen_bool(0.45) {
-                let off3 = offs[rng.gen_range(0..offs.len())];
+            } else if max_wt_cap >= wt.len() + 3 && rng.random_bool(0.45) {
+                let off3 = offs[rng.random_range(0..offs.len())];
                 wt.push((w1, 0x00));
                 wt.push((w2, off2));
                 wt.push((w1, off3));
@@ -1093,11 +1093,11 @@ pub fn mutate_genome_ex(
             let d_cur = g.ad & 0x0F;
             let sr_cmd_idx = wt.iter().position(|&(w, _)| w == 0xF6);
             if let Some(ci) = sr_cmd_idx {
-                let new_s = if s_cur > 0 { rng.gen_range(0..=s_cur) } else { 0 };
-                let new_r = if rng.gen_bool(0.5) { r_cur } else { rng.gen_range(0u8..=15u8) };
+                let new_s = if s_cur > 0 { rng.random_range(0..=s_cur) } else { 0 };
+                let new_r = if rng.random_bool(0.5) { r_cur } else { rng.random_range(0u8..=15u8) };
                 wt[ci] = (0xF6, (new_s << 4) | new_r);
-                if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.gen_bool(0.5) {
-                    let step = if rng.gen_bool(0.5) { 2i32 } else { -2i32 };
+                if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.random_bool(0.5) {
+                    let step = if rng.random_bool(0.5) { 2i32 } else { -2i32 };
                     wt[ci - 1].0 = ((wt[ci - 1].0 as i32) + step).clamp(1, 15) as u8;
                 }
                 if preserve_loop_flag {
@@ -1109,11 +1109,11 @@ pub fn mutate_genome_ex(
                 } else {
                     sust_w
                 };
-                let d_mid = ((rng.gen_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let s_low = if s_cur > 0 { rng.gen_range(0..s_cur) } else { 0 };
+                let d_mid = ((rng.random_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+                let s_low = if s_cur > 0 { rng.random_range(0..s_cur) } else { 0 };
                 let new_sr = (s_low << 4) | r_cur;
-                let include_setad = max_wt_cap >= 4 && rng.gen_bool(0.45);
-                let new_d = rng.gen_range(3u8..=13u8).max(d_cur.min(13));
+                let include_setad = max_wt_cap >= 4 && rng.random_bool(0.45);
+                let new_d = rng.random_range(3u8..=13u8).max(d_cur.min(13));
                 let new_ad = (a_cur << 4) | new_d;
                 if wt.len() + if include_setad { 3 } else { 2 } <= max_wt_cap && wt.len() >= 1 && g.wt_loop < 0 {
                     wt.push((d_mid, 0x80));
@@ -1162,13 +1162,13 @@ pub fn mutate_genome_ex(
         }
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
-            rng.gen_range(-256..=256)
+            rng.random_range(-256..=256)
         } else {
-            rng.gen_range(-80..=80)
+            rng.random_range(-80..=80)
         };
         g.pt_init = ((g.pt_init as i32) + pw_delta).clamp(0x0200, 0x08C0) as u16;
-        if rng.gen::<f64>() < 0.65 {
-            let raw_astep = rng.gen_range(-3..=4);
+        if rng.random::<f64>() < 0.65 {
+            let raw_astep = rng.random_range(-3..=4);
             let astep = if raw_astep != 0 {
                 (raw_astep as f64 * ms_scale).round() as i32
             } else {
@@ -1183,25 +1183,25 @@ pub fn mutate_genome_ex(
                     g.pt_att_delta as i32
                 } else {
                     let pool = [-20.0, -12.0, 12.0, 20.0];
-                    let v = pool[rng.gen_range(0..4)];
+                    let v = pool[rng.random_range(0..4)];
                     let r = (v / ms_scale).round() as i32;
                     if r == 0 { if v > 0.0 { 1 } else { -1 } } else { r }
                 };
-                g.pt_att_delta = (cur_d + rng.gen_range(-att_step_lim..=att_step_lim)).clamp(-att_d_cap, att_d_cap) as i8;
+                g.pt_att_delta = (cur_d + rng.random_range(-att_step_lim..=att_step_lim)).clamp(-att_d_cap, att_d_cap) as i8;
             } else {
                 g.pt_att_delta = 0;
             }
         }
         if g.pt_lfo_speed == 0 {
-            if rng.gen::<f64>() < 0.40 {
-                g.pt_lfo_ticks = ((rng.gen_range(16..32) as f64 * ms_scale).round() as i32).clamp(4, 127) as u8;
-                g.pt_lfo_speed = ((rng.gen_range(4..16) as f64 / ms_scale).round() as i32).clamp(1, 28) as u8;
+            if rng.random::<f64>() < 0.40 {
+                g.pt_lfo_ticks = ((rng.random_range(16..32) as f64 * ms_scale).round() as i32).clamp(4, 127) as u8;
+                g.pt_lfo_speed = ((rng.random_range(4..16) as f64 / ms_scale).round() as i32).clamp(1, 28) as u8;
             }
-        } else if rng.gen::<f64>() < 0.18 {
+        } else if rng.random::<f64>() < 0.18 {
             g.pt_lfo_ticks = 0;
             g.pt_lfo_speed = 0;
         } else {
-            let raw_lstep = rng.gen_range(-6..=6);
+            let raw_lstep = rng.random_range(-6..=6);
             let lstep = if raw_lstep != 0 {
                 (raw_lstep as f64 * ms_scale).round() as i32
             } else {
@@ -1212,7 +1212,7 @@ pub fn mutate_genome_ex(
             let min_lt = ((4.0 * ms_scale).round() as i32).clamp(2, 64);
             let max_lt = ((44.0 * ms_scale).round() as i32).clamp(8, 127);
             g.pt_lfo_ticks = ((g.pt_lfo_ticks as i32) + lstep).clamp(min_lt, max_lt) as u8;
-            g.pt_lfo_speed = ((g.pt_lfo_speed as i32) + rng.gen_range(-lfo_step_lim..=lfo_step_lim)).clamp(0, lfo_s_cap) as u8;
+            g.pt_lfo_speed = ((g.pt_lfo_speed as i32) + rng.random_range(-lfo_step_lim..=lfo_step_lim)).clamp(0, lfo_s_cap) as u8;
         }
         sanitize_pulsetable(&mut g);
     } else {
@@ -1226,19 +1226,19 @@ pub fn mutate_genome_ex(
         let s_wide = [5 + shift_add, 6 + shift_add];
 
         if cur_vd == 0 {
-            g.vibdelay = ((rng.gen_range(10..20) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
-            let v_cmp = cmp_pool[rng.gen_range(0..cmp_pool.len())];
+            g.vibdelay = ((rng.random_range(10..20) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
+            let v_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
             g.vib_cmp = v_cmp;
             let sp = if v_cmp as i32 == wide_cmp {
-                s_wide[rng.gen_range(0..s_wide.len())]
+                s_wide[rng.random_range(0..s_wide.len())]
             } else {
-                s_narrow[rng.gen_range(0..s_narrow.len())]
+                s_narrow[rng.random_range(0..s_narrow.len())]
             };
             g.vib_shift = sp.min(7) as u8;
-        } else if rng.gen::<f64>() < 0.30 {
+        } else if rng.random::<f64>() < 0.30 {
             g.vibdelay = 0;
         } else {
-            let raw_vstep = rng.gen_range(-4..=4);
+            let raw_vstep = rng.random_range(-4..=4);
             let vstep = if raw_vstep != 0 {
                 (raw_vstep as f64 * ms_scale).round() as i32
             } else {
@@ -1247,12 +1247,12 @@ pub fn mutate_genome_ex(
             let min_vd = ((6.0 * ms_scale).round() as i32).clamp(2, 200);
             let max_vd = ((28.0 * ms_scale).round() as i32).clamp(8, 220);
             g.vibdelay = (cur_vd + vstep).clamp(min_vd, max_vd) as u8;
-            let v_cmp = cmp_pool[rng.gen_range(0..cmp_pool.len())];
+            let v_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
             g.vib_cmp = v_cmp;
             let sp = if v_cmp as i32 == wide_cmp {
-                s_wide[rng.gen_range(0..s_wide.len())]
+                s_wide[rng.random_range(0..s_wide.len())]
             } else {
-                s_narrow[rng.gen_range(0..s_narrow.len())]
+                s_narrow[rng.random_range(0..s_narrow.len())]
             };
             g.vib_shift = sp.min(7) as u8;
         }
@@ -1446,7 +1446,7 @@ fn run_sa_restart(
     for step_i in 0..steps_per_restart {
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
         let (cand_genome, loss) = if pop <= 1 {
-            let cand = if p_wild > 0.0 && rng.gen::<f64>() < p_wild {
+            let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
                 generate_random_genome(rng, seed_genome, multispeed, opts)
             } else {
                 mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
@@ -1475,7 +1475,7 @@ fn run_sa_restart(
         } else {
             let mut pop_cands = Vec::with_capacity(pop);
             for _ in 0..pop {
-                let cand = if p_wild > 0.0 && rng.gen::<f64>() < p_wild {
+                let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
                     generate_random_genome(rng, seed_genome, multispeed, opts)
                 } else {
                     mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
@@ -1513,7 +1513,7 @@ fn run_sa_restart(
         }
 
         let diff = ((loss - cur_loss) as f64).max(0.0);
-        if loss <= cur_loss || rng.gen::<f64>() < (-diff / (0.012 * temp)).exp() {
+        if loss <= cur_loss || rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
             cur_genome = cand_genome;
             cur_loss = loss;
         }

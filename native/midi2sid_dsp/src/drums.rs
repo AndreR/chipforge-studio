@@ -5,7 +5,7 @@ use crate::sid_model::{
 };
 use once_cell::sync::Lazy;
 use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 use realfft::{RealFftPlanner, RealToComplex};
 use std::collections::HashMap;
@@ -876,20 +876,20 @@ pub fn optimize_drum_patch(
         let max_steps = (iterations as usize).min(120);
         for _ in 0..max_steps {
             let mut tg = best_g;
-            let op = rng.gen_range(0..3);
+            let op = rng.random_range(0..3);
             if op == 0 {
-                let d = ((tg.ad & 0x0F) as i32 + rng.gen_range(-2..=2)).clamp(0, 13) as u8;
-                let s = (((tg.sr >> 4) & 0x0F) as i32 + rng.gen_range(-2..=2)).clamp(0, 10) as u8;
-                let r = ((tg.sr & 0x0F) as i32 + rng.gen_range(-2..=2)).clamp(0, 12) as u8;
+                let d = ((tg.ad & 0x0F) as i32 + rng.random_range(-2..=2)).clamp(0, 13) as u8;
+                let s = (((tg.sr >> 4) & 0x0F) as i32 + rng.random_range(-2..=2)).clamp(0, 10) as u8;
+                let r = ((tg.sr & 0x0F) as i32 + rng.random_range(-2..=2)).clamp(0, 12) as u8;
                 tg.ad = d;
                 tg.sr = (s << 4) | r;
             } else if op == 1 {
                 let n = (tg.wt_len as usize).min(8);
                 if n > 0 {
-                    let row_i = rng.gen_range(0..n);
+                    let row_i = rng.random_range(0..n);
                     if tg.wt_wave[row_i] > 0x0F && tg.wt_note[row_i] != 0x80 {
                         let nb = tg.wt_note[row_i];
-                        let delta = rng.gen_range(-4..=4);
+                        let delta = rng.random_range(-4..=4);
                         if nb > 0x80 {
                             tg.wt_note[row_i] = 0x80 | (((nb & 0x7F) as i32 + delta).clamp(6, 95) as u8);
                         } else {
@@ -898,7 +898,7 @@ pub fn optimize_drum_patch(
                     }
                 }
             } else if genome_uses_pulse(&tg) {
-                let pw_delta = rng.gen_range(-128..=128);
+                let pw_delta = rng.random_range(-128..=128);
                 tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0200, 0x08C0) as u16;
             }
             sanitize_drum_genome(&mut tg, eff_pitch, ms);

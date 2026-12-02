@@ -455,7 +455,7 @@ fn ensure_audio_thread_started() -> bool {
             return;
         };
         let config: cpal::StreamConfig = default_cfg.into();
-        let device_sr = config.sample_rate.0.max(8000);
+        let device_sr = config.sample_rate.max(8000);
         let out_ch = (config.channels as usize).max(1);
         let err_fn = |_err| {};
         let ctrl_cb = Arc::clone(&ctrl);
@@ -483,7 +483,7 @@ fn ensure_audio_thread_started() -> bool {
         let mut cached_buf_sr: u32 = 44100;
 
         let stream = match device.build_output_stream(
-            &config,
+            config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let n_frames = data.len() / out_ch;
                 if local_live.len() < n_frames {
