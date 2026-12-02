@@ -63,7 +63,7 @@ public static class Program
               gm-bank       Generate resumable pre-tuned GM instrument bank (program x reg x dur)
                             Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
                                      --effort fast|normal|thorough|exhaustive --iters 400 --restarts 1 --workers 1
-                                     --intra-threads auto|0|1 --programs all|0,24,... --regs low,mid,high --durs short,long
+                                     --max-wt-rows 1..16 --intra-threads auto|0|1 --programs all|0,24,... --regs low,mid,high --durs short,long
                                      --seed-mode best|mapped|both --coverage <csv> --resume --limit-minutes <N>
               roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
                             Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581

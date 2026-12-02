@@ -71,6 +71,9 @@ public static class GmBankCommand
         string intraMode = (ap.GetString("intra-threads", "auto")!).ToLowerInvariant();
         if (intraMode is not ("auto" or "0" or "1"))
             throw new ArgumentException($"Invalid --intra-threads '{intraMode}'. Expected auto|0|1.");
+        int? maxWtRowsOverride = ap.GetString("max-wt-rows") is not null
+            ? Math.Clamp(ap.GetInt("max-wt-rows", 16), 1, 16)
+            : null;
 
         int[] programs = ParsePrograms(ap.GetString("programs", "all")!);
         string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, RegisterSpecs.Keys, "regs");
@@ -258,16 +261,20 @@ public static class GmBankCommand
                         {
                             var searchOpts = pConfig.Options;
                             searchOpts.MaxInnerThreads = maxInnerThreads;
+                            if (maxWtRowsOverride is { } mwr)
+                                searchOpts.MaxWtRows = (byte)mwr;
                             optResult = Optimizer.OptimizeInstrumentEx(
                                 refs, samples, sc.SeedGenome, sectionFilter,
                                 (uint)iters, taskSeed, sampleRate, is6581,
                                 in searchOpts,
                                 multispeed: 1, voicesMode: 1, brightness: 0f);
                         }
-                        else if (maxInnerThreads != 0)
+                        else if (maxInnerThreads != 0 || maxWtRowsOverride is not null)
                         {
                             var searchOpts = NativeSearchOptions.CreateDefault();
                             searchOpts.MaxInnerThreads = maxInnerThreads;
+                            if (maxWtRowsOverride is { } mwr)
+                                searchOpts.MaxWtRows = (byte)mwr;
                             optResult = Optimizer.OptimizeInstrumentEx(
                                 refs, samples, sc.SeedGenome, sectionFilter,
                                 (uint)iters, taskSeed, sampleRate, is6581,
