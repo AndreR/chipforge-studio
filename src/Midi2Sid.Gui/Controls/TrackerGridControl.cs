@@ -50,6 +50,8 @@ public sealed class TrackerGridControl : Control
     private static readonly IPen StropheLinePen = new Pen(new SolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
     private static readonly IPen BookmarkLinePen = new Pen(new SolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
     private static readonly IBrush BookmarkTagBgBrush = new SolidColorBrush(Color.FromArgb(215, 16, 42, 66));
+    private static readonly IBrush ChordPillBgBrush = new SolidColorBrush(Color.Parse("#2A1F3D"));
+    private static readonly IPen ChordPillBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(140, 192, 132, 252)), 1);
     private static readonly IPen PlayBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
     private static readonly IPen SelBorderPen = new Pen(new SolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
     private static readonly IPen EditBorderPen = new Pen(new SolidColorBrush(Color.Parse("#F0B45A")), 1.4);
@@ -80,6 +82,7 @@ public sealed class TrackerGridControl : Control
     public Func<int, bool>? IsVoiceMutedProvider { get; set; }
     public Func<int, int, bool>? HasCellOverrideProvider { get; set; }
     public Func<int, string?>? BookmarkLabelProvider { get; set; }
+    public Func<int, string?>? BarChordProvider { get; set; }
 
     private bool _isDraggingSelection;
 
@@ -230,6 +233,7 @@ public sealed class TrackerGridControl : Control
             if (!isSingle && r > 0 && snap.StropheCount > 1 && snap.StropheStrideRows > 0 && (r % snap.StropheStrideRows) == 0)
                 ctx.DrawLine(StropheLinePen, new Point(GutterWidth, y), new Point(totalW, y));
 
+            double chordX = GutterWidth + 4;
             string? bmLabel = BookmarkLabelProvider?.Invoke(r);
             if (!string.IsNullOrEmpty(bmLabel))
             {
@@ -238,6 +242,20 @@ public sealed class TrackerGridControl : Control
                 var bmRect = new Rect(GutterWidth + 4, y + 1, bmFt.Width + 10, 13);
                 ctx.DrawRectangle(BookmarkTagBgBrush, null, bmRect, 3, 3);
                 ctx.DrawText(bmFt, new Point(bmRect.X + 5, bmRect.Y + 0.5));
+                chordX = bmRect.Right + 4;
+            }
+
+            if (isBar)
+            {
+                int bar = snap.BarForRow(r);
+                string? chord = BarChordProvider?.Invoke(bar);
+                if (!string.IsNullOrWhiteSpace(chord))
+                {
+                    var chFt = GetCachedText(chord, Color.Parse("#C084FC"), true, 9.0, mono: false);
+                    var chRect = new Rect(chordX, y + 2, chFt.Width + 10, 14);
+                    ctx.DrawRectangle(ChordPillBgBrush, ChordPillBorderPen, chRect, 7, 7);
+                    ctx.DrawText(chFt, new Point(chRect.X + 5, chRect.Y + 0.5));
+                }
             }
         }
 

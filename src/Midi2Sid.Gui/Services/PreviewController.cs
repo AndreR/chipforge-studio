@@ -497,6 +497,27 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
+    public async Task ExportStemsAsync(string outputDir)
+    {
+        if (!_session.HasActiveSong || IsExporting) return;
+        IsExporting = true;
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            var files = await Task.Run(() =>
+                PreviewAudioService.ExportSidStems(opts, outputDir, msg => Dispatcher.UIThread.Post(() => _log.Append(msg))));
+            _log.Append($"Stem-Export abgeschlossen: {files.Count} WAV-Dateien in '{outputDir}'.");
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR exporting stems: {ex.Message}");
+        }
+        finally
+        {
+            IsExporting = false;
+        }
+    }
+
     public string SuggestedExportName(string ext)
     {
         string baseName = _session.HasMidi ? Path.GetFileNameWithoutExtension(_session.InputPath) : "preview";

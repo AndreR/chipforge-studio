@@ -549,6 +549,32 @@ public sealed class TrackerBookmark
     public TrackerBookmark Clone() => new() { Row = Row, Label = Label };
 }
 
+public sealed class ChordTrackEntry
+{
+    public int Bar { get; set; } = 1;
+    public string Symbol { get; set; } = "";
+
+    public ChordTrackEntry Clone() => new() { Bar = Bar, Symbol = Symbol };
+}
+
+public sealed class SubtuneEntry
+{
+    public string Name { get; set; } = "Main";
+    public StandaloneSongSpec? StandaloneSong { get; set; }
+    public List<TrackerCellOverride> TrackerOverrides { get; set; } = [];
+    public List<TrackerBookmark> Bookmarks { get; set; } = [];
+    public List<ChordTrackEntry> Chords { get; set; } = [];
+
+    public SubtuneEntry Clone() => new()
+    {
+        Name = Name,
+        StandaloneSong = StandaloneSong?.Clone(),
+        TrackerOverrides = TrackerOverrides.Select(o => o.Clone()).ToList(),
+        Bookmarks = Bookmarks.Select(b => b.Clone()).ToList(),
+        Chords = Chords.Select(c => c.Clone()).ToList(),
+    };
+}
+
 public sealed class ArrangementProject
 {
     public int Version { get; set; } = 1;
@@ -559,6 +585,8 @@ public sealed class ArrangementProject
     public List<StrophePlanEntry>? StrophePlan { get; set; }
     public List<TrackerCellOverride>? TrackerOverrides { get; set; }
     public List<TrackerBookmark>? TrackerBookmarks { get; set; }
+    public List<ChordTrackEntry>? ChordTrack { get; set; }
+    public List<SubtuneEntry>? Subtunes { get; set; }
     public StandaloneSongSpec? StandaloneSong { get; set; }
 }
 

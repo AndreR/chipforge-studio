@@ -282,6 +282,12 @@ public sealed class TrackerSnapshotTests
             var reg = snap.GetVoiceRegisterSummaryAt(0, 4);
             Assert.True(reg.GateOn);
             Assert.Equal("E-4", reg.NoteText);
+
+            // Verify multi-chip profile registry foundation
+            Assert.True(SoundChipRegistry.Mos8580.IsEmulationImplemented);
+            Assert.Equal(9, SoundChipRegistry.Mos8580.MaxChannels);
+            Assert.Equal(5, SoundChipRegistry.Nes2A03.ChannelsPerChip);
+            Assert.NotNull(SoundChipRegistry.FindById("ym2612"));
         }
         finally
         {

@@ -121,8 +121,64 @@ public sealed partial class ProjectSession : ObservableObject
     public List<StrophePlanEntry> StrophePlan { get; private set; } = [];
     public List<TrackerCellOverride> TrackerOverrides { get; private set; } = [];
     public List<TrackerBookmark> TrackerBookmarks { get; private set; } = [];
+    public List<ChordTrackEntry> ChordTrack { get; private set; } = [];
+    public List<SubtuneEntry> Subtunes { get; private set; } = [new SubtuneEntry { Name = "00 Main" }];
+    public int ActiveSubtuneIndex { get; private set; }
     public StandaloneSongSpec? StandaloneSong { get; private set; }
     public bool BypassTrackerEdits { get; set; }
+
+    public void SwitchSubtune(int targetIndex)
+    {
+        if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
+        int clamped = Math.Clamp(targetIndex, 0, Subtunes.Count - 1);
+        if (clamped == ActiveSubtuneIndex) return;
+
+        // Save current state into active subtune
+        SaveCurrentToActiveSubtune();
+        ActiveSubtuneIndex = clamped;
+        var next = Subtunes[clamped];
+        StandaloneSong = next.StandaloneSong?.Clone() ?? StandaloneSong;
+        TrackerOverrides = next.TrackerOverrides.Select(o => o.Clone()).ToList();
+        TrackerBookmarks = next.Bookmarks.Select(b => b.Clone()).ToList();
+        ChordTrack = next.Chords.Select(c => c.Clone()).ToList();
+        BypassTrackerEdits = false;
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
+        OptionsChanged?.Invoke();
+    }
+
+    public int AddNewSubtune(string? name = null)
+    {
+        if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
+        SaveCurrentToActiveSubtune();
+        int idx = Subtunes.Count;
+        string label = string.IsNullOrWhiteSpace(name) ? $"{idx:D2} Subtune {idx + 1}" : $"{idx:D2} {name.Trim()}";
+        Subtunes.Add(new SubtuneEntry
+        {
+            Name = label,
+            StandaloneSong = new StandaloneSongSpec
+            {
+                Bpm = StandaloneSong?.Bpm ?? 120.0,
+                Bars = 8,
+                TsNum = StandaloneSong?.TsNum ?? 4,
+                TsDen = StandaloneSong?.TsDen ?? 4,
+                RowsPerBeat = 4,
+            },
+        });
+        SwitchSubtune(idx);
+        return idx;
+    }
+
+    public void SaveCurrentToActiveSubtune()
+    {
+        if (ActiveSubtuneIndex < 0 || ActiveSubtuneIndex >= Subtunes.Count) return;
+        var cur = Subtunes[ActiveSubtuneIndex];
+        cur.StandaloneSong = StandaloneSong?.Clone();
+        cur.TrackerOverrides = TrackerOverrides.Select(o => o.Clone()).ToList();
+        cur.Bookmarks = TrackerBookmarks.Select(b => b.Clone()).ToList();
+        cur.Chords = ChordTrack.Select(c => c.Clone()).ToList();
+    }
 
     public void NotifyTrackerOverridesChanged() => OptionsChanged?.Invoke();
 
@@ -554,6 +610,11 @@ public sealed partial class ProjectSession : ObservableObject
         }
         TrackerOverrides = proj.TrackerOverrides?.Select(o => o.Clone()).ToList() ?? [];
         TrackerBookmarks = proj.TrackerBookmarks?.Select(b => b.Clone()).ToList() ?? [];
+        ChordTrack = proj.ChordTrack?.Select(c => c.Clone()).ToList() ?? [];
+        Subtunes = proj.Subtunes is { Count: > 0 }
+            ? proj.Subtunes.Select(s => s.Clone()).ToList()
+            : [new SubtuneEntry { Name = "00 Main" }];
+        ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
         if (proj.StandaloneSong is not null)
         {
@@ -577,6 +638,8 @@ public sealed partial class ProjectSession : ObservableObject
             StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
             TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
             TrackerBookmarks = TrackerBookmarks.Count > 0 ? TrackerBookmarks.Select(b => b.Clone()).ToList() : null,
+            ChordTrack = ChordTrack.Count > 0 ? ChordTrack.Select(c => c.Clone()).ToList() : null,
+            Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
         };
         ArrangementProjectSerializer.Save(path, proj);

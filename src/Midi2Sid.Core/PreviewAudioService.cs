@@ -1106,6 +1106,47 @@ public static unsafe class PreviewAudioService
     public static bool ExportWav(string path) =>
         !string.IsNullOrWhiteSpace(path) && NativeDsp.midi2sid_audio_export_wav(path) != 0;
 
+    /// <summary>
+    /// Exports isolated WAV stems for each active SID voice (SID1_V1.wav .. SID3_V3.wav)
+    /// plus a full Master.wav mix into <paramref name="outputDir"/>.
+    /// </summary>
+    public static List<string> ExportSidStems(ConversionOptions opts, string outputDir, Action<string>? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(opts);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDir);
+        Directory.CreateDirectory(outputDir);
+
+        int numSids = Math.Clamp(opts.NumSids, 1, 3);
+        int totalVoices = numSids * 3;
+        var exported = new List<string>();
+
+        for (int v = 0; v < totalVoices; v++)
+        {
+            var (frames, _) = LoadSidPreview(opts, new HashSet<int> { v });
+            if (frames == 0) continue;
+            string stemName = $"SID{(v / 3) + 1}_V{(v % 3) + 1}.wav";
+            string stemPath = Path.Combine(outputDir, stemName);
+            if (ExportWav(stemPath))
+            {
+                exported.Add(stemPath);
+                log?.Invoke($"  Stem exportiert: {stemName}");
+            }
+        }
+
+        // Restore full master mix and export Master.wav
+        var (masterFrames, _) = LoadSidPreview(opts, activeVoices: null);
+        if (masterFrames > 0)
+        {
+            string masterPath = Path.Combine(outputDir, "Master.wav");
+            if (ExportWav(masterPath))
+            {
+                exported.Add(masterPath);
+                log?.Invoke("  Master exportiert: Master.wav");
+            }
+        }
+        return exported;
+    }
+
     public static void AuditionGmNote(int gmProg, int pitch = 60, string? sf2Path = null, bool isPerc = false)
     {
         var note = new NativeMidiPreviewNote

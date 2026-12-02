@@ -173,6 +173,7 @@
               <MenuItem Header="{l:T OpenOutputFolder}" IsEnabled="{Binding Conversion.CanOpenFolder}" Click="OnOpenFolderClick" />
               <Separator />
               <MenuItem Header="{l:T ExportWav}" IsEnabled="{Binding Session.HasActiveSong}" Click="OnExportWavClick" />
+              <MenuItem Header="{l:T ExportStems}" IsEnabled="{Binding Session.HasActiveSong}" Click="OnExportStemsClick" />
               <MenuItem Header="{l:T ExportMp4}" IsEnabled="{Binding Session.HasActiveSong}" Click="OnExportMp4Click" />
             </MenuFlyout>
           </Button.Flyout>

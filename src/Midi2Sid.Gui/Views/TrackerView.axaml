@@ -60,6 +60,14 @@
     <Style Selector="Button.cmdItem:pointerover">
       <Setter Property="Background" Value="#1D2638" />
     </Style>
+    <Style Selector="Ellipse.beatLed">
+      <Setter Property="Width" Value="6" />
+      <Setter Property="Height" Value="6" />
+      <Setter Property="Fill" Value="#364663" />
+    </Style>
+    <Style Selector="Ellipse.beatLed.pulse">
+      <Setter Property="Fill" Value="#F0B45A" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="12,8,12,8" RowSpacing="6">
@@ -72,6 +80,13 @@
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="+ Neu" Click="OnNewStandaloneSongClick"
                   ToolTip.Tip="Neuen leeren SID-Song auf der grünen Wiese erstellen (ohne MIDI)" />
+          <ComboBox Width="102" MinHeight="22" Padding="6,1" FontSize="10.5"
+                    ItemsSource="{Binding Tracker.SubtuneNames}"
+                    SelectedIndex="{Binding Tracker.SelectedSubtuneIndex}"
+                    ToolTip.Tip="Aktives Subtune wählen" />
+          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+                  Content="+ Sub" Click="OnAddSubtuneClick"
+                  ToolTip.Tip="Neues Subtune im selben Projekt anlegen" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content=".sng öffnen" Click="OnImportSngClick"
                   ToolTip.Tip="Bestehende GoatTracker-2 / GTUltra .sng-Datei direkt öffnen" />
@@ -152,6 +167,14 @@
                         Content="Drums"
                         IsChecked="{Binding Tracker.ShowDrumSequencer}"
                         ToolTip.Tip="FL-Studio-Style 16-Step C64 Drum-Sequencer ein-/ausblenden" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        IsChecked="{Binding Tracker.MetronomeEnabled}"
+                        ToolTip.Tip="Metronom-Klick auf den Beats während der Wiedergabe">
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <Ellipse Classes="beatLed" Classes.pulse="{Binding Tracker.IsBeatPulseActive}" VerticalAlignment="Center" />
+              <TextBlock Text="Metro" VerticalAlignment="Center" />
+            </StackPanel>
+          </ToggleButton>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -655,6 +678,29 @@
                   <MenuItem Header="Outro / Coda" Tag="Outro" Click="OnAddBookmarkClick" />
                   <Separator />
                   <MenuItem Header="Marker an dieser Zeile entfernen" Click="OnRemoveBookmarkAtCursorClick" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
+
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
+                    Content="+ Akkord ▾"
+                    Foreground="#C084FC"
+                    ToolTip.Tip="Akkord-Symbol am aktuellen Takt setzen oder auf V1–V3 schreiben">
+              <Button.Flyout>
+                <MenuFlyout Placement="TopEdgeAlignedRight">
+                  <MenuItem Header="Dm" Tag="Dm" Click="OnSetChordClick" />
+                  <MenuItem Header="C" Tag="C" Click="OnSetChordClick" />
+                  <MenuItem Header="Bb" Tag="Bb" Click="OnSetChordClick" />
+                  <MenuItem Header="A" Tag="A" Click="OnSetChordClick" />
+                  <MenuItem Header="Am" Tag="Am" Click="OnSetChordClick" />
+                  <MenuItem Header="F" Tag="F" Click="OnSetChordClick" />
+                  <MenuItem Header="G" Tag="G" Click="OnSetChordClick" />
+                  <MenuItem Header="Em" Tag="Em" Click="OnSetChordClick" />
+                  <MenuItem Header="D" Tag="D" Click="OnSetChordClick" />
+                  <MenuItem Header="A7" Tag="A7" Click="OnSetChordClick" />
+                  <Separator />
+                  <MenuItem Header="Akkord auf V1–V3 schreiben" Click="OnApplyChordTriadClick" />
+                  <MenuItem Header="Akkord entfernen" Click="OnRemoveChordClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>

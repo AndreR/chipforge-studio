@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using Midi2Sid.Gui.ViewModels;
 
@@ -100,5 +102,18 @@ public partial class HeaderBar : UserControl
     private async void OnExportPrgClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportPrgAsync();
     private void OnOpenFolderClick(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenOutputFolder();
     private async void OnExportWavClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportWavAsync();
+    private async void OnExportStemsClick(object? sender, RoutedEventArgs e)
+    {
+        var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+        if (storage is null) return;
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Zielordner für SID-Stems (WAV) wählen",
+            AllowMultiple = false,
+        });
+        var folderPath = folders.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        await Vm.Preview.ExportStemsAsync(folderPath);
+    }
     private async void OnExportMp4Click(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportMp4Async();
 }

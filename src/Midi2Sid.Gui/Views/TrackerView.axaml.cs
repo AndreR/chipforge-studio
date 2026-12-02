@@ -152,6 +152,7 @@ public partial class TrackerView : UserControl
             TrackerGrid.IsVoiceMutedProvider = ch => _vm.Tracker.IsVoiceMuted(ch);
             TrackerGrid.HasCellOverrideProvider = (ch, row) => _vm.Tracker.HasCellOverride(ch, row);
             TrackerGrid.BookmarkLabelProvider = row => _vm.Tracker.GetBookmarkLabelAtRow(row);
+            TrackerGrid.BarChordProvider = bar => _vm.Tracker.GetChordAtBar(bar);
             _vm.Tracker.VisualsChanged += RefreshControls;
             _vm.Preview.Tick += OnPreviewTick;
             RefreshControls();
@@ -217,6 +218,7 @@ public partial class TrackerView : UserControl
         if (snap is null || snap.TotalRows <= 0) return;
 
         int playRow = snap.RowForTime(_vm.Preview.PositionSec);
+        trk.OnPlaybackRowChanged(playRow);
         if (playRow == _lastPlayRow) return;
         _lastPlayRow = playRow;
 
@@ -276,6 +278,13 @@ public partial class TrackerView : UserControl
     {
         if (_vm is null) return;
         await _vm.Tracker.CreateNewStandaloneSongAsync();
+        TrackerGrid.Focus();
+    }
+
+    private async void OnAddSubtuneClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        await _vm.Tracker.AddNewSubtuneAsync();
         TrackerGrid.Focus();
     }
 
@@ -510,6 +519,27 @@ public partial class TrackerView : UserControl
             _vm.Tracker.RemoveBookmarkAtRow(_vm.Tracker.SelectedRow);
             TrackerGrid.Focus();
         }
+    }
+
+    private void OnSetChordClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is MenuItem { Tag: string sym })
+        {
+            _vm.Tracker.SetChordAtCurrentBar(sym);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnApplyChordTriadClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.ApplyChordTrackTriadAtCursor();
+        TrackerGrid.Focus();
+    }
+
+    private void OnRemoveChordClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.SetChordAtCurrentBar("");
+        TrackerGrid.Focus();
     }
 
     private void OnJumpBookmarkClick(object? sender, RoutedEventArgs e)
