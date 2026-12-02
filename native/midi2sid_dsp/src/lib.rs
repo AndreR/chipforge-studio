@@ -73,6 +73,47 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_preview(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_load_sid_preview_voices(
+    notes: *const SidPreviewNote,
+    voice_indices: *const u8,
+    num_notes: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+) -> usize {
+    if notes.is_null() || num_notes == 0 {
+        return audio_player::load_pcm_buffer(Vec::new(), sample_rate.max(22050));
+    }
+    let slice = slice::from_raw_parts(notes, num_notes);
+    let v_slice = if voice_indices.is_null() {
+        &[]
+    } else {
+        slice::from_raw_parts(voice_indices, num_notes)
+    };
+    let sr = sample_rate.max(22050);
+    let (pcm, voices) =
+        audio_player::render_sid_preview_pcm_with_voices(slice, v_slice, sr, is_6581 != 0, multispeed);
+    audio_player::load_pcm_buffer_with_voices(pcm, voices, sr)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_audio_get_voice_scope(
+    voice_idx: u32,
+    out_scope: *mut f32,
+    scope_len: usize,
+) -> u8 {
+    if out_scope.is_null() || scope_len == 0 {
+        return 0;
+    }
+    let dst = slice::from_raw_parts_mut(out_scope, scope_len);
+    if audio_player::get_voice_scope(voice_idx as usize, dst) {
+        1
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn midi2sid_audio_live_note_on(
     note: *const SidPreviewNote,
     is_6581: u8,
@@ -1210,6 +1251,13 @@ mod tests {
         let sid_pcm = render_sid_preview_pcm(&sid_notes, 44100, false, 1);
         assert!(sid_pcm.len() > 20000);
         assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
+
+        let (v_pcm, voices) = audio_player::render_sid_preview_pcm_with_voices(&sid_notes, &[2], 44100, false, 1);
+        assert_eq!(v_pcm.len(), sid_pcm.len());
+        assert_eq!(voices.len(), audio_player::MAX_SCOPE_VOICES);
+        assert!(voices[0].is_empty(), "unused voice 0 should not allocate");
+        assert!(!voices[2].is_empty(), "active voice 2 should have real samples");
+        assert!(voices[2].iter().any(|&s| s.abs() > 500), "voice 2 should contain audible waveform");
     }
 
     fn genome_to_hex(g: &SidGenome) -> String {

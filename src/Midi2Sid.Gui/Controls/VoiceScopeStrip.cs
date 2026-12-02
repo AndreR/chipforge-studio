@@ -178,30 +178,59 @@ public partial class VoiceScopeStrip : WidgetBase
         for (int v = 0; v < _voices; v++)
         {
             bool muted = _muted?.Contains(v) == true;
-            if (best[v] is not { } ev)
+            var ev = best[v];
+            if (isSidMode)
+            {
+                var realSamples = new float[SampleCount];
+                if (PreviewAudioService.TryGetVoiceScope(v, realSamples))
+                {
+                    float peak = 0f;
+                    for (int i = 0; i < realSamples.Length; i++)
+                    {
+                        float a = MathF.Abs(realSamples[i]);
+                        if (a > peak) peak = a;
+                    }
+                    bool hasAudio = peak > 0.008f;
+                    bool sounding = ev is not null && currentSec <= ev.EndSec;
+                    if (!hasAudio && ev is null)
+                    {
+                        states[v] = new VoiceState(null, "---", "", 0, muted, false);
+                    }
+                    else
+                    {
+                        string noteLbl = ev is not null ? FormatTrackerNote(ev.Pitch) : "---";
+                        string tag = ev is not null ? FormatSidInstTag(ev) : "SID";
+                        float led = Math.Clamp(peak * 1.4f, 0f, 1f);
+                        states[v] = new VoiceState(hasAudio ? realSamples : null, noteLbl, tag, led, muted, sounding || hasAudio);
+                    }
+                    continue;
+                }
+            }
+
+            if (ev is null)
             {
                 states[v] = new VoiceState(null, "---", "", 0, muted, false);
                 continue;
             }
             double dt = currentSec - ev.StartSec;
             double amp = Math.Min(1, dt / 0.010) * (1 - 0.25 * Math.Min(1, dt / 0.25));
-            bool sounding = currentSec <= ev.EndSec;
-            if (!sounding) amp *= Math.Max(0, 1 - (currentSec - ev.EndSec) / ReleaseSec);
+            bool isSounding = currentSec <= ev.EndSec;
+            if (!isSounding) amp *= Math.Max(0, 1 - (currentSec - ev.EndSec) / ReleaseSec);
             double cycles = Math.Clamp(1 + (ev.Pitch - 36) * 7.0 / 48.0, 1, 8);
             var samples = new float[SampleCount];
-            string tag;
+            string wtag;
             if (isSidMode)
             {
                 Synthesize(samples, ev.WaveMask, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
-                tag = FormatWave(ev.WaveMask);
+                wtag = FormatSidInstTag(ev);
             }
             else
             {
                 bool isDrum = (ev.WaveMask & 0x80) != 0;
                 SynthesizeMidi(samples, ev.Prog, isDrum, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
-                tag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
+                wtag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
             }
-            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), tag, (float)amp, muted, sounding);
+            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), wtag, (float)amp, muted, isSounding);
         }
         _voiceStates = states;
         InvalidateVisual();
@@ -424,16 +453,32 @@ public partial class VoiceScopeStrip : WidgetBase
             }
             if (st.Samples is not null)
             {
-                var wft = GetText(st.Wave ?? "", label, fs * 0.9, mono: true);
-                if (right - wft.Width > fr.X + 14 + nameFt.Width + 4)
-                {
-                    context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
-                    right -= wft.Width + 5;
-                }
                 var noteFt = GetText(st.Note ?? "", c.Muted ? label : text, fs, mono: true, bold: true);
                 double nx = fr.X + 14 + nameFt.Width + 5;
+                double tagLeft = nx + noteFt.Width + 5;
                 if (nx + noteFt.Width <= right)
                     context.DrawText(noteFt, new Point(nx, ty));
+
+                string rawTag = st.Wave ?? "";
+                if (rawTag.Length > 0 && right > tagLeft + 14)
+                {
+                    double maxW = right - tagLeft;
+                    var wft = GetText(rawTag, label, fs * 0.88, mono: true);
+                    if (wft.Width > maxW)
+                    {
+                        // Trim gracefully to fit narrow cells (e.g. "#05 Timp…" or "#05")
+                        int keep = rawTag.Length - 1;
+                        while (keep >= 3)
+                        {
+                            string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
+                            wft = GetText(cand, label, fs * 0.88, mono: true);
+                            if (wft.Width <= maxW) break;
+                            keep--;
+                        }
+                    }
+                    if (wft.Width <= maxW)
+                        context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                }
             }
         }
         {
@@ -473,6 +518,16 @@ public partial class VoiceScopeStrip : WidgetBase
             list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted));
         }
         return list.ToArray();
+    }
+
+    private static string FormatSidInstTag(PreviewNoteEvent ev)
+    {
+        if (ev.SidInstId > 0)
+        {
+            string name = (ev.SidInstName ?? "").Trim();
+            return name.Length > 0 ? $"#{ev.SidInstId:D2} {name}" : $"#{ev.SidInstId:D2}";
+        }
+        return FormatWave(ev.WaveMask);
     }
 
     private readonly Dictionary<Color, IBrush> _brushes = new();

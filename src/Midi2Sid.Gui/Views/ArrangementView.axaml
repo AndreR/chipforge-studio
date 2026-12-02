@@ -133,7 +133,7 @@
           <Border Classes="cardHeader" Padding="0">
             <ToggleButton Classes="expanderToggle"
                           IsChecked="{Binding Arrangement.ShowMidiTracks}">
-              <DockPanel>
+              <DockPanel Background="Transparent">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                   <TextBlock Classes="mono" FontSize="12" Foreground="{DynamicResource AccentBrush}" Text="▾" IsVisible="{Binding Arrangement.ShowMidiTracks}" />
                   <TextBlock Classes="mono" FontSize="12" Foreground="{DynamicResource AccentBrush}" Text="▸" IsVisible="{Binding !Arrangement.ShowMidiTracks}" />

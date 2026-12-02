@@ -376,4 +376,30 @@ public sealed class AdvancedArrangementTests
         Assert.All(plan, sp =>
             Assert.Contains(sp.AccompanimentSlots, sl => sl.SourceTrackIndex == 1 && !sl.Muted && sl.ProgramOverride == 74));
     }
+
+    [Fact]
+    public void StrophePlan_UnmatchedAccompanimentRole_IsSilencedInsteadOfFallingThrough()
+    {
+        // Synthetic bass (Trk 99) exists in input, but Strophe 1 has no bass slot at all (only percussion).
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0,  R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 99, R0 = 0,  R1 = 32, Pitch = 50, Prog = 42, Vel = 80, Dyn = 0.75, Prio = 6,  PrefCh = 2, IsAccompaniment = true }
+        };
+        var plan = new List<StrophePlanEntry>
+        {
+            new()
+            {
+                StropheIndex = 1,
+                LeadMuted = true,
+                AccompanimentSlots = [new() { RoleId = "percussion", Muted = false }]
+            }
+        };
+
+        var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 32, forcedStrophes: 1, strophePlan: plan);
+
+        Assert.DoesNotContain(res, e => e.Trk == 99);
+        Assert.Contains(res, e => GmPrograms.AllPercProgs.Contains(e.Prog));
+    }
 }
