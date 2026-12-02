@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -99,7 +100,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.PlayFromCursorRequested += async () =>
         {
             if (_vm is not null)
-                await _vm.Tracker.PlayFromCursorAsync();
+                await RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
         };
 
         TrackerGrid.RowSeekRequested += row =>
@@ -115,13 +116,13 @@ public partial class TrackerView : UserControl
         TrackerGrid.VoiceMuteToggled += async ch =>
         {
             if (_vm is not null)
-                await _vm.Tracker.ToggleVoiceMuteAsync(ch);
+                await RunSafeAsync(() => _vm.Tracker.ToggleVoiceMuteAsync(ch), "VoiceMute");
         };
 
         TrackerGrid.VoiceSoloToggled += async ch =>
         {
             if (_vm is not null)
-                await _vm.Tracker.SoloVoiceAsync(ch);
+                await RunSafeAsync(() => _vm.Tracker.SoloVoiceAsync(ch), "VoiceSolo");
         };
 
         OrderMatrix.OrderCellClicked += (ch, entry) =>
@@ -275,67 +276,91 @@ public partial class TrackerView : UserControl
         }
     }
 
+    private async Task RunSafeAsync(Func<Task> action, string context)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            _vm?.Log.Append($"ERROR ({context}): {ex.Message}");
+        }
+    }
+
     private async void OnRenderSnapshotClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null)
-            await _vm.Tracker.EnsureSnapshotAsync();
+            await RunSafeAsync(() => _vm.Tracker.EnsureSnapshotAsync(), "RenderSnapshot");
     }
 
     private async void OnNewStandaloneSongClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        await _vm.Tracker.CreateNewStandaloneSongAsync();
-        TrackerGrid.Focus();
+        await RunSafeAsync(async () =>
+        {
+            await _vm.Tracker.CreateNewStandaloneSongAsync();
+            TrackerGrid.Focus();
+        }, "NewStandaloneSong");
     }
 
     private async void OnAddSubtuneClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        await _vm.Tracker.AddNewSubtuneAsync();
-        TrackerGrid.Focus();
+        await RunSafeAsync(async () =>
+        {
+            await _vm.Tracker.AddNewSubtuneAsync();
+            TrackerGrid.Focus();
+        }, "AddSubtune");
     }
 
     private async void OnSongTemplateClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not MenuItem { Tag: string tpl }) return;
-        await _vm.Tracker.ApplySongTemplateAsync(tpl);
-        TrackerGrid.Focus();
+        await RunSafeAsync(async () =>
+        {
+            await _vm.Tracker.ApplySongTemplateAsync(tpl);
+            TrackerGrid.Focus();
+        }, "ApplyTemplate");
     }
 
     private async void OnRestoreAutoSaveClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        if (_vm.Session.TryRestoreAutoSave())
+        await RunSafeAsync(async () =>
         {
-            if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
-                await _vm.Preview.SetSourceAsync(true, triggerRender: false);
-            await _vm.Preview.RenderAndLoadAsync(0, false);
-            _vm.Tracker.RefreshFromPreview();
-            _vm.Log.Append("Auto-Save-Projekt wiederhergestellt.");
-        }
-        else
-        {
-            _vm.Log.Append("Kein Auto-Save gefunden.");
-        }
-        TrackerGrid.Focus();
+            if (_vm.Session.TryRestoreAutoSave())
+            {
+                if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
+                    await _vm.Preview.SetSourceAsync(true, triggerRender: false);
+                await _vm.Preview.RenderAndLoadAsync(0, false);
+                _vm.Tracker.RefreshFromPreview();
+                _vm.Log.Append("Auto-Save-Projekt wiederhergestellt.");
+            }
+            else
+            {
+                _vm.Log.Append("Kein Auto-Save gefunden.");
+            }
+            TrackerGrid.Focus();
+        }, "RestoreAutoSave");
     }
 
     private async void OnBpmDownClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null)
-            await _vm.Tracker.AdjustStandaloneBpmAsync(-5.0);
+            await RunSafeAsync(() => _vm.Tracker.AdjustStandaloneBpmAsync(-5.0), "BpmDown");
     }
 
     private async void OnBpmUpClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null)
-            await _vm.Tracker.AdjustStandaloneBpmAsync(+5.0);
+            await RunSafeAsync(() => _vm.Tracker.AdjustStandaloneBpmAsync(+5.0), "BpmUp");
     }
 
     private async void OnAddBarsClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null)
-            await _vm.Tracker.AddStandaloneBarsAsync(4);
+            await RunSafeAsync(() => _vm.Tracker.AddStandaloneBarsAsync(4), "AddBars");
     }
 
     private async void OnCycleMeterClick(object? sender, RoutedEventArgs e)
@@ -347,13 +372,13 @@ public partial class TrackerView : UserControl
             (3, 4) => (6, 8),
             _ => (4, 4),
         };
-        await _vm.Tracker.SetStandaloneMeterAsync(n, d);
+        await RunSafeAsync(() => _vm.Tracker.SetStandaloneMeterAsync(n, d), "CycleMeter");
     }
 
     private async void OnImportSngClick(object? sender, RoutedEventArgs e)
-        => await ImportSngInteractiveAsync();
+        => await RunSafeAsync(ImportSngInteractiveAsync, "ImportSng");
 
-    private async System.Threading.Tasks.Task ImportSngInteractiveAsync()
+    private async Task ImportSngInteractiveAsync()
     {
         if (_vm is null) return;
         var top = TopLevel.GetTopLevel(this);
@@ -371,22 +396,15 @@ public partial class TrackerView : UserControl
         var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
         if (!string.IsNullOrWhiteSpace(path))
         {
-            try
-            {
-                await _vm.Tracker.ImportSngFileAsync(path);
-                TrackerGrid.Focus();
-            }
-            catch (Exception ex)
-            {
-                _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
-            }
+            await _vm.Tracker.ImportSngFileAsync(path);
+            TrackerGrid.Focus();
         }
     }
 
     private async void OnPlayFromCursorClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null)
-            await _vm.Tracker.PlayFromCursorAsync();
+            await RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
     }
 
     private void OnFxPresetClick(object? sender, RoutedEventArgs e)
@@ -466,46 +484,52 @@ public partial class TrackerView : UserControl
     private async void OnExportBankClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var top = TopLevel.GetTopLevel(this);
-        if (top is null) return;
-        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        await RunSafeAsync(async () =>
         {
-            Title = "SID-Instrumenten-Bank exportieren",
-            DefaultExtension = "m2s-bank.json",
-            SuggestedFileName = "sid_favorites.m2s-bank.json",
-            FileTypeChoices = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
-        });
-        var path = file?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            _vm.Tracker.ExportInstrumentBank(path);
-            _vm.Log.Append($"Instrumenten-Bank gespeichert: {path}");
-        }
+            var top = TopLevel.GetTopLevel(this);
+            if (top is null) return;
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "SID-Instrumenten-Bank exportieren",
+                DefaultExtension = "m2s-bank.json",
+                SuggestedFileName = "sid_favorites.m2s-bank.json",
+                FileTypeChoices = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+            });
+            var path = file?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                _vm.Tracker.ExportInstrumentBank(path);
+                _vm.Log.Append($"Instrumenten-Bank gespeichert: {path}");
+            }
+        }, "ExportBank");
     }
 
     private async void OnImportBankClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var top = TopLevel.GetTopLevel(this);
-        if (top is null) return;
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        await RunSafeAsync(async () =>
         {
-            Title = "SID-Instrumenten-Bank importieren",
-            AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
-        });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            int count = _vm.Tracker.ImportInstrumentBank(path);
-            _vm.Log.Append($"{count} Instrument(e) aus Bank importiert.");
-        }
+            var top = TopLevel.GetTopLevel(this);
+            if (top is null) return;
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "SID-Instrumenten-Bank importieren",
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+            });
+            var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                int count = _vm.Tracker.ImportInstrumentBank(path);
+                _vm.Log.Append($"{count} Instrument(e) aus Bank importiert.");
+            }
+        }, "ImportBank");
     }
 
     private async void OnStreamU64Click(object? sender, RoutedEventArgs e)
-        => await StreamU64InteractiveAsync();
+        => await RunSafeAsync(StreamU64InteractiveAsync, "StreamU64");
 
-    private async System.Threading.Tasks.Task StreamU64InteractiveAsync()
+    private async Task StreamU64InteractiveAsync()
     {
         if (_vm is null) return;
         string msg = await _vm.Tracker.StreamCurrentToUltimate64Async();
@@ -513,9 +537,9 @@ public partial class TrackerView : UserControl
     }
 
     private async void OnExportMidiClick(object? sender, RoutedEventArgs e)
-        => await ExportMidiInteractiveAsync();
+        => await RunSafeAsync(ExportMidiInteractiveAsync, "ExportMidi");
 
-    private async System.Threading.Tasks.Task ExportMidiInteractiveAsync()
+    private async Task ExportMidiInteractiveAsync()
     {
         if (_vm is null || !_vm.Tracker.HasSnapshot) return;
         var top = TopLevel.GetTopLevel(this);
@@ -741,22 +765,22 @@ public partial class TrackerView : UserControl
         }
         else if (e.Key == Key.Enter)
         {
+            e.Handled = true;
             if (_vm.Tracker.FilteredCommands.Count > 0)
             {
                 string id = _vm.Tracker.FilteredCommands[0].Id;
-                await ExecutePaletteCommandAsync(id);
+                await RunSafeAsync(() => ExecutePaletteCommandAsync(id), "CommandPalette");
             }
-            e.Handled = true;
         }
     }
 
     private async void OnCommandPaletteItemClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
-            await ExecutePaletteCommandAsync(id);
+            await RunSafeAsync(() => ExecutePaletteCommandAsync(id), "CommandPalette");
     }
 
-    private async System.Threading.Tasks.Task ExecutePaletteCommandAsync(string id)
+    private async Task ExecutePaletteCommandAsync(string id)
     {
         if (_vm is null) return;
         _vm.Tracker.CloseCommandPalette();

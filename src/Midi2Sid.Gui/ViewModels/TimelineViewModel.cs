@@ -381,10 +381,28 @@ public sealed partial class TimelineViewModel : ObservableObject
     partial void OnShowGt2PatternsChanged(bool value) => Rebuild();
     partial void OnIsPianoRollEditModeChanged(bool value) => DataChanged?.Invoke();
 
+    private TrackerCellOverride UpsertTrackerOverride(int ch, int row)
+    {
+        var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
+        if (ov is null)
+        {
+            ov = new TrackerCellOverride { Channel = ch, Row = row };
+            _session.TrackerOverrides.Add(ov);
+        }
+        return ov;
+    }
+
+    private void CommitTrackerOverrideEdit(bool triggerPreviewRender = true)
+    {
+        _session.NotifyTrackerOverridesChanged();
+        if (triggerPreviewRender && _session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
     public void DrawNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
     {
         var snap = PreviewAudioService.LastTrackerSnapshot;
-        if (snap is null || snap.TotalRows <= 0) return;
+        if (snap is null || snap.TotalRows <= 0 || snap.TotalVoices <= 0) return;
         int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(timeSec);
         byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (midiPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
@@ -394,48 +412,34 @@ public sealed partial class TimelineViewModel : ObservableObject
         for (int r = row; r >= 0; r--)
             if (col[r].Inst > 0) { instId = col[r].Inst; break; }
 
-        var existing = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
-        if (existing is null)
-        {
-            existing = new TrackerCellOverride { Channel = ch, Row = row };
-            _session.TrackerOverrides.Add(existing);
-        }
+        var existing = UpsertTrackerOverride(ch, row);
         existing.Note = gt2Note;
         existing.Inst = instId;
 
         if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
 
-        _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        CommitTrackerOverrideEdit();
     }
 
     public void DeleteNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
     {
         var snap = PreviewAudioService.LastTrackerSnapshot;
-        if (snap is null || snap.TotalRows <= 0) return;
+        if (snap is null || snap.TotalRows <= 0 || snap.TotalVoices <= 0) return;
         int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(timeSec);
 
-        var existing = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
-        if (existing is null)
-        {
-            existing = new TrackerCellOverride { Channel = ch, Row = row };
-            _session.TrackerOverrides.Add(existing);
-        }
+        var existing = UpsertTrackerOverride(ch, row);
         existing.Note = Gt2Constants.NoteRest;
         existing.Inst = 0;
 
-        _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        CommitTrackerOverrideEdit();
     }
 
     public void ResizeNoteInPianoRoll(int voiceIdx, double startSec, double newEndSec)
     {
         var snap = PreviewAudioService.LastTrackerSnapshot;
-        if (snap is null || snap.TotalRows <= 0) return;
+        if (snap is null || snap.TotalRows <= 0 || snap.TotalVoices <= 0) return;
         int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
         int startRow = snap.RowForTime(startSec);
         int endRow = Math.Clamp(snap.RowForTime(newEndSec), startRow + 1, snap.TotalRows - 1);
@@ -446,48 +450,31 @@ public sealed partial class TimelineViewModel : ObservableObject
         {
             if (col[r].Note == Gt2Constants.NoteKeyOff)
             {
-                var clr = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == r);
-                if (clr is null)
-                {
-                    clr = new TrackerCellOverride { Channel = ch, Row = r };
-                    _session.TrackerOverrides.Add(clr);
-                }
+                var clr = UpsertTrackerOverride(ch, r);
                 clr.Note = Gt2Constants.NoteRest;
             }
         }
 
         // Place Gate-Off (===) at endRow if no new note starts there
-        if (col[endRow].Note == Gt2Constants.NoteRest || col[endRow].Note == Gt2Constants.NoteKeyOff)
+        if (col[endRow].Note is Gt2Constants.NoteRest or Gt2Constants.NoteKeyOff)
         {
-            var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == endRow);
-            if (ov is null)
-            {
-                ov = new TrackerCellOverride { Channel = ch, Row = endRow };
-                _session.TrackerOverrides.Add(ov);
-            }
+            var ov = UpsertTrackerOverride(ch, endRow);
             ov.Note = Gt2Constants.NoteKeyOff;
             ov.Inst = 0;
         }
 
-        _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        CommitTrackerOverrideEdit();
     }
 
     public void MoveNotePitchInPianoRoll(int voiceIdx, double startSec, int oldPitch, int newPitch)
     {
         var snap = PreviewAudioService.LastTrackerSnapshot;
-        if (snap is null || snap.TotalRows <= 0) return;
+        if (snap is null || snap.TotalRows <= 0 || snap.TotalVoices <= 0) return;
         int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(startSec);
         byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (newPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
 
-        var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
-        if (ov is null)
-        {
-            ov = new TrackerCellOverride { Channel = ch, Row = row };
-            _session.TrackerOverrides.Add(ov);
-        }
+        var ov = UpsertTrackerOverride(ch, row);
         ov.Note = gt2Note;
 
         byte instId = snap.ChannelRows[ch][row].Inst;
@@ -495,9 +482,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, newPitch, _session.Is6581, _session.Multispeed, 0.22f);
 
-        _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        CommitTrackerOverrideEdit();
     }
 
     public void ApplyAutomationPoint(double timeSec, double normalized01)
@@ -509,12 +494,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         ch = Math.Clamp(ch, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(timeSec);
 
-        var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
-        if (ov is null)
-        {
-            ov = new TrackerCellOverride { Channel = ch, Row = row };
-            _session.TrackerOverrides.Add(ov);
-        }
+        var ov = UpsertTrackerOverride(ch, row);
 
         if (AutomationMode == 0)
         {
@@ -538,7 +518,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         }
 
         TrackerCellOverride.ApplyTo(snap.ChannelRows, [ov]);
-        _session.NotifyTrackerOverridesChanged();
+        CommitTrackerOverrideEdit(triggerPreviewRender: false);
         DataChanged?.Invoke();
     }
 

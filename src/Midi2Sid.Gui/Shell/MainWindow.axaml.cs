@@ -30,10 +30,8 @@ public partial class MainWindow : Window
         Opened += (_, _) => _vm.Preview.Start();
         Closing += (_, _) =>
         {
-            _vm.Conversion.Cancel();
-            _vm.Preview.Shutdown();
             CaptureWindowBounds();
-            _vm.SaveSettings();
+            _vm.Shutdown();
         };
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Midi2Sid.Gui.Services;
 
@@ -49,6 +50,7 @@ public sealed class MidiInputService : IDisposable
 
     private readonly MidiInProc _callback; // pinned delegate instance for winmm
     private IntPtr _handle;
+    private int _disposed;
 
     public MidiInputService()
     {
@@ -58,7 +60,7 @@ public sealed class MidiInputService : IDisposable
     public event Action<int, int>? NoteOn;
     public event Action<int>? NoteOff;
 
-    public bool IsOpen => _handle != IntPtr.Zero;
+    public bool IsOpen => Interlocked.CompareExchange(ref _handle, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero;
 
     public static List<string> ListDeviceNames()
     {
@@ -87,16 +89,17 @@ public sealed class MidiInputService : IDisposable
     public bool Open(int deviceIndex)
     {
         Close();
+        if (Interlocked.CompareExchange(ref _disposed, 0, 0) != 0)
+            return false;
         if (!OperatingSystem.IsWindows() || deviceIndex < 0)
             return false;
         try
         {
-            if (midiInOpen(out _handle, (uint)deviceIndex, _callback, IntPtr.Zero, CallbackFunction) != 0)
-            {
-                _handle = IntPtr.Zero;
+            if (midiInOpen(out IntPtr handle, (uint)deviceIndex, _callback, IntPtr.Zero, CallbackFunction) != 0)
                 return false;
-            }
-            if (midiInStart(_handle) != 0)
+
+            Interlocked.Exchange(ref _handle, handle);
+            if (Interlocked.CompareExchange(ref _disposed, 0, 0) != 0 || midiInStart(handle) != 0)
             {
                 Close();
                 return false;
@@ -105,27 +108,24 @@ public sealed class MidiInputService : IDisposable
         }
         catch
         {
-            _handle = IntPtr.Zero;
+            Close();
             return false;
         }
     }
 
     public void Close()
     {
-        if (_handle == IntPtr.Zero) return;
+        IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        if (handle == IntPtr.Zero) return;
         try
         {
-            midiInStop(_handle);
-            midiInReset(_handle);
-            midiInClose(_handle);
+            midiInStop(handle);
+            midiInReset(handle);
+            midiInClose(handle);
         }
         catch
         {
             // Ignore shutdown driver errors
-        }
-        finally
-        {
-            _handle = IntPtr.Zero;
         }
     }
 
@@ -160,14 +160,27 @@ public sealed class MidiInputService : IDisposable
 
     private void OnMidiInMessage(IntPtr hMidiIn, uint wMsg, IntPtr dwInstance, uint dwParam1, uint dwParam2)
     {
+        if (Interlocked.CompareExchange(ref _disposed, 0, 0) != 0) return;
         if (wMsg != MimData) return;
         if (!TryDecodeShortMessage(dwParam1, out bool isNoteOn, out int pitch, out int vel))
             return;
-        if (isNoteOn)
-            NoteOn?.Invoke(pitch, vel);
-        else
-            NoteOff?.Invoke(pitch);
+        try
+        {
+            if (isNoteOn)
+                NoteOn?.Invoke(pitch, vel);
+            else
+                NoteOff?.Invoke(pitch);
+        }
+        catch
+        {
+            // Never allow subscriber exceptions to escape onto the unmanaged WinMM callback thread
+        }
     }
 
-    public void Dispose() => Close();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        Close();
+    }
 }
