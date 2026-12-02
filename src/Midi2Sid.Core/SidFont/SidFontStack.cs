@@ -1,0 +1,383 @@
+using System.Globalization;
+
+namespace Midi2Sid.Core.SidFont;
+
+public sealed record SidFontResolvedCell(
+    SidFontEntry Entry,
+    SidFontCell Cell,
+    SidFontFile SourcePack);
+
+public sealed record SidFontTierSelection(
+    SidFontTier Tier,
+    SidFontTier BaselineTier,
+    float DeltaLoss);
+
+/// <summary>
+/// Multi-pack <c>.sidfont</c> stack supporting parallel loading, overlay precedence,
+/// <c>user_locked</c> protection, Mix &amp; Match assembly, and resource-aware Pareto tier selection.
+/// </summary>
+public sealed class SidFontStack
+{
+    private readonly List<SidFontFile> _packs = [];
+    private readonly bool _respectUserLock;
+    private readonly Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)> _byId = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmProgram = [];
+    private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmPercNote = [];
+
+    public IReadOnlyList<SidFontFile> Packs => _packs;
+
+    public SidFontStack(IEnumerable<SidFontFile>? packs = null, bool respectUserLock = true)
+    {
+        _respectUserLock = respectUserLock;
+        if (packs is not null)
+        {
+            foreach (var p in packs)
+                _packs.Add(p);
+            RebuildIndexes();
+        }
+    }
+
+    /// <summary>
+    /// Loads multiple <c>.sidfont</c> archives in parallel while preserving the base-to-overlay priority order.
+    /// </summary>
+    public static SidFontStack LoadParallel(IEnumerable<string> paths, bool respectUserLock = true)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        string[] pathArray = paths.ToArray();
+        var loaded = new SidFontFile[pathArray.Length];
+
+        Parallel.For(0, pathArray.Length, i =>
+        {
+            loaded[i] = SidFontArchive.Load(pathArray[i]);
+        });
+
+        return new SidFontStack(loaded, respectUserLock);
+    }
+
+    /// <summary>
+    /// Asynchronously loads multiple <c>.sidfont</c> archives in parallel while preserving base-to-overlay priority order.
+    /// </summary>
+    public static async Task<SidFontStack> LoadParallelAsync(
+        IEnumerable<string> paths,
+        bool respectUserLock = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        string[] pathArray = paths.ToArray();
+        var tasks = new Task<SidFontFile>[pathArray.Length];
+        for (int i = 0; i < pathArray.Length; i++)
+        {
+            string p = pathArray[i];
+            tasks[i] = Task.Run(() => SidFontArchive.Load(p), cancellationToken);
+        }
+
+        SidFontFile[] loaded = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return new SidFontStack(loaded, respectUserLock);
+    }
+
+    public void AddPack(SidFontFile pack)
+    {
+        ArgumentNullException.ThrowIfNull(pack);
+        _packs.Add(pack);
+        RebuildIndexes();
+    }
+
+    public void RebuildIndexes()
+    {
+        _byId.Clear();
+        _byGmProgram.Clear();
+        _byGmPercNote.Clear();
+
+        foreach (var pack in _packs)
+        {
+            foreach (var entry in pack.Bank.Entries)
+            {
+                if (_byId.TryGetValue(entry.Id, out var existingById) && _respectUserLock && existingById.Entry.UserLocked && !entry.UserLocked)
+                    continue;
+                _byId[entry.Id] = (entry, pack);
+
+                if (entry.GmProgram is { } prog)
+                {
+                    if (!(_byGmProgram.TryGetValue(prog, out var existingProg) && _respectUserLock && existingProg.Entry.UserLocked && !entry.UserLocked))
+                        _byGmProgram[prog] = (entry, pack);
+                }
+
+                if (entry.GmPercNote is { } perc)
+                {
+                    if (!(_byGmPercNote.TryGetValue(perc, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
+                        _byGmPercNote[perc] = (entry, pack);
+                }
+            }
+        }
+    }
+
+    public (SidFontEntry Entry, SidFontFile Pack)? ResolveById(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return _byId.TryGetValue(id, out var hit) ? hit : null;
+    }
+
+    public SidFontResolvedCell? ResolveGmProgram(
+        int prog,
+        string reg,
+        string dur,
+        string vel = "mid",
+        string art = "retrigger")
+    {
+        if (!_byGmProgram.TryGetValue(prog, out var hit))
+            return null;
+
+        var cell = SelectBestCell(hit.Entry.Cells, reg, dur, vel, art);
+        return cell is null ? null : new SidFontResolvedCell(hit.Entry, cell, hit.Pack);
+    }
+
+    public SidFontResolvedCell? ResolveGmPercussion(
+        int note,
+        string vel = "mid",
+        string art = "retrigger")
+    {
+        if (!_byGmPercNote.TryGetValue(note, out var hit))
+            return null;
+
+        var cell = SelectBestCell(hit.Entry.Cells, "any", "short", vel, art);
+        return cell is null ? null : new SidFontResolvedCell(hit.Entry, cell, hit.Pack);
+    }
+
+    public IReadOnlyList<SidFontEntry> GetAllEntries() =>
+        _byId.Values.Select(v => v.Entry).ToList();
+
+    public IReadOnlyDictionary<string, IReadOnlyList<SidFontEntry>> GetEntriesByCategory()
+    {
+        var grouped = new Dictionary<string, List<SidFontEntry>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (entry, _) in _byId.Values)
+        {
+            string cat = string.IsNullOrWhiteSpace(entry.Category) ? SidFontCategories.User : entry.Category;
+            if (!grouped.TryGetValue(cat, out var list))
+            {
+                list = [];
+                grouped[cat] = list;
+            }
+            list.Add(entry);
+        }
+
+        var result = new Dictionary<string, IReadOnlyList<SidFontEntry>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (cat, list) in grouped)
+        {
+            list.Sort((a, b) => string.Compare(a.Id, b.Id, StringComparison.Ordinal));
+            result[cat] = list;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Selects the lowest-loss Pareto tier within <paramref name="cell"/> that satisfies the caller's
+    /// voice, chip profile, filter availability, and wavetable row budget, and computes <see cref="SidFontTierSelection.DeltaLoss"/>
+    /// relative to the cheapest feasible baseline tier.
+    /// </summary>
+    public static SidFontTierSelection? SelectBestTier(
+        SidFontCell cell,
+        int availableVoices,
+        string[] availableChips,
+        bool filterAllowed,
+        int maxWtRows)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        ArgumentNullException.ThrowIfNull(availableChips);
+
+        if (availableVoices <= 0 || availableChips.Length == 0 || cell.Tiers.Count == 0)
+            return null;
+
+        var feasible = new List<SidFontTier>();
+        foreach (var tier in cell.Tiers)
+        {
+            int voices = Math.Max(1, tier.Voices);
+            if (voices > availableVoices)
+                continue;
+            if (tier.NeedsFilter && !filterAllowed)
+                continue;
+            int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
+            if (wtRows > maxWtRows)
+                continue;
+            if (!AreChipsAvailable(tier.Chips, availableChips))
+                continue;
+
+            feasible.Add(tier);
+        }
+
+        if (feasible.Count == 0)
+            return null;
+
+        // Baseline: cheapest feasible tier (fewest chips, fewest voices, no filter, fewest WT rows, lowest loss).
+        SidFontTier baseline = feasible
+            .OrderBy(t => Math.Max(1, t.Chips.Count))
+            .ThenBy(t => Math.Max(1, t.Voices))
+            .ThenBy(t => t.NeedsFilter ? 1 : 0)
+            .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
+            .ThenBy(t => SidFontTierKinds.GetOrderRank(t.Kind))
+            .ThenBy(t => t.Loss)
+            .First();
+
+        // Best quality: lowest loss among feasible tiers (tie-break by lower cost).
+        SidFontTier best = feasible
+            .OrderBy(t => t.Loss)
+            .ThenBy(t => Math.Max(1, t.Voices))
+            .ThenBy(t => Math.Max(1, t.Chips.Count))
+            .ThenBy(t => t.NeedsFilter ? 1 : 0)
+            .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
+            .First();
+
+        float deltaLoss = Math.Max(0f, baseline.Loss - best.Loss);
+        return new SidFontTierSelection(best, baseline, deltaLoss);
+    }
+
+    /// <summary>
+    /// Combines arbitrary entries from loaded packs (by entry ID, taking active resolved pack or explicit source)
+    /// into a standalone Mix &amp; Match <see cref="SidFontFile"/> with compacted <c>visuals.bin</c> indices.
+    /// </summary>
+    public SidFontFile BuildMixAndMatch(
+        SidFontManifest manifest,
+        IEnumerable<string> entryIds)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(entryIds);
+
+        var picks = new List<(SidFontFile SourcePack, SidFontEntry Entry)>();
+        foreach (string id in entryIds)
+        {
+            if (_byId.TryGetValue(id, out var hit))
+                picks.Add((hit.Pack, hit.Entry));
+        }
+        return BuildMixAndMatch(manifest, picks);
+    }
+
+    public static SidFontFile BuildMixAndMatch(
+        SidFontManifest manifest,
+        IEnumerable<(SidFontFile SourcePack, SidFontEntry Entry)> selections)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(selections);
+
+        var entries = new List<SidFontEntry>();
+        var visuals = new List<SidFontVisualRecord>();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (pack, entry) in selections)
+        {
+            if (!seenIds.Add(entry.Id))
+                continue;
+            entries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, pack.Visuals, visuals));
+        }
+
+        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        return new SidFontFile
+        {
+            Manifest = manifest with
+            {
+                FormatVersion = 1,
+                CreatedUtc = string.IsNullOrWhiteSpace(manifest.CreatedUtc) ? nowUtc : manifest.CreatedUtc,
+                UpdatedUtc = nowUtc,
+                Coverage = SidFontArchive.ComputeCoverage(entries),
+            },
+            Bank = new SidFontBank { Entries = entries },
+            Visuals = visuals,
+        };
+    }
+
+    private static SidFontCell? SelectBestCell(
+        IReadOnlyList<SidFontCell> cells,
+        string reg,
+        string dur,
+        string vel,
+        string art)
+    {
+        if (cells.Count == 0)
+            return null;
+
+        string targetReg = string.IsNullOrWhiteSpace(reg) ? "mid" : reg.ToLowerInvariant();
+        string targetDur = string.IsNullOrWhiteSpace(dur) ? "any" : dur.ToLowerInvariant();
+        string targetVel = string.IsNullOrWhiteSpace(vel) ? "mid" : vel.ToLowerInvariant();
+        string targetArt = string.IsNullOrWhiteSpace(art) ? "retrigger" : art.ToLowerInvariant();
+
+        SidFontCell? best = null;
+        int bestScore = int.MaxValue;
+
+        for (int i = 0; i < cells.Count; i++)
+        {
+            var c = cells[i];
+            int score = 0;
+
+            string cReg = c.Register.ToLowerInvariant();
+            if (cReg == targetReg) score += 0;
+            else if (cReg == "mid") score += 20;
+            else if (cReg == "any") score += 30;
+            else score += 80;
+
+            string cDur = c.Duration.ToLowerInvariant();
+            if (cDur == targetDur) score += 0;
+            else if (cDur == "any") score += 15;
+            else if (cDur == "long") score += 40;
+            else score += 50;
+
+            string cVel = c.VelocityBand.ToLowerInvariant();
+            if (cVel == targetVel) score += 0;
+            else if (cVel == "mid") score += 10;
+            else score += 40;
+
+            string cArt = c.Articulation.ToLowerInvariant();
+            if (cArt == targetArt) score += 0;
+            else if (cArt == "retrigger") score += 5;
+            else score += 30;
+
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = c;
+            }
+        }
+
+        return best;
+    }
+
+    private static bool AreChipsAvailable(IReadOnlyList<string> requiredChips, string[] availableChips)
+    {
+        if (requiredChips.Count == 0)
+            return availableChips.Length > 0;
+        if (requiredChips.Count > availableChips.Length)
+            return false;
+
+        Span<bool> used = availableChips.Length <= 16
+            ? stackalloc bool[availableChips.Length]
+            : new bool[availableChips.Length];
+
+        for (int i = 0; i < requiredChips.Count; i++)
+        {
+            string req = requiredChips[i];
+            bool matched = false;
+            for (int j = 0; j < availableChips.Length; j++)
+            {
+                if (!used[j] && string.Equals(availableChips[j], req, StringComparison.OrdinalIgnoreCase))
+                {
+                    used[j] = true;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched)
+                return false;
+        }
+        return true;
+    }
+
+    private static int EstimateWtRows(SidFontTier tier)
+    {
+        int max = 0;
+        foreach (var layer in tier.Layers)
+        {
+            if (layer.Genome is { WtRows: { Count: > 0 } rows })
+                max = Math.Max(max, rows.Count);
+            else if (!string.IsNullOrWhiteSpace(layer.GenomeHex))
+                max = Math.Max(max, layer.ResolveGenome().WtLen);
+        }
+        return max;
+    }
+}

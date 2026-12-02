@@ -25,6 +25,8 @@ public static class Program
                 "bench-p2" => BenchP2Command.Run(rest),
                 "gm-bank" => GmBankCommand.Run(rest),
                 "roundtrip" => RoundtripCommand.Run(rest),
+                "sidfont-build" => SidFontBuildCommand.Run(rest),
+                "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
                 _ => UnknownCommand(cmd),
             };
         }
@@ -67,6 +69,12 @@ public static class Program
                                      --seed-mode best|mapped|both --coverage <csv> --resume --limit-minutes <N>
               roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
                             Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
+              sidfont-build Build resumable .sidfont v1 archive (manifest, Pareto-pruned bank, visuals.bin)
+                            Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4
+                                     --effort fast|normal|thorough|exhaustive --programs all|none|0,24,... --drums all|none|35..81
+                                     --cross-sid --compact --author <str> --name <str> --resume --limit-minutes <N>
+              sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
+                            Usage: sidfont-info <file.sidfont>
             """);
     }
 }

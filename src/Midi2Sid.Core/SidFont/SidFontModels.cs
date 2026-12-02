@@ -1,0 +1,529 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Midi2Sid.Core.Autotune;
+
+namespace Midi2Sid.Core.SidFont;
+
+/// <summary>
+/// Shared JSON serialization options for <c>.sidfont</c> v1 archives (<c>manifest.json</c> and <c>bank.json</c>).
+/// </summary>
+public static class SidFontJson
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    public static readonly JsonSerializerOptions CompactOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+}
+
+/// <summary>
+/// Canonical tier kinds ordered from lowest to highest resource cost.
+/// </summary>
+public static class SidFontTierKinds
+{
+    public const string Minimal = "minimal";
+    public const string Compact = "compact";
+    public const string Dry1v = "dry_1v";
+    public const string Filtered1v = "filtered_1v";
+    public const string SameChip2v = "same_chip_2v";
+    public const string SameChip3v = "same_chip_3v";
+    public const string CrossSid2v = "cross_sid_2v";
+    public const string CrossSid3v = "cross_sid_3v";
+
+    public static int GetOrderRank(string? kind) => kind switch
+    {
+        Minimal => 0,
+        Compact => 1,
+        Dry1v => 2,
+        Filtered1v => 3,
+        SameChip2v => 4,
+        SameChip3v => 5,
+        CrossSid2v => 6,
+        CrossSid3v => 7,
+        _ => 99,
+    };
+}
+
+/// <summary>
+/// Standard General MIDI Level 1 categories, melodic names (0..127), and percussion names (35..81).
+/// </summary>
+public static class SidFontCategories
+{
+    public const string Drums = "Drums";
+    public const string C64Classics = "C64 Classics";
+    public const string User = "User";
+
+    private static readonly string[] GmFamilyCategories =
+    [
+        "Piano",           // 0..7
+        "Chromatic Perc",  // 8..15
+        "Organ",           // 16..23
+        "Guitar",          // 24..31
+        "Bass",            // 32..39
+        "Strings",         // 40..47
+        "Ensemble",        // 48..55
+        "Brass",           // 56..63
+        "Reed",            // 64..71
+        "Pipe",            // 72..79
+        "Synth Lead",      // 80..87
+        "Synth Pad",       // 88..95
+        "Synth Effects",   // 96..103
+        "Ethnic",          // 104..111
+        "Percussive",      // 112..119
+        "Sound Effects",   // 120..127
+    ];
+
+    public static string ForGmProgram(int prog)
+    {
+        if (prog < 0 || prog > 127)
+            return User;
+        return GmFamilyCategories[prog / 8];
+    }
+
+    public static IReadOnlyList<string> AllCategories { get; } =
+    [
+        .. GmFamilyCategories,
+        Drums,
+        C64Classics,
+        User,
+    ];
+}
+
+/// <summary>
+/// General MIDI Level 1 melodic program names (0..127) and standard GM percussion note names (35..81).
+/// </summary>
+public static class SidFontGmCatalog
+{
+    public const int MinPercNote = 35;
+    public const int MaxPercNote = 81;
+
+    public static readonly string[] MelodicNames =
+    [
+        "Acoustic Grand Piano", "Bright Acoustic Piano", "Electric Grand Piano", "Honky-tonk Piano",
+        "Electric Piano 1", "Electric Piano 2", "Harpsichord", "Clavi",
+        "Celesta", "Glockenspiel", "Music Box", "Vibraphone",
+        "Marimba", "Xylophone", "Tubular Bells", "Dulcimer",
+        "Drawbar Organ", "Percussive Organ", "Rock Organ", "Church Organ",
+        "Reed Organ", "Accordion", "Harmonica", "Tango Accordion",
+        "Acoustic Guitar (nylon)", "Acoustic Guitar (steel)", "Electric Guitar (jazz)", "Electric Guitar (clean)",
+        "Electric Guitar (muted)", "Overdriven Guitar", "Distortion Guitar", "Guitar harmonics",
+        "Acoustic Bass", "Electric Bass (finger)", "Electric Bass (pick)", "Fretless Bass",
+        "Slap Bass 1", "Slap Bass 2", "Synth Bass 1", "Synth Bass 2",
+        "Violin", "Viola", "Cello", "Contrabass",
+        "Tremolo Strings", "Pizzicato Strings", "Orchestral Harp", "Timpani",
+        "String Ensemble 1", "String Ensemble 2", "SynthStrings 1", "SynthStrings 2",
+        "Choir Aahs", "Voice Oohs", "Synth Voice", "Orchestra Hit",
+        "Trumpet", "Trombone", "Tuba", "Muted Trumpet",
+        "French Horn", "Brass Section", "SynthBrass 1", "SynthBrass 2",
+        "Soprano Sax", "Alto Sax", "Tenor Sax", "Baritone Sax",
+        "Oboe", "English Horn", "Bassoon", "Clarinet",
+        "Piccolo", "Flute", "Recorder", "Pan Flute",
+        "Blown Bottle", "Shakuhachi", "Whistle", "Ocarina",
+        "Lead 1 (square)", "Lead 2 (sawtooth)", "Lead 3 (calliope)", "Lead 4 (chiff)",
+        "Lead 5 (charang)", "Lead 6 (voice)", "Lead 7 (fifths)", "Lead 8 (bass + lead)",
+        "Pad 1 (new age)", "Pad 2 (warm)", "Pad 3 (polysynth)", "Pad 4 (choir)",
+        "Pad 5 (bowed)", "Pad 6 (metallic)", "Pad 7 (halo)", "Pad 8 (sweep)",
+        "FX 1 (rain)", "FX 2 (soundtrack)", "FX 3 (crystal)", "FX 4 (atmosphere)",
+        "FX 5 (brightness)", "FX 6 (goblins)", "FX 7 (echoes)", "FX 8 (sci-fi)",
+        "Sitar", "Banjo", "Shamisen", "Koto",
+        "Kalimba", "Bag pipe", "Fiddle", "Shanai",
+        "Tinkle Bell", "Agogo", "Steel Drums", "Woodblock",
+        "Taiko Drum", "Melodic Tom", "Synth Drum", "Reverse Cymbal",
+        "Guitar Fret Noise", "Breath Noise", "Seashore", "Bird Tweet",
+        "Telephone Ring", "Helicopter", "Applause", "Gunshot"
+    ];
+
+    public static readonly string[] PercussionNames =
+    [
+        "Acoustic Bass Drum", // 35
+        "Bass Drum 1",        // 36
+        "Side Stick",         // 37
+        "Acoustic Snare",     // 38
+        "Hand Clap",          // 39
+        "Electric Snare",     // 40
+        "Low Floor Tom",      // 41
+        "Closed Hi-Hat",      // 42
+        "High Floor Tom",     // 43
+        "Pedal Hi-Hat",       // 44
+        "Low Tom",            // 45
+        "Open Hi-Hat",        // 46
+        "Low-Mid Tom",        // 47
+        "Hi-Mid Tom",         // 48
+        "Crash Cymbal 1",     // 49
+        "High Tom",           // 50
+        "Ride Cymbal 1",      // 51
+        "Chinese Cymbal",     // 52
+        "Ride Bell",          // 53
+        "Tambourine",         // 54
+        "Splash Cymbal",      // 55
+        "Cowbell",            // 56
+        "Crash Cymbal 2",     // 57
+        "Vibraslap",          // 58
+        "Ride Cymbal 2",      // 59
+        "Hi Bongo",           // 60
+        "Low Bongo",          // 61
+        "Mute Hi Conga",      // 62
+        "Open Hi Conga",      // 63
+        "Low Conga",          // 64
+        "High Timbale",       // 65
+        "Low Timbale",        // 66
+        "High Agogo",         // 67
+        "Low Agogo",          // 68
+        "Cabasa",             // 69
+        "Maracas",            // 70
+        "Short Whistle",      // 71
+        "Long Whistle",       // 72
+        "Short Guiro",        // 73
+        "Long Guiro",         // 74
+        "Claves",             // 75
+        "Hi Wood Block",      // 76
+        "Low Wood Block",     // 77
+        "Mute Cuica",         // 78
+        "Open Cuica",         // 79
+        "Mute Triangle",      // 80
+        "Open Triangle",      // 81
+    ];
+
+    public static string GetMelodicName(int program) =>
+        program >= 0 && program < MelodicNames.Length ? MelodicNames[program] : $"Prog {program}";
+
+    public static string GetPercussionName(int note) =>
+        note >= MinPercNote && note <= MaxPercNote ? PercussionNames[note - MinPercNote] : $"Perc {note}";
+}
+
+public sealed record SidFontEngineInfo
+{
+    public int DspVersion { get; init; } = 1;
+    public string LossVersion { get; init; } = "v8.2";
+    public string Effort { get; init; } = "normal";
+    public uint SampleRate { get; init; } = 48000;
+    public bool AaDecimation { get; init; } = true;
+}
+
+public sealed record SidFontSourceSf2Info
+{
+    public string FileName { get; init; } = "";
+    public long SizeBytes { get; init; }
+
+    [JsonPropertyName("sha256_1mb")]
+    public string Sha2561mb { get; init; } = "";
+}
+
+public sealed record SidFontCoverageInfo
+{
+    public int MelodicEntries { get; init; }
+    public int PercussionEntries { get; init; }
+    public int CustomEntries { get; init; }
+
+    [JsonPropertyName("median_loss_1v")]
+    public float? MedianLoss1v { get; init; }
+
+    public float? MedianLossBest { get; init; }
+}
+
+public sealed record SidFontManifest
+{
+    public int FormatVersion { get; init; } = 1;
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Author { get; init; } = "Midi2Sid";
+    public string Version { get; init; } = "1.0.0";
+    public string? Description { get; init; }
+    public string? License { get; init; }
+    public string CreatedUtc { get; init; } = "";
+    public string UpdatedUtc { get; init; } = "";
+    public int Multispeed { get; init; } = 1;
+    public string PrimaryChip { get; init; } = "8580";
+    public List<List<string>> SupportedChipProfiles { get; init; } = [];
+    public SidFontEngineInfo? Engine { get; init; }
+    public SidFontSourceSf2Info? SourceSf2 { get; init; }
+    public SidFontCoverageInfo? Coverage { get; init; }
+}
+
+public sealed record SidFontBank
+{
+    public List<SidFontEntry> Entries { get; init; } = [];
+}
+
+public sealed record SidFontEntry
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Category { get; init; } = "";
+    public List<string>? Tags { get; init; }
+    public int? GmProgram { get; init; }
+    public int? GmPercNote { get; init; }
+    public bool UserLocked { get; init; }
+    public string VelocityMode { get; init; } = "cutoff_and_sustain";
+    public string? PreviewPattern { get; init; }
+    public List<string>? SimilarIds { get; init; }
+    public List<SidFontCell> Cells { get; init; } = [];
+}
+
+public sealed record SidFontCell
+{
+    public string Register { get; init; } = "mid";
+    public string Duration { get; init; } = "any";
+    public string VelocityBand { get; init; } = "mid";
+    public string Articulation { get; init; } = "retrigger";
+    public float LoudnessDb { get; init; }
+    public int? VisualId { get; init; }
+    public List<SidFontTier> Tiers { get; init; } = [];
+}
+
+public sealed record SidFontLossBreakdown
+{
+    public float Erb { get; init; }
+    public float Env { get; init; }
+    public float Vib { get; init; }
+    public float Chroma { get; init; }
+    public float Click { get; init; }
+}
+
+public sealed record SidFontTableCost
+{
+    public int WtRows { get; init; }
+    public int PtRows { get; init; }
+    public int FtRows { get; init; }
+}
+
+public sealed record SidFontTier
+{
+    public string Kind { get; init; } = SidFontTierKinds.Dry1v;
+    public int Voices { get; init; } = 1;
+    public List<string> Chips { get; init; } = ["8580"];
+    public bool NeedsFilter { get; init; }
+    public float Loss { get; init; }
+    public SidFontLossBreakdown? LossBreakdown { get; init; }
+    public SidFontTableCost? TableCost { get; init; }
+    public List<SidFontLayer> Layers { get; init; } = [];
+}
+
+public sealed record SidFontWtRow(byte Wave, byte Note);
+
+public sealed record SidFontGenomeData
+{
+    public byte Ad { get; init; }
+    public byte Sr { get; init; }
+    public byte GateTimer { get; init; } = Gt2Constants.DefaultGateTimer;
+    public byte FirstWave { get; init; } = Gt2Constants.FirstWaveTestGate;
+    public byte RoleCh { get; init; }
+    public byte HasVib { get; init; }
+    public byte VibDelay { get; init; }
+    public byte VibCmp { get; init; }
+    public byte VibShift { get; init; }
+    public sbyte WtLoop { get; init; } = -1;
+    public List<SidFontWtRow> WtRows { get; init; } = [];
+    public ushort PtInit { get; init; } = 0x0800;
+    public byte PtAttTicks { get; init; }
+    public sbyte PtAttDelta { get; init; }
+    public byte PtLfoTicks { get; init; }
+    public byte PtLfoSpeed { get; init; }
+    public float RingModRatio { get; init; } = 1.498f;
+    public float MaxGateSec { get; init; } = -1.0f;
+    public int DurRows { get; init; } = -1;
+
+    public static unsafe SidFontGenomeData FromNative(in NativeSidGenome g)
+    {
+        int wtCount = Math.Clamp((int)g.WtLen, 0, 16);
+        var rows = new List<SidFontWtRow>(wtCount);
+        for (int i = 0; i < wtCount; i++)
+            rows.Add(new SidFontWtRow(g.WtWave[i], g.WtNote[i]));
+
+        return new SidFontGenomeData
+        {
+            Ad = g.Ad,
+            Sr = g.Sr,
+            GateTimer = g.GateTimer,
+            FirstWave = g.FirstWave,
+            RoleCh = g.RoleCh,
+            HasVib = g.HasVib,
+            VibDelay = g.VibDelay,
+            VibCmp = g.VibCmp,
+            VibShift = g.VibShift,
+            WtLoop = g.WtLoop,
+            WtRows = rows,
+            PtInit = g.PtInit,
+            PtAttTicks = g.PtAttTicks,
+            PtAttDelta = g.PtAttDelta,
+            PtLfoTicks = g.PtLfoTicks,
+            PtLfoSpeed = g.PtLfoSpeed,
+            RingModRatio = g.RingModRatio,
+            MaxGateSec = g.MaxGateSec,
+            DurRows = g.DurRows,
+        };
+    }
+
+    public unsafe NativeSidGenome ToNative()
+    {
+        int count = Math.Clamp(WtRows.Count, 0, 16);
+        var g = new NativeSidGenome
+        {
+            Ad = Ad,
+            Sr = Sr,
+            GateTimer = GateTimer,
+            FirstWave = FirstWave,
+            RoleCh = RoleCh,
+            HasVib = HasVib,
+            VibDelay = VibDelay,
+            VibCmp = VibCmp,
+            VibShift = VibShift,
+            WtLen = (byte)count,
+            WtLoop = WtLoop,
+            PtInit = PtInit,
+            PtAttTicks = PtAttTicks,
+            PtAttDelta = PtAttDelta,
+            PtLfoTicks = PtLfoTicks,
+            PtLfoSpeed = PtLfoSpeed,
+            RingModRatio = RingModRatio,
+            MaxGateSec = MaxGateSec,
+            DurRows = DurRows,
+        };
+        for (int i = 0; i < count; i++)
+        {
+            g.WtWave[i] = WtRows[i].Wave;
+            g.WtNote[i] = WtRows[i].Note;
+        }
+        return g;
+    }
+}
+
+public sealed record SidFontFilterData
+{
+    public byte Enabled { get; init; }
+    public byte Mode { get; init; }
+    public byte Cutoff { get; init; }
+    public byte Res { get; init; }
+    public byte VoiceMask { get; init; }
+    public byte EnvStart { get; init; }
+    public byte EnvTicks { get; init; }
+    public sbyte EnvStep { get; init; }
+    public sbyte EnvDelta { get; init; }
+    public byte LfoTicks { get; init; }
+    public byte LfoSpeed { get; init; }
+
+    public static SidFontFilterData FromNative(in NativeFilterSpec f) => new()
+    {
+        Enabled = f.FiltEnabled,
+        Mode = f.FiltMode,
+        Cutoff = f.FiltCutoff,
+        Res = f.FiltRes,
+        VoiceMask = f.FiltVoiceMask,
+        EnvStart = f.FiltEnvStart,
+        EnvTicks = f.FiltEnvTicks,
+        EnvStep = f.FiltEnvStep,
+        EnvDelta = f.FiltEnvDelta,
+        LfoTicks = f.FiltLfoTicks,
+        LfoSpeed = f.FiltLfoSpeed,
+    };
+
+    public NativeFilterSpec ToNative() => new()
+    {
+        FiltEnabled = Enabled,
+        FiltMode = Mode,
+        FiltCutoff = Cutoff,
+        FiltRes = Res,
+        FiltVoiceMask = VoiceMask,
+        FiltEnvStart = EnvStart,
+        FiltEnvTicks = EnvTicks,
+        FiltEnvStep = EnvStep,
+        FiltEnvDelta = EnvDelta,
+        FiltLfoTicks = LfoTicks,
+        FiltLfoSpeed = LfoSpeed,
+    };
+}
+
+public sealed record SidFontLayer
+{
+    public string Chip { get; init; } = "8580";
+    public string? GenomeHex { get; init; }
+    public SidFontGenomeData? Genome { get; init; }
+    public SidFontFilterData? Filter { get; init; }
+    public float DetuneCents { get; init; }
+    public byte LayerVol { get; init; } = 15;
+
+    public static unsafe SidFontLayer FromNative(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        string chip = "8580",
+        float detuneCents = 0f,
+        byte layerVol = 15)
+    {
+        NativeSidGenome g = genome;
+        var bytes = new byte[sizeof(NativeSidGenome)];
+        MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref g, 1)).CopyTo(bytes);
+
+        return new SidFontLayer
+        {
+            Chip = string.IsNullOrWhiteSpace(chip) ? "8580" : chip,
+            GenomeHex = Convert.ToHexString(bytes).ToLowerInvariant(),
+            Genome = SidFontGenomeData.FromNative(in g),
+            Filter = filter.FiltEnabled != 0 ? SidFontFilterData.FromNative(in filter) : null,
+            DetuneCents = detuneCents,
+            LayerVol = layerVol,
+        };
+    }
+
+    public unsafe NativeSidGenome ResolveGenome()
+    {
+        if (!string.IsNullOrWhiteSpace(GenomeHex))
+        {
+            byte[] raw = Convert.FromHexString(GenomeHex);
+            if (raw.Length == sizeof(NativeSidGenome))
+            {
+                NativeSidGenome g = default;
+                raw.AsSpan().CopyTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref g, 1)));
+                return g;
+            }
+        }
+
+        if (Genome is not null)
+            return Genome.ToNative();
+
+        throw new InvalidOperationException("SidFontLayer contains neither a valid GenomeHex nor structured Genome data.");
+    }
+
+    public NativeFilterSpec ResolveFilter() =>
+        Filter is { Enabled: not 0 } f ? f.ToNative() : default;
+
+    public SidFontTableCost ComputeTableCost()
+    {
+        var g = ResolveGenome();
+        var f = ResolveFilter();
+        var tables = new SongTables();
+        var emitter = new TableEmitter();
+        bool is6581 = string.Equals(Chip, "6581", StringComparison.OrdinalIgnoreCase);
+
+        emitter.AppendWavetable(tables, in g);
+        if (GenomeTables.GenomeUsesPulse(in g))
+            emitter.AppendPulseTable(tables, in g);
+        if (f.FiltEnabled != 0)
+            emitter.AppendFilterProgram(tables, in f, is6581);
+
+        return new SidFontTableCost
+        {
+            WtRows = tables.WtL.Count,
+            PtRows = tables.PtL.Count,
+            FtRows = tables.FtL.Count,
+        };
+    }
+}
+
+/// <summary>
+/// Complete in-memory representation of a <c>.sidfont</c> v1 archive.
+/// </summary>
+public sealed class SidFontFile
+{
+    public SidFontManifest Manifest { get; set; } = new();
+    public SidFontBank Bank { get; set; } = new();
+    public List<SidFontVisualRecord> Visuals { get; set; } = [];
+}
