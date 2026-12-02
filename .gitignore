@@ -5,6 +5,10 @@ obj/
 *.user
 *.suo
 target/
+native/midi2sid_dsp/target_*/
+native/midi2sid_dsp/cuda/build/
+*.ptx
+*.cubin
 **/*.rs.bk
 *.dll
 *.dylib
