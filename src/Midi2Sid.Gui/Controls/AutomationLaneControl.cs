@@ -29,8 +29,20 @@ public sealed class AutomationLaneControl : WidgetBase
     private static readonly Color CyanColor = Color.Parse("#38BDF8");
     private static readonly IImmutableSolidColorBrush AmberBrush = new ImmutableSolidColorBrush(AmberColor);
     private static readonly IImmutableSolidColorBrush CyanBrush = new ImmutableSolidColorBrush(CyanColor);
+    private static readonly IBrush AmberFillBrush = CreateAreaFillBrush(AmberColor);
+    private static readonly IBrush CyanFillBrush = CreateAreaFillBrush(CyanColor);
+    private static readonly string[] VoiceSubLabels = CreateVoiceSubLabels();
 
     private readonly List<(double TimeSec, double Value)> _points = [];
+    private readonly List<Point> _cachedPts = [];
+    private StreamGeometry? _cachedLineGeo;
+    private StreamGeometry? _cachedFillGeo;
+    private bool _geomDirty = true;
+    private double _geomHeight;
+    private double _geomBarWidth;
+    private double _geomTotalSec;
+    private int _geomTotalBars;
+
     private PreviewTrackerSnapshot? _snapshot;
     private int _focusedVoice = -1;
     private int _stropheCount = 1;
@@ -45,6 +57,25 @@ public sealed class AutomationLaneControl : WidgetBase
     private bool _isDrawing;
     private double _lastEmitSec = -1.0;
     private double _lastEmitVal = -1.0;
+
+    private static IBrush CreateAreaFillBrush(Color accentColor) => new LinearGradientBrush
+    {
+        StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+        GradientStops =
+        {
+            new GradientStop(WithAlpha(accentColor, 0.34), 0),
+            new GradientStop(WithAlpha(accentColor, 0.03), 1)
+        }
+    };
+
+    private static string[] CreateVoiceSubLabels()
+    {
+        var arr = new string[9];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = $"V{i + 1} · L-Drag zeichnen";
+        return arr;
+    }
 
     public event Action<double, double>? AutomationDrawn;
 
@@ -64,6 +95,7 @@ public sealed class AutomationLaneControl : WidgetBase
             double clamped = Math.Clamp(value, 16.0, 420.0);
             if (Math.Abs(_barWidth - clamped) < 0.05) return;
             _barWidth = clamped;
+            _geomDirty = true;
             InvalidateMeasure();
             InvalidateVisual();
         }
@@ -128,7 +160,8 @@ public sealed class AutomationLaneControl : WidgetBase
     private void RebuildPoints()
     {
         _points.Clear();
-        if (_snapshot is null || _snapshot.TotalRows <= 0 || _snapshot.ChannelRows.Length == 0)
+        _geomDirty = true;
+        if (_snapshot is null || _snapshot.TotalRows <= 0 || _snapshot.TotalVoices <= 0 || _snapshot.ChannelRows.Length == 0)
             return;
 
         int ch = _focusedVoice >= 0 ? _focusedVoice : 0;
@@ -210,70 +243,31 @@ public sealed class AutomationLaneControl : WidgetBase
                 new Point(bx, height));
         }
 
-        var accentColor = _mode == 0 ? AmberColor : CyanColor;
         var accentBrush = _mode == 0 ? AmberBrush : CyanBrush;
+        var fillBrush = _mode == 0 ? AmberFillBrush : CyanFillBrush;
 
-        // Curve + filled area + value dots
+        // Curve + filled area + value dots (geometry cached until data/zoom/height changes)
         if (_points.Count > 0 && _totalSec > 0)
         {
-            var pts = new List<Point>(_points.Count);
-            for (int i = 0; i < _points.Count; i++)
+            if (_geomDirty
+                || Math.Abs(_geomHeight - height) > 0.5
+                || Math.Abs(_geomBarWidth - _barWidth) > 0.05
+                || Math.Abs(_geomTotalSec - _totalSec) > 0.001
+                || _geomTotalBars != totalBars)
             {
-                double x = LeftGutterWidth + Math.Clamp(_points[i].TimeSec / _totalSec, 0.0, 1.0) * gridW;
-                double y = MapValueToY(_points[i].Value, height);
-                pts.Add(new Point(x, y));
+                RebuildCurveGeometry(height, gridW, totalBars);
             }
 
-            if (pts.Count >= 2)
+            if (_cachedPts.Count >= 2 && _cachedFillGeo is not null && _cachedLineGeo is not null)
             {
-                var lineGeo = new StreamGeometry();
-                using (var gc = lineGeo.Open())
-                {
-                    gc.BeginFigure(pts[0], false);
-                    for (int i = 1; i < pts.Count; i++)
-                    {
-                        var p0 = pts[i - 1];
-                        var p1 = pts[i];
-                        double midX = (p0.X + p1.X) * 0.5;
-                        gc.CubicBezierTo(new Point(midX, p0.Y), new Point(midX, p1.Y), p1);
-                    }
-                    gc.EndFigure(false);
-                }
-
-                var fillGeo = new StreamGeometry();
-                using (var gc = fillGeo.Open())
-                {
-                    gc.BeginFigure(new Point(pts[0].X, height), true);
-                    gc.LineTo(pts[0]);
-                    for (int i = 1; i < pts.Count; i++)
-                    {
-                        var p0 = pts[i - 1];
-                        var p1 = pts[i];
-                        double midX = (p0.X + p1.X) * 0.5;
-                        gc.CubicBezierTo(new Point(midX, p0.Y), new Point(midX, p1.Y), p1);
-                    }
-                    gc.LineTo(new Point(pts[^1].X, height));
-                    gc.EndFigure(true);
-                }
-
-                var fillBrush = new LinearGradientBrush
-                {
-                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                    EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-                    GradientStops =
-                    {
-                        new GradientStop(WithAlpha(accentColor, 0.34), 0),
-                        new GradientStop(WithAlpha(accentColor, 0.03), 1)
-                    }
-                };
-                ctx.DrawGeometry(fillBrush, null, fillGeo);
-                ctx.DrawGeometry(null, Pen(accentBrush, 1.8, PenLineCap.Round), lineGeo);
+                ctx.DrawGeometry(fillBrush, null, _cachedFillGeo);
+                ctx.DrawGeometry(null, Pen(accentBrush, 1.8, PenLineCap.Round), _cachedLineGeo);
             }
 
             var dotPen = Pen(BgDark, 1.0);
-            for (int i = 0; i < pts.Count; i++)
+            for (int i = 0; i < _cachedPts.Count; i++)
             {
-                var pt = pts[i];
+                var pt = _cachedPts[i];
                 if (pt.X < sxPin + LeftGutterWidth - 6 || pt.X > width + 6) continue;
                 ctx.DrawEllipse(accentBrush, dotPen, pt, 3.0, 3.0);
             }
@@ -302,8 +296,9 @@ public sealed class AutomationLaneControl : WidgetBase
         var modeFt = GetText(modeLabel, accentBrush, 10, mono: true, bold: true);
         ctx.DrawText(modeFt, new Point(sxPin + 10, 26));
 
-        int chDisplay = (_focusedVoice >= 0 ? _focusedVoice : 0) + 1;
-        var subFt = GetText($"V{chDisplay} · L-Drag zeichnen", LabelFg, 8.5, mono: true);
+        int chIdx = _focusedVoice >= 0 ? _focusedVoice : 0;
+        string subLbl = chIdx >= 0 && chIdx < VoiceSubLabels.Length ? VoiceSubLabels[chIdx] : $"V{chIdx + 1} · L-Drag zeichnen";
+        var subFt = GetText(subLbl, LabelFg, 8.5, mono: true);
         ctx.DrawText(subFt, new Point(sxPin + 10, 46));
 
         var maxFt = GetText(_mode == 0 ? "F" : "15", GridStrophe, 8, mono: true);
@@ -314,6 +309,67 @@ public sealed class AutomationLaneControl : WidgetBase
         // Gutter & top border lines
         ctx.DrawLine(Pen(GridOctave, 1), new Point(0, 0.5), new Point(width, 0.5));
         ctx.DrawLine(Pen(GridStrophe, 1), new Point(sxPin + LeftGutterWidth, 0), new Point(sxPin + LeftGutterWidth, height));
+    }
+
+    private void RebuildCurveGeometry(double height, double gridW, int totalBars)
+    {
+        _cachedPts.Clear();
+        if (_cachedPts.Capacity < _points.Count)
+            _cachedPts.Capacity = _points.Count;
+
+        for (int i = 0; i < _points.Count; i++)
+        {
+            double x = LeftGutterWidth + Math.Clamp(_points[i].TimeSec / _totalSec, 0.0, 1.0) * gridW;
+            double y = MapValueToY(_points[i].Value, height);
+            _cachedPts.Add(new Point(x, y));
+        }
+
+        if (_cachedPts.Count >= 2)
+        {
+            var lineGeo = new StreamGeometry();
+            using (var gc = lineGeo.Open())
+            {
+                gc.BeginFigure(_cachedPts[0], false);
+                for (int i = 1; i < _cachedPts.Count; i++)
+                {
+                    var p0 = _cachedPts[i - 1];
+                    var p1 = _cachedPts[i];
+                    double midX = (p0.X + p1.X) * 0.5;
+                    gc.CubicBezierTo(new Point(midX, p0.Y), new Point(midX, p1.Y), p1);
+                }
+                gc.EndFigure(false);
+            }
+
+            var fillGeo = new StreamGeometry();
+            using (var gc = fillGeo.Open())
+            {
+                gc.BeginFigure(new Point(_cachedPts[0].X, height), true);
+                gc.LineTo(_cachedPts[0]);
+                for (int i = 1; i < _cachedPts.Count; i++)
+                {
+                    var p0 = _cachedPts[i - 1];
+                    var p1 = _cachedPts[i];
+                    double midX = (p0.X + p1.X) * 0.5;
+                    gc.CubicBezierTo(new Point(midX, p0.Y), new Point(midX, p1.Y), p1);
+                }
+                gc.LineTo(new Point(_cachedPts[^1].X, height));
+                gc.EndFigure(true);
+            }
+
+            _cachedLineGeo = lineGeo;
+            _cachedFillGeo = fillGeo;
+        }
+        else
+        {
+            _cachedLineGeo = null;
+            _cachedFillGeo = null;
+        }
+
+        _geomHeight = height;
+        _geomBarWidth = _barWidth;
+        _geomTotalSec = _totalSec;
+        _geomTotalBars = totalBars;
+        _geomDirty = false;
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

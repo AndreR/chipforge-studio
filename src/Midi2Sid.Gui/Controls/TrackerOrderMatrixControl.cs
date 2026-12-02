@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.ViewModels;
 
@@ -24,23 +25,54 @@ public sealed class TrackerOrderMatrixControl : Control
     public const double RowHeight = 21.0;
 
     private static readonly Typeface MonoFont = new("JetBrains Mono, Cascadia Mono, Consolas, monospace");
+    private static readonly Typeface MonoBoldFont = new(MonoFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
     private static readonly Typeface UiFont = new("Inter, Segoe UI, sans-serif");
+    private static readonly Typeface UiBoldFont = new(UiFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
 
-    private static readonly IBrush BgBrush = new SolidColorBrush(Color.Parse("#0F131B"));
-    private static readonly IBrush HeaderBgBrush = new SolidColorBrush(Color.Parse("#141924"));
-    private static readonly IBrush RowAltBrush = new SolidColorBrush(Color.Parse("#121722"));
-    private static readonly IBrush PlayRowBrush = new SolidColorBrush(Color.FromArgb(44, 240, 180, 90));
-    private static readonly IBrush SelectedRowBrush = new SolidColorBrush(Color.FromArgb(40, 90, 165, 255));
-    private static readonly IBrush HoverPatBrush = new SolidColorBrush(Color.FromArgb(88, 240, 180, 90));
-    private static readonly IBrush MutedTextBrush = new SolidColorBrush(Color.Parse("#6F7C94"));
-    private static readonly IBrush BrightTextBrush = new SolidColorBrush(Color.Parse("#E6EDF7"));
-    private static readonly IBrush AmberBrush = new SolidColorBrush(Color.Parse("#F0B45A"));
-    private static readonly IPen GridLinePen = new Pen(new SolidColorBrush(Color.Parse("#1D2433")), 1);
-    private static readonly IPen ChipSepPen = new Pen(new SolidColorBrush(Color.Parse("#2D374D")), 1);
-    private static readonly IPen StropheSepPen = new Pen(new SolidColorBrush(Color.FromArgb(140, 240, 180, 90)), 1);
-    private static readonly IPen HoverBorderPen = new Pen(new SolidColorBrush(Color.Parse("#F0B45A")), 1.2);
+    private static readonly IBrush BgBrush = new ImmutableSolidColorBrush(Color.Parse("#0F131B"));
+    private static readonly IBrush HeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#141924"));
+    private static readonly IBrush RowAltBrush = new ImmutableSolidColorBrush(Color.Parse("#121722"));
+    private static readonly IBrush PlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(44, 240, 180, 90));
+    private static readonly IBrush SelectedRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(40, 90, 165, 255));
+    private static readonly IBrush HoverPatBrush = new ImmutableSolidColorBrush(Color.FromArgb(88, 240, 180, 90));
+    private static readonly IBrush MutedTextBrush = new ImmutableSolidColorBrush(Color.Parse("#6F7C94"));
+    private static readonly IBrush BrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#E6EDF7"));
+    private static readonly IBrush AmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
+    private static readonly IBrush TransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
+    private static readonly IPen GridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1D2433")), 1);
+    private static readonly IPen ChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#2D374D")), 1);
+    private static readonly IPen StropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 240, 180, 90)), 1);
+    private static readonly IPen HoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.2);
 
+    private static readonly IBrush[] VoiceChipBgBrushes = CreateVoiceAlphaBrushes(30);
+    private static readonly IBrush[] VoiceTextBrushes = CreateVoiceAlphaBrushes(230);
+    private static readonly string[] Hex2Labels = CreateHex2Labels();
+    private static readonly string[] VoiceLabels = ["V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
+    private static readonly string[] SidLabels = ["SID 1", "SID 2", "SID 3"];
+
+    private readonly Dictionary<(string Text, IBrush Brush, bool Bold, int SizeKey, bool Mono), FormattedText> _textCache = [];
     private readonly List<int> _positionRows = [];
+
+    private static IBrush[] CreateVoiceAlphaBrushes(byte alpha)
+    {
+        var arr = new IBrush[9];
+        for (int i = 0; i < arr.Length; i++)
+        {
+            var c = Catalog.TraceColor(i);
+            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+        }
+        return arr;
+    }
+
+    private static string[] CreateHex2Labels()
+    {
+        var arr = new string[256];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = $"{i:X2}";
+        return arr;
+    }
+
+    private static int VoiceColorIdx(int ch) => ((ch % 9) + 9) % 9;
 
     public PreviewTrackerSnapshot? Snapshot { get; private set; }
     public int PlayheadRow { get; set; }
@@ -73,7 +105,7 @@ public sealed class TrackerOrderMatrixControl : Control
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        int voices = Snapshot?.TotalVoices ?? 3;
+        int voices = Math.Max(1, Snapshot?.TotalVoices ?? 3);
         double w = BarGutterWidth + voices * CellWidth + 6;
         double h = HeaderHeight + Math.Max(1, _positionRows.Count) * RowHeight + 12;
         return new Size(w, h);
@@ -100,10 +132,13 @@ public sealed class TrackerOrderMatrixControl : Control
 
     public override void Render(DrawingContext ctx)
     {
+        if (Bounds.Width <= 0 || Bounds.Height <= 0)
+            return;
+
         var bounds = new Rect(Bounds.Size);
         ctx.FillRectangle(BgBrush, bounds);
 
-        if (Snapshot is not { } snap || _positionRows.Count == 0)
+        if (Snapshot is not { } snap || snap.TotalRows <= 0 || snap.TotalVoices <= 0 || _positionRows.Count == 0)
             return;
 
         int voices = snap.TotalVoices;
@@ -146,7 +181,7 @@ public sealed class TrackerOrderMatrixControl : Control
             int bar = snap.BarForRow(rowStart);
             int prevBar = i > 0 ? snap.BarForRow(_positionRows[i - 1]) : -1;
             string barLbl = bar == prevBar ? "·" : $"T{bar}";
-            var barFt = MakeText(barLbl, 9.5, MonoFont, i == playIdx ? AmberBrush : MutedTextBrush);
+            var barFt = GetCachedText(barLbl, 9.5, mono: true, i == playIdx ? AmberBrush : MutedTextBrush);
             ctx.DrawText(barFt, new Point(bar == prevBar ? 14 : 5, y + (RowHeight - barFt.Height) * 0.5));
 
             // Pattern cells for each voice
@@ -158,7 +193,7 @@ public sealed class TrackerOrderMatrixControl : Control
 
                 bool isStartOfEntry = entry.StartRow == rowStart;
                 bool isHoveredPat = HoveredPatternId >= 0 && entry.PatternId == HoveredPatternId;
-                var voiceColor = Catalog.TraceColor(ch);
+                int vci = VoiceColorIdx(ch);
 
                 var chipRect = new Rect(x + 2, y + 2, CellWidth - 4, RowHeight - 4);
                 if (isHoveredPat)
@@ -167,25 +202,22 @@ public sealed class TrackerOrderMatrixControl : Control
                 }
                 else if (isStartOfEntry)
                 {
-                    var chipBg = new SolidColorBrush(Color.FromArgb(30, voiceColor.R, voiceColor.G, voiceColor.B));
-                    ctx.DrawRectangle(chipBg, null, chipRect, 3, 3);
+                    ctx.DrawRectangle(VoiceChipBgBrushes[vci], null, chipRect, 3, 3);
                 }
 
-                string txt = $"{entry.PatternId:X2}";
+                string txt = (uint)entry.PatternId < (uint)Hex2Labels.Length ? Hex2Labels[entry.PatternId] : $"{entry.PatternId:X2}";
                 IBrush txtBrush = isHoveredPat
                     ? BrightTextBrush
                     : (isStartOfEntry
-                        ? new SolidColorBrush(Color.FromArgb(230, voiceColor.R, voiceColor.G, voiceColor.B))
+                        ? VoiceTextBrushes[vci]
                         : MutedTextBrush);
-                var ft = MakeText(txt, 9.5, MonoFont, txtBrush, isStartOfEntry ? FontWeight.SemiBold : FontWeight.Normal);
+                var ft = GetCachedText(txt, 9.5, mono: true, txtBrush, isStartOfEntry);
                 ctx.DrawText(ft, new Point(x + (CellWidth - ft.Width) * 0.5, y + (RowHeight - ft.Height) * 0.5));
 
                 // Tiny repeat / transpose dot indicators on start cell
                 if (isStartOfEntry && (entry.RepeatCount > 1 || entry.Transpose != 0))
                 {
-                    IBrush badgeBrush = entry.Transpose != 0
-                        ? new SolidColorBrush(Color.Parse("#A78BFA"))
-                        : AmberBrush;
+                    IBrush badgeBrush = entry.Transpose != 0 ? TransposeBadgeBrush : AmberBrush;
                     ctx.FillRectangle(badgeBrush, new Rect(x + CellWidth - 6, y + 3, 3, 3));
                 }
             }
@@ -205,14 +237,15 @@ public sealed class TrackerOrderMatrixControl : Control
         ctx.FillRectangle(HeaderBgBrush, new Rect(0, hy, totalW, HeaderHeight));
         ctx.DrawLine(ChipSepPen, new Point(0, hy + HeaderHeight), new Point(totalW, hy + HeaderHeight));
 
-        var titleFt = MakeText("ORDER", 9.5, UiFont, MutedTextBrush, FontWeight.SemiBold);
+        var titleFt = GetCachedText("ORDER", 9.5, mono: false, MutedTextBrush, bold: true);
         ctx.DrawText(titleFt, new Point(5, hy + 20));
 
         for (int chip = 0; chip < snap.NumSids; chip++)
         {
             double cx = BarGutterWidth + chip * 3 * CellWidth;
             double cw = 3 * CellWidth;
-            var chipFt = MakeText($"SID {chip + 1}", 9, UiFont, MutedTextBrush, FontWeight.SemiBold);
+            string sidLbl = chip < SidLabels.Length ? SidLabels[chip] : $"SID {chip + 1}";
+            var chipFt = GetCachedText(sidLbl, 9, mono: false, MutedTextBrush, bold: true);
             ctx.DrawText(chipFt, new Point(cx + (cw - chipFt.Width) * 0.5, hy + 3));
             if (chip > 0)
                 ctx.DrawLine(ChipSepPen, new Point(cx, hy), new Point(cx, hy + HeaderHeight));
@@ -221,8 +254,8 @@ public sealed class TrackerOrderMatrixControl : Control
         for (int ch = 0; ch < voices; ch++)
         {
             double x = BarGutterWidth + ch * CellWidth;
-            var vc = Catalog.TraceColor(ch);
-            var vFt = MakeText($"V{ch + 1}", 10, MonoFont, new SolidColorBrush(vc), FontWeight.SemiBold);
+            string vLbl = ch < VoiceLabels.Length ? VoiceLabels[ch] : $"V{ch + 1}";
+            var vFt = GetCachedText(vLbl, 10, mono: true, Catalog.TraceBrush(ch), bold: true);
             ctx.DrawText(vFt, new Point(x + (CellWidth - vFt.Width) * 0.5, hy + 19));
         }
     }
@@ -282,7 +315,7 @@ public sealed class TrackerOrderMatrixControl : Control
     {
         ch = 0;
         entry = null!;
-        if (Snapshot is not { } snap) return false;
+        if (Snapshot is not { } snap || snap.TotalVoices <= 0 || _positionRows.Count == 0) return false;
         double headerBottom = Math.Max(0, ViewportOffsetY) + HeaderHeight;
         if (pos.Y < headerBottom || pos.X < BarGutterWidth) return false;
 
@@ -298,9 +331,19 @@ public sealed class TrackerOrderMatrixControl : Control
         return true;
     }
 
-    private static FormattedText MakeText(string text, double size, Typeface font, IBrush brush, FontWeight weight = FontWeight.Normal)
+    private FormattedText GetCachedText(string text, double size, bool mono, IBrush brush, bool bold = false)
     {
-        var tf = weight == FontWeight.Normal ? font : new Typeface(font.FontFamily, FontStyle.Normal, weight);
-        return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, brush);
+        int sizeKey = (int)Math.Round(size * 10);
+        var key = (text, brush, bold, sizeKey, mono);
+        if (_textCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (_textCache.Count > 2048)
+            _textCache.Clear();
+
+        var tf = mono ? (bold ? MonoBoldFont : MonoFont) : (bold ? UiBoldFont : UiFont);
+        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, brush);
+        _textCache[key] = ft;
+        return ft;
     }
 }

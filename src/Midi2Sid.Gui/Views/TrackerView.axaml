@@ -78,44 +78,44 @@
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <TextBlock Text="{l:T WsTracker}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="+ Neu" Click="OnNewStandaloneSongClick"
-                  ToolTip.Tip="Neuen leeren SID-Song auf der grünen Wiese erstellen (ohne MIDI)" />
+                  Content="{l:T TrackerNewSong}" Click="OnNewStandaloneSongClick"
+                  ToolTip.Tip="{l:T TrackerNewSongTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="Vorlagen ▾"
-                  ToolTip.Tip="Schnellstart-Vorlagen oder Auto-Save-Wiederherstellung">
+                  Content="{l:T TrackerTemplates}"
+                  ToolTip.Tip="{l:T TrackerTemplatesTip}">
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                <MenuItem Header="C64 Game (1× SID · 125 BPM · 6 KB)" Tag="c64_game" Click="OnSongTemplateClick" />
-                <MenuItem Header="Orchestral 3× SID (108 BPM · 4/4)" Tag="orchestral_3sid" Click="OnSongTemplateClick" />
-                <MenuItem Header="Mittelalter-Walzer (2× SID · 132 BPM · 3/4 · D-Dorisch)" Tag="medieval_waltz" Click="OnSongTemplateClick" />
+                <MenuItem Header="{l:T TrackerTplC64Game}" Tag="c64_game" Click="OnSongTemplateClick" />
+                <MenuItem Header="{l:T TrackerTplOrchestral}" Tag="orchestral_3sid" Click="OnSongTemplateClick" />
+                <MenuItem Header="{l:T TrackerTplMedievalWaltz}" Tag="medieval_waltz" Click="OnSongTemplateClick" />
                 <Separator />
-                <MenuItem Header="Auto-Save wiederherstellen" Click="OnRestoreAutoSaveClick" />
+                <MenuItem Header="{l:T TrackerRestoreAutoSave}" Click="OnRestoreAutoSaveClick" />
               </MenuFlyout>
             </Button.Flyout>
           </Button>
           <ComboBox Width="102" MinHeight="22" Padding="6,1" FontSize="10.5"
                     ItemsSource="{Binding Tracker.SubtuneNames}"
                     SelectedIndex="{Binding Tracker.SelectedSubtuneIndex}"
-                    ToolTip.Tip="Aktives Subtune wählen" />
+                    ToolTip.Tip="{l:T TrackerSubtuneTip}" />
           <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
-                  Content="+ Sub" Click="OnAddSubtuneClick"
-                  ToolTip.Tip="Neues Subtune im selben Projekt anlegen" />
+                  Content="{l:T TrackerAddSubtune}" Click="OnAddSubtuneClick"
+                  ToolTip.Tip="{l:T TrackerAddSubtuneTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content=".sng öffnen" Click="OnImportSngClick"
-                  ToolTip.Tip="Bestehende GoatTracker-2 / GTUltra .sng-Datei direkt öffnen" />
+                  Content="{l:T TrackerOpenSng}" Click="OnImportSngClick"
+                  ToolTip.Tip="{l:T TrackerOpenSngTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content=".mid Export" Click="OnExportMidiClick"
+                  Content="{l:T TrackerExportMid}" Click="OnExportMidiClick"
                   IsEnabled="{Binding Tracker.HasSnapshot}"
-                  ToolTip.Tip="Aktuellen Tracker-Song als Standard-MIDI (.mid) exportieren" />
+                  ToolTip.Tip="{l:T TrackerExportMidTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="▶ U64" Click="OnStreamU64Click"
-                  ToolTip.Tip="Aktuellen Song (inkl. Tracker-Edits) direkt auf ein Ultimate-64-Board streamen (Host im Tools-Tab)" />
+                  ToolTip.Tip="{l:T TrackerStreamU64Tip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="⌘ Ctrl+K" Click="OnOpenCommandPaletteClick"
-                  ToolTip.Tip="Befehlspalette öffnen (Ctrl+K)" />
+                  ToolTip.Tip="{l:T TrackerCmdPaletteTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="?" Click="OnToggleShortcutsHelpClick"
-                  ToolTip.Tip="Tastenkürzel-Übersicht (F1)" />
+                  ToolTip.Tip="{l:T TrackerShortcutsHelpTip}" />
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       IsVisible="{Binding Session.IsStandaloneMode}">
             <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="-5 BPM" />
@@ -124,9 +124,9 @@
             <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="+" Click="OnBpmUpClick" ToolTip.Tip="+5 BPM" />
             <Button Classes="ghost dense" Padding="6,1" MinHeight="22" FontSize="10"
                     Content="{Binding Tracker.StandaloneMeterText}" Click="OnCycleMeterClick"
-                    ToolTip.Tip="Taktart umschalten (4/4 → 3/4 → 6/8)" />
+                    ToolTip.Tip="{l:T TrackerCycleMeterTip}" />
             <Button Classes="ghost dense" Padding="6,1" MinHeight="22" FontSize="10"
-                    Content="+4 Takte" Click="OnAddBarsClick" ToolTip.Tip="4 weitere Takte an den Song anhängen" />
+                    Content="{l:T TrackerAddBars}" Click="OnAddBarsClick" ToolTip.Tip="{l:T TrackerAddBarsTip}" />
           </StackPanel>
           <Border Background="#171E2C" BorderBrush="#263146" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
             <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE" Text="{Binding Tracker.StatsText}" />
@@ -145,9 +145,9 @@
             </StackPanel>
           </Border>
 
-          <Border Classes="segGroup" IsVisible="{Binding Tracker.HasMultiSid}" ToolTip.Tip="SID-Chip-Filter">
+          <Border Classes="segGroup" IsVisible="{Binding Tracker.HasMultiSid}" ToolTip.Tip="{l:T TrackerChipFilterTip}">
             <StackPanel Orientation="Horizontal">
-              <RadioButton Classes="seg" GroupName="trkChip" Content="Alle" IsChecked="{Binding Tracker.IsChipAll}" />
+              <RadioButton Classes="seg" GroupName="trkChip" Content="{l:T TrackerAll}" IsChecked="{Binding Tracker.IsChipAll}" />
               <RadioButton Classes="seg" GroupName="trkChip" Content="S1" IsChecked="{Binding Tracker.IsChip1}" />
               <RadioButton Classes="seg" GroupName="trkChip" Content="S2" IsChecked="{Binding Tracker.IsChip2}" />
               <RadioButton Classes="seg" GroupName="trkChip" Content="S3" IsChecked="{Binding Tracker.IsChip3}"
@@ -170,7 +170,7 @@
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         Content="Budget"
                         IsChecked="{Binding Tracker.ShowBudgetBar}"
-                        ToolTip.Tip="C64 / GoatTracker-2 RAM- &amp; Tabellen-Budget ein-/ausblenden" />
+                        ToolTip.Tip="{l:T TrackerBudgetTip}" />
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         Content="Order"
                         IsChecked="{Binding Tracker.ShowOrderMatrix}"
@@ -182,10 +182,10 @@
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         Content="Drums"
                         IsChecked="{Binding Tracker.ShowDrumSequencer}"
-                        ToolTip.Tip="FL-Studio-Style 16-Step C64 Drum-Sequencer ein-/ausblenden" />
+                        ToolTip.Tip="{l:T TrackerDrumsTip}" />
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         IsChecked="{Binding Tracker.MetronomeEnabled}"
-                        ToolTip.Tip="Metronom-Klick auf den Beats während der Wiedergabe">
+                        ToolTip.Tip="{l:T TrackerMetroTip}">
             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
               <Ellipse Classes="beatLed" Classes.pulse="{Binding Tracker.IsBeatPulseActive}" VerticalAlignment="Center" />
               <TextBlock Text="Metro" VerticalAlignment="Center" />
@@ -239,7 +239,7 @@
           </StackPanel>
           <Border Width="1" Height="12" Background="#253047" />
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
-                      ToolTip.Tip="Geschätzte C64-Rasterzeit pro Video-Frame (PAL 312 / NTSC 263 Zeilen)">
+                      ToolTip.Tip="{l:T TrackerRasterTip}">
             <TextBlock Text="RASTER" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
             <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.RasterStatusBrush}"
                        Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
@@ -263,17 +263,17 @@
         <Grid RowDefinitions="Auto,*">
           <Border Grid.Row="0" Background="#141924" BorderBrush="#242E42" BorderThickness="0,0,0,1" Padding="6,4">
             <DockPanel LastChildFill="False">
-              <TextBlock DockPanel.Dock="Left" Text="TAKT-BLÖCKE" FontSize="9" FontWeight="SemiBold"
+              <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerOrderBlocksTitle}" FontSize="9" FontWeight="SemiBold"
                          Foreground="#7F93B3" VerticalAlignment="Center" />
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="2">
-                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="+ Dupl."
-                        Click="OnDuplicateOrderBlockClick" ToolTip.Tip="Aktuellen Takt-Block duplizieren" />
+                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerDupBlock}"
+                        Click="OnDuplicateOrderBlockClick" ToolTip.Tip="{l:T TrackerDupBlockTip}" />
                 <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↑"
-                        Click="OnMoveOrderBlockUpClick" ToolTip.Tip="Takt-Block nach oben tauschen" />
+                        Click="OnMoveOrderBlockUpClick" ToolTip.Tip="{l:T TrackerMoveBlockUpTip}" />
                 <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↓"
-                        Click="OnMoveOrderBlockDownClick" ToolTip.Tip="Takt-Block nach unten tauschen" />
+                        Click="OnMoveOrderBlockDownClick" ToolTip.Tip="{l:T TrackerMoveBlockDownTip}" />
                 <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="✕"
-                        Click="OnDeleteOrderBlockClick" ToolTip.Tip="Takt-Block entfernen" />
+                        Click="OnDeleteOrderBlockClick" ToolTip.Tip="{l:T TrackerDelBlockTip}" />
               </StackPanel>
             </DockPanel>
           </Border>
@@ -307,23 +307,23 @@
             <DockPanel LastChildFill="True">
               <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,10,0">
                 <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="◀" Click="OnPrevPatternClick"
-                        ToolTip.Tip="Vorheriges Pattern in der Orderlist" />
+                        ToolTip.Tip="{l:T TrackerPrevPatternTip}" />
                 <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="▶" Click="OnNextPatternClick"
-                        ToolTip.Tip="Nächstes Pattern in der Orderlist" />
+                        ToolTip.Tip="{l:T TrackerNextPatternTip}" />
               </StackPanel>
 
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
-                <Border Classes="segGroup" ToolTip.Tip="Spaltenbreite im Einzel-Pattern-Modus">
+                <Border Classes="segGroup" ToolTip.Tip="{l:T TrackerScopeTip}">
                   <StackPanel Orientation="Horizontal">
                     <RadioButton Classes="seg" GroupName="trkScope" Content="1V" IsChecked="{Binding Tracker.IsScope1V}" />
                     <RadioButton Classes="seg" GroupName="trkScope" Content="SID" IsChecked="{Binding Tracker.IsScopeSid}" />
-                    <RadioButton Classes="seg" GroupName="trkScope" Content="Alle" IsChecked="{Binding Tracker.IsScopeAll}" />
+                    <RadioButton Classes="seg" GroupName="trkScope" Content="{l:T TrackerAll}" IsChecked="{Binding Tracker.IsScopeAll}" />
                   </StackPanel>
                 </Border>
                 <Button Classes="primary dense" Padding="8,2" MinHeight="22" Content="Loop ▶" Click="OnLoopPatternClick"
-                        ToolTip.Tip="A-B Loop exakt auf dieses Pattern setzen und abspielen" />
+                        ToolTip.Tip="{l:T TrackerLoopPatternTip}" />
                 <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕" Click="OnExitSinglePatternClick"
-                        ToolTip.Tip="Zurück zur Gesamtansicht" />
+                        ToolTip.Tip="{l:T TrackerExitSingleTip}" />
               </StackPanel>
 
               <TextBlock Classes="mono" FontSize="10.5" Foreground="#F0B45A" VerticalAlignment="Center"
@@ -351,10 +351,10 @@
                            TextWrapping="Wrap" TextAlignment="Center" />
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
                   <Button Classes="primary"
-                          Content="+ Neuer leerer SID-Song"
+                          Content="{l:T TrackerNewEmptySong}"
                           Click="OnNewStandaloneSongClick" />
                   <Button Classes="ghost"
-                          Content=".sng öffnen"
+                          Content="{l:T TrackerOpenSng}"
                           Click="OnImportSngClick" />
                   <Button Classes="ghost"
                           Content="{l:T TrackerRenderBtn}"
@@ -375,10 +375,10 @@
                 <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <TextBox Grid.Column="0" Name="CommandSearchBox"
                            Text="{Binding Tracker.CommandSearchText, Mode=TwoWay}"
-                           PlaceholderText="Befehl suchen… (Enter = Ausführen, Esc = Schließen)"
+                           PlaceholderText="{l:T TrackerCmdSearchPlaceholder}"
                            KeyDown="OnCommandSearchBoxKeyDown" />
                   <Button Grid.Column="1" Classes="ghost dense" Padding="8,4" Content="✕"
-                          Click="OnCloseCommandPaletteClick" ToolTip.Tip="Schließen (Esc)" />
+                          Click="OnCloseCommandPaletteClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
                 </Grid>
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="310">
@@ -414,36 +414,36 @@
                     KeyDown="OnFindReplaceKeyDown">
               <StackPanel Spacing="9">
                 <DockPanel LastChildFill="False">
-                  <TextBlock DockPanel.Dock="Left" Text="Suchen &amp; Ersetzen (Ctrl+H)"
+                  <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerFindReplaceTitle}"
                              FontSize="12" FontWeight="SemiBold" Foreground="#E6EDF7" VerticalAlignment="Center" />
                   <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
-                          Click="OnCloseFindReplaceClick" ToolTip.Tip="Schließen (Esc)" />
+                          Click="OnCloseFindReplaceClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
                 </DockPanel>
 
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
                   <StackPanel Grid.Column="0" Spacing="3">
-                    <TextBlock Text="Von Inst (Hex)" FontSize="10" Foreground="#8FA4C7" />
+                    <TextBlock Text="{l:T TrackerFromInstHex}" FontSize="10" Foreground="#8FA4C7" />
                     <TextBox Name="FindInstBox" Classes="mono"
                              Text="{Binding Tracker.FindInstHex, Mode=TwoWay}" MaxLength="2" />
                   </StackPanel>
                   <StackPanel Grid.Column="1" Spacing="3">
-                    <TextBlock Text="Nach Inst (Hex)" FontSize="10" Foreground="#8FA4C7" />
+                    <TextBlock Text="{l:T TrackerToInstHex}" FontSize="10" Foreground="#8FA4C7" />
                     <TextBox Classes="mono"
                              Text="{Binding Tracker.ReplaceInstHex, Mode=TwoWay}" MaxLength="2" />
                   </StackPanel>
                 </Grid>
 
-                <CheckBox Content="Nur aktive Stimme" FontSize="11"
+                <CheckBox Content="{l:T TrackerActiveVoiceOnly}" FontSize="11"
                           IsChecked="{Binding Tracker.FindCurrentVoiceOnly, Mode=TwoWay}" />
 
                 <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
-                  <Button Classes="primary dense" Padding="9,4" Content="Instrument ersetzen"
+                  <Button Classes="primary dense" Padding="9,4" Content="{l:T TrackerReplaceInst}"
                           Click="OnReplaceInstClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="FX entfernen"
+                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerStripFx}"
                           Click="OnStripFxClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="Nächster Filter-Konflikt"
+                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerNextFilterConflict}"
                           Click="OnJumpNextConflictClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="Schließen"
+                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerClose}"
                           Click="OnCloseFindReplaceClick" />
                 </WrapPanel>
               </StackPanel>
@@ -458,45 +458,45 @@
                     BoxShadow="0 12 32 0 #B0000000">
               <StackPanel Spacing="10">
                 <DockPanel LastChildFill="False">
-                  <TextBlock DockPanel.Dock="Left" Text="Tastenkürzel-Übersicht (F1)"
+                  <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerShortcutsTitle}"
                              FontSize="12.5" FontWeight="SemiBold" Foreground="#E6EDF7" VerticalAlignment="Center" />
                   <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
-                          Click="OnCloseShortcutsHelpClick" ToolTip.Tip="Schließen (Esc)" />
+                          Click="OnCloseShortcutsHelpClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
                 </DockPanel>
 
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
                   <Grid Grid.Column="0" ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
                     <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Space" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Edit-Modus ein/aus" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScEditMode}" />
                     <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+K" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Befehlspalette" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScCmdPalette}" />
                     <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+H" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Suchen &amp; Ersetzen" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScFindReplace}" />
                     <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="F6" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Play ab Cursor" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScPlayCursor}" />
                     <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+Space" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Row-Audition (Akkord)" />
-                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Shift+Pfeile/Ziehen" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Block-Auswahl" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScRowAudition}" />
+                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="{l:T TrackerScBlockKeys}" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScBlockSelect}" />
                     <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+C/X/V" />
-                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Copy / Cut / Paste" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScCopyCutPaste}" />
                   </Grid>
 
                   <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
                     <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+↑/↓" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Transponieren ±1 st" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScTransposeSemi}" />
                     <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+Shift+↑/↓" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Transponieren ±1 Oct" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScTransposeOct}" />
                     <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+I" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="FX-Interpolation" />
-                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Einfg / Shift+Back" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Zeile einfügen / löschen" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScFxInterp}" />
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="{l:T TrackerScRowKeys}" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScRowInsertDel}" />
                     <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+Z/Y" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Undo / Redo" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScUndoRedo}" />
                     <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="1 / -" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Gate-Off (===)" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScGateOff}" />
                     <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text=", / ." />
-                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Oktave − / +" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{l:T TrackerScOctave}" />
                   </Grid>
                 </Grid>
               </StackPanel>
@@ -528,13 +528,13 @@
                          Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                 <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↓"
-                        Click="OnExportBankClick" ToolTip.Tip="Instrumenten-Bank als .m2s-bank.json exportieren" />
+                        Click="OnExportBankClick" ToolTip.Tip="{l:T TrackerExportBankTip}" />
                 <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↑"
-                        Click="OnImportBankClick" ToolTip.Tip="Instrumenten-Bank (.m2s-bank.json) importieren" />
+                        Click="OnImportBankClick" ToolTip.Tip="{l:T TrackerImportBankTip}" />
                 <ToggleButton Classes="chip" Padding="7,1" MinHeight="20" FontSize="9.5"
-                              Content="Alle"
+                              Content="{l:T TrackerAll}"
                               IsChecked="{Binding Tracker.ShowAllInstruments}"
-                              ToolTip.Tip="Alle SID-Instrumente anzeigen (sonst nur im Song verwendete)" />
+                              ToolTip.Tip="{l:T TrackerShowAllInstTip}" />
               </StackPanel>
             </DockPanel>
           </Border>
@@ -568,7 +568,7 @@
                       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button Classes="ghost dense" Padding="5,2" MinHeight="22"
                                 Tag="{Binding Id}" Click="OnAuditionInstClick"
-                                ToolTip.Tip="Instrument kurz vorhören (C4)">
+                                ToolTip.Tip="{l:T TrackerAuditionInstTip}">
                           <TextBlock Text="▶" FontSize="9.5" />
                         </Button>
                         <Button Classes="ghost dense" Padding="5,2" MinHeight="22"
@@ -676,23 +676,23 @@
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <TextBlock Text="16-STEP C64 DRUM SEQUENCER" FontSize="10" FontWeight="SemiBold"
                        Foreground="#F0B45A" VerticalAlignment="Center" />
-            <TextBlock Text="→ schreibt in aktuellen Takt der aktiven Stimme (Priorität: Kick &gt; Snare &gt; Tamburin &gt; Hi-Hat)"
+            <TextBlock Text="{l:T TrackerDrumSubHint}"
                        FontSize="10" Foreground="#7F93B3" VerticalAlignment="Center" />
           </StackPanel>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
                     Content="Estampie" Tag="estampie" Click="OnDrumPresetClick" />
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
-                    Content="Marsch" Tag="march" Click="OnDrumPresetClick" />
+                    Content="{l:T TrackerDrumMarch}" Tag="march" Click="OnDrumPresetClick" />
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
-                    Content="Walzer" Tag="waltz" Click="OnDrumPresetClick" />
+                    Content="{l:T TrackerDrumWaltz}" Tag="waltz" Click="OnDrumPresetClick" />
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
                     Content="Pop" Tag="pop" Click="OnDrumPresetClick" />
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
-                    Content="Leeren" Tag="clear" Click="OnDrumPresetClick" />
+                    Content="{l:T TrackerDrumClear}" Tag="clear" Click="OnDrumPresetClick" />
             <Border Width="1" Height="14" Background="#253047" Margin="4,0" />
             <Button Classes="primary dense" Padding="9,2" MinHeight="22" FontSize="10.5"
-                    Content="In Takt schreiben" Click="OnWriteDrumPatternClick"
+                    Content="{l:T TrackerDrumWriteBar}" Click="OnWriteDrumPatternClick"
                     IsEnabled="{Binding Tracker.HasSnapshot}" />
           </StackPanel>
         </DockPanel>
@@ -734,27 +734,27 @@
         <DockPanel Grid.Row="0" LastChildFill="True">
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
             <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
-                    Content="+ Marker ▾"
-                    ToolTip.Tip="Sektions-Marker / Bookmark an aktueller Zeile setzen">
+                    Content="{l:T TrackerMarkerBtn}"
+                    ToolTip.Tip="{l:T TrackerMarkerTip}">
               <Button.Flyout>
                 <MenuFlyout Placement="TopEdgeAlignedRight">
                   <MenuItem Header="Intro" Tag="Intro" Click="OnAddBookmarkClick" />
-                  <MenuItem Header="Strophe A" Tag="Strophe A" Click="OnAddBookmarkClick" />
-                  <MenuItem Header="Strophe B" Tag="Strophe B" Click="OnAddBookmarkClick" />
-                  <MenuItem Header="Refrain" Tag="Refrain" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="{l:T TrackerBmStropheA}" Tag="Strophe A" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="{l:T TrackerBmStropheB}" Tag="Strophe B" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="{l:T TrackerBmRefrain}" Tag="Refrain" Click="OnAddBookmarkClick" />
                   <MenuItem Header="Bridge" Tag="Bridge" Click="OnAddBookmarkClick" />
                   <MenuItem Header="Solo" Tag="Solo" Click="OnAddBookmarkClick" />
                   <MenuItem Header="Outro / Coda" Tag="Outro" Click="OnAddBookmarkClick" />
                   <Separator />
-                  <MenuItem Header="Marker an dieser Zeile entfernen" Click="OnRemoveBookmarkAtCursorClick" />
+                  <MenuItem Header="{l:T TrackerRemoveBookmark}" Click="OnRemoveBookmarkAtCursorClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
 
             <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
-                    Content="+ Akkord ▾"
+                    Content="{l:T TrackerChordBtn}"
                     Foreground="#C084FC"
-                    ToolTip.Tip="Akkord-Symbol am aktuellen Takt setzen oder auf V1–V3 schreiben">
+                    ToolTip.Tip="{l:T TrackerChordTip}">
               <Button.Flyout>
                 <MenuFlyout Placement="TopEdgeAlignedRight">
                   <MenuItem Header="Dm" Tag="Dm" Click="OnSetChordClick" />
@@ -768,73 +768,73 @@
                   <MenuItem Header="D" Tag="D" Click="OnSetChordClick" />
                   <MenuItem Header="A7" Tag="A7" Click="OnSetChordClick" />
                   <Separator />
-                  <MenuItem Header="Akkord auf V1–V3 schreiben" Click="OnApplyChordTriadClick" />
-                  <MenuItem Header="Akkord entfernen" Click="OnRemoveChordClick" />
+                  <MenuItem Header="{l:T TrackerApplyChordTriad}" Click="OnApplyChordTriadClick" />
+                  <MenuItem Header="{l:T TrackerRemoveChord}" Click="OnRemoveChordClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
 
             <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
                     Content="▶ Cursor" Click="OnPlayFromCursorClick"
-                    ToolTip.Tip="Ab aktueller Cursor-Zeile abspielen (F6)" />
+                    ToolTip.Tip="{l:T TrackerPlayCursorTip}" />
 
             <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                    Content="Row-Hör" Click="OnAuditionRowClick"
+                    Content="{l:T TrackerRowAuditionBtn}" Click="OnAuditionRowClick"
                     IsEnabled="{Binding Tracker.HasSnapshot}"
-                    ToolTip.Tip="Alle Stimmen der aktuellen Zeile als SID-Akkord vorhören (Alt+Space)" />
+                    ToolTip.Tip="{l:T TrackerRowAuditionTip}" />
 
             <ComboBox Width="118" MinHeight="24" Padding="6,2" FontSize="10.5"
                       ItemsSource="{Binding Tracker.MidiInDevices}"
                       SelectedIndex="{Binding Tracker.MidiInDeviceIndex}"
-                      ToolTip.Tip="USB-MIDI-Keyboard für Step- &amp; Live-Aufnahme im Tracker (Windows MIDI-In)" />
+                      ToolTip.Tip="{l:T TrackerMidiInTip}" />
 
             <ComboBox Width="108" MinHeight="24" Padding="6,2" FontSize="10.5"
                       ItemsSource="{Binding Tracker.ScaleNames}"
                       SelectedIndex="{Binding Tracker.ScaleIndex}"
-                      ToolTip.Tip="Skalen-Highlighter: markiert skalenfremde Noten &amp; steuert den Dreiklang-Helfer" />
+                      ToolTip.Tip="{l:T TrackerScaleTip}" />
 
             <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                    Content="Komp ▾"
-                    ToolTip.Tip="Kompositions-Helfer: Dreiklang, Quint-Bordun oder Oktav-Bass auf Nachbarstimmen erzeugen">
+                    Content="{l:T TrackerCompBtn}"
+                    ToolTip.Tip="{l:T TrackerCompTip}">
               <Button.Flyout>
                 <MenuFlyout Placement="TopEdgeAlignedRight">
-                  <MenuItem Header="Dreiklang auf V1–V3 verteilen (diatonisch)" Tag="0" Click="OnCompHelperClick" />
-                  <MenuItem Header="Quint-Bordun (+7 st) auf Nachbarstimme" Tag="1" Click="OnCompHelperClick" />
-                  <MenuItem Header="Oktav-Bass (−12 st) auf V3" Tag="2" Click="OnCompHelperClick" />
+                  <MenuItem Header="{l:T TrackerCompTriad}" Tag="0" Click="OnCompHelperClick" />
+                  <MenuItem Header="{l:T TrackerCompDrone}" Tag="1" Click="OnCompHelperClick" />
+                  <MenuItem Header="{l:T TrackerCompOctBass}" Tag="2" Click="OnCompHelperClick" />
                   <Separator />
-                  <MenuItem Header="In 1-Stimmen-SID-Arpeggio packen" Click="OnPackArpClick" />
+                  <MenuItem Header="{l:T TrackerCompPackArp}" Click="OnPackArpClick" />
                   <Separator />
-                  <MenuItem Header="Groove · Beat-Dynamik (Humanize)" Tag="0" Click="OnGrooveHelperClick" />
-                  <MenuItem Header="Groove · Legato-Kette (300)" Tag="1" Click="OnGrooveHelperClick" />
-                  <MenuItem Header="Groove · Swing (Funk-Tempo E01)" Tag="2" Click="OnGrooveHelperClick" />
+                  <MenuItem Header="{l:T TrackerGrooveHumanize}" Tag="0" Click="OnGrooveHelperClick" />
+                  <MenuItem Header="{l:T TrackerGrooveLegato}" Tag="1" Click="OnGrooveHelperClick" />
+                  <MenuItem Header="{l:T TrackerGrooveSwing}" Tag="2" Click="OnGrooveHelperClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
 
             <Button Name="FxAssistantBtn" Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                    Content="FX ▾"
-                    ToolTip.Tip="Klartext-FX-Assistent (oder Rechtsklick auf eine Zelle)">
+                    Content="{l:T TrackerFxBtn}"
+                    ToolTip.Tip="{l:T TrackerFxTip}">
               <Button.Flyout>
                 <MenuFlyout Placement="TopEdgeAlignedRight">
-                  <MenuItem Header="Vibrato · Sanft (414)" Tag="414" Click="OnFxPresetClick" />
-                  <MenuItem Header="Vibrato · Mittel (426)" Tag="426" Click="OnFxPresetClick" />
-                  <MenuItem Header="Vibrato · Stark (43A)" Tag="43A" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxVibSoft}" Tag="414" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxVibMed}" Tag="426" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxVibStrong}" Tag="43A" Click="OnFxPresetClick" />
                   <Separator />
-                  <MenuItem Header="Legato / Tone-Porta (300)" Tag="300" Click="OnFxPresetClick" />
-                  <MenuItem Header="Slide Up · Mittel (118)" Tag="118" Click="OnFxPresetClick" />
-                  <MenuItem Header="Slide Down · Mittel (218)" Tag="218" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxLegato}" Tag="300" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxSlideUp}" Tag="118" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxSlideDown}" Tag="218" Click="OnFxPresetClick" />
                   <Separator />
-                  <MenuItem Header="Dynamik · Leise (SR 4/6 · 646)" Tag="646" Click="OnFxPresetClick" />
-                  <MenuItem Header="Dynamik · Mittel (SR 9/6 · 696)" Tag="696" Click="OnFxPresetClick" />
-                  <MenuItem Header="Dynamik · Laut (SR E/6 · 6E6)" Tag="6E6" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxDynSoft}" Tag="646" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxDynMed}" Tag="696" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxDynLoud}" Tag="6E6" Click="OnFxPresetClick" />
                   <Separator />
-                  <MenuItem Header="Filter · Ptr $01 (A01)" Tag="A01" Click="OnFxPresetClick" />
-                  <MenuItem Header="Filter · Aus (B00)" Tag="B00" Click="OnFxPresetClick" />
-                  <MenuItem Header="Tempo · Normal 6t (F06)" Tag="F06" Click="OnFxPresetClick" />
-                  <MenuItem Header="Tempo · Langsam 8t (F08)" Tag="F08" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxFilterOn}" Tag="A01" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxFilterOff}" Tag="B00" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxTempoNorm}" Tag="F06" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxTempoSlow}" Tag="F08" Click="OnFxPresetClick" />
                   <Separator />
-                  <MenuItem Header="FX in Markierung interpolieren (Ctrl+I)" Click="OnInterpolateFxClick" />
-                  <MenuItem Header="FX löschen (000)" Tag="000" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxInterp}" Click="OnInterpolateFxClick" />
+                  <MenuItem Header="{l:T TrackerFxClear}" Tag="000" Click="OnFxPresetClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
@@ -842,17 +842,17 @@
             <ToggleButton Classes="chip" Padding="8,2" MinHeight="24"
                           Content="● Edit"
                           IsChecked="{Binding Tracker.IsEditMode}"
-                          ToolTip.Tip="Edit-Modus (Space): Klaviatur = Note, 1/- = Gate-Off, Shift+Pfeile/Ziehen = Block, Ctrl+C/V/I, Alt+↑/↓ = Transponieren, Einfg = Zeile" />
+                          ToolTip.Tip="{l:T TrackerEditModeTip}" />
 
             <ToggleButton Classes="chip" Padding="7,2" MinHeight="24"
                           Content="Poly"
                           IsChecked="{Binding Tracker.IsPolyChordMode}"
-                          ToolTip.Tip="Polyphoner Akkord-Modus: schnell gedrückte Tasten werden auf V1–V3 derselben Zeile verteilt" />
+                          ToolTip.Tip="{l:T TrackerPolyModeTip}" />
 
             <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
                     Content="Capture" Click="OnCaptureNotesClick"
                     IsEnabled="{Binding Tracker.HasCapturedNotes}"
-                    ToolTip.Tip="Retrospective Capture: zuletzt frei gespielte Noten ab Cursor einfügen" />
+                    ToolTip.Tip="{l:T TrackerCaptureTip}" />
 
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
               <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />
@@ -867,26 +867,26 @@
 
             <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↶"
                     IsEnabled="{Binding Tracker.CanUndo}" Click="OnUndoClick"
-                    ToolTip.Tip="Rückgängig (Ctrl+Z)" />
+                    ToolTip.Tip="{l:T TrackerUndoTip}" />
             <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↷"
                     IsEnabled="{Binding Tracker.CanRedo}" Click="OnRedoClick"
-                    ToolTip.Tip="Wiederholen (Ctrl+Y)" />
+                    ToolTip.Tip="{l:T TrackerRedoTip}" />
 
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                         IsVisible="{Binding Tracker.HasOverrides}">
               <ToggleButton Classes="chip" Padding="6,1" MinHeight="22" FontSize="10"
-                            Content="A/B Bypass"
+                            Content="{l:T TrackerBypassBtn}"
                             IsChecked="{Binding Tracker.BypassEdits}"
-                            ToolTip.Tip="A/B-Vergleich: Schaltet deine manuellen Tracker-Edits vorübergehend stumm (Original vs. Edits)" />
+                            ToolTip.Tip="{l:T TrackerBypassTip}" />
               <Border Background="#2B2316" BorderBrush="#F0B45A" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
                 <TextBlock Classes="mono" FontSize="10" Foreground="#F0B45A" Text="{Binding Tracker.OverrideBadgeText}" />
               </Border>
               <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
-                      Content="Reset Zelle" Click="OnResetCellClick"
-                      ToolTip.Tip="Edit an dieser Zelle entfernen (Ctrl+R)" />
+                      Content="{l:T TrackerResetCellBtn}" Click="OnResetCellClick"
+                      ToolTip.Tip="{l:T TrackerResetCellTip}" />
               <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
-                      Content="Reset Alle" Click="OnResetAllClick"
-                      ToolTip.Tip="Alle manuellen Tracker-Edits zurücksetzen" />
+                      Content="{l:T TrackerResetAllBtn}" Click="OnResetAllClick"
+                      ToolTip.Tip="{l:T TrackerResetAllTip}" />
             </StackPanel>
           </StackPanel>
 
@@ -902,7 +902,7 @@
                   <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10"
                           Foreground="#38BDF8" Tag="{Binding Row}"
                           Click="OnJumpBookmarkClick"
-                          ToolTip.Tip="Klick = zu diesem Sektions-Marker springen">
+                          ToolTip.Tip="{l:T TrackerJumpBookmarkTip}">
                     <TextBlock Text="{Binding Label}" />
                   </Button>
                 </DataTemplate>

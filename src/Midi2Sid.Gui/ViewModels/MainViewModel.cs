@@ -295,4 +295,14 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.MonitorOpen = MonitorOpen;
         SettingsStore.Save(_settings);
     }
+
+    public void Shutdown()
+    {
+        Conversion.Cancel();
+        Preview.Shutdown();
+        (Tracker as IDisposable)?.Dispose();
+        Session.Shutdown();
+        _settingsSaveTimer.Stop();
+        SaveSettings();
+    }
 }

@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.ViewModels;
 
@@ -28,36 +29,72 @@ public sealed class TrackerGridControl : Control
     private static readonly Typeface UiFont = new("Inter, Segoe UI, sans-serif");
     private static readonly Typeface UiBoldFont = new(UiFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
 
-    private static readonly IBrush BgBrush = new SolidColorBrush(Color.Parse("#0B0E14"));
-    private static readonly IBrush HeaderBgBrush = new SolidColorBrush(Color.Parse("#131822"));
-    private static readonly IBrush GutterBgBrush = new SolidColorBrush(Color.Parse("#10141D"));
-    private static readonly IBrush BeatRowBrush = new SolidColorBrush(Color.Parse("#111723"));
-    private static readonly IBrush BarRowBrush = new SolidColorBrush(Color.Parse("#161D2C"));
-    private static readonly IBrush PlayRowBrush = new SolidColorBrush(Color.FromArgb(52, 240, 180, 90));
-    private static readonly IBrush SelectedCellBrush = new SolidColorBrush(Color.FromArgb(62, 90, 165, 255));
-    private static readonly IBrush BlockSelBrush = new SolidColorBrush(Color.FromArgb(46, 56, 189, 248));
-    private static readonly IBrush EditCellBrush = new SolidColorBrush(Color.FromArgb(46, 240, 180, 90));
-    private static readonly IBrush EditSubColBrush = new SolidColorBrush(Color.FromArgb(95, 240, 180, 90));
-    private static readonly IBrush HoveredPatBlockBrush = new SolidColorBrush(Color.FromArgb(24, 240, 180, 90));
-    private static readonly IBrush MutedColBrush = new SolidColorBrush(Color.FromArgb(120, 8, 10, 15));
-    private static readonly IBrush AmberBrush = new SolidColorBrush(Color.Parse("#F0B45A"));
-    private static readonly IBrush PatBadgeBgBrush = new SolidColorBrush(Color.FromArgb(185, 22, 29, 44));
+    private static readonly IBrush BgBrush = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
+    private static readonly IBrush HeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#131822"));
+    private static readonly IBrush GutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#10141D"));
+    private static readonly IBrush BeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#111723"));
+    private static readonly IBrush BarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#161D2C"));
+    private static readonly IBrush PlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(52, 240, 180, 90));
+    private static readonly IBrush SelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(62, 90, 165, 255));
+    private static readonly IBrush BlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 56, 189, 248));
+    private static readonly IBrush EditCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 240, 180, 90));
+    private static readonly IBrush EditSubColBrush = new ImmutableSolidColorBrush(Color.FromArgb(95, 240, 180, 90));
+    private static readonly IBrush HoveredPatBlockBrush = new ImmutableSolidColorBrush(Color.FromArgb(24, 240, 180, 90));
+    private static readonly IBrush MutedColBrush = new ImmutableSolidColorBrush(Color.FromArgb(120, 8, 10, 15));
+    private static readonly IBrush AmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
+    private static readonly IBrush PatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(185, 22, 29, 44));
+    private static readonly IBrush OutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(200, 248, 113, 113));
+    private static readonly IBrush MutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#444D5E"));
+    private static readonly IBrush[] ChipAccentBrushes = CreateVoiceAlphaBrushes(180);
 
-    private static readonly IPen RowLinePen = new Pen(new SolidColorBrush(Color.Parse("#141B27")), 1);
-    private static readonly IPen BarLinePen = new Pen(new SolidColorBrush(Color.Parse("#273248")), 1);
-    private static readonly IPen ColLinePen = new Pen(new SolidColorBrush(Color.Parse("#1B2230")), 1);
-    private static readonly IPen ChipSepPen = new Pen(new SolidColorBrush(Color.Parse("#323F58")), 1.2);
-    private static readonly IPen StropheLinePen = new Pen(new SolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
-    private static readonly IPen BookmarkLinePen = new Pen(new SolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
-    private static readonly IBrush BookmarkTagBgBrush = new SolidColorBrush(Color.FromArgb(215, 16, 42, 66));
-    private static readonly IBrush ChordPillBgBrush = new SolidColorBrush(Color.Parse("#2A1F3D"));
-    private static readonly IPen ChordPillBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(140, 192, 132, 252)), 1);
-    private static readonly IPen PlayBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
-    private static readonly IPen SelBorderPen = new Pen(new SolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
-    private static readonly IPen EditBorderPen = new Pen(new SolidColorBrush(Color.Parse("#F0B45A")), 1.4);
-    private static readonly IPen PatStartPen = new Pen(new SolidColorBrush(Color.FromArgb(120, 140, 175, 230)), 1);
+    private static readonly Color BookmarkColor = Color.Parse("#38BDF8");
+    private static readonly Color ChordColor = Color.Parse("#C084FC");
+    private static readonly Color PatTagColor = Color.Parse("#8FA4C7");
+    private static readonly Color NoteRestColor = Color.Parse("#2A3346");
+    private static readonly Color NoteKeyOffColor = Color.Parse("#E57373");
+    private static readonly Color NoteKeyOnColor = Color.Parse("#4ADE80");
+    private static readonly Color NoteDefaultColor = Color.Parse("#E6EDF7");
+    private static readonly Color EmptyCellColor = Color.Parse("#263042");
+    private static readonly Color FxSpecialColor = Color.Parse("#F0B45A");
+    private static readonly Color FxNormalColor = Color.Parse("#6CB6FF");
+    private static readonly Color GutterBarColor = Color.Parse("#C4D2E8");
+    private static readonly Color GutterDimColor = Color.Parse("#5F6D85");
+    private static readonly Color GutterBarTagColor = Color.Parse("#7F93B3");
+    private static readonly Color ChipLabelColor = Color.Parse("#B9C7DC");
+    private static readonly Color FilterOffColor = Color.Parse("#4B5870");
+    private static readonly Color ConflictRedColor = Color.Parse("#F87171");
+    private static readonly Color HeaderPatColor = Color.Parse("#8EA2C2");
+    private static readonly Color HeaderSubColColor = Color.Parse("#4A566B");
+
+    private static readonly IPen RowLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#141B27")), 1);
+    private static readonly IPen BarLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#273248")), 1);
+    private static readonly IPen ColLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1B2230")), 1);
+    private static readonly IPen ChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#323F58")), 1.2);
+    private static readonly IPen StropheLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
+    private static readonly IPen BookmarkLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
+    private static readonly IBrush BookmarkTagBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(215, 16, 42, 66));
+    private static readonly IBrush ChordPillBgBrush = new ImmutableSolidColorBrush(Color.Parse("#2A1F3D"));
+    private static readonly IPen ChordPillBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 192, 132, 252)), 1);
+    private static readonly IPen PlayBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
+    private static readonly IPen SelBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
+    private static readonly IPen EditBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.4);
+    private static readonly IPen PatStartPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(120, 140, 175, 230)), 1);
 
     private readonly Dictionary<(string Text, uint Color, bool Bold, int SizeKey), FormattedText> _textCache = [];
+    private readonly Dictionary<uint, IBrush> _colorBrushCache = [];
+
+    private static IBrush[] CreateVoiceAlphaBrushes(byte alpha)
+    {
+        var arr = new IBrush[9];
+        for (int i = 0; i < arr.Length; i++)
+        {
+            var c = Catalog.TraceColor(i);
+            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+        }
+        return arr;
+    }
+
+    private static int VoiceColorIdx(int ch) => ((ch % 9) + 9) % 9;
 
     public PreviewTrackerSnapshot? Snapshot { get; private set; }
     public TrackerViewMode ViewMode { get; set; } = TrackerViewMode.Patterns;
@@ -148,16 +185,25 @@ public sealed class TrackerGridControl : Control
 
     private (int FirstCh, int VisVoices) GetVisibleChannelRange(PreviewTrackerSnapshot snap)
     {
+        if (snap.TotalVoices <= 0)
+            return (0, 0);
+
         if (ViewMode == TrackerViewMode.SinglePattern)
         {
-            int selCh = Math.Clamp(SelectedChannel, 0, Math.Max(0, snap.TotalVoices - 1));
+            int selCh = Math.Clamp(SelectedChannel, 0, snap.TotalVoices - 1);
             if (SinglePatternScope == 0)
                 return (selCh, 1);
             if (SinglePatternScope == 1)
-                return ((selCh / 3) * 3, Math.Min(3, snap.TotalVoices));
+            {
+                int baseCh = (selCh / 3) * 3;
+                return (baseCh, Math.Clamp(snap.TotalVoices - baseCh, 1, 3));
+            }
         }
         if (ChipFilter >= 1 && ChipFilter <= snap.NumSids)
-            return ((ChipFilter - 1) * 3, 3);
+        {
+            int baseCh = (ChipFilter - 1) * 3;
+            return (baseCh, Math.Clamp(snap.TotalVoices - baseCh, 0, 3));
+        }
         return (0, snap.TotalVoices);
     }
 
@@ -171,7 +217,7 @@ public sealed class TrackerGridControl : Control
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        int visVoices = Snapshot is { } snap ? GetVisibleChannelRange(snap).VisVoices : 3;
+        int visVoices = Snapshot is { } snap ? Math.Max(1, GetVisibleChannelRange(snap).VisVoices) : 3;
         int rowCount = Snapshot is { } s ? GetDisplayRowRange(s).RowCount : 32;
         double w = GutterWidth + visVoices * ActiveColWidth + 16;
         double padBottom = ViewMode == TrackerViewMode.SinglePattern ? 48 : 240;
@@ -181,14 +227,20 @@ public sealed class TrackerGridControl : Control
 
     public override void Render(DrawingContext ctx)
     {
+        if (Bounds.Width <= 0 || Bounds.Height <= 0)
+            return;
+
         var bounds = new Rect(Bounds.Size);
         ctx.FillRectangle(BgBrush, bounds);
 
-        if (Snapshot is not { } snap || snap.TotalRows <= 0)
+        if (Snapshot is not { } snap || snap.TotalRows <= 0 || snap.TotalVoices <= 0 || snap.ChannelRows.Length == 0)
             return;
 
         var (startRow, rowCount) = GetDisplayRowRange(snap);
         var (firstCh, visVoices) = GetVisibleChannelRange(snap);
+        if (visVoices <= 0 || rowCount <= 0)
+            return;
+
         double colW = ActiveColWidth;
         double totalW = GutterWidth + visVoices * colW;
         double contentBottom = HeaderHeight + rowCount * RowHeight;
@@ -239,7 +291,7 @@ public sealed class TrackerGridControl : Control
             if (!string.IsNullOrEmpty(bmLabel))
             {
                 ctx.DrawLine(BookmarkLinePen, new Point(GutterWidth, y), new Point(totalW, y));
-                var bmFt = GetCachedText($"▸ {bmLabel.ToUpperInvariant()}", Color.Parse("#38BDF8"), true, 8.5, mono: false);
+                var bmFt = GetCachedText($"▸ {bmLabel.ToUpperInvariant()}", BookmarkColor, true, 8.5, mono: false);
                 var bmRect = new Rect(GutterWidth + 4, y + 1, bmFt.Width + 10, 13);
                 ctx.DrawRectangle(BookmarkTagBgBrush, null, bmRect, 3, 3);
                 ctx.DrawText(bmFt, new Point(bmRect.X + 5, bmRect.Y + 0.5));
@@ -252,7 +304,7 @@ public sealed class TrackerGridControl : Control
                 string? chord = BarChordProvider?.Invoke(bar);
                 if (!string.IsNullOrWhiteSpace(chord))
                 {
-                    var chFt = GetCachedText(chord, Color.Parse("#C084FC"), true, 9.0, mono: false);
+                    var chFt = GetCachedText(chord, ChordColor, true, 9.0, mono: false);
                     var chRect = new Rect(chordX, y + 2, chFt.Width + 10, 14);
                     ctx.DrawRectangle(ChordPillBgBrush, ChordPillBorderPen, chRect, 7, 7);
                     ctx.DrawText(chFt, new Point(chRect.X + 5, chRect.Y + 0.5));
@@ -264,6 +316,7 @@ public sealed class TrackerGridControl : Control
         for (int vcIdx = 0; vcIdx < visVoices; vcIdx++)
         {
             int ch = firstCh + vcIdx;
+            if (ch < 0 || ch >= snap.ChannelRows.Length) continue;
             double colX = GutterWidth + vcIdx * colW;
             var colRows = snap.ChannelRows[ch];
             var voiceColor = Catalog.TraceColor(ch);
@@ -272,6 +325,7 @@ public sealed class TrackerGridControl : Control
             for (int lr = firstLocal; lr <= lastLocal; lr++)
             {
                 int r = startRow + lr;
+                if (r < 0 || r >= colRows.Length) continue;
                 double y = HeaderHeight + lr * RowHeight;
 
                 if (showPatternBounds)
@@ -288,7 +342,7 @@ public sealed class TrackerGridControl : Control
                             string pTag = ord.Transpose != 0
                                 ? $"{ord.PatternId:X2}{Gt2Formatter.FormatTranspose(ord.Transpose)}"
                                 : $"P{ord.PatternId:X2}";
-                            var tagFt = GetCachedText(pTag, Color.Parse("#8FA4C7"), bold: true, size: 8.5, mono: true);
+                            var tagFt = GetCachedText(pTag, PatTagColor, bold: true, size: 8.5, mono: true);
                             double tagW = Math.Min(28, tagFt.Width + 4);
                             var tagRect = new Rect(colX + colW - tagW - 3, y + (RowHeight - 12) * 0.5, tagW, 12);
                             ctx.DrawRectangle(PatBadgeBgBrush, null, tagRect, 2, 2);
@@ -329,10 +383,10 @@ public sealed class TrackerGridControl : Control
                 // Note
                 string noteTxt = Gt2Formatter.FormatNote(row.Note);
                 Color noteCol = row.Note == Gt2Constants.NoteRest
-                    ? Color.Parse("#2A3346")
+                    ? NoteRestColor
                     : (row.Note == Gt2Constants.NoteKeyOff
-                        ? Color.Parse("#E57373")
-                        : (row.Note == Gt2Constants.NoteKeyOn ? Color.Parse("#4ADE80") : Color.Parse("#E6EDF7")));
+                        ? NoteKeyOffColor
+                        : (row.Note == Gt2Constants.NoteKeyOn ? NoteKeyOnColor : NoteDefaultColor));
                 bool noteBold = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
                 ctx.DrawText(GetCachedText(noteTxt, noteCol, noteBold, 11.5, mono: true), new Point(colX + 8, textY));
 
@@ -341,11 +395,11 @@ public sealed class TrackerGridControl : Control
                 {
                     int pc = (row.Note - Gt2Constants.NoteMin) % 12;
                     if ((ScalePitchMask & (1 << pc)) == 0)
-                        ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(200, 248, 113, 113)), new Rect(colX + 8, y + RowHeight - 3, 22, 1.5));
+                        ctx.FillRectangle(OutOfScaleBrush, new Rect(colX + 8, y + RowHeight - 3, 22, 1.5));
                 }
 
                 // Inst (compact hex vs. wide human-readable short name)
-                Color instCol = row.Inst > 0 ? Color.FromArgb(235, voiceColor.R, voiceColor.G, voiceColor.B) : Color.Parse("#263042");
+                Color instCol = row.Inst > 0 ? Color.FromArgb(235, voiceColor.R, voiceColor.G, voiceColor.B) : EmptyCellColor;
                 if (IsWideMode)
                 {
                     string instTxt = row.Inst > 0
@@ -355,10 +409,10 @@ public sealed class TrackerGridControl : Control
 
                     string fxTxt = Gt2Formatter.FormatCmdShort(row.Cmd, row.Data);
                     Color fxCol = (row.Cmd == 0 && row.Data == 0)
-                        ? Color.Parse("#263042")
+                        ? EmptyCellColor
                         : (row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
-                            ? Color.Parse("#F0B45A")
-                            : Color.Parse("#6CB6FF"));
+                            ? FxSpecialColor
+                            : FxNormalColor);
                     ctx.DrawText(GetCachedText(fxTxt, fxCol, row.Cmd != 0, 10.5, mono: true), new Point(colX + 114, textY + 0.5));
                 }
                 else
@@ -368,15 +422,15 @@ public sealed class TrackerGridControl : Control
 
                     string fxTxt = Gt2Formatter.FormatCmd(row.Cmd, row.Data);
                     Color fxCol = (row.Cmd == 0 && row.Data == 0)
-                        ? Color.Parse("#263042")
+                        ? EmptyCellColor
                         : (row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
-                            ? Color.Parse("#F0B45A")
-                            : Color.Parse("#6CB6FF"));
+                            ? FxSpecialColor
+                            : FxNormalColor);
                     ctx.DrawText(GetCachedText(fxTxt, fxCol, row.Cmd != 0, 11.5, mono: true), new Point(colX + 64, textY));
                 }
             }
 
-            if (isMuted)
+            if (isMuted && lastLocal >= firstLocal)
                 ctx.FillRectangle(MutedColBrush, new Rect(colX, HeaderHeight + firstLocal * RowHeight, colW, (lastLocal - firstLocal + 1) * RowHeight));
 
             bool isChipBoundary = vcIdx > 0 && (ch % 3) == 0;
@@ -387,7 +441,8 @@ public sealed class TrackerGridControl : Control
 
         // 3. Sticky Left Gutter
         double gx = Math.Max(0, ViewportOffsetX);
-        ctx.FillRectangle(GutterBgBrush, new Rect(gx, HeaderHeight + firstLocal * RowHeight, GutterWidth, (lastLocal - firstLocal + 1) * RowHeight + 4));
+        if (lastLocal >= firstLocal)
+            ctx.FillRectangle(GutterBgBrush, new Rect(gx, HeaderHeight + firstLocal * RowHeight, GutterWidth, (lastLocal - firstLocal + 1) * RowHeight + 4));
         ctx.DrawLine(ChipSepPen, new Point(gx + GutterWidth, HeaderHeight), new Point(gx + GutterWidth, contentBottom));
 
         for (int lr = firstLocal; lr <= lastLocal; lr++)
@@ -407,7 +462,7 @@ public sealed class TrackerGridControl : Control
             string rowNum = HexRowNumbers
                 ? (isSingle ? $"{numVal:X2}" : $"{numVal:X3}")
                 : (isSingle ? $"{numVal:D2}" : $"{numVal:D4}");
-            Color numCol = isPlay ? Color.Parse("#F0B45A") : (isBar ? Color.Parse("#C4D2E8") : Color.Parse("#5F6D85"));
+            Color numCol = isPlay ? FxSpecialColor : (isBar ? GutterBarColor : GutterDimColor);
             var numFt = GetCachedText(rowNum, numCol, isBar || isPlay, 10.5, mono: true);
             ctx.DrawText(numFt, new Point(gx + 8, y + (RowHeight - numFt.Height) * 0.5));
 
@@ -415,52 +470,53 @@ public sealed class TrackerGridControl : Control
             {
                 int bar = snap.BarForRow(r);
                 string bLbl = $"T{bar}";
-                var bFt = GetCachedText(bLbl, isPlay ? Color.Parse("#F0B45A") : Color.Parse("#7F93B3"), true, 9.5, mono: true);
+                var bFt = GetCachedText(bLbl, isPlay ? FxSpecialColor : GutterBarTagColor, true, 9.5, mono: true);
                 ctx.DrawText(bFt, new Point(gx + GutterWidth - bFt.Width - 6, y + (RowHeight - bFt.Height) * 0.5));
             }
         }
 
         // 4. Sticky Top Header
         double hy = Math.Max(0, ViewportOffsetY);
-        ctx.FillRectangle(HeaderBgBrush, new Rect(0, hy, Math.Max(totalW, gx + bounds.Width), HeaderHeight));
-        ctx.DrawLine(ChipSepPen, new Point(0, hy + HeaderHeight), new Point(Math.Max(totalW, gx + bounds.Width), hy + HeaderHeight));
+        double hdrWidth = Math.Max(totalW, gx + bounds.Width);
+        ctx.FillRectangle(HeaderBgBrush, new Rect(0, hy, hdrWidth, HeaderHeight));
+        ctx.DrawLine(ChipSepPen, new Point(0, hy + HeaderHeight), new Point(hdrWidth, hy + HeaderHeight));
 
         int chipCount = Math.Max(1, (visVoices + 2) / 3);
         int firstChip = firstCh / 3;
+        int clampedFilterRow = Math.Clamp(PlayheadRow > 0 ? PlayheadRow : SelectedRow, 0, snap.TotalRows - 1);
         for (int ci = 0; ci < chipCount; ci++)
         {
             int chip = firstChip + ci;
-            int colsInChip = visVoices == 1 ? 1 : 3;
-            double cx = GutterWidth + ci * colsInChip * colW;
+            int colsInChip = visVoices == 1 ? 1 : Math.Min(3, visVoices - ci * 3);
+            if (colsInChip <= 0) break;
+            double cx = GutterWidth + ci * 3 * colW;
             double cw = colsInChip * colW;
-            var model = chip < snap.ChipModels.Count ? snap.ChipModels[chip] : SidChipModel.Mos8580;
+            var model = chip >= 0 && chip < snap.ChipModels.Count ? snap.ChipModels[chip] : SidChipModel.Mos8580;
             string modelStr = model == SidChipModel.Mos6581 ? "MOS 6581" : "MOS 8580";
-            var chipAccent = Catalog.TraceColor(chip * 3);
-            ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(180, chipAccent.R, chipAccent.G, chipAccent.B)), new Rect(cx + 1, hy, cw - 2, 2));
+            ctx.FillRectangle(ChipAccentBrushes[VoiceColorIdx(chip * 3)], new Rect(cx + 1, hy, Math.Max(0, cw - 2), 2));
 
             string chipLabel = visVoices == 1 ? $"SID {chip + 1} · {modelStr[4..]}" : $"SID {chip + 1} · {modelStr}";
-            var chipFt = GetCachedText(chipLabel, Color.Parse("#B9C7DC"), true, 10, mono: false);
+            var chipFt = GetCachedText(chipLabel, ChipLabelColor, true, 10, mono: false);
             ctx.DrawText(chipFt, new Point(cx + 10, hy + 4));
 
             // Live SID hardware filter state badge + conflict warning
             if (visVoices > 1)
             {
-                int refFilterRow = PlayheadRow > 0 ? PlayheadRow : SelectedRow;
-                var filt = snap.GetChipFilterStateAt(chip, refFilterRow);
+                var filt = snap.GetChipFilterStateAt(chip, clampedFilterRow);
                 string fLbl = filt.FilterPtr > 0
                     ? $"{filt.Mode} ${filt.Cutoff:X2} R{filt.Resonance:X1}"
                     : "FLT OFF";
                 Color fCol = filt.HasConflict
-                    ? Color.Parse("#F87171")
-                    : (filt.FilterPtr > 0 ? Color.Parse("#F0B45A") : Color.Parse("#4B5870"));
+                    ? ConflictRedColor
+                    : (filt.FilterPtr > 0 ? FxSpecialColor : FilterOffColor);
                 var fFt = GetCachedText(fLbl, fCol, filt.FilterPtr > 0, 9.0, mono: true);
                 double rightX = cx + cw - fFt.Width - 8;
                 ctx.DrawText(fFt, new Point(rightX, hy + 5));
 
-                int confCount = chip < _chipFilterConflicts.Length ? _chipFilterConflicts[chip] : 0;
+                int confCount = chip >= 0 && chip < _chipFilterConflicts.Length ? _chipFilterConflicts[chip] : 0;
                 if (confCount > 0)
                 {
-                    var wFt = GetCachedText($"⚠ {confCount}", Color.Parse("#F87171"), true, 9.0, mono: true);
+                    var wFt = GetCachedText($"⚠ {confCount}", ConflictRedColor, true, 9.0, mono: true);
                     ctx.DrawText(wFt, new Point(rightX - wFt.Width - 8, hy + 5));
                 }
             }
@@ -469,38 +525,38 @@ public sealed class TrackerGridControl : Control
                 ctx.DrawLine(ChipSepPen, new Point(cx, hy), new Point(cx, hy + HeaderHeight));
         }
 
+        int clampedOrderRefRow = Math.Clamp(isSingle ? startRow : (PlayheadRow > 0 ? PlayheadRow : SelectedRow), 0, snap.TotalRows - 1);
         for (int vcIdx = 0; vcIdx < visVoices; vcIdx++)
         {
             int ch = firstCh + vcIdx;
+            if (ch < 0 || ch >= snap.TotalVoices) continue;
             double colX = GutterWidth + vcIdx * colW;
-            var vc = Catalog.TraceColor(ch);
             bool isMuted = IsVoiceMutedProvider?.Invoke(ch) ?? false;
 
-            ctx.FillRectangle(new SolidColorBrush(isMuted ? Color.Parse("#444D5E") : vc), new Rect(colX + 8, hy + 26, 7, 7));
-            var vFt = GetCachedText($"V{ch + 1}", isMuted ? Color.Parse("#5F6D85") : Color.Parse("#E6EDF7"), true, 11, mono: true);
+            ctx.FillRectangle(isMuted ? MutedDotBrush : Catalog.TraceBrush(ch), new Rect(colX + 8, hy + 26, 7, 7));
+            var vFt = GetCachedText($"V{ch + 1}", isMuted ? GutterDimColor : NoteDefaultColor, true, 11, mono: true);
             ctx.DrawText(vFt, new Point(colX + 19, hy + 23));
 
-            int refRow = isSingle ? startRow : (PlayheadRow > 0 ? PlayheadRow : SelectedRow);
-            var ord = snap.FindOrderEntryAtRow(ch, refRow);
+            var ord = snap.FindOrderEntryAtRow(ch, clampedOrderRefRow);
             if (ord is not null)
             {
-                var pFt = GetCachedText($"P{ord.PatternId:X2}", Color.Parse("#8EA2C2"), false, 9.5, mono: true);
+                var pFt = GetCachedText($"P{ord.PatternId:X2}", HeaderPatColor, false, 9.5, mono: true);
                 ctx.DrawText(pFt, new Point(colX + 46, hy + 24.5));
             }
 
             if (isMuted)
             {
-                var mFt = GetCachedText("MUTE", Color.Parse("#E57373"), true, 8.5, mono: true);
+                var mFt = GetCachedText("MUTE", NoteKeyOffColor, true, 8.5, mono: true);
                 ctx.DrawText(mFt, new Point(colX + colW - mFt.Width - 6, hy + 25));
             }
             else if (IsWideMode)
             {
-                var subFt = GetCachedText("INSTR       EFFEKT", Color.Parse("#4A566B"), false, 8.5, mono: true);
+                var subFt = GetCachedText("INSTR       EFFEKT", HeaderSubColColor, false, 8.5, mono: true);
                 ctx.DrawText(subFt, new Point(colX + colW - subFt.Width - 10, hy + 25.5));
             }
             else
             {
-                var subFt = GetCachedText("IN FX", Color.Parse("#4A566B"), false, 8.5, mono: true);
+                var subFt = GetCachedText("IN FX", HeaderSubColColor, false, 8.5, mono: true);
                 ctx.DrawText(subFt, new Point(colX + colW - subFt.Width - 10, hy + 25.5));
             }
 
@@ -512,9 +568,9 @@ public sealed class TrackerGridControl : Control
         ctx.FillRectangle(HeaderBgBrush, new Rect(gx, hy, GutterWidth, HeaderHeight));
         ctx.DrawLine(ChipSepPen, new Point(gx + GutterWidth, hy), new Point(gx + GutterWidth, hy + HeaderHeight));
         ctx.DrawLine(ChipSepPen, new Point(gx, hy + HeaderHeight), new Point(gx + GutterWidth, hy + HeaderHeight));
-        var cornerFt = GetCachedText(HexRowNumbers ? "HEX" : "ROW", Color.Parse("#7F93B3"), true, 9.5, mono: true);
+        var cornerFt = GetCachedText(HexRowNumbers ? "HEX" : "ROW", GutterBarTagColor, true, 9.5, mono: true);
         ctx.DrawText(cornerFt, new Point(gx + 8, hy + 25));
-        var barHdrFt = GetCachedText("TAKT", Color.Parse("#5F6D85"), true, 8.5, mono: true);
+        var barHdrFt = GetCachedText("TAKT", GutterDimColor, true, 8.5, mono: true);
         ctx.DrawText(barHdrFt, new Point(gx + GutterWidth - barHdrFt.Width - 6, hy + 26));
     }
 
@@ -940,24 +996,35 @@ public sealed class TrackerGridControl : Control
 
     private static int ResolveInstAt(PreviewTrackerSnapshot snap, int ch, int row)
     {
+        if (ch < 0 || ch >= snap.ChannelRows.Length) return 0;
         var col = snap.ChannelRows[ch];
-        for (int r = Math.Min(row, col.Length - 1); r >= 0; r--)
+        if (col.Length == 0) return 0;
+        for (int r = Math.Clamp(row, 0, col.Length - 1); r >= 0; r--)
             if (col[r].Inst > 0) return col[r].Inst;
         return 0;
     }
 
     private FormattedText GetCachedText(string text, Color color, bool bold, double size, bool mono)
     {
+        uint colKey = color.ToUInt32();
         int sizeKey = (int)Math.Round(size * 10) + (mono ? 0 : 10000);
-        var key = (text, color.ToUInt32(), bold, sizeKey);
+        var key = (text, colKey, bold, sizeKey);
         if (_textCache.TryGetValue(key, out var cached))
             return cached;
 
         if (_textCache.Count > 3072)
             _textCache.Clear();
 
+        if (!_colorBrushCache.TryGetValue(colKey, out var brush))
+        {
+            if (_colorBrushCache.Count > 128)
+                _colorBrushCache.Clear();
+            brush = new ImmutableSolidColorBrush(color);
+            _colorBrushCache[colKey] = brush;
+        }
+
         var tf = mono ? (bold ? MonoBoldFont : MonoFont) : (bold ? UiBoldFont : UiFont);
-        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, new SolidColorBrush(color));
+        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, brush);
         _textCache[key] = ft;
         return ft;
     }

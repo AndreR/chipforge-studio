@@ -38,7 +38,7 @@ public sealed partial class ProjectSession : ObservableObject
     public ProjectSession()
     {
         RebuildStyleOptions();
-        Loc.Instance.PropertyChanged += (_, _) => RebuildStyleOptions(keepSelection: true);
+        Loc.Instance.PropertyChanged += OnLocPropertyChanged;
         OptionsChanged += () =>
         {
             if (HasActiveSong && (TrackerOverrides.Count > 0 || IsStandaloneMode))
@@ -51,6 +51,17 @@ public sealed partial class ProjectSession : ObservableObject
                 SaveAutoSaveSnapshot();
         };
         _autoSaveTimer.Start();
+    }
+
+    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) =>
+        RebuildStyleOptions(keepSelection: true);
+
+    public void Shutdown()
+    {
+        _autoSaveTimer.Stop();
+        Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+        if (_autoSaveDirty && HasActiveSong && (TrackerOverrides.Count > 0 || IsStandaloneMode))
+            SaveAutoSaveSnapshot();
     }
 
     /// <summary>Raised whenever a conversion-relevant option changes (drives CLI preview, custom-preset detection, settings save).</summary>
@@ -200,7 +211,7 @@ public sealed partial class ProjectSession : ObservableObject
     public bool HasMidi => !IsBatch && File.Exists(InputPath?.Trim() ?? "");
     public bool IsStandaloneMode => StandaloneSong is not null;
     public bool HasActiveSong => HasMidi || IsStandaloneMode;
-    public string MidiFileName => HasMidi ? Path.GetFileName(InputPath.Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
+    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
     public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
     public bool IsMultiSid => NumSids >= 2;
     public bool IsTripleSid => NumSids >= 3;
@@ -427,6 +438,7 @@ public sealed partial class ProjectSession : ObservableObject
     public void StartNewStandaloneSong(double bpm = 120.0, int bars = 16, int tsNum = 4, int tsDen = 4, int rowsPerBeat = 4)
     {
         InputPath = "";
+        OutputPath = "";
         IsBatch = false;
         StandaloneSong = new StandaloneSongSpec
         {
@@ -446,9 +458,13 @@ public sealed partial class ProjectSession : ObservableObject
         StrophePlan = [];
         TrackerOverrides = [];
         TrackerBookmarks = [];
+        ChordTrack = [];
+        Subtunes = [new SubtuneEntry { Name = "00 Main" }];
+        ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 
         PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(HasMidi));
         OnPropertyChanged(nameof(IsStandaloneMode));
         OnPropertyChanged(nameof(HasActiveSong));
@@ -474,6 +490,7 @@ public sealed partial class ProjectSession : ObservableObject
     {
         var parsed = SngReader.ReadFile(sngPath);
         InputPath = "";
+        OutputPath = "";
         IsBatch = false;
         NumSidsIndex = Math.Clamp(parsed.NumSids - 1, 0, 2);
         SongTitle = parsed.Title;
@@ -498,8 +515,12 @@ public sealed partial class ProjectSession : ObservableObject
         StrophePlan = [];
         TrackerOverrides = [];
         TrackerBookmarks = [];
+        ChordTrack = [];
+        Subtunes = [new SubtuneEntry { Name = "00 Main" }];
+        ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(HasMidi));
         OnPropertyChanged(nameof(IsStandaloneMode));
         OnPropertyChanged(nameof(HasActiveSong));
@@ -525,10 +546,17 @@ public sealed partial class ProjectSession : ObservableObject
         StrophePlan = [];
         TrackerOverrides = [];
         TrackerBookmarks = [];
+        ChordTrack = [];
+        Subtunes = [new SubtuneEntry { Name = "00 Main" }];
+        ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 
         PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
 
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
+        OnPropertyChanged(nameof(MidiFileName));
         MidiLoaded?.Invoke();
         TracksChanged?.Invoke();
         StrophePlanReplaced?.Invoke();
@@ -626,6 +654,12 @@ public sealed partial class ProjectSession : ObservableObject
     public void LoadProject(string path)
     {
         var proj = ArrangementProjectSerializer.Load(path);
+        if (proj.StandaloneSong is not null && !string.IsNullOrEmpty(InputPath))
+        {
+            InputPath = "";
+            OutputPath = "";
+        }
+
         _suspendOptionEvents = true;
         try
         {
@@ -641,7 +675,7 @@ public sealed partial class ProjectSession : ObservableObject
         }
         finally { _suspendOptionEvents = false; }
 
-        var byTrk = proj.Tracks.ToDictionary(t => t.TrackIndex);
+        var byTrk = (proj.Tracks ?? []).ToDictionary(t => t.TrackIndex);
         foreach (var ov in TrackOverrides)
         {
             if (byTrk.TryGetValue(ov.TrackIndex, out var loaded))
@@ -665,6 +699,7 @@ public sealed partial class ProjectSession : ObservableObject
             ? proj.Subtunes.Select(s => s.Clone()).ToList()
             : [new SubtuneEntry { Name = "00 Main" }];
         ActiveSubtuneIndex = 0;
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
         BypassTrackerEdits = false;
         if (proj.StandaloneSong is not null)
         {
@@ -679,6 +714,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     public void SaveProject(string path)
     {
+        SaveCurrentToActiveSubtune();
         var proj = new ArrangementProject
         {
             Strophes = StrophesValue,
