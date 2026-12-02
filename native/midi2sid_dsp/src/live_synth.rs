@@ -273,13 +273,13 @@ impl LiveVoice {
         self.sid.env.write_sustain_release(self.cur_sr);
         self.sid.wave.write_pw(pw);
 
-        let is_sync_only = (self.cur_wave & 0x02) != 0 && (self.cur_wave & 0x04) == 0;
+        let has_sync = (self.cur_wave & 0x02) != 0;
         let rm_ratio = if self.genome.ring_mod_ratio > 0.01 {
             self.genome.ring_mod_ratio as f64
         } else {
             1.0
         };
-        if is_sync_only {
+        if has_sync {
             let carrier_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
             self.sid.wave.write_freq(carrier_freq);
             self.sid.mod_wave.write_freq(freq);

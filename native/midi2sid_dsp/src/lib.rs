@@ -1362,9 +1362,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f1fb563,
-                0x3efbce56,
-                "1a590209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f5c8219,
+                0x3efbaba4,
+                "0a590209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1374,9 +1374,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3fbaf519,
-                0x3f065ea3,
-                "2cf902ff000012020601ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3feb9b69,
+                0x3f27bb34,
+                "12ba02ff000012020501ff0041000000000000000000000000000000000000000000000000000000000000008e050f170000000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1386,9 +1386,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3ff236b3,
-                0x3f0582a4,
-                "5ada84ff000026040701ff004100000000000000000000000000000000000000000000000000000000000000a105160b3a02000077bebf3f000080bfffffffff",
+                0x3fea9f2a,
+                0x3f036402,
+                "47f984ff000020040601ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -2586,5 +2586,106 @@ mod tests {
         let l_close = compute_patch_loss(&[f_cl.clone()], &[f_cl.clone()], &g_saw, &[0.8], 0.0);
         let l_static = compute_patch_loss(&[f_cl], &[f_st], &g_saw, &[0.8], 0.0);
         assert!(l_static > l_close + 0.10, "time-evolving ERB must reject static open filter ({l_static:.4} vs {l_close:.4})");
+    }
+
+    #[test]
+    fn test_early_flute_02_04s_click_rejected() {
+        let sr = 48000u32;
+        let gate = 0.80f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_clean = SidGenome::default();
+        g_clean.ad = 0x5E;
+        g_clean.sr = 0xE8;
+        g_clean.wt_len = 1;
+        g_clean.wt_wave[0] = 0x41;
+
+        // Exact v7 Flute click pattern: 41 at tick 0 -> 21 at tick 1 (0.02s) -> 41 at tick 2 (0.04s)
+        let mut g_click = g_clean;
+        g_click.wt_len = 3;
+        g_click.wt_wave[..3].copy_from_slice(&[0x41, 0x21, 0x41]);
+
+        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_c = compute_audio_features(&w_c, sr, 60, Some(gate as f64), ep_c);
+        let (w_k, ep_k) = renderer.synthesize_genome_ex(&g_click, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_k = compute_audio_features(&w_k, sr, 60, Some(gate as f64), ep_k);
+
+        assert!(
+            f_k.max_interior_full_erb_burst > f_c.max_interior_full_erb_burst + 0.02
+                || f_k.max_interior_sample_click > f_c.max_interior_sample_click + 0.3,
+            "early 0.02..0.04s 41->21->41 click must be visible (full_erb={:.4} vs {:.4}, sclick={:.3} vs {:.3})",
+            f_k.max_interior_full_erb_burst, f_c.max_interior_full_erb_burst,
+            f_k.max_interior_sample_click, f_c.max_interior_sample_click
+        );
+        let l_c = compute_patch_loss(&[f_c.clone()], &[f_c.clone()], &g_clean, &[0.8], 0.0);
+        let l_k = compute_patch_loss(&[f_c], &[f_k], &g_click, &[0.8], 0.0);
+        assert!(l_k > l_c + 0.08, "clean flute onset must beat 0.02s click (clean={l_c:.4} vs click={l_k:.4})");
+    }
+
+    #[test]
+    fn test_dc_thump_and_peak_sample_click_on_wave_switch() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let lp_1c = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x1C,
+            filt_res: 7,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
+
+        let mut g_smooth = SidGenome::default();
+        g_smooth.ad = 0x8E;
+        g_smooth.sr = 0xE8;
+        g_smooth.wt_len = 1;
+        g_smooth.wt_wave[0] = 0x41;
+
+        let mut g_switch = g_smooth;
+        g_switch.wt_len = 7;
+        g_switch.wt_wave[..7].copy_from_slice(&[0x51, 0x01, 0x21, 0x0C, 0x61, 0x41, 0x41]);
+        g_switch.wt_note[..7].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00, 0x00]);
+
+        let (w_s, ep_s) = renderer.synthesize_genome_ex(&g_smooth, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let f_s = compute_audio_features(&w_s, sr, 60, Some(gate as f64), ep_s);
+        let (w_w, ep_w) = renderer.synthesize_genome_ex(&g_switch, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let f_w = compute_audio_features(&w_w, sr, 60, Some(gate as f64), ep_w);
+
+        assert!(
+            f_w.max_interior_dc_thump > f_s.max_interior_dc_thump + 0.005
+                || f_w.max_interior_sample_click > f_s.max_interior_sample_click + 0.35
+                || f_w.max_interior_spec_jump > f_s.max_interior_spec_jump + 0.05,
+            "mid-note waveform switch under LP must trigger DC thump ({:.4} vs {:.4}), sample click ({:.3} vs {:.3}), or spec jump ({:.4} vs {:.4})",
+            f_w.max_interior_dc_thump, f_s.max_interior_dc_thump,
+            f_w.max_interior_sample_click, f_s.max_interior_sample_click,
+            f_w.max_interior_spec_jump, f_s.max_interior_spec_jump
+        );
+        let l_s = compute_patch_loss(&[f_s.clone()], &[f_s.clone()], &g_smooth, &[0.8], 0.0);
+        let l_w = compute_patch_loss(&[f_s], &[f_w], &g_switch, &[0.8], 0.0);
+        assert!(l_w > l_s + 0.08, "smooth must decisively beat wave-switch thump (smooth={l_s:.4} vs switch={l_w:.4})");
+    }
+
+    #[test]
+    fn test_sync_ringmod_0x17_keeps_pitch_locked() {
+        let sr = 48000u32;
+        let gate = 0.80f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_17 = SidGenome::default();
+        g_17.ad = 0x0A;
+        g_17.sr = 0x8A;
+        g_17.wt_len = 1;
+        g_17.wt_wave[0] = 0x17;
+        g_17.ring_mod_ratio = 2.609;
+
+        let (w_17, ep_17) = renderer.synthesize_genome_ex(&g_17, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_17 = compute_audio_features(&w_17, sr, 60, Some(gate as f64), ep_17);
+        let c0_c7_energy = f_17.chroma_vec[0] * f_17.chroma_vec[0] + f_17.chroma_vec[7] * f_17.chroma_vec[7];
+        assert!(
+            c0_c7_energy > 0.35,
+            "0x17 Sync+Ringmod bell must remain pitch-anchored in key (chroma[0]={:.3}, chroma[7]={:.3})",
+            f_17.chroma_vec[0], f_17.chroma_vec[7]
+        );
     }
 }

@@ -361,6 +361,8 @@ pub struct AudioFeatures {
     pub max_interior_hf_erb_burst: f32,
     pub max_interior_full_erb_burst: f32,
     pub max_interior_hf_burst: f32,
+    pub max_interior_sample_click: f32,
+    pub max_interior_dc_thump: f32,
     pub chroma_vec: [f32; 12],
     pub tonal_pitch_st: f32,
     pub tonal_strength: f32,
@@ -1147,10 +1149,10 @@ pub fn compute_audio_features(
         (0.0, 0.0)
     };
 
-    // 6. Mid-note Smoothness / Anti-Click Guard (20 ms RMS + ERB spectral flux)
+    // 6. Mid-note Smoothness / Anti-Click Guard (starting at 15ms/frame-1: DC thump, sample peak, ERB flux)
     let hop_20 = (sr / 50).max(1) as usize;
     let gate_s = gate_sec.unwrap_or((gate_f as f64) / PAL_FPS);
-    let i0_20 = ((0.04 * sr as f64).round() as usize).min(wav.len());
+    let i0_20 = ((0.015 * sr as f64).round() as usize).min(wav.len());
     let i1_20 = (((gate_s - 0.04).max(0.06) * sr as f64).round() as usize).min(wav.len());
     let mut max_interior_spike = 0.0f32;
     let mut max_interior_step = 0.0f32;
@@ -1189,24 +1191,54 @@ pub fn compute_audio_features(
         }
     }
 
-    let spec_f0 = ((0.06 * PAL_FPS).round() as usize).max(1);
+    let spec_f0 = 1usize.min(gate_f);
     let spec_f1 = (((gate_s - 0.04).max(0.08) * PAL_FPS).round() as usize)
         .min(gate_f)
         .min(n_frames);
     let mut max_interior_spec_jump = 0.0f32;
     let mut max_interior_hf_erb_burst = 0.0f32;
     let mut max_interior_full_erb_burst = 0.0f32;
+    let mut max_interior_dc_thump = 0.0f32;
     if spec_f1 > spec_f0 + 1 {
+        let df_hz_sp = sr as f32 / win_len as f32;
+        let dc_max_hz = (0.65 * (masks.f0 as f32)).min(160.0).max(df_hz_sp * 1.5);
+        let mut dc_ratio = vec![0.0f32; spec_f1 + 1];
+        for f in 0..=spec_f1.min(n_frames - 1) {
+            let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let mut tot = 1e-9f32;
+            let mut sub_p = 0.0f32;
+            for b in 0..n_bins {
+                let p = row[b];
+                tot += p;
+                if masks.freqs[b] <= dc_max_hz {
+                    sub_p += p;
+                }
+            }
+            dc_ratio[f] = sub_p / tot;
+        }
+
         for f in (spec_f0 + 1)..spec_f1 {
             if norm_rms[f - 1] >= 0.05 && norm_rms[f] >= 0.05 {
+                let mut diffs = [0.0f32; 24];
                 let mut l1 = 0.0f32;
                 for b in 0..24 {
-                    l1 += (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
+                    let d = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
+                    diffs[b] = d;
+                    l1 += d;
                 }
                 let avg_l1 = l1 / 24.0;
-                if avg_l1 > max_interior_spec_jump {
-                    max_interior_spec_jump = avg_l1;
+                diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let top6_l1 = diffs[18..24].iter().sum::<f32>() / 6.0;
+                let spec_jump = 0.4 * avg_l1 + 0.6 * top6_l1;
+                if spec_jump > max_interior_spec_jump {
+                    max_interior_spec_jump = spec_jump;
                 }
+
+                let dc_j1 = (dc_ratio[f] - dc_ratio[f - 1]).max(0.0);
+                if dc_j1 > max_interior_dc_thump {
+                    max_interior_dc_thump = dc_j1;
+                }
+
                 if f + 1 < spec_f1 && norm_rms[f + 1] >= 0.05 {
                     let mut hf_spike = 0.0f32;
                     let mut full_spike = 0.0f32;
@@ -1225,31 +1257,44 @@ pub fn compute_audio_features(
                     if full_spike > max_interior_full_erb_burst {
                         max_interior_full_erb_burst = full_spike;
                     }
+                    let dc_s2 = (dc_ratio[f] - 0.5 * (dc_ratio[f - 1] + dc_ratio[f + 1])).max(0.0);
+                    if dc_s2 > max_interior_dc_thump {
+                        max_interior_dc_thump = dc_s2;
+                    }
                 }
             }
         }
     }
 
-    // 10 ms pitch/SR-invariant 2nd-difference waveform discontinuity detector (~0.09 ms tap spacing)
+    // 10 ms pitch/SR-invariant 2nd-difference RMS + sample-peak click detector (~0.09 ms tap spacing)
     let hop_10 = (sr / 100).max(4) as usize;
     let d2_step = ((sr as f64 / 11025.0).round() as usize).max(1);
     let mut max_interior_hf_burst = 0.0f32;
+    let mut max_interior_sample_click = 0.0f32;
     if i1_20 > i0_20 + hop_10 * 3 {
         let n_10 = (i1_20 - i0_20) / hop_10;
         let mut d2_env = Vec::with_capacity(n_10);
+        let mut d2_peak = Vec::with_capacity(n_10);
         for k in 0..n_10 {
             let a = (i0_20 + k * hop_10).max(2 * d2_step);
             let b_end = (a + hop_10).min(wav.len());
             if b_end <= a {
                 d2_env.push(0.0);
+                d2_peak.push(0.0);
                 continue;
             }
             let mut sq = 0.0f32;
+            let mut pk = 0.0f32;
             for i in a..b_end {
                 let d2 = wav[i] - 2.0 * wav[i - d2_step] + wav[i - 2 * d2_step];
                 sq += d2 * d2;
+                let ad = d2.abs();
+                if ad > pk {
+                    pk = ad;
+                }
             }
             d2_env.push((sq / (b_end - a) as f32 + 1e-11).sqrt());
+            d2_peak.push(pk);
         }
         let d2_med = percentile_active(&d2_env, 50, 100, 0.05).max(1e-6);
         let d2_p95 = percentile_active(&d2_env, 95, 100, 0.05).max(d2_med);
@@ -1259,6 +1304,17 @@ pub fn compute_audio_features(
                 let burst = (d2_env[k] - nb).max(0.0) / d2_med;
                 if burst > max_interior_hf_burst {
                     max_interior_hf_burst = burst;
+                }
+            }
+        }
+        let d2pk_med = percentile_active(&d2_peak, 50, 100, 0.05).max(1e-6);
+        let d2pk_p95 = percentile_active(&d2_peak, 95, 100, 0.05).max(d2pk_med);
+        if d2pk_p95 > 1e-5 {
+            for k in 1..(d2_peak.len().saturating_sub(1)) {
+                let nb = 0.5 * (d2_peak[k - 1] + d2_peak[k + 1]).max(d2pk_med * 0.20);
+                let cburst = (d2_peak[k] - nb).max(0.0) / d2pk_med;
+                if cburst > max_interior_sample_click {
+                    max_interior_sample_click = cburst;
                 }
             }
         }
@@ -1409,6 +1465,8 @@ pub fn compute_audio_features(
         max_interior_hf_erb_burst,
         max_interior_full_erb_burst,
         max_interior_hf_burst,
+        max_interior_sample_click,
+        max_interior_dc_thump,
         chroma_vec,
         tonal_pitch_st,
         tonal_strength,
@@ -1814,13 +1872,19 @@ pub fn compute_patch_loss(
             (cand_f.max_interior_full_erb_burst as f64 - ref_f.max_interior_full_erb_burst as f64 - 0.025).max(0.0);
         let hf_burst_ex =
             (cand_f.max_interior_hf_burst as f64 - ref_f.max_interior_hf_burst as f64 - 0.12).max(0.0);
+        let sample_click_ex =
+            (cand_f.max_interior_sample_click as f64 - ref_f.max_interior_sample_click as f64 - 0.35).max(0.0);
+        let dc_thump_ex =
+            (cand_f.max_interior_dc_thump as f64 - ref_f.max_interior_dc_thump as f64 - 0.015).max(0.0);
         let smoothness_guard_loss = 1.2 * spike_ex
             + 0.8 * step_max_ex
             + 0.35 * step_mean_ex
-            + 1.6 * spec_jump_ex
+            + 2.4 * spec_jump_ex
             + 3.0 * hf_erb_burst_ex
             + 3.2 * full_erb_burst_ex
-            + 0.9 * hf_burst_ex;
+            + 0.9 * hf_burst_ex
+            + 0.45 * sample_click_ex
+            + 8.0 * dc_thump_ex;
 
         let sample_loss = headroom_loss
             + 0.16 * env_loss

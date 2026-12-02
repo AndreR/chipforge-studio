@@ -2896,7 +2896,7 @@ pub fn refine_instrument_variants_ex(
     }
     let mut rm_screen: Vec<SidGenome> = Vec::with_capacity(rm_ratios.len() * 4 * rm_envs.len());
     for &(ad_v, sr_v) in &rm_envs {
-        for &w in &[0x15u8, 0x13u8] {
+        for &w in &[0x15u8, 0x13u8, 0x17u8] {
             for &wt_n in &[0x00u8, 0x0Cu8] {
                 for &ratio in &rm_ratios {
                     let mut g_rm = SidGenome::default();
@@ -2943,7 +2943,7 @@ pub fn refine_instrument_variants_ex(
     };
     let expand_envs: [(u8, u8); 4] = [(dry_winner.ad, dry_winner.sr), (0x09, 0x09), (0x0A, 0x2A), (0x0B, 0x4B)];
     for &(_, top_rm) in ranked_rm.iter().take(2) {
-        for &w in &[0x15u8, 0x55u8, 0x13u8, 0x53u8] {
+        for &w in &[0x15u8, 0x55u8, 0x13u8, 0x53u8, 0x17u8, 0x57u8] {
             for &(ad_e, sr_e) in &expand_envs {
                 for &fs in &opt_filt {
                     let mut c = top_rm;

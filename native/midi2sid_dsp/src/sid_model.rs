@@ -687,10 +687,11 @@ impl FastGt2SidRenderer {
             sid.env.write_attack_decay(ad);
             sid.env.write_sustain_release(sr);
             sid.wave.write_pw(pw);
-            let is_sync_only = (ctrl & 0x02) != 0 && (ctrl & 0x04) == 0;
-            if is_sync_only {
-                // Hard-Sync resets Voice 1's phase at mod_wave's overflow rate: mod_wave sets
-                // the audible fundamental pitch while carrier wave shapes upper formants.
+            let has_sync = (ctrl & 0x02) != 0;
+            if has_sync {
+                // Hard-Sync (0x13/0x53 and combined Sync+Ringmod 0x17/0x57) resets Voice 1's phase
+                // at mod_wave's overflow rate: mod_wave sets the audible fundamental pitch while
+                // carrier wave shapes upper bell/metallic formants.
                 let carrier_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
                 sid.wave.write_freq(carrier_freq);
                 sid.mod_wave.write_freq(freq);
