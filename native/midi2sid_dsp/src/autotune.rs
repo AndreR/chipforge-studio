@@ -5267,6 +5267,1036 @@ fn screen_and_polish_cross_sid_layer(
     (best_l, best_g, best_f, best_det, best_vol)
 }
 
+#[derive(Clone, Copy)]
+struct CrossSidLayerSpec {
+    genome: SidGenome,
+    filter: FilterSpec,
+    detune_cents: f32,
+    vol: u8,
+}
+
+fn hz_to_gt2_cutoff_byte(target_hz: f64, is_6581: bool) -> u8 {
+    let mut best_c = 0x40u8;
+    let mut best_err = f64::INFINITY;
+    let target_ln = target_hz.max(20.0).ln();
+    for c in 0x10u8..=0xF0u8 {
+        let hz = crate::sid_model::gt2_cutoff_byte_to_hz(c as f64, is_6581);
+        let err = (hz.max(20.0).ln() - target_ln).abs();
+        if err < best_err {
+            best_err = err;
+            best_c = c;
+        }
+    }
+    best_c
+}
+
+fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581: bool) -> (u8, u8, u8) {
+    if ref_feats.is_empty() {
+        return (0x1C, 0x48, 0x88);
+    }
+    let inv_n = 1.0f32 / (ref_feats.len() as f32);
+    let mut mean_sust = [0.0f32; 24];
+    let mut mean_att = [0.0f32; 24];
+    for rf in ref_feats {
+        for b in 0..24 {
+            mean_sust[b] += rf.sust_erb[b] * inv_n;
+            mean_att[b] += rf.att_erb[b] * inv_n;
+        }
+    }
+    let erb_center = |b: usize| -> f64 {
+        0.5 * (crate::sid_model::ERB_BAND_EDGES[b] + crate::sid_model::ERB_BAND_EDGES[b + 1])
+    };
+
+    // Low-body rolloff (0x14..0x28): weighted centroid of low/mid ERB bands 0..10
+    let mut low_w_sum = 0.0f64;
+    let mut low_hz_sum = 0.0f64;
+    for b in 0..10 {
+        let w = (mean_sust[b].max(0.0) as f64).powi(2);
+        low_w_sum += w;
+        low_hz_sum += w * erb_center(b);
+    }
+    let low_hz = if low_w_sum > 1e-6 {
+        (low_hz_sum / low_w_sum).clamp(180.0, 950.0)
+    } else {
+        420.0
+    };
+    let lp_cut = hz_to_gt2_cutoff_byte(low_hz, is_6581).clamp(0x14, 0x28);
+
+    // Mid formant peak (500..2200 Hz)
+    let mut mid_best_hz = 1050.0f64;
+    let mut mid_best_val = -1.0f32;
+    for b in 0..24 {
+        let c = erb_center(b);
+        if (500.0..=2200.0).contains(&c) && mean_sust[b] > mid_best_val {
+            mid_best_val = mean_sust[b];
+            mid_best_hz = c;
+        }
+    }
+    let mid_cut = hz_to_gt2_cutoff_byte(mid_best_hz, is_6581).clamp(0x20, 0x88);
+
+    // Upper brilliance / breath band peak (2200..6500 Hz)
+    let mut hi_best_hz = 3600.0f64;
+    let mut hi_best_val = -1.0f32;
+    for b in 0..24 {
+        let c = erb_center(b);
+        if (2200.0..=6500.0).contains(&c) {
+            let v = 0.6 * mean_sust[b] + 0.4 * mean_att[b];
+            if v > hi_best_val {
+                hi_best_val = v;
+                hi_best_hz = c;
+            }
+        }
+    }
+    let hi_cut = hz_to_gt2_cutoff_byte(hi_best_hz, is_6581).clamp(0x48, 0xC8);
+
+    (lp_cut, mid_cut, hi_cut)
+}
+
+#[inline]
+fn make_clean_cross_genome(
+    ad: u8,
+    sr: u8,
+    gatetimer: u8,
+    pt_init: u16,
+    wave: u8,
+    wt_note: u8,
+    multispeed: i32,
+) -> SidGenome {
+    let mut g = SidGenome::default();
+    g.ad = ad;
+    g.sr = sr;
+    g.gatetimer = gatetimer;
+    g.firstwave = 0xFF;
+    g.role_ch = 0;
+    g.pt_init = if pt_init != 0 { pt_init } else { 0x0580 };
+    set_wt_rows_with_loop(&mut g, &[(wave, wt_note)], -1);
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, multispeed.max(0));
+    clamp_cmd_setsr_invariant(&mut g);
+    strip_ringmod_sync_bits(&mut g);
+    g
+}
+
+fn eval_joint_layers_with_cache<const K: usize>(
+    layer_wavs: &[Vec<Vec<f32>>; K],
+    layer_peaks: &[Vec<f32>; K],
+    layers: &[CrossSidLayerSpec; K],
+    override_idx: Option<(usize, &[Vec<f32>], &[f32])>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    dyns: &[f32],
+    sr: u32,
+    brightness: f32,
+) -> f32 {
+    let total_gain: f32 = layers
+        .iter()
+        .map(|l| layer_vol_to_gain(l.vol))
+        .sum::<f32>()
+        .max(1e-6);
+    let inv_gain = 1.0f32 / total_gain;
+    let mut cand_feats = Vec::with_capacity(samples.len());
+    for (s_idx, s) in samples.iter().enumerate() {
+        let mut min_len = usize::MAX;
+        let mut ep_max = 0.0f32;
+        for k in 0..K {
+            let (wk, pk) = match override_idx {
+                Some((ok, ow, op)) if ok == k => (&ow[s_idx], op[s_idx]),
+                _ => (&layer_wavs[k][s_idx], layer_peaks[k][s_idx]),
+            };
+            min_len = min_len.min(wk.len());
+            if pk > ep_max {
+                ep_max = pk;
+            }
+        }
+        if min_len == usize::MAX {
+            min_len = 0;
+        }
+        let mut mix = vec![0.0f32; min_len];
+        for k in 0..K {
+            let g_k = layer_vol_to_gain(layers[k].vol) * inv_gain;
+            let wk: &[f32] = match override_idx {
+                Some((ok, ow, _)) if ok == k => &ow[s_idx],
+                _ => &layer_wavs[k][s_idx],
+            };
+            for i in 0..min_len {
+                mix[i] += wk[i] * g_k;
+            }
+        }
+        let mut peak = 0.0f32;
+        for &v in &mix {
+            let av = v.abs();
+            if av > peak {
+                peak = av;
+            }
+        }
+        if peak > 1.0 {
+            let inv_p = 1.0 / peak;
+            for v in &mut mix {
+                *v *= inv_p;
+            }
+        }
+        cand_feats.push(compute_audio_features(
+            &mix,
+            sr,
+            s.midi_pitch,
+            Some(s.gate_sec as f64),
+            ep_max,
+        ));
+    }
+    compute_patch_loss(ref_feats, &cand_feats, &layers[0].genome, dyns, brightness)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_analytical_2band_seed(
+    base_g1: &SidGenome,
+    base_f1: &FilterSpec,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> (f32, [CrossSidLayerSpec; 2]) {
+    let (lp_cut, mid_cut, hi_cut) = analyze_ref_erb_band_cutoffs(ref_feats, renderer.is_6581);
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    let base_pt = if base_g1.pt_init != 0 {
+        base_g1.pt_init
+    } else {
+        0x0580
+    };
+
+    let mut chip0_cands = Vec::with_capacity(3);
+    chip0_cands.push(CrossSidLayerSpec {
+        genome: *base_g1,
+        filter: make_cross_filter(0x90, lp_cut, 3),
+        detune_cents: 0.0,
+        vol: 15,
+    });
+    if base_f1.filt_enabled != 0 {
+        chip0_cands.push(CrossSidLayerSpec {
+            genome: *base_g1,
+            filter: *base_f1,
+            detune_cents: 0.0,
+            vol: 15,
+        });
+    }
+    chip0_cands.push(CrossSidLayerSpec {
+        genome: make_clean_cross_genome(
+            base_g1.ad,
+            base_g1.sr,
+            base_g1.gatetimer,
+            base_pt,
+            0x41,
+            0x00,
+            multispeed,
+        ),
+        filter: make_cross_filter(0x90, lp_cut, 2),
+        detune_cents: 0.0,
+        vol: 15,
+    });
+
+    let mut chip1_cands = Vec::with_capacity(6);
+    // Mid/High BP Formants
+    for &(w, n_off, cut, vol) in &[
+        (0x21u8, 0x00u8, mid_cut, 10u8),
+        (0x41, 0x0C, mid_cut, 10),
+        (0x11, 0x0C, hi_cut.min(0x78), 11),
+    ] {
+        chip1_cands.push(CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                base_g1.ad,
+                base_g1.sr,
+                base_g1.gatetimer,
+                base_pt,
+                w,
+                n_off,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xA0, cut, 5),
+            detune_cents: 5.0,
+            vol,
+        });
+    }
+    // Filter-Envelope Attack/Brilliance Sweep
+    let att_a = ((base_g1.ad >> 4) & 0x0F).min(2);
+    let rel_r = (base_g1.sr & 0x0F).max(4);
+    let sweep_ad = (att_a << 4) | 5;
+    let sweep_sr = (2 << 4) | rel_r;
+    for &(w, n_off, vol) in &[(0x21u8, 0x00u8, 9u8), (0x61, 0x00, 8), (0x41, 0x0C, 8)] {
+        let mut f_sw = make_cross_filter(0x90, 0x2C, 4);
+        f_sw.filt_env_start = 0xD8;
+        f_sw.filt_env_ticks = 14;
+        f_sw.filt_env_step = -8;
+        chip1_cands.push(CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                sweep_ad,
+                sweep_sr,
+                base_g1.gatetimer,
+                base_pt,
+                w,
+                n_off,
+                multispeed,
+            ),
+            filter: f_sw,
+            detune_cents: 5.0,
+            vol,
+        });
+    }
+
+    let c0_wavs: Vec<_> = chip0_cands
+        .iter()
+        .map(|c| render_layer_wavs(&c.genome, &c.filter, c.detune_cents, samples, renderer, aa_decim))
+        .collect();
+    let c1_wavs: Vec<_> = chip1_cands
+        .iter()
+        .map(|c| render_layer_wavs(&c.genome, &c.filter, c.detune_cents, samples, renderer, aa_decim))
+        .collect();
+
+    let mut best_loss = f32::INFINITY;
+    let mut best_pair = [chip0_cands[0], chip1_cands[0]];
+    for (i0, c0) in chip0_cands.iter().enumerate() {
+        for (i1, c1) in chip1_cands.iter().enumerate() {
+            let layers = [*c0, *c1];
+            let wavs = [c0_wavs[i0].0.clone(), c1_wavs[i1].0.clone()];
+            let peaks = [c0_wavs[i0].1.clone(), c1_wavs[i1].1.clone()];
+            let l = eval_joint_layers_with_cache(
+                &wavs,
+                &peaks,
+                &layers,
+                None,
+                samples,
+                ref_feats,
+                &dyns,
+                renderer.sr,
+                brightness,
+            );
+            if l < best_loss {
+                best_loss = l;
+                best_pair = layers;
+            }
+        }
+    }
+    (best_loss, best_pair)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_analytical_3band_seed(
+    base_g1: &SidGenome,
+    base_f1: &FilterSpec,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> (f32, [CrossSidLayerSpec; 3]) {
+    let (lp_cut, mid_cut, hi_cut) = analyze_ref_erb_band_cutoffs(ref_feats, renderer.is_6581);
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    let base_pt = if base_g1.pt_init != 0 {
+        base_g1.pt_init
+    } else {
+        0x0580
+    };
+
+    // Chip 0: Low Body / Fundamental (LP 0x90, 0x14..0x28, vol=15, det=0)
+    let mut chip0_cands = Vec::with_capacity(3);
+    chip0_cands.push(CrossSidLayerSpec {
+        genome: *base_g1,
+        filter: make_cross_filter(0x90, lp_cut, 3),
+        detune_cents: 0.0,
+        vol: 15,
+    });
+    if base_f1.filt_enabled != 0 {
+        chip0_cands.push(CrossSidLayerSpec {
+            genome: *base_g1,
+            filter: *base_f1,
+            detune_cents: 0.0,
+            vol: 15,
+        });
+    }
+    chip0_cands.push(CrossSidLayerSpec {
+        genome: make_clean_cross_genome(
+            base_g1.ad,
+            base_g1.sr,
+            base_g1.gatetimer,
+            base_pt,
+            0x41,
+            0x00,
+            multispeed,
+        ),
+        filter: make_cross_filter(0x90, lp_cut, 2),
+        detune_cents: 0.0,
+        vol: 15,
+    });
+
+    // Chip 1: Mid Formant / Harmonic Core (BP 0xA0 / LP+BP 0xB0 mapped from mid-band ERB peak)
+    let chip1_cands = [
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                base_g1.ad,
+                base_g1.sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x21,
+                0x00,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xA0, mid_cut, 5),
+            detune_cents: 5.0,
+            vol: 10,
+        },
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                0x39,
+                0xA8,
+                base_g1.gatetimer,
+                base_pt,
+                0x41,
+                0x0C,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xB0, mid_cut, 4),
+            detune_cents: 5.0,
+            vol: 10,
+        },
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                base_g1.ad,
+                base_g1.sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x11,
+                0x0C,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xB0, mid_cut, 4),
+            detune_cents: 6.0,
+            vol: 11,
+        },
+    ];
+
+    // Chip 2: Variant A (Filter-Env Attack/Brilliance Sweep) + Variant B (Upper Formant / Breath Air)
+    let att_a = ((base_g1.ad >> 4) & 0x0F).min(2);
+    let rel_r = (base_g1.sr & 0x0F).max(4);
+    let sweep_ad = (att_a << 4) | 5;
+    let sweep_sr = (2 << 4) | rel_r;
+    let mut f_sweep_lp = make_cross_filter(0x90, 0x30, 4);
+    f_sweep_lp.filt_env_start = 0xD8;
+    f_sweep_lp.filt_env_ticks = 14;
+    f_sweep_lp.filt_env_step = -8;
+    let mut f_sweep_bp = make_cross_filter(0xB0, 0x38, 4);
+    f_sweep_bp.filt_env_start = 0xE0;
+    f_sweep_bp.filt_env_ticks = 12;
+    f_sweep_bp.filt_env_step = -9;
+
+    let chip2_cands = [
+        // Variant A1: Saw/Pulse attack filter sweep
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                sweep_ad,
+                sweep_sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x21,
+                0x00,
+                multispeed,
+            ),
+            filter: f_sweep_lp,
+            detune_cents: -5.0,
+            vol: 8,
+        },
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                sweep_ad,
+                sweep_sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x41,
+                0x0C,
+                multispeed,
+            ),
+            filter: f_sweep_bp,
+            detune_cents: -5.0,
+            vol: 8,
+        },
+        // Variant B1: Upper +12/+19 BP formant
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                0x39,
+                0xA8,
+                base_g1.gatetimer,
+                base_pt,
+                0x41,
+                0x13,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xA0, hi_cut.min(0x88), 4),
+            detune_cents: -6.0,
+            vol: 6,
+        },
+        // Variant B2: Sustained low-volume breath noise
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome(
+                0x18,
+                0xB8,
+                base_g1.gatetimer,
+                base_pt,
+                0x81,
+                0x80 | 58,
+                multispeed,
+            ),
+            filter: make_cross_filter(0xA0, hi_cut.clamp(0x50, 0xA8), 4),
+            detune_cents: 0.0,
+            vol: 4,
+        },
+    ];
+
+    let c0_wavs: Vec<_> = chip0_cands
+        .iter()
+        .map(|c| render_layer_wavs(&c.genome, &c.filter, c.detune_cents, samples, renderer, aa_decim))
+        .collect();
+    let c1_wavs: Vec<_> = chip1_cands
+        .iter()
+        .map(|c| render_layer_wavs(&c.genome, &c.filter, c.detune_cents, samples, renderer, aa_decim))
+        .collect();
+    let c2_wavs: Vec<_> = chip2_cands
+        .iter()
+        .map(|c| render_layer_wavs(&c.genome, &c.filter, c.detune_cents, samples, renderer, aa_decim))
+        .collect();
+
+    let mut best_loss = f32::INFINITY;
+    let mut best_triplet = [chip0_cands[0], chip1_cands[0], chip2_cands[0]];
+    for (i0, c0) in chip0_cands.iter().enumerate() {
+        for (i1, c1) in chip1_cands.iter().enumerate() {
+            for (i2, c2) in chip2_cands.iter().enumerate() {
+                let layers = [*c0, *c1, *c2];
+                let wavs = [
+                    c0_wavs[i0].0.clone(),
+                    c1_wavs[i1].0.clone(),
+                    c2_wavs[i2].0.clone(),
+                ];
+                let peaks = [
+                    c0_wavs[i0].1.clone(),
+                    c1_wavs[i1].1.clone(),
+                    c2_wavs[i2].1.clone(),
+                ];
+                let l = eval_joint_layers_with_cache(
+                    &wavs,
+                    &peaks,
+                    &layers,
+                    None,
+                    samples,
+                    ref_feats,
+                    &dyns,
+                    renderer.sr,
+                    brightness,
+                );
+                if l < best_loss {
+                    best_loss = l;
+                    best_triplet = layers;
+                }
+            }
+        }
+    }
+    (best_loss, best_triplet)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn joint_multi_chip_sa<const K: usize>(
+    init_layers: [CrossSidLayerSpec; K],
+    seed: u64,
+    n_steps: usize,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> (f32, [CrossSidLayerSpec; K]) {
+    let ms = multispeed.max(0);
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+
+    let mut cur_layers = init_layers;
+    for k in 1..K {
+        strip_ringmod_sync_bits(&mut cur_layers[k].genome);
+        cur_layers[k].vol = cur_layers[k].vol.clamp(1, 15);
+    }
+    cur_layers[0].detune_cents = 0.0;
+    cur_layers[0].vol = cur_layers[0].vol.clamp(1, 15);
+
+    let mut layer_wavs: [Vec<Vec<f32>>; K] = std::array::from_fn(|_| Vec::new());
+    let mut layer_peaks: [Vec<f32>; K] = std::array::from_fn(|_| Vec::new());
+    for k in 0..K {
+        let (w, p) = render_layer_wavs(
+            &cur_layers[k].genome,
+            &cur_layers[k].filter,
+            cur_layers[k].detune_cents,
+            samples,
+            renderer,
+            aa_decim,
+        );
+        layer_wavs[k] = w;
+        layer_peaks[k] = p;
+    }
+
+    let mut cur_loss = eval_joint_layers_with_cache(
+        &layer_wavs,
+        &layer_peaks,
+        &cur_layers,
+        None,
+        samples,
+        ref_feats,
+        &dyns,
+        renderer.sr,
+        brightness,
+    );
+    let mut best_loss = cur_loss;
+    let mut best_layers = cur_layers;
+
+    if n_steps == 0 || samples.is_empty() {
+        return (best_loss, best_layers);
+    }
+
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let t_start = 0.040f32;
+    let t_end = 0.0015f32;
+    let denom = (n_steps.saturating_sub(1)).max(1) as f32;
+
+    for step in 0..n_steps {
+        let frac = (step as f32) / denom;
+        let temp = t_start * (t_end / t_start).powf(frac);
+
+        let k = rng.random_range(0..K);
+        let orig = cur_layers[k];
+        let mut cand = orig;
+        let mut m_kind = rng.random_range(0..100);
+
+        // If pulse width isn't applicable, redirect to filter or volume
+        if (58..70).contains(&m_kind) && !genome_uses_pulse(&cand.genome) {
+            m_kind = if rng.random_bool(0.6) { 25 } else { 90 };
+        }
+        // Chip 0 keeps pitch anchored at 0.0 cents; redirect detune moves to volume or filter
+        if (70..82).contains(&m_kind) && k == 0 {
+            m_kind = if rng.random_bool(0.5) { 88 } else { 25 };
+        }
+
+        if m_kind < 18 {
+            // 1. ADSR mutation
+            let a = ((cand.genome.ad >> 4) & 0x0F) as i32;
+            let d = (cand.genome.ad & 0x0F) as i32;
+            let s = ((cand.genome.sr >> 4) & 0x0F) as i32;
+            let r = (cand.genome.sr & 0x0F) as i32;
+            match rng.random_range(0..5) {
+                0 => {
+                    let da = rng.random_range(-3..=3);
+                    let na = (a + da).clamp(0, 11) as u8;
+                    cand.genome.ad = (na << 4) | (d as u8);
+                }
+                1 => {
+                    let dd = rng.random_range(-4..=4);
+                    let nd = (d + dd).clamp(0, 15) as u8;
+                    cand.genome.ad = ((a as u8) << 4) | nd;
+                }
+                2 => {
+                    let ds = rng.random_range(-4..=4);
+                    let ns = (s + ds).clamp(0, 15) as u8;
+                    cand.genome.sr = (ns << 4) | (r as u8);
+                }
+                3 => {
+                    let dr = rng.random_range(-3..=3);
+                    let nr = (r + dr).clamp(0, 15) as u8;
+                    cand.genome.sr = ((s as u8) << 4) | nr;
+                }
+                _ => {
+                    // Jump between transient (S=0) and sustained on Chips 1/2
+                    if k > 0 && rng.random_bool(0.4) {
+                        let nd = rng.random_range(2..=7) as u8;
+                        cand.genome.ad = (0 << 4) | nd;
+                        cand.genome.sr = (0 << 4) | nd.min(6);
+                    } else {
+                        let nd = rng.random_range(3..=10) as u8;
+                        let ns = rng.random_range(6..=15) as u8;
+                        cand.genome.ad = ((a.min(6) as u8) << 4) | nd;
+                        cand.genome.sr = (ns << 4) | (r as u8);
+                    }
+                }
+            }
+            enforce_nohr_noise_invariant(&mut cand.genome, ms);
+            clamp_cmd_setsr_invariant(&mut cand.genome);
+        } else if m_kind < 42 {
+            // 2. Filter mode / cutoff / res / Filter Envelope Sweep
+            cand.filter.filt_voice_mask = 0x07;
+            if cand.filter.filt_enabled == 0 {
+                cand.filter.filt_enabled = 1;
+                let modes = [0x90u8, 0xA0, 0xB0, 0xC0];
+                cand.filter.filt_mode = modes[rng.random_range(0..modes.len())];
+                cand.filter.filt_cutoff = rng.random_range(0x18..=0xA8);
+                cand.filter.filt_res = rng.random_range(1..=6);
+            } else {
+                let f_act = rng.random_range(0..100);
+                if f_act < 8 {
+                    cand.filter.filt_enabled = 0;
+                } else if f_act < 24 {
+                    let modes = [0x90u8, 0xA0, 0xB0, 0xC0];
+                    cand.filter.filt_mode = modes[rng.random_range(0..modes.len())];
+                } else if f_act < 56 {
+                    let dc = rng.random_range(-24i32..=24);
+                    cand.filter.filt_cutoff =
+                        ((cand.filter.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
+                } else if f_act < 70 {
+                    cand.filter.filt_res = rng.random_range(0..=7);
+                } else {
+                    // Filter Envelope Sweep!
+                    if cand.filter.filt_env_ticks > 0 && rng.random_bool(0.20) {
+                        cand.filter.filt_env_ticks = 0;
+                        cand.filter.filt_env_start = 0;
+                        cand.filter.filt_env_step = 0;
+                    } else {
+                        let starts = [0x90u8, 0xB0, 0xC8, 0xD8, 0xE8];
+                        cand.filter.filt_env_start = starts[rng.random_range(0..starts.len())];
+                        cand.filter.filt_env_ticks = rng.random_range(6..=24);
+                        cand.filter.filt_env_step = rng.random_range(-13i8..=-3);
+                    }
+                }
+            }
+        } else if m_kind < 58 {
+            // 3. Waveform / note-offset
+            if k == 0 {
+                if cand.genome.wt_len == 1 {
+                    let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+                    cand.genome.wt_wave[0] = waves[rng.random_range(0..waves.len())];
+                    cand.genome.wt_note[0] = 0x00;
+                } else {
+                    // Preserve multi-row vibrato/table structure; tweak tonal wave byte if +0 row
+                    let n = (cand.genome.wt_len as usize).min(16);
+                    let tonal_rows: Vec<usize> = (0..n)
+                        .filter(|&i| {
+                            (0x10..0x80).contains(&cand.genome.wt_wave[i])
+                                && cand.genome.wt_note[i] == 0x00
+                        })
+                        .collect();
+                    if let Some(&idx) = tonal_rows.first() {
+                        let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+                        cand.genome.wt_wave[idx] = waves[rng.random_range(0..waves.len())];
+                    }
+                }
+            } else {
+                let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x81];
+                let w = waves[rng.random_range(0..waves.len())];
+                let n_off = if w == 0x81 {
+                    let n_opts = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68];
+                    n_opts[rng.random_range(0..n_opts.len())]
+                } else {
+                    let n_opts = [0x00u8, 0x0C, 0x13, 0x18];
+                    n_opts[rng.random_range(0..n_opts.len())]
+                };
+                set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off)], -1);
+                strip_ringmod_sync_bits(&mut cand.genome);
+            }
+            sanitize_pulsetable(&mut cand.genome);
+            enforce_nohr_noise_invariant(&mut cand.genome, ms);
+            clamp_cmd_setsr_invariant(&mut cand.genome);
+        } else if m_kind < 70 {
+            // 4. Pulse width + LFO
+            let dp = rng.random_range(-160i32..=160);
+            cand.genome.pt_init =
+                ((cand.genome.pt_init as i32) + dp).clamp(0x0180, 0x08C0) as u16;
+            if rng.random_bool(0.35) {
+                let spds = [0u8, 2, 4, 6, 8, 12];
+                let sp = spds[rng.random_range(0..spds.len())];
+                cand.genome.pt_lfo_speed = sp;
+                if sp > 0 && cand.genome.pt_lfo_ticks == 0 {
+                    cand.genome.pt_lfo_ticks = 28;
+                }
+            }
+            sanitize_pulsetable(&mut cand.genome);
+        } else if m_kind < 82 {
+            // 5. Detune cents (k > 0)
+            if rng.random_bool(0.5) {
+                let grid = [-12.0f32, -8.0, -5.0, -3.0, 0.0, 3.0, 5.0, 8.0, 12.0];
+                cand.detune_cents = grid[rng.random_range(0..grid.len())];
+            } else {
+                let dd = rng.random_range(-4.0f32..=4.0);
+                cand.detune_cents = (cand.detune_cents + dd).clamp(-12.0, 12.0);
+            }
+        } else {
+            // 6. $D418 4-bit chip volume (1..=15) — 0 SID renders!
+            let dv = rng.random_range(-4i32..=4);
+            cand.vol = ((cand.vol as i32) + dv).clamp(1, 15) as u8;
+        }
+
+        if k > 0 {
+            strip_ringmod_sync_bits(&mut cand.genome);
+        } else {
+            cand.detune_cents = 0.0;
+        }
+
+        let synth_changed = cand.genome != orig.genome
+            || cand.filter != orig.filter
+            || (cand.detune_cents - orig.detune_cents).abs() > 1e-4;
+        if !synth_changed && cand.vol == orig.vol {
+            continue;
+        }
+
+        let (cand_loss, new_wp) = if synth_changed {
+            let (nw, np) = render_layer_wavs(
+                &cand.genome,
+                &cand.filter,
+                cand.detune_cents,
+                samples,
+                renderer,
+                aa_decim,
+            );
+            cur_layers[k] = cand;
+            let l = eval_joint_layers_with_cache(
+                &layer_wavs,
+                &layer_peaks,
+                &cur_layers,
+                Some((k, &nw, &np)),
+                samples,
+                ref_feats,
+                &dyns,
+                renderer.sr,
+                brightness,
+            );
+            (l, Some((nw, np)))
+        } else {
+            cur_layers[k].vol = cand.vol;
+            let l = eval_joint_layers_with_cache(
+                &layer_wavs,
+                &layer_peaks,
+                &cur_layers,
+                None,
+                samples,
+                ref_feats,
+                &dyns,
+                renderer.sr,
+                brightness,
+            );
+            (l, None)
+        };
+
+        let accept = cand_loss <= cur_loss
+            || (temp > 1e-6 && rng.random::<f32>() < ((cur_loss - cand_loss) / temp).exp());
+        if accept {
+            cur_loss = cand_loss;
+            if let Some((nw, np)) = new_wp {
+                layer_wavs[k] = nw;
+                layer_peaks[k] = np;
+            }
+            if cand_loss < best_loss {
+                best_loss = cand_loss;
+                best_layers = cur_layers;
+            }
+        } else {
+            cur_layers[k] = orig;
+        }
+    }
+
+    (best_loss, best_layers)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn polish_joint_layers_vol_cutoff_res<const K: usize>(
+    init_layers: [CrossSidLayerSpec; K],
+    init_loss: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, [CrossSidLayerSpec; K]) {
+    let aa_decim = opts.enable_aa_decimation != 0;
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    let mut layers = init_layers;
+    let mut cur_loss = init_loss;
+
+    let mut layer_wavs: [Vec<Vec<f32>>; K] = std::array::from_fn(|_| Vec::new());
+    let mut layer_peaks: [Vec<f32>; K] = std::array::from_fn(|_| Vec::new());
+    for k in 0..K {
+        let (w, p) = render_layer_wavs(
+            &layers[k].genome,
+            &layers[k].filter,
+            layers[k].detune_cents,
+            samples,
+            renderer,
+            aa_decim,
+        );
+        layer_wavs[k] = w;
+        layer_peaks[k] = p;
+    }
+
+    for k in 0..K {
+        let mut fixed_sum = vec![vec![0.0f32; samples.first().map_or(0, |_| layer_wavs[0][0].len())]; samples.len()];
+        let mut fixed_peaks = vec![0.0f32; samples.len()];
+        let mut fixed_gain = 0.0f32;
+        for (i, _s) in samples.iter().enumerate() {
+            let mut min_l = usize::MAX;
+            for j in 0..K {
+                if j != k {
+                    min_l = min_l.min(layer_wavs[j][i].len());
+                    fixed_peaks[i] = fixed_peaks[i].max(layer_peaks[j][i]);
+                }
+            }
+            if min_l == usize::MAX {
+                min_l = 0;
+            }
+            fixed_sum[i].resize(min_l, 0.0);
+        }
+        for j in 0..K {
+            if j == k {
+                continue;
+            }
+            let gj = layer_vol_to_gain(layers[j].vol);
+            fixed_gain += gj;
+            for i in 0..samples.len() {
+                let n = fixed_sum[i].len();
+                for t in 0..n {
+                    fixed_sum[i][t] += gj * layer_wavs[j][i][t];
+                }
+            }
+        }
+
+        // Quick cutoff + resonance + vol polish on chip k
+        if layers[k].filter.filt_enabled != 0 {
+            let primary_opt = if k == 0 { None } else { Some(&layers[0].genome) };
+            for step in [8i32, 4, 2] {
+                let cut_cands: Vec<FilterSpec> = [-2i32, -1, 1, 2]
+                    .iter()
+                    .map(|&m| {
+                        let mut f = layers[k].filter;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + m * step).clamp(0x10, 0xF4) as u8;
+                        f
+                    })
+                    .collect();
+                let losses = eval_filter_list_against_fixed(
+                    &layers[k].genome,
+                    layers[k].detune_cents,
+                    layers[k].vol,
+                    &cut_cands,
+                    &fixed_sum,
+                    &fixed_peaks,
+                    fixed_gain,
+                    primary_opt,
+                    samples,
+                    ref_feats,
+                    brightness,
+                    renderer,
+                    aa_decim,
+                    opts.max_inner_threads,
+                );
+                for (fl, fspec) in losses.into_iter().zip(cut_cands.into_iter()) {
+                    if fl < cur_loss {
+                        cur_loss = fl;
+                        layers[k].filter = fspec;
+                    }
+                }
+            }
+            let res_cands: Vec<FilterSpec> = (0u8..=7u8)
+                .map(|r| {
+                    let mut f = layers[k].filter;
+                    f.filt_res = r;
+                    f
+                })
+                .collect();
+            let losses = eval_filter_list_against_fixed(
+                &layers[k].genome,
+                layers[k].detune_cents,
+                layers[k].vol,
+                &res_cands,
+                &fixed_sum,
+                &fixed_peaks,
+                fixed_gain,
+                primary_opt,
+                samples,
+                ref_feats,
+                brightness,
+                renderer,
+                aa_decim,
+                opts.max_inner_threads,
+            );
+            for (fl, fspec) in losses.into_iter().zip(res_cands.into_iter()) {
+                if fl < cur_loss {
+                    cur_loss = fl;
+                    layers[k].filter = fspec;
+                }
+            }
+            let (nw, np) = render_layer_wavs(
+                &layers[k].genome,
+                &layers[k].filter,
+                layers[k].detune_cents,
+                samples,
+                renderer,
+                aa_decim,
+            );
+            layer_wavs[k] = nw;
+            layer_peaks[k] = np;
+        }
+
+        // Exact 1..=15 $D418 volume polish (0 extra renders!)
+        let primary_g1 = &layers[0].genome;
+        for step in [4i32, 2, 1] {
+            let mut v_cands = Vec::with_capacity(4);
+            for &m in &[2i32, 1, -1, -2] {
+                let v = ((layers[k].vol as i32) + m * step).clamp(1, 15) as u8;
+                if v != layers[k].vol && !v_cands.contains(&v) {
+                    v_cands.push(v);
+                }
+            }
+            if v_cands.is_empty() {
+                continue;
+            }
+            let (vl, vv) = eval_rendered_layer_vols(
+                &layer_wavs[k],
+                &layer_peaks[k],
+                &v_cands,
+                &fixed_sum,
+                &fixed_peaks,
+                fixed_gain,
+                primary_g1,
+                samples,
+                ref_feats,
+                &dyns,
+                brightness,
+                renderer.sr,
+            );
+            if vl < cur_loss {
+                cur_loss = vl;
+                layers[k].vol = vv;
+            }
+        }
+        if k > 0 {
+            strip_ringmod_sync_bits(&mut layers[k].genome);
+        }
+        let _ = multispeed;
+    }
+
+    (cur_loss, layers)
+}
+
+#[inline]
+fn cross_sid_seed_hash(base_g1: &SidGenome, samples: &[NoteSample], tag: u64) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64 ^ tag;
+    for &b in &[
+        base_g1.ad,
+        base_g1.sr,
+        base_g1.gatetimer,
+        base_g1.wt_len,
+        base_g1.wt_wave[0],
+        (base_g1.pt_init & 0xFF) as u8,
+        (base_g1.pt_init >> 8) as u8,
+    ] {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01B3);
+    }
+    for s in samples {
+        h ^= s.midi_pitch as u64;
+        h = h.wrapping_mul(0x0100_0000_01B3);
+    }
+    h
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refine_cross_sid_variants_ex(
     base_g1: &SidGenome,
@@ -5279,6 +6309,7 @@ pub fn refine_cross_sid_variants_ex(
     opts: &SearchOptions,
 ) -> CrossSidVariantsResult {
     let aa_decim = opts.enable_aa_decimation != 0;
+    let use_par = should_use_rayon(opts.max_inner_threads);
     let base_f1_opt = active_filter_opt(base_f1);
     let base_1v_loss = eval_single_genome_ex(
         base_g1,
@@ -5316,7 +6347,7 @@ pub fn refine_cross_sid_variants_ex(
     let library = build_cross_sid_candidate_library(base_g1, multispeed);
 
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) ---
-    let (_loss_a, mut g2_2v, mut f2_2v, mut d2_2v, mut v2_2v) =
+    let (_loss_a, g2_2v_a, f2_2v_a, d2_2v_a, v2_2v_a) =
         screen_and_polish_cross_sid_layer(
             &library,
             &fixed_1_base,
@@ -5331,10 +6362,10 @@ pub fn refine_cross_sid_variants_ex(
             opts,
         );
 
-    // --- Stage B: Alternating Block-Coordinate Polish for 2-SID ---
+    // --- Stage B: Alternating Block-Coordinate Polish for Greedy 2-SID Seed ---
     let (y2_stage_a, ep2_stage_a) =
-        render_layer_wavs(&g2_2v, &f2_2v, d2_2v, samples, renderer, aa_decim);
-    let (fixed_2_a, peaks_2_a, gain_2_a) = scale_layer_wavs(&y2_stage_a, &ep2_stage_a, v2_2v);
+        render_layer_wavs(&g2_2v_a, &f2_2v_a, d2_2v_a, samples, renderer, aa_decim);
+    let (fixed_2_a, peaks_2_a, gain_2_a) = scale_layer_wavs(&y2_stage_a, &ep2_stage_a, v2_2v_a);
     let init_b1_loss = eval_layer_against_fixed(
         base_g1,
         base_f1,
@@ -5350,7 +6381,7 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         aa_decim,
     );
-    let (loss_b1, g1_2v, f1_2v, d1_2v, v1_2v) = polish_cross_sid_layer(
+    let (loss_b1, g1_2v_g, f1_2v_g, d1_2v_g, v1_2v_g) = polish_cross_sid_layer(
         *base_g1,
         *base_f1,
         0.0,
@@ -5370,18 +6401,19 @@ pub fn refine_cross_sid_variants_ex(
         opts,
     );
 
-    let (y1_2v, ep1_2v) = render_layer_wavs(&g1_2v, &f1_2v, d1_2v, samples, renderer, aa_decim);
-    let (fixed_1_b, peaks_1_b, gain_1_b) = scale_layer_wavs(&y1_2v, &ep1_2v, v1_2v);
-    let (loss_2v, pg2, pf2, pd2, pv2) = polish_cross_sid_layer(
-        g2_2v,
-        f2_2v,
-        d2_2v,
-        v2_2v,
+    let (y1_2v_g, ep1_2v_g) =
+        render_layer_wavs(&g1_2v_g, &f1_2v_g, d1_2v_g, samples, renderer, aa_decim);
+    let (fixed_1_b, peaks_1_b, gain_1_b) = scale_layer_wavs(&y1_2v_g, &ep1_2v_g, v1_2v_g);
+    let (greedy_2v_loss, mut g2_2v_g, f2_2v_g, d2_2v_g, v2_2v_g) = polish_cross_sid_layer(
+        g2_2v_a,
+        f2_2v_a,
+        d2_2v_a,
+        v2_2v_a,
         loss_b1,
         &fixed_1_b,
         &peaks_1_b,
         gain_1_b,
-        Some(&g1_2v),
+        Some(&g1_2v_g),
         false,
         true,
         samples,
@@ -5391,10 +6423,123 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         opts,
     );
-    g2_2v = pg2;
-    f2_2v = pf2;
-    d2_2v = pd2;
-    v2_2v = pv2;
+    strip_ringmod_sync_bits(&mut g2_2v_g);
+
+    let greedy_2v = [
+        CrossSidLayerSpec {
+            genome: g1_2v_g,
+            filter: f1_2v_g,
+            detune_cents: d1_2v_g,
+            vol: v1_2v_g,
+        },
+        CrossSidLayerSpec {
+            genome: g2_2v_g,
+            filter: f2_2v_g,
+            detune_cents: d2_2v_g,
+            vol: v2_2v_g,
+        },
+    ];
+    let (_spec_2v_loss, spec_2v) = build_analytical_2band_seed(
+        base_g1,
+        base_f1,
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+    );
+
+    // --- Cross-SID v3: Joint 2-Chip SA from both Greedy & Analytical 2-Band seeds ---
+    let sa2_seed_g = cross_sid_seed_hash(base_g1, samples, 0x2A01);
+    let sa2_seed_s = cross_sid_seed_hash(base_g1, samples, 0x2B02);
+    let (sa2_g_res, sa2_s_res) = if use_par {
+        rayon::join(
+            || {
+                joint_multi_chip_sa(
+                    greedy_2v,
+                    sa2_seed_g,
+                    240,
+                    samples,
+                    ref_feats,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decim,
+                )
+            },
+            || {
+                joint_multi_chip_sa(
+                    spec_2v,
+                    sa2_seed_s,
+                    240,
+                    samples,
+                    ref_feats,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decim,
+                )
+            },
+        )
+    } else {
+        (
+            joint_multi_chip_sa(
+                greedy_2v,
+                sa2_seed_g,
+                240,
+                samples,
+                ref_feats,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+            ),
+            joint_multi_chip_sa(
+                spec_2v,
+                sa2_seed_s,
+                240,
+                samples,
+                ref_feats,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+            ),
+        )
+    };
+    let (best_sa2_loss, best_sa2_layers) = if sa2_s_res.0 < sa2_g_res.0 {
+        sa2_s_res
+    } else {
+        sa2_g_res
+    };
+    let (pol2_loss, pol2_layers) = polish_joint_layers_vol_cutoff_res(
+        best_sa2_layers,
+        best_sa2_loss,
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+    );
+    let (loss_2v, final_2v) = if greedy_2v_loss < pol2_loss {
+        (greedy_2v_loss, greedy_2v)
+    } else {
+        (pol2_loss, pol2_layers)
+    };
+    let (g1_2v, f1_2v, d1_2v, v1_2v) = (
+        final_2v[0].genome,
+        final_2v[0].filter,
+        final_2v[0].detune_cents,
+        final_2v[0].vol,
+    );
+    let (mut g2_2v, f2_2v, d2_2v, v2_2v) = (
+        final_2v[1].genome,
+        final_2v[1].filter,
+        final_2v[1].detune_cents,
+        final_2v[1].vol,
+    );
     strip_ringmod_sync_bits(&mut g2_2v);
 
     if loss_2v <= base_1v_loss - 0.015 {
@@ -5406,12 +6551,13 @@ pub fn refine_cross_sid_variants_ex(
         res.cross_2v_layer_vol = [v1_2v, v2_2v];
     }
 
-    // --- Stage C: Layer 3 Residual Screening + Joint Polish for 3-SID ---
+    // --- Stage C: Layer 3 Residual Screening + Greedy 3-SID Seed ---
+    let (y1_2v, ep1_2v) = render_layer_wavs(&g1_2v, &f1_2v, d1_2v, samples, renderer, aa_decim);
     let (y2_2v, ep2_2v) = render_layer_wavs(&g2_2v, &f2_2v, d2_2v, samples, renderer, aa_decim);
     let (fixed_12_init, peaks_12_init, gain_12_init) =
         sum_two_weighted_layer_wavs(&y1_2v, &ep1_2v, v1_2v, &y2_2v, &ep2_2v, v2_2v);
 
-    let (_loss_c, mut g3_3v, mut f3_3v, mut d3_3v, mut v3_3v) =
+    let (_loss_c, mut g3_3v_g, mut f3_3v_g, mut d3_3v_g, mut v3_3v_g) =
         screen_and_polish_cross_sid_layer(
             &library,
             &fixed_12_init,
@@ -5426,10 +6572,10 @@ pub fn refine_cross_sid_variants_ex(
             opts,
         );
 
-    // 1 alternating polish pass over Layer 1 (fixed y2+y3), Layer 2 (fixed y1+y3), Layer 3 (fixed y1+y2)
-    let (y3_c, ep3_c) = render_layer_wavs(&g3_3v, &f3_3v, d3_3v, samples, renderer, aa_decim);
+    // 1 alternating polish pass over Layer 1, Layer 2, Layer 3 for greedy 3-SID seed
+    let (y3_c, ep3_c) = render_layer_wavs(&g3_3v_g, &f3_3v_g, d3_3v_g, samples, renderer, aa_decim);
     let (fixed_23, peaks_23, gain_23) =
-        sum_two_weighted_layer_wavs(&y2_2v, &ep2_2v, v2_2v, &y3_c, &ep3_c, v3_3v);
+        sum_two_weighted_layer_wavs(&y2_2v, &ep2_2v, v2_2v, &y3_c, &ep3_c, v3_3v_g);
     let init_c1_loss = eval_layer_against_fixed(
         &g1_2v,
         &f1_2v,
@@ -5445,7 +6591,7 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         aa_decim,
     );
-    let (loss_c1, g1_3v, f1_3v, d1_3v, v1_3v) = polish_cross_sid_layer(
+    let (loss_c1, g1_3v_g, f1_3v_g, d1_3v_g, v1_3v_g) = polish_cross_sid_layer(
         g1_2v,
         f1_2v,
         d1_2v,
@@ -5465,10 +6611,11 @@ pub fn refine_cross_sid_variants_ex(
         opts,
     );
 
-    let (y1_3v, ep1_3v) = render_layer_wavs(&g1_3v, &f1_3v, d1_3v, samples, renderer, aa_decim);
+    let (y1_3v_g, ep1_3v_g) =
+        render_layer_wavs(&g1_3v_g, &f1_3v_g, d1_3v_g, samples, renderer, aa_decim);
     let (fixed_13, peaks_13, gain_13) =
-        sum_two_weighted_layer_wavs(&y1_3v, &ep1_3v, v1_3v, &y3_c, &ep3_c, v3_3v);
-    let (loss_c2, mut g2_3v, f2_3v, d2_3v, v2_3v) = polish_cross_sid_layer(
+        sum_two_weighted_layer_wavs(&y1_3v_g, &ep1_3v_g, v1_3v_g, &y3_c, &ep3_c, v3_3v_g);
+    let (loss_c2, mut g2_3v_g, f2_3v_g, d2_3v_g, v2_3v_g) = polish_cross_sid_layer(
         g2_2v,
         f2_2v,
         d2_2v,
@@ -5477,7 +6624,7 @@ pub fn refine_cross_sid_variants_ex(
         &fixed_13,
         &peaks_13,
         gain_13,
-        Some(&g1_3v),
+        Some(&g1_3v_g),
         false,
         true,
         samples,
@@ -5487,21 +6634,22 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         opts,
     );
-    strip_ringmod_sync_bits(&mut g2_3v);
+    strip_ringmod_sync_bits(&mut g2_3v_g);
 
-    let (y2_3v, ep2_3v) = render_layer_wavs(&g2_3v, &f2_3v, d2_3v, samples, renderer, aa_decim);
+    let (y2_3v_g, ep2_3v_g) =
+        render_layer_wavs(&g2_3v_g, &f2_3v_g, d2_3v_g, samples, renderer, aa_decim);
     let (fixed_12, peaks_12, gain_12) =
-        sum_two_weighted_layer_wavs(&y1_3v, &ep1_3v, v1_3v, &y2_3v, &ep2_3v, v2_3v);
-    let (loss_3v, pg3, pf3, pd3, pv3) = polish_cross_sid_layer(
-        g3_3v,
-        f3_3v,
-        d3_3v,
-        v3_3v,
+        sum_two_weighted_layer_wavs(&y1_3v_g, &ep1_3v_g, v1_3v_g, &y2_3v_g, &ep2_3v_g, v2_3v_g);
+    let (greedy_3v_loss, pg3, pf3, pd3, pv3) = polish_cross_sid_layer(
+        g3_3v_g,
+        f3_3v_g,
+        d3_3v_g,
+        v3_3v_g,
         loss_c2,
         &fixed_12,
         &peaks_12,
         gain_12,
-        Some(&g1_3v),
+        Some(&g1_3v_g),
         false,
         true,
         samples,
@@ -5511,19 +6659,132 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         opts,
     );
-    g3_3v = pg3;
-    f3_3v = pf3;
-    d3_3v = pd3;
-    v3_3v = pv3;
-    strip_ringmod_sync_bits(&mut g3_3v);
+    g3_3v_g = pg3;
+    f3_3v_g = pf3;
+    d3_3v_g = pd3;
+    v3_3v_g = pv3;
+    strip_ringmod_sync_bits(&mut g3_3v_g);
+
+    let greedy_3v = [
+        CrossSidLayerSpec {
+            genome: g1_3v_g,
+            filter: f1_3v_g,
+            detune_cents: d1_3v_g,
+            vol: v1_3v_g,
+        },
+        CrossSidLayerSpec {
+            genome: g2_3v_g,
+            filter: f2_3v_g,
+            detune_cents: d2_3v_g,
+            vol: v2_3v_g,
+        },
+        CrossSidLayerSpec {
+            genome: g3_3v_g,
+            filter: f3_3v_g,
+            detune_cents: d3_3v_g,
+            vol: v3_3v_g,
+        },
+    ];
+    let (_spec_3v_loss, spec_3v) = build_analytical_3band_seed(
+        base_g1,
+        base_f1,
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+    );
+
+    // --- Cross-SID v3: Joint 3-Chip SA from both Greedy & Analytical 3-Band seeds ---
+    let sa3_seed_g = cross_sid_seed_hash(base_g1, samples, 0x3A01);
+    let sa3_seed_s = cross_sid_seed_hash(base_g1, samples, 0x3B02);
+    let (sa3_g_res, sa3_s_res) = if use_par {
+        rayon::join(
+            || {
+                joint_multi_chip_sa(
+                    greedy_3v,
+                    sa3_seed_g,
+                    360,
+                    samples,
+                    ref_feats,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decim,
+                )
+            },
+            || {
+                joint_multi_chip_sa(
+                    spec_3v,
+                    sa3_seed_s,
+                    360,
+                    samples,
+                    ref_feats,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decim,
+                )
+            },
+        )
+    } else {
+        (
+            joint_multi_chip_sa(
+                greedy_3v,
+                sa3_seed_g,
+                360,
+                samples,
+                ref_feats,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+            ),
+            joint_multi_chip_sa(
+                spec_3v,
+                sa3_seed_s,
+                360,
+                samples,
+                ref_feats,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+            ),
+        )
+    };
+    let (best_sa3_loss, best_sa3_layers) = if sa3_s_res.0 < sa3_g_res.0 {
+        sa3_s_res
+    } else {
+        sa3_g_res
+    };
+    let (pol3_loss, pol3_layers) = polish_joint_layers_vol_cutoff_res(
+        best_sa3_layers,
+        best_sa3_loss,
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+    );
+    let (loss_3v, final_3v) = if greedy_3v_loss < pol3_loss {
+        (greedy_3v_loss, greedy_3v)
+    } else {
+        (pol3_loss, pol3_layers)
+    };
+    let [l1_f, mut l2_f, mut l3_f] = final_3v;
+    strip_ringmod_sync_bits(&mut l2_f.genome);
+    strip_ringmod_sync_bits(&mut l3_f.genome);
 
     if loss_3v <= loss_2v.min(base_1v_loss) - 0.015 && loss_3v <= base_1v_loss - 0.025 {
         res.has_cross_3v = 1;
         res.cross_3v_loss = loss_3v;
-        res.cross_3v_genomes = [g1_3v, g2_3v, g3_3v];
-        res.cross_3v_filters = [f1_3v, f2_3v, f3_3v];
-        res.cross_3v_detune_cents = [d1_3v, d2_3v, d3_3v];
-        res.cross_3v_layer_vol = [v1_3v, v2_3v, v3_3v];
+        res.cross_3v_genomes = [l1_f.genome, l2_f.genome, l3_f.genome];
+        res.cross_3v_filters = [l1_f.filter, l2_f.filter, l3_f.filter];
+        res.cross_3v_detune_cents = [l1_f.detune_cents, l2_f.detune_cents, l3_f.detune_cents];
+        res.cross_3v_layer_vol = [l1_f.vol, l2_f.vol, l3_f.vol];
     }
 
     res
@@ -5614,6 +6875,10 @@ mod tests {
         for v in res.cross_3v_layer_vol {
             assert!((1..=15).contains(&v), "3v layer_vol out of 1..=15: {v}");
         }
+        assert_eq!(res.cross_2v_detune_cents[0], 0.0, "2v Chip 0 detune must stay anchored at 0.0");
+        assert_eq!(res.cross_3v_detune_cents[0], 0.0, "3v Chip 0 detune must stay anchored at 0.0");
+        let cut_1k = hz_to_gt2_cutoff_byte(1000.0, false);
+        assert!((0x10..=0xF0).contains(&cut_1k));
 
         // Verify 3-SID symmetric stereo panning: S=0 transient layer goes center (0%),
         // while two identical sustained layers pan symmetrically (-70% / +70%) => L/R RMS balanced!
