@@ -270,7 +270,7 @@ public static unsafe class PreviewAudioService
         }
 
         string sidModelStr = opts.SidModel == SidChipModel.Mos6581 ? "6581" : "8580";
-        IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath) : null;
+        IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null;
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
             returnSounding: true,

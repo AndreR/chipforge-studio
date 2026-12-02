@@ -50,11 +50,22 @@ public static class GmBankCommand
             return 1;
         }
 
-        uint sampleRate = (uint)Math.Max(8000, ap.GetInt("rate", 22050));
+        string? effortArg = ap.GetString("effort");
+        AutotuneEffort? effort = effortArg is not null ? SearchOptionsPresets.Parse(effortArg) : null;
+        AutotuneEffortConfig? preset = effort is { } eff ? SearchOptionsPresets.Get(eff) : null;
+        string? effortLabel = effort?.ToString().ToLowerInvariant();
+
+        uint defaultRate = preset?.SampleRateHint ?? 22050u;
+        uint sampleRate = ap.GetString("rate") is not null
+            ? (uint)Math.Max(8000, ap.GetInt("rate", (int)defaultRate))
+            : defaultRate;
         string modelArg = ap.GetString("model", "8580")!;
         bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
         string modelNorm = is6581 ? "6581" : "8580";
-        int iters = Math.Max(1, ap.GetInt("iters", 400));
+        int defaultIters = preset is { } pCfg ? (int)pCfg.Iterations : 400;
+        int iters = ap.GetString("iters") is not null
+            ? Math.Max(1, ap.GetInt("iters", defaultIters))
+            : defaultIters;
         int workers = Math.Max(1, ap.GetInt("workers", 1));
         int restarts = Math.Max(1, ap.GetInt("restarts", 1));
 
@@ -115,7 +126,7 @@ public static class GmBankCommand
         }
 
         Console.WriteLine($"[gm-bank] Out={jsonPath}");
-        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Iters={iters} | Restarts={restarts} | Workers={workers} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
+        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
 
         int totalRequested = programs.Length * regs.Length * durs.Length;
         int skipped = 0;
@@ -137,7 +148,8 @@ public static class GmBankCommand
             SeedMode: seedMode,
             NativeDspVersion: dspVersion,
             ToolVersion: toolVersion,
-            UtcTimestamp: DateTime.UtcNow.ToString("O"));
+            UtcTimestamp: DateTime.UtcNow.ToString("O"),
+            Effort: effortLabel);
 
         GmBankFile BuildSnapshot() => new(
             meta with { UtcTimestamp = DateTime.UtcNow.ToString("O") },
@@ -236,10 +248,24 @@ public static class GmBankCommand
                     {
                         ulong taskSeed = item.BaseSeed + 7919UL * (ulong)r;
                         var swRun = Stopwatch.StartNew();
-                        var (candGenome, initLoss, bestLoss) = Optimizer.OptimizeInstrument(
-                            refs, samples, sc.SeedGenome, sectionFilter,
-                            (uint)iters, taskSeed, sampleRate, is6581,
-                            multispeed: 1, voicesMode: 1, brightness: 0f);
+                        (NativeSidGenome candGenome, float initLoss, float bestLoss) optResult;
+                        if (preset is { } pConfig)
+                        {
+                            var searchOpts = pConfig.Options;
+                            optResult = Optimizer.OptimizeInstrumentEx(
+                                refs, samples, sc.SeedGenome, sectionFilter,
+                                (uint)iters, taskSeed, sampleRate, is6581,
+                                in searchOpts,
+                                multispeed: 1, voicesMode: 1, brightness: 0f);
+                        }
+                        else
+                        {
+                            optResult = Optimizer.OptimizeInstrument(
+                                refs, samples, sc.SeedGenome, sectionFilter,
+                                (uint)iters, taskSeed, sampleRate, is6581,
+                                multispeed: 1, voicesMode: 1, brightness: 0f);
+                        }
+                        var (candGenome, initLoss, bestLoss) = optResult;
                         swRun.Stop();
 
                         runs.Add(new GmBankRunRecord(
@@ -337,7 +363,8 @@ public static class GmBankCommand
         string SeedMode,
         uint NativeDspVersion,
         string ToolVersion,
-        string UtcTimestamp);
+        string UtcTimestamp,
+        string? Effort = null);
 
     public sealed record GmBankRunRecord(
         string SeedMode,
@@ -381,7 +408,7 @@ public static class GmBankCommand
         sb.AppendLine();
         sb.AppendLine($"- **Ausgabe-JSON:** `{Path.GetFileName(jsonPath)}`");
         sb.AppendLine($"- **SoundFont:** `{bank.Metadata.Sf2FileName}` ({bank.Metadata.Sf2SizeBytes} Bytes, SHA-256(1MB+Size) = `{bank.Metadata.Sf2Sha256First1MbPlusSize}`)");
-        sb.AppendLine($"- **Modell / Rate / Budget / Restarts / Workers / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Iterations} iters | {Math.Max(1, bank.Metadata.Restarts)} restarts | {Math.Max(1, bank.Metadata.Workers)} workers | `{bank.Metadata.SeedMode}`");
+        sb.AppendLine($"- **Modell / Rate / Effort / Budget / Restarts / Workers / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Effort ?? "(legacy)"} | {bank.Metadata.Iterations} iters | {Math.Max(1, bank.Metadata.Restarts)} restarts | {Math.Max(1, bank.Metadata.Workers)} workers | `{bank.Metadata.SeedMode}`");
         sb.AppendLine($"- **Native DSP / Tool:** v{bank.Metadata.NativeDspVersion} | {bank.Metadata.ToolVersion}");
         sb.AppendLine($"- **Zellen:** {cells.Count} in Bank (dieser Lauf: {newlyComputed} neu berechnet, {skipped} per `--resume` übersprungen, {totalRequested} angefordert{(stoppedByTimeLimit ? ", durch `--limit-minutes` gestoppt" : "")})");
         double cellsPerMin = elapsed.TotalMinutes > 0 && newlyComputed > 0 ? newlyComputed / elapsed.TotalMinutes : 0.0;

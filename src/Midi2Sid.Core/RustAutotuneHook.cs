@@ -12,17 +12,30 @@ public sealed class RustAutotuneHook : IAutotuneHook
     private readonly int _iterations;
     private readonly ulong _seed;
     private readonly uint _sampleRate;
+    private readonly NativeSearchOptions? _searchOptions;
 
     public RustAutotuneHook(
         string? soundFontPath = null,
         int iterations = 140,
         ulong seed = 1364,
-        uint sampleRate = 22050)
+        uint sampleRate = 22050,
+        AutotuneEffort? effort = null)
     {
         _soundFontPath = soundFontPath;
-        _iterations = Math.Max(20, iterations);
         _seed = seed;
-        _sampleRate = Math.Max(8000u, sampleRate);
+        if (effort is { } eff)
+        {
+            var preset = SearchOptionsPresets.Get(eff);
+            _searchOptions = preset.Options;
+            _iterations = iterations != 140 ? Math.Max(20, iterations) : (int)preset.Iterations;
+            _sampleRate = sampleRate != 22050 ? Math.Max(8000u, sampleRate) : preset.SampleRateHint;
+        }
+        else
+        {
+            _searchOptions = null;
+            _iterations = Math.Max(20, iterations);
+            _sampleRate = Math.Max(8000u, sampleRate);
+        }
     }
 
     private readonly record struct ProbeCacheKey(
@@ -242,6 +255,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 refWavs, samples, seedG, usedFilter,
                 (uint)_iterations, _seed + (ulong)(groupIdx++ * 7919),
                 1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                _searchOptions,
                 out var bestG))
             {
                 if (grp.Key.ShortOrLong == "long" && refWavs.Count > 0)
@@ -308,10 +322,12 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 if (FilterSig(newFilt) == FilterSig(entry.FilterUsed))
                     continue;
 
+                uint polishIters = _searchOptions.HasValue ? Math.Min(36u, (uint)_iterations) : 36u;
                 if (OptimizeSingleGenome(
                     entry.RefWavs, entry.Samples, entry.Genome, newFilt,
-                    36, _seed + (ulong)(groupIdx++ * 104729),
+                    polishIters, _seed + (ulong)(groupIdx++ * 104729),
                     1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                    _searchOptions,
                     out var polishedG))
                 {
                     entry.Genome = polishedG;
@@ -719,6 +735,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         byte is6581,
         int multispeed,
         float brightness,
+        NativeSearchOptions? searchOptions,
         out NativeSidGenome bestGenome)
     {
         int n = refWavs.Count;
@@ -738,11 +755,23 @@ public sealed class RustAutotuneHook : IAutotuneHook
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_optimize_instrument(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    in seed, in filter, iterations, seedVal,
-                    voicesMode, sampleRate, is6581, multispeed, brightness,
-                    out bestGenome, out _, out _);
+                int rc;
+                if (searchOptions is { } opts)
+                {
+                    rc = NativeDsp.midi2sid_optimize_instrument_ex(
+                        ppWavs, pLens, pSamples, (nuint)n,
+                        in seed, in filter, iterations, seedVal,
+                        voicesMode, sampleRate, is6581, multispeed, brightness,
+                        out bestGenome, out _, out _, in opts);
+                }
+                else
+                {
+                    rc = NativeDsp.midi2sid_optimize_instrument(
+                        ppWavs, pLens, pSamples, (nuint)n,
+                        in seed, in filter, iterations, seedVal,
+                        voicesMode, sampleRate, is6581, multispeed, brightness,
+                        out bestGenome, out _, out _);
+                }
                 return rc == 0;
             }
         }

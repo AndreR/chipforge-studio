@@ -434,6 +434,7 @@ public sealed class ConversionOptions
     public FilterRoutingMode FilterRouting { get; set; } = FilterRoutingMode.Auto;
     public AudibilityMode AudibilityMode { get; set; } = AudibilityMode.Conservative;
     public bool Layering { get; set; } = true;
+    public AutotuneEffort? AutotuneEffort { get; set; }
     public int AutotuneIterations { get; set; } = 140;
     public int AutotuneSeed { get; set; } = 1364;
     public string? Gt2RelocPath { get; set; }

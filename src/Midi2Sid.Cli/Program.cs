@@ -98,6 +98,7 @@ public static class Program
         AccompanyStyle = src.AccompanyStyle,
         Score = src.Score,
         Autotune = src.Autotune,
+        AutotuneEffort = src.AutotuneEffort,
         SoundFontPath = src.SoundFontPath,
         SidModel = src.SidModel,
         SidModels = src.SidModels,
@@ -174,6 +175,9 @@ public static class Program
                     break;
                 case "--autotune":
                     opts.Autotune = true;
+                    break;
+                case "--autotune-effort":
+                    opts.AutotuneEffort = SearchOptionsPresets.Parse(Next());
                     break;
                 case "--sf2":
                     opts.SoundFontPath = Next();
@@ -281,6 +285,7 @@ public static class Program
         Console.WriteLine("Usage: Midi2Sid.Cli [options] <input.mid>");
         Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
         Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
-        Console.WriteLine("         --autotune, --sf2 <path>, --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
+        Console.WriteLine("         --autotune, --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>,");
+        Console.WriteLine("         --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
     }
 }

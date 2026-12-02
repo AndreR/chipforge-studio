@@ -272,7 +272,7 @@ public sealed class ConversionPipeline
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
             IAutotuneHook? effectiveAutotuneHook = _autotuneHook;
             if (opts.Autotune && effectiveAutotuneHook is null)
-                effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath);
+                effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort);
 
             var alloc = ChannelAllocator.AllocateThreeChannels(
                 qEvs, totRows,
