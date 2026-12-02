@@ -8,6 +8,9 @@ description = "Native SID synthesizer, psychoacoustic loss, and parallel autotun
 name = "midi2sid_dsp"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+embed_cuda_ptx = []
+
 [dependencies]
 rayon = "1.12"
 realfft = "3.5"
