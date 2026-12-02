@@ -154,6 +154,39 @@ public struct NativeInstrumentVariantsResult
     public float V3Loss;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeCrossSidVariantsResult
+{
+    public byte HasCross2v;
+    public byte HasCross3v;
+    public ushort Pad0;
+    public float Cross2vLoss;
+    public NativeSidGenome Cross2vGenome0;
+    public NativeSidGenome Cross2vGenome1;
+    public NativeFilterSpec Cross2vFilter0;
+    public NativeFilterSpec Cross2vFilter1;
+    public float Cross3vLoss;
+    public NativeSidGenome Cross3vGenome0;
+    public NativeSidGenome Cross3vGenome1;
+    public NativeSidGenome Cross3vGenome2;
+    public NativeFilterSpec Cross3vFilter0;
+    public NativeFilterSpec Cross3vFilter1;
+    public NativeFilterSpec Cross3vFilter2;
+    public float Cross2vDetuneCents0;
+    public float Cross2vDetuneCents1;
+    public float Cross3vDetuneCents0;
+    public float Cross3vDetuneCents1;
+    public float Cross3vDetuneCents2;
+    public byte Cross2vLayerVol0;
+    public byte Cross2vLayerVol1;
+    public byte Cross3vLayerVol0;
+    public byte Cross3vLayerVol1;
+    public byte Cross3vLayerVol2;
+    public byte PadVol0;
+    public byte PadVol1;
+    public byte PadVol2;
+}
+
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
@@ -397,6 +430,58 @@ public static unsafe partial class NativeDsp
         float brightness,
         in NativeSearchOptions opts,
         out NativeInstrumentVariantsResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_refine_cross_sid_variants_ex(
+        in NativeSidGenome baseG1,
+        in NativeFilterSpec baseF1,
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeCrossSidVariantsResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte midi2sid_cuda_available();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_render_cross_sid_note(
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detuneCents,
+        byte* layerVol,
+        nuint numLayers,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        float* outBuf,
+        nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_render_cross_sid_note_stereo(
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detuneCents,
+        byte* layerVol,
+        nuint numLayers,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        float* outBuf,
+        nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_drum(

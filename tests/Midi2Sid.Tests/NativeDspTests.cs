@@ -302,4 +302,34 @@ public class NativeDspTests
             }
         }
     }
+
+    [Fact]
+    public unsafe void CrossSidVariants_StructLayout420_And_RenderWithLayerVol()
+    {
+        Assert.Equal(420, sizeof(NativeCrossSidVariantsResult));
+
+        var g1 = MakeGenome(0x21, ad: 0x09, sr: 0xC8);
+        var g2 = MakeGenome(0x81, ad: 0x02, sr: 0x02);
+        var g3 = MakeGenome(0x21, ad: 0x09, sr: 0xC8);
+        NativeSidGenome* genomes = stackalloc NativeSidGenome[3] { g1, g2, g3 };
+        NativeFilterSpec* filters = stackalloc NativeFilterSpec[3];
+        float* detunes = stackalloc float[3] { 0f, 0f, 6f };
+        byte* vols = stackalloc byte[3] { 15, 4, 15 };
+
+        nuint monoLen = NativeDsp.midi2sid_render_cross_sid_note(
+            genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, null, 0);
+        Assert.True(monoLen > 1000);
+
+        float[] mono = new float[monoLen];
+        fixed (float* pMono = mono)
+        {
+            nuint w = NativeDsp.midi2sid_render_cross_sid_note(
+                genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, pMono, monoLen);
+            Assert.Equal(monoLen, w);
+        }
+
+        nuint stLen = NativeDsp.midi2sid_render_cross_sid_note_stereo(
+            genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, null, 0);
+        Assert.Equal(monoLen * 2, stLen);
+    }
 }

@@ -1,5 +1,6 @@
 pub mod audio_player;
 pub mod autotune;
+pub mod cuda_backend;
 pub mod drums;
 pub mod live_synth;
 pub mod loss;
@@ -16,10 +17,12 @@ use audio_player::{
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome_ex,
     focused_48k_coord_polish, optimize_instrument_sa, optimize_instrument_sa_ex,
-    optimize_instrument_sa_top_k, refine_instrument_variants_ex, refine_legato_retrigger,
-    trim_preroll_silence, InstrumentVariantsResult, NoteSample, SearchOptions,
+    optimize_instrument_sa_top_k, refine_cross_sid_variants_ex, refine_instrument_variants_ex,
+    refine_legato_retrigger, render_cross_sid_mix, render_cross_sid_mix_stereo,
+    trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
+    SearchOptions,
 };
-use drums::optimize_drum_patch;
+use drums::{optimize_drum_patch, optimize_drum_patch_ex};
 use loss::{compute_audio_features, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
@@ -32,6 +35,15 @@ use std::slice;
 #[no_mangle]
 pub extern "C" fn midi2sid_dsp_version() -> u32 {
     1
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_cuda_available() -> u8 {
+    if cuda_backend::global_cuda_engine().is_some() {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
@@ -302,6 +314,60 @@ pub unsafe extern "C" fn midi2sid_synth_genome(
         voices_mode,
         f_opt,
         trim_test_f0 != 0,
+    );
+    if !out_env_peak.is_null() {
+        *out_env_peak = env_peak;
+    }
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
+}
+
+/// Extended version of `midi2sid_synth_genome` supporting 4x anti-aliased decimation
+/// (`enable_aa_decimation != 0`) and an optional minimum total duration (`min_total_sec > 0.0`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_synth_genome_ex(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    trim_test_f0: u8,
+    enable_aa_decimation: u8,
+    min_total_sec: f32,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    if genome.is_null() {
+        return 0;
+    }
+    let g = &*genome;
+    let f_opt = if filter.is_null() { None } else { Some(&*filter) };
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let min_tot = if min_total_sec > 0.0 {
+        Some(min_total_sec as f64)
+    } else {
+        None
+    };
+    let (wav, env_peak) = renderer.synthesize_genome_with_len_ex(
+        g,
+        midi_pitch,
+        gate_sec as f64,
+        velocity_dyn as f64,
+        voices_mode,
+        f_opt,
+        trim_test_f0 != 0,
+        enable_aa_decimation != 0,
+        min_tot,
     );
     if !out_env_peak.is_null() {
         *out_env_peak = env_peak;
@@ -603,6 +669,208 @@ pub unsafe extern "C" fn midi2sid_refine_instrument_variants_ex(
         &search_opts,
     );
     0
+}
+
+/// Optimizes Cross-SID 2-voice and 3-voice multi-filter layerings starting from the best 1v
+/// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_refine_cross_sid_variants_ex(
+    base_g1: *const SidGenome,
+    base_f1: *const FilterSpec,
+    ref_wav_ptrs: *const *const f32,
+    ref_wav_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_res: *mut CrossSidVariantsResult,
+) -> i32 {
+    if base_g1.is_null()
+        || ref_wav_ptrs.is_null()
+        || ref_wav_lens.is_null()
+        || samples.is_null()
+        || out_res.is_null()
+        || num_samples == 0
+    {
+        return -1;
+    }
+    let wav_ptrs = slice::from_raw_parts(ref_wav_ptrs, num_samples);
+    let lens = slice::from_raw_parts(ref_wav_lens, num_samples);
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let search_opts = decode_search_options(opts);
+    let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+        wav_ptrs,
+        lens,
+        samp_slice,
+        sample_rate,
+        search_opts.enable_onset_align != 0,
+    ) else {
+        return -1;
+    };
+
+    let f1 = if base_f1.is_null() {
+        FilterSpec::default()
+    } else {
+        *base_f1
+    };
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    *out_res = refine_cross_sid_variants_ex(
+        &*base_g1,
+        &f1,
+        samp_slice,
+        &ref_feats,
+        multispeed,
+        brightness,
+        &renderer,
+        &search_opts,
+    );
+    0
+}
+
+/// Renders a Cross-SID multi-layer note (`num_layers` in `1..=3`) using the exact same
+/// single-chip `synthesize_prefilter_dry_detuned_ex` + `apply_filter_to_dry_ex` + hardware-exact
+/// `$D418` 4-bit volume (`1..=15`) weighted sum path as the Cross-SID optimizer.
+/// `detune_cents` may be null for `0.0` default per layer; `layer_vol` may be null for `15` default.
+/// If `out_buf` is null or `out_len == 0`, returns required length.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_cross_sid_note(
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detune_cents: *const f32,
+    layer_vol: *const u8,
+    num_layers: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    if genomes.is_null() || num_layers == 0 || num_layers > 3 {
+        return 0;
+    }
+    let g_slice = slice::from_raw_parts(genomes, num_layers);
+    let f_slice = if filters.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(filters, num_layers))
+    };
+    let d_slice = if detune_cents.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(detune_cents, num_layers))
+    };
+    let v_slice = if layer_vol.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(layer_vol, num_layers))
+    };
+    let mut layers: Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)> =
+        Vec::with_capacity(num_layers);
+    for k in 0..num_layers {
+        let f_opt = f_slice.and_then(|fs| {
+            if fs[k].filt_enabled != 0 {
+                Some(&fs[k])
+            } else {
+                None
+            }
+        });
+        let det = d_slice.map_or(0.0, |ds| ds[k]);
+        let vol = v_slice.map_or(15, |vs| vs[k]);
+        layers.push((&g_slice[k], f_opt, det, vol));
+    }
+    let sample = NoteSample {
+        midi_pitch,
+        gate_sec,
+        velocity_dyn,
+    };
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let (wav, _) = render_cross_sid_mix(&layers, &sample, &renderer, enable_aa_decimation != 0);
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
+}
+
+/// Renders a Cross-SID multi-layer note (`num_layers` in `1..=3`) into interleaved stereo `f32`
+/// (`L0, R0, L1, R1, ...`), applying `$D418` 4-bit volume (`1..=15`) and symmetric sustain-aware panning.
+/// `detune_cents` may be null for `0.0` default per layer; `layer_vol` may be null for `15` default.
+/// If `out_buf` is null or `out_len == 0`, returns required `f32` element count (`2 * frames`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_cross_sid_note_stereo(
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detune_cents: *const f32,
+    layer_vol: *const u8,
+    num_layers: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    if genomes.is_null() || num_layers == 0 || num_layers > 3 {
+        return 0;
+    }
+    let g_slice = slice::from_raw_parts(genomes, num_layers);
+    let f_slice = if filters.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(filters, num_layers))
+    };
+    let d_slice = if detune_cents.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(detune_cents, num_layers))
+    };
+    let v_slice = if layer_vol.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(layer_vol, num_layers))
+    };
+    let mut layers: Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)> =
+        Vec::with_capacity(num_layers);
+    for k in 0..num_layers {
+        let f_opt = f_slice.and_then(|fs| {
+            if fs[k].filt_enabled != 0 {
+                Some(&fs[k])
+            } else {
+                None
+            }
+        });
+        let det = d_slice.map_or(0.0, |ds| ds[k]);
+        let vol = v_slice.map_or(15, |vs| vs[k]);
+        layers.push((&g_slice[k], f_opt, det, vol));
+    }
+    let sample = NoteSample {
+        midi_pitch,
+        gate_sec,
+        velocity_dyn,
+    };
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let (wav, _) =
+        render_cross_sid_mix_stereo(&layers, &sample, &renderer, enable_aa_decimation != 0);
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
 }
 
 /// Extended version of `midi2sid_optimize_instrument` accepting `SearchOptions` (null => defaults).
@@ -946,6 +1214,60 @@ pub unsafe extern "C" fn midi2sid_optimize_drum(
         multispeed,
     );
     *out_best_genome = best_g;
+    if !out_init_loss.is_null() {
+        *out_init_loss = init_l;
+    }
+    if !out_best_loss.is_null() {
+        *out_best_loss = best_l;
+    }
+    0
+}
+
+/// Optimizes a single SID percussion patch (including per-drum HP/BP/LP filter co-tuning,
+/// RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length) against `ref_wav`.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    seed_genome: *const SidGenome,
+    iterations: u32,
+    task_seed: u64,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    out_genome: *mut SidGenome,
+    out_filter: *mut FilterSpec,
+    out_init_loss: *mut f32,
+    out_best_loss: *mut f32,
+) -> i32 {
+    if ref_wav.is_null()
+        || ref_len == 0
+        || sample.is_null()
+        || seed_genome.is_null()
+        || out_genome.is_null()
+    {
+        return -1;
+    }
+    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
+    let samp = &*sample;
+    let seed_g = &*seed_genome;
+
+    let (best_g, best_f, init_l, best_l) = optimize_drum_patch_ex(
+        wav_slice,
+        samp,
+        seed_g,
+        iterations,
+        task_seed,
+        sample_rate,
+        is_6581 != 0,
+        multispeed,
+    );
+    *out_genome = best_g;
+    if !out_filter.is_null() {
+        *out_filter = best_f;
+    }
     if !out_init_loss.is_null() {
         *out_init_loss = init_l;
     }
@@ -2687,5 +3009,292 @@ mod tests {
             "0x17 Sync+Ringmod bell must remain pitch-anchored in key (chroma[0]={:.3}, chroma[7]={:.3})",
             f_17.chroma_vec[0], f_17.chroma_vec[7]
         );
+    }
+
+    #[test]
+    fn test_ffi_refine_and_render_cross_sid_variants() {
+        let sr = 22050u32;
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.30,
+            velocity_dyn: 0.8,
+        };
+        let mut ref_g1 = SidGenome::default();
+        ref_g1.ad = 0x08;
+        ref_g1.sr = 0xA8;
+        ref_g1.wt_len = 1;
+        ref_g1.wt_wave[0] = 0x21;
+
+        let mut ref_g2 = SidGenome::default();
+        ref_g2.ad = 0x04;
+        ref_g2.sr = 0x16;
+        ref_g2.wt_len = 1;
+        ref_g2.wt_wave[0] = 0x41;
+        ref_g2.wt_note[0] = 0x0C;
+        let ref_f2 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xA0,
+            filt_cutoff: 0x80,
+            filt_res: 5,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
+
+        let genomes_in = [ref_g1, ref_g2];
+        let filters_in = [FilterSpec::default(), ref_f2];
+        let detunes_in = [0.0f32, 6.0f32];
+        let vols_in = [15u8, 6u8];
+        let req_len = unsafe {
+            midi2sid_render_cross_sid_note(
+                genomes_in.as_ptr(),
+                filters_in.as_ptr(),
+                detunes_in.as_ptr(),
+                vols_in.as_ptr(),
+                2,
+                sample.midi_pitch,
+                sample.gate_sec,
+                sample.velocity_dyn,
+                sr,
+                0,
+                1,
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(req_len > 0);
+        let mut ref_wav = vec![0.0f32; req_len];
+        let written = unsafe {
+            midi2sid_render_cross_sid_note(
+                genomes_in.as_ptr(),
+                filters_in.as_ptr(),
+                detunes_in.as_ptr(),
+                vols_in.as_ptr(),
+                2,
+                sample.midi_pitch,
+                sample.gate_sec,
+                sample.velocity_dyn,
+                sr,
+                0,
+                1,
+                0,
+                ref_wav.as_mut_ptr(),
+                ref_wav.len(),
+            )
+        };
+        assert_eq!(written, req_len);
+
+        let stereo_len = unsafe {
+            midi2sid_render_cross_sid_note_stereo(
+                genomes_in.as_ptr(),
+                filters_in.as_ptr(),
+                detunes_in.as_ptr(),
+                vols_in.as_ptr(),
+                2,
+                sample.midi_pitch,
+                sample.gate_sec,
+                sample.velocity_dyn,
+                sr,
+                0,
+                1,
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(stereo_len, req_len * 2);
+        let mut stereo_wav = vec![0.0f32; stereo_len];
+        let stereo_written = unsafe {
+            midi2sid_render_cross_sid_note_stereo(
+                genomes_in.as_ptr(),
+                filters_in.as_ptr(),
+                detunes_in.as_ptr(),
+                vols_in.as_ptr(),
+                2,
+                sample.midi_pitch,
+                sample.gate_sec,
+                sample.velocity_dyn,
+                sr,
+                0,
+                1,
+                0,
+                stereo_wav.as_mut_ptr(),
+                stereo_wav.len(),
+            )
+        };
+        assert_eq!(stereo_written, stereo_len);
+        let lr_diff: f32 = stereo_wav
+            .chunks_exact(2)
+            .map(|lr| (lr[0] - lr[1]).abs())
+            .sum();
+        assert!(lr_diff > 1e-2, "Stereo Cross-SID output must have L/R width");
+
+        let wav_ptrs = [ref_wav.as_ptr()];
+        let wav_lens = [ref_wav.len()];
+        let mut opts = SearchOptions::default();
+        opts.max_inner_threads = 1;
+        let mut out_res = CrossSidVariantsResult::default();
+        let rc = unsafe {
+            midi2sid_refine_cross_sid_variants_ex(
+                &ref_g1,
+                std::ptr::null(),
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                &sample,
+                1,
+                sr,
+                0,
+                1,
+                0.0,
+                &opts,
+                &mut out_res,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(out_res.cross_2v_loss.is_finite());
+        assert!(out_res.cross_3v_loss.is_finite());
+        let _cuda_flag = midi2sid_cuda_available();
+    }
+
+    #[test]
+    fn test_drum_chatter_and_sanitize_safety() {
+        use crate::drums::{compute_drum_audio_features, sanitize_drum_genome};
+
+        let mut g_cmd = SidGenome::default();
+        g_cmd.wt_len = 5;
+        g_cmd.wt_wave[0] = 0x81;
+        g_cmd.wt_note[0] = 0xBC;
+        g_cmd.wt_wave[1] = 0x15;
+        g_cmd.wt_note[1] = 0x9E;
+        g_cmd.wt_wave[2] = 0xF2;
+        g_cmd.wt_note[2] = 0x54;
+        g_cmd.wt_wave[3] = 0x04;
+        g_cmd.wt_note[3] = 0x80;
+        g_cmd.wt_wave[4] = 0xF6;
+        g_cmd.wt_note[4] = 0x08;
+        sanitize_drum_genome(&mut g_cmd, 36, 1);
+        assert_eq!(g_cmd.wt_wave[1], 0x15, "RingMod bit must be preserved");
+        assert_eq!(g_cmd.wt_wave[2], 0xF2, "0xF2 porta-down cmd must be preserved");
+        assert_eq!(g_cmd.wt_note[2], 0x54, "0xF2 speed byte must not be clamped as note");
+        assert_eq!(g_cmd.wt_wave[4], 0xF6, "0xF6 SETSR cmd must not be stripped by !0x04");
+        assert_eq!(g_cmd.wt_note[4], 0x08, "0xF6 SR byte must be preserved");
+
+        let sr = 48000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut g_smooth = SidGenome::default();
+        g_smooth.ad = 0x0A;
+        g_smooth.sr = 0x4A;
+        g_smooth.firstwave = 0x09;
+        g_smooth.wt_len = 1;
+        g_smooth.wt_wave[0] = 0x81;
+        g_smooth.wt_note[0] = 0xDC;
+
+        let mut g_chatter = g_smooth;
+        g_chatter.wt_len = 2;
+        g_chatter.wt_loop = 0;
+        g_chatter.wt_wave[0] = 0x21;
+        g_chatter.wt_note[0] = 0xDA;
+        g_chatter.wt_wave[1] = 0x81;
+        g_chatter.wt_note[1] = 0xDC;
+
+        let (w_smooth, _) = renderer.synthesize_genome_with_len_ex(
+            &g_smooth, 46, 0.50, 1.0, 1, None, true, true, Some(0.90),
+        );
+        let (w_chatter, _) = renderer.synthesize_genome_with_len_ex(
+            &g_chatter, 46, 0.50, 1.0, 1, None, true, true, Some(0.90),
+        );
+        let f_smooth = compute_drum_audio_features(&w_smooth, sr);
+        let f_chatter = compute_drum_audio_features(&w_chatter, sr);
+        assert!(
+            f_chatter.am_chatter > f_smooth.am_chatter + 0.08,
+            "Saw<->Noise loop should have much higher am_chatter ({} vs {})",
+            f_chatter.am_chatter,
+            f_smooth.am_chatter
+        );
+        assert!(
+            f_chatter.hf_band_chatter > f_smooth.hf_band_chatter + 0.15,
+            "Saw<->Noise loop should have much higher hf_band_chatter ({} vs {})",
+            f_chatter.hf_band_chatter,
+            f_smooth.hf_band_chatter
+        );
+    }
+
+    #[test]
+    fn test_midi2sid_optimize_drum_ex_hp_filter_and_tail() {
+        let sr = 48000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.role_ch = 2;
+        target_g.ad = 0x0A;
+        target_g.sr = 0x5A;
+        target_g.gatetimer = 0x02;
+        target_g.firstwave = 0x09;
+        target_g.wt_len = 1;
+        target_g.wt_wave[0] = 0x81;
+        target_g.wt_note[0] = 0xDF;
+
+        let target_f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xC0,
+            filt_cutoff: 0x64,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+        let (ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+            &target_g,
+            46,
+            0.60,
+            1.0,
+            1,
+            Some(&target_f),
+            true,
+            true,
+            Some(1.20),
+        );
+        assert!(
+            ref_wav.len() >= (1.18 * sr as f64) as usize,
+            "min_total_sec should prevent truncation at gate + 0.45s"
+        );
+
+        let sample = NoteSample {
+            midi_pitch: 46,
+            gate_sec: 0.60,
+            velocity_dyn: 1.0,
+        };
+        let mut bad_seed = SidGenome::default();
+        bad_seed.ad = 0x02;
+        bad_seed.sr = 0x02;
+        bad_seed.wt_len = 1;
+        bad_seed.wt_wave[0] = 0x11;
+        bad_seed.wt_note[0] = 0x8C;
+
+        let mut out_best = SidGenome::default();
+        let mut out_filter = FilterSpec::default();
+        let mut init_loss = 0.0f32;
+        let mut best_loss = 0.0f32;
+        let rc = unsafe {
+            midi2sid_optimize_drum_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &bad_seed,
+                40,
+                999,
+                sr,
+                0,
+                1,
+                &mut out_best,
+                &mut out_filter,
+                &mut init_loss,
+                &mut best_loss,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(
+            best_loss < init_loss * 0.5,
+            "drum_ex should strongly reduce loss (init={init_loss}, best={best_loss})"
+        );
+        assert_eq!(out_filter.filt_enabled, 1, "HP target should select an enabled filter");
     }
 }

@@ -34,7 +34,7 @@ public static class GmBankCommand
     public static int Run(string[] args)
     {
         var swTotal = Stopwatch.StartNew();
-        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "resume" });
+        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "resume", "cross-sid" });
 
         string? outDir = ap.GetString("out");
         if (string.IsNullOrWhiteSpace(outDir))
@@ -93,6 +93,7 @@ public static class GmBankCommand
         }
 
         bool resume = ap.HasFlag("resume");
+        bool crossSid = ap.HasFlag("cross-sid");
         double limitMinutes = ap.GetDouble("limit-minutes", 0.0);
 
         Directory.CreateDirectory(outDir);
@@ -207,7 +208,7 @@ public static class GmBankCommand
 
         byte maxInnerThreads = ResolveIntraThreads(intraMode, pendingCells.Count, workers, Environment.ProcessorCount);
         string intraDesc = intraMode == "auto" ? $"auto->{maxInnerThreads}" : intraMode;
-        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Intra={intraDesc} | Seed={seedMode} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
+        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Intra={intraDesc} | Seed={seedMode} | CrossSID={(crossSid ? "on" : "off")} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
 
         if (pendingCells.Count > 0)
         {
@@ -315,6 +316,10 @@ public static class GmBankCommand
                 float? filteredLoss = null;
                 GmBankVariantDto? variant2vDto = null;
                 GmBankVariantDto? variant3vDto = null;
+                CrossSidVariantDto? crossSid2vDto = null;
+                CrossSidVariantDto? crossSid3vDto = null;
+                NativeSidGenome winner1vGenome = bestGenome;
+                NativeFilterSpec winner1vFilter = sectionFilter;
 
                 if (preset is { } pCfgVariants && effort is not AutotuneEffort.Fast)
                 {
@@ -331,6 +336,8 @@ public static class GmBankCommand
                         preferredFilterDto = FilterCodec.ToDto(varRes.Filtered1vFilter);
                         filteredGenomeDto = GenomeCodec.ToDto(varRes.Filtered1vGenome);
                         filteredLoss = varRes.Filtered1vLoss;
+                        winner1vGenome = varRes.Filtered1vGenome;
+                        winner1vFilter = varRes.Filtered1vFilter;
                     }
                     if (varRes.Has2v != 0)
                     {
@@ -351,6 +358,59 @@ public static class GmBankCommand
                             Filter: varRes.V3Filter.FiltEnabled != 0 ? FilterCodec.ToDto(varRes.V3Filter) : null);
                     }
                 }
+
+                if (crossSid)
+                {
+                    var crossOpts = preset is { } pCfgCross ? pCfgCross.Options : NativeSearchOptions.CreateDefault();
+                    crossOpts.MaxInnerThreads = maxInnerThreads;
+                    if (maxWtRowsOverride is { } mwrC)
+                        crossOpts.MaxWtRows = (byte)mwrC;
+                    var crossRes = Optimizer.RefineCrossSidVariantsEx(
+                        refs, samples, winner1vGenome, winner1vFilter, sampleRate, is6581, in crossOpts,
+                        multispeed: 1, brightness: 0f);
+
+                    if (crossRes.HasCross2v != 0)
+                    {
+                        crossSid2vDto = new CrossSidVariantDto(
+                            Loss: crossRes.Cross2vLoss,
+                            Layers:
+                            [
+                                new CrossSidLayerDto(
+                                    GenomeCodec.ToDto(crossRes.Cross2vGenome0),
+                                    crossRes.Cross2vFilter0.FiltEnabled != 0 ? FilterCodec.ToDto(crossRes.Cross2vFilter0) : null,
+                                    crossRes.Cross2vDetuneCents0,
+                                    crossRes.Cross2vLayerVol0),
+                                new CrossSidLayerDto(
+                                    GenomeCodec.ToDto(crossRes.Cross2vGenome1),
+                                    crossRes.Cross2vFilter1.FiltEnabled != 0 ? FilterCodec.ToDto(crossRes.Cross2vFilter1) : null,
+                                    crossRes.Cross2vDetuneCents1,
+                                    crossRes.Cross2vLayerVol1),
+                            ]);
+                    }
+                    if (crossRes.HasCross3v != 0)
+                    {
+                        crossSid3vDto = new CrossSidVariantDto(
+                            Loss: crossRes.Cross3vLoss,
+                            Layers:
+                            [
+                                new CrossSidLayerDto(
+                                    GenomeCodec.ToDto(crossRes.Cross3vGenome0),
+                                    crossRes.Cross3vFilter0.FiltEnabled != 0 ? FilterCodec.ToDto(crossRes.Cross3vFilter0) : null,
+                                    crossRes.Cross3vDetuneCents0,
+                                    crossRes.Cross3vLayerVol0),
+                                new CrossSidLayerDto(
+                                    GenomeCodec.ToDto(crossRes.Cross3vGenome1),
+                                    crossRes.Cross3vFilter1.FiltEnabled != 0 ? FilterCodec.ToDto(crossRes.Cross3vFilter1) : null,
+                                    crossRes.Cross3vDetuneCents1,
+                                    crossRes.Cross3vLayerVol1),
+                                new CrossSidLayerDto(
+                                    GenomeCodec.ToDto(crossRes.Cross3vGenome2),
+                                    crossRes.Cross3vFilter2.FiltEnabled != 0 ? FilterCodec.ToDto(crossRes.Cross3vFilter2) : null,
+                                    crossRes.Cross3vDetuneCents2,
+                                    crossRes.Cross3vLayerVol2),
+                            ]);
+                    }
+                }
                 swCell.Stop();
 
                 var cell = new GmBankCell(
@@ -369,7 +429,9 @@ public static class GmBankCommand
                     FilteredGenome: filteredGenomeDto,
                     FilteredLoss: filteredLoss,
                     Variant2v: variant2vDto,
-                    Variant3v: variant3vDto);
+                    Variant3v: variant3vDto,
+                    CrossSid2v: crossSid2vDto,
+                    CrossSid3v: crossSid3vDto);
 
                 lock (sync)
                 {
@@ -385,6 +447,10 @@ public static class GmBankCommand
                         varInfo += string.Format(CultureInfo.InvariantCulture, " 2v={0:F4}({1})", v2.Loss, v2.IsRingmod ? "RM" : "ens");
                     if (variant3vDto is { } v3)
                         varInfo += string.Format(CultureInfo.InvariantCulture, " 3v={0:F4}", v3.Loss);
+                    if (crossSid2vDto is { } c2)
+                        varInfo += string.Format(CultureInfo.InvariantCulture, " cross2v={0:F4}", c2.Loss);
+                    if (crossSid3vDto is { } c3)
+                        varInfo += string.Format(CultureInfo.InvariantCulture, " cross3v={0:F4}", c3.Loss);
 
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                         "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) runs={10} cell_t={11:F2}s{12}",
@@ -474,6 +540,16 @@ public static class GmBankCommand
         GenomeDto Genome,
         FilterDto? Filter = null);
 
+    public sealed record CrossSidLayerDto(
+        GenomeDto Genome,
+        FilterDto? Filter = null,
+        float DetuneCents = 0f,
+        byte LayerVol = 15);
+
+    public sealed record CrossSidVariantDto(
+        float Loss,
+        List<CrossSidLayerDto> Layers);
+
     public sealed record GmBankCell(
         int Program,
         string ProgramName,
@@ -490,7 +566,9 @@ public static class GmBankCommand
         GenomeDto? FilteredGenome = null,
         float? FilteredLoss = null,
         GmBankVariantDto? Variant2v = null,
-        GmBankVariantDto? Variant3v = null);
+        GmBankVariantDto? Variant3v = null,
+        CrossSidVariantDto? CrossSid2v = null,
+        CrossSidVariantDto? CrossSid3v = null);
 
     public sealed record GmBankFile(
         GmBankMetadata Metadata,
@@ -533,10 +611,12 @@ public static class GmBankCommand
             int nFilt = cells.Count(c => c.FilteredLoss.HasValue);
             int n2v = cells.Count(c => c.Variant2v is not null);
             int n3v = cells.Count(c => c.Variant3v is not null);
+            int nCross2v = cells.Count(c => c.CrossSid2v is not null);
+            int nCross3v = cells.Count(c => c.CrossSid3v is not null);
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "- **Zeit pro Zelle (Mittel über Bank):** {0:F2}s (Summe Zellenzeit: {1:F2}s)",
                 meanSec, totalCellSec));
-            sb.AppendLine($"- **Optionale Varianten:** `preferred_filter`={nFilt}/{cells.Count}, `2v`={n2v}/{cells.Count}, `3v`={n3v}/{cells.Count}");
+            sb.AppendLine($"- **Optionale Varianten:** `preferred_filter`={nFilt}/{cells.Count}, `2v`={n2v}/{cells.Count}, `3v`={n3v}/{cells.Count}, `cross_2v`={nCross2v}/{cells.Count}, `cross_3v`={nCross3v}/{cells.Count}");
             sb.AppendLine();
             sb.AppendLine("## Die 20 schlechtesten Zellen (höchster `best_loss`)");
             sb.AppendLine();

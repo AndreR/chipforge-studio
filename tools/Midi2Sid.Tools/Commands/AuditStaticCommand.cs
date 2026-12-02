@@ -770,8 +770,8 @@ public static class AuditStaticCommand
                     NumSids = 1,
                 }, _ => { });
 
-                var sng = SngReader.Read(res.SngPath);
-                var counts = SngReader.CountInstrumentUses(sng);
+                var sng = Midi2Sid.Tools.Common.SngReader.Read(res.SngPath);
+                var counts = Midi2Sid.Tools.Common.SngReader.CountInstrumentUses(sng);
 
                 var fileBaseIds = new HashSet<int>();
                 bool fileHasChord = false;
