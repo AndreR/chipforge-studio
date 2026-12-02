@@ -326,6 +326,27 @@ pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
     g.firstwave = 0xFF;
 }
 
+#[derive(Clone, Debug)]
+pub struct VoiceFrameSequence {
+    pub frame_ctrl: Vec<u8>,
+    pub frame_freq: Vec<u16>,
+    pub frame_pw: Vec<u16>,
+    pub frame_ad: Vec<u8>,
+    pub frame_sr: Vec<u8>,
+    pub n_frames: usize,
+    pub has_test_f0: bool,
+}
+
+#[inline]
+fn apply_detune_freq(raw_freq: u16, detune_ratio: Option<f64>) -> u16 {
+    match detune_ratio {
+        Some(ratio) if raw_freq > 0 => {
+            ((raw_freq as f64) * ratio).round().clamp(1.0, 65535.0) as u16
+        }
+        _ => raw_freq,
+    }
+}
+
 pub struct FastGt2SidRenderer {
     pub sr: u32,
     pub is_6581: bool,
@@ -456,7 +477,7 @@ impl FastGt2SidRenderer {
         Self::build_temp_ftbl_static(fs, self.is_6581)
     }
 
-    fn compute_filter_frames_raw(&self, fs: Option<&FilterSpec>, n_frames: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    pub(crate) fn compute_filter_frames_raw(&self, fs: Option<&FilterSpec>, n_frames: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let fs = match fs {
             Some(f) if f.filt_enabled != 0 => f,
             _ => {
@@ -771,7 +792,85 @@ impl FastGt2SidRenderer {
         trim_test_f0: bool,
         aa_decimation: bool,
     ) -> (Vec<f32>, usize, bool, f32) {
-        let total_sec = gate_sec + 0.45;
+        self.synthesize_prefilter_dry_detuned_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            0.0,
+            aa_decimation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_prefilter_dry_detuned_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        detune_cents: f32,
+        aa_decimation: bool,
+    ) -> (Vec<f32>, usize, bool, f32) {
+        self.synthesize_prefilter_dry_with_len_detuned_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            detune_cents,
+            aa_decimation,
+            None,
+        )
+    }
+
+    pub fn synthesize_prefilter_dry_with_len_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+    ) -> (Vec<f32>, usize, bool, f32) {
+        self.synthesize_prefilter_dry_with_len_detuned_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            0.0,
+            aa_decimation,
+            min_total_sec,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_voice_frames(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        min_total_sec: Option<f64>,
+        detune_cents: f32,
+    ) -> VoiceFrameSequence {
+        let mut total_sec = gate_sec + 0.45;
+        if let Some(m) = min_total_sec {
+            if m > total_sec {
+                total_sec = m;
+            }
+        }
         let n_frames = ((total_sec * self.eff_fps).round() as usize).max(6);
         let raw_gt = genome.gatetimer;
         let no_gateoff = (raw_gt & 0x40) != 0;
@@ -785,10 +884,12 @@ impl FastGt2SidRenderer {
             raw_gate_frames.saturating_sub(gt_val).max(2)
         };
         let gate_frames = eff_gate_frames + if trim_test_f0 && has_test_f0 { 1 } else { 0 };
-        let spf = self.samples_per_frame;
-        let os = if aa_decimation { 4usize } else { 1usize };
-        let spf_dry = spf * os;
-        let n_samples = n_frames * spf_dry;
+
+        let detune_ratio = if detune_cents.is_finite() && detune_cents.abs() > 1e-6 {
+            Some(2.0f64.powf(detune_cents as f64 / 1200.0))
+        } else {
+            None
+        };
 
         let wt_len = (genome.wt_len as usize).min(16);
         let wt_loop: Option<usize> = if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
@@ -862,7 +963,7 @@ impl FastGt2SidRenderer {
                         c_gate = 0xFF;
                     }
                     frame_ctrl[f] = c_wave & c_gate;
-                    frame_freq[f] = (c_freq & 0xFFFF) as u16;
+                    frame_freq[f] = apply_detune_freq((c_freq & 0xFFFF) as u16, detune_ratio);
                     frame_pw[f] = (c_pulse & 0x0FFF) as u16;
                     frame_ad[f] = c_ad;
                     frame_sr[f] = c_sr;
@@ -978,25 +1079,64 @@ impl FastGt2SidRenderer {
             }
 
             frame_ctrl[f] = c_wave & c_gate;
-            frame_freq[f] = (c_freq & 0xFFFF) as u16;
+            frame_freq[f] = apply_detune_freq((c_freq & 0xFFFF) as u16, detune_ratio);
             frame_pw[f] = (c_pulse & 0x0FFF) as u16;
             frame_ad[f] = c_ad;
             frame_sr[f] = c_sr;
         }
 
+        VoiceFrameSequence {
+            frame_ctrl,
+            frame_freq,
+            frame_pw,
+            frame_ad,
+            frame_sr,
+            n_frames,
+            has_test_f0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_prefilter_dry_with_len_detuned_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        detune_cents: f32,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+    ) -> (Vec<f32>, usize, bool, f32) {
+        let vf = self.build_voice_frames(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            min_total_sec,
+            detune_cents,
+        );
+        let spf = self.samples_per_frame;
+        let os = if aa_decimation { 4usize } else { 1usize };
+        let spf_dry = spf * os;
+        let n_samples = vf.n_frames * spf_dry;
+
         let (dry_out, env_peak) = self.synthesize_resid_fp_dry_from_frames(
-            &frame_ctrl,
-            &frame_freq,
-            &frame_pw,
-            &frame_ad,
-            &frame_sr,
+            &vf.frame_ctrl,
+            &vf.frame_freq,
+            &vf.frame_pw,
+            &vf.frame_ad,
+            &vf.frame_sr,
             n_samples,
             spf_dry,
             voices_mode,
             genome.ring_mod_ratio as f64,
             aa_decimation,
         );
-        (dry_out, n_frames, has_test_f0, env_peak)
+        (dry_out, vf.n_frames, vf.has_test_f0, env_peak)
     }
 
     pub fn apply_filter_to_dry(
@@ -1431,7 +1571,32 @@ impl FastGt2SidRenderer {
         trim_test_f0: bool,
         aa_decimation: bool,
     ) -> (Vec<f32>, f32) {
-        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_ex(
+        self.synthesize_genome_with_len_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            section_filter,
+            trim_test_f0,
+            aa_decimation,
+            None,
+        )
+    }
+
+    pub fn synthesize_genome_with_len_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+    ) -> (Vec<f32>, f32) {
+        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_ex(
             genome,
             midi_pitch,
             gate_sec,
@@ -1439,6 +1604,7 @@ impl FastGt2SidRenderer {
             voices_mode,
             trim_test_f0,
             aa_decimation,
+            min_total_sec,
         );
         let out = self.apply_filter_to_dry_ex(
             &dry_out,
