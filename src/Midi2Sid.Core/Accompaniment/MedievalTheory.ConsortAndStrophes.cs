@@ -814,6 +814,15 @@ public static partial class MedievalTheory
                 {
                     if (isLead)
                     {
+                        if (ResolvePanChannel(planEntry.LeadStereoPan, 0, numSids) is int lPanCh)
+                        {
+                            ne.PrefCh = lPanCh;
+                            ne.LockCh = lPanCh;
+                        }
+                        else
+                        {
+                            ne.PrefCh = 0;
+                        }
                         if (planEntry.LeadSidInstrumentId is { } lSid)
                             ne.ForcedInst = lSid;
                         if (planEntry.LeadProgramOverride is { } lProg)
@@ -837,6 +846,16 @@ public static partial class MedievalTheory
                             if (slot.Muted) continue;
                             fedSlots.Add(slot);
                             var slotEv = ne.Clone();
+                            int localV = string.Equals(slot.RoleId, "bass", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+                            if (ResolvePanChannel(slot.StereoPan, localV, numSids) is int sPanCh)
+                            {
+                                slotEv.PrefCh = sPanCh;
+                                slotEv.LockCh = sPanCh;
+                            }
+                            else
+                            {
+                                slotEv.PrefCh = localV;
+                            }
                             if (slot.SidInstrumentId is { } aSid)
                                 slotEv.ForcedInst = aSid;
                             if (slot.ProgramOverride is { } aProg)
@@ -948,6 +967,13 @@ public static partial class MedievalTheory
                         && (durR >= barRows || isPenultLandini || (durR >= Math.Max(4, beatRows) && Math.Abs(np3 - ev.Pitch) is 3 or 4));
                 }
 
+                if (planEntry is not null && isLead && planEntry.LeadOrnamentLevel >= 2 && durR >= 4)
+                {
+                    int? shiftedNextP = nxtP is int npVal ? Math.Clamp(npVal + (ne.Pitch - ev.Pitch), 24, 108) : null;
+                    if (EmitOrnamentedNote(expanded, ne, ev, planEntry.LeadOrnamentLevel, shiftedNextP, rOff, scaleSet, melEvs))
+                        continue;
+                }
+
                 if ((canOrnS2 || canOrnS3) && nxtLe is not null && nxtP is int nxtPVal)
                 {
                     int ornLen = Math.Max(1, Math.Min(2, durR / (canOrnS2 ? 3 : 4)));
@@ -1046,7 +1072,7 @@ public static partial class MedievalTheory
                     SynthesizeUnfedSlot(
                         expanded, slot, role,
                         firstR0, pickupRows, maxMelR1, barRows, beatRows, rOff, stropheStride, isFinalStrophe,
-                        finalisPc, scaleSet, melEvs, leadSorted);
+                        finalisPc, scaleSet, melEvs, leadSorted, numSids);
                 }
             }
 
@@ -1062,10 +1088,12 @@ public static partial class MedievalTheory
             double percAct = percSlot?.ActivityScale ?? 1.0;
             double percDynScale = percSlot?.DynamicsScale ?? 1.0;
             int? percSidInst = percSlot?.SidInstrumentId;
-            bool percOrnament = percSlot?.EnableOrnament ?? false;
+            int percOrnLevel = Math.Clamp(percSlot?.OrnamentLevel ?? 0, 0, 3);
+            bool percOrnament = percOrnLevel > 0;
             bool percSparse = percAct < 0.55;
             bool percCalm = percAct < 0.85;
             bool percLively = percAct > 1.15;
+            bool percBusy = percAct >= 1.35;
 
             QuantizedEvent ApplyPercSlot(QuantizedEvent pev)
             {
@@ -1074,6 +1102,11 @@ public static partial class MedievalTheory
                     pev.Dyn = MusicMath.Clamp(pev.Dyn * percDynScale, 0.20, 1.0);
                     if (percSidInst is { } pSid)
                         pev.ForcedInst = pSid;
+                    if (ResolvePanChannel(percSlot.StereoPan, 2, numSids) is int pCh)
+                    {
+                        pev.PrefCh = pCh;
+                        pev.LockCh = pCh;
+                    }
                 }
                 return pev;
             }
@@ -1117,10 +1150,30 @@ public static partial class MedievalTheory
                     bool isOuvertCadBar = ouvertBars.Any(or0 => bStart <= or0 && or0 < bStart + barRows);
                     int barIdx = (bStart - (firstR0 + pickupRows)) / Math.Max(1, barRows);
 
+                    if (percSparse)
+                    {
+                        if (barIdx % 2 == 0)
+                            expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart, rOff + bStart + 2, taborPitch, 78, 47, 0.72, 7)));
+                        continue;
+                    }
+
                     if (isEst || isFinalStrophe || numStrophes == 2 || percExplicitlyEnabled || barIdx % 2 == 0)
                         expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart, rOff + bStart + 2, taborPitch, isEst ? 84 : 82, 47, isEst ? 0.80 : 0.78, 7)));
 
-                    if (percSparse) continue;
+                    // Ornament level 3 (Rich): flam/grace pickup 1 row before bar downbeat
+                    if (percOrnLevel >= 3 && bStart > firstR0 + pickupRows + 1)
+                        expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart - 1, rOff + bStart, taborPitch + 2, 68, 47, 0.65, 6)));
+
+                    // Busy (>= 1.35) or Ornament level >= 2: eighth-note shaker groove
+                    if ((percBusy || percOrnLevel >= 2) && !percCalm && beatRows >= 2)
+                    {
+                        int eighth = Math.Max(1, beatRows / 2);
+                        for (int off = eighth; off < barRows; off += beatRows)
+                        {
+                            if (bStart + off < maxMelR1 - 1)
+                                expanded.Add(ApplyPercSlot(MakePercEv(rOff + bStart + off, rOff + bStart + off + 1, 62, 70, GmPrograms.PercShaker, 0.66, 5)));
+                        }
+                    }
 
                     if (!isLastBar || isOuvertCadBar)
                     {
@@ -1236,17 +1289,23 @@ public static partial class MedievalTheory
             return;
         }
 
-        // High activity: animate long accompaniment notes musically by role.
-        if (act > 1.15 && durR >= Math.Max(4, beatRows))
+        // High activity: animate accompaniment notes musically across all roles (Bewegt = beats, Lebendig = eighths).
+        string role = (slot.RoleId ?? string.Empty).ToLowerInvariant();
+        int ornLevel = Math.Clamp(slot.OrnamentLevel, 0, 3);
+        List<QuantizedEvent>? generated = null;
+
+        if (act > 1.15 && durR >= 4)
         {
-            string role = (slot.RoleId ?? string.Empty).ToLowerInvariant();
-            if (role is "bordun" or "arpeggio")
+            bool isBusy = act >= 1.35;
+            int step = isBusy ? Math.Max(2, beatRows / 2) : Math.Max(2, beatRows);
+            if (durR >= step * 2)
             {
-                int step = act >= 1.35 ? Math.Max(2, beatRows / 2) : Math.Max(2, beatRows);
-                if (durR >= step * 2)
+                if (role == "bordun")
                 {
+                    generated = [];
                     int fifth = ne.Pitch + 7;
                     bool fifthOk = fifth <= 84 && scaleSet.Contains(MusicMath.Mod(fifth, 12));
+                    int oct = ne.Pitch + 12 <= 84 ? ne.Pitch + 12 : (fifthOk ? fifth : ne.Pitch);
                     int idx = 0;
                     for (int r = ne.R0; r < ne.R1; r += step, idx++)
                     {
@@ -1254,81 +1313,270 @@ public static partial class MedievalTheory
                         seg.R0 = r;
                         seg.R1 = Math.Min(ne.R1, r + step);
                         seg.Progs = new HashSet<int>(ne.Progs);
-                        if (fifthOk && (idx % 2 == 1))
-                            seg.Pitch = fifth;
-                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.35, ne.Dyn * 0.90);
-                        expanded.Add(seg);
+                        seg.Pitch = (isBusy ? (idx % 4) : (idx % 2)) switch
+                        {
+                            1 => fifthOk ? fifth : ne.Pitch,
+                            2 => oct,
+                            3 => fifthOk ? fifth : ne.Pitch,
+                            _ => ne.Pitch
+                        };
+                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.35, ne.Dyn * (idx % 2 == 0 ? 0.94 : 0.86));
+                        generated.Add(seg);
                     }
-                    return;
                 }
-            }
-            else if (role == "bass" && durR >= Math.Max(6, barRows))
-            {
-                int split = ne.R0 + Math.Max(2, durR / 2);
-                int altPitch = ne.Pitch + 7;
-                if (!scaleSet.Contains(MusicMath.Mod(altPitch, 12)) || altPitch > 64)
-                    altPitch = ne.Pitch + 12 <= 64 ? ne.Pitch + 12 : ne.Pitch;
-                if (altPitch != ne.Pitch && split > ne.R0 + 1 && split < ne.R1 - 1)
+                else if (role == "arpeggio")
                 {
-                    var second = ne.Clone();
-                    ne.R1 = split;
-                    second.R0 = split;
-                    second.Pitch = altPitch;
-                    second.Progs = new HashSet<int>(ne.Progs);
-                    second.Dyn = Math.Max(0.40, ne.Dyn * 0.92);
-                    expanded.Add(ne);
-                    expanded.Add(second);
-                    return;
+                    generated = [];
+                    int third = ScaleStep(ne.Pitch, 2, scaleSet) ?? ne.Pitch;
+                    int fifth = ScaleStep(ne.Pitch, 4, scaleSet) ?? (ne.Pitch + 7);
+                    int oct = Math.Min(96, ne.Pitch + 12);
+                    int[] pat = isBusy
+                        ? [ne.Pitch, third, fifth, oct, fifth, third]
+                        : [ne.Pitch, third, fifth, oct];
+                    int idx = 0;
+                    for (int r = ne.R0; r < ne.R1; r += step, idx++)
+                    {
+                        var seg = ne.Clone();
+                        seg.R0 = r;
+                        seg.R1 = Math.Min(ne.R1, r + step);
+                        seg.Progs = new HashSet<int>(ne.Progs);
+                        seg.Pitch = Math.Clamp(pat[idx % pat.Length], 24, 96);
+                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.38, ne.Dyn * 0.90);
+                        generated.Add(seg);
+                    }
+                }
+                else if (role == "bass")
+                {
+                    generated = [];
+                    int fifth = ne.Pitch + 7;
+                    if (!scaleSet.Contains(MusicMath.Mod(fifth, 12)) || fifth > 68)
+                        fifth = ne.Pitch + 12 <= 68 ? ne.Pitch + 12 : ne.Pitch;
+                    int oct = ne.Pitch + 12 <= 68 ? ne.Pitch + 12 : fifth;
+                    int pass = ScaleStep(ne.Pitch, 1, scaleSet) ?? fifth;
+                    if (pass > 68) pass = fifth;
+                    int idx = 0;
+                    for (int r = ne.R0; r < ne.R1; r += step, idx++)
+                    {
+                        var seg = ne.Clone();
+                        seg.R0 = r;
+                        seg.R1 = Math.Min(ne.R1, r + step);
+                        seg.Progs = new HashSet<int>(ne.Progs);
+                        seg.Pitch = (isBusy ? (idx % 4) : (idx % 2)) switch
+                        {
+                            1 => fifth,
+                            2 => oct,
+                            3 => pass,
+                            _ => ne.Pitch
+                        };
+                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.40, ne.Dyn * (idx % 2 == 0 ? 0.94 : 0.86));
+                        generated.Add(seg);
+                    }
+                }
+                else if (role is "discantus" or "organum")
+                {
+                    generated = [];
+                    int up1 = ScaleStep(ne.Pitch, 1, scaleSet) ?? ne.Pitch;
+                    int up2 = ScaleStep(ne.Pitch, 2, scaleSet) ?? up1;
+                    int dn1 = ScaleStep(ne.Pitch, -1, scaleSet) ?? ne.Pitch;
+                    int[] pat = isBusy
+                        ? [ne.Pitch, up1, up2, up1, ne.Pitch, dn1]
+                        : [ne.Pitch, up1, ne.Pitch, dn1];
+                    int idx = 0;
+                    for (int r = ne.R0; r < ne.R1; r += step, idx++)
+                    {
+                        var seg = ne.Clone();
+                        seg.R0 = r;
+                        seg.R1 = Math.Min(ne.R1, r + step);
+                        seg.Progs = new HashSet<int>(ne.Progs);
+                        int cand = pat[idx % pat.Length];
+                        int oR0 = r - rOff;
+                        int oR1 = seg.R1 - rOff;
+                        bool diss = cand != ne.Pitch && melEvs.Any(o =>
+                            !ReferenceEquals(o, origEv) && o.R0 < oR1 && o.R1 > oR0 &&
+                            MusicMath.Mod(Math.Abs(cand - o.Pitch), 12) is 1 or 6 or 11);
+                        seg.Pitch = Math.Clamp(diss ? ne.Pitch : cand, 24, 108);
+                        seg.Dyn = idx == 0 ? ne.Dyn : Math.Max(0.42, ne.Dyn * 0.90);
+                        generated.Add(seg);
+                    }
                 }
             }
         }
 
-        string roleForOrn = (slot.RoleId ?? string.Empty).ToLowerInvariant();
-        bool wantOrn = slot.EnableOrnament || (act > 1.15 && roleForOrn is "discantus" or "organum");
-        if (wantOrn && durR >= Math.Max(4, beatRows))
+        if (generated is not null)
         {
-            int ornLen = Math.Max(1, Math.Min(2, durR / 3));
-            int split = ne.R1 - ornLen;
-            if (split > ne.R0 + 1)
+            if (ornLevel <= 0)
             {
-                int origSplit = split - rOff;
-                int origEnd = ne.R1 - rOff;
-                int[] stepCandidates = roleForOrn switch
-                {
-                    "bass" => [2, -2, 7, 1, -1],
-                    "bordun" or "arpeggio" => [2, 7, -2, 1],
-                    _ => [2, 1, -1, -2]
-                };
-                int? passP = null;
-                foreach (int d in stepCandidates)
-                {
-                    int cand = ne.Pitch + d;
-                    if (cand is < 24 or > 108 || !scaleSet.Contains(MusicMath.Mod(cand, 12))) continue;
-                    bool dissonant = melEvs.Any(o =>
-                        !ReferenceEquals(o, origEv) && o.R0 < origEnd && o.R1 > origSplit &&
-                        MusicMath.Mod(Math.Abs(cand - o.Pitch), 12) is 1 or 6 or 11);
-                    if (!dissonant)
-                    {
-                        passP = cand;
-                        break;
-                    }
-                }
-                if (passP is int pp)
-                {
-                    var orn = ne.Clone();
-                    ne.R1 = split;
-                    orn.R0 = split;
-                    orn.Pitch = pp;
-                    orn.Progs = new HashSet<int>(ne.Progs);
-                    orn.Dyn = Math.Max(0.45, ne.Dyn * 0.92);
-                    expanded.Add(ne);
-                    expanded.Add(orn);
-                    return;
-                }
+                expanded.AddRange(generated);
+                return;
             }
+            for (int i = 0; i < generated.Count; i++)
+            {
+                var seg = generated[i];
+                int? nxtSegP = i + 1 < generated.Count ? generated[i + 1].Pitch : null;
+                bool applyToSeg = ornLevel >= 3 || (ornLevel == 2 && i % 2 == 0) || (ornLevel == 1 && i == generated.Count - 1);
+                if (!applyToSeg || !EmitOrnamentedNote(expanded, seg, origEv, ornLevel, nxtSegP, rOff, scaleSet, melEvs))
+                    expanded.Add(seg);
+            }
+            return;
+        }
+
+        if (ornLevel > 0 && durR >= 2)
+        {
+            if (EmitOrnamentedNote(expanded, ne, origEv, ornLevel, nextPitch: null, rOff, scaleSet, melEvs))
+                return;
         }
 
         expanded.Add(ne);
+    }
+
+    private static int? ScaleStep(int pitch, int steps, HashSet<int> scaleSet)
+    {
+        if (steps == 0) return pitch;
+        int dir = steps > 0 ? 1 : -1;
+        int rem = Math.Abs(steps);
+        int cur = pitch;
+        for (int i = 0; i < 24 && rem > 0; i++)
+        {
+            cur += dir;
+            if (cur is < 24 or > 108) return null;
+            if (scaleSet.Contains(MusicMath.Mod(cur, 12)))
+                rem--;
+        }
+        return rem == 0 ? cur : null;
+    }
+
+    /// <summary>
+    /// Emits multi-level scale-faithful ornaments:
+    /// Level 1 (Subtle): single passing/neighbor note at the end.
+    /// Level 2 (Medium): 3-note mordent / turn (main -> neighbor -> main, or 2-note run).
+    /// Level 3 (Rich): 4-5 note trill/gruppetto or stepwise run toward the next note.
+    /// </summary>
+    private static bool EmitOrnamentedNote(
+        List<QuantizedEvent> expanded,
+        QuantizedEvent ne,
+        QuantizedEvent origEv,
+        int ornLevel,
+        int? nextPitch,
+        int rOff,
+        HashSet<int> scaleSet,
+        List<QuantizedEvent> melEvs)
+    {
+        int durR = ne.R1 - ne.R0;
+        if (durR < 2 || ornLevel <= 0)
+            return false;
+
+        int? up1 = ScaleStep(ne.Pitch, 1, scaleSet);
+        int? dn1 = ScaleStep(ne.Pitch, -1, scaleSet);
+        int? up2 = ScaleStep(ne.Pitch, 2, scaleSet);
+        int? dn2 = ScaleStep(ne.Pitch, -2, scaleSet);
+
+        bool IsDissonant(int cand, int r0, int r1)
+        {
+            int o0 = r0 - rOff;
+            int o1 = r1 - rOff;
+            return melEvs.Any(o =>
+                !ReferenceEquals(o, origEv) && o.R0 < o1 && o.R1 > o0 &&
+                MusicMath.Mod(Math.Abs(cand - o.Pitch), 12) is 1 or 6 or 11);
+        }
+
+        void AddSeg(int r0, int r1, int pitch, double dynFactor)
+        {
+            if (r1 <= r0) return;
+            var seg = ne.Clone();
+            seg.R0 = r0;
+            seg.R1 = r1;
+            seg.Pitch = Math.Clamp(pitch, 24, 108);
+            seg.Progs = new HashSet<int>(ne.Progs);
+            seg.Dyn = Math.Max(0.45, ne.Dyn * dynFactor);
+            expanded.Add(seg);
+        }
+
+        // Level 3 (Rich): 4-5 note gruppetto / trill or stepwise run on longer notes
+        if (ornLevel >= 3 && durR >= 6)
+        {
+            int n1 = (up1 is int u && !IsDissonant(u, ne.R0 + 1, ne.R0 + 2)) ? u
+                   : (dn1 is int d && !IsDissonant(d, ne.R0 + 1, ne.R0 + 2)) ? d : ne.Pitch;
+            int n2 = (dn1 is int d2 && !IsDissonant(d2, ne.R0 + 3, ne.R0 + 4)) ? d2
+                   : (up2 is int u2 && !IsDissonant(u2, ne.R0 + 3, ne.R0 + 4)) ? u2 : n1;
+            if (n1 != ne.Pitch)
+            {
+                int tailStart = ne.R0 + 4;
+                AddSeg(ne.R0, ne.R0 + 1, ne.Pitch, 1.0);
+                AddSeg(ne.R0 + 1, ne.R0 + 2, n1, 0.90);
+                AddSeg(ne.R0 + 2, ne.R0 + 3, ne.Pitch, 0.96);
+                AddSeg(ne.R0 + 3, ne.R0 + 4, n2, 0.88);
+
+                // Optional closing passing note toward nextPitch if enough room remains
+                if (durR >= 8 && nextPitch is int np && np != ne.Pitch)
+                {
+                    int dir = np > ne.Pitch ? 1 : -1;
+                    int? leadIn = ScaleStep(ne.Pitch, dir, scaleSet);
+                    if (leadIn is int li && li != np && !IsDissonant(li, ne.R1 - 1, ne.R1))
+                    {
+                        AddSeg(tailStart, ne.R1 - 1, ne.Pitch, 0.94);
+                        AddSeg(ne.R1 - 1, ne.R1, li, 0.90);
+                        return true;
+                    }
+                }
+                AddSeg(tailStart, ne.R1, ne.Pitch, 0.95);
+                return true;
+            }
+        }
+
+        // Level 2 (Medium) or Level 3 on shorter notes (4-5 rows): 3-note mordent / turn
+        if (ornLevel >= 2 && durR >= 4)
+        {
+            int? neigh = null;
+            foreach (int? cand in new[] { up1, dn1, up2, dn2 })
+            {
+                if (cand is int c && c != ne.Pitch && !IsDissonant(c, ne.R0 + 1, ne.R0 + 2))
+                {
+                    neigh = c;
+                    break;
+                }
+            }
+            if (neigh is int nb)
+            {
+                AddSeg(ne.R0, ne.R0 + 1, ne.Pitch, 1.0);
+                AddSeg(ne.R0 + 1, ne.R0 + 2, nb, 0.90);
+                AddSeg(ne.R0 + 2, ne.R1, ne.Pitch, 0.96);
+                return true;
+            }
+        }
+
+        // Level 1 (Subtle) or short 2-3 row segment: single passing / neighbor note at the end
+        int ornLen = durR <= 3 ? 1 : Math.Max(1, Math.Min(2, durR / 3));
+        int split = ne.R1 - ornLen;
+        if (split >= ne.R0 + 1)
+        {
+            int?[] candidates = nextPitch is int np && np != ne.Pitch
+                ? (np > ne.Pitch ? [up1, up2, dn1, dn2] : [dn1, dn2, up1, up2])
+                : [up1, dn1, up2, dn2];
+            foreach (int? cand in candidates)
+            {
+                if (cand is int pp && pp != ne.Pitch && pp != nextPitch && !IsDissonant(pp, split, ne.R1))
+                {
+                    AddSeg(ne.R0, split, ne.Pitch, 1.0);
+                    AddSeg(split, ne.R1, pp, 0.92);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Maps StereoPan (0=Auto, 1=L/SID1, 2=C/SID3, 3=R/SID2) to a physical SID channel index.</summary>
+    private static int? ResolvePanChannel(int stereoPan, int localVoice, int numSids)
+    {
+        if (stereoPan <= 0 || numSids < 2) return null;
+        int lv = Math.Clamp(localVoice, 0, 2);
+        return stereoPan switch
+        {
+            1 => lv,                                // SID 1 ($D400) = Left
+            3 => 3 + lv,                            // SID 2 ($D420) = Right
+            2 => numSids >= 3 ? 6 + lv : null,      // SID 3 ($D440) = Center (3x SID)
+            _ => null
+        };
     }
 
     private static void SynthesizeUnfedSlot(
@@ -1346,7 +1594,8 @@ public static partial class MedievalTheory
         int finalisPc,
         HashSet<int> scaleSet,
         List<QuantizedEvent> melEvs,
-        List<QuantizedEvent> leadSorted)
+        List<QuantizedEvent> leadSorted,
+        int numSids)
     {
         int prog = slot.ProgramOverride ?? role switch
         {
@@ -1366,7 +1615,9 @@ public static partial class MedievalTheory
             "bass" => 99,
             _ => 95
         };
-        int prefCh = role == "bass" ? 2 : 1;
+        int localV = role == "bass" ? 2 : 1;
+        int? panCh = ResolvePanChannel(slot.StereoPan, localV, numSids);
+        int prefCh = panCh ?? localV;
         int basePitch = role switch
         {
             "bass" => 36 + finalisPc,
@@ -1418,6 +1669,7 @@ public static partial class MedievalTheory
                 Trk = trkId,
                 Prio = role == "bass" ? 6 : 5,
                 PrefCh = prefCh,
+                LockCh = panCh,
                 IsAccompaniment = true
             };
             var origRef = synthEv.Clone();

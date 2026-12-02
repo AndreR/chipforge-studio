@@ -64,6 +64,17 @@ public sealed partial class ProjectSession : ObservableObject
     [ObservableProperty] private int _sid3ModelIndex;
     [ObservableProperty] private string _sid2Address = "0xD420";
     [ObservableProperty] private int _stereoStageIndex;      // orchestral, spectral
+    [ObservableProperty] private int _viceStereoModeIndex;   // 0 = Mono, 1 = VICE Stereo (100/0), 2 = Headphone Crossfeed (85/25)
+
+    public bool IsViceStereoActive => ViceStereoModeIndex > 0;
+    public string ViceStereoLabel => ViceStereoModeIndex switch
+    {
+        1 => Loc.Instance["ViceStereoBtn"],
+        2 => Loc.Instance["ViceStereoHeadphone"],
+        _ => Loc.Instance["ViceStereoMono"]
+    };
+
+    public void CycleViceStereoMode() => ViceStereoModeIndex = (ViceStereoModeIndex + 1) % 3;
     [ObservableProperty] private int _multispeed = 1;        // 0 = 0.5x .. 16
     [ObservableProperty] private int _videoStandardIndex;    // PAL, NTSC
     [ObservableProperty] private string _maxRamBytesText = "";
@@ -178,6 +189,10 @@ public sealed partial class ProjectSession : ObservableObject
                 OnPropertyChanged(nameof(IsTripleSid));
                 OnPropertyChanged(nameof(VoiceCount));
                 OnPropertyChanged(nameof(HardwareSummary));
+                break;
+            case nameof(ViceStereoModeIndex):
+                OnPropertyChanged(nameof(IsViceStereoActive));
+                OnPropertyChanged(nameof(ViceStereoLabel));
                 break;
             case nameof(Sid1ModelIndex):
                 OnPropertyChanged(nameof(Is6581));
@@ -503,6 +518,7 @@ public sealed partial class ProjectSession : ObservableObject
             NumSids = NumSids,
             Sid2Address = sid2Addr,
             StereoStage = StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral,
+            ViceStereoPreviewMode = ViceStereoModeIndex,
             Multispeed = Multispeed,
             TrackerTempo = trackerTempo,
             VoiceAlloc = VoiceAllocIndex switch { 1 => VoiceAllocationMode.Fixed, 2 => VoiceAllocationMode.Poly, _ => VoiceAllocationMode.Auto },

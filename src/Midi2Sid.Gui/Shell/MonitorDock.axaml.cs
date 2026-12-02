@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.ViewModels;
 
@@ -13,6 +14,9 @@ public partial class MonitorDock : UserControl
     {
         InitializeComponent();
     }
+
+    private void OnCycleViceStereoClick(object? sender, RoutedEventArgs e) =>
+        _vm?.Session.CycleViceStereoMode();
 
     protected override void OnDataContextChanged(System.EventArgs e)
     {

@@ -37,10 +37,89 @@ public sealed partial class SlotVm : ObservableObject
         set => _owner.SetSlotSolo(this, value);
     }
 
+    public int OrnamentLevel
+    {
+        get => Math.Clamp(Slot.OrnamentLevel, 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (Slot.OrnamentLevel == v) return;
+            Slot.OrnamentLevel = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Ornament));
+            OnPropertyChanged(nameof(HasOrnament));
+            OnPropertyChanged(nameof(OrnamentBadge));
+            OnPropertyChanged(nameof(OrnamentTooltip));
+            _owner.OnEdited();
+        }
+    }
+
     public bool Ornament
     {
-        get => Slot.EnableOrnament;
-        set { if (Slot.EnableOrnament == value) return; Slot.EnableOrnament = value; OnPropertyChanged(); _owner.OnEdited(); }
+        get => Slot.OrnamentLevel > 0;
+        set => OrnamentLevel = value ? Math.Max(1, Slot.OrnamentLevel) : 0;
+    }
+
+    public bool HasOrnament => Slot.OrnamentLevel > 0;
+
+    public string OrnamentBadge => Slot.OrnamentLevel switch
+    {
+        1 => "I",
+        2 => "II",
+        >= 3 => "III",
+        _ => "—"
+    };
+
+    public string OrnamentTooltip
+    {
+        get
+        {
+            string lvl = Slot.OrnamentLevel switch
+            {
+                1 => Loc.Instance["OrnSubtle"],
+                2 => Loc.Instance["OrnMedium"],
+                >= 3 => Loc.Instance["OrnRich"],
+                _ => Loc.Instance["OrnOff"]
+            };
+            return $"{Loc.Instance["Ornament"]}: {lvl} — {Loc.Instance["SlotOrnTip"]}";
+        }
+    }
+
+    public void CycleOrnament() => OrnamentLevel = (OrnamentLevel + 1) % 4;
+
+    public int StereoPan
+    {
+        get => Math.Clamp(Slot.StereoPan, 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (Slot.StereoPan == v) return;
+            Slot.StereoPan = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasStereoPan));
+            OnPropertyChanged(nameof(PanBadge));
+            OnPropertyChanged(nameof(PanTooltip));
+            _owner.OnEdited();
+        }
+    }
+
+    public bool HasStereoPan => Slot.StereoPan > 0;
+
+    public string PanBadge => Slot.StereoPan switch
+    {
+        1 => "L",
+        2 => "C",
+        3 => "R",
+        _ => "·"
+    };
+
+    public string PanTooltip => $"{Loc.Instance["ColPan"]}: {ArrangementViewModel.FormatPanName(Slot.StereoPan)} — {Loc.Instance["PanCycleTip"]}";
+
+    public void CyclePan()
+    {
+        int next = (StereoPan + 1) % 4;
+        if (next == 2 && _owner.NumSids < 3) next = 3; // 2x SID has only L (SID 1) and R (SID 2)
+        StereoPan = next;
     }
 
     public double Activity
@@ -223,10 +302,51 @@ public sealed partial class StropheVm : ObservableObject
         }
     }
 
+    public int LeadOrnamentLevel
+    {
+        get => Math.Clamp(Entry.LeadOrnamentLevel, 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (Entry.LeadOrnamentLevel == v) return;
+            Entry.LeadOrnamentLevel = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Ornament));
+            _owner.OnEdited();
+        }
+    }
+
     public bool Ornament
     {
         get => Entry.EnableOrnament;
-        set { if (Entry.EnableOrnament == value) return; Entry.EnableOrnament = value; OnPropertyChanged(); _owner.OnEdited(); }
+        set => LeadOrnamentLevel = value ? Math.Max(1, Entry.LeadOrnamentLevel) : 0;
+    }
+
+    public int LeadStereoPan
+    {
+        get => Math.Clamp(Entry.LeadStereoPan, 0, 3);
+        set
+        {
+            int v = Math.Clamp(value, 0, 3);
+            if (Entry.LeadStereoPan == v) return;
+            Entry.LeadStereoPan = v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasLeadStereoPan));
+            OnPropertyChanged(nameof(LeadPanBadge));
+            OnPropertyChanged(nameof(LeadPanTooltip));
+            _owner.OnEdited();
+        }
+    }
+
+    public bool HasLeadStereoPan => Entry.LeadStereoPan > 0;
+    public string LeadPanBadge => Entry.LeadStereoPan switch { 1 => "L", 2 => "C", 3 => "R", _ => "·" };
+    public string LeadPanTooltip => $"{Loc.Instance["ColPan"]}: {ArrangementViewModel.FormatPanName(Entry.LeadStereoPan)} — {Loc.Instance["PanCycleTip"]}";
+
+    public void CycleLeadPan()
+    {
+        int next = (LeadStereoPan + 1) % 4;
+        if (next == 2 && _owner.NumSids < 3) next = 3;
+        LeadStereoPan = next;
     }
 
     internal void RefreshSummary()
@@ -237,6 +357,7 @@ public sealed partial class StropheVm : ObservableObject
         OnPropertyChanged(nameof(IsOverVoiceBudget));
         OnPropertyChanged(nameof(LeadMuted));
         OnPropertyChanged(nameof(Ornament));
+        OnPropertyChanged(nameof(LeadOrnamentLevel));
         OnPropertyChanged(nameof(Lanes));
         OnPropertyChanged(nameof(LaneBrushes));
         OnPropertyChanged(nameof(LeadInstrumentIndex));
@@ -271,9 +392,11 @@ public sealed partial class ArrangementViewModel : ObservableObject
         Loc.Instance.PropertyChanged += (_, _) =>
         {
             StrophesItems = BuildStrophesItems();
+            OrnamentLevelItems = BuildOrnamentLevelItems();
             foreach (var s in Slots) s.RefreshLists();
         };
         StrophesItems = BuildStrophesItems();
+        OrnamentLevelItems = BuildOrnamentLevelItems();
         Rebuild();
     }
 
@@ -281,6 +404,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
     public ObservableCollection<SlotVm> Slots { get; } = [];
     public List<string> RoleItems { get; } = [.. Catalog.AccompRoles];
     [ObservableProperty] private List<string> _strophesItems = [];
+    [ObservableProperty] private List<string> _ornamentLevelItems = [];
     [ObservableProperty] private StropheVm? _selected;
     [ObservableProperty] private List<string> _sourceItems = ["Auto"];
     [ObservableProperty] private List<string> _instrumentItems = ["Auto (GM)"];
@@ -288,7 +412,16 @@ public sealed partial class ArrangementViewModel : ObservableObject
     [ObservableProperty] private string _leadSourceSummary = "";
 
     public List<int> TrackIndices { get; private set; } = [];
+    public int NumSids => _session.NumSids;
     public int SidVoiceLimit => _session.VoiceCount;
+
+    internal static string FormatPanName(int pan) => pan switch
+    {
+        1 => Loc.Instance["PanLeft"],
+        2 => Loc.Instance["PanCenter"],
+        3 => Loc.Instance["PanRight"],
+        _ => Loc.Instance["PanAuto"]
+    };
     public bool HasPlan => Strophes.Count > 0;
     public bool CanDeleteStrophe => Strophes.Count > 1;
     public bool CanMoveLeft => Selected is { Position: > 0 };
@@ -299,6 +432,9 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     private List<string> BuildStrophesItems() =>
         ["Auto", Loc.Instance["StrophesOff"], "2", "3", "4", "5", "6"];
+
+    private static List<string> BuildOrnamentLevelItems() =>
+        [Loc.Instance["OrnOff"], Loc.Instance["OrnSubtle"], Loc.Instance["OrnMedium"], Loc.Instance["OrnRich"]];
 
     // ── instrument lookups (PreviewAudioService holds the current SID instrument list) ──
     internal static int FindInstrumentIndex(int? id)

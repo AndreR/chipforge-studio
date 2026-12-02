@@ -35,6 +35,11 @@
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button Classes="dense" MinHeight="20" Padding="8,0" FontSize="10.5"
+                  Click="OnCycleViceStereoClick"
+                  IsVisible="{Binding Session.IsMultiSid}"
+                  Content="{Binding Session.ViceStereoLabel}"
+                  ToolTip.Tip="{l:T ViceStereoTip}" />
           <ToggleButton Classes="chip" Name="RollToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
                         IsChecked="True" Content="{l:T MonitorRoll}" />
           <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
@@ -44,6 +49,7 @@
 
       <!-- Multi-voice Skia scope strip -->
       <c:VoiceScopeStrip Grid.Row="1" Name="ScopeStrip" Height="96"
+                         ViceStereo="{Binding Session.IsViceStereoActive}"
                          ShowRoll="{Binding #RollToggle.IsChecked}"
                          ShowSpectrum="{Binding #SpecToggle.IsChecked}" />
     </Grid>

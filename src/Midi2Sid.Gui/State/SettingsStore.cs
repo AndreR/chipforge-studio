@@ -29,6 +29,7 @@ internal sealed class GuiToolSettings
     public string? AccompanyStyleId { get; set; }
     public int? VoiceAllocIndex { get; set; }
     public int? StereoStageIndex { get; set; }
+    public int? ViceStereoModeIndex { get; set; }
     public int? ReverbIndex { get; set; }
     public int? AudibilityIndex { get; set; }
     public bool? Layering { get; set; }
@@ -107,6 +108,7 @@ internal static class SettingsStore
             p.SelectAccompanyStyleById(s.AccompanyStyleId);
             if (s.VoiceAllocIndex is >= 0 and <= 2) p.VoiceAllocIndex = s.VoiceAllocIndex.Value;
             if (s.StereoStageIndex is >= 0 and <= 1) p.StereoStageIndex = s.StereoStageIndex.Value;
+            if (s.ViceStereoModeIndex is >= 0 and <= 2) p.ViceStereoModeIndex = s.ViceStereoModeIndex.Value;
             if (s.ReverbIndex is >= 0 and <= 2) p.ReverbIndex = s.ReverbIndex.Value;
             if (s.AudibilityIndex is >= 0 and <= 1) p.AudibilityIndex = s.AudibilityIndex.Value;
             if (s.Layering is bool l) p.Layering = l;
@@ -139,6 +141,7 @@ internal static class SettingsStore
         s.AccompanyStyleId = p.AccompanyStyleId;
         s.VoiceAllocIndex = p.VoiceAllocIndex;
         s.StereoStageIndex = p.StereoStageIndex;
+        s.ViceStereoModeIndex = p.ViceStereoModeIndex;
         s.ReverbIndex = p.ReverbIndex;
         s.AudibilityIndex = p.AudibilityIndex;
         s.Layering = p.Layering;

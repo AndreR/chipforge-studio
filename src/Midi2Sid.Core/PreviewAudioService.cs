@@ -299,6 +299,19 @@ public static unsafe class PreviewAudioService
         var voiceIndices = new List<byte>(sounding.Count);
         var timeline = new List<PreviewNoteEvent>(sounding.Count);
         var emittedStarts = new HashSet<(int Ch, int R0)>(sounding.Count);
+        static int ResolveActiveInstAt(TrackerRow[][] chRows, int ch, int r0)
+        {
+            if (ch < 0 || ch >= chRows.Length) return 1;
+            var rows = chRows[ch];
+            int start = Math.Min(r0, rows.Length - 1);
+            for (int r = start; r >= 0; r--)
+            {
+                if (rows[r].Inst > 0)
+                    return rows[r].Inst;
+            }
+            return 1;
+        }
+
         foreach (var ev in sounding)
         {
             if (ev.Ch < 0 || ev.Ch >= totalVoices)
@@ -306,9 +319,9 @@ public static unsafe class PreviewAudioService
             if (activeVoices is not null && !activeVoices.Contains(ev.Ch))
                 continue;
 
-            int instId = (ev.Ch < alloc.ChRows.Length && ev.R0 >= 0 && ev.R0 < alloc.ChRows[ev.Ch].Length && alloc.ChRows[ev.Ch][ev.R0].Inst > 0)
-                ? alloc.ChRows[ev.Ch][ev.R0].Inst
-                : 1;
+            // In GoatTracker, Inst == 0 on a row means "keep the active instrument on this channel"
+            // (used for legato/slur notes), NOT "switch to instrument #1"!
+            int instId = ResolveActiveInstAt(alloc.ChRows, ev.Ch, ev.R0);
             var ins = alloc.Instruments.FirstOrDefault(x => x.Id == instId) ?? alloc.Instruments.FirstOrDefault();
             if (ins is null)
                 continue;
@@ -403,6 +416,8 @@ public static unsafe class PreviewAudioService
         var arr = previewNotes.ToArray();
         var vArr = voiceIndices.ToArray();
         byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
+        byte stereoMode = numSids >= 2 ? (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2) : (byte)0;
+        SetViceStereoMode(stereoMode);
         fixed (NativeSidPreviewNote* pNotes = arr)
         fixed (byte* pVoices = vArr)
         {
@@ -418,6 +433,17 @@ public static unsafe class PreviewAudioService
                     pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
+        }
+    }
+
+    public static void SetViceStereoMode(byte mode)
+    {
+        try
+        {
+            NativeDsp.midi2sid_audio_set_vice_stereo(mode);
+        }
+        catch (EntryPointNotFoundException)
+        {
         }
     }
 
