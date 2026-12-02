@@ -23,6 +23,7 @@ public static class Program
                 "audit-static" => AuditStaticCommand.Run(rest),
                 "bench-instr" => BenchInstrCommand.Run(rest),
                 "gm-bank" => GmBankCommand.Run(rest),
+                "roundtrip" => RoundtripCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
         }
@@ -63,6 +64,8 @@ public static class Program
                                      --iters 400 --programs all|0,24,... --regs low,mid,high
                                      --durs short,long --seed-mode best|mapped --coverage <csv>
                                      --resume --limit-minutes <N>
+              roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
+                            Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
             """);
     }
 }
