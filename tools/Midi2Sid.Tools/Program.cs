@@ -57,12 +57,12 @@ public static class Program
               bench-instr   Benchmark native optimizer budgets and seed modes with determinism check
                             Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
                                      --programs 0,19,24,40,52,56,68,73 --iters 140,400,1200
-                                     --seed-mode mapped|best|both --coverage <coverage_matrix.csv>
+                                     --seed-mode mapped|best|both --coverage <coverage_matrix.csv> --workers 1
               gm-bank       Generate resumable pre-tuned GM instrument bank (program x reg x dur)
                             Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
-                                     --iters 400 --programs all|0,24,... --regs low,mid,high
-                                     --durs short,long --seed-mode best|mapped --coverage <csv>
-                                     --resume --limit-minutes <N>
+                                     --iters 400 --restarts 1 --workers 1 --programs all|0,24,...
+                                     --regs low,mid,high --durs short,long --seed-mode best|mapped|both
+                                     --coverage <csv> --resume --limit-minutes <N>
             """);
     }
 }
