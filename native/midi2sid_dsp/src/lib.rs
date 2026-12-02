@@ -628,23 +628,25 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
             6,
         );
 
-        let scored_full: Vec<(f32, usize, SidGenome)> = top_cands
-            .par_iter()
-            .enumerate()
-            .map(|(idx, &cand)| {
-                let l = eval_single_genome_ex(
-                    &cand,
-                    samp_slice,
-                    &ref_feats_full,
-                    f_opt,
-                    voices_mode,
-                    brightness,
-                    &renderer_full,
-                    aa_decim,
-                );
-                (l, idx, cand)
-            })
-            .collect();
+        let eval_top = |(idx, &cand): (usize, &SidGenome)| {
+            let l = eval_single_genome_ex(
+                &cand,
+                samp_slice,
+                &ref_feats_full,
+                f_opt,
+                voices_mode,
+                brightness,
+                &renderer_full,
+                aa_decim,
+            );
+            (l, idx, cand)
+        };
+        let scored_full: Vec<(f32, usize, SidGenome)> =
+            if crate::autotune::use_rayon_parallel() {
+                top_cands.par_iter().enumerate().map(eval_top).collect()
+            } else {
+                top_cands.iter().enumerate().map(eval_top).collect()
+            };
 
         let mut best_full_loss = init_loss_full;
         let mut best_full_genome = *seed_g;

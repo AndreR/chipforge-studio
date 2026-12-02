@@ -10,6 +10,13 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 
+/// Returns `true` when Rayon has >1 thread available; when `RAYON_NUM_THREADS=1`,
+/// external caller threads run work inline to avoid serializing onto 1 global pool thread.
+#[inline]
+pub(crate) fn use_rayon_parallel() -> bool {
+    rayon::current_num_threads() > 1
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NoteSample {
@@ -1344,22 +1351,24 @@ fn eval_population_cached(
     }
 
     if !uncached.is_empty() {
-        let evaluated: Vec<(GenomeCacheKey, f32)> = uncached
-            .into_par_iter()
-            .map(|(ck, g)| {
-                let v = eval_single_genome_ex(
-                    &g,
-                    samples,
-                    ref_feats,
-                    section_filter,
-                    voices_mode,
-                    brightness,
-                    renderer,
-                    aa_decimation,
-                );
-                (ck, v)
-            })
-            .collect();
+        let eval_one = |(ck, g): (GenomeCacheKey, SidGenome)| {
+            let v = eval_single_genome_ex(
+                &g,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                brightness,
+                renderer,
+                aa_decimation,
+            );
+            (ck, v)
+        };
+        let evaluated: Vec<(GenomeCacheKey, f32)> = if use_rayon_parallel() {
+            uncached.into_par_iter().map(eval_one).collect()
+        } else {
+            uncached.into_iter().map(eval_one).collect()
+        };
         if let Some(log) = new_entries {
             log.extend(evaluated.iter().cloned());
         }
@@ -1664,21 +1673,23 @@ pub fn optimize_instrument_sa_top_k(
         }
     }
 
-    let sweep_losses: Vec<f32> = sweep_candidates[1..]
-        .par_iter()
-        .map(|cand| {
-            eval_single_genome_ex(
-                cand,
-                samples,
-                ref_feats,
-                section_filter,
-                voices_mode,
-                brightness,
-                renderer,
-                aa_decimation,
-            )
-        })
-        .collect();
+    let eval_cand = |cand: &SidGenome| {
+        eval_single_genome_ex(
+            cand,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            brightness,
+            renderer,
+            aa_decimation,
+        )
+    };
+    let sweep_losses: Vec<f32> = if use_rayon_parallel() {
+        sweep_candidates[1..].par_iter().map(eval_cand).collect()
+    } else {
+        sweep_candidates[1..].iter().map(eval_cand).collect()
+    };
 
     let mut scored_seeds: Vec<(f32, usize, SidGenome)> = Vec::with_capacity(sweep_candidates.len());
     scored_seeds.push((init_loss, 0, *seed_genome));
@@ -1726,41 +1737,44 @@ pub fn optimize_instrument_sa_top_k(
 
     if opts.parallel_restarts != 0 {
         let base_cache = &eval_cache;
-        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> = (0..n_restarts)
-            .into_par_iter()
-            .map(|r_i| {
-                let (r_loss, _, r_seed) = scored_seeds[r_i];
-                let mut local_cache = base_cache.clone();
-                let mut new_entries = Vec::new();
-                let mut r_rng = SmallRng::seed_from_u64(
-                    task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
-                );
-                let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
-                let (best_l, best_g) = run_sa_restart(
-                    r_loss,
-                    r_seed,
-                    seed_genome,
-                    steps_per_restart,
-                    plateau_patience,
-                    pop,
-                    p_wild,
-                    &mut r_rng,
-                    &mut local_cache,
-                    Some(&mut new_entries),
-                    samples,
-                    ref_feats,
-                    section_filter,
-                    voices_mode,
-                    multispeed,
-                    brightness,
-                    renderer,
-                    opts,
-                    aa_decimation,
-                    top_local.as_mut(),
-                );
-                (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
-            })
-            .collect();
+        let run_restart = |r_i: usize| {
+            let (r_loss, _, r_seed) = scored_seeds[r_i];
+            let mut local_cache = base_cache.clone();
+            let mut new_entries = Vec::new();
+            let mut r_rng = SmallRng::seed_from_u64(
+                task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
+            );
+            let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
+            let (best_l, best_g) = run_sa_restart(
+                r_loss,
+                r_seed,
+                seed_genome,
+                steps_per_restart,
+                plateau_patience,
+                pop,
+                p_wild,
+                &mut r_rng,
+                &mut local_cache,
+                Some(&mut new_entries),
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                aa_decimation,
+                top_local.as_mut(),
+            );
+            (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
+        };
+        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+            if use_rayon_parallel() {
+                (0..n_restarts).into_par_iter().map(run_restart).collect()
+            } else {
+                (0..n_restarts).map(run_restart).collect()
+            };
 
         // Merge deterministically by (loss, restart index)
         for (best_l, _r_i, best_g, new_entries, top_local) in restart_results {
@@ -2350,31 +2364,33 @@ pub fn eval_filter_grid_parallel(
 
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
 
-    filters
-        .par_iter()
-        .map(|fspec| {
-            let mut cand_feats = Vec::with_capacity(samples.len());
-            for (i, s) in samples.iter().enumerate() {
-                let (ref dry, n_frames, has_t0, g) = dry_cache[i];
-                let wav = renderer.apply_filter_to_dry(
-                    dry,
-                    n_frames,
-                    has_t0,
-                    Some(fspec),
-                    g.role_ch,
-                    true,
-                );
-                cand_feats.push(compute_audio_features(
-                    &wav,
-                    renderer.sr,
-                    s.midi_pitch,
-                    Some(s.gate_sec as f64),
-                    1.0,
-                ));
-            }
-            compute_patch_loss(ref_feats, &cand_feats, dry_cache[0].3, &dyns, brightness)
-        })
-        .collect()
+    let eval_filter = |fspec: &FilterSpec| {
+        let mut cand_feats = Vec::with_capacity(samples.len());
+        for (i, s) in samples.iter().enumerate() {
+            let (ref dry, n_frames, has_t0, g) = dry_cache[i];
+            let wav = renderer.apply_filter_to_dry(
+                dry,
+                n_frames,
+                has_t0,
+                Some(fspec),
+                g.role_ch,
+                true,
+            );
+            cand_feats.push(compute_audio_features(
+                &wav,
+                renderer.sr,
+                s.midi_pitch,
+                Some(s.gate_sec as f64),
+                1.0,
+            ));
+        }
+        compute_patch_loss(ref_feats, &cand_feats, dry_cache[0].3, &dyns, brightness)
+    };
+    if use_rayon_parallel() {
+        filters.par_iter().map(eval_filter).collect()
+    } else {
+        filters.iter().map(eval_filter).collect()
+    }
 }
 
 pub fn compute_2note_boundary_stats(
