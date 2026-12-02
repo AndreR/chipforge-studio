@@ -8,6 +8,7 @@ public sealed class AutotuneResult
     public Dictionary<int, int>? SectionFtPtrs { get; init; }
     public Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip { get; init; }
     public Dictionary<int, int>? PercInstMap { get; init; }
+    public Dictionary<string, LoudnessProfileEntry>? LufsProfiles { get; init; }
     public object? State { get; set; }
 }
 

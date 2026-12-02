@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Midi2Sid.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\instrument_loudness_profile_8580.json" />
     <EmbeddedResource Include="Assets\instrument_loudness_profile_6581.json" />
     <None Include="..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll')">

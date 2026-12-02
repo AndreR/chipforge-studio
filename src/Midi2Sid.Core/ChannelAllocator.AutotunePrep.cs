@@ -65,6 +65,15 @@ public static partial class ChannelAllocator
             autotuneRes = autotuneHook.AutotuneSongInstruments(req);
             if (autotuneCache is not null && autotuneRes.State is not null)
                 autotuneCache.State = autotuneRes.State;
+            if (autotuneRes.LufsProfiles is { Count: > 0 } lufsProfiles)
+            {
+                foreach (var (instKey, lpEntry) in lufsProfiles)
+                {
+                    songLufsProfile[instKey] = lpEntry;
+                    if (int.TryParse(instKey, out int instId) && instId >= 1 && instId <= instruments.Count)
+                        instruments[instId - 1].LufsProfile = lpEntry;
+                }
+            }
         }
 
         var cantabileSlurInsts = new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 };

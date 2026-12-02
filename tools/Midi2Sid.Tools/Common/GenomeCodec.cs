@@ -43,6 +43,69 @@ public static class GenomeCodec
     public static string ToHex(NativeSidGenome genome) =>
         Convert.ToHexString(ToBytes(genome)).ToLowerInvariant();
 
+    public static unsafe NativeSidGenome FromBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length != sizeof(NativeSidGenome))
+            throw new ArgumentException($"Expected {sizeof(NativeSidGenome)} bytes for NativeSidGenome, got {bytes.Length}.", nameof(bytes));
+        NativeSidGenome genome = default;
+        bytes.CopyTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref genome, 1)));
+        return genome;
+    }
+
+    public static NativeSidGenome FromHex(string hex) =>
+        FromBytes(Convert.FromHexString(hex));
+
+    public static unsafe NativeSidGenome FromDto(GenomeDto dto)
+    {
+        if (!string.IsNullOrWhiteSpace(dto.Hex))
+            return FromHex(dto.Hex);
+
+        var g = new NativeSidGenome
+        {
+            Ad = ParseHexByte(dto.Ad),
+            Sr = ParseHexByte(dto.Sr),
+            GateTimer = ParseHexByte(dto.GateTimer),
+            FirstWave = ParseHexByte(dto.FirstWave),
+            RoleCh = dto.RoleCh,
+            HasVib = dto.HasVib,
+            VibDelay = dto.VibDelay,
+            VibCmp = dto.VibCmp,
+            VibShift = dto.VibShift,
+            WtLen = (byte)Math.Clamp(dto.WtRows.Count, 0, 16),
+            WtLoop = dto.WtLoop,
+            PtInit = ParseHexUShort(dto.PtInit),
+            PtAttTicks = dto.PtAttTicks,
+            PtAttDelta = dto.PtAttDelta,
+            PtLfoTicks = dto.PtLfoTicks,
+            PtLfoSpeed = dto.PtLfoSpeed,
+            RingModRatio = dto.RingModRatio,
+            MaxGateSec = dto.MaxGateSec,
+            DurRows = dto.DurRows,
+        };
+        for (int i = 0; i < dto.WtRows.Count && i < 16; i++)
+        {
+            g.WtWave[i] = ParseHexByte(dto.WtRows[i].Wave);
+            g.WtNote[i] = ParseHexByte(dto.WtRows[i].Note);
+        }
+        return g;
+    }
+
+    private static byte ParseHexByte(string s)
+    {
+        string trimmed = s.Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return Convert.ToByte(trimmed[2..], 16);
+        return byte.Parse(trimmed);
+    }
+
+    private static ushort ParseHexUShort(string s)
+    {
+        string trimmed = s.Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return Convert.ToUInt16(trimmed[2..], 16);
+        return ushort.Parse(trimmed);
+    }
+
     public static unsafe GenomeDto ToDto(NativeSidGenome g)
     {
         int wtCount = Math.Clamp((int)g.WtLen, 0, 16);

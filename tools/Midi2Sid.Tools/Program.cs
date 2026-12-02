@@ -24,6 +24,7 @@ public static class Program
                 "bench-instr" => BenchInstrCommand.Run(rest),
                 "bench-p2" => BenchP2Command.Run(rest),
                 "gm-bank" => GmBankCommand.Run(rest),
+                "roundtrip" => RoundtripCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
         }
@@ -64,6 +65,8 @@ public static class Program
                                      --iters 400 --restarts 1 --workers 1 --programs all|0,24,...
                                      --regs low,mid,high --durs short,long --seed-mode best|mapped|both
                                      --coverage <csv> --resume --limit-minutes <N>
+              roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
+                            Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
             """);
     }
 }
