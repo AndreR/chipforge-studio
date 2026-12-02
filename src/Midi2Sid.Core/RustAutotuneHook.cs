@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Midi2Sid.Core.Autotune;
 
 namespace Midi2Sid.Core;
 
@@ -139,7 +140,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         VelocityDyn = (float)Math.Clamp(ev.Dyn, 0.2, 1.0),
                     };
                     int baseId = SidTables.MapProgsAndRoleToInst(ev.Progs, 1, false, false, false, ev.Vel);
-                    seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, gateSec, ev.R1 - ev.R0);
+                    seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, gateSec, ev.R1 - ev.R0, request.Multispeed);
                 }
 
                 for (int ci = 0; ci < numSids; ci++)
@@ -232,7 +233,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             int repSecId = ResolveSectionId(repEvs[0].R0);
             var usedFilter = sectionFiltersByChip[0].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
             int baseId = SidTables.MapProgsAndRoleToInst(repEvs[0].Progs, 1, false, false, false, repEvs[0].Vel);
-            var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows);
+            var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows, request.Multispeed);
 
             if (OptimizeSingleGenome(
                 refWavs, samples, seedG, usedFilter,
@@ -359,20 +360,26 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
+        var emitter = new TableEmitter(tables);
+
         // Commit final section filters (after Filter 2 + Joint-Mix 2d) to SongTables.FTBL
         var sectionFtPtrs = new Dictionary<int, int>();
         var sectionFtPtrsByChip = new Dictionary<int, Dictionary<int, int>>();
         for (int ci = 0; ci < numSids; ci++)
         {
+            bool chipIs6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase);
             sectionFtPtrsByChip[ci] = new Dictionary<int, int>();
             foreach (var (secId, fSpec) in sectionFiltersByChip[ci])
             {
                 if (fSpec.FiltEnabled != 0)
                 {
-                    int ftPtr = AppendFilterSpec(tables, fSpec);
-                    sectionFtPtrsByChip[ci][secId] = ftPtr;
-                    if (ci == 0)
-                        sectionFtPtrs[secId] = ftPtr;
+                    int ftPtr = emitter.AppendFilterProgram(tables, in fSpec, chipIs6581);
+                    if (ftPtr > 0)
+                    {
+                        sectionFtPtrsByChip[ci][secId] = ftPtr;
+                        if (ci == 0)
+                            sectionFtPtrs[secId] = ftPtr;
+                    }
                 }
             }
         }
@@ -396,7 +403,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
 
             int? finalId = mergedInstId ?? AppendGenomeAsInstrument(
-                instruments, tables, entry.Genome,
+                instruments, tables, emitter, entry.Genome,
                 $"AT {entry.ProgKey} {entry.ShortOrLong[0]}",
                 baseProg: entry.BaseProg,
                 isPerc: false);
@@ -416,7 +423,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
                         if (perNoteFilt is { } pnf)
                         {
-                            int ftPtr = AppendFilterSpec(tables, pnf);
+                            int ftPtr = emitter.AppendFilterProgram(tables, in pnf, primaryIs6581 != 0);
                             if (ftPtr > 0)
                             {
                                 instDef.FtPtr = ftPtr;
@@ -448,7 +455,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             var layerG = entry.Genome;
                             layerG.PtInit = (ushort)((entry.Genome.PtInit + 0x0280) & 0x0FFF);
                             int? layerId = AppendGenomeAsInstrument(
-                                instruments, tables, layerG,
+                                instruments, tables, emitter, layerG,
                                 $"ATL {entry.ProgKey}",
                                 baseProg: entry.BaseProg,
                                 isPerc: false);
@@ -505,7 +512,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 out var bestP))
             {
                 int? newPercId = AppendGenomeAsInstrument(
-                    instruments, tables, bestP,
+                    instruments, tables, emitter, bestP,
                     $"AT Drum {drumNote}",
                     baseProg: null,
                     isPerc: true);
@@ -520,7 +527,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         layerDrumG.WtWave[0] = 0x11;
                         layerDrumG.WtNote[0] = 0x9C;
                         int? drumLayerId = AppendGenomeAsInstrument(
-                            instruments, tables, layerDrumG,
+                            instruments, tables, emitter, layerDrumG,
                             $"AT DrL {drumNote}",
                             baseProg: null,
                             isPerc: true);
@@ -705,215 +712,57 @@ public sealed class RustAutotuneHook : IAutotuneHook
         SongTables tables,
         int baseInstId,
         float maxGateSec,
-        int durRows)
+        int durRows,
+        int multispeed = 1)
     {
-        var g = new NativeSidGenome
-        {
-            Ad = 0x09,
-            Sr = 0xA8,
-            GateTimer = Gt2Constants.DefaultGateTimer,
-            FirstWave = Gt2Constants.FirstWaveTestGate,
-            WtLen = 1,
-            WtLoop = -1,
-            PtInit = 0x0600,
-            PtLfoTicks = 28,
-            PtLfoSpeed = 8,
-            VibCmp = 4,
-            VibShift = 4,
-            RingModRatio = 1.498f,
-            MaxGateSec = maxGateSec,
-            DurRows = durRows,
-        };
-        g.WtWave[0] = 0x41;
-        g.WtNote[0] = 0x00;
-
         if (baseInstId < 1 || baseInstId > instruments.Count)
-            return g;
+        {
+            var def = new NativeSidGenome
+            {
+                Ad = 0x09,
+                Sr = 0xA8,
+                GateTimer = Gt2Constants.DefaultGateTimer,
+                FirstWave = Gt2Constants.FirstWaveTestGate,
+                WtLen = 1,
+                WtLoop = -1,
+                PtInit = 0x0600,
+                PtLfoTicks = 28,
+                PtLfoSpeed = 8,
+                VibCmp = 4,
+                VibShift = 4,
+                RingModRatio = 1.498f,
+                MaxGateSec = maxGateSec,
+                DurRows = durRows,
+            };
+            def.WtWave[0] = 0x41;
+            def.WtNote[0] = 0x00;
+            return def;
+        }
 
         var ins = instruments[baseInstId - 1];
-        g.Ad = ins.Ad;
-        g.Sr = ins.Sr;
-        g.GateTimer = ins.GateTimer;
-        g.FirstWave = ins.FirstWave;
-        g.VibDelay = ins.VibDelay;
-        g.HasVib = ins.VibDelay > 0 ? (byte)1 : (byte)0;
-
-        if (ins.WtPtr >= 1 && ins.WtPtr <= tables.WtL.Count)
+        var (g, _, _) = GenomeTables.ReadGenome(ins, tables, multispeed);
+        if (g.WtLen == 0)
         {
-            int idx = ins.WtPtr;
-            int cnt = 0;
-            while (idx >= 1 && idx <= tables.WtL.Count && cnt < 16)
-            {
-                byte lw = tables.WtL[idx - 1];
-                byte rw = tables.WtR[idx - 1];
-                if (lw == Gt2Constants.TableEndJump)
-                {
-                    if (rw >= ins.WtPtr && rw < ins.WtPtr + cnt)
-                        g.WtLoop = (sbyte)(rw - ins.WtPtr);
-                    break;
-                }
-                g.WtWave[cnt] = lw;
-                g.WtNote[cnt] = rw;
-                cnt++;
-                idx++;
-            }
-            if (cnt > 0)
-                g.WtLen = (byte)cnt;
+            g.WtLen = 1;
+            g.WtLoop = -1;
+            g.WtWave[0] = 0x41;
+            g.WtNote[0] = 0x00;
         }
-
-        if (ins.PtPtr >= 1 && ins.PtPtr <= tables.PtL.Count)
-        {
-            int idx = ins.PtPtr;
-            int step = 0;
-            while (idx >= 1 && idx <= tables.PtL.Count && step < 8)
-            {
-                byte lp = tables.PtL[idx - 1];
-                byte rp = tables.PtR[idx - 1];
-                if (lp == Gt2Constants.TableEndJump)
-                    break;
-                if (lp >= 0x80)
-                {
-                    g.PtInit = (ushort)(((lp & 0x0F) << 8) | rp);
-                }
-                else if (g.PtAttTicks == 0 && step == 1)
-                {
-                    g.PtAttTicks = lp;
-                    g.PtAttDelta = unchecked((sbyte)rp);
-                }
-                else if (g.PtLfoTicks == 0)
-                {
-                    g.PtLfoTicks = lp;
-                    g.PtLfoSpeed = rp;
-                }
-                step++;
-                idx++;
-            }
-        }
-
+        g.MaxGateSec = maxGateSec;
+        g.DurRows = durRows;
         return g;
     }
 
-    private static int AppendFilterSpec(SongTables tables, NativeFilterSpec f)
-    {
-        int startPtr = tables.FtL.Count + 1;
-        byte mode = f.FiltMode is >= 0x90 and <= 0xF0 ? f.FiltMode : Gt2Constants.FilterLp;
-        byte resMask = (byte)(((f.FiltRes & 0x0F) << 4) | (f.FiltVoiceMask & 0x07));
-        tables.FtL.Add(mode);
-        tables.FtR.Add(resMask);
-        tables.FtL.Add(0x00);
-        tables.FtR.Add(f.FiltCutoff);
-        tables.FtL.Add(Gt2Constants.TableEndJump);
-        tables.FtR.Add(0x00);
-        return startPtr;
-    }
-
-    private static NativeFilterSpec ReadFilterSpec(SongTables tables, int ftPtr)
-    {
-        var spec = new NativeFilterSpec
-        {
-            FiltEnabled = 1,
-            FiltMode = Gt2Constants.FilterLp,
-            FiltCutoff = 0x60,
-            FiltRes = 2,
-            FiltVoiceMask = 0x07,
-        };
-        if (ftPtr >= 1 && ftPtr <= tables.FtL.Count)
-        {
-            byte l0 = tables.FtL[ftPtr - 1];
-            byte r0 = tables.FtR[ftPtr - 1];
-            if (l0 >= 0x80 && l0 != Gt2Constants.TableEndJump)
-            {
-                spec.FiltMode = (byte)(l0 & 0xF0);
-                spec.FiltRes = (byte)((r0 >> 4) & 0x0F);
-                spec.FiltVoiceMask = (byte)(r0 & 0x07);
-            }
-            if (ftPtr + 1 <= tables.FtL.Count && tables.FtL[ftPtr] == 0x00)
-                spec.FiltCutoff = tables.FtR[ftPtr];
-        }
-        return spec;
-    }
-
-    private static unsafe int? AppendGenomeAsInstrument(
+    private static int? AppendGenomeAsInstrument(
         List<InstrumentDef> instruments,
         SongTables tables,
+        TableEmitter emitter,
         NativeSidGenome g,
         string name,
         int? baseProg,
-        bool isPerc)
-    {
-        int wtLen = Math.Clamp((int)g.WtLen, 1, 16);
-
-        int wtPtr = tables.WtL.Count + 1;
-        for (int i = 0; i < wtLen; i++)
-        {
-            tables.WtL.Add(g.WtWave[i]);
-            tables.WtR.Add(g.WtNote[i]);
-        }
-        tables.WtL.Add(Gt2Constants.TableEndJump);
-        byte wtJump = (g.WtLoop >= 0 && g.WtLoop < wtLen) ? (byte)((wtPtr + g.WtLoop) & 0xFF) : (byte)0x00;
-        tables.WtR.Add(wtJump);
-
-        bool usesPulse = false;
-        for (int i = 0; i < wtLen; i++)
-        {
-            byte w = g.WtWave[i];
-            if (w is >= 0x40 and < 0xE0 && (w & 0x40) != 0)
-                usesPulse = true;
-        }
-        if (g.FirstWave is >= 0x40 and < 0xE0 && (g.FirstWave & 0x40) != 0)
-            usesPulse = true;
-
-        int ptPtr = 0;
-        if (usesPulse)
-        {
-            ptPtr = tables.PtL.Count + 1;
-            ushort pwInit = (ushort)(g.PtInit & 0x0FFF);
-            tables.PtL.Add((byte)(0x80 | ((pwInit >> 8) & 0x0F)));
-            tables.PtR.Add((byte)(pwInit & 0xFF));
-            if (g.PtAttTicks > 0 && g.PtAttDelta != 0)
-            {
-                tables.PtL.Add(Math.Min((byte)0x7F, g.PtAttTicks));
-                tables.PtR.Add(unchecked((byte)g.PtAttDelta));
-            }
-            if (g.PtLfoTicks > 0 && g.PtLfoSpeed > 0)
-            {
-                int lfoStart = tables.PtL.Count + 1;
-                byte halfTicks = (byte)Math.Clamp(g.PtLfoTicks / 2, 1, 0x7F);
-                byte spd = Math.Clamp(g.PtLfoSpeed, (byte)1, (byte)0x7F);
-                tables.PtL.Add(halfTicks);
-                tables.PtR.Add(spd);
-                tables.PtL.Add(halfTicks);
-                tables.PtR.Add(unchecked((byte)(-(sbyte)spd)));
-                tables.PtL.Add(Gt2Constants.TableEndJump);
-                tables.PtR.Add((byte)(lfoStart & 0xFF));
-            }
-            else
-            {
-                tables.PtL.Add(Gt2Constants.TableEndJump);
-                tables.PtR.Add(0x00);
-            }
-        }
-
-        int newId = instruments.Count + 1;
-        instruments.Add(new InstrumentDef
-        {
-            Id = newId,
-            Name = name.Length > 15 ? name[..15] : name,
-            Ad = g.Ad,
-            Sr = g.Sr,
-            WtPtr = wtPtr,
-            PtPtr = ptPtr,
-            FtPtr = 0,
-            StPtr = 0,
-            VibDelay = g.HasVib != 0 ? g.VibDelay : (byte)0,
-            GateTimer = g.GateTimer,
-            FirstWave = g.FirstWave,
-            IsAutotunedMelodic = !isPerc,
-            IsAutotunedPerc = isPerc,
-            BaseProg = baseProg,
-        });
-        return newId;
-    }
+        bool isPerc) =>
+        GenomeTables.ExportGenomeAsInstrument(
+            instruments, tables, emitter, in g, name, baseProg: baseProg, isPerc: isPerc);
 
     private sealed class OptimizedGroupEntry
     {
@@ -1223,13 +1072,23 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
     private static unsafe bool AreGenomesAcousticallyClose(NativeSidGenome a, NativeSidGenome b)
     {
-        if (a.Ad != b.Ad || a.Sr != b.Sr || a.WtLen != b.WtLen || a.WtLoop != b.WtLoop)
+        if (a.Ad != b.Ad || a.Sr != b.Sr || a.GateTimer != b.GateTimer || a.FirstWave != b.FirstWave
+            || a.WtLen != b.WtLen || a.WtLoop != b.WtLoop)
             return false;
         for (int i = 0; i < a.WtLen && i < 16; i++)
         {
             if (a.WtWave[i] != b.WtWave[i] || a.WtNote[i] != b.WtNote[i])
                 return false;
         }
+        bool aVib = a.VibDelay > 0 || a.HasVib != 0;
+        bool bVib = b.VibDelay > 0 || b.HasVib != 0;
+        if (aVib != bVib)
+            return false;
+        if (aVib && (a.VibDelay != b.VibDelay || a.VibCmp != b.VibCmp || a.VibShift != b.VibShift))
+            return false;
+        if (a.PtAttTicks != b.PtAttTicks || a.PtAttDelta != b.PtAttDelta
+            || a.PtLfoTicks != b.PtLfoTicks || a.PtLfoSpeed != b.PtLfoSpeed)
+            return false;
         return Math.Abs(a.PtInit - b.PtInit) <= 0x40;
     }
 }
