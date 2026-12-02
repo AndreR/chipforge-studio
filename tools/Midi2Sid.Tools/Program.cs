@@ -22,6 +22,7 @@ public static class Program
                 "selfcheck" => SelfCheckCommand.Run(rest),
                 "audit-static" => AuditStaticCommand.Run(rest),
                 "bench-instr" => BenchInstrCommand.Run(rest),
+                "bench-p2" => BenchP2Command.Run(rest),
                 "gm-bank" => GmBankCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
