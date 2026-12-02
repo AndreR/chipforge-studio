@@ -239,6 +239,122 @@ pub fn render_sid_preview_pcm(
     pcm
 }
 
+pub const MAX_SCOPE_VOICES: usize = 9;
+
+/// Renders a list of `SidPreviewNote` into interleaved stereo PCM plus per-voice `i16` mono tracks
+/// (only allocated for voices that actually contain notes) for real hardware-faithful oscilloscopes.
+pub fn render_sid_preview_pcm_with_voices(
+    notes: &[SidPreviewNote],
+    voice_indices: &[u8],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+) -> (Vec<f32>, Vec<Vec<i16>>) {
+    let sr = sample_rate.max(22050);
+    if notes.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let rendered: Vec<(usize, usize, Vec<f32>)> = notes
+        .par_iter()
+        .enumerate()
+        .map(|(idx, n)| {
+            let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+            let f_opt = if n.has_filter != 0 {
+                Some(&n.filter)
+            } else {
+                None
+            };
+            let (wav, _) = renderer.synthesize_genome(
+                &n.genome,
+                n.pitch,
+                n.dur_sec.max(0.02) as f64,
+                n.dyn_val.clamp(0.05, 1.0) as f64,
+                1,
+                f_opt,
+                false,
+            );
+            let start_frame = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
+            let v_idx = voice_indices.get(idx).copied().unwrap_or(0) as usize;
+            (v_idx, start_frame, wav)
+        })
+        .collect();
+
+    let total_frames = rendered
+        .iter()
+        .map(|(_, st, w)| st + w.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+
+    let mut used_voices = [false; MAX_SCOPE_VOICES];
+    for &(v_idx, _, _) in &rendered {
+        if v_idx < MAX_SCOPE_VOICES {
+            used_voices[v_idx] = true;
+        }
+    }
+
+    let mut pcm = vec![0.0_f32; total_frames * 2];
+    let mut voice_f32: Vec<Vec<f32>> = (0..MAX_SCOPE_VOICES)
+        .map(|v| {
+            if used_voices[v] {
+                vec![0.0_f32; total_frames]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+
+    for (v_idx, start, wav) in rendered {
+        let has_v = v_idx < MAX_SCOPE_VOICES && !voice_f32[v_idx].is_empty();
+        for (i, &s) in wav.iter().enumerate() {
+            let f = start + i;
+            let idx = f * 2;
+            if idx + 1 < pcm.len() {
+                let scaled = s * 0.45;
+                pcm[idx] += scaled;
+                pcm[idx + 1] += scaled;
+                if has_v && f < voice_f32[v_idx].len() {
+                    voice_f32[v_idx][f] += s;
+                }
+            }
+        }
+    }
+
+    normalize_stereo_peak(&mut pcm, 0.90);
+
+    // DC-block and normalize each active voice buffer into compact i16 for real-time oscilloscope display.
+    let r_dc = 0.9985_f32;
+    let voice_i16: Vec<Vec<i16>> = voice_f32
+        .into_iter()
+        .map(|mut buf| {
+            if buf.is_empty() {
+                return Vec::new();
+            }
+            let mut x1 = 0.0_f32;
+            let mut y1 = 0.0_f32;
+            let mut peak = 0.0_f32;
+            for s in buf.iter_mut() {
+                let x = *s;
+                let y = x - x1 + r_dc * y1;
+                x1 = x;
+                y1 = y;
+                *s = y;
+                let a = y.abs();
+                if a > peak {
+                    peak = a;
+                }
+            }
+            let gain = if peak > 1.0 { 1.0 / peak } else { 1.0 };
+            buf.into_iter()
+                .map(|s| ((s * gain).clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                .collect()
+        })
+        .collect();
+
+    (pcm, voice_i16)
+}
+
 fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
     let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
     if peak > target_peak && peak > 1e-6 {
@@ -251,6 +367,7 @@ fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
 
 struct SharedAudioBuffer {
     samples: Arc<Vec<f32>>,
+    voice_mono: Arc<Vec<Vec<i16>>>,
     total_frames: usize,
     sample_rate: u32,
 }
@@ -271,6 +388,7 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
     Arc::new(PlayerControl {
         buffer: Mutex::new(SharedAudioBuffer {
             samples: Arc::new(Vec::new()),
+            voice_mono: Arc::new(Vec::new()),
             total_frames: 0,
             sample_rate: 44100,
         }),
@@ -558,7 +676,15 @@ fn ensure_audio_thread_started() -> bool {
     true
 }
 
-pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
+pub fn load_pcm_buffer(pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
+    load_pcm_buffer_with_voices(pcm_stereo, Vec::new(), sample_rate)
+}
+
+pub fn load_pcm_buffer_with_voices(
+    mut pcm_stereo: Vec<f32>,
+    voice_mono: Vec<Vec<i16>>,
+    sample_rate: u32,
+) -> usize {
     let total_frames = pcm_stereo.len() / 2;
     if total_frames > 0 {
         // 1-pole DC blocker (~10 Hz) eliminates SID/filter DC step pops
@@ -605,6 +731,7 @@ pub fn load_pcm_buffer(mut pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     PLAYER.release_start_frame.store(0, Ordering::SeqCst);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.samples = Arc::new(pcm_stereo);
+        g.voice_mono = Arc::new(voice_mono);
         g.total_frames = total_frames;
         g.sample_rate = sample_rate;
     }
@@ -701,6 +828,57 @@ pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
     }
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed);
     get_scope_and_spectrum_at(pos, out_scope, out_bins);
+}
+
+/// Extracts a rising-zero-crossing triggered oscilloscope window for a single SID voice
+/// from the real rendered per-voice PCM buffer. Returns `true` if real per-voice data is available.
+pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
+    out_scope.fill(0.0);
+    if out_scope.is_empty() || voice_idx >= MAX_SCOPE_VOICES {
+        return false;
+    }
+
+    let (voice_mono, total) = match PLAYER.buffer.lock() {
+        Ok(g) => (Arc::clone(&g.voice_mono), g.total_frames),
+        Err(_) => return false,
+    };
+    if total == 0 || voice_idx >= voice_mono.len() {
+        return false;
+    }
+    let buf = &voice_mono[voice_idx];
+    if buf.is_empty() {
+        // Per-voice capture is active, this voice simply has no notes (silent).
+        return true;
+    }
+
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(buf.len());
+    // 4x stride gives a ~11.6 ms window for 128 display points @ 44.1 kHz (~0.8 cycles at 65 Hz,
+    // ~5 cycles at 440 Hz), ideal for showing both low bass waves and noise->triangle transients.
+    const STRIDE: usize = 4;
+    let window_frames = out_scope.len() * STRIDE;
+    let search_half = (window_frames / 2).min(512);
+    let base_start = pos.saturating_sub(window_frames / 2);
+    let trig_lo = base_start.saturating_sub(search_half);
+    let trig_hi = (base_start + search_half).min(buf.len().saturating_sub(2));
+
+    let mut start = base_start;
+    if trig_hi > trig_lo + 1 {
+        for f in trig_lo..trig_hi {
+            if buf[f] <= 0 && buf[f + 1] > 0 {
+                start = f;
+                break;
+            }
+        }
+    }
+
+    const INV_I16: f32 = 1.0 / 32767.0;
+    for (i, dst) in out_scope.iter_mut().enumerate() {
+        let f = start + i * STRIDE;
+        if f < buf.len() {
+            *dst = (buf[f] as f32 * INV_I16).clamp(-1.0, 1.0);
+        }
+    }
+    true
 }
 
 fn fill_scope_and_fft_from_mono(mono: &[f32], sr: u32, out_scope: &mut [f32], out_bins: &mut [f32]) {

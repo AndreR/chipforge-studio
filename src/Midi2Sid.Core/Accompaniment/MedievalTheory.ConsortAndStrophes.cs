@@ -799,7 +799,7 @@ public static partial class MedievalTheory
                 if (planEntry is not null && !isLead)
                 {
                     matchedSlots = FindMatchingAccompanimentSlots(planEntry, ev, isBass);
-                    if (matchedSlots.Count > 0 && matchedSlots.All(s => s.Muted))
+                    if (matchedSlots.Count == 0 || matchedSlots.All(s => s.Muted))
                         continue;
                 }
 

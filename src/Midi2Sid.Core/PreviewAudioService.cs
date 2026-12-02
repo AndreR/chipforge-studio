@@ -20,7 +20,9 @@ public sealed record PreviewNoteEvent(
     int VoiceIdx,
     int Pitch,
     byte WaveMask,
-    int Prog);
+    int Prog,
+    int SidInstId = 0,
+    string? SidInstName = null);
 
 public sealed record AudioPlayerStatus(
     ulong CurrentFrame,
@@ -294,6 +296,7 @@ public static unsafe class PreviewAudioService
 
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
+        var voiceIndices = new List<byte>(sounding.Count);
         var timeline = new List<PreviewNoteEvent>(sounding.Count);
         var emittedStarts = new HashSet<(int Ch, int R0)>(sounding.Count);
         foreach (var ev in sounding)
@@ -328,7 +331,8 @@ public static unsafe class PreviewAudioService
                 Filter = hasFilt ? custFilt : default,
                 HasFilter = hasFilt ? (byte)1 : (byte)0,
             });
-            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog));
+            voiceIndices.Add((byte)ev.Ch);
+            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name));
         }
 
         // Include tracker-level notes not represented in chActiveEv (especially Stage 2 percussion,
@@ -383,7 +387,8 @@ public static unsafe class PreviewAudioService
                     Filter = hasFilt ? custFilt : default,
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
                 });
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0));
+                voiceIndices.Add((byte)ch);
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name));
             }
         }
 
@@ -396,12 +401,40 @@ public static unsafe class PreviewAudioService
         }
 
         var arr = previewNotes.ToArray();
+        var vArr = voiceIndices.ToArray();
         byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
         fixed (NativeSidPreviewNote* pNotes = arr)
+        fixed (byte* pVoices = vArr)
         {
-            ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview(
-                pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-            return (frames, totalVoices);
+            try
+            {
+                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview_voices(
+                    pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                return (frames, totalVoices);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview(
+                    pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                return (frames, totalVoices);
+            }
+        }
+    }
+
+    public static bool TryGetVoiceScope(int voiceIdx, float[] outScope)
+    {
+        if (voiceIdx < 0 || outScope.Length == 0)
+            return false;
+        try
+        {
+            fixed (float* pScope = outScope)
+            {
+                return NativeDsp.midi2sid_audio_get_voice_scope((uint)voiceIdx, pScope, (nuint)outScope.Length) != 0;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
         }
     }
 
