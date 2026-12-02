@@ -308,6 +308,7 @@ fn percentile_active(vals: &[f32], pct_num: usize, pct_den: usize, min_frac_of_m
 #[derive(Clone, Debug)]
 pub struct AudioFeatures {
     pub rms: Vec<f32>,
+    pub rms_db: Vec<f32>,
     pub raw_rms: f32,
     pub raw_peak: f32,
     pub env_peak: f32,
@@ -351,6 +352,8 @@ pub struct AudioFeatures {
     pub max_interior_step: f32,
     pub mean_interior_step: f32,
     pub max_interior_spec_jump: f32,
+    pub max_interior_hf_erb_burst: f32,
+    pub max_interior_hf_burst: f32,
     pub gate_frames: usize,
     pub n_frames: usize,
 }
@@ -1072,6 +1075,7 @@ pub fn compute_audio_features(
         .min(gate_f)
         .min(n_frames);
     let mut max_interior_spec_jump = 0.0f32;
+    let mut max_interior_hf_erb_burst = 0.0f32;
     if spec_f1 > spec_f0 + 1 {
         for f in (spec_f0 + 1)..spec_f1 {
             if norm_rms[f - 1] >= 0.05 && norm_rms[f] >= 0.05 {
@@ -1083,12 +1087,63 @@ pub fn compute_audio_features(
                 if avg_l1 > max_interior_spec_jump {
                     max_interior_spec_jump = avg_l1;
                 }
+                if f + 1 < spec_f1 && norm_rms[f + 1] >= 0.05 {
+                    let mut hf_spike = 0.0f32;
+                    for b in 12..24 {
+                        let nb = 0.5 * (norm_erb_mat[f - 1][b] + norm_erb_mat[f + 1][b]);
+                        hf_spike += (norm_erb_mat[f][b] - nb).max(0.0);
+                    }
+                    let avg_hf_spike = hf_spike / 12.0;
+                    if avg_hf_spike > max_interior_hf_erb_burst {
+                        max_interior_hf_erb_burst = avg_hf_spike;
+                    }
+                }
             }
         }
     }
 
+    // 10 ms pitch/SR-invariant 2nd-difference waveform discontinuity detector (~0.09 ms tap spacing)
+    let hop_10 = (sr / 100).max(4) as usize;
+    let d2_step = ((sr as f64 / 11025.0).round() as usize).max(1);
+    let mut max_interior_hf_burst = 0.0f32;
+    if i1_20 > i0_20 + hop_10 * 3 {
+        let n_10 = (i1_20 - i0_20) / hop_10;
+        let mut d2_env = Vec::with_capacity(n_10);
+        for k in 0..n_10 {
+            let a = (i0_20 + k * hop_10).max(2 * d2_step);
+            let b_end = (a + hop_10).min(wav.len());
+            if b_end <= a {
+                d2_env.push(0.0);
+                continue;
+            }
+            let mut sq = 0.0f32;
+            for i in a..b_end {
+                let d2 = wav[i] - 2.0 * wav[i - d2_step] + wav[i - 2 * d2_step];
+                sq += d2 * d2;
+            }
+            d2_env.push((sq / (b_end - a) as f32 + 1e-11).sqrt());
+        }
+        let d2_med = percentile_active(&d2_env, 50, 100, 0.05).max(1e-6);
+        let d2_p95 = percentile_active(&d2_env, 95, 100, 0.05).max(d2_med);
+        if d2_p95 > 1e-5 {
+            for k in 1..(d2_env.len().saturating_sub(1)) {
+                let nb = 0.5 * (d2_env[k - 1] + d2_env[k + 1]).max(d2_med * 0.20);
+                let burst = (d2_env[k] - nb).max(0.0) / d2_med;
+                if burst > max_interior_hf_burst {
+                    max_interior_hf_burst = burst;
+                }
+            }
+        }
+    }
+
+    let rms_db: Vec<f32> = norm_rms
+        .iter()
+        .map(|&r| (((20.0 * r.max(1e-4).log10()).clamp(-42.0, 3.0)) + 42.0) / 45.0)
+        .collect();
+
     AudioFeatures {
         rms: norm_rms,
+        rms_db,
         raw_rms,
         raw_peak,
         env_peak,
@@ -1132,6 +1187,8 @@ pub fn compute_audio_features(
         max_interior_step,
         mean_interior_step,
         max_interior_spec_jump,
+        max_interior_hf_erb_burst,
+        max_interior_hf_burst,
         gate_frames: gate_f,
         n_frames,
     }
@@ -1182,13 +1239,32 @@ pub fn compute_patch_loss(
             + 0.5 * peak_deficit * peak_deficit
             + (1.2 * sust_rms_scale) * rms_deficit * rms_deficit;
 
-        // 1. Multi-Resolution ADSR Envelope Trajectory
+        // 1. Multi-Resolution ADSR Envelope Trajectory (Linear + Full-Duration Log-dB)
         let mut env_sum = 0.0f64;
+        let mut db_l1_sum = 0.0f64;
+        let mut db_l2_sum = 0.0f64;
+        let mut tail_cut_sum = 0.0f64;
+        let mut tail_cut_cnt = 0usize;
+        let tail_start = (ref_f.gate_frames / 4).max(2);
         for i in 0..nf {
             let d = (ref_f.rms[i] - cand_f.rms[i]) as f64;
             env_sum += d * d;
+            let dd = (ref_f.rms_db[i] - cand_f.rms_db[i]) as f64;
+            db_l1_sum += dd.abs();
+            db_l2_sum += dd * dd;
+            if i >= tail_start && ref_f.rms_db[i] >= 0.25 {
+                let def = (ref_f.rms_db[i] - cand_f.rms_db[i]).max(0.0) as f64;
+                tail_cut_sum += def * def;
+                tail_cut_cnt += 1;
+            }
         }
         let env_loss = env_sum / nf as f64;
+        let tail_cut_loss = if tail_cut_cnt > 0 {
+            tail_cut_sum / tail_cut_cnt as f64
+        } else {
+            0.0
+        };
+        let env_db_loss = 0.5 * (db_l1_sum / nf as f64) + (db_l2_sum / nf as f64) + 0.8 * tail_cut_loss;
 
         let ns_fine = ref_f.onset_rms_fine.len().min(cand_f.onset_rms_fine.len());
         let mut onset_sum = 0.0f64;
@@ -1469,14 +1545,21 @@ pub fn compute_patch_loss(
         let spike_ex = (cand_f.max_interior_spike as f64 - ref_f.max_interior_spike as f64 - 0.05).max(0.0);
         let step_max_ex = (cand_f.max_interior_step as f64 - ref_f.max_interior_step as f64 - 0.07).max(0.0);
         let step_mean_ex = (cand_f.mean_interior_step as f64 - ref_f.mean_interior_step as f64 - 0.03).max(0.0);
-        let spec_jump_ex = (cand_f.max_interior_spec_jump as f64 - ref_f.max_interior_spec_jump as f64 - 0.10).max(0.0);
+        let spec_jump_ex = (cand_f.max_interior_spec_jump as f64 - ref_f.max_interior_spec_jump as f64 - 0.05).max(0.0);
+        let hf_erb_burst_ex =
+            (cand_f.max_interior_hf_erb_burst as f64 - ref_f.max_interior_hf_erb_burst as f64 - 0.020).max(0.0);
+        let hf_burst_ex =
+            (cand_f.max_interior_hf_burst as f64 - ref_f.max_interior_hf_burst as f64 - 0.12).max(0.0);
         let smoothness_guard_loss = 1.2 * spike_ex
             + 0.8 * step_max_ex
             + 0.35 * step_mean_ex
-            + 0.6 * spec_jump_ex;
+            + 1.6 * spec_jump_ex
+            + 3.0 * hf_erb_burst_ex
+            + 0.9 * hf_burst_ex;
 
         let sample_loss = headroom_loss
             + 0.16 * env_loss
+            + 0.24 * env_db_loss
             + 0.18 * early_decay_loss
             + 0.16 * onset_env_loss
             + 0.18 * onset_punch_loss

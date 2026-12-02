@@ -1362,9 +1362,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f19a9dc,
-                0x3ee1024d,
-                "1a870209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f1ca3fa,
+                0x3eeec194,
+                "1b690209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1374,9 +1374,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3fad5444,
-                0x3eef4f1d,
-                "38f982ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000a0040e1c0000000077bebf3f000080bfffffffff",
+                0x3fb7e3a9,
+                0x3efb826d,
+                "26d902ff00000f020601ff004100000000000000000000000000000000000000000000000000000000000000d705090f250e000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1386,8 +1386,8 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3fede06c,
-                0x3ee65e3b,
+                0x3ff096cb,
+                0x3ee8fb94,
                 "4cda84ff000022040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
             ),
         ];
@@ -2296,5 +2296,91 @@ mod tests {
         assert_eq!(var_rm.has_2v, 1, "expected 2v variant for Ringmod target");
         assert_eq!(var_rm.v2_is_ringmod, 1, "expected Track A Ringmod/Sync to win for bell target");
         assert!(var_rm.v2_loss < var_rm.dry_1v_loss - 0.02);
+    }
+
+    #[test]
+    fn test_violin_midnote_wave_switch_click_rejected() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Smooth Pulse Violin reference (bow attack + vibrato, zero mid-note waveform switch)
+        let mut g_clean = SidGenome::default();
+        g_clean.ad = 0x8F;
+        g_clean.sr = 0x36;
+        g_clean.pt_init = 0x0580;
+        g_clean.has_vib = 1;
+        g_clean.vibdelay = 0;
+        g_clean.vib_cmp = 4;
+        g_clean.vib_shift = 4;
+        g_clean.wt_len = 1;
+        g_clean.wt_wave[0] = 0x41;
+
+        // v3-style 1-tick Saw+Pulse (0x61) glitch inside sustain: 41 -> delay 4 -> 41 -> delay 10 -> 61 -> 41
+        let mut g_click = g_clean;
+        g_click.wt_len = 6;
+        g_click.wt_wave[..6].copy_from_slice(&[0x41, 0x04, 0x41, 0x0A, 0x61, 0x41]);
+        g_click.wt_note[..6].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00]);
+
+        let (w_ref, ep_r) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_ref = compute_audio_features(&w_ref, sr, 60, Some(gate as f64), ep_r);
+        let (w_clk, ep_c) = renderer.synthesize_genome_ex(&g_click, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_clk = compute_audio_features(&w_clk, sr, 60, Some(gate as f64), ep_c);
+
+        assert!(
+            f_clk.max_interior_hf_erb_burst > f_ref.max_interior_hf_erb_burst + 0.02
+                || f_clk.max_interior_hf_burst > f_ref.max_interior_hf_burst + 0.15,
+            "1-tick 0x41->0x61->0x41 switch should elevate interior HF burst/ERB spike (erb_burst={:.4} vs {:.4}, hf_burst={:.4} vs {:.4})",
+            f_clk.max_interior_hf_erb_burst, f_ref.max_interior_hf_erb_burst,
+            f_clk.max_interior_hf_burst, f_ref.max_interior_hf_burst
+        );
+        let loss_clean = compute_patch_loss(&[f_ref.clone()], &[f_ref], &g_clean, &[0.8], 0.0);
+        let loss_click = compute_patch_loss(&[compute_audio_features(&w_ref, sr, 60, Some(gate as f64), ep_r)], &[f_clk], &g_click, &[0.8], 0.0);
+        assert!(
+            loss_click > loss_clean + 0.10,
+            "clean violin must decisively beat 1-tick 0x61 click (clean={loss_clean:.4} vs click={loss_click:.4})"
+        );
+    }
+
+    #[test]
+    fn test_bell_log_db_tail_and_2v_ringmod_discovery() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+        let opts = SearchOptions {
+            enable_aa_decimation: 1,
+            enable_coord_polish: 1,
+            enable_onset_align: 1,
+            ..SearchOptions::default()
+        };
+
+        // Long-ringing metallic 0x15 Ringmod bell target (octave + fifth ratio)
+        let mut bell_ref_g = SidGenome::default();
+        bell_ref_g.ad = 0x0A;
+        bell_ref_g.sr = 0x2A;
+        bell_ref_g.wt_len = 1;
+        bell_ref_g.wt_wave[0] = 0x15;
+        bell_ref_g.wt_note[0] = 0x0C;
+        bell_ref_g.ring_mod_ratio = 2.0f32.powf(7.0 / 12.0);
+        let (bell_wav, _) = renderer.synthesize_genome_ex(&bell_ref_g, 60, gate as f64, 0.8, 1, None, true, true);
+        let bell_feat = compute_audio_features(&bell_wav, sr, 60, Some(gate as f64), 1.0);
+
+        // Prematurely dying dry patch (D=4, F6:09 -> dead silent at ~0.45s like v3 prog 14)
+        let mut short_dry = SidGenome::default();
+        short_dry.ad = 0x14;
+        short_dry.sr = 0xC9;
+        short_dry.wt_len = 3;
+        short_dry.wt_wave[..3].copy_from_slice(&[0x51, 0x0D, 0xF6]);
+        short_dry.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x09]);
+        let (short_wav, ep_s) = renderer.synthesize_genome_ex(&short_dry, 60, gate as f64, 0.8, 1, None, true, true);
+        let short_feat = compute_audio_features(&short_wav, sr, 60, Some(gate as f64), ep_s);
+        let short_loss = compute_patch_loss(&[bell_feat.clone()], &[short_feat], &short_dry, &[0.8], 0.0);
+        assert!(short_loss > 0.60, "prematurely cut-off bell must have high loss due to log-dB tail deficit ({short_loss:.4})");
+
+        let var_res = refine_instrument_variants_ex(&short_dry, &[sample], &[bell_feat], 1, 0.0, &renderer, &opts);
+        assert_eq!(var_res.has_2v, 1, "expected 2v Ringmod bell discovery even from short-decay dry winner");
+        assert_eq!(var_res.v2_is_ringmod, 1);
+        assert!(var_res.v2_loss < var_res.dry_1v_loss - 0.15, "2v RM loss ({:.4}) should strongly beat short dry ({:.4})", var_res.v2_loss, var_res.dry_1v_loss);
     }
 }
