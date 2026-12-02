@@ -29,6 +29,8 @@ public partial class TimelineView : UserControl
         PlaylistControl.CellDoubleClicked += sel =>
         {
             if (_vm is null) return;
+            if (_vm.Timeline.TryOpenGt2PatternInTracker(sel))
+                return;
             _vm.Timeline.ShowPianoRoll = true;
             _vm.Timeline.VoiceFilterIndex = 1; // Focus selected lane with Ghost Notes!
             _vm.Timeline.Select(sel);
@@ -45,6 +47,10 @@ public partial class TimelineView : UserControl
             if (_vm is not null)
                 _vm.Timeline.VoiceFilterIndex = v < 0 ? 0 : v + 2;
         };
+        PianoRoll.NoteDrawRequested += (v, sec, pitch) => _vm?.Timeline.DrawNoteInPianoRoll(v, sec, pitch);
+        PianoRoll.NoteDeleteRequested += (v, sec, pitch) => _vm?.Timeline.DeleteNoteInPianoRoll(v, sec, pitch);
+        PianoRoll.NoteResizeRequested += (v, s0, s1) => _vm?.Timeline.ResizeNoteInPianoRoll(v, s0, s1);
+        PianoRoll.NoteMovePitchRequested += (v, s0, p0, p1) => _vm?.Timeline.MoveNotePitchInPianoRoll(v, s0, p0, p1);
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -85,6 +91,7 @@ public partial class TimelineView : UserControl
         PianoRoll.NoteHeight = tl.NoteHeight;
         PianoRoll.FocusedVoice = tl.EffectiveFocusedVoice;
         PianoRoll.ShowGhostNotes = tl.ShowGhostNotes;
+        PianoRoll.IsEditMode = tl.IsPianoRollEditMode;
         PianoRoll.SetData(
             notes,
             meta.StropheCount,

@@ -120,7 +120,9 @@ public sealed partial class ProjectSession : ObservableObject
     public List<TrackOverride> TrackOverrides { get; private set; } = [];
     public List<StrophePlanEntry> StrophePlan { get; private set; } = [];
     public List<TrackerCellOverride> TrackerOverrides { get; private set; } = [];
+    public List<TrackerBookmark> TrackerBookmarks { get; private set; } = [];
     public StandaloneSongSpec? StandaloneSong { get; private set; }
+    public bool BypassTrackerEdits { get; set; }
 
     public void NotifyTrackerOverridesChanged() => OptionsChanged?.Invoke();
 
@@ -372,6 +374,8 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = [];
         StrophePlan = [];
         TrackerOverrides = [];
+        TrackerBookmarks = [];
+        BypassTrackerEdits = false;
 
         PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
         OnPropertyChanged(nameof(HasMidi));
@@ -384,13 +388,54 @@ public sealed partial class ProjectSession : ObservableObject
         OptionsChanged?.Invoke();
     }
 
-    public void UpdateStandaloneSong(double? bpm = null, int? bars = null, int? tsNum = null)
+    public void UpdateStandaloneSong(double? bpm = null, int? bars = null, int? tsNum = null, int? tsDen = null)
     {
         if (StandaloneSong is null) return;
         if (bpm.HasValue) StandaloneSong.Bpm = Math.Clamp(bpm.Value, 40.0, 240.0);
         if (bars.HasValue) StandaloneSong.Bars = Math.Clamp(bars.Value, 1, 256);
         if (tsNum.HasValue) StandaloneSong.TsNum = Math.Clamp(tsNum.Value, 2, 12);
+        if (tsDen.HasValue) StandaloneSong.TsDen = tsDen.Value;
         MidiInfo = $"Standalone · {StandaloneSong.Bars} Takte · {StandaloneSong.Bpm:F0} BPM · {StandaloneSong.TsNum}/{StandaloneSong.TsDen}";
+        OptionsChanged?.Invoke();
+    }
+
+    public void LoadSngFile(string sngPath)
+    {
+        var parsed = SngReader.ReadFile(sngPath);
+        InputPath = "";
+        IsBatch = false;
+        NumSidsIndex = Math.Clamp(parsed.NumSids - 1, 0, 2);
+        SongTitle = parsed.Title;
+        Author = parsed.Author;
+        Copyright = parsed.Copyright;
+
+        int bars = Math.Max(1, (int)Math.Ceiling(parsed.TotalRows / (double)Math.Max(1, parsed.BarRows)));
+        StandaloneSong = new StandaloneSongSpec
+        {
+            Bpm = Math.Round(parsed.EstimatedBpm),
+            Bars = bars,
+            TsNum = parsed.BarRows == 12 ? 3 : 4,
+            TsDen = 4,
+            RowsPerBeat = 4,
+            ImportedSngPath = sngPath,
+        };
+        _arrangementEdited = false;
+        MidiStats = null;
+        MidiInfo = $"SNG · {Path.GetFileName(sngPath)} · {parsed.NumSids}× SID · {parsed.Patterns.Count} Patterns · ~{parsed.EstimatedBpm:F0} BPM";
+        TrackSummaries = [];
+        TrackOverrides = [];
+        StrophePlan = [];
+        TrackerOverrides = [];
+        TrackerBookmarks = [];
+        BypassTrackerEdits = false;
+
+        OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
+        OnPropertyChanged(nameof(MidiFileName));
+        MidiLoaded?.Invoke();
+        TracksChanged?.Invoke();
+        StrophePlanReplaced?.Invoke();
         OptionsChanged?.Invoke();
     }
 
@@ -408,6 +453,8 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = TrackSummaries.Select(s => new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
         StrophePlan = [];
         TrackerOverrides = [];
+        TrackerBookmarks = [];
+        BypassTrackerEdits = false;
 
         PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
 
@@ -506,6 +553,8 @@ public sealed partial class ProjectSession : ObservableObject
             StrophePlanReplaced?.Invoke();
         }
         TrackerOverrides = proj.TrackerOverrides?.Select(o => o.Clone()).ToList() ?? [];
+        TrackerBookmarks = proj.TrackerBookmarks?.Select(b => b.Clone()).ToList() ?? [];
+        BypassTrackerEdits = false;
         if (proj.StandaloneSong is not null)
         {
             StandaloneSong = proj.StandaloneSong.Clone();
@@ -527,6 +576,7 @@ public sealed partial class ProjectSession : ObservableObject
             Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
             StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
             TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            TrackerBookmarks = TrackerBookmarks.Count > 0 ? TrackerBookmarks.Select(b => b.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
         };
         ArrangementProjectSerializer.Save(path, proj);
@@ -617,7 +667,7 @@ public sealed partial class ProjectSession : ObservableObject
             VideoStandard = VideoStandardIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
             TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
             StrophePlan = _arrangementEdited && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
-            TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
         };
         return true;
@@ -646,7 +696,7 @@ public sealed partial class ProjectSession : ObservableObject
         }
         opts.TrackOverrides = TrackOverrides.Select(t => t.Clone()).ToList();
         opts.StrophePlan = includePlan && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null;
-        opts.TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null;
+        opts.TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null;
         opts.StandaloneSong = StandaloneSong?.Clone();
         return opts;
     }

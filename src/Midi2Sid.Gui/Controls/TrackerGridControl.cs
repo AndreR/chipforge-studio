@@ -35,6 +35,7 @@ public sealed class TrackerGridControl : Control
     private static readonly IBrush BarRowBrush = new SolidColorBrush(Color.Parse("#161D2C"));
     private static readonly IBrush PlayRowBrush = new SolidColorBrush(Color.FromArgb(52, 240, 180, 90));
     private static readonly IBrush SelectedCellBrush = new SolidColorBrush(Color.FromArgb(62, 90, 165, 255));
+    private static readonly IBrush BlockSelBrush = new SolidColorBrush(Color.FromArgb(46, 56, 189, 248));
     private static readonly IBrush EditCellBrush = new SolidColorBrush(Color.FromArgb(46, 240, 180, 90));
     private static readonly IBrush EditSubColBrush = new SolidColorBrush(Color.FromArgb(95, 240, 180, 90));
     private static readonly IBrush HoveredPatBlockBrush = new SolidColorBrush(Color.FromArgb(24, 240, 180, 90));
@@ -47,6 +48,8 @@ public sealed class TrackerGridControl : Control
     private static readonly IPen ColLinePen = new Pen(new SolidColorBrush(Color.Parse("#1B2230")), 1);
     private static readonly IPen ChipSepPen = new Pen(new SolidColorBrush(Color.Parse("#323F58")), 1.2);
     private static readonly IPen StropheLinePen = new Pen(new SolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
+    private static readonly IPen BookmarkLinePen = new Pen(new SolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
+    private static readonly IBrush BookmarkTagBgBrush = new SolidColorBrush(Color.FromArgb(215, 16, 42, 66));
     private static readonly IPen PlayBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
     private static readonly IPen SelBorderPen = new Pen(new SolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
     private static readonly IPen EditBorderPen = new Pen(new SolidColorBrush(Color.Parse("#F0B45A")), 1.4);
@@ -63,14 +66,22 @@ public sealed class TrackerGridControl : Control
     public bool IsEditMode { get; set; }
     public int EditOctave { get; set; } = 4;
     public TrackerSubColumn SelectedSubColumn { get; set; } = TrackerSubColumn.Note;
+    /// <summary>12-bit pitch class mask (bit 0 = C .. bit 11 = B) for scale highlighting; 0 = disabled.</summary>
+    public int ScalePitchMask { get; set; }
+    private readonly int[] _chipFilterConflicts = new int[3];
     public int PlayheadRow { get; set; }
     public int SelectedRow { get; set; }
     public int SelectedChannel { get; set; }
+    public int SelectionAnchorRow { get; set; } = -1;
+    public int SelectionAnchorChannel { get; set; } = -1;
     public int HoveredPatternId { get; set; } = -1;
     public int SinglePatternStartRow { get; set; }
     public int SinglePatternLength { get; set; } = 16;
     public Func<int, bool>? IsVoiceMutedProvider { get; set; }
     public Func<int, int, bool>? HasCellOverrideProvider { get; set; }
+    public Func<int, string?>? BookmarkLabelProvider { get; set; }
+
+    private bool _isDraggingSelection;
 
     public double ViewportOffsetX { get; set; }
     public double ViewportOffsetY { get; set; }
@@ -78,7 +89,8 @@ public sealed class TrackerGridControl : Control
 
     public double ActiveColWidth => IsWideMode ? WideColWidth : CompactColWidth;
 
-    public event Action<int, int, TrackerSubColumn, bool>? CellClicked;
+    public event Action<int, int, TrackerSubColumn, bool, bool>? CellClicked;
+    public event Action<int, int>? CellContextMenuRequested;
     public event Action<int>? RowSeekRequested;
     public event Action<int>? InstrumentJumpRequested;
     public event Action<int>? VoiceMuteToggled;
@@ -91,6 +103,15 @@ public sealed class TrackerGridControl : Control
     public event Action? RedoRequested;
     public event Action? ResetCellRequested;
     public event Action<int>? OctaveStepRequested;
+    public event Action? CopyRequested;
+    public event Action? CutRequested;
+    public event Action? PasteRequested;
+    public event Action<int>? TransposeRequested;
+    public event Action? InterpolateFxRequested;
+    public event Action? InsertRowRequested;
+    public event Action? DeleteRowRequested;
+    public event Action? PlayFromCursorRequested;
+    public event Action? ClearSelectionRequested;
 
     public TrackerGridControl()
     {
@@ -101,6 +122,8 @@ public sealed class TrackerGridControl : Control
     public void SetSnapshot(PreviewTrackerSnapshot? snapshot)
     {
         Snapshot = snapshot;
+        for (int c = 0; c < 3; c++)
+            _chipFilterConflicts[c] = snapshot is not null && c < snapshot.NumSids ? snapshot.CountChipFilterConflicts(c) : 0;
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -203,6 +226,16 @@ public sealed class TrackerGridControl : Control
 
             if (!isSingle && r > 0 && snap.StropheCount > 1 && snap.StropheStrideRows > 0 && (r % snap.StropheStrideRows) == 0)
                 ctx.DrawLine(StropheLinePen, new Point(GutterWidth, y), new Point(totalW, y));
+
+            string? bmLabel = BookmarkLabelProvider?.Invoke(r);
+            if (!string.IsNullOrEmpty(bmLabel))
+            {
+                ctx.DrawLine(BookmarkLinePen, new Point(GutterWidth, y), new Point(totalW, y));
+                var bmFt = GetCachedText($"▸ {bmLabel.ToUpperInvariant()}", Color.Parse("#38BDF8"), true, 8.5, mono: false);
+                var bmRect = new Rect(GutterWidth + 4, y + 1, bmFt.Width + 10, 13);
+                ctx.DrawRectangle(BookmarkTagBgBrush, null, bmRect, 3, 3);
+                ctx.DrawText(bmFt, new Point(bmRect.X + 5, bmRect.Y + 0.5));
+            }
         }
 
         // 2. Voice columns & cells
@@ -245,6 +278,17 @@ public sealed class TrackerGridControl : Control
                 if (HasCellOverrideProvider?.Invoke(ch, r) == true)
                     ctx.FillRectangle(AmberBrush, new Rect(colX + 2, y + 3, 3, RowHeight - 6));
 
+                // Multi-cell block selection highlight
+                if (SelectionAnchorRow >= 0 && SelectionAnchorChannel >= 0)
+                {
+                    int bMinR = Math.Min(SelectionAnchorRow, SelectedRow);
+                    int bMaxR = Math.Max(SelectionAnchorRow, SelectedRow);
+                    int bMinC = Math.Min(SelectionAnchorChannel, SelectedChannel);
+                    int bMaxC = Math.Max(SelectionAnchorChannel, SelectedChannel);
+                    if (r >= bMinR && r <= bMaxR && ch >= bMinC && ch <= bMaxC && (bMinR != bMaxR || bMinC != bMaxC))
+                        ctx.FillRectangle(BlockSelBrush, new Rect(colX + 1, y, colW - 2, RowHeight));
+                }
+
                 if (r == SelectedRow && ch == SelectedChannel)
                 {
                     var selRect = new Rect(colX + 1, y + 0.5, colW - 2, RowHeight - 1);
@@ -269,6 +313,14 @@ public sealed class TrackerGridControl : Control
                         : (row.Note == Gt2Constants.NoteKeyOn ? Color.Parse("#4ADE80") : Color.Parse("#E6EDF7")));
                 bool noteBold = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
                 ctx.DrawText(GetCachedText(noteTxt, noteCol, noteBold, 11.5, mono: true), new Point(colX + 8, textY));
+
+                // Out-of-scale subtle coral underline when Scale Assistant is active
+                if (ScalePitchMask != 0 && noteBold)
+                {
+                    int pc = (row.Note - Gt2Constants.NoteMin) % 12;
+                    if ((ScalePitchMask & (1 << pc)) == 0)
+                        ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(200, 248, 113, 113)), new Rect(colX + 8, y + RowHeight - 3, 22, 1.5));
+                }
 
                 // Inst (compact hex vs. wide human-readable short name)
                 Color instCol = row.Inst > 0 ? Color.FromArgb(235, voiceColor.R, voiceColor.G, voiceColor.B) : Color.Parse("#263042");
@@ -367,6 +419,29 @@ public sealed class TrackerGridControl : Control
             string chipLabel = visVoices == 1 ? $"SID {chip + 1} · {modelStr[4..]}" : $"SID {chip + 1} · {modelStr}";
             var chipFt = GetCachedText(chipLabel, Color.Parse("#B9C7DC"), true, 10, mono: false);
             ctx.DrawText(chipFt, new Point(cx + 10, hy + 4));
+
+            // Live SID hardware filter state badge + conflict warning
+            if (visVoices > 1)
+            {
+                int refFilterRow = PlayheadRow > 0 ? PlayheadRow : SelectedRow;
+                var filt = snap.GetChipFilterStateAt(chip, refFilterRow);
+                string fLbl = filt.FilterPtr > 0
+                    ? $"{filt.Mode} ${filt.Cutoff:X2} R{filt.Resonance:X1}"
+                    : "FLT OFF";
+                Color fCol = filt.HasConflict
+                    ? Color.Parse("#F87171")
+                    : (filt.FilterPtr > 0 ? Color.Parse("#F0B45A") : Color.Parse("#4B5870"));
+                var fFt = GetCachedText(fLbl, fCol, filt.FilterPtr > 0, 9.0, mono: true);
+                double rightX = cx + cw - fFt.Width - 8;
+                ctx.DrawText(fFt, new Point(rightX, hy + 5));
+
+                int confCount = chip < _chipFilterConflicts.Length ? _chipFilterConflicts[chip] : 0;
+                if (confCount > 0)
+                {
+                    var wFt = GetCachedText($"⚠ {confCount}", Color.Parse("#F87171"), true, 9.0, mono: true);
+                    ctx.DrawText(wFt, new Point(rightX - wFt.Width - 8, hy + 5));
+                }
+            }
 
             if (ci > 0)
                 ctx.DrawLine(ChipSepPen, new Point(cx, hy), new Point(cx, hy + HeaderHeight));
@@ -476,6 +551,15 @@ public sealed class TrackerGridControl : Control
             var hitSubCol = HitTestSubColumn(inColX);
             bool isInstSubCol = hitSubCol is TrackerSubColumn.InstHi or TrackerSubColumn.InstLo;
             bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+            if (props.IsRightButtonPressed)
+            {
+                CellClicked?.Invoke(songRow, ch, hitSubCol, false, false);
+                CellContextMenuRequested?.Invoke(songRow, ch);
+                e.Handled = true;
+                return;
+            }
 
             if ((ctrl || e.ClickCount >= 2) && isInstSubCol)
             {
@@ -489,8 +573,41 @@ public sealed class TrackerGridControl : Control
             }
 
             bool doubleClickSeek = e.ClickCount >= 2 && !isInstSubCol && !IsEditMode;
-            CellClicked?.Invoke(songRow, ch, hitSubCol, doubleClickSeek);
+            CellClicked?.Invoke(songRow, ch, hitSubCol, doubleClickSeek, shift);
+            if (!doubleClickSeek)
+            {
+                _isDraggingSelection = true;
+                e.Pointer.Capture(this);
+            }
             e.Handled = true;
+        }
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!_isDraggingSelection || Snapshot is not { } snap || snap.TotalRows <= 0) return;
+        var pos = e.GetPosition(this);
+        var (startRow, rowCount) = GetDisplayRowRange(snap);
+        var (firstCh, visVoices) = GetVisibleChannelRange(snap);
+        double colW = ActiveColWidth;
+
+        int localRow = Math.Clamp((int)((pos.Y - HeaderHeight) / RowHeight), 0, Math.Max(0, rowCount - 1));
+        int songRow = Math.Clamp(startRow + localRow, 0, snap.TotalRows - 1);
+        int vcIdx = Math.Clamp((int)((pos.X - GutterWidth) / colW), 0, Math.Max(0, visVoices - 1));
+        int ch = firstCh + vcIdx;
+
+        if (songRow != SelectedRow || ch != SelectedChannel)
+            CellClicked?.Invoke(songRow, ch, SelectedSubColumn, false, true);
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (_isDraggingSelection)
+        {
+            _isDraggingSelection = false;
+            e.Pointer.Capture(null);
         }
     }
 
@@ -500,11 +617,39 @@ public sealed class TrackerGridControl : Control
         if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
 
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (e.Key == Key.F6)
+        {
+            PlayFromCursorRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            ClearSelectionRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
+
         if (ctrl)
         {
             if (e.Key == Key.Z) { UndoRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.Y) { RedoRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.R) { ResetCellRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.C) { CopyRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.X) { CutRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.V) { PasteRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.I) { InterpolateFxRequested?.Invoke(); e.Handled = true; return; }
+            return;
+        }
+
+        if (alt)
+        {
+            if (e.Key == Key.Up) { TransposeRequested?.Invoke(shift ? 12 : 1); e.Handled = true; return; }
+            if (e.Key == Key.Down) { TransposeRequested?.Invoke(shift ? -12 : -1); e.Handled = true; return; }
             return;
         }
 
@@ -526,7 +671,7 @@ public sealed class TrackerGridControl : Control
         int ch = Math.Clamp(SelectedChannel, minCh, maxCh);
         var sub = SelectedSubColumn;
 
-        // Navigation keys (always active)
+        // Navigation keys (Shift extends block selection)
         bool navHandled = true;
         switch (e.Key)
         {
@@ -537,14 +682,15 @@ public sealed class TrackerGridControl : Control
             case Key.Home: row = minRow; break;
             case Key.End: row = maxRow; break;
             case Key.Tab:
-                if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+                if (shift)
                     ch = ch > minCh ? ch - 1 : maxCh;
                 else
                     ch = ch < maxCh ? ch + 1 : minCh;
                 sub = TrackerSubColumn.Note;
+                shift = false; // Tab switches voice without extending block
                 break;
             case Key.Left:
-                if (IsEditMode)
+                if (IsEditMode && !shift)
                 {
                     if ((int)sub > 0) sub = (TrackerSubColumn)((int)sub - 1);
                     else if (ch > minCh) { ch--; sub = TrackerSubColumn.FxDataLo; }
@@ -555,7 +701,7 @@ public sealed class TrackerGridControl : Control
                 }
                 break;
             case Key.Right:
-                if (IsEditMode)
+                if (IsEditMode && !shift)
                 {
                     if ((int)sub < (int)TrackerSubColumn.FxDataLo) sub = (TrackerSubColumn)((int)sub + 1);
                     else if (ch < maxCh) { ch++; sub = TrackerSubColumn.Note; }
@@ -578,7 +724,7 @@ public sealed class TrackerGridControl : Control
         if (navHandled)
         {
             if (row != SelectedRow || ch != SelectedChannel || sub != SelectedSubColumn)
-                CellClicked?.Invoke(row, ch, sub, false);
+                CellClicked?.Invoke(row, ch, sub, false, shift);
             e.Handled = true;
             return;
         }
@@ -587,6 +733,18 @@ public sealed class TrackerGridControl : Control
             return;
 
         // Edit-mode keys
+        if (e.Key == Key.Insert)
+        {
+            InsertRowRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Back && shift)
+        {
+            DeleteRowRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
         if (e.Key is Key.Delete or Key.Back)
         {
             ClearSubColumnRequested?.Invoke();

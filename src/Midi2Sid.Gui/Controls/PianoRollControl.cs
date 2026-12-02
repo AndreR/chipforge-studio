@@ -57,10 +57,22 @@ public sealed class PianoRollControl : WidgetBase
     private bool _draggingLoop;
     private int _loopAnchorBar = -1;
 
+    private enum NoteEditDrag { None, MovePitch, ResizeEnd }
+    private NoteEditDrag _noteDrag = NoteEditDrag.None;
+    private PreviewNoteEvent? _dragNote;
+    private int _dragTargetPitch;
+    private double _dragTargetEndSec;
+
+    public bool IsEditMode { get; set; }
+
     public event Action<double>? SeekRequested;
     public event Action<double, double>? LoopRangeRequested;
     public event Action? LoopClearRequested;
     public event Action<int>? VoiceFocusClicked; // -1 = all, 0..8 = V1..V9
+    public event Action<int, double, int>? NoteDrawRequested; // voiceIdx, timeSec, midiPitch
+    public event Action<int, double, int>? NoteDeleteRequested; // voiceIdx, timeSec, midiPitch
+    public event Action<int, double, double>? NoteResizeRequested; // voiceIdx, startSec, newEndSec
+    public event Action<int, double, int, int>? NoteMovePitchRequested; // voiceIdx, startSec, oldPitch, newPitch
 
     public double BarWidth
     {
@@ -415,6 +427,68 @@ public sealed class PianoRollControl : WidgetBase
             e.Handled = true;
             return;
         }
+
+        // Bidirectional Piano-Roll Editing when Edit mode is enabled
+        if (IsEditMode && pt.Y >= _scrollY + RulerHeight)
+        {
+            double sec = Math.Clamp((pt.X - LeftGutterWidth) / (TotalBars * _barWidth) * _totalSec, 0, _totalSec);
+            int pitch = Math.Clamp(MaxPitch - (int)((pt.Y - RulerHeight) / _noteHeight), MinPitch, MaxPitch);
+
+            if (props.IsRightButtonPressed)
+            {
+                // Find clicked note near (sec, pitch)
+                PreviewNoteEvent? hit = null;
+                foreach (var n in _notes)
+                {
+                    if (_hiddenVoices.Contains(n.VoiceIdx)) continue;
+                    if (_focusedVoice >= 0 && n.VoiceIdx != _focusedVoice) continue;
+                    if (n.Pitch == pitch && sec >= n.StartSec - 0.08 && sec <= n.EndSec + 0.08)
+                    {
+                        hit = n;
+                        break;
+                    }
+                }
+                if (hit is not null)
+                    NoteDeleteRequested?.Invoke(hit.VoiceIdx, hit.StartSec, hit.Pitch);
+                else
+                    NoteDeleteRequested?.Invoke(_focusedVoice >= 0 ? _focusedVoice : 0, sec, pitch);
+                e.Handled = true;
+                return;
+            }
+
+            if (props.IsLeftButtonPressed)
+            {
+                // Check if clicking an existing note to resize (right edge) or drag pitch (body)
+                PreviewNoteEvent? hit = null;
+                foreach (var n in _notes)
+                {
+                    if (_hiddenVoices.Contains(n.VoiceIdx)) continue;
+                    if (_focusedVoice >= 0 && n.VoiceIdx != _focusedVoice) continue;
+                    if (n.Pitch == pitch && sec >= n.StartSec - 0.04 && sec <= n.EndSec + 0.06)
+                    {
+                        hit = n;
+                        break;
+                    }
+                }
+                if (hit is not null)
+                {
+                    double xEnd = LeftGutterWidth + (hit.EndSec / _totalSec) * (TotalBars * _barWidth);
+                    _dragNote = hit;
+                    _dragTargetPitch = hit.Pitch;
+                    _dragTargetEndSec = hit.EndSec;
+                    _noteDrag = (xEnd - pt.X) <= 9.0 ? NoteEditDrag.ResizeEnd : NoteEditDrag.MovePitch;
+                    e.Pointer.Capture(this);
+                    e.Handled = true;
+                    return;
+                }
+
+                int targetVoice = _focusedVoice >= 0 ? _focusedVoice : 0;
+                NoteDrawRequested?.Invoke(targetVoice, sec, pitch);
+                e.Handled = true;
+                return;
+            }
+        }
+
         if (props.IsLeftButtonPressed)
         {
             double sec = Math.Clamp((pt.X - LeftGutterWidth) / (TotalBars * _barWidth) * _totalSec, 0, _totalSec);
@@ -426,8 +500,18 @@ public sealed class PianoRollControl : WidgetBase
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_draggingLoop || _loopAnchorBar < 0) return;
         var pt = e.GetPosition(this);
+        if (_noteDrag != NoteEditDrag.None && _dragNote is not null && _totalSec > 0)
+        {
+            if (_noteDrag == NoteEditDrag.MovePitch)
+                _dragTargetPitch = Math.Clamp(MaxPitch - (int)((pt.Y - RulerHeight) / _noteHeight), MinPitch, MaxPitch);
+            else if (_noteDrag == NoteEditDrag.ResizeEnd)
+                _dragTargetEndSec = Math.Clamp((pt.X - LeftGutterWidth) / (TotalBars * _barWidth) * _totalSec, _dragNote.StartSec + 0.05, _totalSec);
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+        if (!_draggingLoop || _loopAnchorBar < 0) return;
         int gBar = Math.Clamp((int)((pt.X - LeftGutterWidth) / _barWidth), 0, TotalBars - 1);
         int g0 = Math.Min(_loopAnchorBar, gBar);
         int g1 = Math.Max(_loopAnchorBar, gBar) + 1;
@@ -438,6 +522,23 @@ public sealed class PianoRollControl : WidgetBase
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_noteDrag != NoteEditDrag.None && _dragNote is not null)
+        {
+            var note = _dragNote;
+            var mode = _noteDrag;
+            _noteDrag = NoteEditDrag.None;
+            _dragNote = null;
+            e.Pointer.Capture(null);
+
+            if (mode == NoteEditDrag.MovePitch && _dragTargetPitch != note.Pitch)
+                NoteMovePitchRequested?.Invoke(note.VoiceIdx, note.StartSec, note.Pitch, _dragTargetPitch);
+            else if (mode == NoteEditDrag.ResizeEnd && Math.Abs(_dragTargetEndSec - note.EndSec) > 0.03)
+                NoteResizeRequested?.Invoke(note.VoiceIdx, note.StartSec, _dragTargetEndSec);
+
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
         if (_draggingLoop)
         {
             var pt = e.GetPosition(this);

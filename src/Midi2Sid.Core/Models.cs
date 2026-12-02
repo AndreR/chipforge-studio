@@ -524,6 +524,7 @@ public sealed class StandaloneSongSpec
     public int TsNum { get; set; } = 4;
     public int TsDen { get; set; } = 4;
     public int RowsPerBeat { get; set; } = 4;
+    public string? ImportedSngPath { get; set; }
 
     public int BarRows => Math.Max(4, Math.Clamp(TsNum, 2, 12) * Math.Clamp(RowsPerBeat, 2, 8));
     public int TotalRows => Math.Max(BarRows, Math.Clamp(Bars, 1, 256) * BarRows);
@@ -536,7 +537,16 @@ public sealed class StandaloneSongSpec
         TsNum = TsNum,
         TsDen = TsDen,
         RowsPerBeat = RowsPerBeat,
+        ImportedSngPath = ImportedSngPath,
     };
+}
+
+public sealed class TrackerBookmark
+{
+    public int Row { get; set; }
+    public string Label { get; set; } = "";
+
+    public TrackerBookmark Clone() => new() { Row = Row, Label = Label };
 }
 
 public sealed class ArrangementProject
@@ -548,6 +558,7 @@ public sealed class ArrangementProject
     public List<TrackOverride> Tracks { get; set; } = [];
     public List<StrophePlanEntry>? StrophePlan { get; set; }
     public List<TrackerCellOverride>? TrackerOverrides { get; set; }
+    public List<TrackerBookmark>? TrackerBookmarks { get; set; }
     public StandaloneSongSpec? StandaloneSong { get; set; }
 }
 

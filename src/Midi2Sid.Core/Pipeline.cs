@@ -489,15 +489,46 @@ public sealed class ConversionPipeline
         string author = opts.Author ?? "";
         string copyright = opts.Copyright ?? "";
 
-        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
-        int totRows = spec.TotalRows;
-        var chRows = new TrackerRow[numCh][];
-        for (int ch = 0; ch < numCh; ch++)
+        List<InstrumentDef> baseInstruments;
+        SongTables baseTables;
+        int totRows;
+        double secPerRow;
+        TrackerRow[][] chRows;
+
+        if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
         {
-            var col = new TrackerRow[totRows];
-            for (int r = 0; r < totRows; r++)
-                col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
-            chRows[ch] = col;
+            var sng = SngReader.ReadFile(spec.ImportedSngPath);
+            numSids = Math.Clamp(sng.NumSids, 1, 3);
+            numCh = numSids * 3;
+            baseInstruments = sng.Instruments;
+            baseTables = sng.Tables;
+            totRows = Math.Max(sng.TotalRows, spec.TotalRows);
+            secPerRow = sng.SecPerRow;
+            chRows = new TrackerRow[numCh][];
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                var col = new TrackerRow[totRows];
+                var src = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
+                for (int r = 0; r < totRows; r++)
+                    col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                chRows[ch] = col;
+            }
+        }
+        else
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
+            baseInstruments = built.Instruments;
+            baseTables = built.Tables;
+            totRows = spec.TotalRows;
+            secPerRow = spec.SecPerRow;
+            chRows = new TrackerRow[numCh][];
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                var col = new TrackerRow[totRows];
+                for (int r = 0; r < totRows; r++)
+                    col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                chRows[ch] = col;
+            }
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
@@ -505,7 +536,7 @@ public sealed class ConversionPipeline
         {
             double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
             double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
-            byte tempoTicks = (byte)Math.Clamp((int)Math.Round(spec.SecPerRow * tickHz), 3, 255);
+            byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
             var r0 = chRows[0][0];
             r0.Cmd = Gt2Constants.CmdSetTempo;
             r0.Data = tempoTicks;
@@ -514,13 +545,13 @@ public sealed class ConversionPipeline
 
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-            chRowsList, totRows, opts.PatternLen, built.Instruments, built.Tables);
+            chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables);
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            built.Instruments, patterns, built.Tables, multispeed);
+            baseInstruments, patterns, baseTables, multispeed);
 
-        double estSec = totRows * spec.SecPerRow;
+        double estSec = totRows * secPerRow;
         var runOut = new PipelineRunOutput(
-            [], totRows, chRowsList, built.Instruments, pInsts, pPats, chOrders, pTables,
+            [], totRows, chRowsList, baseInstruments, pInsts, pPats, chOrders, pTables,
             estSec, [(0, spec.Bpm)], optPatternLen, bestReuse);
 
         log($"MIDI2SID Standalone -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {spec.Bars} Takte | {spec.Bpm:F0} BPM]");

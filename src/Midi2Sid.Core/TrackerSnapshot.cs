@@ -1,5 +1,8 @@
 namespace Midi2Sid.Core;
 
+/// <summary>Live SID chip filter state at a given song row.</summary>
+public sealed record ChipFilterState(string Mode, byte Cutoff, byte Resonance, int FilterPtr, bool HasConflict);
+
 /// <summary>Hardware-accurate GoatTracker 2 / C64 memory &amp; table budget breakdown.</summary>
 public sealed record TrackerBudgetMetrics(
     int PatternCount,
@@ -260,6 +263,110 @@ public sealed class PreviewTrackerSnapshot
             PlayerOverheadBytes: playerOverhead,
             EstimatedTotalRamBytes: totalRam,
             TargetRamBytes: targetRam);
+    }
+
+    /// <summary>
+    /// Computes the active SID chip filter state (mode, cutoff, resonance) at <paramref name="row"/>
+    /// and detects whether 2+ voices on the same chip simultaneously request conflicting filter pointers.
+    /// </summary>
+    public ChipFilterState GetChipFilterStateAt(int chipIdx, int row)
+    {
+        int baseCh = chipIdx * 3;
+        if (chipIdx < 0 || baseCh >= ChannelRows.Length || TotalRows <= 0)
+            return new ChipFilterState("OFF", 0, 0, 0, false);
+
+        int clampedRow = Math.Clamp(row, 0, TotalRows - 1);
+        int activePtr = 0;
+        var rowPtrs = new HashSet<int>();
+
+        // Scan backwards up to 32 rows to find the most recent filter activation on this chip
+        int scanStart = Math.Max(0, clampedRow - 32);
+        for (int r = scanStart; r <= clampedRow; r++)
+        {
+            if (r == clampedRow) rowPtrs.Clear();
+            for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
+            {
+                var cell = ChannelRows[baseCh + v][r];
+                int cellPtr = -1;
+                if (cell.Cmd == Gt2Constants.CmdStopFilter && cell.Data == 0)
+                {
+                    cellPtr = 0;
+                }
+                else if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
+                {
+                    cellPtr = cell.Data;
+                }
+                else if (cell.Inst > 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    var ins = FindInstrument(cell.Inst);
+                    if (ins is { FtPtr: > 0 })
+                        cellPtr = ins.FtPtr;
+                }
+
+                if (cellPtr >= 0)
+                {
+                    activePtr = cellPtr;
+                    if (r == clampedRow && cellPtr > 0)
+                        rowPtrs.Add(cellPtr);
+                }
+            }
+        }
+
+        bool conflict = rowPtrs.Count >= 2;
+        if (activePtr <= 0 || activePtr > Tables.FtL.Count)
+            return new ChipFilterState("OFF", 0, 0, 0, conflict);
+
+        string mode = "LP";
+        byte cutoff = 0;
+        byte res = 0;
+        int idx = activePtr;
+        int guard = 0;
+        while (idx >= 1 && idx <= Tables.FtL.Count && guard++ < 8)
+        {
+            byte l = Tables.FtL[idx - 1];
+            byte r = idx <= Tables.FtR.Count ? Tables.FtR[idx - 1] : (byte)0;
+            if (l == Gt2Constants.TableEndJump) break;
+            if (l >= 0x80)
+            {
+                mode = Gt2Formatter.FormatFilterMode(l);
+                res = (byte)((r >> 4) & 0x0F);
+            }
+            else if (l == 0x00)
+            {
+                cutoff = r;
+                break;
+            }
+            idx++;
+        }
+
+        return new ChipFilterState(mode, cutoff, res, activePtr, conflict);
+    }
+
+    /// <summary>Counts rows where 2+ voices on the same SID chip simultaneously trigger different filter pointers.</summary>
+    public int CountChipFilterConflicts(int chipIdx)
+    {
+        int baseCh = chipIdx * 3;
+        if (chipIdx < 0 || baseCh >= ChannelRows.Length) return 0;
+        int conflicts = 0;
+        var ptrs = new HashSet<int>();
+        for (int r = 0; r < TotalRows; r++)
+        {
+            ptrs.Clear();
+            for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
+            {
+                var cell = ChannelRows[baseCh + v][r];
+                if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
+                    ptrs.Add(cell.Data);
+                else if (cell.Inst > 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    var ins = FindInstrument(cell.Inst);
+                    if (ins is { FtPtr: > 0 })
+                        ptrs.Add(ins.FtPtr);
+                }
+            }
+            if (ptrs.Count >= 2) conflicts++;
+        }
+        return conflicts;
     }
 
     /// <summary>Builds a complete snapshot from allocated channel rows, optimizing GT2 patterns &amp; orderlists.</summary>

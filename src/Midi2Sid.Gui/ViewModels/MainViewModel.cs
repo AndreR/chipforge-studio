@@ -51,6 +51,12 @@ public sealed partial class MainViewModel : ObservableObject
             Synth.Select(id);
             ActiveWorkspace = Workspace.Synth;
         };
+        Timeline.OpenPatternInTrackerRequested += (ch, entry) =>
+        {
+            Tracker.RefreshFromPreview();
+            Tracker.JumpToOrderEntry(ch, entry, seekPlayback: true, enterSinglePattern: true);
+            ActiveWorkspace = Workspace.Tracker;
+        };
         Log.ErrorLogged += _ => { if (AutoOpenConsoleOnError) ConsoleOpen = true; };
         Loc.Instance.PropertyChanged += (_, _) => RaiseLocalizedTexts();
 

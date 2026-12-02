@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.Controls;
 using Midi2Sid.Gui.ViewModels;
@@ -33,11 +35,16 @@ public partial class TrackerView : UserControl
             OrderMatrix.InvalidateVisual();
         };
 
-        TrackerGrid.CellClicked += (row, ch, subCol, doubleClickSeek) =>
+        TrackerGrid.CellClicked += (row, ch, subCol, doubleClickSeek, extendSel) =>
         {
             if (_vm is null) return;
-            _vm.Tracker.SelectCell(row, ch, subCol, seekIfRequested: doubleClickSeek);
+            _vm.Tracker.SelectCell(row, ch, subCol, seekIfRequested: doubleClickSeek, extendSelection: extendSel);
             EnsureRowVisible(row, centered: false);
+        };
+
+        TrackerGrid.CellContextMenuRequested += (_, _) =>
+        {
+            FxAssistantBtn.Flyout?.ShowAt(FxAssistantBtn);
         };
 
         TrackerGrid.EditModeToggleRequested += () =>
@@ -62,7 +69,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.ClearSubColumnRequested += () =>
         {
             if (_vm is null) return;
-            _vm.Tracker.EditClearCurrentSubColumn();
+            _vm.Tracker.ClearSelectionBlock();
             EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
         };
 
@@ -70,6 +77,19 @@ public partial class TrackerView : UserControl
         TrackerGrid.RedoRequested += () => _vm?.Tracker.Redo();
         TrackerGrid.ResetCellRequested += () => _vm?.Tracker.ResetSelectedCellOverride();
         TrackerGrid.OctaveStepRequested += delta => _vm?.Tracker.StepEditOctave(delta);
+        TrackerGrid.CopyRequested += () => _vm?.Tracker.CopySelection();
+        TrackerGrid.CutRequested += () => _vm?.Tracker.CutSelection();
+        TrackerGrid.PasteRequested += () => _vm?.Tracker.PasteAtCursor();
+        TrackerGrid.TransposeRequested += semi => _vm?.Tracker.TransposeSelection(semi);
+        TrackerGrid.InterpolateFxRequested += () => _vm?.Tracker.InterpolateFxInSelection();
+        TrackerGrid.InsertRowRequested += () => _vm?.Tracker.InsertRowOnCurrentVoice();
+        TrackerGrid.DeleteRowRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice();
+        TrackerGrid.ClearSelectionRequested += () => { _vm?.Tracker.ClearBlockSelection(); RefreshControls(); };
+        TrackerGrid.PlayFromCursorRequested += async () =>
+        {
+            if (_vm is not null)
+                await _vm.Tracker.PlayFromCursorAsync();
+        };
 
         TrackerGrid.RowSeekRequested += row =>
         {
@@ -127,6 +147,7 @@ public partial class TrackerView : UserControl
         {
             TrackerGrid.IsVoiceMutedProvider = ch => _vm.Tracker.IsVoiceMuted(ch);
             TrackerGrid.HasCellOverrideProvider = (ch, row) => _vm.Tracker.HasCellOverride(ch, row);
+            TrackerGrid.BookmarkLabelProvider = row => _vm.Tracker.GetBookmarkLabelAtRow(row);
             _vm.Tracker.VisualsChanged += RefreshControls;
             _vm.Preview.Tick += OnPreviewTick;
             RefreshControls();
@@ -160,9 +181,12 @@ public partial class TrackerView : UserControl
         TrackerGrid.HexRowNumbers = trk.HexRowNumbers;
         TrackerGrid.IsEditMode = trk.IsEditMode;
         TrackerGrid.EditOctave = trk.EditOctave;
+        TrackerGrid.ScalePitchMask = trk.CurrentScalePitchMask;
         TrackerGrid.SelectedSubColumn = trk.SelectedSubColumn;
         TrackerGrid.SelectedRow = trk.SelectedRow;
         TrackerGrid.SelectedChannel = trk.SelectedChannel;
+        TrackerGrid.SelectionAnchorRow = trk.SelectionAnchorRow;
+        TrackerGrid.SelectionAnchorChannel = trk.SelectionAnchorChannel;
         TrackerGrid.HoveredPatternId = trk.HoveredPatternId;
         TrackerGrid.SinglePatternStartRow = trk.FocusedPatternStartRow;
         TrackerGrid.SinglePatternLength = trk.FocusedPatternLength;
@@ -266,6 +290,222 @@ public partial class TrackerView : UserControl
     {
         if (_vm is not null)
             await _vm.Tracker.AddStandaloneBarsAsync(4);
+    }
+
+    private async void OnCycleMeterClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm?.Session.StandaloneSong is not { } s) return;
+        var (n, d) = (s.TsNum, s.TsDen) switch
+        {
+            (4, 4) => (3, 4),
+            (3, 4) => (6, 8),
+            _ => (4, 4),
+        };
+        await _vm.Tracker.SetStandaloneMeterAsync(n, d);
+    }
+
+    private async void OnImportSngClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null) return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "GoatTracker .sng öffnen",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("GoatTracker Song (.sng)") { Patterns = ["*.sng"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            try
+            {
+                await _vm.Tracker.ImportSngFileAsync(path);
+                TrackerGrid.Focus();
+            }
+            catch (Exception ex)
+            {
+                _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
+            }
+        }
+    }
+
+    private async void OnPlayFromCursorClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.Tracker.PlayFromCursorAsync();
+    }
+
+    private void OnFxPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not MenuItem { Tag: string hex } || hex.Length != 3) return;
+        if (byte.TryParse(hex[..1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte cmd) &&
+            byte.TryParse(hex[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte data))
+        {
+            _vm.Tracker.EditSetFx(cmd, data);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnInterpolateFxClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.InterpolateFxInSelection();
+        TrackerGrid.Focus();
+    }
+
+    private void OnCompHelperClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is MenuItem { Tag: string m } && int.TryParse(m, out int mode))
+        {
+            _vm.Tracker.ApplyCompositionHelper(mode);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnDuplicateOrderBlockClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.DuplicateCurrentOrderBlock();
+        TrackerGrid.Focus();
+    }
+
+    private void OnMoveOrderBlockUpClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.MoveCurrentOrderBlock(-1);
+        TrackerGrid.Focus();
+    }
+
+    private void OnMoveOrderBlockDownClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.MoveCurrentOrderBlock(+1);
+        TrackerGrid.Focus();
+    }
+
+    private void OnDeleteOrderBlockClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.DeleteCurrentOrderBlock();
+        TrackerGrid.Focus();
+    }
+
+    private void OnAuditionInstClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: int id })
+            _vm.Tracker.AuditionInstrumentById(id);
+        e.Handled = true;
+    }
+
+    private void OnGrooveHelperClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is MenuItem { Tag: string m } && int.TryParse(m, out int mode))
+        {
+            _vm.Tracker.ApplyGrooveHelper(mode);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnPackArpClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (!_vm.Tracker.PackSelectionToSingleVoiceArpeggio())
+            _vm.Log.Append("Hinweis: Bitte mindestens 2 verschiedene Noten (z. B. einen Akkord über V1–V3) markieren, um ein 1-Stimmen-Arpeggio zu erstellen.");
+        TrackerGrid.Focus();
+    }
+
+    private async void OnExportBankClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null) return;
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "SID-Instrumenten-Bank exportieren",
+            DefaultExtension = "m2s-bank.json",
+            SuggestedFileName = "sid_favorites.m2s-bank.json",
+            FileTypeChoices = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            _vm.Tracker.ExportInstrumentBank(path);
+            _vm.Log.Append($"Instrumenten-Bank gespeichert: {path}");
+        }
+    }
+
+    private async void OnImportBankClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null) return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "SID-Instrumenten-Bank importieren",
+            AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            int count = _vm.Tracker.ImportInstrumentBank(path);
+            _vm.Log.Append($"{count} Instrument(e) aus Bank importiert.");
+        }
+    }
+
+    private async void OnStreamU64Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        string msg = await _vm.Tracker.StreamCurrentToUltimate64Async();
+        _vm.Log.Append($"[U64] {msg}");
+    }
+
+    private async void OnExportMidiClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || !_vm.Tracker.HasSnapshot) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null) return;
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Song als Standard-MIDI (.mid) exportieren",
+            DefaultExtension = "mid",
+            SuggestedFileName = "sid_song.mid",
+            FileTypeChoices = [new FilePickerFileType("Standard MIDI (.mid)") { Patterns = ["*.mid"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            _vm.Tracker.ExportCurrentToMidi(path);
+            _vm.Log.Append($"MIDI exportiert: {path}");
+        }
+    }
+
+    private void OnAddBookmarkClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is MenuItem { Tag: string lbl })
+        {
+            _vm.Tracker.AddOrUpdateBookmarkAtCursor(lbl);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnRemoveBookmarkAtCursorClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+        {
+            _vm.Tracker.RemoveBookmarkAtRow(_vm.Tracker.SelectedRow);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnJumpBookmarkClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: int row })
+        {
+            _vm.Tracker.JumpToBookmark(row);
+            EnsureRowVisible(row, centered: true);
+            TrackerGrid.Focus();
+        }
     }
 
     private void OnInstrumentCardPressed(object? sender, PointerPressedEventArgs e)

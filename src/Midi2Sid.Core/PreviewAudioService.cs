@@ -566,21 +566,50 @@ public static unsafe class PreviewAudioService
             opts.SidModels?.Select(m => m.ToCliString()));
         string sidModelStr = chipModels[0];
 
-        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModelStr, ms);
-        var instruments = built.Instruments;
-        var tables = built.Tables;
-        int totalRows = spec.TotalRows;
-        double secPerRow = spec.SecPerRow;
-        int barRows = spec.BarRows;
+        List<InstrumentDef> instruments;
+        SongTables tables;
+        int totalRows;
+        double secPerRow;
+        int barRows;
         int beatRows = Math.Clamp(spec.RowsPerBeat, 2, 8);
+        TrackerRow[][] chRows;
 
-        var chRows = new TrackerRow[totalVoices][];
-        for (int ch = 0; ch < totalVoices; ch++)
+        if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
         {
-            var col = new TrackerRow[totalRows];
-            for (int r = 0; r < totalRows; r++)
-                col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
-            chRows[ch] = col;
+            var sng = SngReader.ReadFile(spec.ImportedSngPath);
+            numSids = Math.Clamp(sng.NumSids, 1, 3);
+            totalVoices = numSids * 3;
+            instruments = sng.Instruments;
+            tables = sng.Tables;
+            totalRows = Math.Max(sng.TotalRows, spec.TotalRows);
+            secPerRow = sng.SecPerRow;
+            barRows = sng.BarRows;
+            chRows = new TrackerRow[totalVoices][];
+            for (int ch = 0; ch < totalVoices; ch++)
+            {
+                var col = new TrackerRow[totalRows];
+                var src = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
+                for (int r = 0; r < totalRows; r++)
+                    col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                chRows[ch] = col;
+            }
+        }
+        else
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModelStr, ms);
+            instruments = built.Instruments;
+            tables = built.Tables;
+            totalRows = spec.TotalRows;
+            secPerRow = spec.SecPerRow;
+            barRows = spec.BarRows;
+            chRows = new TrackerRow[totalVoices][];
+            for (int ch = 0; ch < totalVoices; ch++)
+            {
+                var col = new TrackerRow[totalRows];
+                for (int r = 0; r < totalRows; r++)
+                    col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                chRows[ch] = col;
+            }
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 

@@ -72,8 +72,8 @@ public sealed partial class PreviewController : ObservableObject
             if (!_previewDirty || !_session.HasActiveSong || IsRendering)
                 return;
             var st = PreviewAudioService.GetStatus();
-            if (st.IsPlaying && IsSidPreview && PlayingTrackIndex is null)
-                await RenderAndLoadAsync(st.CurrentSec, autoPlay: true);
+            if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode))
+                await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
         };
         RebuildChannels();
     }
@@ -81,7 +81,7 @@ public sealed partial class PreviewController : ObservableObject
     private void OnSessionOptionsChanged()
     {
         _previewDirty = true;
-        if (IsSidPreview && PreviewAudioService.GetStatus().IsPlaying && PlayingTrackIndex is null)
+        if (IsSidPreview && PlayingTrackIndex is null && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
         {
             _reRenderTimer.Stop();
             _reRenderTimer.Start();

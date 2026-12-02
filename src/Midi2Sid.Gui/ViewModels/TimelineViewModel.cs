@@ -42,8 +42,11 @@ public sealed partial class TimelineViewModel : ObservableObject
     public PreviewTimelineMeta Meta { get; private set; } = new(8, 1, 8, 16.0, 2.0, 4, 4);
 
     public event Action? DataChanged;
+    public event Action<int, TrackerOrderEntry>? OpenPatternInTrackerRequested;
 
     [ObservableProperty] private PlaylistSelection? _selection;
+    [ObservableProperty] private bool _showGt2Patterns;
+    [ObservableProperty] private bool _isPianoRollEditMode;
     [ObservableProperty] private bool _showPianoRoll = true;
     [ObservableProperty] private bool _pianoRollMaximized;
     [ObservableProperty] private bool _showGhostNotes = true;
@@ -184,6 +187,32 @@ public sealed partial class TimelineViewModel : ObservableObject
         var lanes = new List<PlaylistLaneInfo>();
         var laneKeys = new List<LaneKey>();
         var laneTemplates = new List<StropheAccompanimentSlot?>();
+
+        if (ShowGt2Patterns && PreviewAudioService.LastTrackerSnapshot is { } snap)
+        {
+            for (int ch = 0; ch < snap.TotalVoices; ch++)
+            {
+                int chip = (ch / 3) + 1;
+                int vInChip = (ch % 3) + 1;
+                var col = Catalog.TraceColor(ch);
+                lanes.Add(new PlaylistLaneInfo(
+                    ch,
+                    $"SID {chip} · V{vInChip}",
+                    $"V{ch + 1}",
+                    new SolidColorBrush(col),
+                    col,
+                    IsLead: ch == 0,
+                    SourceTrackIndex: null,
+                    VoiceHint: ch));
+                laneKeys.Add(new LaneKey(ch == 0, null, $"v{ch}", 0));
+                laneTemplates.Add(null);
+            }
+            Lanes = lanes;
+            _laneKeys = laneKeys;
+            _laneTemplates = laneTemplates;
+            DataChanged?.Invoke();
+            return;
+        }
 
         if (_session.StrophePlan.Count > 0)
         {
@@ -337,8 +366,164 @@ public sealed partial class TimelineViewModel : ObservableObject
         return created;
     }
 
+    partial void OnShowGt2PatternsChanged(bool value) => Rebuild();
+    partial void OnIsPianoRollEditModeChanged(bool value) => DataChanged?.Invoke();
+
+    public void DrawNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
+    {
+        var snap = PreviewAudioService.LastTrackerSnapshot;
+        if (snap is null || snap.TotalRows <= 0) return;
+        int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
+        int row = snap.RowForTime(timeSec);
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (midiPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+
+        byte instId = 1;
+        var col = snap.ChannelRows[ch];
+        for (int r = row; r >= 0; r--)
+            if (col[r].Inst > 0) { instId = col[r].Inst; break; }
+
+        var existing = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
+        if (existing is null)
+        {
+            existing = new TrackerCellOverride { Channel = ch, Row = row };
+            _session.TrackerOverrides.Add(existing);
+        }
+        existing.Note = gt2Note;
+        existing.Inst = instId;
+
+        if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
+            PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
+
+        _session.NotifyTrackerOverridesChanged();
+        if (_session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
+    public void DeleteNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
+    {
+        var snap = PreviewAudioService.LastTrackerSnapshot;
+        if (snap is null || snap.TotalRows <= 0) return;
+        int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
+        int row = snap.RowForTime(timeSec);
+
+        var existing = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
+        if (existing is null)
+        {
+            existing = new TrackerCellOverride { Channel = ch, Row = row };
+            _session.TrackerOverrides.Add(existing);
+        }
+        existing.Note = Gt2Constants.NoteRest;
+        existing.Inst = 0;
+
+        _session.NotifyTrackerOverridesChanged();
+        if (_session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
+    public void ResizeNoteInPianoRoll(int voiceIdx, double startSec, double newEndSec)
+    {
+        var snap = PreviewAudioService.LastTrackerSnapshot;
+        if (snap is null || snap.TotalRows <= 0) return;
+        int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
+        int startRow = snap.RowForTime(startSec);
+        int endRow = Math.Clamp(snap.RowForTime(newEndSec), startRow + 1, snap.TotalRows - 1);
+
+        // Clear any intermediate gate-offs between startRow+1 and endRow-1
+        var col = snap.ChannelRows[ch];
+        for (int r = startRow + 1; r < endRow; r++)
+        {
+            if (col[r].Note == Gt2Constants.NoteKeyOff)
+            {
+                var clr = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == r);
+                if (clr is null)
+                {
+                    clr = new TrackerCellOverride { Channel = ch, Row = r };
+                    _session.TrackerOverrides.Add(clr);
+                }
+                clr.Note = Gt2Constants.NoteRest;
+            }
+        }
+
+        // Place Gate-Off (===) at endRow if no new note starts there
+        if (col[endRow].Note == Gt2Constants.NoteRest || col[endRow].Note == Gt2Constants.NoteKeyOff)
+        {
+            var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == endRow);
+            if (ov is null)
+            {
+                ov = new TrackerCellOverride { Channel = ch, Row = endRow };
+                _session.TrackerOverrides.Add(ov);
+            }
+            ov.Note = Gt2Constants.NoteKeyOff;
+            ov.Inst = 0;
+        }
+
+        _session.NotifyTrackerOverridesChanged();
+        if (_session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
+    public void MoveNotePitchInPianoRoll(int voiceIdx, double startSec, int oldPitch, int newPitch)
+    {
+        var snap = PreviewAudioService.LastTrackerSnapshot;
+        if (snap is null || snap.TotalRows <= 0) return;
+        int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
+        int row = snap.RowForTime(startSec);
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (newPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+
+        var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
+        if (ov is null)
+        {
+            ov = new TrackerCellOverride { Channel = ch, Row = row };
+            _session.TrackerOverrides.Add(ov);
+        }
+        ov.Note = gt2Note;
+
+        byte instId = snap.ChannelRows[ch][row].Inst;
+        if (instId == 0) instId = 1;
+        if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
+            PreviewAudioService.AuditionSidInstrument(ins, newPitch, _session.Is6581, _session.Multispeed, 0.22f);
+
+        _session.NotifyTrackerOverridesChanged();
+        if (_session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
+    public bool TryOpenGt2PatternInTracker(PlaylistSelection sel)
+    {
+        if (!ShowGt2Patterns || PreviewAudioService.LastTrackerSnapshot is not { } snap)
+            return false;
+        int ch = Math.Clamp(sel.LaneIndex, 0, snap.TotalVoices - 1);
+        int globalBar0 = sel.StropheIndex * Meta.BarsPerStrophe + (sel.StartBar - 1);
+        int row = Math.Clamp(globalBar0 * snap.BarRows, 0, Math.Max(0, snap.TotalRows - 1));
+        var entry = snap.FindOrderEntryAtRow(ch, row);
+        if (entry is null) return false;
+        OpenPatternInTrackerRequested?.Invoke(ch, entry);
+        return true;
+    }
+
     public PlaylistCellState GetCellState(int laneIdx, int stropheIdx, int bar1Based)
     {
+        if (ShowGt2Patterns && PreviewAudioService.LastTrackerSnapshot is { } snap)
+        {
+            if (laneIdx < 0 || laneIdx >= snap.TotalVoices)
+                return new PlaylistCellState(false, false, null);
+            int globalBar0 = stropheIdx * Meta.BarsPerStrophe + (bar1Based - 1);
+            int row = Math.Clamp(globalBar0 * snap.BarRows, 0, Math.Max(0, snap.TotalRows - 1));
+            var ordEntry = snap.FindOrderEntryAtRow(laneIdx, row);
+            if (ordEntry is null)
+                return new PlaylistCellState(false, false, null);
+            bool hasNotes = false;
+            var col = snap.ChannelRows[laneIdx];
+            int endR = Math.Min(snap.TotalRows, row + snap.BarRows);
+            for (int r = row; r < endR; r++)
+                if (col[r].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) { hasNotes = true; break; }
+            bool isPatStart = ordEntry.StartRow >= row && ordEntry.StartRow < endR;
+            string tag = ordEntry.Transpose != 0
+                ? $"P{ordEntry.PatternId:X2}{Gt2Formatter.FormatTranspose(ordEntry.Transpose)}"
+                : (ordEntry.RepeatCount > 1 ? $"P{ordEntry.PatternId:X2}×{ordEntry.RepeatCount}" : $"P{ordEntry.PatternId:X2}");
+            return new PlaylistCellState(hasNotes, isPatStart, tag);
+        }
+
         if (stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count)
             return new PlaylistCellState(false, false, null);
         var entry = _session.StrophePlan[stropheIdx];

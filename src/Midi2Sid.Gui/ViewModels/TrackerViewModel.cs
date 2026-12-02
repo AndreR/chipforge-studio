@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia.Media;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.Services;
@@ -53,6 +56,7 @@ public sealed partial class TrackerViewModel : ObservableObject
 {
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;
+    private readonly MidiInputService _midiIn = new();
 
     public TrackerViewModel(ProjectSession session, PreviewController preview)
     {
@@ -60,6 +64,8 @@ public sealed partial class TrackerViewModel : ObservableObject
         _preview = preview;
         _session.MidiLoaded += OnDataInvalidated;
         _preview.SidInstrumentsRefreshed += RefreshFromPreview;
+        _midiIn.NoteOn += (pitch, _) => Dispatcher.UIThread.Post(() => HandleMidiKeyboardNoteOn(pitch));
+        RefreshMidiInputDevices();
         RefreshFromPreview();
     }
 
@@ -75,6 +81,7 @@ public sealed partial class TrackerViewModel : ObservableObject
     public PreviewTrackerSnapshot? Snapshot { get; private set; }
 
     public ObservableCollection<TrackerInstrumentCard> Instruments { get; } = [];
+    public ObservableCollection<TrackerBookmark> Bookmarks { get; } = [];
     public ObservableCollection<TrackerTableRow> WaveTableRows { get; } = [];
     public ObservableCollection<TrackerTableRow> PulseTableRows { get; } = [];
     public ObservableCollection<TrackerTableRow> FilterTableRows { get; } = [];
@@ -109,23 +116,126 @@ public sealed partial class TrackerViewModel : ObservableObject
 
     [ObservableProperty] private int _selectedRow;
     [ObservableProperty] private int _selectedChannel;
+    [ObservableProperty] private int _selectionAnchorRow = -1;
+    [ObservableProperty] private int _selectionAnchorChannel = -1;
     [ObservableProperty] private TrackerSubColumn _selectedSubColumn = TrackerSubColumn.Note;
     [ObservableProperty] private bool _isEditMode;
     [ObservableProperty] private int _editOctave = 4;
     [ObservableProperty] private int _editStep = 1;
+    [ObservableProperty] private int _scaleIndex; // 0 = Off, 1.. = named scales
+    [ObservableProperty] private int _midiInDeviceIndex; // 0 = Off, 1.. = WinMM device index + 1
     [ObservableProperty] private int _overrideCount;
+    [ObservableProperty] private bool _bypassEdits;
+
+    public ObservableCollection<string> MidiInDevices { get; } = ["MIDI-In: Aus"];
+
+    public void RefreshMidiInputDevices()
+    {
+        MidiInDevices.Clear();
+        MidiInDevices.Add("MIDI-In: Aus");
+        foreach (var dev in MidiInputService.ListDeviceNames())
+            MidiInDevices.Add($"MIDI: {dev}");
+        if (MidiInDeviceIndex >= MidiInDevices.Count)
+            MidiInDeviceIndex = 0;
+    }
+
+    partial void OnMidiInDeviceIndexChanged(int value)
+    {
+        if (value <= 0)
+            _midiIn.Close();
+        else
+            _midiIn.Open(value - 1);
+    }
+
+    private void HandleMidiKeyboardNoteOn(int midiPitch)
+    {
+        if (Snapshot is not { } snap) return;
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (midiPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+
+        if (IsEditMode)
+        {
+            if (_preview.IsPlaying)
+            {
+                // Real-time quantized recording onto current playhead row
+                int liveRow = snap.RowForTime(_preview.PositionSec);
+                SelectedRow = liveRow;
+                PushUndoState();
+                var ov = GetOrCreateOverride(SelectedChannel, liveRow);
+                ov.Note = gt2Note;
+                ov.Inst = (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
+                CommitLiveEdit(advanceRow: false);
+            }
+            else
+            {
+                // Step-recording with automatic EditStep advance & SID audition
+                EditSetNote(gt2Note, applyCurrentInst: true);
+            }
+        }
+        else if (!_preview.IsPlaying)
+        {
+            int instId = FocusedInstrumentId > 0 ? FocusedInstrumentId : 1;
+            if (snap.FindInstrument(instId) is { } ins)
+                PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.25f);
+        }
+    }
     [ObservableProperty] private bool _canUndo;
     [ObservableProperty] private bool _canRedo;
+    [ObservableProperty] private bool _hasClipboard;
     [ObservableProperty] private int _hoveredPatternId = -1;
 
     private readonly Stack<List<TrackerCellOverride>> _undoStack = new();
     private readonly Stack<List<TrackerCellOverride>> _redoStack = new();
     private readonly HashSet<(int Ch, int Row)> _overrideLookup = [];
+    private TrackerRow[,]? _clipboard;
+
+    public bool HasBlockSelection => SelectionAnchorRow >= 0 && SelectionAnchorChannel >= 0
+        && (SelectionAnchorRow != SelectedRow || SelectionAnchorChannel != SelectedChannel);
+
+    public (int MinRow, int MaxRow, int MinCh, int MaxCh) GetEffectiveSelectionRange()
+    {
+        if (SelectionAnchorRow < 0 || SelectionAnchorChannel < 0)
+            return (SelectedRow, SelectedRow, SelectedChannel, SelectedChannel);
+        return (
+            Math.Min(SelectionAnchorRow, SelectedRow),
+            Math.Max(SelectionAnchorRow, SelectedRow),
+            Math.Min(SelectionAnchorChannel, SelectedChannel),
+            Math.Max(SelectionAnchorChannel, SelectedChannel));
+    }
 
     public bool HasOverrides => OverrideCount > 0;
     public string OverrideBadgeText => OverrideCount == 1 ? "1 Edit" : $"{OverrideCount} Edits";
     public IReadOnlyList<int> OctaveChoices => [1, 2, 3, 4, 5, 6];
     public IReadOnlyList<int> StepChoices => [0, 1, 2, 4, 8];
+
+    private static readonly (string Name, int Root, int[] Intervals)[] ScaleDefs =
+    [
+        ("Skala: Aus", 0, []),
+        ("C-Dur", 0, [0, 2, 4, 5, 7, 9, 11]),
+        ("A-Moll", 9, [0, 2, 3, 5, 7, 8, 10]),
+        ("D-Dorisch", 2, [0, 2, 3, 5, 7, 9, 10]),
+        ("G-Mixolydisch", 7, [0, 2, 4, 5, 7, 9, 10]),
+        ("E-Phrygisch", 4, [0, 1, 3, 5, 7, 8, 10]),
+        ("D-Moll", 2, [0, 2, 3, 5, 7, 8, 10]),
+        ("G-Dur", 7, [0, 2, 4, 5, 7, 9, 11]),
+        ("F-Dur", 5, [0, 2, 4, 5, 7, 9, 11]),
+    ];
+
+    public IReadOnlyList<string> ScaleNames => ScaleDefs.Select(s => s.Name).ToList();
+
+    public int CurrentScalePitchMask
+    {
+        get
+        {
+            if (ScaleIndex <= 0 || ScaleIndex >= ScaleDefs.Length) return 0;
+            var (_, root, ivs) = ScaleDefs[ScaleIndex];
+            int mask = 0;
+            foreach (int iv in ivs)
+                mask |= 1 << ((root + iv) % 12);
+            return mask;
+        }
+    }
+
+    partial void OnScaleIndexChanged(int value) => VisualsChanged?.Invoke();
 
     partial void OnIsEditModeChanged(bool value) => VisualsChanged?.Invoke();
     partial void OnSelectedSubColumnChanged(TrackerSubColumn value) => VisualsChanged?.Invoke();
@@ -133,6 +243,73 @@ public sealed partial class TrackerViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(HasOverrides));
         OnPropertyChanged(nameof(OverrideBadgeText));
+    }
+
+    partial void OnBypassEditsChanged(bool value)
+    {
+        _session.BypassTrackerEdits = value;
+        _session.NotifyTrackerOverridesChanged();
+        if (_session.HasActiveSong && !_preview.IsRendering)
+            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        VisualsChanged?.Invoke();
+    }
+
+    public bool HasBookmarks => Bookmarks.Count > 0;
+
+    public void AddOrUpdateBookmarkAtCursor(string label)
+    {
+        if (Snapshot is null) return;
+        int row = Math.Clamp(SelectedRow, 0, Math.Max(0, Snapshot.TotalRows - 1));
+        var existing = _session.TrackerBookmarks.FirstOrDefault(b => b.Row == row);
+        if (existing is not null)
+            existing.Label = label;
+        else
+            _session.TrackerBookmarks.Add(new TrackerBookmark { Row = row, Label = label });
+        _session.TrackerBookmarks.Sort((a, b) => a.Row.CompareTo(b.Row));
+        SyncBookmarksCollection();
+        VisualsChanged?.Invoke();
+    }
+
+    public void RemoveBookmarkAtRow(int row)
+    {
+        int removed = _session.TrackerBookmarks.RemoveAll(b => b.Row == row);
+        if (removed > 0)
+        {
+            SyncBookmarksCollection();
+            VisualsChanged?.Invoke();
+        }
+    }
+
+    public void JumpToBookmark(int row)
+    {
+        if (Snapshot is null) return;
+        SelectedRow = Math.Clamp(row, 0, Math.Max(0, Snapshot.TotalRows - 1));
+        UpdateCellSummary();
+        _preview.Seek(Snapshot.TimeForRow(SelectedRow));
+        VisualsChanged?.Invoke();
+    }
+
+    public string? GetBookmarkLabelAtRow(int row)
+    {
+        for (int i = 0; i < _session.TrackerBookmarks.Count; i++)
+            if (_session.TrackerBookmarks[i].Row == row)
+                return _session.TrackerBookmarks[i].Label;
+        return null;
+    }
+
+    private void SyncBookmarksCollection()
+    {
+        Bookmarks.Clear();
+        foreach (var b in _session.TrackerBookmarks.OrderBy(x => x.Row))
+            Bookmarks.Add(b);
+        OnPropertyChanged(nameof(HasBookmarks));
+    }
+
+    public void ExportCurrentToMidi(string path)
+    {
+        if (Snapshot is not { } snap) return;
+        string title = string.IsNullOrWhiteSpace(_session.SongTitle) ? "SID Song" : _session.SongTitle;
+        MidiExporter.ExportToFile(snap, path, title);
     }
     [ObservableProperty] private int _focusedPatternStartRow;
     [ObservableProperty] private int _focusedPatternLength = 16;
@@ -257,6 +434,7 @@ public sealed partial class TrackerViewModel : ObservableObject
 
             RebuildInstrumentCards();
             RebuildOverrideLookup();
+            SyncBookmarksCollection();
             UpdateBudgetMetrics(snap);
 
             SelectedRow = Math.Clamp(SelectedRow, 0, Math.Max(0, snap.TotalRows - 1));
@@ -331,6 +509,43 @@ public sealed partial class TrackerViewModel : ObservableObject
         if (!_preview.IsRendering)
             await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
         RefreshFromPreview();
+    }
+
+    public string StandaloneMeterText => _session.StandaloneSong is { } s ? $"{s.TsNum}/{s.TsDen}" : "4/4";
+
+    public async Task SetStandaloneMeterAsync(int tsNum, int tsDen)
+    {
+        if (_session.StandaloneSong is not { } s) return;
+        _session.UpdateStandaloneSong(tsNum: tsNum, tsDen: tsDen);
+        OnPropertyChanged(nameof(StandaloneMeterText));
+        if (!_preview.IsRendering)
+            await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+        RefreshFromPreview();
+    }
+
+    public async Task ImportSngFileAsync(string sngPath)
+    {
+        _undoStack.Clear();
+        _redoStack.Clear();
+        UpdateUndoFlags();
+        ClearBlockSelection();
+        _session.LoadSngFile(sngPath);
+        ShowAllInstruments = false;
+        if (!_preview.IsSidPreview)
+            await _preview.SetSourceAsync(true, triggerRender: false);
+        await _preview.RenderAndLoadAsync(0.0, autoPlay: false);
+        RefreshFromPreview();
+        OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
+    }
+
+    public async Task PlayFromCursorAsync()
+    {
+        if (Snapshot is not { } snap) return;
+        double startSec = snap.TimeForRow(SelectedRow);
+        if (!_preview.IsSidPreview)
+            await _preview.SetSourceAsync(true, triggerRender: false);
+        await _preview.RenderAndLoadAsync(startSec, autoPlay: true);
     }
 
     public void SelectCell(int row, int channel, bool seekIfRequested = false)
@@ -565,10 +780,630 @@ public sealed partial class TrackerViewModel : ObservableObject
 
     public bool HasCellOverride(int ch, int row) => _overrideLookup.Contains((ch, row));
 
-    public void SelectCell(int row, int channel, TrackerSubColumn subCol, bool seekIfRequested = false)
+    public void SelectCell(int row, int channel, TrackerSubColumn subCol, bool seekIfRequested = false, bool extendSelection = false)
     {
+        if (extendSelection)
+        {
+            if (SelectionAnchorRow < 0 || SelectionAnchorChannel < 0)
+            {
+                SelectionAnchorRow = SelectedRow;
+                SelectionAnchorChannel = SelectedChannel;
+            }
+        }
+        else
+        {
+            ClearBlockSelection();
+        }
         SelectedSubColumn = subCol;
         SelectCell(row, channel, seekIfRequested);
+    }
+
+    public void ClearBlockSelection()
+    {
+        SelectionAnchorRow = -1;
+        SelectionAnchorChannel = -1;
+    }
+
+    public void EditSetFx(byte cmd, byte data)
+    {
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
+            return;
+
+        PushUndoState();
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            for (int r = r0; r <= r1; r++)
+            {
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Cmd = cmd;
+                ov.Data = data;
+            }
+        }
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void CopySelection()
+    {
+        if (Snapshot is not { } snap) return;
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        r0 = Math.Clamp(r0, 0, snap.TotalRows - 1);
+        r1 = Math.Clamp(r1, r0, snap.TotalRows - 1);
+        c0 = Math.Clamp(c0, 0, snap.TotalVoices - 1);
+        c1 = Math.Clamp(c1, c0, snap.TotalVoices - 1);
+
+        int rows = r1 - r0 + 1;
+        int cols = c1 - c0 + 1;
+        _clipboard = new TrackerRow[cols, rows];
+        for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
+                _clipboard[c, r] = snap.ChannelRows[c0 + c][r0 + r];
+        HasClipboard = true;
+    }
+
+    public void CutSelection()
+    {
+        CopySelection();
+        ClearSelectionBlock();
+    }
+
+    public void PasteAtCursor()
+    {
+        if (_clipboard is null || Snapshot is not { } snap) return;
+        int cols = _clipboard.GetLength(0);
+        int rows = _clipboard.GetLength(1);
+        PushUndoState();
+
+        for (int c = 0; c < cols; c++)
+        {
+            int dstCh = SelectedChannel + c;
+            if (dstCh < 0 || dstCh >= snap.TotalVoices) continue;
+            for (int r = 0; r < rows; r++)
+            {
+                int dstR = SelectedRow + r;
+                if (dstR < 0 || dstR >= snap.TotalRows) continue;
+                var src = _clipboard[c, r];
+                var ov = GetOrCreateOverride(dstCh, dstR);
+                ov.Note = src.Note;
+                ov.Inst = src.Inst;
+                ov.Cmd = src.Cmd;
+                ov.Data = src.Data;
+            }
+        }
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void ClearSelectionBlock()
+    {
+        if (Snapshot is not { } snap) return;
+        if (!HasBlockSelection)
+        {
+            EditClearCurrentSubColumn();
+            return;
+        }
+
+        PushUndoState();
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            if (ch < 0 || ch >= snap.TotalVoices) continue;
+            for (int r = r0; r <= r1; r++)
+            {
+                if (r < 0 || r >= snap.TotalRows) continue;
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Note = Gt2Constants.NoteRest;
+                ov.Inst = 0;
+                ov.Cmd = 0;
+                ov.Data = 0;
+            }
+        }
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void TransposeSelection(int semitones)
+    {
+        if (semitones == 0 || Snapshot is not { } snap) return;
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        bool changed = false;
+        PushUndoState();
+
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            if (ch < 0 || ch >= snap.TotalVoices) continue;
+            for (int r = r0; r <= r1; r++)
+            {
+                if (r < 0 || r >= snap.TotalRows) continue;
+                var cur = snap.ChannelRows[ch][r];
+                if (cur.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    byte next = (byte)Math.Clamp(cur.Note + semitones, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+                    if (next != cur.Note)
+                    {
+                        var ov = GetOrCreateOverride(ch, r);
+                        ov.Note = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if (changed)
+            CommitLiveEdit(advanceRow: false);
+        else if (_undoStack.Count > 0)
+        {
+            _undoStack.Pop();
+            UpdateUndoFlags();
+        }
+    }
+
+    public void InterpolateFxInSelection()
+    {
+        if (Snapshot is not { } snap) return;
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        if (r1 - r0 < 2) return;
+
+        PushUndoState();
+        bool any = false;
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            if (ch < 0 || ch >= snap.TotalVoices) continue;
+            var startCell = snap.ChannelRows[ch][r0];
+            var endCell = snap.ChannelRows[ch][r1];
+            byte cmd = startCell.Cmd != 0 ? startCell.Cmd : endCell.Cmd;
+            if (cmd == 0) continue;
+
+            double v0 = startCell.Data;
+            double v1 = endCell.Data;
+            int span = r1 - r0;
+            for (int r = r0; r <= r1; r++)
+            {
+                double t = (r - r0) / (double)span;
+                byte val = (byte)Math.Clamp((int)Math.Round(v0 + (v1 - v0) * t), 0, 255);
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Cmd = cmd;
+                ov.Data = val;
+                any = true;
+            }
+        }
+
+        if (any)
+            CommitLiveEdit(advanceRow: false);
+        else if (_undoStack.Count > 0)
+        {
+            _undoStack.Pop();
+            UpdateUndoFlags();
+        }
+    }
+
+    public void InsertRowOnCurrentVoice()
+    {
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices) return;
+        int ch = SelectedChannel;
+        int startR = Math.Clamp(SelectedRow, 0, snap.TotalRows - 1);
+        var col = snap.ChannelRows[ch];
+
+        PushUndoState();
+        for (int r = snap.TotalRows - 1; r > startR; r--)
+        {
+            var prev = col[r - 1];
+            var ov = GetOrCreateOverride(ch, r);
+            ov.Note = prev.Note;
+            ov.Inst = prev.Inst;
+            ov.Cmd = prev.Cmd;
+            ov.Data = prev.Data;
+        }
+        var blank = GetOrCreateOverride(ch, startR);
+        blank.Note = Gt2Constants.NoteRest;
+        blank.Inst = 0;
+        blank.Cmd = 0;
+        blank.Data = 0;
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void DeleteRowOnCurrentVoice()
+    {
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices) return;
+        int ch = SelectedChannel;
+        int startR = Math.Clamp(SelectedRow, 0, snap.TotalRows - 1);
+        var col = snap.ChannelRows[ch];
+
+        PushUndoState();
+        for (int r = startR; r < snap.TotalRows - 1; r++)
+        {
+            var next = col[r + 1];
+            var ov = GetOrCreateOverride(ch, r);
+            ov.Note = next.Note;
+            ov.Inst = next.Inst;
+            ov.Cmd = next.Cmd;
+            ov.Data = next.Data;
+        }
+        var tail = GetOrCreateOverride(ch, snap.TotalRows - 1);
+        tail.Note = Gt2Constants.NoteRest;
+        tail.Inst = 0;
+        tail.Cmd = 0;
+        tail.Data = 0;
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    // ───────────────────────────── Scale & Chord Composition Helpers ─────────────────────────────
+
+    /// <summary>
+    /// Harmonizes all notes in the current selection (or cursor row) onto the sibling voices of the same SID chip.
+    /// mode: 0 = Diatonic Triad (V+1, V+2), 1 = Medieval Fifth Bordun (+7 st on next voice), 2 = Octave Bass (-12 st on V3 of chip).
+    /// </summary>
+    public void ApplyCompositionHelper(int mode)
+    {
+        if (Snapshot is not { } snap) return;
+        var (r0, r1, c0, _) = GetEffectiveSelectionRange();
+        int srcCh = Math.Clamp(c0, 0, snap.TotalVoices - 1);
+        int chipBase = (srcCh / 3) * 3;
+        int sibling1 = chipBase + ((srcCh - chipBase + 1) % 3);
+        int sibling2 = chipBase + ((srcCh - chipBase + 2) % 3);
+        int bassVoice = chipBase + 2;
+
+        PushUndoState();
+        bool any = false;
+        int mask = CurrentScalePitchMask;
+
+        for (int r = r0; r <= r1; r++)
+        {
+            if (r < 0 || r >= snap.TotalRows) continue;
+            var src = snap.ChannelRows[srcCh][r];
+            if (src.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax) continue;
+
+            byte inst = src.Inst > 0 ? src.Inst : (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
+
+            if (mode == 0) // Triad across the 3 voices of this SID chip
+            {
+                int third = FindDiatonicStep(src.Note, 2, mask, fallbackSemitones: 4);
+                int fifth = FindDiatonicStep(src.Note, 4, mask, fallbackSemitones: 7);
+                var ov1 = GetOrCreateOverride(sibling1, r);
+                ov1.Note = (byte)Math.Clamp(third, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+                ov1.Inst = inst;
+                var ov2 = GetOrCreateOverride(sibling2, r);
+                ov2.Note = (byte)Math.Clamp(fifth, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+                ov2.Inst = inst;
+                any = true;
+            }
+            else if (mode == 1) // Fifth / Bordun (+7 st) on sibling voice
+            {
+                var ov1 = GetOrCreateOverride(sibling1, r);
+                ov1.Note = (byte)Math.Clamp(src.Note + 7, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+                ov1.Inst = inst;
+                any = true;
+            }
+            else if (mode == 2) // Octave Bass (-12 st) on V3 of chip
+            {
+                int targetCh = srcCh == bassVoice ? sibling1 : bassVoice;
+                var ovB = GetOrCreateOverride(targetCh, r);
+                ovB.Note = (byte)Math.Clamp(src.Note - 12, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+                ovB.Inst = inst;
+                any = true;
+            }
+        }
+
+        if (any)
+            CommitLiveEdit(advanceRow: false);
+        else if (_undoStack.Count > 0)
+        {
+            _undoStack.Pop();
+            UpdateUndoFlags();
+        }
+    }
+
+    public void AuditionInstrumentById(int instId)
+    {
+        if (Snapshot?.FindInstrument(instId) is { } ins)
+            PreviewAudioService.AuditionSidInstrument(ins, 60, _session.Is6581, _session.Multispeed, 0.35f);
+    }
+
+    /// <summary>
+    /// Applies groove/expression helpers to the selected range:
+    /// 0 = Beat Dynamics Humanize (SR accent on beat 1/3, softer offbeats),
+    /// 1 = Legato Chain (300 Tone-Porta on consecutive notes),
+    /// 2 = Swing Funk-Tempo (E01 on start row).
+    /// </summary>
+    public void ApplyGrooveHelper(int mode)
+    {
+        if (Snapshot is not { } snap) return;
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        int barRows = Math.Max(4, snap.BarRows);
+        int beatRows = Math.Max(1, snap.BeatRows);
+
+        PushUndoState();
+        bool any = false;
+
+        if (mode == 2) // Swing Funk-Tempo
+        {
+            var ov = GetOrCreateOverride(c0, r0);
+            ov.Cmd = Gt2Constants.CmdFunkTempo;
+            ov.Data = 0x01;
+            any = true;
+        }
+        else
+        {
+            for (int ch = c0; ch <= c1; ch++)
+            {
+                if (ch < 0 || ch >= snap.TotalVoices) continue;
+                bool seenFirstNote = false;
+                for (int r = r0; r <= r1; r++)
+                {
+                    if (r < 0 || r >= snap.TotalRows) continue;
+                    var cur = snap.ChannelRows[ch][r];
+                    if (cur.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+                    {
+                        if (cur.Note == Gt2Constants.NoteKeyOff) seenFirstNote = false;
+                        continue;
+                    }
+
+                    if (mode == 0) // Beat dynamics accentuation via CmdSetSr (6xy)
+                    {
+                        int inBar = r % barRows;
+                        byte srData = inBar == 0 ? (byte)0xE6
+                            : (inBar == barRows / 2 ? (byte)0xC6
+                            : ((inBar % beatRows) == 0 ? (byte)0xA6 : (byte)0x76));
+                        var ov = GetOrCreateOverride(ch, r);
+                        ov.Cmd = Gt2Constants.CmdSetSr;
+                        ov.Data = srData;
+                        any = true;
+                    }
+                    else if (mode == 1) // Legato chain (300)
+                    {
+                        if (seenFirstNote)
+                        {
+                            var ov = GetOrCreateOverride(ch, r);
+                            ov.Cmd = Gt2Constants.CmdTonePorta;
+                            ov.Data = 0x00;
+                            any = true;
+                        }
+                        seenFirstNote = true;
+                    }
+                }
+            }
+        }
+
+        if (any)
+            CommitLiveEdit(advanceRow: false);
+        else if (_undoStack.Count > 0)
+        {
+            _undoStack.Pop();
+            UpdateUndoFlags();
+        }
+    }
+
+    /// <summary>
+    /// Packs a multi-voice chord on the selected row (or selected block) into a classic C64
+    /// 1-voice Wavetable Arpeggio instrument, freeing up the other SID voices.
+    /// </summary>
+    public bool PackSelectionToSingleVoiceArpeggio()
+    {
+        if (Snapshot is not { } snap) return false;
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+
+        // Collect unique pitches across selected channels at r0 (or across [r0..r1] if single channel)
+        var notes = new List<(int Ch, int Row, byte Note)>();
+        for (int r = r0; r <= r1; r++)
+        {
+            if (r < 0 || r >= snap.TotalRows) continue;
+            for (int ch = c0; ch <= c1; ch++)
+            {
+                if (ch < 0 || ch >= snap.TotalVoices) continue;
+                byte n = snap.ChannelRows[ch][r].Note;
+                if (n is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                    notes.Add((ch, r, n));
+            }
+        }
+
+        var distinctPitches = notes.Select(x => (int)x.Note).Distinct().OrderBy(x => x).ToList();
+        if (distinctPitches.Count < 2)
+            return false;
+
+        int root = distinctPitches[0];
+        var intervals = distinctPitches.Skip(1).Take(3).Select(p => Math.Clamp(p - root, 1, 24)).ToList();
+        string arpLabel = intervals switch
+        {
+            [4, 7] => "Arp Dur",
+            [3, 7] => "Arp Moll",
+            [3, 7, 10] => "Arp m7",
+            [4, 7, 11] => "Arp Maj7",
+            [7] => "Arp Quint",
+            _ => $"Arp +{string.Join("/", intervals)}",
+        };
+
+        var arpInst = PreviewAudioService.CreateCustomInstrument(arpLabel);
+        arpInst.Ad = 0x19;
+        arpInst.Sr = 0xC8;
+        var wtSteps = new List<(byte Wave, byte Note)> { (0x41, 0x00) };
+        foreach (int iv in intervals)
+            wtSteps.Add((0x41, (byte)iv));
+        PreviewAudioService.SetInstrumentWavetableSteps(arpInst, wtSteps);
+
+        PushUndoState();
+        // Place root + new arp instrument on (c0, r0) and clear the chord notes on sibling channels
+        var ovRoot = GetOrCreateOverride(c0, r0);
+        ovRoot.Note = (byte)root;
+        ovRoot.Inst = (byte)Math.Clamp(arpInst.Id, 1, Gt2Constants.MaxInstruments);
+        foreach (var (ch, r, _) in notes)
+        {
+            if (ch == c0 && r == r0) continue;
+            var ovClr = GetOrCreateOverride(ch, r);
+            ovClr.Note = Gt2Constants.NoteRest;
+            ovClr.Inst = 0;
+        }
+
+        FocusInstrument(arpInst.Id);
+        RebuildInstrumentCards();
+        CommitLiveEdit(advanceRow: false);
+        AuditionInstrumentById(arpInst.Id);
+        return true;
+    }
+
+    public sealed record SavedPatchEntry(string Name, byte Ad, byte Sr, byte GateTimer, byte FirstWave, List<byte[]> WtSteps);
+
+    public void ExportInstrumentBank(string path)
+    {
+        var list = new List<SavedPatchEntry>();
+        foreach (var ins in PreviewAudioService.LastSidInstruments)
+        {
+            var wt = PreviewAudioService.GetInstrumentWavetableSteps(ins)
+                .Select(s => new[] { s.Wave, s.Note }).ToList();
+            list.Add(new SavedPatchEntry(ins.Name, ins.Ad, ins.Sr, ins.GateTimer, ins.FirstWave, wt));
+        }
+        string json = JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json);
+    }
+
+    public int ImportInstrumentBank(string path)
+    {
+        string json = File.ReadAllText(path);
+        var entries = JsonSerializer.Deserialize<List<SavedPatchEntry>>(json);
+        if (entries is null || entries.Count == 0) return 0;
+
+        int added = 0;
+        foreach (var e in entries)
+        {
+            if (PreviewAudioService.LastSidInstruments.Count >= Gt2Constants.MaxInstruments)
+                break;
+            var ins = PreviewAudioService.CreateCustomInstrument(e.Name);
+            ins.Ad = e.Ad;
+            ins.Sr = e.Sr;
+            ins.GateTimer = e.GateTimer;
+            ins.FirstWave = e.FirstWave;
+            if (e.WtSteps is { Count: > 0 })
+                PreviewAudioService.SetInstrumentWavetableSteps(ins, e.WtSteps.Select(a => (a[0], a[1])).ToList());
+            added++;
+        }
+        ShowAllInstruments = true;
+        RebuildInstrumentCards();
+        return added;
+    }
+
+    public async Task<string> StreamCurrentToUltimate64Async()
+    {
+        string? host = ProjectSession.NullIfBlank(_session.Ultimate64Host);
+        if (host is null)
+            return "Kein Ultimate-64-Host konfiguriert (bitte im Tools-Tab eintragen).";
+        if (!_session.HasActiveSong)
+            return "Kein aktiver Song geladen.";
+
+        string tmpSng = Path.Combine(Path.GetTempPath(), $"m2s_u64_live_{Guid.NewGuid():N}.sng");
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            opts.SngPath = tmpSng;
+            var res = await Task.Run(() => new ConversionPipeline().Convert(opts, _ => { }));
+            string target = !string.IsNullOrWhiteSpace(res.SidPath) && File.Exists(res.SidPath) ? res.SidPath : res.SngPath;
+            if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
+                return "SID-Export für Ultimate 64 fehlgeschlagen.";
+            await Ultimate64Client.PlaySidOrPrgAsync(host, target);
+            return $"An Ultimate 64 ({host}) gestreamt!";
+        }
+        catch (Exception ex)
+        {
+            return $"U64-Fehler: {ex.Message}";
+        }
+    }
+
+    private static int FindDiatonicStep(int gt2Note, int scaleSteps, int pitchMask, int fallbackSemitones)
+    {
+        if (pitchMask == 0) return gt2Note + fallbackSemitones;
+        int cur = gt2Note;
+        int found = 0;
+        for (int s = 1; s <= 12 && found < scaleSteps; s++)
+        {
+            cur = gt2Note + s;
+            int pc = (cur - Gt2Constants.NoteMin) % 12;
+            if ((pitchMask & (1 << pc)) != 0)
+                found++;
+        }
+        return found == scaleSteps ? cur : gt2Note + fallbackSemitones;
+    }
+
+    // ───────────────────────────── Order-Matrix Block Operations ─────────────────────────────
+
+    private (int BlockStart, int BlockLen) GetCurrentBarBlockRange()
+    {
+        if (Snapshot is not { } snap) return (0, 16);
+        int bl = Math.Max(1, snap.BarRows);
+        int start = (Math.Clamp(SelectedRow, 0, Math.Max(0, snap.TotalRows - 1)) / bl) * bl;
+        int len = Math.Min(bl, Math.Max(1, snap.TotalRows - start));
+        return (start, len);
+    }
+
+    public void DuplicateCurrentOrderBlock()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
+        var (start, len) = GetCurrentBarBlockRange();
+        if (start + len >= snap.TotalRows) return;
+
+        PushUndoState();
+        // Shift rows after the block down by len, then copy block into [start+len .. start+2*len-1]
+        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        {
+            var col = snap.ChannelRows[ch];
+            for (int r = snap.TotalRows - 1; r >= start + len * 2; r--)
+            {
+                var src = col[r - len];
+                WriteFullOverride(ch, r, src);
+            }
+            for (int i = 0; i < len && start + len + i < snap.TotalRows; i++)
+            {
+                var src = col[start + i];
+                WriteFullOverride(ch, start + len + i, src);
+            }
+        }
+        SelectedRow = Math.Min(snap.TotalRows - 1, start + len);
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void MoveCurrentOrderBlock(int deltaBlocks)
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0 || deltaBlocks == 0) return;
+        var (start, len) = GetCurrentBarBlockRange();
+        int target = start + deltaBlocks * len;
+        if (target < 0 || target + len > snap.TotalRows) return;
+
+        PushUndoState();
+        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        {
+            var col = snap.ChannelRows[ch];
+            for (int i = 0; i < len; i++)
+            {
+                var a = col[start + i];
+                var b = col[target + i];
+                WriteFullOverride(ch, start + i, b);
+                WriteFullOverride(ch, target + i, a);
+            }
+        }
+        SelectedRow = target;
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    public void DeleteCurrentOrderBlock()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
+        var (start, len) = GetCurrentBarBlockRange();
+
+        PushUndoState();
+        var empty = new TrackerRow { Note = Gt2Constants.NoteRest };
+        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        {
+            var col = snap.ChannelRows[ch];
+            for (int r = start; r < snap.TotalRows - len; r++)
+                WriteFullOverride(ch, r, col[r + len]);
+            for (int r = Math.Max(start, snap.TotalRows - len); r < snap.TotalRows; r++)
+                WriteFullOverride(ch, r, empty);
+        }
+        CommitLiveEdit(advanceRow: false);
+    }
+
+    private void WriteFullOverride(int ch, int row, TrackerRow src)
+    {
+        var ov = GetOrCreateOverride(ch, row);
+        ov.Note = src.Note;
+        ov.Inst = src.Inst;
+        ov.Cmd = src.Cmd;
+        ov.Data = src.Data;
     }
 
     public void ApplyInstrumentFromDock(int instId)

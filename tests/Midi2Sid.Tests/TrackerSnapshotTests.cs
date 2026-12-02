@@ -144,12 +144,140 @@ public sealed class TrackerSnapshotTests
             Assert.True(bytes.Length > 100);
             Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
             Assert.Equal("standalone", res.ResolvedAccompanyStyle);
+
+            // Roundtrip read back via SngReader
+            var parsed = SngReader.ReadFile(res.SngPath);
+            Assert.Equal("Greenfield Test", parsed.Title);
+            Assert.Equal(1, parsed.NumSids);
+            Assert.True(parsed.Instruments.Count >= 1);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), parsed.ExpandedRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 52), parsed.ExpandedRows[0][4].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 55), parsed.ExpandedRows[0][8].Note);
+            Assert.Equal(Gt2Constants.NoteKeyOff, parsed.ExpandedRows[0][12].Note);
         }
         finally
         {
             if (File.Exists(tmpSng)) File.Delete(tmpSng);
             string sid = Path.ChangeExtension(tmpSng, ".sid");
             if (File.Exists(sid)) File.Delete(sid);
+        }
+    }
+
+    [Fact]
+    public void SngReader_RoundTripsDualSidSng()
+    {
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        var pat0 = Enumerable.Range(0, 16).Select(r => new TrackerRow
+        {
+            Note = r == 0 ? (byte)(Gt2Constants.NoteMin + 60) : Gt2Constants.NoteRest,
+            Inst = r == 0 ? (byte)1 : (byte)0,
+            Cmd = r == 0 ? Gt2Constants.CmdSetTempo : (byte)0,
+            Data = r == 0 ? (byte)6 : (byte)0,
+        }).ToList();
+        var pat1 = Enumerable.Range(0, 16).Select(r => new TrackerRow
+        {
+            Note = r == 4 ? (byte)(Gt2Constants.NoteMin + 48) : Gt2Constants.NoteRest,
+            Inst = r == 4 ? (byte)1 : (byte)0,
+        }).ToList();
+
+        List<byte[]> orders =
+        [
+            [0x00, 0xFF, 0x00],
+            [0x01, 0xFF, 0x00],
+            [0x01, 0xFF, 0x00],
+            [0x00, 0xFF, 0x00],
+            [0x01, 0xFF, 0x00],
+            [0x01, 0xFF, 0x00],
+        ];
+
+        var sngBytes = DualSid.SerializeSng(
+            "Dual Test", "Andre", "2026",
+            [built.Instruments[0]], [pat0, pat1], orders, built.Tables,
+            numSids: 2, sidModel: "8580", multispeed: 1);
+
+        var parsed = SngReader.ReadBytes(sngBytes);
+        Assert.Equal(2, parsed.NumSids);
+        Assert.Equal("Dual Test", parsed.Title);
+        Assert.Equal("Andre", parsed.Author);
+        Assert.Equal(6, parsed.ExpandedRows.Length);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 60), parsed.ExpandedRows[0][0].Note);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 48), parsed.ExpandedRows[1][4].Note);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 60), parsed.ExpandedRows[3][0].Note);
+    }
+
+    [Fact]
+    public void ChipFilterState_DetectsModeCutoffAndSimultaneousConflicts()
+    {
+        var tables = new SongTables();
+        // Filter chain #1: LP + Res 4, Cutoff $42
+        tables.FtL.Add(Gt2Constants.FilterLp); tables.FtR.Add(0x47);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x42);
+        tables.FtL.Add(0xFF); tables.FtR.Add(0x00);
+        // Filter chain #2: HP + Res 2, Cutoff $88
+        tables.FtL.Add(Gt2Constants.FilterHp); tables.FtR.Add(0x27);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x88);
+        tables.FtL.Add(0xFF); tables.FtR.Add(0x00);
+
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "WarmLead", FtPtr = 1 },
+            new() { Id = 2, Name = "BrightPad", FtPtr = 4 },
+        };
+
+        var rows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            rows[ch] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+
+        // Row 0: clean single filter activation (V1 uses FtPtr=1)
+        rows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 };
+        // Row 4: conflict (V1 uses FtPtr=1, V2 simultaneously uses FtPtr=4 on same SID chip!)
+        rows[0][4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 1 };
+        rows[1][4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 55), Inst = 2 };
+
+        var snap = PreviewTrackerSnapshot.Build(
+            rows, 8, 0.12, 8, 4, 8, 1, 4, 4, 1, [SidChipModel.Mos8580], insts, tables);
+
+        var st0 = snap.GetChipFilterStateAt(0, 0);
+        Assert.Equal("LP", st0.Mode);
+        Assert.Equal((byte)0x42, st0.Cutoff);
+        Assert.Equal((byte)4, st0.Resonance);
+        Assert.False(st0.HasConflict);
+
+        var st4 = snap.GetChipFilterStateAt(0, 4);
+        Assert.True(st4.HasConflict);
+        Assert.Equal(1, snap.CountChipFilterConflicts(0));
+    }
+
+    [Fact]
+    public void MidiExporter_WritesValidSmfType1ReadableByMidiParser()
+    {
+        var tables = new SongTables();
+        var insts = new List<InstrumentDef> { new() { Id = 1, Name = "Lead" } };
+        var rows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            rows[ch] = Enumerable.Range(0, 16).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+
+        rows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 }; // C4 (MIDI 60)
+        rows[0][4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 1 }; // E4 (MIDI 64)
+        rows[0][8] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+
+        var snap = PreviewTrackerSnapshot.Build(
+            rows, 16, 0.125, 16, 4, 16, 1, 4, 4, 1, [SidChipModel.Mos8580], insts, tables);
+
+        string tmpMid = Path.Combine(Path.GetTempPath(), $"m2s_export_{Guid.NewGuid():N}.mid");
+        try
+        {
+            MidiExporter.ExportToFile(snap, tmpMid, "Tracker Roundtrip");
+            Assert.True(File.Exists(tmpMid));
+            var parsed = MidiParser.ParseMidiFull(tmpMid);
+            var allNotes = parsed.Tracks.SelectMany(t => t).ToList();
+            Assert.Equal(2, allNotes.Count);
+            Assert.Equal(60, allNotes[0].Pitch);
+            Assert.Equal(64, allNotes[1].Pitch);
+        }
+        finally
+        {
+            if (File.Exists(tmpMid)) File.Delete(tmpMid);
         }
     }
 }
