@@ -34,10 +34,21 @@ public sealed record AudioPlayerStatus(
     public double TotalSec => SampleRate > 0 ? TotalFrames / (double)SampleRate : 0.0;
 }
 
+public sealed record PreviewTimelineMeta(
+    int BarsPerStrophe,
+    int StropheCount,
+    int TotalBars,
+    double TotalSec,
+    double BarDurationSec,
+    int TsNum,
+    int TsDen);
+
 public static unsafe class PreviewAudioService
 {
     public const uint DefaultSampleRate = 44100;
     public static IReadOnlyList<PreviewNoteEvent> LastPreviewTimeline { get; private set; } = [];
+    public static PreviewTimelineMeta? LastTimelineMeta { get; private set; }
+    public static PreviewTrackerSnapshot? LastTrackerSnapshot { get; private set; }
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
     private static SongTables? _lastTables;
     private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
@@ -110,6 +121,35 @@ public static unsafe class PreviewAudioService
         }
 
         return MedievalTheory.BuildDefaultStrophePlan(qEvs, totRows, opts.Strophes);
+    }
+
+    public static PreviewTimelineMeta EstimateTimelineMeta(ConversionOptions opts)
+    {
+        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
+        var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
+        int ms = Math.Clamp(opts.Multispeed, 0, 16);
+        double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 6000);
+        var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
+            tracks, grid: grid, division: parsed.Division, tempos: parsed.Tempos, multispeed: ms, trackPan: trackPan, numSids: Math.Clamp(opts.NumSids, 1, 3));
+        var meter = MedievalTheory.ExtractMeterAndKey(parsed.Metadata, opts.MidiPath, baseEvents, parsed.Division, (int)Math.Round(grid));
+        double domUs = parsed.MainBpm > 10.0 ? (60_000_000.0 / parsed.MainBpm) : 500_000.0;
+        double secPerRow = Math.Clamp((grid / Math.Max(1, parsed.Division)) * (domUs / 1_000_000.0), 0.04, 0.40);
+
+        int barRowsEff = Math.Max(4, meter.BarRows);
+        int stropheCount = Math.Max(1, opts.StrophePlan?.Count ?? (opts.Strophes is >= 1 ? opts.Strophes.Value : (origTotalRows <= 330 ? 3 : 2)));
+        int barsPerStrophe = Math.Max(1, (int)Math.Ceiling(origTotalRows / (double)barRowsEff));
+        int totalBars = barsPerStrophe * stropheCount;
+        double barDurSec = barRowsEff * secPerRow;
+        var meta = new PreviewTimelineMeta(
+            barsPerStrophe,
+            stropheCount,
+            totalBars,
+            totalBars * barDurSec,
+            barDurSec,
+            meter.TsNum,
+            meter.TsDen);
+        LastTimelineMeta = meta;
+        return meta;
     }
 
     public static ulong LoadMidiPreview(
@@ -212,6 +252,9 @@ public static unsafe class PreviewAudioService
         ConversionOptions opts,
         IReadOnlySet<int>? activeVoices = null)
     {
+        if (opts.StandaloneSong is { } standalone)
+            return LoadStandaloneSidPreview(opts, standalone, activeVoices);
+
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
         var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
         int ms = Math.Clamp(opts.Multispeed, 0, 16);
@@ -263,6 +306,7 @@ public static unsafe class PreviewAudioService
             if (accRes.TotalRows > 0) totRows = accRes.TotalRows;
         }
 
+        int? stropheStrideRows = null;
         if ((opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
             && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
         {
@@ -272,6 +316,7 @@ public static unsafe class PreviewAudioService
                 forcedStrophes: opts.Strophes, strophePlan: effectivePlan);
             qEvs = stropheRes.Events;
             totRows = stropheRes.NewTotalRows;
+            stropheStrideRows = stropheRes.StropheStride;
         }
 
         var chipModels = DualSid.ResolveSidModels(
@@ -300,8 +345,43 @@ public static unsafe class PreviewAudioService
             sidModels: chipModels,
             stereoStage: opts.StereoStage.ToCliString());
 
+        TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
         LastSidInstruments = alloc.Instruments;
         _lastTables = alloc.Tables;
+
+        int barRowsEff = Math.Max(4, meter.BarRows);
+        int stropheCountEff = Math.Max(1, opts.StrophePlan?.Count ?? (opts.Strophes is >= 1 ? opts.Strophes.Value : (origTotalRows <= 330 ? 3 : 2)));
+        int strideEff = stropheStrideRows is > 0 ? stropheStrideRows.Value : origTotalRows;
+        int barsPerStrophe = Math.Max(1, (int)Math.Round(strideEff / (double)barRowsEff));
+        int totalBarsEff = Math.Max(barsPerStrophe, barsPerStrophe * stropheCountEff);
+        double barDurSec = (strideEff / (double)barsPerStrophe) * secPerRow;
+        LastTimelineMeta = new PreviewTimelineMeta(
+            barsPerStrophe,
+            stropheCountEff,
+            totalBarsEff,
+            totalBarsEff * barDurSec,
+            barDurSec,
+            meter.TsNum,
+            meter.TsDen);
+
+        var chipModelEnums = chipModels
+            .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
+            .ToArray();
+        LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
+            alloc.ChRows,
+            totRows,
+            secPerRow,
+            barRowsEff,
+            meter.BeatRows,
+            strideEff,
+            stropheCountEff,
+            meter.TsNum,
+            meter.TsDen,
+            numSids,
+            chipModelEnums,
+            alloc.Instruments,
+            alloc.Tables,
+            opts.PatternLen);
 
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
@@ -321,11 +401,21 @@ public static unsafe class PreviewAudioService
             return 1;
         }
 
+        var overriddenCells = new HashSet<(int Ch, int Row)>();
+        if (opts.TrackerOverrides is { Count: > 0 })
+        {
+            foreach (var ov in opts.TrackerOverrides)
+                if (ov.HasAnyChange)
+                    overriddenCells.Add((ov.Channel, ov.Row));
+        }
+
         foreach (var ev in sounding)
         {
             if (ev.Ch < 0 || ev.Ch >= totalVoices)
                 continue;
             if (activeVoices is not null && !activeVoices.Contains(ev.Ch))
+                continue;
+            if (overriddenCells.Contains((ev.Ch, ev.R0)))
                 continue;
 
             // In GoatTracker, Inst == 0 on a row means "keep the active instrument on this channel"
@@ -335,7 +425,21 @@ public static unsafe class PreviewAudioService
             if (ins is null)
                 continue;
 
-            int durRows = Math.Max(1, ev.R1 - ev.R0);
+            int endRowEff = ev.R1;
+            if (overriddenCells.Count > 0 && ev.Ch < alloc.ChRows.Length)
+            {
+                var chCol = alloc.ChRows[ev.Ch];
+                int lim = Math.Min(endRowEff, chCol.Length);
+                for (int rCheck = ev.R0 + 1; rCheck < lim; rCheck++)
+                {
+                    if (overriddenCells.Contains((ev.Ch, rCheck)) && chCol[rCheck].Note != Gt2Constants.NoteRest)
+                    {
+                        endRowEff = rCheck;
+                        break;
+                    }
+                }
+            }
+            int durRows = Math.Max(1, endRowEff - ev.R0);
             var genome = BuildGenomeFromInstrument(ins, alloc.Tables, durRows);
             var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
             double startSec = ev.R0 * secPerRow;
@@ -368,12 +472,15 @@ public static unsafe class PreviewAudioService
             for (int r = 0; r < rows.Length; r++)
             {
                 var row = rows[r];
-                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax || row.Inst == 0)
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
+                    continue;
+                int rowInstId = row.Inst > 0 ? row.Inst : (overriddenCells.Contains((ch, r)) ? ResolveActiveInstAt(alloc.ChRows, ch, r) : 0);
+                if (rowInstId == 0)
                     continue;
                 if (emittedStarts.Contains((ch, r)))
                     continue;
 
-                var ins = alloc.Instruments.FirstOrDefault(x => x.Id == row.Inst);
+                var ins = alloc.Instruments.FirstOrDefault(x => x.Id == rowInstId);
                 if (ins is null)
                     continue;
 
@@ -411,6 +518,128 @@ public static unsafe class PreviewAudioService
                 });
                 voiceIndices.Add((byte)ch);
                 timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name));
+            }
+        }
+
+        timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+        LastPreviewTimeline = timeline;
+        if (previewNotes.Count == 0)
+        {
+            NativeDsp.midi2sid_audio_stop();
+            return (0, totalVoices);
+        }
+
+        var arr = previewNotes.ToArray();
+        var vArr = voiceIndices.ToArray();
+        byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
+        byte stereoMode = numSids >= 2 ? (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2) : (byte)0;
+        SetViceStereoMode(stereoMode);
+        fixed (NativeSidPreviewNote* pNotes = arr)
+        fixed (byte* pVoices = vArr)
+        {
+            try
+            {
+                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview_voices(
+                    pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                return (frames, totalVoices);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview(
+                    pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                return (frames, totalVoices);
+            }
+        }
+    }
+
+    private static (ulong TotalFrames, int VoiceCount) LoadStandaloneSidPreview(
+        ConversionOptions opts,
+        StandaloneSongSpec spec,
+        IReadOnlySet<int>? activeVoices)
+    {
+        int ms = Math.Clamp(opts.Multispeed, 0, 16);
+        int numSids = Math.Clamp(opts.NumSids, 1, 3);
+        int totalVoices = numSids * 3;
+        var chipModels = DualSid.ResolveSidModels(
+            opts.SidModel.ToCliString(),
+            numSids,
+            opts.SidModels?.Select(m => m.ToCliString()));
+        string sidModelStr = chipModels[0];
+
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModelStr, ms);
+        var instruments = built.Instruments;
+        var tables = built.Tables;
+        int totalRows = spec.TotalRows;
+        double secPerRow = spec.SecPerRow;
+        int barRows = spec.BarRows;
+        int beatRows = Math.Clamp(spec.RowsPerBeat, 2, 8);
+
+        var chRows = new TrackerRow[totalVoices][];
+        for (int ch = 0; ch < totalVoices; ch++)
+        {
+            var col = new TrackerRow[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+            chRows[ch] = col;
+        }
+        TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
+
+        LastSidInstruments = instruments;
+        _lastTables = tables;
+        double barDurSec = barRows * secPerRow;
+        LastTimelineMeta = new PreviewTimelineMeta(
+            spec.Bars, 1, spec.Bars, totalRows * secPerRow, barDurSec, spec.TsNum, spec.TsDen);
+
+        var chipModelEnums = chipModels
+            .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
+            .ToArray();
+        LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
+            chRows, totalRows, secPerRow, barRows, beatRows, totalRows, 1,
+            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, opts.PatternLen);
+
+        var previewNotes = new List<NativeSidPreviewNote>();
+        var voiceIndices = new List<byte>();
+        var timeline = new List<PreviewNoteEvent>();
+
+        for (int ch = 0; ch < totalVoices; ch++)
+        {
+            if (activeVoices is not null && !activeVoices.Contains(ch))
+                continue;
+            var col = chRows[ch];
+            int activeInst = 1;
+            for (int r = 0; r < totalRows; r++)
+            {
+                var row = col[r];
+                if (row.Inst > 0) activeInst = row.Inst;
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
+                    continue;
+
+                var ins = instruments.FirstOrDefault(x => x.Id == activeInst) ?? instruments.FirstOrDefault();
+                if (ins is null) continue;
+
+                int endR = r + 1;
+                while (endR < totalRows && col[endR].Note == Gt2Constants.NoteRest)
+                    endR++;
+                int durRows = Math.Max(1, endR - r);
+                var genome = BuildGenomeFromInstrument(ins, tables, durRows);
+                var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+                double startSec = r * secPerRow;
+                double durSec = Math.Max(0.03, durRows * secPerRow);
+                int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
+                byte waveMask = genome.WtWave[0];
+
+                previewNotes.Add(new NativeSidPreviewNote
+                {
+                    StartSec = (float)startSec,
+                    DurSec = (float)durSec,
+                    Pitch = clampedPitch,
+                    DynVal = 0.85f,
+                    Genome = genome,
+                    Filter = hasFilt ? custFilt : default,
+                    HasFilter = hasFilt ? (byte)1 : (byte)0,
+                });
+                voiceIndices.Add((byte)ch);
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name));
             }
         }
 

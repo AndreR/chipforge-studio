@@ -172,8 +172,8 @@
               <MenuItem Header="{l:T ExportPrg}" IsEnabled="{Binding Conversion.CanExportPrg}" Click="OnExportPrgClick" />
               <MenuItem Header="{l:T OpenOutputFolder}" IsEnabled="{Binding Conversion.CanOpenFolder}" Click="OnOpenFolderClick" />
               <Separator />
-              <MenuItem Header="{l:T ExportWav}" IsEnabled="{Binding Session.HasMidi}" Click="OnExportWavClick" />
-              <MenuItem Header="{l:T ExportMp4}" IsEnabled="{Binding Session.HasMidi}" Click="OnExportMp4Click" />
+              <MenuItem Header="{l:T ExportWav}" IsEnabled="{Binding Session.HasActiveSong}" Click="OnExportWavClick" />
+              <MenuItem Header="{l:T ExportMp4}" IsEnabled="{Binding Session.HasActiveSong}" Click="OnExportMp4Click" />
             </MenuFlyout>
           </Button.Flyout>
         </Button>

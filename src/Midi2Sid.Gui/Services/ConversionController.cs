@@ -100,7 +100,7 @@ public sealed partial class ConversionController : ObservableObject
             return;
 
         var inputPath = _session.InputPath?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(inputPath))
+        if (!_session.IsStandaloneMode && string.IsNullOrWhiteSpace(inputPath))
         {
             _log.Append("ERROR: Please select a MIDI file or batch folder first.");
             return;
@@ -114,7 +114,17 @@ public sealed partial class ConversionController : ObservableObject
         List<(string MidiPath, string? SngPath)> jobs = [];
         try
         {
-            if (Directory.Exists(inputPath))
+            if (_session.IsStandaloneMode)
+            {
+                string? outSng = ProjectSession.NullIfBlank(_session.OutputPath);
+                if (outSng is null)
+                {
+                    string safeTitle = string.IsNullOrWhiteSpace(_session.SongTitle) ? "untitled_sid" : _session.SongTitle.Trim().Replace(' ', '_');
+                    outSng = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Midi2Sid", safeTitle + ".sng");
+                }
+                jobs.Add(("", outSng));
+            }
+            else if (Directory.Exists(inputPath))
             {
                 var outDir = ProjectSession.NullIfBlank(_session.OutputPath) ?? inputPath;
                 Directory.CreateDirectory(outDir);

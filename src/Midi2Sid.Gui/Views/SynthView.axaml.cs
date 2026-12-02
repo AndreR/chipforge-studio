@@ -30,6 +30,9 @@ public partial class SynthView : UserControl
 
     private MainViewModel? Vm => DataContext as MainViewModel;
 
+    private void OnBackToTrackerClick(object? sender, RoutedEventArgs e)
+        => Vm?.ReturnToTracker();
+
     private void HookTopLevel()
     {
         UnhookTopLevel();

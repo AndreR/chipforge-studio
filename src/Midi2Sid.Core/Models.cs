@@ -348,6 +348,63 @@ public sealed class TrackOverride
     };
 }
 
+/// <summary>
+/// Optional bar-level override within a strophe (1-based bar indices relative to the strophe, inclusive).
+/// Any non-null property overrides the strophe/slot default for events starting inside [StartBar..EndBar].
+/// </summary>
+public sealed class BarOverride
+{
+    public int StartBar { get; set; } = 1;
+    public int EndBar { get; set; } = 1;
+    public bool? Muted { get; set; }
+    public int? SidInstrumentId { get; set; }
+    public int? OctaveShift { get; set; }
+    public double? DynamicsScale { get; set; }
+    public double? ActivityScale { get; set; }
+    public int? OrnamentLevel { get; set; }
+    public int? StereoPan { get; set; }
+
+    public bool HasAnyOverride =>
+        Muted.HasValue || SidInstrumentId.HasValue || OctaveShift.HasValue ||
+        DynamicsScale.HasValue || ActivityScale.HasValue || OrnamentLevel.HasValue || StereoPan.HasValue;
+
+    public BarOverride Clone() => new()
+    {
+        StartBar = StartBar,
+        EndBar = EndBar,
+        Muted = Muted,
+        SidInstrumentId = SidInstrumentId,
+        OctaveShift = OctaveShift,
+        DynamicsScale = DynamicsScale,
+        ActivityScale = ActivityScale,
+        OrnamentLevel = OrnamentLevel,
+        StereoPan = StereoPan
+    };
+
+    /// <summary>Merges all overrides covering <paramref name="bar1Based"/> (later entries win per property).</summary>
+    public static BarOverride? ResolveForBar(IReadOnlyList<BarOverride>? overrides, int bar1Based)
+    {
+        if (overrides is not { Count: > 0 })
+            return null;
+        BarOverride? merged = null;
+        for (int i = 0; i < overrides.Count; i++)
+        {
+            var ov = overrides[i];
+            if (bar1Based < ov.StartBar || bar1Based > ov.EndBar)
+                continue;
+            merged ??= new BarOverride { StartBar = bar1Based, EndBar = bar1Based };
+            if (ov.Muted.HasValue) merged.Muted = ov.Muted;
+            if (ov.SidInstrumentId.HasValue) merged.SidInstrumentId = ov.SidInstrumentId;
+            if (ov.OctaveShift.HasValue) merged.OctaveShift = ov.OctaveShift;
+            if (ov.DynamicsScale.HasValue) merged.DynamicsScale = ov.DynamicsScale;
+            if (ov.ActivityScale.HasValue) merged.ActivityScale = ov.ActivityScale;
+            if (ov.OrnamentLevel.HasValue) merged.OrnamentLevel = ov.OrnamentLevel;
+            if (ov.StereoPan.HasValue) merged.StereoPan = ov.StereoPan;
+        }
+        return merged is { HasAnyOverride: true } ? merged : null;
+    }
+}
+
 public sealed class StropheAccompanimentSlot
 {
     public string RoleId { get; set; } = "bordun";
@@ -367,6 +424,7 @@ public sealed class StropheAccompanimentSlot
         set => OrnamentLevel = value ? Math.Max(1, OrnamentLevel) : 0;
     }
     public bool Muted { get; set; }
+    public List<BarOverride>? BarOverrides { get; set; }
 
     public StropheAccompanimentSlot Clone() => new()
     {
@@ -379,7 +437,8 @@ public sealed class StropheAccompanimentSlot
         ActivityScale = ActivityScale,
         OrnamentLevel = OrnamentLevel,
         StereoPan = StereoPan,
-        Muted = Muted
+        Muted = Muted,
+        BarOverrides = BarOverrides?.Select(b => b.Clone()).ToList()
     };
 }
 
@@ -400,6 +459,7 @@ public sealed class StrophePlanEntry
         get => LeadOrnamentLevel > 0;
         set => LeadOrnamentLevel = value ? Math.Max(1, LeadOrnamentLevel) : 0;
     }
+    public List<BarOverride>? LeadBarOverrides { get; set; }
     public List<StropheAccompanimentSlot> AccompanimentSlots { get; set; } = [];
 
     public StrophePlanEntry Clone() => new()
@@ -412,7 +472,70 @@ public sealed class StrophePlanEntry
         LeadMuted = LeadMuted,
         LeadOrnamentLevel = LeadOrnamentLevel,
         LeadStereoPan = LeadStereoPan,
+        LeadBarOverrides = LeadBarOverrides?.Select(b => b.Clone()).ToList(),
         AccompanimentSlots = AccompanimentSlots.Select(s => s.Clone()).ToList()
+    };
+}
+
+public sealed class TrackerCellOverride
+{
+    public int Channel { get; set; }
+    public int Row { get; set; }
+    public byte? Note { get; set; }
+    public byte? Inst { get; set; }
+    public byte? Cmd { get; set; }
+    public byte? Data { get; set; }
+
+    public bool HasAnyChange => Note.HasValue || Inst.HasValue || Cmd.HasValue || Data.HasValue;
+
+    public TrackerCellOverride Clone() => new()
+    {
+        Channel = Channel,
+        Row = Row,
+        Note = Note,
+        Inst = Inst,
+        Cmd = Cmd,
+        Data = Data,
+    };
+
+    public static void ApplyTo(TrackerRow[][] chRows, IReadOnlyList<TrackerCellOverride>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0) return;
+        for (int i = 0; i < overrides.Count; i++)
+        {
+            var ov = overrides[i];
+            if (ov.Channel < 0 || ov.Channel >= chRows.Length) continue;
+            var col = chRows[ov.Channel];
+            if (ov.Row < 0 || ov.Row >= col.Length) continue;
+            var cell = col[ov.Row];
+            if (ov.Note.HasValue) cell.Note = ov.Note.Value;
+            if (ov.Inst.HasValue) cell.Inst = ov.Inst.Value;
+            if (ov.Cmd.HasValue) cell.Cmd = ov.Cmd.Value;
+            if (ov.Data.HasValue) cell.Data = ov.Data.Value;
+            col[ov.Row] = cell;
+        }
+    }
+}
+
+public sealed class StandaloneSongSpec
+{
+    public double Bpm { get; set; } = 120.0;
+    public int Bars { get; set; } = 16;
+    public int TsNum { get; set; } = 4;
+    public int TsDen { get; set; } = 4;
+    public int RowsPerBeat { get; set; } = 4;
+
+    public int BarRows => Math.Max(4, Math.Clamp(TsNum, 2, 12) * Math.Clamp(RowsPerBeat, 2, 8));
+    public int TotalRows => Math.Max(BarRows, Math.Clamp(Bars, 1, 256) * BarRows);
+    public double SecPerRow => 60.0 / Math.Clamp(Bpm, 40.0, 240.0) / Math.Clamp(RowsPerBeat, 2, 8);
+
+    public StandaloneSongSpec Clone() => new()
+    {
+        Bpm = Bpm,
+        Bars = Bars,
+        TsNum = TsNum,
+        TsDen = TsDen,
+        RowsPerBeat = RowsPerBeat,
     };
 }
 
@@ -424,6 +547,8 @@ public sealed class ArrangementProject
     public string? AccompanyStyle { get; set; }
     public List<TrackOverride> Tracks { get; set; } = [];
     public List<StrophePlanEntry>? StrophePlan { get; set; }
+    public List<TrackerCellOverride>? TrackerOverrides { get; set; }
+    public StandaloneSongSpec? StandaloneSong { get; set; }
 }
 
 public sealed class ConversionOptions
@@ -470,6 +595,8 @@ public sealed class ConversionOptions
     public VideoStandard VideoStandard { get; set; } = VideoStandard.Pal;
     public IReadOnlyList<TrackOverride>? TrackOverrides { get; set; }
     public IReadOnlyList<StrophePlanEntry>? StrophePlan { get; set; }
+    public IReadOnlyList<TrackerCellOverride>? TrackerOverrides { get; set; }
+    public StandaloneSongSpec? StandaloneSong { get; set; }
 }
 
 public sealed class QualityScoreBreakdown

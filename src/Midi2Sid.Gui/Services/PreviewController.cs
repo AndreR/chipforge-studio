@@ -69,7 +69,7 @@ public sealed partial class PreviewController : ObservableObject
         _reRenderTimer.Tick += async (_, _) =>
         {
             _reRenderTimer.Stop();
-            if (!_previewDirty || !_session.HasMidi || IsRendering)
+            if (!_previewDirty || !_session.HasActiveSong || IsRendering)
                 return;
             var st = PreviewAudioService.GetStatus();
             if (st.IsPlaying && IsSidPreview && PlayingTrackIndex is null)
@@ -170,7 +170,7 @@ public sealed partial class PreviewController : ObservableObject
         bool wasPlaying = st.IsPlaying;
         double resumeSec = st.TotalFrames > 0 ? st.CurrentSec : 0.0;
         RebuildChannels();
-        if (triggerRender && st.TotalFrames > 0 && _session.HasMidi)
+        if (triggerRender && st.TotalFrames > 0 && _session.HasActiveSong)
             await RenderAndLoadAsync(resumeSec, wasPlaying);
     }
 
@@ -328,8 +328,11 @@ public sealed partial class PreviewController : ObservableObject
 
     public async Task RenderAndLoadAsync(double seekSec, bool autoPlay)
     {
-        if (!_session.HasMidi || IsRendering)
+        if (!_session.HasActiveSong || IsRendering)
             return;
+
+        if (_session.IsStandaloneMode && !IsSidPreview)
+            IsSidPreview = true;
 
         IsRendering = true;
         _previewDirty = false;

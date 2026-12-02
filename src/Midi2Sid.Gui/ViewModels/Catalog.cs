@@ -58,6 +58,7 @@ public static class Catalog
 
     private static readonly IBrush[] TraceBrushes = TraceColors.Select(c => (IBrush)new ImmutableSolidColorBrush(c)).ToArray();
 
+    public static Color TraceColor(int index) => TraceColors[((index % TraceColors.Length) + TraceColors.Length) % TraceColors.Length];
     public static IBrush TraceBrush(int index) => TraceBrushes[((index % TraceBrushes.Length) + TraceBrushes.Length) % TraceBrushes.Length];
 
     public static IBrush RoleBrush(string roleId) => roleId switch

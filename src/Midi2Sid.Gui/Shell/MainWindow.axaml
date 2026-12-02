@@ -43,6 +43,18 @@
                 <TextBlock Text="{l:T RailArrangement}" FontSize="9.5" HorizontalAlignment="Center" />
               </StackPanel>
             </RadioButton>
+            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTimeline}" ToolTip.Tip="{l:T WsTimelineTip}">
+              <StackPanel Spacing="3" HorizontalAlignment="Center">
+                <PathIcon Classes="lg" Data="{StaticResource IconTracks}" />
+                <TextBlock Text="{l:T RailTimeline}" FontSize="9.5" HorizontalAlignment="Center" />
+              </StackPanel>
+            </RadioButton>
+            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTracker}" ToolTip.Tip="{l:T WsTrackerTip}">
+              <StackPanel Spacing="3" HorizontalAlignment="Center">
+                <PathIcon Classes="lg" Data="{StaticResource IconTracker}" />
+                <TextBlock Text="{l:T RailTracker}" FontSize="9.5" HorizontalAlignment="Center" />
+              </StackPanel>
+            </RadioButton>
             <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSynth}" ToolTip.Tip="{l:T WsSynthTip}">
               <StackPanel Spacing="3" HorizontalAlignment="Center">
                 <PathIcon Classes="lg" Data="{StaticResource IconChip}" />
@@ -79,6 +91,8 @@
           <views:ProjectView IsVisible="{Binding IsProject}" />
           <views:TracksView IsVisible="{Binding IsTracks}" />
           <views:ArrangementView IsVisible="{Binding IsArrangement}" />
+          <views:TimelineView IsVisible="{Binding IsTimeline}" />
+          <views:TrackerView IsVisible="{Binding IsTracker}" />
           <views:SynthView IsVisible="{Binding IsSynth}" />
           <views:ToolsView IsVisible="{Binding IsTools}" />
         </Panel>

@@ -745,4 +745,77 @@ public sealed class AdvancedArrangementTests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void BarOverride_ModulatesMuteInstrumentOctaveAndPercussionPerBar()
+    {
+        // 4 bars (16 rows each -> 64 rows total)
+        var evs = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0,  R0 = 0,  R1 = 16, Pitch = 69, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 2, Trk = 0,  R0 = 16, R1 = 32, Pitch = 67, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 3, Trk = 0,  R0 = 32, R1 = 48, Pitch = 65, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 4, Trk = 0,  R0 = 48, R1 = 64, Pitch = 64, Prog = 40, Vel = 96, Dyn = 0.85, Prio = 10, PrefCh = 0 },
+            new() { Id = 5, Trk = 99, R0 = 0,  R1 = 16, Pitch = 45, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 6, Trk = 99, R0 = 16, R1 = 32, Pitch = 43, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 7, Trk = 99, R0 = 32, R1 = 48, Pitch = 41, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true },
+            new() { Id = 8, Trk = 99, R0 = 48, R1 = 64, Pitch = 40, Prog = 42, Vel = 85, Dyn = 0.80, Prio = 6,  PrefCh = 2, IsAccompaniment = true }
+        };
+
+        var plan = new List<StrophePlanEntry>
+        {
+            new()
+            {
+                StropheIndex = 1,
+                LeadMuted = false,
+                LeadOrnamentLevel = 0,
+                LeadBarOverrides =
+                [
+                    new() { StartBar = 2, EndBar = 2, Muted = true },
+                    new() { StartBar = 3, EndBar = 3, OctaveShift = 1, SidInstrumentId = 3 }
+                ],
+                AccompanimentSlots =
+                [
+                    new()
+                    {
+                        RoleId = "bass",
+                        Muted = false,
+                        BarOverrides =
+                        [
+                            new() { StartBar = 1, EndBar = 1, Muted = true },
+                            new() { StartBar = 4, EndBar = 4, SidInstrumentId = 63 }
+                        ]
+                    },
+                    new()
+                    {
+                        RoleId = "percussion",
+                        Muted = true, // Muted by default, unmuted only in bars 3..4!
+                        BarOverrides =
+                        [
+                            new() { StartBar = 3, EndBar = 4, Muted = false, SidInstrumentId = 26 }
+                        ]
+                    }
+                ]
+            }
+        };
+
+        var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 64, forcedStrophes: 1, strophePlan: plan);
+
+        // Lead: bar 2 muted, bar 3 shifted +1 oct & ForcedInst 3
+        Assert.DoesNotContain(res, e => e.Trk == 0 && e.R0 >= 16 && e.R0 < 32);
+        var leadBar3 = res.Single(e => e.Trk == 0 && e.R0 >= 32 && e.R0 < 48);
+        Assert.Equal(65 + 12, leadBar3.Pitch);
+        Assert.Equal(3, leadBar3.ForcedInst);
+
+        // Bass: bar 1 muted, bar 4 ForcedInst 63
+        Assert.DoesNotContain(res, e => e.Trk == 99 && e.R0 < 16);
+        var bassBar4 = res.First(e => e.Trk == 99 && e.R0 >= 48);
+        Assert.Equal(63, bassBar4.ForcedInst);
+
+        // Percussion: silent in bars 1..2, active in bars 3..4 with ForcedInst 26
+        var perc = res.Where(e => GmPrograms.AllPercProgs.Contains(e.Prog)).ToList();
+        Assert.NotEmpty(perc);
+        Assert.DoesNotContain(perc, e => e.R0 < 32);
+        Assert.All(perc, e => Assert.Equal(26, e.ForcedInst));
+    }
 }

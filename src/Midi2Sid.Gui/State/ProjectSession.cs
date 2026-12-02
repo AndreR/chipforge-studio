@@ -119,9 +119,15 @@ public sealed partial class ProjectSession : ObservableObject
     public List<MidiTrackSummary> TrackSummaries { get; private set; } = [];
     public List<TrackOverride> TrackOverrides { get; private set; } = [];
     public List<StrophePlanEntry> StrophePlan { get; private set; } = [];
+    public List<TrackerCellOverride> TrackerOverrides { get; private set; } = [];
+    public StandaloneSongSpec? StandaloneSong { get; private set; }
+
+    public void NotifyTrackerOverridesChanged() => OptionsChanged?.Invoke();
 
     public bool HasMidi => !IsBatch && File.Exists(InputPath?.Trim() ?? "");
-    public string MidiFileName => HasMidi ? Path.GetFileName(InputPath.Trim()) : "";
+    public bool IsStandaloneMode => StandaloneSong is not null;
+    public bool HasActiveSong => HasMidi || IsStandaloneMode;
+    public string MidiFileName => HasMidi ? Path.GetFileName(InputPath.Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
     public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
     public bool IsMultiSid => NumSids >= 2;
     public bool IsTripleSid => NumSids >= 3;
@@ -339,13 +345,60 @@ public sealed partial class ProjectSession : ObservableObject
         string path = InputPath?.Trim() ?? "";
         IsBatch = !string.IsNullOrEmpty(path) && Directory.Exists(path);
         OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
         OnPropertyChanged(nameof(MidiFileName));
         LoadMidiData(path);
+    }
+
+    public void StartNewStandaloneSong(double bpm = 120.0, int bars = 16, int tsNum = 4, int tsDen = 4, int rowsPerBeat = 4)
+    {
+        InputPath = "";
+        IsBatch = false;
+        StandaloneSong = new StandaloneSongSpec
+        {
+            Bpm = Math.Clamp(bpm, 40.0, 240.0),
+            Bars = Math.Clamp(bars, 1, 256),
+            TsNum = Math.Clamp(tsNum, 2, 12),
+            TsDen = tsDen,
+            RowsPerBeat = Math.Clamp(rowsPerBeat, 2, 8),
+        };
+        if (string.IsNullOrWhiteSpace(SongTitle))
+            SongTitle = "Untitled SID";
+        _arrangementEdited = false;
+        MidiStats = null;
+        MidiInfo = $"Standalone · {StandaloneSong.Bars} Takte · {StandaloneSong.Bpm:F0} BPM · {StandaloneSong.TsNum}/{StandaloneSong.TsDen}";
+        TrackSummaries = [];
+        TrackOverrides = [];
+        StrophePlan = [];
+        TrackerOverrides = [];
+
+        PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
+        OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
+        OnPropertyChanged(nameof(MidiFileName));
+        MidiLoaded?.Invoke();
+        TracksChanged?.Invoke();
+        StrophePlanReplaced?.Invoke();
+        OptionsChanged?.Invoke();
+    }
+
+    public void UpdateStandaloneSong(double? bpm = null, int? bars = null, int? tsNum = null)
+    {
+        if (StandaloneSong is null) return;
+        if (bpm.HasValue) StandaloneSong.Bpm = Math.Clamp(bpm.Value, 40.0, 240.0);
+        if (bars.HasValue) StandaloneSong.Bars = Math.Clamp(bars.Value, 1, 256);
+        if (tsNum.HasValue) StandaloneSong.TsNum = Math.Clamp(tsNum.Value, 2, 12);
+        MidiInfo = $"Standalone · {StandaloneSong.Bars} Takte · {StandaloneSong.Bpm:F0} BPM · {StandaloneSong.TsNum}/{StandaloneSong.TsDen}";
+        OptionsChanged?.Invoke();
     }
 
     private void LoadMidiData(string path)
     {
         bool hasMidi = !IsBatch && !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+        if (hasMidi)
+            StandaloneSong = null;
         _arrangementEdited = false;
 
         MidiStats = hasMidi ? MidiFileStats.TryRead(path) : null;
@@ -354,6 +407,7 @@ public sealed partial class ProjectSession : ObservableObject
         TrackSummaries = hasMidi ? SafeInspect(path) : [];
         TrackOverrides = TrackSummaries.Select(s => new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
         StrophePlan = [];
+        TrackerOverrides = [];
 
         PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
 
@@ -451,6 +505,14 @@ public sealed partial class ProjectSession : ObservableObject
             _arrangementEdited = true;
             StrophePlanReplaced?.Invoke();
         }
+        TrackerOverrides = proj.TrackerOverrides?.Select(o => o.Clone()).ToList() ?? [];
+        if (proj.StandaloneSong is not null)
+        {
+            StandaloneSong = proj.StandaloneSong.Clone();
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(HasActiveSong));
+            OnPropertyChanged(nameof(MidiFileName));
+        }
         TracksChanged?.Invoke();
         OptionsChanged?.Invoke();
     }
@@ -464,6 +526,8 @@ public sealed partial class ProjectSession : ObservableObject
             AccompanyStyle = AccompanyStyleId,
             Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
             StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
+            TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            StandaloneSong = StandaloneSong?.Clone(),
         };
         ArrangementProjectSerializer.Save(path, proj);
     }
@@ -553,6 +617,8 @@ public sealed partial class ProjectSession : ObservableObject
             VideoStandard = VideoStandardIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
             TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
             StrophePlan = _arrangementEdited && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
+            TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            StandaloneSong = StandaloneSong?.Clone(),
         };
         return true;
     }
@@ -580,6 +646,8 @@ public sealed partial class ProjectSession : ObservableObject
         }
         opts.TrackOverrides = TrackOverrides.Select(t => t.Clone()).ToList();
         opts.StrophePlan = includePlan && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null;
+        opts.TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null;
+        opts.StandaloneSong = StandaloneSong?.Clone();
         return opts;
     }
 
@@ -617,6 +685,8 @@ public sealed partial class ProjectSession : ObservableObject
         VideoStandard = src.VideoStandard,
         TrackOverrides = src.TrackOverrides,
         StrophePlan = src.StrophePlan,
+        TrackerOverrides = src.TrackerOverrides,
+        StandaloneSong = src.StandaloneSong?.Clone(),
     };
 
     // ───────────────────────────── CLI preview ─────────────────────────────

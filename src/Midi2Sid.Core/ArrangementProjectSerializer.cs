@@ -40,5 +40,7 @@ public static class ArrangementProjectSerializer
             options.AccompanyStyle = project.AccompanyStyle;
         options.TrackOverrides = project.Tracks.Select(t => t.Clone()).ToList();
         options.StrophePlan = project.StrophePlan?.Select(s => s.Clone()).ToList();
+        options.TrackerOverrides = project.TrackerOverrides?.Select(o => o.Clone()).ToList();
+        options.StandaloneSong = project.StandaloneSong?.Clone();
     }
 }

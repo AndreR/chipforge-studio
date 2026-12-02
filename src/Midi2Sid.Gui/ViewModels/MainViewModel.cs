@@ -10,7 +10,7 @@ using Midi2Sid.Gui.State;
 
 namespace Midi2Sid.Gui.ViewModels;
 
-public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Synth = 3, Tools = 4 }
+public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Timeline = 3, Tracker = 4, Synth = 5, Tools = 6 }
 
 /// <summary>
 /// Root view model of the single-window workstation. Aggregates the project session, services and
@@ -30,6 +30,8 @@ public sealed partial class MainViewModel : ObservableObject
         Preview = new PreviewController(Session, Log);
         Tracks = new TracksViewModel(Session, Preview);
         Arrangement = new ArrangementViewModel(Session);
+        Timeline = new TimelineViewModel(Session, Preview);
+        Tracker = new TrackerViewModel(Session, Preview);
         Synth = new SynthViewModel(Session);
 
         Session.Message += m => Log.Append(m);
@@ -39,6 +41,13 @@ public sealed partial class MainViewModel : ObservableObject
         Preview.SidInstrumentsRefreshed += Synth.RefreshInstruments;
         Arrangement.EditInstrumentRequested += id =>
         {
+            CanReturnToTracker = false;
+            Synth.Select(id);
+            ActiveWorkspace = Workspace.Synth;
+        };
+        Tracker.EditInstrumentRequested += id =>
+        {
+            CanReturnToTracker = true;
             Synth.Select(id);
             ActiveWorkspace = Workspace.Synth;
         };
@@ -59,12 +68,15 @@ public sealed partial class MainViewModel : ObservableObject
     public PreviewController Preview { get; }
     public TracksViewModel Tracks { get; }
     public ArrangementViewModel Arrangement { get; }
+    public TimelineViewModel Timeline { get; }
+    public TrackerViewModel Tracker { get; }
     public SynthViewModel Synth { get; }
 
     /// <summary>Window-bound UI actions (pickers, clipboard). Set by the main window after construction.</summary>
     public ShellActions Actions { get; set; } = null!;
 
     [ObservableProperty] private Workspace _activeWorkspace = Workspace.Project;
+    [ObservableProperty] private bool _canReturnToTracker;
     [ObservableProperty] private bool _consoleOpen;
     [ObservableProperty] private double _consoleHeight = 200;
     [ObservableProperty] private bool _monitorOpen = true;
@@ -86,6 +98,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Workspace.Tracks => Loc.Instance["WsTracks"],
         Workspace.Arrangement => Loc.Instance["WsArrangement"],
+        Workspace.Timeline => Loc.Instance["WsTimeline"],
+        Workspace.Tracker => Loc.Instance["WsTracker"],
         Workspace.Synth => Loc.Instance["WsSynth"],
         Workspace.Tools => Loc.Instance["WsTools"],
         _ => Loc.Instance["WsProject"],
@@ -95,17 +109,37 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsProject { get => ActiveWorkspace == Workspace.Project; set { if (value) ActiveWorkspace = Workspace.Project; } }
     public bool IsTracks { get => ActiveWorkspace == Workspace.Tracks; set { if (value) ActiveWorkspace = Workspace.Tracks; } }
     public bool IsArrangement { get => ActiveWorkspace == Workspace.Arrangement; set { if (value) ActiveWorkspace = Workspace.Arrangement; } }
+    public bool IsTimeline { get => ActiveWorkspace == Workspace.Timeline; set { if (value) ActiveWorkspace = Workspace.Timeline; } }
+    public bool IsTracker { get => ActiveWorkspace == Workspace.Tracker; set { if (value) ActiveWorkspace = Workspace.Tracker; } }
     public bool IsSynth { get => ActiveWorkspace == Workspace.Synth; set { if (value) ActiveWorkspace = Workspace.Synth; } }
     public bool IsTools { get => ActiveWorkspace == Workspace.Tools; set { if (value) ActiveWorkspace = Workspace.Tools; } }
+
+    public void ReturnToTracker()
+    {
+        CanReturnToTracker = false;
+        ActiveWorkspace = Workspace.Tracker;
+    }
 
     partial void OnActiveWorkspaceChanged(Workspace value)
     {
         OnPropertyChanged(nameof(IsProject));
         OnPropertyChanged(nameof(IsTracks));
         OnPropertyChanged(nameof(IsArrangement));
+        OnPropertyChanged(nameof(IsTimeline));
+        OnPropertyChanged(nameof(IsTracker));
         OnPropertyChanged(nameof(IsSynth));
         OnPropertyChanged(nameof(IsTools));
         OnPropertyChanged(nameof(WorkspaceTitle));
+        if (value != Workspace.Synth)
+            CanReturnToTracker = false;
+        if (value == Workspace.Timeline)
+            Timeline.Rebuild();
+        else if (value == Workspace.Tracker)
+        {
+            Tracker.RefreshFromPreview();
+            if (!Tracker.HasSnapshot && Session.HasMidi)
+                _ = Tracker.EnsureSnapshotAsync();
+        }
         ScheduleSave();
     }
 

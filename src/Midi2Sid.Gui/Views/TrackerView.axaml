@@ -1,0 +1,442 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Views.TrackerView"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <Style Selector="Border.instCard">
+      <Setter Property="Background" Value="#121722" />
+      <Setter Property="BorderBrush" Value="#1E2636" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="7,5" />
+      <Setter Property="Margin" Value="0,0,0,4" />
+    </Style>
+    <Style Selector="Border.instCard:pointerover">
+      <Setter Property="Background" Value="#182030" />
+      <Setter Property="BorderBrush" Value="#2E3B54" />
+    </Style>
+    <Style Selector="Border.instCard.selected">
+      <Setter Property="Background" Value="#1E2433" />
+      <Setter Property="BorderBrush" Value="#F0B45A" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="12,8,12,8" RowSpacing="6">
+
+    <!-- ═════════════ Top Toolbar ═════════════ -->
+    <Border Grid.Row="0" Classes="card" Padding="10,6">
+      <DockPanel LastChildFill="False">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{l:T WsTracker}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" />
+          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
+                  Content="+ Neuer Song" Click="OnNewStandaloneSongClick"
+                  ToolTip.Tip="Neuen leeren SID-Song auf der grünen Wiese erstellen (ohne MIDI)" />
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      IsVisible="{Binding Session.IsStandaloneMode}">
+            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="-5 BPM" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="#F0B45A" VerticalAlignment="Center"
+                       Text="{Binding Tracker.StandaloneBpmText}" />
+            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="+" Click="OnBpmUpClick" ToolTip.Tip="+5 BPM" />
+            <Button Classes="ghost dense" Padding="6,1" MinHeight="22" FontSize="10"
+                    Content="+4 Takte" Click="OnAddBarsClick" ToolTip.Tip="4 weitere Takte an den Song anhängen" />
+          </StackPanel>
+          <Border Background="#171E2C" BorderBrush="#263146" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE" Text="{Binding Tracker.StatsText}" />
+          </Border>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Border Classes="segGroup">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton Classes="seg" GroupName="trkMode" Content="{l:T TrackerModePatterns}"
+                           IsChecked="{Binding Tracker.IsPatternMode}" />
+              <RadioButton Classes="seg" GroupName="trkMode" Content="{l:T TrackerModeSingle}"
+                           IsChecked="{Binding Tracker.IsSinglePatternMode}" />
+              <RadioButton Classes="seg" GroupName="trkMode" Content="{l:T TrackerModeFlow}"
+                           IsChecked="{Binding Tracker.IsSongFlowMode}" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="segGroup" IsVisible="{Binding Tracker.HasMultiSid}" ToolTip.Tip="SID-Chip-Filter">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton Classes="seg" GroupName="trkChip" Content="Alle" IsChecked="{Binding Tracker.IsChipAll}" />
+              <RadioButton Classes="seg" GroupName="trkChip" Content="S1" IsChecked="{Binding Tracker.IsChip1}" />
+              <RadioButton Classes="seg" GroupName="trkChip" Content="S2" IsChecked="{Binding Tracker.IsChip2}" />
+              <RadioButton Classes="seg" GroupName="trkChip" Content="S3" IsChecked="{Binding Tracker.IsChip3}"
+                           IsVisible="{Binding Tracker.HasThirdSid}" />
+            </StackPanel>
+          </Border>
+
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Wide"
+                        IsChecked="{Binding Tracker.IsWideMode}"
+                        ToolTip.Tip="{l:T TrackerWideTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Follow"
+                        IsChecked="{Binding Tracker.FollowPlayhead}"
+                        ToolTip.Tip="{l:T TrackerFollowTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="HEX"
+                        IsChecked="{Binding Tracker.HexRowNumbers}"
+                        ToolTip.Tip="{l:T TrackerHexTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Budget"
+                        IsChecked="{Binding Tracker.ShowBudgetBar}"
+                        ToolTip.Tip="C64 / GoatTracker-2 RAM- &amp; Tabellen-Budget ein-/ausblenden" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Order"
+                        IsChecked="{Binding Tracker.ShowOrderMatrix}"
+                        ToolTip.Tip="{l:T TrackerOrderTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Synth-Dock"
+                        IsChecked="{Binding Tracker.ShowInstrumentDock}"
+                        ToolTip.Tip="{l:T TrackerDockTip}" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- ═════════════ C64 / GT2 Hardware Budget Strip ═════════════ -->
+    <Border Grid.Row="1" Classes="card" Padding="10,5"
+            IsVisible="{Binding Tracker.ShowBudgetBar}">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14" IsVisible="{Binding Tracker.HasSnapshot}">
+        <!-- Song RAM Gauge -->
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                    ToolTip.Tip="{Binding Tracker.RamTooltip}">
+          <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#7F93B3" VerticalAlignment="Center" />
+          <ProgressBar Width="120" Height="7" Minimum="0" Maximum="100"
+                       Value="{Binding Tracker.RamProgressPct}"
+                       Foreground="{Binding Tracker.RamStatusBrush}"
+                       Background="#1A2233" CornerRadius="3" VerticalAlignment="Center" />
+          <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                     Foreground="{Binding Tracker.RamStatusBrush}"
+                     Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <!-- GT2 Resource Counters -->
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock Text="PATTERNS" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.PatternsStatusBrush}"
+                       Text="{Binding Tracker.PatternsBudgetText}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Border Width="1" Height="12" Background="#253047" />
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock Text="INST" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE"
+                       Text="{Binding Tracker.InstBudgetText}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Border Width="1" Height="12" Background="#253047" />
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock Text="TABLES" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE"
+                       Text="{Binding Tracker.TablesBudgetText}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Border Width="1" Height="12" Background="#253047" />
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock Text="ORDER PEAK" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.OrderStatusBrush}"
+                       Text="{Binding Tracker.OrderPeakText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ═════════════ Main 3-Pane Tracker Workstation ═════════════ -->
+    <Grid Grid.Row="2" Name="MainSplitGrid" ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+
+      <!-- Left: Pattern / Order Matrix -->
+      <Border Grid.Column="0"
+              IsVisible="{Binding Tracker.ShowOrderMatrix}"
+              Width="{Binding Tracker.OrderMatrixWidth}" MinWidth="136" MaxWidth="420"
+              Background="#0F131B"
+              BorderBrush="{DynamicResource LineSubtleBrush}"
+              BorderThickness="1"
+              CornerRadius="6"
+              ClipToBounds="True">
+        <ScrollViewer Name="OrderScroll"
+                      HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollBarVisibility="Auto">
+          <c:TrackerOrderMatrixControl Name="OrderMatrix" />
+        </ScrollViewer>
+      </Border>
+
+      <GridSplitter Grid.Column="1"
+                    IsVisible="{Binding Tracker.ShowOrderMatrix}"
+                    Width="6" Background="Transparent" ResizeDirection="Columns" />
+
+      <!-- Center: 3 / 6 / 9-Column Tracker Grid -->
+      <Border Grid.Column="2"
+              Background="#0B0E14"
+              BorderBrush="{DynamicResource LineSubtleBrush}"
+              BorderThickness="1"
+              CornerRadius="6"
+              ClipToBounds="True">
+        <Grid RowDefinitions="Auto,*">
+          <!-- Single-Pattern Isolation Banner -->
+          <Border Grid.Row="0"
+                  IsVisible="{Binding Tracker.IsSinglePatternMode}"
+                  Background="#151C2A"
+                  BorderBrush="#2A364F"
+                  BorderThickness="0,0,0,1"
+                  Padding="8,5">
+            <DockPanel LastChildFill="True">
+              <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,10,0">
+                <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="◀" Click="OnPrevPatternClick"
+                        ToolTip.Tip="Vorheriges Pattern in der Orderlist" />
+                <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="▶" Click="OnNextPatternClick"
+                        ToolTip.Tip="Nächstes Pattern in der Orderlist" />
+              </StackPanel>
+
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                <Border Classes="segGroup" ToolTip.Tip="Spaltenbreite im Einzel-Pattern-Modus">
+                  <StackPanel Orientation="Horizontal">
+                    <RadioButton Classes="seg" GroupName="trkScope" Content="1V" IsChecked="{Binding Tracker.IsScope1V}" />
+                    <RadioButton Classes="seg" GroupName="trkScope" Content="SID" IsChecked="{Binding Tracker.IsScopeSid}" />
+                    <RadioButton Classes="seg" GroupName="trkScope" Content="Alle" IsChecked="{Binding Tracker.IsScopeAll}" />
+                  </StackPanel>
+                </Border>
+                <Button Classes="primary dense" Padding="8,2" MinHeight="22" Content="Loop ▶" Click="OnLoopPatternClick"
+                        ToolTip.Tip="A-B Loop exakt auf dieses Pattern setzen und abspielen" />
+                <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕" Click="OnExitSinglePatternClick"
+                        ToolTip.Tip="Zurück zur Gesamtansicht" />
+              </StackPanel>
+
+              <TextBlock Classes="mono" FontSize="10.5" Foreground="#F0B45A" VerticalAlignment="Center"
+                         Text="{Binding Tracker.FocusedPatternHeader}" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+          </Border>
+
+          <Panel Grid.Row="1">
+            <ScrollViewer Name="GridScroll"
+                          HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Auto">
+              <c:TrackerGridControl Name="TrackerGrid" />
+            </ScrollViewer>
+
+            <!-- Empty state when MIDI hasn't been rendered to SID preview yet -->
+            <Border IsVisible="{Binding !Tracker.HasSnapshot}"
+                    Background="#CC0B0E14"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="360">
+                <PathIcon Width="30" Height="30" Data="{StaticResource IconTracker}"
+                          Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                <TextBlock Text="{l:T TrackerEmptyTitle}" FontSize="14" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="{l:T TrackerEmptySub}" Classes="muted" FontSize="11.5"
+                           TextWrapping="Wrap" TextAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
+                  <Button Classes="primary"
+                          Content="+ Neuer leerer SID-Song"
+                          Click="OnNewStandaloneSongClick" />
+                  <Button Classes="ghost"
+                          Content="{l:T TrackerRenderBtn}"
+                          IsEnabled="{Binding Session.HasMidi}"
+                          Click="OnRenderSnapshotClick" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </Panel>
+        </Grid>
+      </Border>
+
+      <GridSplitter Grid.Column="3"
+                    IsVisible="{Binding Tracker.ShowInstrumentDock}"
+                    Width="6" Background="Transparent" ResizeDirection="Columns" />
+
+      <!-- Right: Instrument Dock & GT2 Table Preview + Synth Shortcuts -->
+      <Border Grid.Column="4"
+              IsVisible="{Binding Tracker.ShowInstrumentDock}"
+              Width="278" MinWidth="220" MaxWidth="380"
+              Background="{DynamicResource BgCardBrush}"
+              BorderBrush="{DynamicResource LineSubtleBrush}"
+              BorderThickness="1"
+              CornerRadius="6"
+              ClipToBounds="True">
+        <Grid RowDefinitions="Auto,*,6,215">
+          <!-- Header -->
+          <Border Grid.Row="0" Background="{DynamicResource BgCardHeaderBrush}"
+                  BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+                  Padding="10,5">
+            <DockPanel LastChildFill="False">
+              <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerInstDockTitle}" FontSize="10.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+              <ToggleButton DockPanel.Dock="Right" Classes="chip" Padding="7,1" MinHeight="20" FontSize="9.5"
+                            Content="Alle"
+                            IsChecked="{Binding Tracker.ShowAllInstruments}"
+                            ToolTip.Tip="Alle SID-Instrumente anzeigen (sonst nur im Song verwendete)" />
+            </DockPanel>
+          </Border>
+
+          <!-- Instrument Cards -->
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="8,8,8,4">
+            <ItemsControl ItemsSource="{Binding Tracker.Instruments}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:TrackerInstrumentCard">
+                  <Border Classes="instCard" Classes.selected="{Binding IsSelected}" Tag="{Binding Id}"
+                          PointerPressed="OnInstrumentCardPressed"
+                          DoubleTapped="OnInstrumentCardDoubleTapped">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Border Grid.Column="0" Background="{Binding AccentSoftBrush}"
+                              BorderBrush="{Binding AccentBrush}" BorderThickness="1"
+                              CornerRadius="4" Padding="5,2" VerticalAlignment="Center">
+                        <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{Binding AccentBrush}" Text="{Binding IdHex}" />
+                      </Border>
+
+                      <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#8FA2C2" Text="{Binding WaveTag}" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#64728A" Text="{Binding AdsrText}" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#64728A" Text="{Binding CountText}" />
+                        </StackPanel>
+                      </StackPanel>
+
+                      <Button Grid.Column="2" Classes="ghost dense" Padding="6,2" MinHeight="22"
+                              Tag="{Binding Id}" Click="OnOpenInSynthClick"
+                              ToolTip.Tip="{l:T TrackerOpenInSynthTip}">
+                        <StackPanel Orientation="Horizontal" Spacing="3">
+                          <PathIcon Width="11" Height="11" Data="{StaticResource IconChip}" />
+                          <TextBlock Text="↗" FontSize="10.5" />
+                        </StackPanel>
+                      </Button>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <!-- Resizable Splitter between Instrument List and GT2 Table Preview -->
+          <GridSplitter Grid.Row="2" Height="6" Background="#161D2A" ResizeDirection="Rows"
+                        IsVisible="{Binding Tracker.HasFocusedInstrument}" />
+
+          <!-- Focused Instrument GT2 Tables Preview -->
+          <Border Grid.Row="3" Background="#0F131B" Padding="9,8" MinHeight="120"
+                  IsVisible="{Binding Tracker.HasFocusedInstrument}">
+            <Grid RowDefinitions="Auto,*" RowSpacing="6">
+              <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <StackPanel Grid.Column="0" Spacing="1">
+                  <TextBlock Text="{Binding Tracker.FocusedInstrumentTitle}" FontSize="11.5" FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="mono" FontSize="9.5" Foreground="#7E8FA9"
+                             Text="{Binding Tracker.FocusedInstrumentMeta}" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="primary dense" Padding="8,3" MinHeight="24"
+                        Content="Synth ↗"
+                        ToolTip.Tip="{l:T TrackerOpenInSynthTip}"
+                        Click="OnOpenFocusedInSynthClick" VerticalAlignment="Center" />
+              </Grid>
+
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="6">
+                  <!-- Wave Table -->
+                  <StackPanel Spacing="2" IsVisible="{Binding Tracker.WaveTableRows.Count}">
+                    <TextBlock Text="WAVE TABLE" FontSize="9" FontWeight="SemiBold" Foreground="#64B5F6" />
+                    <ItemsControl ItemsSource="{Binding Tracker.WaveTableRows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TrackerTableRow">
+                          <Grid ColumnDefinitions="24,22,22,*" Margin="0,0.5">
+                            <TextBlock Grid.Column="0" Classes="mono" FontSize="10" Foreground="#5D6B82" Text="{Binding IndexHex}" />
+                            <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="#8CC4FF" Text="{Binding LeftHex}" />
+                            <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="#B5C5DC" Text="{Binding RightHex}" />
+                            <TextBlock Grid.Column="3" Classes="mono" FontSize="9.5" Foreground="#8A99B3" Text="{Binding Meaning}" TextTrimming="CharacterEllipsis" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+
+                  <!-- Pulse Table -->
+                  <StackPanel Spacing="2" IsVisible="{Binding Tracker.PulseTableRows.Count}">
+                    <TextBlock Text="PULSE TABLE" FontSize="9" FontWeight="SemiBold" Foreground="#C084FC" />
+                    <ItemsControl ItemsSource="{Binding Tracker.PulseTableRows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TrackerTableRow">
+                          <Grid ColumnDefinitions="24,22,22,*" Margin="0,0.5">
+                            <TextBlock Grid.Column="0" Classes="mono" FontSize="10" Foreground="#5D6B82" Text="{Binding IndexHex}" />
+                            <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="#D8B4FE" Text="{Binding LeftHex}" />
+                            <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="#B5C5DC" Text="{Binding RightHex}" />
+                            <TextBlock Grid.Column="3" Classes="mono" FontSize="9.5" Foreground="#8A99B3" Text="{Binding Meaning}" TextTrimming="CharacterEllipsis" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+
+                  <!-- Filter Table -->
+                  <StackPanel Spacing="2" IsVisible="{Binding Tracker.FilterTableRows.Count}">
+                    <TextBlock Text="FILTER TABLE" FontSize="9" FontWeight="SemiBold" Foreground="#F0B45A" />
+                    <ItemsControl ItemsSource="{Binding Tracker.FilterTableRows}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TrackerTableRow">
+                          <Grid ColumnDefinitions="24,22,22,*" Margin="0,0.5">
+                            <TextBlock Grid.Column="0" Classes="mono" FontSize="10" Foreground="#5D6B82" Text="{Binding IndexHex}" />
+                            <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="#F5C97B" Text="{Binding LeftHex}" />
+                            <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="#B5C5DC" Text="{Binding RightHex}" />
+                            <TextBlock Grid.Column="3" Classes="mono" FontSize="9.5" Foreground="#8A99B3" Text="{Binding Meaning}" TextTrimming="CharacterEllipsis" />
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </StackPanel>
+              </ScrollViewer>
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- ═════════════ Bottom Cell Status & Edit Bar ═════════════ -->
+    <Border Grid.Row="3" Classes="card" Padding="10,4">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+          <ToggleButton Classes="chip" Padding="8,2" MinHeight="24"
+                        Content="● Edit"
+                        IsChecked="{Binding Tracker.IsEditMode}"
+                        ToolTip.Tip="Edit-Modus (Space): PC-Klaviatur = Note, 1/- = Gate-Off, Del = Löschen, 0-9/A-F = Inst/FX" />
+
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
+            <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />
+            <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
+                      ItemsSource="{Binding Tracker.OctaveChoices}"
+                      SelectedItem="{Binding Tracker.EditOctave}" />
+            <TextBlock Classes="muted" FontSize="10.5" Text="Step" VerticalAlignment="Center" Margin="4,0,0,0" />
+            <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
+                      ItemsSource="{Binding Tracker.StepChoices}"
+                      SelectedItem="{Binding Tracker.EditStep}" />
+          </StackPanel>
+
+          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↶"
+                  IsEnabled="{Binding Tracker.CanUndo}" Click="OnUndoClick"
+                  ToolTip.Tip="Rückgängig (Ctrl+Z)" />
+          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↷"
+                  IsEnabled="{Binding Tracker.CanRedo}" Click="OnRedoClick"
+                  ToolTip.Tip="Wiederholen (Ctrl+Y)" />
+
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      IsVisible="{Binding Tracker.HasOverrides}">
+            <Border Background="#2B2316" BorderBrush="#F0B45A" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+              <TextBlock Classes="mono" FontSize="10" Foreground="#F0B45A" Text="{Binding Tracker.OverrideBadgeText}" />
+            </Border>
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+                    Content="Reset Zelle" Click="OnResetCellClick"
+                    ToolTip.Tip="Edit an dieser Zelle entfernen (Ctrl+R)" />
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+                    Content="Reset Alle" Click="OnResetAllClick"
+                    ToolTip.Tip="Alle manuellen Tracker-Edits zurücksetzen" />
+          </StackPanel>
+        </StackPanel>
+
+        <TextBlock Classes="mono" FontSize="11" Foreground="#DCE5F3"
+                   Text="{Binding Tracker.SelectedCellSummary}"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      </DockPanel>
+    </Border>
+  </Grid>
+</UserControl>

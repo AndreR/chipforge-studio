@@ -1,0 +1,578 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Media;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Gui.Controls;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.ViewModels;
+
+/// <summary>
+/// ViewModel for the hybrid FL-Studio-inspired Timeline (Playlist + Clip Inspector + Collapsible Piano Roll).
+/// Operates live on <see cref="ProjectSession.StrophePlan"/> via <see cref="BarOverride"/> entries.
+/// </summary>
+public sealed partial class TimelineViewModel : ObservableObject
+{
+    private readonly ProjectSession _session;
+    private readonly PreviewController _preview;
+    private bool _syncingInspector;
+
+    public TimelineViewModel(ProjectSession session, PreviewController preview)
+    {
+        _session = session;
+        _preview = preview;
+        _session.StrophePlanReplaced += Rebuild;
+        _session.TracksChanged += Rebuild;
+        _session.OptionsChanged += OnSessionOptionsChanged;
+        _preview.SidInstrumentsRefreshed += OnPreviewRefreshed;
+        Rebuild();
+    }
+
+    public ProjectSession Session => _session;
+    public PreviewController Preview => _preview;
+
+    private readonly record struct LaneKey(bool IsLead, int? SourceTrackIndex, string RoleId, int Occurrence);
+    private List<LaneKey> _laneKeys = [];
+    private List<StropheAccompanimentSlot?> _laneTemplates = [];
+
+    public IReadOnlyList<PlaylistLaneInfo> Lanes { get; private set; } = [];
+    public PreviewTimelineMeta Meta { get; private set; } = new(8, 1, 8, 16.0, 2.0, 4, 4);
+
+    public event Action? DataChanged;
+
+    [ObservableProperty] private PlaylistSelection? _selection;
+    [ObservableProperty] private bool _showPianoRoll = true;
+    [ObservableProperty] private bool _pianoRollMaximized;
+    [ObservableProperty] private bool _showGhostNotes = true;
+    [ObservableProperty] private bool _followPlayhead = true;
+    [ObservableProperty] private double _barWidth = 52.0;
+    [ObservableProperty] private double _noteHeight = 11.0;
+    [ObservableProperty] private int _voiceFilterIndex; // 0 = All, 1 = Selected Lane, 2..10 = V1..V9
+
+    // Clip Inspector properties
+    [ObservableProperty] private bool _hasSelection;
+    [ObservableProperty] private string _selectionHeader = "";
+    [ObservableProperty] private bool _isSelectedSynthSlot;
+    [ObservableProperty] private bool _clipMuted;
+    [ObservableProperty] private int _clipInstrumentIndex; // 0 = Inherit (Strophe), 1 = Auto (GM), 2.. = SID inst
+    [ObservableProperty] private int _clipOctaveIndex;     // 0 = Inherit, 1=-2, 2=-1, 3=0, 4=+1, 5=+2
+    [ObservableProperty] private int _clipActivityIndex;   // 0 = Inherit, 1=Sparsam, 2=Ruhig, 3=Normal, 4=Bewegt, 5=Lebendig
+    [ObservableProperty] private int _clipDynamicsIndex;   // 0 = Inherit, 1=60%, 2=75%, 3=90%, 4=100%, 5=115%, 6=125%
+    [ObservableProperty] private int _clipOrnamentIndex;   // 0 = Inherit, 1=Aus, 2=I, 3=II, 4=III
+    [ObservableProperty] private int _clipPanIndex;        // 0 = Inherit, 1=Auto, 2=L, 3=C, 4=R
+    [ObservableProperty] private bool _hasSelectionOverrides;
+
+    public List<string> ClipInstrumentItems { get; private set; } = ["(Wie Strophe)", "Auto (GM)"];
+    public IReadOnlyList<string> ClipOctaveItems => ["(Strophe)", "-2 Oct", "-1 Oct", "±0 Oct", "+1 Oct", "+2 Oct"];
+    public IReadOnlyList<string> ClipActivityItems => [
+        "(Strophe)",
+        Loc.Instance["ActSparse"],
+        Loc.Instance["ActCalm"],
+        Loc.Instance["ActNormal"],
+        Loc.Instance["ActLively"],
+        Loc.Instance["ActBusy"]
+    ];
+    public IReadOnlyList<string> ClipDynamicsItems => ["(Strophe)", "60 %", "75 %", "90 %", "100 %", "115 %", "125 %"];
+    public IReadOnlyList<string> ClipOrnamentItems => [
+        "(Strophe)",
+        Loc.Instance["OrnOff"],
+        $"I · {Loc.Instance["OrnSubtle"]}",
+        $"II · {Loc.Instance["OrnMedium"]}",
+        $"III · {Loc.Instance["OrnRich"]}"
+    ];
+    public IReadOnlyList<string> ClipPanItems => ["(Strophe)", "Auto", "L · SID 1", "C · SID 3", "R · SID 2"];
+    public IReadOnlyList<string> VoiceFilterItems => ["Alle Stimmen", "Aktive Spur", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
+
+    public int EffectiveFocusedVoice
+    {
+        get
+        {
+            if (VoiceFilterIndex == 0) return -1;
+            if (VoiceFilterIndex == 1)
+            {
+                if (Selection is { } sel && sel.LaneIndex >= 0 && sel.LaneIndex < Lanes.Count)
+                    return Lanes[sel.LaneIndex].VoiceHint;
+                return -1;
+            }
+            return VoiceFilterIndex - 2; // V1..V9 -> 0..8
+        }
+    }
+
+    public bool ShowPlaylist => !PianoRollMaximized;
+
+    partial void OnPianoRollMaximizedChanged(bool value)
+    {
+        if (value) ShowPianoRoll = true;
+        OnPropertyChanged(nameof(ShowPlaylist));
+        DataChanged?.Invoke();
+    }
+
+    partial void OnShowPianoRollChanged(bool value)
+    {
+        if (!value) PianoRollMaximized = false;
+        DataChanged?.Invoke();
+    }
+
+    partial void OnVoiceFilterIndexChanged(int value) => DataChanged?.Invoke();
+    partial void OnShowGhostNotesChanged(bool value) => DataChanged?.Invoke();
+    partial void OnBarWidthChanged(double value) => DataChanged?.Invoke();
+    partial void OnNoteHeightChanged(double value) => DataChanged?.Invoke();
+
+    private void OnSessionOptionsChanged()
+    {
+        RefreshMetaFromCacheOrEstimate();
+        DataChanged?.Invoke();
+    }
+
+    private void OnPreviewRefreshed()
+    {
+        RefreshInstrumentItems();
+        RefreshMetaFromCacheOrEstimate();
+        DataChanged?.Invoke();
+    }
+
+    public void RefreshInstrumentItems()
+    {
+        var list = new List<string> { "(Wie Strophe)", "Auto (GM)" };
+        foreach (var ins in PreviewAudioService.LastSidInstruments)
+            list.Add($"#{ins.Id:D2} {ins.Name}");
+        if (list.SequenceEqual(ClipInstrumentItems))
+            return;
+
+        _syncingInspector = true;
+        try
+        {
+            ClipInstrumentItems = list;
+            OnPropertyChanged(nameof(ClipInstrumentItems));
+            SyncInspectorFromSelection();
+        }
+        finally
+        {
+            _syncingInspector = false;
+        }
+    }
+
+    private void RefreshMetaFromCacheOrEstimate()
+    {
+        int stropheCount = Math.Max(1, _session.StrophePlan.Count);
+        if (PreviewAudioService.LastTimelineMeta is { } cached && cached.StropheCount == stropheCount)
+        {
+            Meta = cached;
+            return;
+        }
+        if (_session.HasMidi)
+        {
+            try
+            {
+                var opts = _session.BuildPreviewOptions();
+                Meta = PreviewAudioService.EstimateTimelineMeta(opts);
+                return;
+            }
+            catch { /* fall back to default meta */ }
+        }
+        Meta = new PreviewTimelineMeta(8, stropheCount, 8 * stropheCount, 16.0 * stropheCount, 2.0, 4, 4);
+    }
+
+    public void Rebuild()
+    {
+        RefreshInstrumentItems();
+        RefreshMetaFromCacheOrEstimate();
+
+        var lanes = new List<PlaylistLaneInfo>();
+        var laneKeys = new List<LaneKey>();
+        var laneTemplates = new List<StropheAccompanimentSlot?>();
+
+        if (_session.StrophePlan.Count > 0)
+        {
+            // Lane 0: Lead
+            string leadTitle = Loc.Instance["LeadMelody"];
+            Color leadColor = Catalog.TraceColor(0);
+            var activeTracks = _session.TrackSummaries
+                .Select((s, pos) => (Summary: s, Pos: pos, Override: _session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)))
+                .Where(x => x.Override is null || x.Override.Enabled)
+                .ToList();
+            if (activeTracks.Count > 0)
+            {
+                int maxLen = activeTracks.Max(x => x.Summary.NoteCount);
+                var lead = activeTracks.MaxBy(x =>
+                    (x.Override?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+                    + x.Summary.AvgPitch
+                    + (x.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
+                int prog = lead.Override?.ProgramOverride ?? lead.Summary.DefaultProgram;
+                leadTitle = $"{Loc.Instance["ColTrack"]} {lead.Summary.TrackIndex} · {Catalog.GmShortName(prog)}";
+                leadColor = Catalog.TraceColor(lead.Pos);
+            }
+            lanes.Add(new PlaylistLaneInfo(0, leadTitle, "Lead", new SolidColorBrush(leadColor), leadColor, IsLead: true, SourceTrackIndex: null, VoiceHint: 0));
+            laneKeys.Add(new LaneKey(true, null, "lead", 0));
+            laneTemplates.Add(null);
+
+            // Union of all slots across ALL strophes (original MIDI tracks first, then generated roles)
+            var discovered = new List<(LaneKey Key, StropheAccompanimentSlot Template)>();
+            var seenKeys = new HashSet<LaneKey>();
+
+            foreach (var strophe in _session.StrophePlan)
+            {
+                var occByTrk = new Dictionary<int, int>();
+                var occByRole = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var slot in strophe.AccompanimentSlots)
+                {
+                    LaneKey key;
+                    if (slot.SourceTrackIndex is { } trkIdx)
+                    {
+                        int occ = occByTrk.GetValueOrDefault(trkIdx, 0);
+                        occByTrk[trkIdx] = occ + 1;
+                        key = new LaneKey(false, trkIdx, "midi", occ);
+                    }
+                    else
+                    {
+                        string role = (slot.RoleId ?? "bordun").ToLowerInvariant();
+                        int occ = occByRole.GetValueOrDefault(role, 0);
+                        occByRole[role] = occ + 1;
+                        key = new LaneKey(false, null, role, occ);
+                    }
+
+                    if (seenKeys.Add(key))
+                        discovered.Add((key, slot));
+                }
+            }
+
+            // Sort: original MIDI tracks first (by track index), then generated roles in discovery order
+            var ordered = discovered
+                .OrderBy(x => x.Key.SourceTrackIndex.HasValue ? 0 : 1)
+                .ThenBy(x => x.Key.SourceTrackIndex ?? int.MaxValue)
+                .ToList();
+
+            int laneIdx = 1;
+            int bassCount = 0;
+            int percCount = 0;
+            foreach (var (key, slot) in ordered)
+            {
+                if (key.SourceTrackIndex is { } trkIdx)
+                {
+                    int pos = _session.TrackSummaries.FindIndex(t => t.TrackIndex == trkIdx);
+                    var sum = pos >= 0 ? _session.TrackSummaries[pos] : null;
+                    int prog = slot.ProgramOverride ?? sum?.DefaultProgram ?? 73;
+                    string title = $"{Loc.Instance["ColTrack"]} {trkIdx} · {Catalog.GmShortName(prog)}";
+                    Color col = Catalog.TraceColor(pos >= 0 ? pos : trkIdx);
+                    lanes.Add(new PlaylistLaneInfo(laneIdx++, title, "MIDI", new SolidColorBrush(col), col, IsLead: false, SourceTrackIndex: trkIdx, VoiceHint: 1));
+                }
+                else
+                {
+                    string role = key.RoleId;
+                    Color col = role switch
+                    {
+                        "bass" => Catalog.TraceColor(2),
+                        "percussion" => Catalog.TraceColor(4),
+                        "discantus" => Catalog.TraceColor(3),
+                        "arpeggio" => Catalog.TraceColor(6),
+                        "organum" => Catalog.TraceColor(5),
+                        _ => Catalog.TraceColor(1)
+                    };
+                    string instLabel = slot.SidInstrumentId is { } sidId
+                        ? $"#{sidId:D2}"
+                        : Catalog.GmShortName(slot.ProgramOverride ?? 46);
+                    string occSuffix = key.Occurrence > 0 ? $" #{key.Occurrence + 1}" : "";
+                    int vHint = role switch
+                    {
+                        "bass" => (bassCount++ % Math.Max(1, _session.NumSids)) * 3 + 2,
+                        "percussion" => (percCount++ % Math.Max(1, _session.NumSids)) * 3 + 2,
+                        _ => 1
+                    };
+                    lanes.Add(new PlaylistLaneInfo(laneIdx++, $"{role}{occSuffix} · {instLabel}", role, new SolidColorBrush(col), col, IsLead: false, SourceTrackIndex: null, VoiceHint: vHint));
+                }
+                laneKeys.Add(key);
+                laneTemplates.Add(slot);
+            }
+        }
+
+        _laneKeys = laneKeys;
+        _laneTemplates = laneTemplates;
+        Lanes = lanes;
+        if (Selection is { } sel && (sel.LaneIndex >= Lanes.Count || sel.StropheIndex >= Math.Max(1, _session.StrophePlan.Count)))
+            Selection = Lanes.Count > 0 ? new PlaylistSelection(0, 0, 1, 1) : null;
+        else if (Selection is null && Lanes.Count > 0)
+            Selection = new PlaylistSelection(0, 0, 1, 1);
+
+        SyncInspectorFromSelection();
+        DataChanged?.Invoke();
+    }
+
+    private StropheAccompanimentSlot? ResolveSlot(int laneIdx, int stropheIdx, bool createIfMissing = false)
+    {
+        if (laneIdx <= 0 || laneIdx >= _laneKeys.Count || stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count)
+            return null;
+        var key = _laneKeys[laneIdx];
+        var slots = _session.StrophePlan[stropheIdx].AccompanimentSlots;
+
+        int seen = 0;
+        foreach (var sl in slots)
+        {
+            bool match = key.SourceTrackIndex.HasValue
+                ? sl.SourceTrackIndex == key.SourceTrackIndex
+                : !sl.SourceTrackIndex.HasValue && string.Equals(sl.RoleId, key.RoleId, StringComparison.OrdinalIgnoreCase);
+            if (match)
+            {
+                if (seen == key.Occurrence)
+                    return sl;
+                seen++;
+            }
+        }
+
+        if (!createIfMissing)
+            return null;
+
+        // Auto-clone template slot (muted by default for the strophe) so FL-style bar painting works across all strophes!
+        var template = laneIdx < _laneTemplates.Count ? _laneTemplates[laneIdx] : null;
+        var created = template?.Clone() ?? new StropheAccompanimentSlot
+        {
+            RoleId = key.RoleId,
+            SourceTrackIndex = key.SourceTrackIndex
+        };
+        created.Muted = true;
+        created.BarOverrides = [];
+        slots.Add(created);
+        return created;
+    }
+
+    public PlaylistCellState GetCellState(int laneIdx, int stropheIdx, int bar1Based)
+    {
+        if (stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count)
+            return new PlaylistCellState(false, false, null);
+        var entry = _session.StrophePlan[stropheIdx];
+        if (laneIdx == 0)
+        {
+            var ov = BarOverride.ResolveForBar(entry.LeadBarOverrides, bar1Based);
+            bool muted = ov?.Muted ?? entry.LeadMuted;
+            bool hasNonMuteOv = ov is not null && (ov.SidInstrumentId.HasValue || ov.OctaveShift.HasValue || ov.DynamicsScale.HasValue || ov.OrnamentLevel.HasValue || ov.StereoPan.HasValue);
+            bool hasAnyOv = hasNonMuteOv || (ov?.Muted.HasValue == true && ov.Muted.Value != entry.LeadMuted);
+            return new PlaylistCellState(!muted, hasAnyOv, FormatOverrideTag(ov));
+        }
+
+        var slot = ResolveSlot(laneIdx, stropheIdx);
+        if (slot is null) return new PlaylistCellState(false, false, null);
+        var sOv = BarOverride.ResolveForBar(slot.BarOverrides, bar1Based);
+        bool sMuted = sOv?.Muted ?? slot.Muted;
+        bool sNonMute = sOv is not null && (sOv.SidInstrumentId.HasValue || sOv.OctaveShift.HasValue || sOv.DynamicsScale.HasValue || sOv.ActivityScale.HasValue || sOv.OrnamentLevel.HasValue || sOv.StereoPan.HasValue);
+        bool sAny = sNonMute || (sOv?.Muted.HasValue == true && sOv.Muted.Value != slot.Muted);
+        return new PlaylistCellState(!sMuted, sAny, FormatOverrideTag(sOv));
+    }
+
+    private static string? FormatOverrideTag(BarOverride? ov)
+    {
+        if (ov is null) return null;
+        if (ov.SidInstrumentId is { } id) return $"#{id:D2}";
+        if (ov.OrnamentLevel is > 0) return ov.OrnamentLevel switch { 1 => "Orn I", 2 => "Orn II", _ => "Orn III" };
+        if (ov.OctaveShift is { } oct and not 0) return oct > 0 ? $"+{oct}o" : $"{oct}o";
+        if (ov.StereoPan is > 0) return ov.StereoPan switch { 1 => "L", 2 => "C", _ => "R" };
+        if (ov.ActivityScale is { } act) return act >= 1.35 ? "Leb" : (act > 1.15 ? "Bew" : (act < 0.55 ? "Spa" : (act < 0.85 ? "Ruh" : "Nor")));
+        if (ov.DynamicsScale is { } dyn) return $"{(int)Math.Round(dyn * 100)}%";
+        return null;
+    }
+
+    // ───────────────────────────── Editing & Clip Inspector ─────────────────────────────
+
+    public void Select(PlaylistSelection sel)
+    {
+        Selection = sel;
+        SyncInspectorFromSelection();
+        if (VoiceFilterIndex == 1)
+            DataChanged?.Invoke();
+    }
+
+    public void SetBarMuted(int laneIdx, int stropheIdx, int bar1Based, bool muted)
+    {
+        ApplyBarMutation(laneIdx, stropheIdx, bar1Based, bar1Based, (ov, defaultMuted) =>
+        {
+            ov.Muted = muted == defaultMuted ? null : muted;
+        });
+    }
+
+    public void LoopAndPlaySelection()
+    {
+        if (Selection is not { } sel || Meta.BarDurationSec <= 0) return;
+        int g0 = sel.StropheIndex * Meta.BarsPerStrophe + (sel.StartBar - 1);
+        int g1 = sel.StropheIndex * Meta.BarsPerStrophe + sel.EndBar;
+        double s0 = g0 * Meta.BarDurationSec;
+        double s1 = g1 * Meta.BarDurationSec;
+        _preview.SetLoop(s0, s1);
+        _ = _preview.PlayAsync();
+        _preview.Seek(s0);
+    }
+
+    public void ResetSelectedBars()
+    {
+        if (Selection is not { } sel) return;
+        if (sel.StropheIndex < 0 || sel.StropheIndex >= _session.StrophePlan.Count) return;
+        var entry = _session.StrophePlan[sel.StropheIndex];
+        List<BarOverride>? list = sel.LaneIndex == 0 ? entry.LeadBarOverrides : ResolveSlot(sel.LaneIndex, sel.StropheIndex)?.BarOverrides;
+        if (list is null) return;
+
+        for (int b = sel.StartBar; b <= sel.EndBar; b++)
+            RemoveBarFromList(list, b);
+
+        _session.MarkArrangementEdited();
+        SyncInspectorFromSelection();
+        DataChanged?.Invoke();
+    }
+
+    private void ApplyBarMutation(int laneIdx, int stropheIdx, int startBar, int endBar, Action<BarOverride, bool> mutate)
+    {
+        if (stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count) return;
+        var entry = _session.StrophePlan[stropheIdx];
+        List<BarOverride> list;
+        bool defaultMuted;
+
+        if (laneIdx == 0)
+        {
+            entry.LeadBarOverrides ??= [];
+            list = entry.LeadBarOverrides;
+            defaultMuted = entry.LeadMuted;
+        }
+        else
+        {
+            var slot = ResolveSlot(laneIdx, stropheIdx, createIfMissing: true);
+            if (slot is null) return;
+            slot.BarOverrides ??= [];
+            list = slot.BarOverrides;
+            defaultMuted = slot.Muted;
+        }
+
+        for (int b = startBar; b <= endBar; b++)
+        {
+            var existing = BarOverride.ResolveForBar(list, b) ?? new BarOverride { StartBar = b, EndBar = b };
+            existing.StartBar = b;
+            existing.EndBar = b;
+            RemoveBarFromList(list, b);
+            mutate(existing, defaultMuted);
+            if (existing.HasAnyOverride)
+                list.Add(existing);
+        }
+
+        _session.MarkArrangementEdited();
+        SyncInspectorFromSelection();
+        DataChanged?.Invoke();
+    }
+
+    private static void RemoveBarFromList(List<BarOverride> list, int bar)
+    {
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            var ov = list[i];
+            if (bar < ov.StartBar || bar > ov.EndBar) continue;
+            list.RemoveAt(i);
+            if (ov.StartBar < bar)
+            {
+                var left = ov.Clone();
+                left.EndBar = bar - 1;
+                list.Add(left);
+            }
+            if (ov.EndBar > bar)
+            {
+                var right = ov.Clone();
+                right.StartBar = bar + 1;
+                list.Add(right);
+            }
+        }
+    }
+
+    private void SyncInspectorFromSelection()
+    {
+        _syncingInspector = true;
+        try
+        {
+            if (Selection is not { } sel || sel.LaneIndex < 0 || sel.LaneIndex >= Lanes.Count || sel.StropheIndex >= _session.StrophePlan.Count)
+            {
+                HasSelection = false;
+                SelectionHeader = "";
+                return;
+            }
+
+            HasSelection = true;
+            var lane = Lanes[sel.LaneIndex];
+            IsSelectedSynthSlot = !lane.IsLead && !lane.SourceTrackIndex.HasValue;
+            string barRange = sel.StartBar == sel.EndBar ? $"Takt {sel.StartBar}" : $"Takt {sel.StartBar}–{sel.EndBar}";
+            SelectionHeader = $"Strophe {sel.StropheIndex + 1} · {barRange} · {lane.Title}";
+
+            var entry = _session.StrophePlan[sel.StropheIndex];
+            BarOverride? ov;
+            bool defaultMuted;
+            if (sel.LaneIndex == 0)
+            {
+                ov = BarOverride.ResolveForBar(entry.LeadBarOverrides, sel.StartBar);
+                defaultMuted = entry.LeadMuted;
+            }
+            else
+            {
+                var slot = ResolveSlot(sel.LaneIndex, sel.StropheIndex);
+                ov = BarOverride.ResolveForBar(slot?.BarOverrides, sel.StartBar);
+                defaultMuted = slot?.Muted ?? false;
+            }
+
+            HasSelectionOverrides = ov is not null;
+            ClipMuted = ov?.Muted ?? defaultMuted;
+            ClipInstrumentIndex = ov?.SidInstrumentId is { } sidId ? Math.Max(0, ArrangementViewModel.FindInstrumentIndex(sidId) + 1) : 0;
+            ClipOctaveIndex = ov?.OctaveShift is { } oct ? Math.Clamp(oct + 3, 1, 5) : 0;
+            ClipActivityIndex = ov?.ActivityScale is { } act ? act switch { < 0.55 => 1, < 0.85 => 2, <= 1.15 => 3, < 1.35 => 4, _ => 5 } : 0;
+            ClipDynamicsIndex = ov?.DynamicsScale is { } dyn ? dyn switch { <= 0.67 => 1, <= 0.82 => 2, <= 0.95 => 3, <= 1.07 => 4, <= 1.20 => 5, _ => 6 } : 0;
+            ClipOrnamentIndex = ov?.OrnamentLevel is { } orn ? Math.Clamp(orn + 1, 1, 4) : 0;
+            ClipPanIndex = ov?.StereoPan is { } pan ? Math.Clamp(pan + 1, 1, 4) : 0;
+        }
+        finally
+        {
+            _syncingInspector = false;
+        }
+    }
+
+    partial void OnClipMutedChanged(bool value)
+    {
+        if (_syncingInspector || Selection is not { } sel) return;
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, defMuted) =>
+            ov.Muted = value == defMuted ? null : value);
+    }
+
+    partial void OnClipInstrumentIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        int? sidId = value <= 1 ? null : ArrangementViewModel.InstrumentIdAt(value - 1);
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) =>
+            ov.SidInstrumentId = value == 0 ? null : sidId);
+    }
+
+    partial void OnClipOctaveIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        int? oct = value == 0 ? null : value - 3;
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) => ov.OctaveShift = oct);
+    }
+
+    partial void OnClipActivityIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        double? act = value switch { 1 => 0.40, 2 => 0.65, 3 => 1.00, 4 => 1.25, 5 => 1.45, _ => null };
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) => ov.ActivityScale = act);
+    }
+
+    partial void OnClipDynamicsIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        double? dyn = value switch { 1 => 0.60, 2 => 0.75, 3 => 0.90, 4 => 1.00, 5 => 1.15, 6 => 1.25, _ => null };
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) => ov.DynamicsScale = dyn);
+    }
+
+    partial void OnClipOrnamentIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        int? orn = value == 0 ? null : value - 1;
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) => ov.OrnamentLevel = orn);
+    }
+
+    partial void OnClipPanIndexChanged(int value)
+    {
+        if (_syncingInspector || value < 0 || Selection is not { } sel) return;
+        int? pan = value == 0 ? null : value - 1;
+        ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) => ov.StereoPan = pan);
+    }
+}

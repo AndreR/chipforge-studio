@@ -42,6 +42,10 @@
     <Border Grid.Row="0" Classes="card" Padding="10,6">
       <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="6">
         <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="6">
+          <Button Classes="ghost dense" Padding="8,3" MinHeight="24"
+                  Content="{l:T SynthBackToTracker}"
+                  IsVisible="{Binding CanReturnToTracker}"
+                  Click="OnBackToTrackerClick" />
           <CheckBox Classes="switch" Content="{l:T SynthAutotune}" IsChecked="{Binding Session.Autotune}" />
 
           <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

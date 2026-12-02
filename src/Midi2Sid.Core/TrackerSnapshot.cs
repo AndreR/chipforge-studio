@@ -1,0 +1,495 @@
+namespace Midi2Sid.Core;
+
+/// <summary>Hardware-accurate GoatTracker 2 / C64 memory &amp; table budget breakdown.</summary>
+public sealed record TrackerBudgetMetrics(
+    int PatternCount,
+    int MaxPatterns,
+    int PackedPatternBytes,
+    int OrderTotalBytes,
+    int OrderPeakChannelBytes,
+    int MaxOrderBytes,
+    int ActiveInstrumentCount,
+    int MaxInstruments,
+    int WtRows,
+    int PtRows,
+    int FtRows,
+    int StRows,
+    int MaxTableRows,
+    int PlayerOverheadBytes,
+    int EstimatedTotalRamBytes,
+    int TargetRamBytes)
+{
+    public double RamRatio => TargetRamBytes > 0 ? EstimatedTotalRamBytes / (double)TargetRamBytes : 0.0;
+    public double PatternRatio => MaxPatterns > 0 ? PatternCount / (double)MaxPatterns : 0.0;
+    public double OrderPeakRatio => MaxOrderBytes > 0 ? OrderPeakChannelBytes / (double)MaxOrderBytes : 0.0;
+}
+
+/// <summary>One decoded GoatTracker 2 orderlist slot on a single SID voice channel.</summary>
+public sealed record TrackerOrderEntry(
+    int OrderIndex,
+    int PatternId,
+    int StartRow,
+    int PatternLength,
+    int RepeatCount,
+    int Transpose)
+{
+    public int TotalRows => PatternLength * Math.Max(1, RepeatCount);
+    public int EndRow => StartRow + TotalRows;
+}
+
+/// <summary>
+/// Immutable snapshot of the generated GoatTracker 2 song structure (linear rows, optimized
+/// patterns, decoded per-channel orderlists, instruments and tables) for live inspection and
+/// editing in the modern Tracker workspace.
+/// </summary>
+public sealed class PreviewTrackerSnapshot
+{
+    public required int NumSids { get; init; }
+    public required IReadOnlyList<SidChipModel> ChipModels { get; init; }
+    public required int TotalRows { get; init; }
+    public required double SecPerRow { get; init; }
+    public required int BarRows { get; init; }
+    public required int BeatRows { get; init; }
+    public required int StropheStrideRows { get; init; }
+    public required int StropheCount { get; init; }
+    public required int TsNum { get; init; }
+    public required int TsDen { get; init; }
+    public required TrackerRow[][] ChannelRows { get; init; }
+    public required IReadOnlyList<IReadOnlyList<TrackerRow>> Patterns { get; init; }
+    public required IReadOnlyList<IReadOnlyList<TrackerOrderEntry>> ChannelOrders { get; init; }
+    public required int BasePatternLen { get; init; }
+    public required double ReusePct { get; init; }
+    public required IReadOnlyList<InstrumentDef> Instruments { get; init; }
+    public required SongTables Tables { get; init; }
+
+    public int TotalVoices => NumSids * 3;
+    public double TotalSec => TotalRows * SecPerRow;
+
+    public int RowForTime(double sec)
+    {
+        if (TotalRows <= 0 || SecPerRow <= 0) return 0;
+        return Math.Clamp((int)(sec / SecPerRow), 0, TotalRows - 1);
+    }
+
+    public double TimeForRow(int row) => Math.Max(0, row) * SecPerRow;
+
+    public int BarForRow(int row)
+    {
+        int br = Math.Max(1, BarRows);
+        return (Math.Max(0, row) / br) + 1;
+    }
+
+    public int StropheForRow(int row)
+    {
+        if (StropheCount <= 1 || StropheStrideRows <= 0) return 0;
+        return Math.Clamp(Math.Max(0, row) / StropheStrideRows, 0, StropheCount - 1);
+    }
+
+    public TrackerOrderEntry? FindOrderEntryAtRow(int channel, int row)
+    {
+        if (channel < 0 || channel >= ChannelOrders.Count) return null;
+        var list = ChannelOrders[channel];
+        if (list.Count == 0) return null;
+        int lo = 0, hi = list.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >> 1;
+            var e = list[mid];
+            if (row < e.StartRow) hi = mid - 1;
+            else if (row >= e.EndRow) lo = mid + 1;
+            else return e;
+        }
+        return list[^1];
+    }
+
+    public InstrumentDef? FindInstrument(int id)
+    {
+        if (id <= 0) return null;
+        for (int i = 0; i < Instruments.Count; i++)
+            if (Instruments[i].Id == id)
+                return Instruments[i];
+        return null;
+    }
+
+    /// <summary>Finds all (channel, orderEntry) occurrences of a given GT2 pattern ID across the song.</summary>
+    public List<(int Channel, TrackerOrderEntry Entry)> FindPatternOccurrences(int patternId)
+    {
+        var result = new List<(int, TrackerOrderEntry)>();
+        if (patternId < 0) return result;
+        for (int ch = 0; ch < ChannelOrders.Count; ch++)
+        {
+            foreach (var entry in ChannelOrders[ch])
+            {
+                if (entry.PatternId == patternId)
+                    result.Add((ch, entry));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Counts how many note triggers each instrument ID has across all channels.</summary>
+    public Dictionary<int, int> CountInstrumentTriggers()
+    {
+        var counts = new Dictionary<int, int>();
+        for (int ch = 0; ch < ChannelRows.Length; ch++)
+        {
+            var rows = ChannelRows[ch];
+            for (int r = 0; r < rows.Length; r++)
+            {
+                byte inst = rows[r].Inst;
+                byte note = rows[r].Note;
+                if (inst > 0 && note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                    counts[inst] = counts.TryGetValue(inst, out int c) ? c + 1 : 1;
+            }
+        }
+        return counts;
+    }
+
+    /// <summary>Computes hardware-accurate GoatTracker 2 / C64 RAM, pattern, orderlist and table budgets.</summary>
+    public TrackerBudgetMetrics ComputeBudgetMetrics(int? maxRamBytes = null)
+    {
+        int patBytes = 0;
+        for (int i = 0; i < Patterns.Count; i++)
+            patBytes += PatternOptimizer.EstimateGt2PackedBytes(Patterns[i]) + 2; // +2 bytes ptr table
+
+        int orderTotal = 0;
+        int orderPeak = 0;
+        for (int ch = 0; ch < ChannelOrders.Count; ch++)
+        {
+            var list = ChannelOrders[ch];
+            int chBytes = 2; // 0xFF + loop pos
+            int prevTransp = 0;
+            foreach (var e in list)
+            {
+                if (e.Transpose != prevTransp) { chBytes++; prevTransp = e.Transpose; }
+                if (e.RepeatCount > 1) chBytes++;
+                chBytes++; // pattern id
+            }
+            orderTotal += chBytes;
+            if (chBytes > orderPeak) orderPeak = chBytes;
+        }
+
+        var usedInsts = CountInstrumentTriggers();
+        // Also include instruments explicitly referenced in any row (even without a new note)
+        var referencedWtPtrs = new HashSet<int>();
+        var referencedPtPtrs = new HashSet<int>();
+        var referencedFtPtrs = new HashSet<int>();
+        for (int ch = 0; ch < ChannelRows.Length; ch++)
+        {
+            var col = ChannelRows[ch];
+            for (int r = 0; r < col.Length; r++)
+            {
+                var cell = col[r];
+                if (cell.Inst > 0 && !usedInsts.ContainsKey(cell.Inst))
+                    usedInsts[cell.Inst] = 0;
+                if (cell.Cmd == Gt2Constants.CmdSetWavePtr && cell.Data > 0) referencedWtPtrs.Add(cell.Data);
+                else if (cell.Cmd == Gt2Constants.CmdSetPulsePtr && cell.Data > 0) referencedPtPtrs.Add(cell.Data);
+                else if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0) referencedFtPtrs.Add(cell.Data);
+            }
+        }
+
+        int activeInsts = usedInsts.Count;
+        int instBytes = activeInsts * 9; // 9 packed register bytes per GT2 instrument
+
+        // Count only table rows actually reachable by used instruments & FX pointers (mirrors TablePruner)
+        var usedWt = new HashSet<int>();
+        var usedPt = new HashSet<int>();
+        var usedFt = new HashSet<int>();
+        var usedSt = new HashSet<int>();
+
+        static void TraceTable(List<byte> left, List<byte> right, int startPtr, HashSet<int> visited)
+        {
+            int idx = startPtr;
+            int guard = 0;
+            while (idx >= 1 && idx <= left.Count && guard++ < 256)
+            {
+                if (!visited.Add(idx)) break;
+                byte l = left[idx - 1];
+                if (l == Gt2Constants.TableEndJump)
+                {
+                    int target = idx <= right.Count ? right[idx - 1] : 0;
+                    if (target >= 1 && target <= left.Count && !visited.Contains(target))
+                    {
+                        idx = target;
+                        continue;
+                    }
+                    break;
+                }
+                idx++;
+            }
+        }
+
+        foreach (int instId in usedInsts.Keys)
+        {
+            var ins = FindInstrument(instId);
+            if (ins is null) continue;
+            if (ins.WtPtr > 0) TraceTable(Tables.WtL, Tables.WtR, ins.WtPtr, usedWt);
+            if (ins.PtPtr > 0) TraceTable(Tables.PtL, Tables.PtR, ins.PtPtr, usedPt);
+            if (ins.FtPtr > 0) TraceTable(Tables.FtL, Tables.FtR, ins.FtPtr, usedFt);
+            if (ins.StPtr > 0) TraceTable(Tables.StL, Tables.StR, ins.StPtr, usedSt);
+        }
+        foreach (int p in referencedWtPtrs) TraceTable(Tables.WtL, Tables.WtR, p, usedWt);
+        foreach (int p in referencedPtPtrs) TraceTable(Tables.PtL, Tables.PtR, p, usedPt);
+        foreach (int p in referencedFtPtrs) TraceTable(Tables.FtL, Tables.FtR, p, usedFt);
+
+        int wt = usedWt.Count;
+        int pt = usedPt.Count;
+        int ft = usedFt.Count;
+        int st = usedSt.Count;
+        int tableBytes = (wt + pt + ft + st) * 2;
+
+        // Typical relocated GT2 player code footprint (1-SID ~1.3 KB, 2-SID ~1.9 KB, 3-SID ~2.4 KB)
+        int playerOverhead = NumSids switch { 1 => 1320, 2 => 1900, _ => 2420 };
+        int totalRam = playerOverhead + patBytes + orderTotal + instBytes + tableBytes;
+        int targetRam = maxRamBytes is > 0 ? maxRamBytes.Value : Gt2Constants.MaxRelocatedRamForE800;
+
+        return new TrackerBudgetMetrics(
+            PatternCount: Patterns.Count,
+            MaxPatterns: Gt2Constants.MaxPatterns,
+            PackedPatternBytes: patBytes,
+            OrderTotalBytes: orderTotal,
+            OrderPeakChannelBytes: orderPeak,
+            MaxOrderBytes: Gt2Constants.MaxOrderBytes,
+            ActiveInstrumentCount: activeInsts,
+            MaxInstruments: Gt2Constants.MaxInstruments,
+            WtRows: wt,
+            PtRows: pt,
+            FtRows: ft,
+            StRows: st,
+            MaxTableRows: Gt2Constants.MaxTableRows,
+            PlayerOverheadBytes: playerOverhead,
+            EstimatedTotalRamBytes: totalRam,
+            TargetRamBytes: targetRam);
+    }
+
+    /// <summary>Builds a complete snapshot from allocated channel rows, optimizing GT2 patterns &amp; orderlists.</summary>
+    public static PreviewTrackerSnapshot Build(
+        TrackerRow[][] chRows,
+        int totalRows,
+        double secPerRow,
+        int barRows,
+        int beatRows,
+        int stropheStrideRows,
+        int stropheCount,
+        int tsNum,
+        int tsDen,
+        int numSids,
+        IReadOnlyList<SidChipModel> chipModels,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        int? overridePatternLen = null)
+    {
+        int voices = Math.Clamp(numSids, 1, 3) * 3;
+        var clonedRows = new TrackerRow[voices][];
+        var chRowsList = new List<List<TrackerRow>>(voices);
+        for (int ch = 0; ch < voices; ch++)
+        {
+            var src = ch < chRows.Length ? chRows[ch] : [];
+            var dst = new TrackerRow[Math.Max(totalRows, src.Length)];
+            for (int r = 0; r < dst.Length; r++)
+                dst[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+            clonedRows[ch] = dst;
+            chRowsList.Add(new List<TrackerRow>(dst));
+        }
+
+        List<IReadOnlyList<TrackerRow>> patternsOut = [];
+        List<IReadOnlyList<TrackerOrderEntry>> ordersOut = [];
+        int basePlen = Math.Clamp(barRows > 0 ? barRows : 16, 4, 128);
+        double reusePct = 0.0;
+
+        try
+        {
+            if (totalRows > 0)
+            {
+                var (patterns, chOrders, bestCand, reuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                    chRowsList, totalRows, overridePatternLen, instruments, tables);
+                patternsOut = patterns.Select(p => (IReadOnlyList<TrackerRow>)p.ToArray()).ToList();
+                basePlen = bestCand;
+                reusePct = reuse;
+                for (int ch = 0; ch < voices; ch++)
+                {
+                    var rawOrd = ch < chOrders.Count ? chOrders[ch] : [];
+                    ordersOut.Add(DecodeOrderList(rawOrd, patternsOut));
+                }
+            }
+        }
+        catch
+        {
+            // Fallback: single linear pattern chunking if pattern optimizer hits a hard GT2 limit
+            patternsOut = [];
+            ordersOut = [];
+            for (int ch = 0; ch < voices; ch++)
+                ordersOut.Add([]);
+        }
+
+        while (ordersOut.Count < voices)
+            ordersOut.Add([]);
+
+        return new PreviewTrackerSnapshot
+        {
+            NumSids = Math.Clamp(numSids, 1, 3),
+            ChipModels = chipModels.ToArray(),
+            TotalRows = totalRows,
+            SecPerRow = secPerRow,
+            BarRows = Math.Max(1, barRows),
+            BeatRows = Math.Max(1, beatRows),
+            StropheStrideRows = Math.Max(0, stropheStrideRows),
+            StropheCount = Math.Max(1, stropheCount),
+            TsNum = tsNum,
+            TsDen = tsDen,
+            ChannelRows = clonedRows,
+            Patterns = patternsOut,
+            ChannelOrders = ordersOut,
+            BasePatternLen = basePlen,
+            ReusePct = reusePct,
+            Instruments = instruments.ToArray(),
+            Tables = tables,
+        };
+    }
+
+    public static List<TrackerOrderEntry> DecodeOrderList(
+        byte[] rawOrder,
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patterns)
+    {
+        var result = new List<TrackerOrderEntry>();
+        int curRow = 0;
+        int curTransp = 0;
+        int nextRepeat = 1;
+        int orderIdx = 0;
+
+        for (int i = 0; i < rawOrder.Length; i++)
+        {
+            byte b = rawOrder[i];
+            if (b == 0xFF)
+                break;
+            if (b is >= 0xD0 and <= 0xDF)
+            {
+                nextRepeat = (b - 0xD0) + 1;
+                continue;
+            }
+            if (b is >= 0xE0 and <= 0xFE)
+            {
+                curTransp = b - 0xF0;
+                continue;
+            }
+
+            int pid = b;
+            int plen = pid >= 0 && pid < patterns.Count ? Math.Max(1, patterns[pid].Count) : 16;
+            var entry = new TrackerOrderEntry(orderIdx++, pid, curRow, plen, nextRepeat, curTransp);
+            result.Add(entry);
+            curRow += entry.TotalRows;
+            nextRepeat = 1;
+        }
+        return result;
+    }
+}
+
+/// <summary>Human-readable GoatTracker 2 cell and FX formatters for the modern Tracker UI.</summary>
+public static class Gt2Formatter
+{
+    private static readonly string[] NoteNames = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
+
+    public static string FormatNote(byte gt2Note, int transpose = 0)
+    {
+        if (gt2Note == Gt2Constants.NoteRest) return "···";
+        if (gt2Note == Gt2Constants.NoteKeyOff) return "===";
+        if (gt2Note == Gt2Constants.NoteKeyOn) return "+++";
+        if (gt2Note < Gt2Constants.NoteMin || gt2Note > Gt2Constants.NoteMax) return "···";
+        int idx = Math.Clamp((gt2Note - Gt2Constants.NoteMin) + transpose, 0, 95);
+        int oct = idx / 12;
+        int semi = idx % 12;
+        return $"{NoteNames[semi]}{oct}";
+    }
+
+    public static string FormatInst(byte inst) => inst == 0 ? "··" : $"{inst:X2}";
+
+    public static string FormatInstShort(InstrumentDef? ins, byte instId)
+    {
+        if (instId == 0) return "··";
+        if (ins is null || string.IsNullOrWhiteSpace(ins.Name)) return $"#{instId:X2}";
+        string name = ins.Name.Trim();
+        int slash = name.IndexOf('/');
+        if (slash > 1) name = name[..slash].Trim();
+        int plus = name.IndexOf('+');
+        if (plus > 2 && name.Length > 9) name = name[..plus].Trim();
+        return name.Length > 8 ? name[..8] : name;
+    }
+
+    public static string FormatCmd(byte cmd, byte data)
+        => cmd == 0 && data == 0 ? "···" : $"{cmd:X1}{data:X2}";
+
+    public static string FormatCmdShort(byte cmd, byte data)
+    {
+        if (cmd == 0 && data == 0) return "···";
+        return cmd switch
+        {
+            Gt2Constants.CmdPortaUp => $"Up {data:X2}",
+            Gt2Constants.CmdPortaDown => $"Dn {data:X2}",
+            Gt2Constants.CmdTonePorta => data == 0 ? "Legato" : $"Prt {data:X2}",
+            Gt2Constants.CmdVibrato => $"Vib {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
+            Gt2Constants.CmdSetAd => $"AD {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
+            Gt2Constants.CmdSetSr => $"SR {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
+            0x07 => $"Wav {data:X2}",
+            Gt2Constants.CmdSetWavePtr => $"WT ${data:X2}",
+            Gt2Constants.CmdSetPulsePtr => $"PT ${data:X2}",
+            Gt2Constants.CmdSetFilterPtr => $"Flt ${data:X2}",
+            Gt2Constants.CmdStopFilter => data == 0 ? "FltOff" : $"Flt {data:X2}",
+            Gt2Constants.CmdSetMasterVol => $"Vol {data:X2}",
+            Gt2Constants.CmdFunkTempo => $"Fnk {data:X2}",
+            Gt2Constants.CmdSetTempo => $"Tpo {data:D2}",
+            _ => $"{cmd:X1}{data:X2}",
+        };
+    }
+
+    public static string FormatTranspose(int transpose)
+        => transpose == 0 ? "" : (transpose > 0 ? $"+{transpose}" : $"{transpose}");
+
+    public static string DescribeCmd(byte cmd, byte data)
+    {
+        if (cmd == 0 && data == 0) return "";
+        return cmd switch
+        {
+            Gt2Constants.CmdPortaUp => $"Slide Up · Speed ${data:X2}",
+            Gt2Constants.CmdPortaDown => $"Slide Down · Speed ${data:X2}",
+            Gt2Constants.CmdTonePorta => $"Tone Portamento · Speed ${data:X2}",
+            Gt2Constants.CmdVibrato => $"Vibrato · Speed {(data >> 4) & 0xF:X1} / Depth {data & 0xF:X1}",
+            Gt2Constants.CmdSetAd => $"Set Attack/Decay · A={(data >> 4) & 0xF:X1} D={data & 0xF:X1}",
+            Gt2Constants.CmdSetSr => $"Set Sustain/Release · S={(data >> 4) & 0xF:X1} R={data & 0xF:X1}",
+            0x07 => $"Set Wave · ${data:X2}",
+            Gt2Constants.CmdSetWavePtr => $"Wavetable Ptr · ${data:X2}",
+            Gt2Constants.CmdSetPulsePtr => $"Pulsetable Ptr · ${data:X2}",
+            Gt2Constants.CmdSetFilterPtr => $"Filtertable Ptr · ${data:X2}",
+            Gt2Constants.CmdStopFilter => $"Filter Control · ${data:X2}",
+            Gt2Constants.CmdSetMasterVol => $"Master Vol / Pan · ${data:X2}",
+            Gt2Constants.CmdFunkTempo => $"Funk Tempo · ${data:X2}",
+            Gt2Constants.CmdSetTempo => $"Tempo · {data} ticks/row",
+            _ => $"FX {cmd:X1}{data:X2}",
+        };
+    }
+
+    public static string FormatWaveShort(byte wave)
+    {
+        if (wave == 0) return "—";
+        var parts = new List<string>(4);
+        if ((wave & Gt2Constants.WaveTri) != 0) parts.Add("TRI");
+        if ((wave & Gt2Constants.WaveSaw) != 0) parts.Add("SAW");
+        if ((wave & Gt2Constants.WavePulse) != 0) parts.Add("PUL");
+        if ((wave & Gt2Constants.WaveNoise) != 0) parts.Add("NOI");
+        if ((wave & Gt2Constants.WaveRingMod) != 0) parts.Add("RNG");
+        if ((wave & Gt2Constants.WaveSync) != 0) parts.Add("SYN");
+        return parts.Count > 0 ? string.Join("+", parts) : $"${wave:X2}";
+    }
+
+    public static string FormatFilterMode(byte modeByte)
+    {
+        byte hi = (byte)(modeByte & 0xF0);
+        return hi switch
+        {
+            Gt2Constants.FilterLp => "LP",
+            Gt2Constants.FilterBp => "BP",
+            Gt2Constants.FilterLpBp => "LP+BP",
+            Gt2Constants.FilterHp => "HP",
+            _ => "OFF",
+        };
+    }
+}

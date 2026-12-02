@@ -1,0 +1,453 @@
+using System;
+using System.Collections.Generic;
+using Avalonia;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Midi2Sid.Core;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Controls;
+
+/// <summary>
+/// Full-featured FL-Studio-inspired Piano Roll control with left piano keyboard (C2..C7),
+/// bar/strophe ruler synced to the Playlist, Ghost Notes for non-focused voices, and live playhead.
+/// </summary>
+public sealed class PianoRollControl : WidgetBase
+{
+    public const double LeftGutterWidth = TimelinePlaylistControl.TrackHeaderWidth; // 178px exact alignment with Playlist!
+    public const double KeyColWidth = 54.0;
+    public const double KeyStartX = LeftGutterWidth - KeyColWidth;
+    public const double RulerHeight = 24.0;
+
+    public int MinPitch { get; private set; } = 36; // dynamic, defaults to C2
+    public int MaxPitch { get; private set; } = 96; // dynamic, defaults to C7
+    public int PitchCount => Math.Max(1, MaxPitch - MinPitch + 1);
+
+    private static readonly IImmutableSolidColorBrush BgDark = new ImmutableSolidColorBrush(Color.Parse("#0E1218"));
+    private static readonly IImmutableSolidColorBrush RowWhiteKey = new ImmutableSolidColorBrush(Color.Parse("#141923"));
+    private static readonly IImmutableSolidColorBrush RowBlackKey = new ImmutableSolidColorBrush(Color.Parse("#10141C"));
+    private static readonly IImmutableSolidColorBrush KeyWhite = new ImmutableSolidColorBrush(Color.Parse("#232A36"));
+    private static readonly IImmutableSolidColorBrush KeyBlack = new ImmutableSolidColorBrush(Color.Parse("#0E1218"));
+    private static readonly IImmutableSolidColorBrush GridWeak = new ImmutableSolidColorBrush(Color.Parse("#1C222E"));
+    private static readonly IImmutableSolidColorBrush GridOctave = new ImmutableSolidColorBrush(Color.Parse("#2D3648"));
+    private static readonly IImmutableSolidColorBrush GridStrophe = new ImmutableSolidColorBrush(Color.Parse("#4B5568"));
+    private static readonly IImmutableSolidColorBrush LoopFill = new ImmutableSolidColorBrush(Color.FromArgb(44, 0xFF, 0x9F, 0x2E));
+    private static readonly IImmutableSolidColorBrush PlayheadBrush = new ImmutableSolidColorBrush(Color.Parse("#FF9F2E"));
+    private static readonly IImmutableSolidColorBrush NoteTextDark = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
+
+    private static readonly string[] NoteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+    private IReadOnlyList<PreviewNoteEvent> _notes = [];
+    private int _stropheCount = 1;
+    private int _barsPerStrophe = 8;
+    private double _barDurationSec = 2.0;
+    private double _totalSec = 16.0;
+    private double _barWidth = 48.0;
+    private double _noteHeight = 11.0;
+    private double _scrollX;
+    private double _scrollY;
+    private int _focusedVoice = -1; // -1 = all voices full brightness
+    private bool _showGhostNotes = true;
+    private readonly HashSet<int> _hiddenVoices = [];
+    private double _positionSec;
+    private double _loopStartSec;
+    private double _loopEndSec;
+
+    private bool _draggingLoop;
+    private int _loopAnchorBar = -1;
+
+    public event Action<double>? SeekRequested;
+    public event Action<double, double>? LoopRangeRequested;
+    public event Action? LoopClearRequested;
+    public event Action<int>? VoiceFocusClicked; // -1 = all, 0..8 = V1..V9
+
+    public double BarWidth
+    {
+        get => _barWidth;
+        set
+        {
+            double clamped = Math.Clamp(value, 16.0, 420.0);
+            if (Math.Abs(_barWidth - clamped) < 0.05) return;
+            _barWidth = clamped;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    public double NoteHeight
+    {
+        get => _noteHeight;
+        set
+        {
+            double clamped = Math.Clamp(value, 6.0, 34.0);
+            if (Math.Abs(_noteHeight - clamped) < 0.05) return;
+            _noteHeight = clamped;
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
+    public void SetScrollOffset(double x, double y)
+    {
+        if (Math.Abs(_scrollX - x) < 0.5 && Math.Abs(_scrollY - y) < 0.5) return;
+        _scrollX = Math.Max(0, x);
+        _scrollY = Math.Max(0, y);
+        InvalidateVisual();
+    }
+
+    public int FocusedVoice
+    {
+        get => _focusedVoice;
+        set { if (_focusedVoice == value) return; _focusedVoice = value; InvalidateVisual(); }
+    }
+
+    public bool ShowGhostNotes
+    {
+        get => _showGhostNotes;
+        set { if (_showGhostNotes == value) return; _showGhostNotes = value; InvalidateVisual(); }
+    }
+
+    public int TotalBars => Math.Max(1, _stropheCount * _barsPerStrophe);
+
+    public PianoRollControl()
+    {
+        ClipToBounds = true;
+    }
+
+    public void SetData(
+        IReadOnlyList<PreviewNoteEvent> notes,
+        int stropheCount,
+        int barsPerStrophe,
+        double barDurationSec,
+        double totalSec)
+    {
+        _notes = notes;
+        _stropheCount = Math.Max(1, stropheCount);
+        _barsPerStrophe = Math.Max(1, barsPerStrophe);
+        _barDurationSec = Math.Max(0.2, barDurationSec);
+        _totalSec = Math.Max(_barDurationSec, totalSec);
+
+        if (notes.Count > 0)
+        {
+            int lo = 127;
+            int hi = 0;
+            for (int i = 0; i < notes.Count; i++)
+            {
+                int p = notes[i].Pitch;
+                if (p < lo) lo = p;
+                if (p > hi) hi = p;
+            }
+            int minP = Math.Clamp(lo - 4, 12, 96);
+            int maxP = Math.Clamp(hi + 4, 36, 114);
+            if (maxP - minP < 24)
+            {
+                int mid = (minP + maxP) / 2;
+                minP = Math.Clamp(mid - 12, 12, 90);
+                maxP = Math.Clamp(minP + 24, 36, 114);
+            }
+            MinPitch = minP;
+            MaxPitch = maxP;
+        }
+        else
+        {
+            MinPitch = 36;
+            MaxPitch = 96;
+        }
+
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    public void UpdatePlayback(double positionSec, double loopStartSec, double loopEndSec)
+    {
+        bool changed = Math.Abs(_positionSec - positionSec) > 0.005
+            || Math.Abs(_loopStartSec - loopStartSec) > 0.005
+            || Math.Abs(_loopEndSec - loopEndSec) > 0.005;
+        if (!changed) return;
+        _positionSec = positionSec;
+        _loopStartSec = loopStartSec;
+        _loopEndSec = loopEndSec;
+        InvalidateVisual();
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double w = LeftGutterWidth + TotalBars * _barWidth + 16;
+        double h = RulerHeight + PitchCount * _noteHeight;
+        return new Size(Math.Max(w, double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width), h);
+    }
+
+    private static bool IsBlackKey(int pitch) => (pitch % 12) is 1 or 3 or 6 or 8 or 10;
+
+    public override void Render(DrawingContext ctx)
+    {
+        base.Render(ctx);
+        double width = Bounds.Width;
+        double height = Bounds.Height;
+        if (width <= 0 || height <= 0) return;
+
+        ctx.FillRectangle(BgDark, new Rect(0, 0, width, height));
+
+        int totalBars = TotalBars;
+        double gridW = totalBars * _barWidth;
+        double sxPin = _scrollX;
+        double syPin = _scrollY;
+
+        // 1. Horizontal pitch lanes (scrolled grid background)
+        for (int p = MaxPitch; p >= MinPitch; p--)
+        {
+            int idx = MaxPitch - p;
+            double y = RulerHeight + idx * _noteHeight;
+            if (y > height) break;
+            bool black = IsBlackKey(p);
+            ctx.FillRectangle(black ? RowBlackKey : RowWhiteKey, new Rect(LeftGutterWidth, y, width - LeftGutterWidth, _noteHeight));
+            if (p % 12 == 0)
+                ctx.DrawLine(Pen(GridOctave, 1), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
+            else
+                ctx.DrawLine(Pen(GridWeak, 0.5), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
+        }
+
+        // 2. Vertical bar grid lines
+        for (int g = 0; g < totalBars; g++)
+        {
+            double bx = LeftGutterWidth + g * _barWidth;
+            if (bx + _barWidth < sxPin + LeftGutterWidth) continue;
+            if (bx > width) break;
+            int s = g / _barsPerStrophe;
+            int b = g % _barsPerStrophe;
+            bool isStropheStart = b == 0 && s > 0;
+
+            ctx.DrawLine(
+                Pen(isStropheStart ? GridStrophe : GridWeak, isStropheStart ? 1.5 : 1.0),
+                new Point(bx, RulerHeight),
+                new Point(bx, height));
+
+            if (_barWidth >= 56)
+            {
+                int divs = _barWidth >= 140 ? 8 : 4;
+                double sub = _barWidth / divs;
+                for (int q = 1; q < divs; q++)
+                    ctx.DrawLine(Pen(GridWeak, 0.5), new Point(bx + q * sub, RulerHeight), new Point(bx + q * sub, height));
+            }
+        }
+
+        // 3. Notes (2 passes: Ghost Notes first, Focused Notes on top!)
+        if (_notes.Count > 0 && _totalSec > 0)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool drawingFocusedPass = pass == 1;
+                for (int i = 0; i < _notes.Count; i++)
+                {
+                    var n = _notes[i];
+                    if (n.Pitch < MinPitch || n.Pitch > MaxPitch) continue;
+                    if (_hiddenVoices.Contains(n.VoiceIdx)) continue;
+
+                    bool isFocused = _focusedVoice < 0 || n.VoiceIdx == _focusedVoice;
+                    if (isFocused != drawingFocusedPass) continue;
+                    if (!isFocused && !_showGhostNotes) continue;
+
+                    double nx0 = LeftGutterWidth + (n.StartSec / _totalSec) * gridW;
+                    double nx1 = LeftGutterWidth + (n.EndSec / _totalSec) * gridW;
+                    if (nx1 < sxPin + LeftGutterWidth || nx0 > width) continue;
+
+                    double nw = Math.Max(3.0, nx1 - nx0 - 0.8);
+                    double ny = RulerHeight + (MaxPitch - n.Pitch) * _noteHeight + 1.0;
+                    double nh = Math.Max(3.0, _noteHeight - 2.0);
+                    var rect = new Rect(nx0, ny, nw, nh);
+
+                    var baseColor = Catalog.TraceColor(n.VoiceIdx);
+                    bool isSoundingNow = _positionSec >= n.StartSec && _positionSec <= n.EndSec;
+
+                    if (!isFocused)
+                    {
+                        var ghostFill = new ImmutableSolidColorBrush(Color.FromArgb(48, baseColor.R, baseColor.G, baseColor.B));
+                        ctx.FillRectangle(ghostFill, rect, 2);
+                    }
+                    else
+                    {
+                        byte alpha = isSoundingNow ? (byte)255 : (byte)215;
+                        var fill = new ImmutableSolidColorBrush(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+                        ctx.FillRectangle(fill, rect, 2);
+                        if (isSoundingNow)
+                            ctx.DrawRectangle(Pen(TextFg, 1.2), rect, 2);
+
+                        if (nw >= 26 && _noteHeight >= 10)
+                        {
+                            string nName = $"{NoteNames[n.Pitch % 12]}{(n.Pitch / 12) - 1}";
+                            var nft = GetText(nName, NoteTextDark, Math.Min(9, _noteHeight - 2), mono: true, bold: true);
+                            if (nft.Width + 4 <= nw)
+                                ctx.DrawText(nft, new Point(rect.X + 3, rect.Y + (rect.Height - nft.Height) * 0.5));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Sticky Top Bar Ruler (pinned at syPin)
+        ctx.FillRectangle(new ImmutableSolidColorBrush(Color.Parse("#161B24")), new Rect(0, syPin, width, RulerHeight));
+        for (int g = 0; g < totalBars; g++)
+        {
+            double bx = LeftGutterWidth + g * _barWidth;
+            if (bx + _barWidth < sxPin + LeftGutterWidth) continue;
+            if (bx > width) break;
+            int s = g / _barsPerStrophe;
+            int b = g % _barsPerStrophe;
+            bool isStropheStart = b == 0 && s > 0;
+            ctx.DrawLine(Pen(isStropheStart ? GridStrophe : GridWeak, isStropheStart ? 1.5 : 1.0), new Point(bx, syPin), new Point(bx, syPin + RulerHeight));
+            if (b == 0 || _barWidth >= 30 || b % 2 == 0)
+            {
+                string txt = b == 0 ? $"S{s + 1}·{b + 1}" : $"{b + 1}";
+                var ft = GetText(txt, b == 0 ? TextFg : LabelFg, 9.5, mono: true, bold: b == 0);
+                ctx.DrawText(ft, new Point(bx + 4, syPin + (RulerHeight - ft.Height) * 0.5));
+            }
+        }
+
+        if (_loopEndSec > _loopStartSec + 0.05 && _totalSec > 0)
+        {
+            double lx0 = LeftGutterWidth + (_loopStartSec / _totalSec) * gridW;
+            double lx1 = LeftGutterWidth + (_loopEndSec / _totalSec) * gridW;
+            ctx.FillRectangle(LoopFill, new Rect(lx0, syPin, Math.Max(2, lx1 - lx0), RulerHeight));
+            ctx.DrawLine(Pen(PlayheadBrush, 2), new Point(lx0, syPin + 1), new Point(lx1, syPin + 1));
+        }
+
+        // Playhead
+        if (_totalSec > 0 && _positionSec >= 0)
+        {
+            double px = LeftGutterWidth + Math.Clamp(_positionSec / _totalSec, 0.0, 1.0) * gridW;
+            if (px >= sxPin + LeftGutterWidth)
+                ctx.DrawLine(Pen(PlayheadBrush, 1.8), new Point(px, syPin), new Point(px, height));
+        }
+
+        // 5. Sticky Left Gutter (SID-STIMMEN Legend + Piano Keyboard, pinned horizontally at sxPin)
+        ctx.FillRectangle(new ImmutableSolidColorBrush(Color.Parse("#131720")), new Rect(sxPin, RulerHeight, KeyStartX, Math.Max(0, height - RulerHeight)));
+        ctx.FillRectangle(BgDark, new Rect(sxPin + KeyStartX, RulerHeight, KeyColWidth, Math.Max(0, height - RulerHeight)));
+
+        for (int p = MaxPitch; p >= MinPitch; p--)
+        {
+            int idx = MaxPitch - p;
+            double y = RulerHeight + idx * _noteHeight;
+            if (y > height) break;
+            bool black = IsBlackKey(p);
+            ctx.FillRectangle(black ? KeyBlack : KeyWhite, new Rect(sxPin + KeyStartX + 1, y, KeyColWidth - 2, _noteHeight - 0.5));
+            if (p % 12 == 0)
+            {
+                int oct = (p / 12) - 1;
+                var lbl = GetText($"C{oct}", TextFg, Math.Min(9.5, _noteHeight - 1), mono: true, bold: true);
+                ctx.DrawText(lbl, new Point(sxPin + LeftGutterWidth - lbl.Width - 6, y + (_noteHeight - lbl.Height) * 0.5));
+                ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin + KeyStartX, y + _noteHeight), new Point(sxPin + LeftGutterWidth, y + _noteHeight));
+            }
+        }
+
+        // Clickable SID-STIMMEN legend pinned at (sxPin, syPin + RulerHeight)
+        double legY = syPin + RulerHeight + 10;
+        var legHdr = GetText("SID-STIMMEN", LabelFg, 9, mono: true, bold: true);
+        ctx.DrawText(legHdr, new Point(sxPin + 10, legY));
+        var legSub = GetText("L=Fokus · R=Aus", LabelFg, 8, mono: true);
+        ctx.DrawText(legSub, new Point(sxPin + 10, legY + 12));
+        legY += 26;
+        for (int v = 0; v < 9 && legY + 14 < height; v++)
+        {
+            bool hidden = _hiddenVoices.Contains(v);
+            bool activeV = !hidden && (_focusedVoice < 0 || _focusedVoice == v);
+            var vc = Catalog.TraceColor(v);
+            var dotBrush = new ImmutableSolidColorBrush(Color.FromArgb(hidden ? (byte)28 : (activeV ? (byte)230 : (byte)75), vc.R, vc.G, vc.B));
+            if (_focusedVoice == v)
+                ctx.FillRectangle(new ImmutableSolidColorBrush(Color.FromArgb(40, vc.R, vc.G, vc.B)), new Rect(sxPin + 6, legY - 1, KeyStartX - 12, 16), 3);
+            ctx.FillRectangle(dotBrush, new Rect(sxPin + 10, legY + 3, 8, 8), 2);
+            string label = hidden ? $"SID {(v / 3) + 1} · V{(v % 3) + 1} ×" : $"SID {(v / 3) + 1} · V{(v % 3) + 1}";
+            var vTxt = GetText(label, hidden ? GridStrophe : (activeV ? TextFg : LabelFg), 9.5, mono: true, bold: _focusedVoice == v);
+            ctx.DrawText(vTxt, new Point(sxPin + 24, legY));
+            legY += 17;
+        }
+
+        // Sticky top-left corner box
+        ctx.FillRectangle(new ImmutableSolidColorBrush(Color.Parse("#161B24")), new Rect(sxPin, syPin, LeftGutterWidth, RulerHeight));
+        string focusTag = _focusedVoice >= 0 ? $"PIANO ROLL · V{_focusedVoice + 1}" : "PIANO ROLL · ALLE";
+        var prLbl = GetText(focusTag, LabelFg, 9.5, mono: true, bold: true);
+        ctx.DrawText(prLbl, new Point(sxPin + 10, syPin + (RulerHeight - prLbl.Height) * 0.5));
+        ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin + KeyStartX, syPin + RulerHeight), new Point(sxPin + KeyStartX, height));
+        ctx.DrawLine(Pen(GridStrophe, 1), new Point(sxPin + LeftGutterWidth, syPin), new Point(sxPin + LeftGutterWidth, height));
+        ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin, syPin + RulerHeight), new Point(width, syPin + RulerHeight));
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        var pt = e.GetPosition(this);
+        var props = e.GetCurrentPoint(this).Properties;
+
+        // Clickable SID-STIMMEN legend in sticky left gutter: Left = Focus, Right = Hide/Unhide
+        if (pt.X >= _scrollX && pt.X < _scrollX + KeyStartX)
+        {
+            double legStart = _scrollY + RulerHeight + 36;
+            int vIdx = (int)((pt.Y - legStart) / 17.0);
+            if (vIdx >= 0 && vIdx < 9)
+            {
+                if (props.IsRightButtonPressed)
+                {
+                    if (!_hiddenVoices.Add(vIdx))
+                        _hiddenVoices.Remove(vIdx);
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return;
+                }
+                if (props.IsLeftButtonPressed)
+                {
+                    int next = _focusedVoice == vIdx ? -1 : vIdx;
+                    VoiceFocusClicked?.Invoke(next);
+                    e.Handled = true;
+                    return;
+                }
+            }
+            return;
+        }
+
+        if (pt.X < _scrollX + LeftGutterWidth || _totalSec <= 0) return;
+
+        int gBar = Math.Clamp((int)((pt.X - LeftGutterWidth) / _barWidth), 0, TotalBars - 1);
+        if (pt.Y < _scrollY + RulerHeight && props.IsRightButtonPressed)
+        {
+            _draggingLoop = true;
+            _loopAnchorBar = gBar;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+        if (props.IsLeftButtonPressed)
+        {
+            double sec = Math.Clamp((pt.X - LeftGutterWidth) / (TotalBars * _barWidth) * _totalSec, 0, _totalSec);
+            SeekRequested?.Invoke(sec);
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!_draggingLoop || _loopAnchorBar < 0) return;
+        var pt = e.GetPosition(this);
+        int gBar = Math.Clamp((int)((pt.X - LeftGutterWidth) / _barWidth), 0, TotalBars - 1);
+        int g0 = Math.Min(_loopAnchorBar, gBar);
+        int g1 = Math.Max(_loopAnchorBar, gBar) + 1;
+        LoopRangeRequested?.Invoke(g0 * _barDurationSec, g1 * _barDurationSec);
+        e.Handled = true;
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (_draggingLoop)
+        {
+            var pt = e.GetPosition(this);
+            int gBar = Math.Clamp((int)((pt.X - LeftGutterWidth) / _barWidth), 0, TotalBars - 1);
+            if (gBar == _loopAnchorBar && _loopEndSec > _loopStartSec)
+                LoopClearRequested?.Invoke();
+            _draggingLoop = false;
+            _loopAnchorBar = -1;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        }
+    }
+}

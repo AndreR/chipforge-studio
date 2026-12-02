@@ -176,6 +176,9 @@ public sealed class ConversionPipeline
             sngPath = Path.ChangeExtension(sngPath, ".sng");
         sngPath = SidTables.MakeGt2SafeSngPath(sngPath);
 
+        if (opts.StandaloneSong is { } standalone)
+            return ConvertStandaloneSong(opts, standalone, sngPath, numSids, numCh, sidModel, chipModels, multispeed, log);
+
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
         var tracks = ApplyTrackOverridesToRawTracks(parsed.Tracks, opts.TrackOverrides);
         int division = parsed.Division;
@@ -316,6 +319,7 @@ public sealed class ConversionPipeline
                 instruments: alloc.Instruments,
                 sidModels: chipModels);
 
+            TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
             var chRowsList = alloc.ChRows.Select(c => c.ToList()).ToList();
 
             if (srQuantizeStep > 0)
@@ -466,6 +470,74 @@ public sealed class ConversionPipeline
             RelocatedBytes = binSize,
             Zx02Bytes = zxSize,
             ScoreReport = score,
+        };
+    }
+
+    private static ConversionResult ConvertStandaloneSong(
+        ConversionOptions opts,
+        StandaloneSongSpec spec,
+        string sngPath,
+        int numSids,
+        int numCh,
+        string sidModel,
+        string[] chipModels,
+        int multispeed,
+        Action<string> log)
+    {
+        string songTitle = string.IsNullOrWhiteSpace(opts.SongTitle) ? "Untitled SID" : opts.SongTitle.Trim();
+        if (songTitle.Length > 31) songTitle = songTitle[..31];
+        string author = opts.Author ?? "";
+        string copyright = opts.Copyright ?? "";
+
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
+        int totRows = spec.TotalRows;
+        var chRows = new TrackerRow[numCh][];
+        for (int ch = 0; ch < numCh; ch++)
+        {
+            var col = new TrackerRow[totRows];
+            for (int r = 0; r < totRows; r++)
+                col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+            chRows[ch] = col;
+        }
+        TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
+
+        if (totRows > 0 && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
+        {
+            double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+            double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
+            byte tempoTicks = (byte)Math.Clamp((int)Math.Round(spec.SecPerRow * tickHz), 3, 255);
+            var r0 = chRows[0][0];
+            r0.Cmd = Gt2Constants.CmdSetTempo;
+            r0.Data = tempoTicks;
+            chRows[0][0] = r0;
+        }
+
+        var chRowsList = chRows.Select(c => c.ToList()).ToList();
+        var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
+            chRowsList, totRows, opts.PatternLen, built.Instruments, built.Tables);
+        var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            built.Instruments, patterns, built.Tables, multispeed);
+
+        double estSec = totRows * spec.SecPerRow;
+        var runOut = new PipelineRunOutput(
+            [], totRows, chRowsList, built.Instruments, pInsts, pPats, chOrders, pTables,
+            estSec, [(0, spec.Bpm)], optPatternLen, bestReuse);
+
+        log($"MIDI2SID Standalone -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {spec.Bars} Takte | {spec.Bpm:F0} BPM]");
+        var (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
+            runOut, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
+            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+
+        string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
+        return new ConversionResult
+        {
+            SngPath = sngPath,
+            SidPath = okReloc && File.Exists(sidPath) ? sidPath : null,
+            Zx02Path = zxOutPath is not null && File.Exists(zxOutPath) ? zxOutPath : null,
+            ResolvedAccompanyStyle = "standalone",
+            DurationSec = estSec,
+            RelocatedBytes = binSize,
+            Zx02Bytes = zxSize,
         };
     }
 
