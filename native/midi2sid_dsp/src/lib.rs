@@ -2383,4 +2383,47 @@ mod tests {
         assert_eq!(var_res.v2_is_ringmod, 1);
         assert!(var_res.v2_loss < var_res.dry_1v_loss - 0.15, "2v RM loss ({:.4}) should strongly beat short dry ({:.4})", var_res.v2_loss, var_res.dry_1v_loss);
     }
+
+    #[test]
+    fn test_hard_sync_keeps_fundamental_pitch_locked_and_penalizes_detune() {
+        let sr = 48000u32;
+        let gate = 0.80f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Hard Sync (0x13) with rm_ratio=1.382 at C4 (midi 60 -> 261.63 Hz):
+        // With mod_wave=f0 and carrier=f0*1.382, fundamental periodicity MUST stay anchored at C4 (<= 0.5 st).
+        let mut g_sync = SidGenome::default();
+        g_sync.ad = 0x0A;
+        g_sync.sr = 0x8A;
+        g_sync.wt_len = 1;
+        g_sync.wt_wave[0] = 0x13;
+        g_sync.wt_note[0] = 0x00;
+        g_sync.ring_mod_ratio = 1.382;
+        let (w_sync, ep_s) = renderer.synthesize_genome_ex(&g_sync, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_sync = compute_audio_features(&w_sync, sr, 60, Some(gate as f64), ep_s);
+        let chroma_err_sync = (f_sync.tonal_pitch_st.rem_euclid(12.0))
+            .min(12.0 - f_sync.tonal_pitch_st.rem_euclid(12.0));
+        assert!(
+            chroma_err_sync <= 0.50,
+            "Hard-Sync 0x13 with ratio=1.382 must stay pitch-locked to C4 chroma (tonal_pitch_st={:.2}, err={:.2})",
+            f_sync.tonal_pitch_st, chroma_err_sync
+        );
+
+        // Verify organic chroma pitch penalty rejects an out-of-key +5.6 st shifted tone against C4 ref
+        let mut g_c4 = SidGenome::default();
+        g_c4.ad = 0x0A;
+        g_c4.sr = 0x8A;
+        g_c4.wt_len = 1;
+        g_c4.wt_wave[0] = 0x11;
+        let (w_c4, ep_c4) = renderer.synthesize_genome_ex(&g_c4, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_c4 = compute_audio_features(&w_c4, sr, 60, Some(gate as f64), ep_c4);
+        let (w_fs4, ep_fs4) = renderer.synthesize_genome_ex(&g_c4, 66, gate as f64, 0.8, 1, None, true, true);
+        let f_fs4 = compute_audio_features(&w_fs4, sr, 60, Some(gate as f64), ep_fs4);
+        let l_in_tune = compute_patch_loss(&[f_c4.clone()], &[f_c4.clone()], &g_c4, &[0.8], 0.0);
+        let l_detuned = compute_patch_loss(&[f_c4], &[f_fs4], &g_c4, &[0.8], 0.0);
+        assert!(
+            l_detuned > l_in_tune + 0.50,
+            "tritone-shifted tone must incur strong organic chroma pitch penalty (detuned={l_detuned:.4} vs in_tune={l_in_tune:.4})"
+        );
+    }
 }

@@ -271,17 +271,24 @@ impl LiveVoice {
 
         self.sid.env.write_attack_decay(self.cur_ad);
         self.sid.env.write_sustain_release(self.cur_sr);
-        self.sid.wave.write_freq(freq);
         self.sid.wave.write_pw(pw);
 
-        if self.need_mod {
-            let rm_ratio = if self.genome.ring_mod_ratio > 0.01 {
-                self.genome.ring_mod_ratio as f64
-            } else {
-                1.0
-            };
-            let mod_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
-            self.sid.mod_wave.write_freq(mod_freq);
+        let is_sync_only = (self.cur_wave & 0x02) != 0 && (self.cur_wave & 0x04) == 0;
+        let rm_ratio = if self.genome.ring_mod_ratio > 0.01 {
+            self.genome.ring_mod_ratio as f64
+        } else {
+            1.0
+        };
+        if is_sync_only {
+            let carrier_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
+            self.sid.wave.write_freq(carrier_freq);
+            self.sid.mod_wave.write_freq(freq);
+        } else {
+            self.sid.wave.write_freq(freq);
+            if self.need_mod {
+                let mod_freq = ((freq as f64) * rm_ratio).round().clamp(1.0, 65535.0) as u16;
+                self.sid.mod_wave.write_freq(mod_freq);
+            }
         }
 
         self.sid.write_control(self.cur_wave & self.cur_gate);

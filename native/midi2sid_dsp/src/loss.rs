@@ -354,6 +354,8 @@ pub struct AudioFeatures {
     pub max_interior_spec_jump: f32,
     pub max_interior_hf_erb_burst: f32,
     pub max_interior_hf_burst: f32,
+    pub tonal_pitch_st: f32,
+    pub tonal_strength: f32,
     pub gate_frames: usize,
     pub n_frames: usize,
 }
@@ -1141,6 +1143,67 @@ pub fn compute_audio_features(
         .map(|&r| (((20.0 * r.max(1e-4).log10()).clamp(-42.0, 3.0)) + 42.0) / 45.0)
         .collect();
 
+    // 7. Harmonic-Comb Pitch Fidelity (detects out-of-key pitch shifts relative to expected f0)
+    let mut tonal_pitch_st = 0.0f32;
+    let mut tonal_strength = 0.0f32;
+    if sust_s1 > sust_s0 && masks.f0 >= 40.0 {
+        let mut mean_pow = vec![0.0f32; n_bins];
+        let mut active_cnt = 0usize;
+        for f in sust_s0..sust_s1 {
+            if norm_rms[f] >= 0.05 {
+                let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+                for b in 0..n_bins {
+                    mean_pow[b] += row[b];
+                }
+                active_cnt += 1;
+            }
+        }
+        if active_cnt > 0 {
+            let tot_p: f32 = mean_pow.iter().sum();
+            if tot_p > 1e-10 {
+                let df_hz = sr as f64 / win_len as f64;
+                let nyq_hz = sr as f64 * 0.45;
+                let f0 = masks.f0;
+                let mut best_score = 0.0f32;
+                let mut best_st = 0.0f32;
+                let comb_band = |fc: f64| -> f32 {
+                    if fc >= nyq_hz || fc < 30.0 {
+                        return 0.0;
+                    }
+                    let bw = (fc * 0.045).max(df_hz * 1.4);
+                    let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
+                    let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
+                    let mut s = 0.0f32;
+                    for b in b0..=b1 {
+                        s += mean_pow[b];
+                    }
+                    s
+                };
+                // Search -12..=+26 semitones around target pitch in 0.25-semitone steps
+                for q in -48i32..=104i32 {
+                    let st = (q as f64) * 0.25;
+                    let fc = f0 * 2.0f64.powf(st / 12.0);
+                    if fc < 45.0 || fc * 2.0 >= nyq_hz {
+                        continue;
+                    }
+                    let h1 = comb_band(fc);
+                    let h2 = comb_band(2.0 * fc);
+                    let h3 = comb_band(3.0 * fc);
+                    let h4 = comb_band(4.0 * fc);
+                    // Mild octave-0 bias prevents 2*f0 from beating f0 when f0 has fundamental energy
+                    let base_w = if st.abs() <= 0.75 { 1.05 } else { 1.0 };
+                    let score = base_w * (h1 + 0.70 * h2 + 0.50 * h3 + 0.35 * h4) / tot_p;
+                    if score > best_score {
+                        best_score = score;
+                        best_st = st as f32;
+                    }
+                }
+                tonal_pitch_st = best_st;
+                tonal_strength = (best_score / 1.4).clamp(0.0, 1.0);
+            }
+        }
+    }
+
     AudioFeatures {
         rms: norm_rms,
         rms_db,
@@ -1189,6 +1252,8 @@ pub fn compute_audio_features(
         max_interior_spec_jump,
         max_interior_hf_erb_burst,
         max_interior_hf_burst,
+        tonal_pitch_st,
+        tonal_strength,
         gate_frames: gate_f,
         n_frames,
     }
@@ -1536,6 +1601,16 @@ pub fn compute_patch_loss(
             0.0
         };
 
+        let acoustic_pitch_loss = if ref_f.tonal_strength >= 0.30 {
+            let diff = ((cand_f.tonal_pitch_st - ref_f.tonal_pitch_st) as f64).rem_euclid(12.0);
+            let chroma_dist = diff.min(12.0 - diff);
+            let chroma_ex = (chroma_dist - 0.65).max(0.0);
+            let oct_ex = (((cand_f.tonal_pitch_st - ref_f.tonal_pitch_st).abs() as f64) - 1.0).max(0.0);
+            (ref_f.tonal_strength as f64) * (0.28 * chroma_ex * chroma_ex + 0.04 * oct_ex * oct_ex)
+        } else {
+            0.0
+        };
+
         // 6. Centroid
         let sust_c_loss = (((ref_f.sust_centroid - cand_f.sust_centroid) as f64) / 1.8).powi(2);
         let att_c_loss = (((ref_f.att_centroid - cand_f.att_centroid) as f64) / 1.8).powi(2);
@@ -1570,6 +1645,7 @@ pub fn compute_patch_loss(
             + 0.06 * att_seq_loss
             + 0.10 * onset_click_loss
             + 0.08 * pitch_loss
+            + acoustic_pitch_loss
             + 0.05 * early_h_loss
             + 0.15 * sust_h_loss
             + 0.12 * low_h14_loss
