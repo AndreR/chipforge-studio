@@ -85,10 +85,17 @@ public partial class TrackerView : UserControl
         TrackerGrid.InterpolateFxRequested += () => _vm?.Tracker.InterpolateFxInSelection();
         TrackerGrid.InsertRowRequested += () => _vm?.Tracker.InsertRowOnCurrentVoice();
         TrackerGrid.DeleteRowRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice();
-        TrackerGrid.ClearSelectionRequested += () => { _vm?.Tracker.ClearBlockSelection(); RefreshControls(); };
+        TrackerGrid.ClearSelectionRequested += () =>
+        {
+            if (_vm is not null && _vm.Tracker.IsShortcutsHelpOpen)
+                _vm.Tracker.IsShortcutsHelpOpen = false;
+            _vm?.Tracker.ClearBlockSelection();
+            RefreshControls();
+        };
         TrackerGrid.RowAuditionRequested += () => _vm?.Tracker.AuditionCurrentRowChord();
         TrackerGrid.CommandPaletteRequested += OpenCommandPaletteFromUi;
         TrackerGrid.FindReplaceRequested += OpenFindReplaceFromUi;
+        TrackerGrid.ShortcutsHelpRequested += () => _vm?.Tracker.ToggleShortcutsHelp();
         TrackerGrid.PlayFromCursorRequested += async () =>
         {
             if (_vm is not null)
@@ -285,6 +292,31 @@ public partial class TrackerView : UserControl
     {
         if (_vm is null) return;
         await _vm.Tracker.AddNewSubtuneAsync();
+        TrackerGrid.Focus();
+    }
+
+    private async void OnSongTemplateClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not MenuItem { Tag: string tpl }) return;
+        await _vm.Tracker.ApplySongTemplateAsync(tpl);
+        TrackerGrid.Focus();
+    }
+
+    private async void OnRestoreAutoSaveClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_vm.Session.TryRestoreAutoSave())
+        {
+            if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
+                await _vm.Preview.SetSourceAsync(true, triggerRender: false);
+            await _vm.Preview.RenderAndLoadAsync(0, false);
+            _vm.Tracker.RefreshFromPreview();
+            _vm.Log.Append("Auto-Save-Projekt wiederhergestellt.");
+        }
+        else
+        {
+            _vm.Log.Append("Kein Auto-Save gefunden.");
+        }
         TrackerGrid.Focus();
     }
 
@@ -629,6 +661,12 @@ public partial class TrackerView : UserControl
             e.Handled = true;
             return;
         }
+        if (e.Key == Key.F1)
+        {
+            _vm.Tracker.ToggleShortcutsHelp();
+            e.Handled = true;
+            return;
+        }
         if (ctrl && e.Key == Key.H)
         {
             OpenFindReplaceFromUi();
@@ -643,7 +681,13 @@ public partial class TrackerView : UserControl
         }
         if (e.Key == Key.Escape)
         {
-            if (_vm.Tracker.IsCommandPaletteOpen)
+            if (_vm.Tracker.IsShortcutsHelpOpen)
+            {
+                _vm.Tracker.IsShortcutsHelpOpen = false;
+                TrackerGrid.Focus();
+                e.Handled = true;
+            }
+            else if (_vm.Tracker.IsCommandPaletteOpen)
             {
                 _vm.Tracker.CloseCommandPalette();
                 TrackerGrid.Focus();
@@ -749,6 +793,9 @@ public partial class TrackerView : UserControl
                     _vm.Log.Append("Keine SID-Filter-Konflikte gefunden.");
                 TrackerGrid.Focus();
                 return;
+            case "capture_notes":
+                OnCaptureNotesClick(this, new RoutedEventArgs());
+                return;
             default:
                 _vm.Tracker.ExecuteBuiltInCommand(id);
                 TrackerGrid.Focus();
@@ -821,6 +868,30 @@ public partial class TrackerView : UserControl
     {
         if (_vm is not null && sender is Button { Tag: string preset })
             _vm.Tracker.ApplyDrumPreset(preset);
+    }
+
+    private void OnToggleShortcutsHelpClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.ToggleShortcutsHelp();
+        TrackerGrid.Focus();
+    }
+
+    private void OnCloseShortcutsHelpClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            _vm.Tracker.IsShortcutsHelpOpen = false;
+        TrackerGrid.Focus();
+    }
+
+    private void OnCaptureNotesClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        int n = _vm.Tracker.CaptureRecentNotesToCursor();
+        if (n > 0)
+            _vm.Log.Append($"Capture: {n} Note(n) ab Cursor eingefügt.");
+        else
+            _vm.Log.Append("Keine kürzlich gespielten Noten (letzte 60s) zum Einfügen vorhanden.");
+        TrackerGrid.Focus();
     }
 
     private void OnWriteDrumPatternClick(object? sender, RoutedEventArgs e)

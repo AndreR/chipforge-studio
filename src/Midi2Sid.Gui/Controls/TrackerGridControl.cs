@@ -118,6 +118,7 @@ public sealed class TrackerGridControl : Control
     public event Action? RowAuditionRequested;
     public event Action? CommandPaletteRequested;
     public event Action? FindReplaceRequested;
+    public event Action? ShortcutsHelpRequested;
 
     public TrackerGridControl()
     {
@@ -639,6 +640,13 @@ public sealed class TrackerGridControl : Control
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (e.Key == Key.F1)
+        {
+            ShortcutsHelpRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
 
         if (ctrl && e.Key == Key.K)
         {

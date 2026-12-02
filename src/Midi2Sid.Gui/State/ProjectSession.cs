@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Midi2Sid.Core;
 using Midi2Sid.Core.Accompaniment;
@@ -30,12 +31,26 @@ public sealed partial class ProjectSession : ObservableObject
     private bool _suspendOptionEvents;
     private bool _applyingPreset;
     private bool _arrangementEdited;
+    private bool _autoSaveDirty;
     private int _planRequestId;
+    private readonly DispatcherTimer _autoSaveTimer;
 
     public ProjectSession()
     {
         RebuildStyleOptions();
         Loc.Instance.PropertyChanged += (_, _) => RebuildStyleOptions(keepSelection: true);
+        OptionsChanged += () =>
+        {
+            if (HasActiveSong && (TrackerOverrides.Count > 0 || IsStandaloneMode))
+                _autoSaveDirty = true;
+        };
+        _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
+        _autoSaveTimer.Tick += (_, _) =>
+        {
+            if (_autoSaveDirty && HasActiveSong && (TrackerOverrides.Count > 0 || IsStandaloneMode))
+                SaveAutoSaveSnapshot();
+        };
+        _autoSaveTimer.Start();
     }
 
     /// <summary>Raised whenever a conversion-relevant option changes (drives CLI preview, custom-preset detection, settings save).</summary>
@@ -573,6 +588,41 @@ public sealed partial class ProjectSession : ObservableObject
 
     // ───────────────────────────── Project files (.m2s.json) ─────────────────────────────
 
+    public static string AutoSavePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Midi2Sid", "autosave.m2s.json");
+
+    public bool HasAutoSaveRecovery => File.Exists(AutoSavePath);
+
+    public void SaveAutoSaveSnapshot()
+    {
+        try
+        {
+            SaveCurrentToActiveSubtune();
+            SaveProject(AutoSavePath);
+            _autoSaveDirty = false;
+        }
+        catch
+        {
+            // Never throw from background auto-save
+        }
+    }
+
+    public bool TryRestoreAutoSave()
+    {
+        if (!File.Exists(AutoSavePath))
+            return false;
+        try
+        {
+            LoadProject(AutoSavePath);
+            _autoSaveDirty = false;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void LoadProject(string path)
     {
         var proj = ArrangementProjectSerializer.Load(path);
@@ -697,6 +747,8 @@ public sealed partial class ProjectSession : ObservableObject
             _ => null
         };
 
+        SaveCurrentToActiveSubtune();
+
         options = new ConversionOptions
         {
             MidiPath = InputPath?.Trim() ?? "",
@@ -731,6 +783,7 @@ public sealed partial class ProjectSession : ObservableObject
             TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
             StrophePlan = _arrangementEdited && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
             TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
         };
         return true;
@@ -742,6 +795,7 @@ public sealed partial class ProjectSession : ObservableObject
     /// </summary>
     public ConversionOptions BuildPreviewOptions(bool includePlan = true)
     {
+        SaveCurrentToActiveSubtune();
         if (!TryBuildOptions(out var opts, out _) || opts is null)
         {
             opts = new ConversionOptions
@@ -760,6 +814,7 @@ public sealed partial class ProjectSession : ObservableObject
         opts.TrackOverrides = TrackOverrides.Select(t => t.Clone()).ToList();
         opts.StrophePlan = includePlan && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null;
         opts.TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null;
+        opts.Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null;
         opts.StandaloneSong = StandaloneSong?.Clone();
         return opts;
     }
@@ -799,6 +854,7 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = src.TrackOverrides,
         StrophePlan = src.StrophePlan,
         TrackerOverrides = src.TrackerOverrides,
+        Subtunes = src.Subtunes?.Select(s => s.Clone()).ToList(),
         StandaloneSong = src.StandaloneSong?.Clone(),
     };
 

@@ -158,6 +158,9 @@ public sealed partial class TrackerViewModel : ObservableObject
     [ObservableProperty] private string _replaceInstHex = "03";
     [ObservableProperty] private bool _findCurrentVoiceOnly;
 
+    // Shortcut Cheat-Sheet Overlay (F1)
+    [ObservableProperty] private bool _isShortcutsHelpOpen;
+
     // 16-Step C64 Drum Sequencer
     [ObservableProperty] private bool _showDrumSequencer;
     public ObservableCollection<DrumTrackRowVm> DrumTracks { get; } = [];
@@ -168,12 +171,19 @@ public sealed partial class TrackerViewModel : ObservableObject
     [ObservableProperty] private int _selectionAnchorChannel = -1;
     [ObservableProperty] private TrackerSubColumn _selectedSubColumn = TrackerSubColumn.Note;
     [ObservableProperty] private bool _isEditMode;
+    [ObservableProperty] private bool _isPolyChordMode;
+    [ObservableProperty] private bool _hasCapturedNotes;
     [ObservableProperty] private int _editOctave = 4;
     [ObservableProperty] private int _editStep = 1;
     [ObservableProperty] private int _scaleIndex; // 0 = Off, 1.. = named scales
     [ObservableProperty] private int _midiInDeviceIndex; // 0 = Off, 1.. = WinMM device index + 1
     [ObservableProperty] private int _overrideCount;
     [ObservableProperty] private bool _bypassEdits;
+
+    private DateTime _lastPolyNoteUtc = DateTime.MinValue;
+    private int _polyVoiceOffset;
+    private int _polyAnchorRow;
+    private readonly List<(DateTime AtUtc, byte Gt2Note, byte Inst)> _captureRing = [];
 
     public ObservableCollection<string> MidiInDevices { get; } = ["MIDI-In: Aus"];
 
@@ -219,10 +229,11 @@ public sealed partial class TrackerViewModel : ObservableObject
                 EditSetNote(gt2Note, applyCurrentInst: true);
             }
         }
-        else if (!_preview.IsPlaying)
+        else
         {
             int instId = FocusedInstrumentId > 0 ? FocusedInstrumentId : 1;
-            if (snap.FindInstrument(instId) is { } ins)
+            RecordCapturedNote(gt2Note, (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments));
+            if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
                 PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.25f);
         }
     }
@@ -1697,8 +1708,37 @@ public sealed partial class TrackerViewModel : ObservableObject
         if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
             return;
 
+        int targetCh = SelectedChannel;
+        int targetRow = SelectedRow;
+        bool advanceRow = true;
+
+        if (gt2Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+        {
+            byte capInst = (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
+            RecordCapturedNote(gt2Note, capInst);
+
+            if (IsPolyChordMode)
+            {
+                var now = DateTime.UtcNow;
+                if ((now - _lastPolyNoteUtc).TotalMilliseconds < 220)
+                {
+                    int chipBase = (SelectedChannel / 3) * 3;
+                    int nextOffset = ++_polyVoiceOffset;
+                    targetCh = Math.Clamp(chipBase + ((SelectedChannel - chipBase + nextOffset) % 3), 0, snap.TotalVoices - 1);
+                    targetRow = Math.Clamp(_polyAnchorRow, 0, snap.TotalRows - 1);
+                    advanceRow = false;
+                }
+                else
+                {
+                    _polyVoiceOffset = 0;
+                    _polyAnchorRow = SelectedRow;
+                }
+                _lastPolyNoteUtc = now;
+            }
+        }
+
         PushUndoState();
-        var ov = GetOrCreateOverride(SelectedChannel, SelectedRow);
+        var ov = GetOrCreateOverride(targetCh, targetRow);
         ov.Note = gt2Note;
         if (applyCurrentInst && gt2Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
         {
@@ -1715,7 +1755,79 @@ public sealed partial class TrackerViewModel : ObservableObject
             ov.Inst = 0;
         }
 
-        CommitLiveEdit(advanceRow: true);
+        CommitLiveEdit(advanceRow: advanceRow);
+    }
+
+    private void RecordCapturedNote(byte gt2Note, byte inst)
+    {
+        if (gt2Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+            return;
+        _captureRing.Add((DateTime.UtcNow, gt2Note, inst));
+        while (_captureRing.Count > 32)
+            _captureRing.RemoveAt(0);
+        HasCapturedNotes = _captureRing.Count > 0;
+    }
+
+    public int CaptureRecentNotesToCursor()
+    {
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
+            return 0;
+
+        DateTime cutoff = DateTime.UtcNow.AddSeconds(-60);
+        var recent = _captureRing.Where(x => x.AtUtc >= cutoff).TakeLast(16).ToList();
+        if (recent.Count == 0)
+        {
+            _captureRing.Clear();
+            HasCapturedNotes = false;
+            return 0;
+        }
+
+        int step = Math.Max(1, EditStep);
+        int ch = SelectedChannel;
+        int written = 0;
+        PushUndoState();
+
+        for (int i = 0; i < recent.Count; i++)
+        {
+            int row = SelectedRow + i * step;
+            if (row < 0 || row >= snap.TotalRows)
+                break;
+            var ov = GetOrCreateOverride(ch, row);
+            ov.Note = recent[i].Gt2Note;
+            ov.Inst = recent[i].Inst;
+            written++;
+        }
+
+        if (written > 0)
+            CommitLiveEdit(advanceRow: false);
+        else if (_undoStack.Count > 0)
+        {
+            _undoStack.Pop();
+            UpdateUndoFlags();
+        }
+        return written;
+    }
+
+    public async Task ApplySongTemplateAsync(string templateId)
+    {
+        switch ((templateId ?? "").Trim().ToLowerInvariant())
+        {
+            case "c64_game":
+                _session.NumSidsIndex = 0;
+                _session.MaxRamBytesText = "6138";
+                await CreateNewStandaloneSongAsync(bpm: 125, bars: 16, tsNum: 4);
+                break;
+            case "orchestral_3sid":
+                _session.NumSidsIndex = 2;
+                _session.MaxRamBytesText = "";
+                await CreateNewStandaloneSongAsync(bpm: 108, bars: 16, tsNum: 4);
+                break;
+            case "medieval_waltz":
+                _session.NumSidsIndex = 1;
+                ScaleIndex = 3; // D-Dorisch
+                await CreateNewStandaloneSongAsync(bpm: 132, bars: 16, tsNum: 3);
+                break;
+        }
     }
 
     public void EditClearCurrentSubColumn()
@@ -2062,6 +2174,8 @@ public sealed partial class TrackerViewModel : ObservableObject
         new("next_conflict", "Zum nächsten SID-Filter-Konflikt springen", "", "Diagnose"),
         new("stream_u64", "Song direkt auf Ultimate 64 streamen", "", "Hardware"),
         new("bypass_edits", "A/B-Bypass (Original vs. Tracker-Edits)", "", "Editor"),
+        new("capture_notes", "Retrospective Capture: letzte Noten einfügen", "", "Editor"),
+        new("shortcuts_help", "Tastenkürzel-Übersicht anzeigen", "F1", "Hilfe"),
     ];
 
     partial void OnCommandSearchTextChanged(string value) => RefreshFilteredCommands();
@@ -2086,6 +2200,7 @@ public sealed partial class TrackerViewModel : ObservableObject
     public void OpenCommandPalette()
     {
         IsFindReplaceOpen = false;
+        IsShortcutsHelpOpen = false;
         CommandSearchText = "";
         RefreshFilteredCommands();
         IsCommandPaletteOpen = true;
@@ -2096,12 +2211,24 @@ public sealed partial class TrackerViewModel : ObservableObject
     public void OpenFindReplace()
     {
         IsCommandPaletteOpen = false;
+        IsShortcutsHelpOpen = false;
         if (FocusedInstrumentId > 0)
             FindInstHex = $"{FocusedInstrumentId:X2}";
         IsFindReplaceOpen = true;
     }
 
     public void CloseFindReplace() => IsFindReplaceOpen = false;
+
+    public void ToggleShortcutsHelp()
+    {
+        bool next = !IsShortcutsHelpOpen;
+        if (next)
+        {
+            IsCommandPaletteOpen = false;
+            IsFindReplaceOpen = false;
+        }
+        IsShortcutsHelpOpen = next;
+    }
 
     public bool ExecuteBuiltInCommand(string id)
     {
@@ -2146,6 +2273,12 @@ public sealed partial class TrackerViewModel : ObservableObject
             case "bypass_edits":
                 if (HasOverrides)
                     BypassEdits = !BypassEdits;
+                return true;
+            case "capture_notes":
+                CaptureRecentNotesToCursor();
+                return true;
+            case "shortcuts_help":
+                ToggleShortcutsHelp();
                 return true;
             default:
                 return false;

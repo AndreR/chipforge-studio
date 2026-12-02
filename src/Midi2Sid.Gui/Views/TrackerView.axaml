@@ -80,6 +80,19 @@
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="+ Neu" Click="OnNewStandaloneSongClick"
                   ToolTip.Tip="Neuen leeren SID-Song auf der grünen Wiese erstellen (ohne MIDI)" />
+          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
+                  Content="Vorlagen ▾"
+                  ToolTip.Tip="Schnellstart-Vorlagen oder Auto-Save-Wiederherstellung">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                <MenuItem Header="C64 Game (1× SID · 125 BPM · 6 KB)" Tag="c64_game" Click="OnSongTemplateClick" />
+                <MenuItem Header="Orchestral 3× SID (108 BPM · 4/4)" Tag="orchestral_3sid" Click="OnSongTemplateClick" />
+                <MenuItem Header="Mittelalter-Walzer (2× SID · 132 BPM · 3/4 · D-Dorisch)" Tag="medieval_waltz" Click="OnSongTemplateClick" />
+                <Separator />
+                <MenuItem Header="Auto-Save wiederherstellen" Click="OnRestoreAutoSaveClick" />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
           <ComboBox Width="102" MinHeight="22" Padding="6,1" FontSize="10.5"
                     ItemsSource="{Binding Tracker.SubtuneNames}"
                     SelectedIndex="{Binding Tracker.SelectedSubtuneIndex}"
@@ -100,6 +113,9 @@
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="⌘ Ctrl+K" Click="OnOpenCommandPaletteClick"
                   ToolTip.Tip="Befehlspalette öffnen (Ctrl+K)" />
+          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
+                  Content="?" Click="OnToggleShortcutsHelpClick"
+                  ToolTip.Tip="Tastenkürzel-Übersicht (F1)" />
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       IsVisible="{Binding Session.IsStandaloneMode}">
             <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="-5 BPM" />
@@ -430,6 +446,59 @@
                   <Button Classes="ghost dense" Padding="9,4" Content="Schließen"
                           Click="OnCloseFindReplaceClick" />
                 </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Shortcut Cheat-Sheet Overlay (F1) -->
+            <Border IsVisible="{Binding Tracker.IsShortcutsHelpOpen}"
+                    Background="#F2131924"
+                    BorderBrush="#364663" BorderThickness="1" CornerRadius="8"
+                    Padding="14,12" Width="560"
+                    VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,24,0,0"
+                    BoxShadow="0 12 32 0 #B0000000">
+              <StackPanel Spacing="10">
+                <DockPanel LastChildFill="False">
+                  <TextBlock DockPanel.Dock="Left" Text="Tastenkürzel-Übersicht (F1)"
+                             FontSize="12.5" FontWeight="SemiBold" Foreground="#E6EDF7" VerticalAlignment="Center" />
+                  <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
+                          Click="OnCloseShortcutsHelpClick" ToolTip.Tip="Schließen (Esc)" />
+                </DockPanel>
+
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
+                  <Grid Grid.Column="0" ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Space" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Edit-Modus ein/aus" />
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+K" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Befehlspalette" />
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+H" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Suchen &amp; Ersetzen" />
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="F6" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Play ab Cursor" />
+                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+Space" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Row-Audition (Akkord)" />
+                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Shift+Pfeile/Ziehen" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Block-Auswahl" />
+                    <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+C/X/V" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Copy / Cut / Paste" />
+                  </Grid>
+
+                  <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+↑/↓" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Transponieren ±1 st" />
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Alt+Shift+↑/↓" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Transponieren ±1 Oct" />
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+I" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="FX-Interpolation" />
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Einfg / Shift+Back" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Zeile einfügen / löschen" />
+                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+Z/Y" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Undo / Redo" />
+                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="1 / -" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Gate-Off (===)" />
+                    <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text=", / ." />
+                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="Oktave − / +" />
+                  </Grid>
+                </Grid>
               </StackPanel>
             </Border>
           </Panel>
@@ -774,6 +843,16 @@
                           Content="● Edit"
                           IsChecked="{Binding Tracker.IsEditMode}"
                           ToolTip.Tip="Edit-Modus (Space): Klaviatur = Note, 1/- = Gate-Off, Shift+Pfeile/Ziehen = Block, Ctrl+C/V/I, Alt+↑/↓ = Transponieren, Einfg = Zeile" />
+
+            <ToggleButton Classes="chip" Padding="7,2" MinHeight="24"
+                          Content="Poly"
+                          IsChecked="{Binding Tracker.IsPolyChordMode}"
+                          ToolTip.Tip="Polyphoner Akkord-Modus: schnell gedrückte Tasten werden auf V1–V3 derselben Zeile verteilt" />
+
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="Capture" Click="OnCaptureNotesClick"
+                    IsEnabled="{Binding Tracker.HasCapturedNotes}"
+                    ToolTip.Tip="Retrospective Capture: zuletzt frei gespielte Noten ab Cursor einfügen" />
 
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
               <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />

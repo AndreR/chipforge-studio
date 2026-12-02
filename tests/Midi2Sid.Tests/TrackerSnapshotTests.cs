@@ -294,4 +294,48 @@ public sealed class TrackerSnapshotTests
             if (File.Exists(tmpMid)) File.Delete(tmpMid);
         }
     }
+
+    [Fact]
+    public void ConvertStandaloneMultiSubtune_WritesTwoSubtunesIntoSingleGts5Sng()
+    {
+        string tmpSng = Path.Combine(Path.GetTempPath(), $"m2s_multisub_{Guid.NewGuid():N}.sng");
+        try
+        {
+            var sub0 = new SubtuneEntry
+            {
+                Name = "00 Title",
+                StandaloneSong = new StandaloneSongSpec { Bpm = 120, Bars = 2, TsNum = 4, TsDen = 4, RowsPerBeat = 4 },
+                TrackerOverrides = [new TrackerCellOverride { Channel = 0, Row = 0, Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 }],
+            };
+            var sub1 = new SubtuneEntry
+            {
+                Name = "01 Tavern",
+                StandaloneSong = new StandaloneSongSpec { Bpm = 132, Bars = 2, TsNum = 4, TsDen = 4, RowsPerBeat = 4 },
+                TrackerOverrides = [new TrackerCellOverride { Channel = 0, Row = 0, Note = (byte)(Gt2Constants.NoteMin + 55), Inst = 3 }],
+            };
+
+            var opts = new ConversionOptions
+            {
+                MidiPath = "",
+                SngPath = tmpSng,
+                SongTitle = "Multi Subtune Test",
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = sub0.StandaloneSong.Clone(),
+                Subtunes = [sub0, sub1],
+            };
+
+            var res = new ConversionPipeline().Convert(opts, _ => { });
+            Assert.True(File.Exists(res.SngPath));
+            var bytes = File.ReadAllBytes(res.SngPath);
+            Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
+            Assert.Equal(2, bytes[100]); // 2 subtunes packed into one GTS5 file!
+        }
+        finally
+        {
+            if (File.Exists(tmpSng)) File.Delete(tmpSng);
+            string sid = Path.ChangeExtension(tmpSng, ".sid");
+            if (File.Exists(sid)) File.Delete(sid);
+        }
+    }
 }

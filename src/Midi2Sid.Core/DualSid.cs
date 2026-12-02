@@ -196,40 +196,14 @@ public static class DualSid
         int numCh = numSids * VoicesPerSid;
         if (chOrders.Count != numCh)
             throw new ArgumentException($"Expected {numCh} channel orderlists for {numSids} SID(s), got {chOrders.Count}", nameof(chOrders));
-        if (instruments.Count > 63)
-            throw new ArgumentException($"GTS5 instrument count {instruments.Count} exceeds limit 63", nameof(instruments));
-        if (patterns.Count > 208)
-            throw new ArgumentException($"GTS5 pattern count {patterns.Count} exceeds limit 208", nameof(patterns));
-
-        for (int pid = 0; pid < patterns.Count; pid++)
-        {
-            if (patterns[pid].Count < 1 || patterns[pid].Count > 128)
-                throw new ArgumentException($"GTS5 pattern {pid} length {patterns[pid].Count} outside valid 1..128 rows", nameof(patterns));
-        }
         for (int chI = 0; chI < chOrders.Count; chI++)
         {
             if (chOrders[chI].Length < 1 || chOrders[chI].Length > 256)
                 throw new ArgumentException($"GTS5 channel {chI} orderlist length {chOrders[chI].Length} exceeds limit 256", nameof(chOrders));
         }
 
-        (string Name, List<byte> L, List<byte> R)[] tablePairs =
-        [
-            ("WTBL", tables.WtL, tables.WtR),
-            ("PTBL", tables.PtL, tables.PtR),
-            ("FTBL", tables.FtL, tables.FtR),
-            ("STBL", tables.StL, tables.StR),
-        ];
-        foreach (var (tblName, lefts, rights) in tablePairs)
-        {
-            if (lefts.Count > 255 || rights.Count > 255)
-                throw new ArgumentException($"GTS5 {tblName} length ({lefts.Count}/{rights.Count}) exceeds limit 255", nameof(tables));
-        }
-
-        var sng = new List<byte>(4096);
-        sng.AddRange("GTS5"u8);
-        WriteFixedPaddedAscii(sng, songTitle, 31, 32);
-        WriteFixedPaddedAscii(sng, author, 31, 32);
-        WriteFixedPaddedAscii(sng, copyrightStr, 31, 32);
+        var tablePairs = ValidateSngAssets(instruments, patterns, tables);
+        var sng = StartSngHeader(songTitle, author, copyrightStr);
 
         var patsToWrite = new List<IReadOnlyList<TrackerRow>>(patterns);
         if (numSids == 3)
@@ -283,6 +257,117 @@ public static class DualSid
             }
         }
 
+        WriteSngBodyAfterOrders(sng, instruments, patsToWrite, tablePairs, numSids, numCh, sidModel, multispeed);
+        return [.. sng];
+    }
+
+    /// <summary>
+    /// Serialize a multi-subtune GTS5 <c>.sng</c> with shared instruments, tables, and pattern pool (1-SID or 2-SID).
+    /// </summary>
+    public static byte[] SerializeMultiSubtuneSng(
+        string? songTitle,
+        string? author,
+        string? copyrightStr,
+        IReadOnlyList<InstrumentDef> instruments,
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patterns,
+        IReadOnlyList<IReadOnlyList<byte[]>> subtuneOrders,
+        SongTables tables,
+        int numSids = 1,
+        string sidModel = "8580",
+        int multispeed = 1)
+    {
+        if (subtuneOrders.Count == 0)
+            throw new ArgumentException("Expected at least 1 subtune orderlist set.", nameof(subtuneOrders));
+        if (subtuneOrders.Count <= 1)
+            return SerializeSng(songTitle, author, copyrightStr, instruments, patterns, subtuneOrders[0], tables, numSids, sidModel, multispeed);
+
+        if (numSids < 1 || numSids > 2)
+            throw new ArgumentOutOfRangeException(nameof(numSids), $"Multi-subtune GTS5 export supports 1..2 SIDs, got {numSids}");
+        if (subtuneOrders.Count > 32)
+            throw new ArgumentException($"GTS5 subtune count {subtuneOrders.Count} exceeds limit 32", nameof(subtuneOrders));
+
+        int numCh = numSids * VoicesPerSid;
+        for (int subI = 0; subI < subtuneOrders.Count; subI++)
+        {
+            var subOrd = subtuneOrders[subI];
+            if (subOrd.Count != numCh)
+                throw new ArgumentException($"Subtune {subI}: expected {numCh} channel orderlists for {numSids} SID(s), got {subOrd.Count}", nameof(subtuneOrders));
+            for (int chI = 0; chI < numCh; chI++)
+            {
+                if (subOrd[chI].Length < 1 || subOrd[chI].Length > 256)
+                    throw new ArgumentException($"Subtune {subI} channel {chI} orderlist length {subOrd[chI].Length} exceeds limit 256", nameof(subtuneOrders));
+            }
+        }
+
+        var tablePairs = ValidateSngAssets(instruments, patterns, tables);
+        var sng = StartSngHeader(songTitle, author, copyrightStr);
+
+        sng.Add((byte)subtuneOrders.Count);
+        foreach (var subOrd in subtuneOrders)
+        {
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                sng.Add((byte)(subOrd[ch].Length - 1));
+                sng.AddRange(subOrd[ch]);
+            }
+        }
+
+        WriteSngBodyAfterOrders(sng, instruments, patterns, tablePairs, numSids, numCh, sidModel, multispeed);
+        return [.. sng];
+    }
+
+    private static (string Name, List<byte> L, List<byte> R)[] ValidateSngAssets(
+        IReadOnlyList<InstrumentDef> instruments,
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patterns,
+        SongTables tables)
+    {
+        if (instruments.Count > 63)
+            throw new ArgumentException($"GTS5 instrument count {instruments.Count} exceeds limit 63", nameof(instruments));
+        if (patterns.Count > 208)
+            throw new ArgumentException($"GTS5 pattern count {patterns.Count} exceeds limit 208", nameof(patterns));
+
+        for (int pid = 0; pid < patterns.Count; pid++)
+        {
+            if (patterns[pid].Count < 1 || patterns[pid].Count > 128)
+                throw new ArgumentException($"GTS5 pattern {pid} length {patterns[pid].Count} outside valid 1..128 rows", nameof(patterns));
+        }
+
+        (string Name, List<byte> L, List<byte> R)[] tablePairs =
+        [
+            ("WTBL", tables.WtL, tables.WtR),
+            ("PTBL", tables.PtL, tables.PtR),
+            ("FTBL", tables.FtL, tables.FtR),
+            ("STBL", tables.StL, tables.StR),
+        ];
+        foreach (var (tblName, lefts, rights) in tablePairs)
+        {
+            if (lefts.Count > 255 || rights.Count > 255)
+                throw new ArgumentException($"GTS5 {tblName} length ({lefts.Count}/{rights.Count}) exceeds limit 255", nameof(tables));
+        }
+
+        return tablePairs;
+    }
+
+    private static List<byte> StartSngHeader(string? songTitle, string? author, string? copyrightStr)
+    {
+        var sng = new List<byte>(4096);
+        sng.AddRange("GTS5"u8);
+        WriteFixedPaddedAscii(sng, songTitle, 31, 32);
+        WriteFixedPaddedAscii(sng, author, 31, 32);
+        WriteFixedPaddedAscii(sng, copyrightStr, 31, 32);
+        return sng;
+    }
+
+    private static void WriteSngBodyAfterOrders(
+        List<byte> sng,
+        IReadOnlyList<InstrumentDef> instruments,
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patsToWrite,
+        (string Name, List<byte> L, List<byte> R)[] tablePairs,
+        int numSids,
+        int numCh,
+        string sidModel,
+        int multispeed)
+    {
         sng.Add((byte)instruments.Count);
         foreach (InstrumentDef ins in instruments)
         {
@@ -345,8 +430,6 @@ public static class DualSid
             sng.Add(0x9B); // SIDTracker64 flag ID
             sng.Add(0);    // Disabled
         }
-
-        return [.. sng];
     }
 
     /// <summary>

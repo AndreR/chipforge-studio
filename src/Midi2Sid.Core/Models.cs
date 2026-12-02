@@ -635,6 +635,7 @@ public sealed class ConversionOptions
     public IReadOnlyList<TrackOverride>? TrackOverrides { get; set; }
     public IReadOnlyList<StrophePlanEntry>? StrophePlan { get; set; }
     public IReadOnlyList<TrackerCellOverride>? TrackerOverrides { get; set; }
+    public IReadOnlyList<SubtuneEntry>? Subtunes { get; set; }
     public StandaloneSongSpec? StandaloneSong { get; set; }
 }
 

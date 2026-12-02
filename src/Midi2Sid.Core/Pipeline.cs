@@ -500,6 +500,8 @@ public sealed class ConversionPipeline
             var sng = SngReader.ReadFile(spec.ImportedSngPath);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             numCh = numSids * 3;
+            if (opts.Subtunes is { Count: > 1 } && numSids <= 2)
+                return ConvertStandaloneMultiSubtune(opts, spec, sngPath, songTitle, author, copyright, numSids, numCh, sidModel, chipModels, multispeed, sng, log);
             baseInstruments = sng.Instruments;
             baseTables = sng.Tables;
             totRows = Math.Max(sng.TotalRows, spec.TotalRows);
@@ -516,6 +518,8 @@ public sealed class ConversionPipeline
         }
         else
         {
+            if (opts.Subtunes is { Count: > 1 } && numSids <= 2)
+                return ConvertStandaloneMultiSubtune(opts, spec, sngPath, songTitle, author, copyright, numSids, numCh, sidModel, chipModels, multispeed, null, log);
             var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
             baseInstruments = built.Instruments;
             baseTables = built.Tables;
@@ -570,6 +574,194 @@ public sealed class ConversionPipeline
             RelocatedBytes = binSize,
             Zx02Bytes = zxSize,
         };
+    }
+
+    private static ConversionResult ConvertStandaloneMultiSubtune(
+        ConversionOptions opts,
+        StandaloneSongSpec fallbackSpec,
+        string sngPath,
+        string songTitle,
+        string author,
+        string copyright,
+        int numSids,
+        int numCh,
+        string sidModel,
+        string[] chipModels,
+        int multispeed,
+        ParsedSngSong? importedSng,
+        Action<string> log)
+    {
+        List<InstrumentDef> baseInstruments;
+        SongTables baseTables;
+        if (importedSng is not null)
+        {
+            baseInstruments = importedSng.Instruments;
+            baseTables = importedSng.Tables;
+        }
+        else
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
+            baseInstruments = built.Instruments;
+            baseTables = built.Tables;
+        }
+
+        var pooledPatterns = new List<List<TrackerRow>>();
+        var patLookup = new Dictionary<PatternKey, int>();
+        var subtuneOrders = new List<IReadOnlyList<byte[]>>(opts.Subtunes!.Count);
+        double totalEstSec = 0.0;
+        double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+        double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
+
+        for (int subIdx = 0; subIdx < opts.Subtunes.Count; subIdx++)
+        {
+            var sub = opts.Subtunes[subIdx];
+            var subSpec = sub.StandaloneSong ?? fallbackSpec;
+
+            int totRows;
+            double secPerRow;
+            var chRows = new TrackerRow[numCh][];
+            if (subIdx == 0 && importedSng is not null)
+            {
+                totRows = Math.Max(importedSng.TotalRows, subSpec.TotalRows);
+                secPerRow = importedSng.SecPerRow;
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    var col = new TrackerRow[totRows];
+                    var src = ch < importedSng.ExpandedRows.Length ? importedSng.ExpandedRows[ch] : [];
+                    for (int r = 0; r < totRows; r++)
+                        col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
+            }
+            else
+            {
+                totRows = subSpec.TotalRows;
+                secPerRow = subSpec.SecPerRow;
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    var col = new TrackerRow[totRows];
+                    for (int r = 0; r < totRows; r++)
+                        col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
+            }
+
+            TrackerCellOverride.ApplyTo(chRows, sub.TrackerOverrides);
+
+            if (totRows > 0 && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
+            {
+                byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
+                var r0 = chRows[0][0];
+                r0.Cmd = Gt2Constants.CmdSetTempo;
+                r0.Data = tempoTicks;
+                chRows[0][0] = r0;
+            }
+
+            var chRowsList = chRows.Select(c => c.ToList()).ToList();
+            var (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables);
+
+            var idMap = new Dictionary<int, int>(subPatterns.Count);
+            for (int pid = 0; pid < subPatterns.Count; pid++)
+            {
+                var pat = subPatterns[pid];
+                var key = new PatternKey(pat);
+                if (!patLookup.TryGetValue(key, out int pooledId))
+                {
+                    if (pooledPatterns.Count >= 208)
+                        throw new InvalidOperationException($"Multi-subtune song exceeds the GoatTracker GTS5 limit of 208 unique patterns (subtune {subIdx + 1}).");
+                    pooledId = pooledPatterns.Count;
+                    pooledPatterns.Add(pat);
+                    patLookup[key] = pooledId;
+                }
+                idMap[pid] = pooledId;
+            }
+
+            var remappedOrders = new List<byte[]>(subOrders.Count);
+            foreach (var ord in subOrders)
+                remappedOrders.Add(RemapOrderlistBytes(ord, idMap));
+            subtuneOrders.Add(remappedOrders);
+            totalEstSec += totRows * secPerRow;
+        }
+
+        var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            baseInstruments, pooledPatterns, baseTables, multispeed);
+        var pPatsRo = pPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
+
+        byte[] sngBytes = DualSid.SerializeMultiSubtuneSng(
+            songTitle, author, copyright,
+            pInsts, pPatsRo, subtuneOrders, pTables,
+            numSids: numSids, sidModel: sidModel, multispeed: multispeed);
+
+        log($"MIDI2SID Standalone ({opts.Subtunes.Count} Subtunes) -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {pPats.Count} Patterns]");
+        var (okReloc, sidPath, binSize, zxSize) = RelocateSngBytes(
+            sngBytes, sngPath, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
+            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+
+        string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
+        return new ConversionResult
+        {
+            SngPath = sngPath,
+            SidPath = okReloc && File.Exists(sidPath) ? sidPath : null,
+            Zx02Path = zxOutPath is not null && File.Exists(zxOutPath) ? zxOutPath : null,
+            ResolvedAccompanyStyle = "standalone",
+            DurationSec = totalEstSec,
+            RelocatedBytes = binSize,
+            Zx02Bytes = zxSize,
+        };
+    }
+
+    private static byte[] RemapOrderlistBytes(byte[] rawOrder, IReadOnlyDictionary<int, int> idMap)
+    {
+        var remapped = (byte[])rawOrder.Clone();
+        for (int i = 0; i < remapped.Length; i++)
+        {
+            byte b = remapped[i];
+            if (b == 0xFF)
+                break;
+            if (b < 0xD0)
+                remapped[i] = (byte)idMap[b];
+        }
+        return remapped;
+    }
+
+    private sealed class PatternKey : IEquatable<PatternKey>
+    {
+        private readonly List<TrackerRow> _rows;
+        private readonly int _hash;
+
+        public PatternKey(List<TrackerRow> rows)
+        {
+            _rows = rows;
+            var hc = new HashCode();
+            hc.Add(rows.Count);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                hc.Add(r.Note);
+                hc.Add(r.Inst);
+                hc.Add(r.Cmd);
+                hc.Add(r.Data);
+            }
+            _hash = hc.ToHashCode();
+        }
+
+        public bool Equals(PatternKey? other)
+        {
+            if (other is null || _hash != other._hash || _rows.Count != other._rows.Count)
+                return false;
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                var a = _rows[i];
+                var b = other._rows[i];
+                if (a.Note != b.Note || a.Inst != b.Inst || a.Cmd != b.Cmd || a.Data != b.Data)
+                    return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is PatternKey other && Equals(other);
+        public override int GetHashCode() => _hash;
     }
 
     private static QualityScoreReport ComputeQualityScoreFromOutput(PipelineRunOutput o, int numCh, int zxSize)
@@ -672,6 +864,26 @@ public sealed class ConversionPipeline
             songTitle, author, copyright,
             o.PrunedInstruments, o.Patterns, o.ChOrders, o.Tables,
             numSids: numSids, sidModel: sidModel, multispeed: multispeed);
+
+        return RelocateSngBytes(
+            sngBytes, sngPath, numSids, sidModel, chipModels, multispeed, sid2Addr,
+            maxRamBytes, gt2RelocExplicit, zx02Explicit, commit, log);
+    }
+
+    private static (bool Ok, string SidPath, int BinSize, int ZxSize) RelocateSngBytes(
+        byte[] sngBytes,
+        string sngPath,
+        int numSids,
+        string sidModel,
+        string[] chipModels,
+        int multispeed,
+        int sid2Addr,
+        int? maxRamBytes,
+        string? gt2RelocExplicit,
+        string? zx02Explicit,
+        bool commit,
+        Action<string> log)
+    {
 
         string outDir = Path.GetDirectoryName(Path.GetFullPath(sngPath)) ?? Environment.CurrentDirectory;
         Directory.CreateDirectory(outDir);
