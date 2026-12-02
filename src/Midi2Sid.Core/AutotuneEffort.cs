@@ -37,6 +37,9 @@ public static class SearchOptionsPresets
         opts.WildcardPct = 10;
         opts.Population = 8;
         opts.SweepCountsInBudget = 0;
+        opts.EnableOnsetAlign = 1;
+        opts.EnableAnalyticalSeeds = 1;
+        opts.EnableCoordPolish = 1;
         return new(Iterations: 400, Options: opts, SampleRateHint: 22050);
     }
 
@@ -55,6 +58,9 @@ public static class SearchOptionsPresets
         opts.Restarts = 4;
         opts.ParallelRestarts = 1;
         opts.SweepCountsInBudget = 0;
+        opts.EnableOnsetAlign = 1;
+        opts.EnableAnalyticalSeeds = 1;
+        opts.EnableCoordPolish = 1;
         // resid_fp boxcar decimation has ~3.5 dB HF rolloff divergence at 32/48 kHz vs 22050 Hz until Phase 3 adds
         // anti-aliased decimation; keep Thorough/Exhaustive at 22050 Hz for loss-calibration consistency and ~2.5x speed.
         return new(Iterations: 1200, Options: opts, SampleRateHint: 22050);
@@ -75,6 +81,9 @@ public static class SearchOptionsPresets
         opts.Restarts = 6;
         opts.ParallelRestarts = 1;
         opts.SweepCountsInBudget = 0;
+        opts.EnableOnsetAlign = 1;
+        opts.EnableAnalyticalSeeds = 1;
+        opts.EnableCoordPolish = 1;
         // See Thorough(): keep SampleRateHint at 22050 Hz until Phase 3 anti-aliased decimation.
         return new(Iterations: 4000, Options: opts, SampleRateHint: 22050);
     }

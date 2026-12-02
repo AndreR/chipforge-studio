@@ -184,4 +184,24 @@ public class NativeDspTests
             Assert.True(outLeg.WtLen >= 1);
         }
     }
+
+    [Fact]
+    public unsafe void SearchOptions_LayoutAndEffortPresets_MatchPhase3Spec()
+    {
+        Assert.Equal(20, sizeof(NativeSearchOptions));
+
+        var fast = SearchOptionsPresets.Fast();
+        Assert.Equal((byte)0, fast.Options.EnableOnsetAlign);
+        Assert.Equal((byte)0, fast.Options.EnableAnalyticalSeeds);
+        Assert.Equal((byte)0, fast.Options.EnableCoordPolish);
+
+        foreach (var eff in new[] { AutotuneEffort.Normal, AutotuneEffort.Thorough, AutotuneEffort.Exhaustive })
+        {
+            var cfg = SearchOptionsPresets.Get(eff);
+            Assert.Equal((uint)20, cfg.Options.StructSize);
+            Assert.Equal((byte)1, cfg.Options.EnableOnsetAlign);
+            Assert.Equal((byte)1, cfg.Options.EnableAnalyticalSeeds);
+            Assert.Equal((byte)1, cfg.Options.EnableCoordPolish);
+        }
+    }
 }

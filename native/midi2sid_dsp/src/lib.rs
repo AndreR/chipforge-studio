@@ -15,7 +15,8 @@ use audio_player::{
 
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome, optimize_instrument_sa,
-    optimize_instrument_sa_ex, refine_legato_retrigger, NoteSample, SearchOptions,
+    optimize_instrument_sa_ex, refine_legato_retrigger, trim_preroll_silence, NoteSample,
+    SearchOptions,
 };
 use drums::optimize_drum_patch;
 use loss::{compute_audio_features, AudioFeatures};
@@ -430,20 +431,21 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
     let search_opts = if opts.is_null() {
         SearchOptions::default()
     } else {
-        let raw = &*opts;
         let expected_sz = std::mem::size_of::<SearchOptions>();
-        if raw.struct_size != 0 && (raw.struct_size as usize) < expected_sz {
+        let caller_sz = (opts as *const u32).read_unaligned() as usize;
+        if caller_sz == 0 {
+            *opts
+        } else {
+            let copy_len = caller_sz.min(expected_sz);
             let mut base = SearchOptions::default();
             let dst = slice::from_raw_parts_mut(
                 &mut base as *mut SearchOptions as *mut u8,
                 expected_sz,
             );
-            let src = slice::from_raw_parts(opts as *const u8, raw.struct_size as usize);
-            dst[..src.len()].copy_from_slice(src);
+            let src = slice::from_raw_parts(opts as *const u8, copy_len);
+            dst[..copy_len].copy_from_slice(src);
             base.struct_size = expected_sz as u32;
             base
-        } else {
-            *raw
         }
     };
 
@@ -452,12 +454,21 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
         if wav_ptrs[i].is_null() || lens[i] == 0 {
             return -1;
         }
-        let w = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let w_raw = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let (w, effective_gate) = if search_opts.enable_onset_align != 0 {
+            let w_trim = trim_preroll_silence(w_raw, sample_rate);
+            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
+            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
+            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
+            (w_trim, eff_g)
+        } else {
+            (w_raw, samp_slice[i].gate_sec as f64)
+        };
         ref_feats.push(compute_audio_features(
             w,
             sample_rate,
             samp_slice[i].midi_pitch,
-            Some(samp_slice[i].gate_sec as f64),
+            Some(effective_gate),
             1.0,
         ));
     }
@@ -1310,5 +1321,260 @@ mod tests {
             (l32 - l22).abs() < 0.12 && (l48 - l22).abs() < 0.12,
             "loss should stay consistent across sample rates (22k={l22}, 32k={l32}, 48k={l48})"
         );
+    }
+
+    #[test]
+    fn test_trim_preroll_silence_and_onset_align_loss() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x06;
+        target_g.sr = 0xC6;
+        target_g.wt_wave[0] = 0x21;
+
+        let gate = 0.40f32;
+        let (clean_wav, _) = renderer.synthesize_genome(&target_g, 60, gate as f64, 1.0, 1, None, true);
+        let pre_zeros = (0.015 * sr as f64).round() as usize; // 15 ms pre-roll
+        let mut padded_wav = vec![0.0f32; pre_zeros];
+        padded_wav.extend_from_slice(&clean_wav);
+
+        let trimmed = trim_preroll_silence(&padded_wav, sr);
+        let lead = (0.001 * sr as f64).round() as usize;
+        assert!(
+            trimmed.len() <= padded_wav.len() - pre_zeros + lead + 4,
+            "expected ~14ms trimmed from 15ms pre-roll (orig={}, trimmed={})",
+            padded_wav.len(),
+            trimmed.len()
+        );
+        assert!(trimmed.len() >= clean_wav.len());
+
+        // Slow linear ramp (0 -> 1 over 180 ms) must NOT be stripped
+        let ramp_n = (0.180 * sr as f64) as usize;
+        let pure_ramp: Vec<f32> = (0..ramp_n).map(|i| (i as f32) / (ramp_n as f32)).collect();
+        let pure_trimmed = trim_preroll_silence(&pure_ramp, sr);
+        assert_eq!(pure_trimmed.len(), pure_ramp.len(), "pure slow linear ramp should not be trimmed");
+
+        // Modulated 440 Hz sine * 180 ms linear ramp preserves >99% of attack (< 2ms lead-in adjustment)
+        let slow_ramp: Vec<f32> = (0..ramp_n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let env = (i as f32) / (ramp_n as f32);
+                env * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+            })
+            .collect();
+        let ramp_trimmed = trim_preroll_silence(&slow_ramp, sr);
+        assert!(
+            ramp_trimmed.len() + ((0.002 * sr as f64) as usize) >= slow_ramp.len(),
+            "slow modulated linear ramp should not be stripped (orig={}, trimmed={})",
+            slow_ramp.len(),
+            ramp_trimmed.len()
+        );
+
+        // Verify FFI enable_onset_align=1 recovers much lower loss on 15ms zero-padded ref
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 1.0 };
+        let seed_g = SidGenome { ad: 0x36, sr: 0x86, ..SidGenome::default() };
+        let ptrs = [padded_wav.as_ptr()];
+        let lens = [padded_wav.len()];
+        let opts_no = SearchOptions { polish_pct: 25, ..SearchOptions::default() };
+        let opts_yes = SearchOptions { enable_onset_align: 1, ..opts_no };
+        let mut out_no = SidGenome::default();
+        let mut out_yes = SidGenome::default();
+        let mut init_no = 0.0f32;
+        let mut best_no = 0.0f32;
+        let mut init_yes = 0.0f32;
+        let mut best_yes = 0.0f32;
+
+        unsafe {
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    80, 1364, 1, sr, 0, 1, 0.0, &mut out_no, &mut init_no, &mut best_no, &opts_no
+                ),
+                0
+            );
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    80, 1364, 1, sr, 0, 1, 0.0, &mut out_yes, &mut init_yes, &mut best_yes, &opts_yes
+                ),
+                0
+            );
+        }
+        assert!(
+            best_yes < best_no * 0.75,
+            "onset alignment should substantially lower loss on 15ms zero-padded reference (unaligned={best_no}, aligned={best_yes})"
+        );
+    }
+
+    #[test]
+    fn test_generate_analytical_seeds_valid_and_diverse() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x17;
+        target_g.sr = 0xB6;
+        target_g.wt_wave[0] = 0x41;
+        target_g.pt_init = 0x0380;
+
+        let (wav, peak) = renderer.synthesize_genome(&target_g, 60, 0.70, 0.8, 1, None, true);
+        let feat = compute_audio_features(&wav, sr, 60, Some(0.70), peak);
+        let seed_g = SidGenome::default();
+        let seeds = crate::autotune::generate_analytical_seeds(&seed_g, &[feat], 1);
+
+        assert!(seeds.len() >= 6, "expected at least 6 analytical seeds, got {}", seeds.len());
+        let mut unique_waves = std::collections::HashSet::new();
+        let mut unique_pws = std::collections::HashSet::new();
+        for g in &seeds {
+            assert!(g.wt_len >= 1 && g.wt_len <= 16);
+            assert!(((g.ad >> 4) & 0x0F) <= 11);
+            assert!(g.pt_init >= 0x0200 && g.pt_init <= 0x08C0, "pt_init out of range: 0x{:04X}", g.pt_init);
+            unique_waves.insert(g.wt_wave[0]);
+            unique_pws.insert(g.pt_init);
+        }
+        assert!(unique_waves.len() >= 4, "expected >= 4 distinct waveforms in analytical seeds");
+        assert!(unique_pws.len() >= 2, "expected >= 2 distinct pulse widths in analytical seeds");
+    }
+
+    #[test]
+    fn test_coordinate_descent_polish_monotonic_and_deterministic() {
+        let sr = 22050u32;
+        let gate = 0.50f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x16;
+        target_g.sr = 0xB5;
+        target_g.wt_wave[0] = 0x41;
+        target_g.pt_init = 0x0340;
+        target_g.pt_lfo_ticks = 24;
+        target_g.pt_lfo_speed = 8;
+
+        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, 60, gate as f64, 0.8, 1, None, true);
+        let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), ref_peak);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+
+        let mut bad_seed = SidGenome::default();
+        bad_seed.ad = 0x5A;
+        bad_seed.sr = 0x3C;
+        bad_seed.wt_wave[0] = 0x41;
+        bad_seed.pt_init = 0x0780;
+
+        let opts_no_cp = SearchOptions {
+            max_wt_rows: 8,
+            allow_wt_loop: 1,
+            enable_analytical_seeds: 1,
+            population: 8,
+            restarts: 2,
+            parallel_restarts: 1,
+            sweep_counts_in_budget: 0,
+            ..SearchOptions::default()
+        };
+        let opts_cp = SearchOptions {
+            enable_coord_polish: 1,
+            ..opts_no_cp
+        };
+
+        let (_, best_no_cp, _) = optimize_instrument_sa_ex(
+            &[sample], &[ref_feat.clone()], &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_no_cp,
+        );
+
+        let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool16 = rayon::ThreadPoolBuilder::new().num_threads(16).build().unwrap();
+
+        let (init1, best1, g1) = pool1.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat.clone()], &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_cp,
+            )
+        });
+        let (init16, best16, g16) = pool16.install(|| {
+            optimize_instrument_sa_ex(
+                &[sample], &[ref_feat], &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_cp,
+            )
+        });
+
+        assert!(best1 <= best_no_cp + 1e-7, "coord polish must match or improve loss ({best1} vs {best_no_cp})");
+        assert!(best1 <= init1);
+        assert_eq!(init1.to_bits(), init16.to_bits());
+        assert_eq!(best1.to_bits(), best16.to_bits());
+        assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16));
+    }
+
+    #[test]
+    fn test_search_options_backwards_compat_smaller_struct_size() {
+        #[repr(C)]
+        struct OldSearchOptions16 {
+            struct_size: u32,
+            max_wt_rows: u8,
+            allow_wt_loop: u8,
+            allow_noise_chiff_crisp: u8,
+            enable_cmd_setad_setsr: u8,
+            enable_cmd_porta: u8,
+            enable_wave_alternation: u8,
+            wildcard_pct: u8,
+            restarts: u8,
+            population: u8,
+            parallel_restarts: u8,
+            sweep_counts_in_budget: u8,
+            polish_pct: u8,
+        }
+        assert_eq!(std::mem::size_of::<OldSearchOptions16>(), 16);
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 20);
+
+        let sr = 22050u32;
+        let gate = 0.70f32;
+        let wav = render_fallback_probe(&[0], 60, gate, gate + 0.25, sr, false);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+        let seed_g = SidGenome {
+            ad: 0x19,
+            sr: 0xA8,
+            wt_len: 2,
+            wt_wave: [0x41, 0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..SidGenome::default()
+        };
+        let old_opts = OldSearchOptions16 {
+            struct_size: 16,
+            max_wt_rows: 5,
+            allow_wt_loop: 0,
+            allow_noise_chiff_crisp: 0,
+            enable_cmd_setad_setsr: 0,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 0,
+            wildcard_pct: 0,
+            restarts: 3,
+            population: 1,
+            parallel_restarts: 0,
+            sweep_counts_in_budget: 1,
+            polish_pct: 25,
+        };
+
+        let ptrs = [wav.as_ptr()];
+        let lens = [wav.len()];
+        let mut g_null = SidGenome::default();
+        let mut g_old = SidGenome::default();
+        let mut init_null = 0.0f32;
+        let mut best_null = 0.0f32;
+        let mut init_old = 0.0f32;
+        let mut best_old = 0.0f32;
+
+        unsafe {
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_null, &mut init_null, &mut best_null, std::ptr::null()
+                ),
+                0
+            );
+            assert_eq!(
+                midi2sid_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_old, &mut init_old, &mut best_old,
+                    &old_opts as *const OldSearchOptions16 as *const SearchOptions
+                ),
+                0
+            );
+        }
+        assert_eq!(init_null.to_bits(), init_old.to_bits());
+        assert_eq!(best_null.to_bits(), best_old.to_bits());
+        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_old));
     }
 }

@@ -95,6 +95,9 @@ public struct NativeSearchOptions
     public byte ParallelRestarts;
     public byte SweepCountsInBudget;
     public byte PolishPct;
+    public byte EnableOnsetAlign;
+    public byte EnableAnalyticalSeeds;
+    public byte EnableCoordPolish;
 
     public static unsafe NativeSearchOptions CreateDefault() => new()
     {
@@ -111,6 +114,9 @@ public struct NativeSearchOptions
         ParallelRestarts = 0,
         SweepCountsInBudget = 1,
         PolishPct = 25,
+        EnableOnsetAlign = 0,
+        EnableAnalyticalSeeds = 0,
+        EnableCoordPolish = 0,
     };
 }
 
