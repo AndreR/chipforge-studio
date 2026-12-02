@@ -23,9 +23,46 @@
       <Setter Property="Background" Value="#1E2433" />
       <Setter Property="BorderBrush" Value="#F0B45A" />
     </Style>
+    <Style Selector="ToggleButton.drumStep">
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="MinWidth" Value="26" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="Background" Value="#141B29" />
+      <Setter Property="BorderBrush" Value="#253147" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Margin" Value="1,0" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ToggleButton.drumStep.beatStart">
+      <Setter Property="Background" Value="#1B2436" />
+      <Setter Property="BorderBrush" Value="#364663" />
+      <Setter Property="Margin" Value="6,0,1,0" />
+    </Style>
+    <Style Selector="ToggleButton.drumStep:pointerover">
+      <Setter Property="BorderBrush" Value="#5AA5FF" />
+    </Style>
+    <Style Selector="ToggleButton.drumStep:checked">
+      <Setter Property="Background" Value="#F0B45A" />
+      <Setter Property="BorderBrush" Value="#FFD28A" />
+    </Style>
+    <Style Selector="Button.cmdItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.cmdItem:pointerover">
+      <Setter Property="Background" Value="#1D2638" />
+    </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="12,8,12,8" RowSpacing="6">
+  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="12,8,12,8" RowSpacing="6">
 
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Classes="card" Padding="10,6">
@@ -45,6 +82,9 @@
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="▶ U64" Click="OnStreamU64Click"
                   ToolTip.Tip="Aktuellen Song (inkl. Tracker-Edits) direkt auf ein Ultimate-64-Board streamen (Host im Tools-Tab)" />
+          <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
+                  Content="⌘ Ctrl+K" Click="OnOpenCommandPaletteClick"
+                  ToolTip.Tip="Befehlspalette öffnen (Ctrl+K)" />
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       IsVisible="{Binding Session.IsStandaloneMode}">
             <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="-5 BPM" />
@@ -108,6 +148,10 @@
                         Content="Synth-Dock"
                         IsChecked="{Binding Tracker.ShowInstrumentDock}"
                         ToolTip.Tip="{l:T TrackerDockTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Content="Drums"
+                        IsChecked="{Binding Tracker.ShowDrumSequencer}"
+                        ToolTip.Tip="FL-Studio-Style 16-Step C64 Drum-Sequencer ein-/ausblenden" />
         </StackPanel>
       </DockPanel>
     </Border>
@@ -153,6 +197,13 @@
             <TextBlock Text="ORDER PEAK" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
             <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.OrderStatusBrush}"
                        Text="{Binding Tracker.OrderPeakText}" VerticalAlignment="Center" />
+          </StackPanel>
+          <Border Width="1" Height="12" Background="#253047" />
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                      ToolTip.Tip="Geschätzte C64-Rasterzeit pro Video-Frame (PAL 312 / NTSC 263 Zeilen)">
+            <TextBlock Text="RASTER" FontSize="9.5" Foreground="#6F7C94" VerticalAlignment="Center" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.RasterStatusBrush}"
+                       Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
           </StackPanel>
         </StackPanel>
       </Grid>
@@ -271,6 +322,91 @@
                           IsEnabled="{Binding Session.HasMidi}"
                           Click="OnRenderSnapshotClick" />
                 </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Command Palette Overlay (Ctrl+K) -->
+            <Border IsVisible="{Binding Tracker.IsCommandPaletteOpen}"
+                    Background="#F0131924"
+                    BorderBrush="#364663" BorderThickness="1" CornerRadius="8"
+                    Padding="10" Width="480" MaxHeight="400"
+                    VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,24,0,0"
+                    BoxShadow="0 12 32 0 #B0000000">
+              <Grid RowDefinitions="Auto,*" RowSpacing="8">
+                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBox Grid.Column="0" Name="CommandSearchBox"
+                           Text="{Binding Tracker.CommandSearchText, Mode=TwoWay}"
+                           PlaceholderText="Befehl suchen… (Enter = Ausführen, Esc = Schließen)"
+                           KeyDown="OnCommandSearchBoxKeyDown" />
+                  <Button Grid.Column="1" Classes="ghost dense" Padding="8,4" Content="✕"
+                          Click="OnCloseCommandPaletteClick" ToolTip.Tip="Schließen (Esc)" />
+                </Grid>
+
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="310">
+                  <ItemsControl ItemsSource="{Binding Tracker.FilteredCommands}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:TrackerCommandItem">
+                        <Button Classes="cmdItem" Tag="{Binding Id}" Click="OnCommandPaletteItemClick">
+                          <Grid ColumnDefinitions="84,*,Auto" ColumnSpacing="8">
+                            <Border Grid.Column="0" Background="#1D2638" BorderBrush="#2C3952" BorderThickness="1"
+                                    CornerRadius="3" Padding="5,1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                              <TextBlock FontSize="9.5" FontWeight="SemiBold" Foreground="#8FA4C7" Text="{Binding Category}" />
+                            </Border>
+                            <TextBlock Grid.Column="1" FontSize="11.5" Foreground="#E6EDF7"
+                                       Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="#F0B45A"
+                                       Text="{Binding Shortcut}" VerticalAlignment="Center" />
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Grid>
+            </Border>
+
+            <!-- Find & Replace Overlay (Ctrl+H) -->
+            <Border IsVisible="{Binding Tracker.IsFindReplaceOpen}"
+                    Background="#F0131924"
+                    BorderBrush="#364663" BorderThickness="1" CornerRadius="8"
+                    Padding="12" Width="340"
+                    VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,20,20,0"
+                    BoxShadow="0 12 32 0 #B0000000"
+                    KeyDown="OnFindReplaceKeyDown">
+              <StackPanel Spacing="9">
+                <DockPanel LastChildFill="False">
+                  <TextBlock DockPanel.Dock="Left" Text="Suchen &amp; Ersetzen (Ctrl+H)"
+                             FontSize="12" FontWeight="SemiBold" Foreground="#E6EDF7" VerticalAlignment="Center" />
+                  <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
+                          Click="OnCloseFindReplaceClick" ToolTip.Tip="Schließen (Esc)" />
+                </DockPanel>
+
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                  <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock Text="Von Inst (Hex)" FontSize="10" Foreground="#8FA4C7" />
+                    <TextBox Name="FindInstBox" Classes="mono"
+                             Text="{Binding Tracker.FindInstHex, Mode=TwoWay}" MaxLength="2" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Text="Nach Inst (Hex)" FontSize="10" Foreground="#8FA4C7" />
+                    <TextBox Classes="mono"
+                             Text="{Binding Tracker.ReplaceInstHex, Mode=TwoWay}" MaxLength="2" />
+                  </StackPanel>
+                </Grid>
+
+                <CheckBox Content="Nur aktive Stimme" FontSize="11"
+                          IsChecked="{Binding Tracker.FindCurrentVoiceOnly, Mode=TwoWay}" />
+
+                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+                  <Button Classes="primary dense" Padding="9,4" Content="Instrument ersetzen"
+                          Click="OnReplaceInstClick" />
+                  <Button Classes="ghost dense" Padding="9,4" Content="FX entfernen"
+                          Click="OnStripFxClick" />
+                  <Button Classes="ghost dense" Padding="9,4" Content="Nächster Filter-Konflikt"
+                          Click="OnJumpNextConflictClick" />
+                  <Button Classes="ghost dense" Padding="9,4" Content="Schließen"
+                          Click="OnCloseFindReplaceClick" />
+                </WrapPanel>
               </StackPanel>
             </Border>
           </Panel>
@@ -440,153 +576,231 @@
       </Border>
     </Grid>
 
+    <!-- ═════════════ FL-Studio-Style 16-Step C64 Drum Sequencer ═════════════ -->
+    <Border Grid.Row="3" Classes="card" Padding="10,7" Background="#0F141E"
+            IsVisible="{Binding Tracker.ShowDrumSequencer}">
+      <StackPanel Spacing="6">
+        <DockPanel LastChildFill="False">
+          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="16-STEP C64 DRUM SEQUENCER" FontSize="10" FontWeight="SemiBold"
+                       Foreground="#F0B45A" VerticalAlignment="Center" />
+            <TextBlock Text="→ schreibt in aktuellen Takt der aktiven Stimme (Priorität: Kick &gt; Snare &gt; Tamburin &gt; Hi-Hat)"
+                       FontSize="10" Foreground="#7F93B3" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    Content="Estampie" Tag="estampie" Click="OnDrumPresetClick" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    Content="Marsch" Tag="march" Click="OnDrumPresetClick" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    Content="Walzer" Tag="waltz" Click="OnDrumPresetClick" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    Content="Pop" Tag="pop" Click="OnDrumPresetClick" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    Content="Leeren" Tag="clear" Click="OnDrumPresetClick" />
+            <Border Width="1" Height="14" Background="#253047" Margin="4,0" />
+            <Button Classes="primary dense" Padding="9,2" MinHeight="22" FontSize="10.5"
+                    Content="In Takt schreiben" Click="OnWriteDrumPatternClick"
+                    IsEnabled="{Binding Tracker.HasSnapshot}" />
+          </StackPanel>
+        </DockPanel>
+
+        <ItemsControl ItemsSource="{Binding Tracker.DrumTracks}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:DrumTrackRowVm">
+              <Grid ColumnDefinitions="146,*" Margin="0,2">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Name}" Width="66" FontSize="11" FontWeight="SemiBold"
+                             Foreground="#DCE5F3" VerticalAlignment="Center" />
+                  <TextBlock Classes="mono" FontSize="9.5" Foreground="#8FA4C7"
+                             Text="{Binding InstTag}" VerticalAlignment="Center" />
+                </StackPanel>
+                <ItemsControl Grid.Column="1" ItemsSource="{Binding Steps}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                      <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:DrumStepVm">
+                      <ToggleButton Classes="drumStep"
+                                    Classes.beatStart="{Binding IsBeatStart}"
+                                    IsChecked="{Binding IsActive, Mode=TwoWay}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
+
     <!-- ═════════════ Bottom Cell Status & Edit Bar ═════════════ -->
-    <Border Grid.Row="3" Classes="card" Padding="10,4">
-      <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
-          <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
-                  Content="+ Marker ▾"
-                  ToolTip.Tip="Sektions-Marker / Bookmark an aktueller Zeile setzen">
-            <Button.Flyout>
-              <MenuFlyout Placement="TopEdgeAlignedRight">
-                <MenuItem Header="Intro" Tag="Intro" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Strophe A" Tag="Strophe A" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Strophe B" Tag="Strophe B" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Refrain" Tag="Refrain" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Bridge" Tag="Bridge" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Solo" Tag="Solo" Click="OnAddBookmarkClick" />
-                <MenuItem Header="Outro / Coda" Tag="Outro" Click="OnAddBookmarkClick" />
-                <Separator />
-                <MenuItem Header="Marker an dieser Zeile entfernen" Click="OnRemoveBookmarkAtCursorClick" />
-              </MenuFlyout>
-            </Button.Flyout>
-          </Button>
+    <Border Grid.Row="4" Classes="card" Padding="10,4">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
+        <DockPanel Grid.Row="0" LastChildFill="True">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="24" FontSize="10"
+                    Content="+ Marker ▾"
+                    ToolTip.Tip="Sektions-Marker / Bookmark an aktueller Zeile setzen">
+              <Button.Flyout>
+                <MenuFlyout Placement="TopEdgeAlignedRight">
+                  <MenuItem Header="Intro" Tag="Intro" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Strophe A" Tag="Strophe A" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Strophe B" Tag="Strophe B" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Refrain" Tag="Refrain" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Bridge" Tag="Bridge" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Solo" Tag="Solo" Click="OnAddBookmarkClick" />
+                  <MenuItem Header="Outro / Coda" Tag="Outro" Click="OnAddBookmarkClick" />
+                  <Separator />
+                  <MenuItem Header="Marker an dieser Zeile entfernen" Click="OnRemoveBookmarkAtCursorClick" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
 
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                  Content="▶ Cursor" Click="OnPlayFromCursorClick"
-                  ToolTip.Tip="Ab aktueller Cursor-Zeile abspielen (F6)" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="▶ Cursor" Click="OnPlayFromCursorClick"
+                    ToolTip.Tip="Ab aktueller Cursor-Zeile abspielen (F6)" />
 
-          <ComboBox Width="118" MinHeight="24" Padding="6,2" FontSize="10.5"
-                    ItemsSource="{Binding Tracker.MidiInDevices}"
-                    SelectedIndex="{Binding Tracker.MidiInDeviceIndex}"
-                    ToolTip.Tip="USB-MIDI-Keyboard für Step- &amp; Live-Aufnahme im Tracker (Windows MIDI-In)" />
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="Row-Hör" Click="OnAuditionRowClick"
+                    IsEnabled="{Binding Tracker.HasSnapshot}"
+                    ToolTip.Tip="Alle Stimmen der aktuellen Zeile als SID-Akkord vorhören (Alt+Space)" />
 
-          <ComboBox Width="108" MinHeight="24" Padding="6,2" FontSize="10.5"
-                    ItemsSource="{Binding Tracker.ScaleNames}"
-                    SelectedIndex="{Binding Tracker.ScaleIndex}"
-                    ToolTip.Tip="Skalen-Highlighter: markiert skalenfremde Noten &amp; steuert den Dreiklang-Helfer" />
+            <ComboBox Width="118" MinHeight="24" Padding="6,2" FontSize="10.5"
+                      ItemsSource="{Binding Tracker.MidiInDevices}"
+                      SelectedIndex="{Binding Tracker.MidiInDeviceIndex}"
+                      ToolTip.Tip="USB-MIDI-Keyboard für Step- &amp; Live-Aufnahme im Tracker (Windows MIDI-In)" />
 
-          <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                  Content="Komp ▾"
-                  ToolTip.Tip="Kompositions-Helfer: Dreiklang, Quint-Bordun oder Oktav-Bass auf Nachbarstimmen erzeugen">
-            <Button.Flyout>
-              <MenuFlyout Placement="TopEdgeAlignedRight">
-                <MenuItem Header="Dreiklang auf V1–V3 verteilen (diatonisch)" Tag="0" Click="OnCompHelperClick" />
-                <MenuItem Header="Quint-Bordun (+7 st) auf Nachbarstimme" Tag="1" Click="OnCompHelperClick" />
-                <MenuItem Header="Oktav-Bass (−12 st) auf V3" Tag="2" Click="OnCompHelperClick" />
-                <Separator />
-                <MenuItem Header="In 1-Stimmen-SID-Arpeggio packen" Click="OnPackArpClick" />
-                <Separator />
-                <MenuItem Header="Groove · Beat-Dynamik (Humanize)" Tag="0" Click="OnGrooveHelperClick" />
-                <MenuItem Header="Groove · Legato-Kette (300)" Tag="1" Click="OnGrooveHelperClick" />
-                <MenuItem Header="Groove · Swing (Funk-Tempo E01)" Tag="2" Click="OnGrooveHelperClick" />
-              </MenuFlyout>
-            </Button.Flyout>
-          </Button>
+            <ComboBox Width="108" MinHeight="24" Padding="6,2" FontSize="10.5"
+                      ItemsSource="{Binding Tracker.ScaleNames}"
+                      SelectedIndex="{Binding Tracker.ScaleIndex}"
+                      ToolTip.Tip="Skalen-Highlighter: markiert skalenfremde Noten &amp; steuert den Dreiklang-Helfer" />
 
-          <Button Name="FxAssistantBtn" Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
-                  Content="FX ▾"
-                  ToolTip.Tip="Klartext-FX-Assistent (oder Rechtsklick auf eine Zelle)">
-            <Button.Flyout>
-              <MenuFlyout Placement="TopEdgeAlignedRight">
-                <MenuItem Header="Vibrato · Sanft (414)" Tag="414" Click="OnFxPresetClick" />
-                <MenuItem Header="Vibrato · Mittel (426)" Tag="426" Click="OnFxPresetClick" />
-                <MenuItem Header="Vibrato · Stark (43A)" Tag="43A" Click="OnFxPresetClick" />
-                <Separator />
-                <MenuItem Header="Legato / Tone-Porta (300)" Tag="300" Click="OnFxPresetClick" />
-                <MenuItem Header="Slide Up · Mittel (118)" Tag="118" Click="OnFxPresetClick" />
-                <MenuItem Header="Slide Down · Mittel (218)" Tag="218" Click="OnFxPresetClick" />
-                <Separator />
-                <MenuItem Header="Dynamik · Leise (SR 4/6 · 646)" Tag="646" Click="OnFxPresetClick" />
-                <MenuItem Header="Dynamik · Mittel (SR 9/6 · 696)" Tag="696" Click="OnFxPresetClick" />
-                <MenuItem Header="Dynamik · Laut (SR E/6 · 6E6)" Tag="6E6" Click="OnFxPresetClick" />
-                <Separator />
-                <MenuItem Header="Filter · Ptr $01 (A01)" Tag="A01" Click="OnFxPresetClick" />
-                <MenuItem Header="Filter · Aus (B00)" Tag="B00" Click="OnFxPresetClick" />
-                <MenuItem Header="Tempo · Normal 6t (F06)" Tag="F06" Click="OnFxPresetClick" />
-                <MenuItem Header="Tempo · Langsam 8t (F08)" Tag="F08" Click="OnFxPresetClick" />
-                <Separator />
-                <MenuItem Header="FX in Markierung interpolieren (Ctrl+I)" Click="OnInterpolateFxClick" />
-                <MenuItem Header="FX löschen (000)" Tag="000" Click="OnFxPresetClick" />
-              </MenuFlyout>
-            </Button.Flyout>
-          </Button>
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="Komp ▾"
+                    ToolTip.Tip="Kompositions-Helfer: Dreiklang, Quint-Bordun oder Oktav-Bass auf Nachbarstimmen erzeugen">
+              <Button.Flyout>
+                <MenuFlyout Placement="TopEdgeAlignedRight">
+                  <MenuItem Header="Dreiklang auf V1–V3 verteilen (diatonisch)" Tag="0" Click="OnCompHelperClick" />
+                  <MenuItem Header="Quint-Bordun (+7 st) auf Nachbarstimme" Tag="1" Click="OnCompHelperClick" />
+                  <MenuItem Header="Oktav-Bass (−12 st) auf V3" Tag="2" Click="OnCompHelperClick" />
+                  <Separator />
+                  <MenuItem Header="In 1-Stimmen-SID-Arpeggio packen" Click="OnPackArpClick" />
+                  <Separator />
+                  <MenuItem Header="Groove · Beat-Dynamik (Humanize)" Tag="0" Click="OnGrooveHelperClick" />
+                  <MenuItem Header="Groove · Legato-Kette (300)" Tag="1" Click="OnGrooveHelperClick" />
+                  <MenuItem Header="Groove · Swing (Funk-Tempo E01)" Tag="2" Click="OnGrooveHelperClick" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
 
-          <ToggleButton Classes="chip" Padding="8,2" MinHeight="24"
-                        Content="● Edit"
-                        IsChecked="{Binding Tracker.IsEditMode}"
-                        ToolTip.Tip="Edit-Modus (Space): Klaviatur = Note, 1/- = Gate-Off, Shift+Pfeile/Ziehen = Block, Ctrl+C/V/I, Alt+↑/↓ = Transponieren, Einfg = Zeile" />
+            <Button Name="FxAssistantBtn" Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="FX ▾"
+                    ToolTip.Tip="Klartext-FX-Assistent (oder Rechtsklick auf eine Zelle)">
+              <Button.Flyout>
+                <MenuFlyout Placement="TopEdgeAlignedRight">
+                  <MenuItem Header="Vibrato · Sanft (414)" Tag="414" Click="OnFxPresetClick" />
+                  <MenuItem Header="Vibrato · Mittel (426)" Tag="426" Click="OnFxPresetClick" />
+                  <MenuItem Header="Vibrato · Stark (43A)" Tag="43A" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="Legato / Tone-Porta (300)" Tag="300" Click="OnFxPresetClick" />
+                  <MenuItem Header="Slide Up · Mittel (118)" Tag="118" Click="OnFxPresetClick" />
+                  <MenuItem Header="Slide Down · Mittel (218)" Tag="218" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="Dynamik · Leise (SR 4/6 · 646)" Tag="646" Click="OnFxPresetClick" />
+                  <MenuItem Header="Dynamik · Mittel (SR 9/6 · 696)" Tag="696" Click="OnFxPresetClick" />
+                  <MenuItem Header="Dynamik · Laut (SR E/6 · 6E6)" Tag="6E6" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="Filter · Ptr $01 (A01)" Tag="A01" Click="OnFxPresetClick" />
+                  <MenuItem Header="Filter · Aus (B00)" Tag="B00" Click="OnFxPresetClick" />
+                  <MenuItem Header="Tempo · Normal 6t (F06)" Tag="F06" Click="OnFxPresetClick" />
+                  <MenuItem Header="Tempo · Langsam 8t (F08)" Tag="F08" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="FX in Markierung interpolieren (Ctrl+I)" Click="OnInterpolateFxClick" />
+                  <MenuItem Header="FX löschen (000)" Tag="000" Click="OnFxPresetClick" />
+                </MenuFlyout>
+              </Button.Flyout>
+            </Button>
 
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
-            <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />
-            <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
-                      ItemsSource="{Binding Tracker.OctaveChoices}"
-                      SelectedItem="{Binding Tracker.EditOctave}" />
-            <TextBlock Classes="muted" FontSize="10.5" Text="Step" VerticalAlignment="Center" Margin="4,0,0,0" />
-            <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
-                      ItemsSource="{Binding Tracker.StepChoices}"
-                      SelectedItem="{Binding Tracker.EditStep}" />
+            <ToggleButton Classes="chip" Padding="8,2" MinHeight="24"
+                          Content="● Edit"
+                          IsChecked="{Binding Tracker.IsEditMode}"
+                          ToolTip.Tip="Edit-Modus (Space): Klaviatur = Note, 1/- = Gate-Off, Shift+Pfeile/Ziehen = Block, Ctrl+C/V/I, Alt+↑/↓ = Transponieren, Einfg = Zeile" />
+
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
+              <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />
+              <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
+                        ItemsSource="{Binding Tracker.OctaveChoices}"
+                        SelectedItem="{Binding Tracker.EditOctave}" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="Step" VerticalAlignment="Center" Margin="4,0,0,0" />
+              <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
+                        ItemsSource="{Binding Tracker.StepChoices}"
+                        SelectedItem="{Binding Tracker.EditStep}" />
+            </StackPanel>
+
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↶"
+                    IsEnabled="{Binding Tracker.CanUndo}" Click="OnUndoClick"
+                    ToolTip.Tip="Rückgängig (Ctrl+Z)" />
+            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↷"
+                    IsEnabled="{Binding Tracker.CanRedo}" Click="OnRedoClick"
+                    ToolTip.Tip="Wiederholen (Ctrl+Y)" />
+
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                        IsVisible="{Binding Tracker.HasOverrides}">
+              <ToggleButton Classes="chip" Padding="6,1" MinHeight="22" FontSize="10"
+                            Content="A/B Bypass"
+                            IsChecked="{Binding Tracker.BypassEdits}"
+                            ToolTip.Tip="A/B-Vergleich: Schaltet deine manuellen Tracker-Edits vorübergehend stumm (Original vs. Edits)" />
+              <Border Background="#2B2316" BorderBrush="#F0B45A" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                <TextBlock Classes="mono" FontSize="10" Foreground="#F0B45A" Text="{Binding Tracker.OverrideBadgeText}" />
+              </Border>
+              <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+                      Content="Reset Zelle" Click="OnResetCellClick"
+                      ToolTip.Tip="Edit an dieser Zelle entfernen (Ctrl+R)" />
+              <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+                      Content="Reset Alle" Click="OnResetAllClick"
+                      ToolTip.Tip="Alle manuellen Tracker-Edits zurücksetzen" />
+            </StackPanel>
           </StackPanel>
 
-          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↶"
-                  IsEnabled="{Binding Tracker.CanUndo}" Click="OnUndoClick"
-                  ToolTip.Tip="Rückgängig (Ctrl+Z)" />
-          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="↷"
-                  IsEnabled="{Binding Tracker.CanRedo}" Click="OnRedoClick"
-                  ToolTip.Tip="Wiederholen (Ctrl+Y)" />
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <ItemsControl ItemsSource="{Binding Tracker.Bookmarks}" IsVisible="{Binding Tracker.HasBookmarks}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="core:TrackerBookmark">
+                  <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10"
+                          Foreground="#38BDF8" Tag="{Binding Row}"
+                          Click="OnJumpBookmarkClick"
+                          ToolTip.Tip="Klick = zu diesem Sektions-Marker springen">
+                    <TextBlock Text="{Binding Label}" />
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
 
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      IsVisible="{Binding Tracker.HasOverrides}">
-            <ToggleButton Classes="chip" Padding="6,1" MinHeight="22" FontSize="10"
-                          Content="A/B Bypass"
-                          IsChecked="{Binding Tracker.BypassEdits}"
-                          ToolTip.Tip="A/B-Vergleich: Schaltet deine manuellen Tracker-Edits vorübergehend stumm (Original vs. Edits)" />
-            <Border Background="#2B2316" BorderBrush="#F0B45A" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-              <TextBlock Classes="mono" FontSize="10" Foreground="#F0B45A" Text="{Binding Tracker.OverrideBadgeText}" />
-            </Border>
-            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
-                    Content="Reset Zelle" Click="OnResetCellClick"
-                    ToolTip.Tip="Edit an dieser Zelle entfernen (Ctrl+R)" />
-            <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
-                    Content="Reset Alle" Click="OnResetAllClick"
-                    ToolTip.Tip="Alle manuellen Tracker-Edits zurücksetzen" />
+            <TextBlock Classes="mono" FontSize="11" Foreground="#DCE5F3"
+                       Text="{Binding Tracker.SelectedCellSummary}"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-        </StackPanel>
+        </DockPanel>
 
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <ItemsControl ItemsSource="{Binding Tracker.Bookmarks}" IsVisible="{Binding Tracker.HasBookmarks}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="4" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="core:TrackerBookmark">
-                <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10"
-                        Foreground="#38BDF8" Tag="{Binding Row}"
-                        Click="OnJumpBookmarkClick"
-                        ToolTip.Tip="Klick = zu diesem Sektions-Marker springen">
-                  <TextBlock Text="{Binding Label}" />
-                </Button>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
-          <TextBlock Classes="mono" FontSize="11" Foreground="#DCE5F3"
-                     Text="{Binding Tracker.SelectedCellSummary}"
+        <!-- Live SID Hardware Register Strip ($D400–$D418) -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                    IsVisible="{Binding Tracker.HasSnapshot}">
+          <Border Background="#151D2C" BorderBrush="#263146" BorderThickness="1" CornerRadius="3" Padding="5,1">
+            <TextBlock Text="SID REG" FontSize="9" FontWeight="SemiBold" Foreground="#F0B45A" />
+          </Border>
+          <TextBlock Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+                     Text="{Binding Tracker.LiveRegisterStrip}"
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </StackPanel>
-      </DockPanel>
+      </Grid>
     </Border>
   </Grid>
 </UserControl>

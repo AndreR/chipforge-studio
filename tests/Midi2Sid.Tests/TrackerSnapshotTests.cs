@@ -274,6 +274,14 @@ public sealed class TrackerSnapshotTests
             Assert.Equal(2, allNotes.Count);
             Assert.Equal(60, allNotes[0].Pitch);
             Assert.Equal(64, allNotes[1].Pitch);
+
+            // Verify C64 raster estimate & live SID register summary
+            var raster = snap.EstimateRasterTime(multispeed: 2, isNtsc: false);
+            Assert.Equal(44, raster.EstimatedLines);
+            Assert.Equal(312, raster.FrameLines);
+            var reg = snap.GetVoiceRegisterSummaryAt(0, 4);
+            Assert.True(reg.GateOn);
+            Assert.Equal("E-4", reg.NoteText);
         }
         finally
         {

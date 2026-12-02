@@ -3,6 +3,12 @@ namespace Midi2Sid.Core;
 /// <summary>Live SID chip filter state at a given song row.</summary>
 public sealed record ChipFilterState(string Mode, byte Cutoff, byte Resonance, int FilterPtr, bool HasConflict);
 
+/// <summary>Estimated C64 raster-time budget per video frame for the GoatTracker 2 player.</summary>
+public sealed record C64RasterEstimate(int EstimatedLines, int FrameLines, double CpuPct, int CallsPerFrame);
+
+/// <summary>Hardware-level SID register summary ($D400–$D418) for a single voice at a given row.</summary>
+public sealed record VoiceRegisterSummary(int Channel, string NoteText, byte WaveBits, byte Ad, byte Sr, bool GateOn, string FilterTag);
+
 /// <summary>Hardware-accurate GoatTracker 2 / C64 memory &amp; table budget breakdown.</summary>
 public sealed record TrackerBudgetMetrics(
     int PatternCount,
@@ -367,6 +373,63 @@ public sealed class PreviewTrackerSnapshot
             if (ptrs.Count >= 2) conflicts++;
         }
         return conflicts;
+    }
+
+    /// <summary>
+    /// Estimates C64 rasterlines consumed per video frame by the GoatTracker 2 player
+    /// (1-SID ~22 lines/call, 2-SID ~38 lines/call, 3-SID ~54 lines/call, multiplied by multispeed).
+    /// </summary>
+    public C64RasterEstimate EstimateRasterTime(int multispeed, bool isNtsc = false)
+    {
+        int frameLines = isNtsc ? 263 : 312;
+        int callsPerFrame = multispeed == 0 ? 1 : Math.Clamp(multispeed, 1, 8);
+        int baseLinesPerCall = NumSids switch { 1 => 22, 2 => 38, _ => 54 };
+        // Slight reduction for 0.5x (25 Hz) averaged across frames
+        int est = multispeed == 0 ? baseLinesPerCall / 2 : baseLinesPerCall * callsPerFrame;
+        double pct = Math.Min(100.0, (est / (double)frameLines) * 100.0);
+        return new C64RasterEstimate(est, frameLines, pct, callsPerFrame);
+    }
+
+    /// <summary>Computes a concise live SID register snapshot ($D404/$D405/$D406 + chip filter) for one voice at <paramref name="row"/>.</summary>
+    public VoiceRegisterSummary GetVoiceRegisterSummaryAt(int ch, int row)
+    {
+        if (ch < 0 || ch >= ChannelRows.Length || TotalRows <= 0)
+            return new VoiceRegisterSummary(ch, "···", 0, 0, 0, false, "OFF");
+
+        int clamped = Math.Clamp(row, 0, TotalRows - 1);
+        var col = ChannelRows[ch];
+        byte activeNote = Gt2Constants.NoteRest;
+        int activeInst = 0;
+        bool gate = false;
+        byte srOverride = 0;
+        bool hasSrOv = false;
+
+        int scanStart = Math.Max(0, clamped - 64);
+        for (int r = scanStart; r <= clamped; r++)
+        {
+            var c = col[r];
+            if (c.Inst > 0) activeInst = c.Inst;
+            if (c.Note == Gt2Constants.NoteKeyOff) { gate = false; }
+            else if (c.Note == Gt2Constants.NoteKeyOn) { gate = true; }
+            else if (c.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+            {
+                activeNote = c.Note;
+                gate = true;
+                hasSrOv = false;
+            }
+            if (c.Cmd == Gt2Constants.CmdSetSr) { srOverride = c.Data; hasSrOv = true; }
+        }
+
+        var ins = FindInstrument(activeInst);
+        byte wave = ins is not null && ins.WtPtr > 0 && ins.WtPtr <= Tables.WtL.Count
+            ? Tables.WtL[ins.WtPtr - 1]
+            : (ins?.FirstWave ?? 0);
+        byte ad = ins?.Ad ?? 0;
+        byte sr = hasSrOv ? srOverride : (ins?.Sr ?? 0);
+        var filt = GetChipFilterStateAt(ch / 3, clamped);
+        string fTag = filt.FilterPtr > 0 ? $"{filt.Mode} ${filt.Cutoff:X2}" : "OFF";
+
+        return new VoiceRegisterSummary(ch, Gt2Formatter.FormatNote(activeNote), wave, ad, sr, gate, fTag);
     }
 
     /// <summary>Builds a complete snapshot from allocated channel rows, optimizing GT2 patterns &amp; orderlists.</summary>

@@ -50,6 +50,8 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private bool _showPianoRoll = true;
     [ObservableProperty] private bool _pianoRollMaximized;
     [ObservableProperty] private bool _showGhostNotes = true;
+    [ObservableProperty] private bool _showAutomationLane;
+    [ObservableProperty] private int _automationMode; // 0 = Dynamik (SR), 1 = Filter (Axx)
     [ObservableProperty] private bool _followPlayhead = true;
     [ObservableProperty] private double _barWidth = 52.0;
     [ObservableProperty] private double _noteHeight = 11.0;
@@ -88,6 +90,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     ];
     public IReadOnlyList<string> ClipPanItems => ["(Strophe)", "Auto", "L · SID 1", "C · SID 3", "R · SID 2"];
     public IReadOnlyList<string> VoiceFilterItems => ["Alle Stimmen", "Aktive Spur", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
+    public IReadOnlyList<string> AutomationModeItems => ["Dynamik (6xy)", "Filter (Axx)"];
 
     public int EffectiveFocusedVoice
     {
@@ -105,6 +108,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     }
 
     public bool ShowPlaylist => !PianoRollMaximized;
+    public bool IsAutomationLaneVisible => ShowPianoRoll && ShowAutomationLane;
 
     partial void OnPianoRollMaximizedChanged(bool value)
     {
@@ -116,9 +120,17 @@ public sealed partial class TimelineViewModel : ObservableObject
     partial void OnShowPianoRollChanged(bool value)
     {
         if (!value) PianoRollMaximized = false;
+        OnPropertyChanged(nameof(IsAutomationLaneVisible));
         DataChanged?.Invoke();
     }
 
+    partial void OnShowAutomationLaneChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsAutomationLaneVisible));
+        DataChanged?.Invoke();
+    }
+
+    partial void OnAutomationModeChanged(int value) => DataChanged?.Invoke();
     partial void OnVoiceFilterIndexChanged(int value) => DataChanged?.Invoke();
     partial void OnShowGhostNotesChanged(bool value) => DataChanged?.Invoke();
     partial void OnBarWidthChanged(double value) => DataChanged?.Invoke();
@@ -486,6 +498,48 @@ public sealed partial class TimelineViewModel : ObservableObject
         _session.NotifyTrackerOverridesChanged();
         if (_session.HasActiveSong && !_preview.IsRendering)
             _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+    }
+
+    public void ApplyAutomationPoint(double timeSec, double normalized01)
+    {
+        var snap = PreviewAudioService.LastTrackerSnapshot;
+        if (snap is null || snap.TotalRows <= 0 || snap.TotalVoices <= 0) return;
+
+        int ch = EffectiveFocusedVoice >= 0 ? EffectiveFocusedVoice : 0;
+        ch = Math.Clamp(ch, 0, snap.TotalVoices - 1);
+        int row = snap.RowForTime(timeSec);
+
+        var ov = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
+        if (ov is null)
+        {
+            ov = new TrackerCellOverride { Channel = ch, Row = row };
+            _session.TrackerOverrides.Add(ov);
+        }
+
+        if (AutomationMode == 0)
+        {
+            int sr = Math.Clamp((int)Math.Round(normalized01 * 15.0), 1, 15);
+            ov.Cmd = Gt2Constants.CmdSetSr;
+            ov.Data = (byte)((sr << 4) | 0x06);
+        }
+        else
+        {
+            int fVal = Math.Clamp((int)Math.Round(normalized01 * 15.0), 0, 15);
+            if (fVal == 0)
+            {
+                ov.Cmd = Gt2Constants.CmdStopFilter;
+                ov.Data = 0;
+            }
+            else
+            {
+                ov.Cmd = Gt2Constants.CmdSetFilterPtr;
+                ov.Data = (byte)fVal;
+            }
+        }
+
+        TrackerCellOverride.ApplyTo(snap.ChannelRows, [ov]);
+        _session.NotifyTrackerOverridesChanged();
+        DataChanged?.Invoke();
     }
 
     public bool TryOpenGt2PatternInTracker(PlaylistSelection sel)

@@ -48,6 +48,13 @@ public static class MidiExporter
             byte midiCh = (byte)(ch % 16);
             if (midiCh == 9) midiCh = 10; // avoid GM percussion channel for melodic voices
 
+            // Emit initial General MIDI Program Change mapped from first used SID instrument on this voice
+            int firstInstId = 0;
+            for (int r = 0; r < snapshot.TotalRows && r < col.Length; r++)
+                if (col[r].Inst > 0) { firstInstId = col[r].Inst; break; }
+            byte gmProg = MapSidInstrumentToGmProgram(snapshot.FindInstrument(firstInstId));
+            events.Add((0, [(byte)(0xC0 | midiCh), gmProg]));
+
             int activePitch = -1;
             for (int r = 0; r < snapshot.TotalRows && r < col.Length; r++)
             {
@@ -90,6 +97,26 @@ public static class MidiExporter
             ms.Write(trk);
 
         return ms.ToArray();
+    }
+
+    private static byte MapSidInstrumentToGmProgram(InstrumentDef? ins)
+    {
+        if (ins is null || string.IsNullOrWhiteSpace(ins.Name)) return 80; // Lead 1 (Square)
+        string n = ins.Name.ToLowerInvariant();
+        if (n.Contains("floe") || n.Contains("flut") || n.Contains("block")) return 73; // Flute
+        if (n.Contains("fiedel") || n.Contains("viol") && !n.Contains("gamba")) return 40; // Violin
+        if (n.Contains("cello") || n.Contains("gamba") || n.Contains("bass")) return 42; // Cello
+        if (n.Contains("laute") || n.Contains("gitar") || n.Contains("pizz")) return 24; // Nylon Guitar
+        if (n.Contains("harfe") || n.Contains("harp")) return 46; // Orchestral Harp
+        if (n.Contains("cembal") || n.Contains("virginal")) return 6; // Harpsichord
+        if (n.Contains("orgel") || n.Contains("positiv")) return 19; // Church Organ
+        if (n.Contains("tromp") || n.Contains("zink")) return 56; // Trumpet
+        if (n.Contains("posaune") || n.Contains("horn")) return 57; // Trombone
+        if (n.Contains("schalmei") || n.Contains("oboe") || n.Contains("krumm")) return 68; // Oboe
+        if (n.Contains("vokal") || n.Contains("chor") || n.Contains("cantus")) return 52; // Choir Aahs
+        if (n.Contains("glock") || n.Contains("bell")) return 14; // Tubular Bells
+        if (n.Contains("pauke") || n.Contains("timp")) return 47; // Timpani
+        return 80; // Synth Square Lead
     }
 
     private static byte[] BuildMetaTrack(string title, int tempoUs, int tsNum, int tsDen)

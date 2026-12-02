@@ -49,6 +49,15 @@
                         IsChecked="{Binding Timeline.ShowGhostNotes}"
                         IsVisible="{Binding Timeline.ShowPianoRoll}"
                         Content="Ghost Notes" />
+          <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
+                        IsChecked="{Binding Timeline.ShowAutomationLane}"
+                        IsVisible="{Binding Timeline.ShowPianoRoll}"
+                        Content="Automation"
+                        ToolTip.Tip="Zeigt die Automationskurve (Dynamik 6xy / Filter Axx) direkt unter der Piano Roll" />
+          <ComboBox Classes="dense" Width="126"
+                    IsVisible="{Binding Timeline.ShowAutomationLane}"
+                    ItemsSource="{Binding Timeline.AutomationModeItems}"
+                    SelectedIndex="{Binding Timeline.AutomationMode}" />
           <ComboBox Classes="dense" Width="122"
                     IsVisible="{Binding Timeline.ShowPianoRoll}"
                     ItemsSource="{Binding Timeline.VoiceFilterItems}"
@@ -74,14 +83,25 @@
                     Background="{DynamicResource LineSubtleBrush}"
                     IsVisible="{Binding Timeline.ShowPianoRoll}" />
 
-      <!-- Bottom: Collapsible / Maximizable Piano Roll -->
-      <ScrollViewer Grid.Row="2" x:Name="PianoRollScroll"
-                    IsVisible="{Binding Timeline.ShowPianoRoll}"
-                    HorizontalScrollBarVisibility="Auto"
-                    VerticalScrollBarVisibility="Auto"
-                    ScrollChanged="OnPianoRollScrollChanged">
-        <c:PianoRollControl x:Name="PianoRoll" />
-      </ScrollViewer>
+      <!-- Bottom: Collapsible / Maximizable Piano Roll + Automation Lane -->
+      <Grid Grid.Row="2" RowDefinitions="*,Auto"
+            IsVisible="{Binding Timeline.ShowPianoRoll}">
+        <ScrollViewer Grid.Row="0" x:Name="PianoRollScroll"
+                      HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollBarVisibility="Auto"
+                      ScrollChanged="OnPianoRollScrollChanged">
+          <c:PianoRollControl x:Name="PianoRoll" />
+        </ScrollViewer>
+
+        <ScrollViewer Grid.Row="1" x:Name="AutomationScroll"
+                      IsVisible="{Binding Timeline.IsAutomationLaneVisible}"
+                      HorizontalScrollBarVisibility="Hidden"
+                      VerticalScrollBarVisibility="Disabled"
+                      Height="78"
+                      ScrollChanged="OnAutomationScrollChanged">
+          <c:AutomationLaneControl x:Name="AutomationLane" />
+        </ScrollViewer>
+      </Grid>
     </Grid>
 
     <!-- ═════════════ Compact Clip Inspector (for selected bar(s)) ═════════════ -->

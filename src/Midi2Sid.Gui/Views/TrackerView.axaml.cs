@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using Midi2Sid.Core;
 using Midi2Sid.Gui.Controls;
 using Midi2Sid.Gui.ViewModels;
@@ -85,6 +86,9 @@ public partial class TrackerView : UserControl
         TrackerGrid.InsertRowRequested += () => _vm?.Tracker.InsertRowOnCurrentVoice();
         TrackerGrid.DeleteRowRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice();
         TrackerGrid.ClearSelectionRequested += () => { _vm?.Tracker.ClearBlockSelection(); RefreshControls(); };
+        TrackerGrid.RowAuditionRequested += () => _vm?.Tracker.AuditionCurrentRowChord();
+        TrackerGrid.CommandPaletteRequested += OpenCommandPaletteFromUi;
+        TrackerGrid.FindReplaceRequested += OpenFindReplaceFromUi;
         TrackerGrid.PlayFromCursorRequested += async () =>
         {
             if (_vm is not null)
@@ -218,6 +222,7 @@ public partial class TrackerView : UserControl
 
         TrackerGrid.PlayheadRow = playRow;
         OrderMatrix.PlayheadRow = playRow;
+        trk.UpdateLiveRegisterStrip(_vm.Preview.IsPlaying ? playRow : trk.SelectedRow);
 
         if (trk.FollowPlayhead && _vm.Preview.IsPlaying)
             EnsureRowVisible(playRow, centered: true);
@@ -305,6 +310,9 @@ public partial class TrackerView : UserControl
     }
 
     private async void OnImportSngClick(object? sender, RoutedEventArgs e)
+        => await ImportSngInteractiveAsync();
+
+    private async System.Threading.Tasks.Task ImportSngInteractiveAsync()
     {
         if (_vm is null) return;
         var top = TopLevel.GetTopLevel(this);
@@ -454,6 +462,9 @@ public partial class TrackerView : UserControl
     }
 
     private async void OnStreamU64Click(object? sender, RoutedEventArgs e)
+        => await StreamU64InteractiveAsync();
+
+    private async System.Threading.Tasks.Task StreamU64InteractiveAsync()
     {
         if (_vm is null) return;
         string msg = await _vm.Tracker.StreamCurrentToUltimate64Async();
@@ -461,6 +472,9 @@ public partial class TrackerView : UserControl
     }
 
     private async void OnExportMidiClick(object? sender, RoutedEventArgs e)
+        => await ExportMidiInteractiveAsync();
+
+    private async System.Threading.Tasks.Task ExportMidiInteractiveAsync()
     {
         if (_vm is null || !_vm.Tracker.HasSnapshot) return;
         var top = TopLevel.GetTopLevel(this);
@@ -568,6 +582,221 @@ public partial class TrackerView : UserControl
     private void OnResetAllClick(object? sender, RoutedEventArgs e)
     {
         _vm?.Tracker.ResetAllOverrides();
+        TrackerGrid.Focus();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || _vm is null) return;
+
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+
+        if (ctrl && e.Key == Key.K)
+        {
+            OpenCommandPaletteFromUi();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.H)
+        {
+            OpenFindReplaceFromUi();
+            e.Handled = true;
+            return;
+        }
+        if (alt && e.Key == Key.Space)
+        {
+            _vm.Tracker.AuditionCurrentRowChord();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape)
+        {
+            if (_vm.Tracker.IsCommandPaletteOpen)
+            {
+                _vm.Tracker.CloseCommandPalette();
+                TrackerGrid.Focus();
+                e.Handled = true;
+            }
+            else if (_vm.Tracker.IsFindReplaceOpen)
+            {
+                _vm.Tracker.CloseFindReplace();
+                TrackerGrid.Focus();
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnAuditionRowClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.AuditionCurrentRowChord();
+        TrackerGrid.Focus();
+    }
+
+    // ───────────────────────────── Command Palette (Ctrl+K) ─────────────────────────────
+
+    private void OpenCommandPaletteFromUi()
+    {
+        if (_vm is null) return;
+        _vm.Tracker.OpenCommandPalette();
+        Dispatcher.UIThread.Post(() =>
+        {
+            CommandSearchBox.Focus();
+            CommandSearchBox.SelectAll();
+        }, DispatcherPriority.Input);
+    }
+
+    private void OnOpenCommandPaletteClick(object? sender, RoutedEventArgs e)
+        => OpenCommandPaletteFromUi();
+
+    private void OnCloseCommandPaletteClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.CloseCommandPalette();
+        TrackerGrid.Focus();
+    }
+
+    private async void OnCommandSearchBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm is null) return;
+        if (e.Key == Key.Escape)
+        {
+            _vm.Tracker.CloseCommandPalette();
+            TrackerGrid.Focus();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter)
+        {
+            if (_vm.Tracker.FilteredCommands.Count > 0)
+            {
+                string id = _vm.Tracker.FilteredCommands[0].Id;
+                await ExecutePaletteCommandAsync(id);
+            }
+            e.Handled = true;
+        }
+    }
+
+    private async void OnCommandPaletteItemClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id })
+            await ExecutePaletteCommandAsync(id);
+    }
+
+    private async System.Threading.Tasks.Task ExecutePaletteCommandAsync(string id)
+    {
+        if (_vm is null) return;
+        _vm.Tracker.CloseCommandPalette();
+
+        switch (id)
+        {
+            case "new_song":
+                await _vm.Tracker.CreateNewStandaloneSongAsync();
+                TrackerGrid.Focus();
+                return;
+            case "import_sng":
+                await ImportSngInteractiveAsync();
+                return;
+            case "export_mid":
+                await ExportMidiInteractiveAsync();
+                TrackerGrid.Focus();
+                return;
+            case "stream_u64":
+                await StreamU64InteractiveAsync();
+                TrackerGrid.Focus();
+                return;
+            case "pack_arp":
+                if (!_vm.Tracker.PackSelectionToSingleVoiceArpeggio())
+                    _vm.Log.Append("Hinweis: Bitte mindestens 2 verschiedene Noten (z. B. einen Akkord über V1–V3) markieren, um ein 1-Stimmen-Arpeggio zu erstellen.");
+                TrackerGrid.Focus();
+                return;
+            case "find_replace":
+                OpenFindReplaceFromUi();
+                return;
+            case "next_conflict":
+                if (_vm.Tracker.JumpToNextFilterConflict())
+                    EnsureRowVisible(_vm.Tracker.SelectedRow, centered: true);
+                else
+                    _vm.Log.Append("Keine SID-Filter-Konflikte gefunden.");
+                TrackerGrid.Focus();
+                return;
+            default:
+                _vm.Tracker.ExecuteBuiltInCommand(id);
+                TrackerGrid.Focus();
+                return;
+        }
+    }
+
+    // ───────────────────────────── Find & Replace (Ctrl+H) ─────────────────────────────
+
+    private void OpenFindReplaceFromUi()
+    {
+        if (_vm is null) return;
+        _vm.Tracker.OpenFindReplace();
+        Dispatcher.UIThread.Post(() =>
+        {
+            FindInstBox.Focus();
+            FindInstBox.SelectAll();
+        }, DispatcherPriority.Input);
+    }
+
+    private void OnCloseFindReplaceClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.CloseFindReplace();
+        TrackerGrid.Focus();
+    }
+
+    private void OnFindReplaceKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _vm?.Tracker.CloseFindReplace();
+            TrackerGrid.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void OnReplaceInstClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        int n = _vm.Tracker.ReplaceInstrumentInSong();
+        _vm.Log.Append(n > 0
+            ? $"Instrument {_vm.Tracker.FindInstHex} → {_vm.Tracker.ReplaceInstHex}: {n} Zelle(n) ersetzt."
+            : "Keine passenden Instrument-Einträge gefunden.");
+    }
+
+    private void OnStripFxClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        int n = _vm.Tracker.StripAllFxInSelectionOrVoice();
+        _vm.Log.Append(n > 0 ? $"{n} FX-Eintrag/-Einträge entfernt." : "Keine FX-Einträge zum Entfernen gefunden.");
+    }
+
+    private void OnJumpNextConflictClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_vm.Tracker.JumpToNextFilterConflict())
+        {
+            EnsureRowVisible(_vm.Tracker.SelectedRow, centered: true);
+            TrackerGrid.Focus();
+        }
+        else
+        {
+            _vm.Log.Append("Keine SID-Filter-Konflikte gefunden.");
+        }
+    }
+
+    // ───────────────────────────── 16-Step C64 Drum Sequencer ─────────────────────────────
+
+    private void OnDrumPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: string preset })
+            _vm.Tracker.ApplyDrumPreset(preset);
+    }
+
+    private void OnWriteDrumPatternClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.Tracker.WriteDrumPatternToCurrentBar();
         TrackerGrid.Focus();
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -48,6 +49,26 @@ public enum TrackerSubColumn
 
 public sealed record TrackerTableRow(string IndexHex, string LeftHex, string RightHex, string Meaning);
 
+public sealed record TrackerCommandItem(string Id, string Title, string Shortcut, string Category);
+
+public sealed partial class DrumStepVm : ObservableObject
+{
+    public int StepIndex { get; init; }
+    [ObservableProperty] private bool _isActive;
+    public bool IsBeatStart => (StepIndex % 4) == 0;
+}
+
+public sealed partial class DrumTrackRowVm : ObservableObject
+{
+    public required string Name { get; init; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(InstTag))]
+    private int _instId = 28;
+    public byte DefaultGt2Note { get; init; }
+    public ObservableCollection<DrumStepVm> Steps { get; } = [];
+    public string InstTag => $"#{InstId:X2} · {Gt2Formatter.FormatNote(DefaultGt2Note)}";
+}
+
 /// <summary>
 /// ViewModel for the modern 3/6/9-channel SID Tracker workspace (Pattern Order Matrix,
 /// multi-channel GT2 Pattern/Song Grid, live playhead sync and Synth-tab shortcuts).
@@ -65,6 +86,8 @@ public sealed partial class TrackerViewModel : ObservableObject
         _session.MidiLoaded += OnDataInvalidated;
         _preview.SidInstrumentsRefreshed += RefreshFromPreview;
         _midiIn.NoteOn += (pitch, _) => Dispatcher.UIThread.Post(() => HandleMidiKeyboardNoteOn(pitch));
+        InitializeDrumTracks();
+        RefreshFilteredCommands();
         RefreshMidiInputDevices();
         RefreshFromPreview();
     }
@@ -113,6 +136,24 @@ public sealed partial class TrackerViewModel : ObservableObject
     [ObservableProperty] private string _tablesBudgetText = "—";
     [ObservableProperty] private string _orderPeakText = "—";
     [ObservableProperty] private IBrush _orderStatusBrush = new SolidColorBrush(Color.Parse("#B8C7DE"));
+    [ObservableProperty] private string _rasterBudgetText = "—";
+    [ObservableProperty] private IBrush _rasterStatusBrush = new SolidColorBrush(Color.Parse("#4ADE80"));
+    [ObservableProperty] private string _liveRegisterStrip = "";
+
+    // Command Palette (Ctrl+K)
+    [ObservableProperty] private bool _isCommandPaletteOpen;
+    [ObservableProperty] private string _commandSearchText = "";
+    public ObservableCollection<TrackerCommandItem> FilteredCommands { get; } = [];
+
+    // Find & Replace (Ctrl+H)
+    [ObservableProperty] private bool _isFindReplaceOpen;
+    [ObservableProperty] private string _findInstHex = "01";
+    [ObservableProperty] private string _replaceInstHex = "03";
+    [ObservableProperty] private bool _findCurrentVoiceOnly;
+
+    // 16-Step C64 Drum Sequencer
+    [ObservableProperty] private bool _showDrumSequencer;
+    public ObservableCollection<DrumTrackRowVm> DrumTracks { get; } = [];
 
     [ObservableProperty] private int _selectedRow;
     [ObservableProperty] private int _selectedChannel;
@@ -433,6 +474,7 @@ public sealed partial class TrackerViewModel : ObservableObject
                 ChipFilter = 0;
 
             RebuildInstrumentCards();
+            ResolveDrumTrackInstruments(snap);
             RebuildOverrideLookup();
             SyncBookmarksCollection();
             UpdateBudgetMetrics(snap);
@@ -459,6 +501,8 @@ public sealed partial class TrackerViewModel : ObservableObject
         {
             StatsText = _session.HasMidi ? Loc.Instance["TrackerNoSnapshotHint"] : Loc.Instance["NoMidiLoaded"];
             SelectedCellSummary = "";
+            LiveRegisterStrip = "";
+            RasterBudgetText = "—";
             ClearFocusedInstrument();
         }
 
@@ -1672,6 +1716,15 @@ public sealed partial class TrackerViewModel : ObservableObject
         TablesBudgetText = $"WT {m.WtRows} · PT {m.PtRows} · FT {m.FtRows} / {m.MaxTableRows}";
         OrderPeakText = $"{m.OrderPeakChannelBytes}/{m.MaxOrderBytes} B";
         OrderStatusBrush = BrushForRatio(m.OrderPeakRatio);
+
+        var r = snap.EstimateRasterTime(_session.Multispeed, _session.VideoStandardIndex == 1);
+        RasterBudgetText = $"~{r.EstimatedLines}/{r.FrameLines} Z. ({r.CpuPct:F0}%)";
+        RasterStatusBrush = r.CpuPct switch
+        {
+            > 70.0 => new SolidColorBrush(Color.Parse("#F87171")),
+            >= 40.0 => new SolidColorBrush(Color.Parse("#F0B45A")),
+            _ => new SolidColorBrush(Color.Parse("#4ADE80")),
+        };
     }
 
     private static IBrush BrushForRatio(double ratio) => ratio switch
@@ -1686,6 +1739,7 @@ public sealed partial class TrackerViewModel : ObservableObject
         if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
         {
             SelectedCellSummary = "";
+            LiveRegisterStrip = "";
             return;
         }
 
@@ -1717,5 +1771,414 @@ public sealed partial class TrackerViewModel : ObservableObject
             parts.Add($"FX {Gt2Formatter.FormatCmd(row.Cmd, row.Data)} ({fxDesc})");
 
         SelectedCellSummary = string.Join("  ·  ", parts);
+        UpdateLiveRegisterStrip(SelectedRow);
+    }
+
+    // ───────────────────────────── Live SID Register Strip ($D400–$D418) ─────────────────────────────
+
+    public void UpdateLiveRegisterStrip(int refRow)
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0 || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices)
+        {
+            LiveRegisterStrip = "";
+            return;
+        }
+
+        var s = snap.GetVoiceRegisterSummaryAt(SelectedChannel, refRow);
+        int regBase = 0xD400 + (s.Channel / 3) * 0x20 + (s.Channel % 3) * 7;
+        string waveTxt = Gt2Formatter.FormatWaveShort(s.WaveBits);
+        if (s.GateOn)
+            waveTxt = waveTxt == "—" ? "GATE" : $"{waveTxt}+GATE";
+
+        LiveRegisterStrip = $"${regBase:X4} · V{s.Channel + 1} · {s.NoteText} · WAVE {waveTxt} · AD {s.Ad:X2} · SR {s.Sr:X2} · FLT {s.FilterTag}";
+    }
+
+    // ───────────────────────────── Row-Audition (Alt+Space) ─────────────────────────────
+
+    public void AuditionCurrentRowChord()
+    {
+        if (Snapshot is not { } snap || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
+            return;
+
+        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        {
+            var cell = snap.ChannelRows[ch][SelectedRow];
+            if (cell.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+                continue;
+
+            int instId = cell.Inst;
+            if (instId <= 0)
+            {
+                var col = snap.ChannelRows[ch];
+                for (int r = SelectedRow - 1; r >= 0; r--)
+                {
+                    if (col[r].Inst > 0) { instId = col[r].Inst; break; }
+                }
+            }
+            if (instId <= 0)
+                instId = FocusedInstrumentId > 0 ? FocusedInstrumentId : 1;
+
+            if (snap.FindInstrument(instId) is { } ins)
+            {
+                int midiPitch = Math.Clamp((cell.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
+                PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.30f);
+            }
+        }
+    }
+
+    // ───────────────────────────── Command Palette (Ctrl+K) ─────────────────────────────
+
+    private static readonly TrackerCommandItem[] AllCommands =
+    [
+        new("new_song", "Neuer leerer SID-Song", "", "Datei"),
+        new("import_sng", "GoatTracker .sng-Datei öffnen…", "", "Datei"),
+        new("export_mid", "Song als Standard-MIDI (.mid) exportieren…", "", "Datei"),
+        new("toggle_edit", "Edit-Modus umschalten", "Space", "Editor"),
+        new("toggle_wide", "Wide-Modus (Klartext-Namen) umschalten", "", "Ansicht"),
+        new("audition_row", "Aktuelle Zeile als SID-Akkord vorhören", "Alt+Space", "Playback"),
+        new("pack_arp", "Akkord in 1-Stimmen-Arpeggio packen", "", "Komposition"),
+        new("triad", "Diatonischen Dreiklang auf V1–V3 verteilen", "", "Komposition"),
+        new("bordun", "Quint-Bordun (+7 st) auf Nachbarstimme", "", "Komposition"),
+        new("humanize", "Groove: Beat-Dynamik (Humanize)", "", "Groove"),
+        new("legato", "Groove: Legato-Kette (300)", "", "Groove"),
+        new("swing", "Groove: Swing Funk-Tempo (E01)", "", "Groove"),
+        new("interp_fx", "FX-Werte in Markierung interpolieren", "Ctrl+I", "Editor"),
+        new("toggle_drums", "16-Step C64 Drum-Sequencer ein-/ausblenden", "", "Werkzeuge"),
+        new("find_replace", "Instrument suchen & ersetzen / FX bereinigen", "Ctrl+H", "Werkzeuge"),
+        new("next_conflict", "Zum nächsten SID-Filter-Konflikt springen", "", "Diagnose"),
+        new("stream_u64", "Song direkt auf Ultimate 64 streamen", "", "Hardware"),
+        new("bypass_edits", "A/B-Bypass (Original vs. Tracker-Edits)", "", "Editor"),
+    ];
+
+    partial void OnCommandSearchTextChanged(string value) => RefreshFilteredCommands();
+
+    public void RefreshFilteredCommands()
+    {
+        FilteredCommands.Clear();
+        string q = (CommandSearchText ?? "").Trim();
+        foreach (var cmd in AllCommands)
+        {
+            if (string.IsNullOrEmpty(q)
+                || cmd.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || cmd.Category.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || cmd.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || cmd.Shortcut.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredCommands.Add(cmd);
+            }
+        }
+    }
+
+    public void OpenCommandPalette()
+    {
+        IsFindReplaceOpen = false;
+        CommandSearchText = "";
+        RefreshFilteredCommands();
+        IsCommandPaletteOpen = true;
+    }
+
+    public void CloseCommandPalette() => IsCommandPaletteOpen = false;
+
+    public void OpenFindReplace()
+    {
+        IsCommandPaletteOpen = false;
+        if (FocusedInstrumentId > 0)
+            FindInstHex = $"{FocusedInstrumentId:X2}";
+        IsFindReplaceOpen = true;
+    }
+
+    public void CloseFindReplace() => IsFindReplaceOpen = false;
+
+    public bool ExecuteBuiltInCommand(string id)
+    {
+        switch (id)
+        {
+            case "toggle_edit":
+                IsEditMode = !IsEditMode;
+                return true;
+            case "toggle_wide":
+                IsWideMode = !IsWideMode;
+                return true;
+            case "audition_row":
+                AuditionCurrentRowChord();
+                return true;
+            case "triad":
+                ApplyCompositionHelper(0);
+                return true;
+            case "bordun":
+                ApplyCompositionHelper(1);
+                return true;
+            case "humanize":
+                ApplyGrooveHelper(0);
+                return true;
+            case "legato":
+                ApplyGrooveHelper(1);
+                return true;
+            case "swing":
+                ApplyGrooveHelper(2);
+                return true;
+            case "interp_fx":
+                InterpolateFxInSelection();
+                return true;
+            case "toggle_drums":
+                ShowDrumSequencer = !ShowDrumSequencer;
+                return true;
+            case "find_replace":
+                OpenFindReplace();
+                return true;
+            case "next_conflict":
+                JumpToNextFilterConflict();
+                return true;
+            case "bypass_edits":
+                if (HasOverrides)
+                    BypassEdits = !BypassEdits;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // ───────────────────────────── Find & Replace (Ctrl+H) ─────────────────────────────
+
+    public int ReplaceInstrumentInSong()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return 0;
+        if (!byte.TryParse((FindInstHex ?? "").Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte fromInst)
+            || !byte.TryParse((ReplaceInstHex ?? "").Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte toInst))
+            return 0;
+
+        if (fromInst == 0 || toInst == 0 || fromInst > Gt2Constants.MaxInstruments || toInst > Gt2Constants.MaxInstruments || fromInst == toInst)
+            return 0;
+
+        int c0 = FindCurrentVoiceOnly ? Math.Clamp(SelectedChannel, 0, snap.TotalVoices - 1) : 0;
+        int c1 = FindCurrentVoiceOnly ? c0 : snap.TotalVoices - 1;
+        int count = 0;
+        bool pushed = false;
+
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            var col = snap.ChannelRows[ch];
+            for (int r = 0; r < snap.TotalRows; r++)
+            {
+                if (col[r].Inst != fromInst) continue;
+                if (!pushed) { PushUndoState(); pushed = true; }
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Inst = toInst;
+                count++;
+            }
+        }
+
+        if (count > 0)
+            CommitLiveEdit(advanceRow: false);
+        return count;
+    }
+
+    public int StripAllFxInSelectionOrVoice()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return 0;
+
+        int r0, r1, c0, c1;
+        if (HasBlockSelection)
+        {
+            (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+            r0 = Math.Clamp(r0, 0, snap.TotalRows - 1);
+            r1 = Math.Clamp(r1, r0, snap.TotalRows - 1);
+            c0 = Math.Clamp(c0, 0, snap.TotalVoices - 1);
+            c1 = Math.Clamp(c1, c0, snap.TotalVoices - 1);
+        }
+        else
+        {
+            r0 = 0;
+            r1 = snap.TotalRows - 1;
+            c0 = FindCurrentVoiceOnly || SelectedChannel >= 0
+                ? Math.Clamp(SelectedChannel, 0, snap.TotalVoices - 1)
+                : 0;
+            c1 = c0;
+        }
+
+        int count = 0;
+        bool pushed = false;
+        for (int ch = c0; ch <= c1; ch++)
+        {
+            var col = snap.ChannelRows[ch];
+            for (int r = r0; r <= r1; r++)
+            {
+                if (col[r].Cmd == 0 && col[r].Data == 0) continue;
+                if (!pushed) { PushUndoState(); pushed = true; }
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Cmd = 0;
+                ov.Data = 0;
+                count++;
+            }
+        }
+
+        if (count > 0)
+            CommitLiveEdit(advanceRow: false);
+        return count;
+    }
+
+    public bool JumpToNextFilterConflict()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return false;
+        int start = Math.Clamp(SelectedRow, 0, snap.TotalRows - 1);
+        for (int offset = 1; offset <= snap.TotalRows; offset++)
+        {
+            int r = (start + offset) % snap.TotalRows;
+            for (int chip = 0; chip < snap.NumSids; chip++)
+            {
+                if (!snap.GetChipFilterStateAt(chip, r).HasConflict)
+                    continue;
+                int targetCh = (SelectedChannel / 3 == chip) ? SelectedChannel : chip * 3;
+                SelectCell(r, targetCh, seekIfRequested: true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ───────────────────────────── 16-Step C64 Drum Sequencer ─────────────────────────────
+
+    private void InitializeDrumTracks()
+    {
+        DrumTracks.Clear();
+        DrumTracks.Add(CreateDrumTrack("Kick", 28, (byte)(Gt2Constants.NoteMin + 24)));      // C-2
+        DrumTracks.Add(CreateDrumTrack("Snare", 28, (byte)(Gt2Constants.NoteMin + 38)));     // D-3
+        DrumTracks.Add(CreateDrumTrack("Tamburin", 28, (byte)(Gt2Constants.NoteMin + 54)));  // F#4
+        DrumTracks.Add(CreateDrumTrack("Hi-Hat", 28, (byte)(Gt2Constants.NoteMin + 70)));    // A#5
+        ApplyDrumPreset("estampie");
+    }
+
+    private static DrumTrackRowVm CreateDrumTrack(string name, int instId, byte note)
+    {
+        var row = new DrumTrackRowVm
+        {
+            Name = name,
+            InstId = instId,
+            DefaultGt2Note = note,
+        };
+        for (int i = 0; i < 16; i++)
+            row.Steps.Add(new DrumStepVm { StepIndex = i });
+        return row;
+    }
+
+    private void ResolveDrumTrackInstruments(PreviewTrackerSnapshot snap)
+    {
+        if (DrumTracks.Count < 4) return;
+        DrumTracks[0].InstId = ResolveDrumInst(snap, ["pauke", "kick", "bassdrum"]);
+        DrumTracks[1].InstId = ResolveDrumInst(snap, ["snare", "tabor", "kastagn"]);
+        DrumTracks[2].InstId = ResolveDrumInst(snap, ["tamburin", "tamb"]);
+        DrumTracks[3].InstId = ResolveDrumInst(snap, ["schell", "hat", "hi-hat", "hihat", "cymbal"]);
+    }
+
+    private static int ResolveDrumInst(PreviewTrackerSnapshot snap, string[] keywords)
+    {
+        foreach (var ins in snap.Instruments)
+        {
+            if (ins.Id < 1 || ins.Id > Gt2Constants.MaxInstruments) continue;
+            foreach (var kw in keywords)
+                if (ins.Name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                    return ins.Id;
+        }
+        if (snap.FindInstrument(28) is not null)
+            return 28;
+        foreach (var ins in snap.Instruments)
+        {
+            if (ins.Id < 1 || ins.Id > Gt2Constants.MaxInstruments) continue;
+            if (ins.Name.Contains("perc", StringComparison.OrdinalIgnoreCase)
+                || ins.Name.Contains("drum", StringComparison.OrdinalIgnoreCase)
+                || ins.Name.Contains("tamb", StringComparison.OrdinalIgnoreCase)
+                || ins.Name.Contains("pauke", StringComparison.OrdinalIgnoreCase)
+                || ins.Name.Contains("schell", StringComparison.OrdinalIgnoreCase))
+                return ins.Id;
+        }
+        return 1;
+    }
+
+    public void ApplyDrumPreset(string preset)
+    {
+        if (DrumTracks.Count < 4) return;
+
+        int[][] pattern = (preset ?? "").Trim().ToLowerInvariant() switch
+        {
+            "estampie" =>
+            [
+                [0, 6, 8],
+                [4, 12],
+                [2, 6, 10, 14],
+                [0, 3, 6, 9, 12, 15],
+            ],
+            "march" =>
+            [
+                [0, 4, 8, 12],
+                [4, 12, 14, 15],
+                [0, 8],
+                [2, 6, 10, 14],
+            ],
+            "waltz" =>
+            [
+                [0, 12],
+                [4, 8],
+                [2, 6, 10, 14],
+                [4, 8, 12],
+            ],
+            "pop" =>
+            [
+                [0, 8, 10],
+                [4, 12],
+                [4, 12],
+                [0, 2, 4, 6, 8, 10, 12, 14],
+            ],
+            _ => [[], [], [], []], // "clear"
+        };
+
+        for (int t = 0; t < 4; t++)
+        {
+            var activeSet = new HashSet<int>(pattern[t]);
+            foreach (var step in DrumTracks[t].Steps)
+                step.IsActive = activeSet.Contains(step.StepIndex);
+        }
+    }
+
+    public void WriteDrumPatternToCurrentBar()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0 || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices)
+            return;
+        if (DrumTracks.Count < 4) return;
+
+        var (barStart, barLen) = GetCurrentBarBlockRange();
+        int stride = barLen >= 32 ? Math.Max(1, barLen / 16) : 1;
+        int stepsToWrite = Math.Min(16, Math.Max(1, barLen / stride));
+
+        PushUndoState();
+        for (int step = 0; step < stepsToWrite; step++)
+        {
+            int row = barStart + step * stride;
+            if (row < 0 || row >= snap.TotalRows) break;
+
+            // Priority: Kick > Snare > Tamburin > Hi-Hat
+            DrumTrackRowVm? chosen = null;
+            for (int t = 0; t < DrumTracks.Count; t++)
+            {
+                if (step < DrumTracks[t].Steps.Count && DrumTracks[t].Steps[step].IsActive)
+                {
+                    chosen = DrumTracks[t];
+                    break;
+                }
+            }
+
+            var ov = GetOrCreateOverride(SelectedChannel, row);
+            if (chosen is not null)
+            {
+                ov.Note = chosen.DefaultGt2Note;
+                ov.Inst = (byte)Math.Clamp(chosen.InstId, 1, Gt2Constants.MaxInstruments);
+            }
+            else
+            {
+                ov.Note = Gt2Constants.NoteRest;
+                ov.Inst = 0;
+            }
+        }
+
+        CommitLiveEdit(advanceRow: false);
     }
 }

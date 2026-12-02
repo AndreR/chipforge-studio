@@ -23,6 +23,7 @@ public partial class TimelineView : UserControl
 
         PlaylistScroll.AddHandler(PointerWheelChangedEvent, OnTimelineWheelChanged, RoutingStrategies.Tunnel);
         PianoRollScroll.AddHandler(PointerWheelChangedEvent, OnPianoRollWheelChanged, RoutingStrategies.Tunnel);
+        AutomationScroll.AddHandler(PointerWheelChangedEvent, OnTimelineWheelChanged, RoutingStrategies.Tunnel);
 
         PlaylistControl.SelectionChanged += sel => _vm?.Timeline.Select(sel);
         PlaylistControl.CellMutePainted += (lane, strophe, bar, muted) => _vm?.Timeline.SetBarMuted(lane, strophe, bar, muted);
@@ -51,6 +52,7 @@ public partial class TimelineView : UserControl
         PianoRoll.NoteDeleteRequested += (v, sec, pitch) => _vm?.Timeline.DeleteNoteInPianoRoll(v, sec, pitch);
         PianoRoll.NoteResizeRequested += (v, s0, s1) => _vm?.Timeline.ResizeNoteInPianoRoll(v, s0, s1);
         PianoRoll.NoteMovePitchRequested += (v, s0, p0, p1) => _vm?.Timeline.MoveNotePitchInPianoRoll(v, s0, p0, p1);
+        AutomationLane.AutomationDrawn += (sec, val) => _vm?.Timeline.ApplyAutomationPoint(sec, val);
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -98,6 +100,26 @@ public partial class TimelineView : UserControl
             meta.BarsPerStrophe,
             meta.BarDurationSec,
             meta.TotalSec);
+
+        AutomationLane.BarWidth = tl.BarWidth;
+        AutomationLane.Mode = tl.AutomationMode;
+        AutomationLane.SetData(
+            PreviewAudioService.LastTrackerSnapshot,
+            tl.EffectiveFocusedVoice,
+            meta.StropheCount,
+            meta.BarsPerStrophe,
+            meta.BarDurationSec,
+            meta.TotalSec);
+        if (Math.Abs(AutomationScroll.Offset.X - PianoRollScroll.Offset.X) > 0.5)
+        {
+            _syncingScroll = true;
+            try
+            {
+                AutomationScroll.Offset = new Vector(PianoRollScroll.Offset.X, 0);
+            }
+            finally { _syncingScroll = false; }
+        }
+        AutomationLane.ScrollX = AutomationScroll.Offset.X;
 
         UpdateSplitRowHeights();
 
@@ -148,6 +170,7 @@ public partial class TimelineView : UserControl
         double l1 = _vm.Preview.LoopEndSec;
         PlaylistControl.UpdatePlayback(pos, l0, l1);
         PianoRoll.UpdatePlayback(pos, l0, l1);
+        AutomationLane.PlayheadSec = pos;
 
         // Auto-follow playhead while playing
         if (_vm.Preview.IsPlaying && _vm.Timeline.FollowPlayhead && _vm.Timeline.Meta.TotalSec > 0)
@@ -167,8 +190,10 @@ public partial class TimelineView : UserControl
                 {
                     PlaylistScroll.Offset = new Vector(targetX, PlaylistScroll.Offset.Y);
                     PianoRollScroll.Offset = new Vector(targetX, PianoRollScroll.Offset.Y);
+                    AutomationScroll.Offset = new Vector(targetX, 0);
                     PlaylistControl.SetScrollOffset(targetX, PlaylistScroll.Offset.Y);
                     PianoRoll.SetScrollOffset(targetX, PianoRollScroll.Offset.Y);
+                    AutomationLane.ScrollX = targetX;
                 }
                 finally { _syncingScroll = false; }
             }
@@ -187,6 +212,11 @@ public partial class TimelineView : UserControl
                 PianoRollScroll.Offset = new Vector(PlaylistScroll.Offset.X, PianoRollScroll.Offset.Y);
                 PianoRoll.SetScrollOffset(PianoRollScroll.Offset.X, PianoRollScroll.Offset.Y);
             }
+            if (Math.Abs(AutomationScroll.Offset.X - PlaylistScroll.Offset.X) > 0.5)
+            {
+                AutomationScroll.Offset = new Vector(PlaylistScroll.Offset.X, 0);
+                AutomationLane.ScrollX = AutomationScroll.Offset.X;
+            }
         }
         finally { _syncingScroll = false; }
     }
@@ -201,6 +231,32 @@ public partial class TimelineView : UserControl
             if (Math.Abs(PlaylistScroll.Offset.X - PianoRollScroll.Offset.X) > 0.5)
             {
                 PlaylistScroll.Offset = new Vector(PianoRollScroll.Offset.X, PlaylistScroll.Offset.Y);
+                PlaylistControl.SetScrollOffset(PlaylistScroll.Offset.X, PlaylistScroll.Offset.Y);
+            }
+            if (Math.Abs(AutomationScroll.Offset.X - PianoRollScroll.Offset.X) > 0.5)
+            {
+                AutomationScroll.Offset = new Vector(PianoRollScroll.Offset.X, 0);
+                AutomationLane.ScrollX = AutomationScroll.Offset.X;
+            }
+        }
+        finally { _syncingScroll = false; }
+    }
+
+    private void OnAutomationScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        AutomationLane.ScrollX = AutomationScroll.Offset.X;
+        if (_syncingScroll) return;
+        _syncingScroll = true;
+        try
+        {
+            if (Math.Abs(PianoRollScroll.Offset.X - AutomationScroll.Offset.X) > 0.5)
+            {
+                PianoRollScroll.Offset = new Vector(AutomationScroll.Offset.X, PianoRollScroll.Offset.Y);
+                PianoRoll.SetScrollOffset(PianoRollScroll.Offset.X, PianoRollScroll.Offset.Y);
+            }
+            if (Math.Abs(PlaylistScroll.Offset.X - AutomationScroll.Offset.X) > 0.5)
+            {
+                PlaylistScroll.Offset = new Vector(AutomationScroll.Offset.X, PlaylistScroll.Offset.Y);
                 PlaylistControl.SetScrollOffset(PlaylistScroll.Offset.X, PlaylistScroll.Offset.Y);
             }
         }

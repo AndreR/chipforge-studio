@@ -112,6 +112,9 @@ public sealed class TrackerGridControl : Control
     public event Action? DeleteRowRequested;
     public event Action? PlayFromCursorRequested;
     public event Action? ClearSelectionRequested;
+    public event Action? RowAuditionRequested;
+    public event Action? CommandPaletteRequested;
+    public event Action? FindReplaceRequested;
 
     public TrackerGridControl()
     {
@@ -614,11 +617,19 @@ public sealed class TrackerGridControl : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
 
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (ctrl && e.Key == Key.K)
+        {
+            CommandPaletteRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
+
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
 
         if (e.Key == Key.F6)
         {
@@ -643,11 +654,13 @@ public sealed class TrackerGridControl : Control
             if (e.Key == Key.X) { CutRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.V) { PasteRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.I) { InterpolateFxRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.H) { FindReplaceRequested?.Invoke(); e.Handled = true; return; }
             return;
         }
 
         if (alt)
         {
+            if (e.Key == Key.Space) { RowAuditionRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.Up) { TransposeRequested?.Invoke(shift ? 12 : 1); e.Handled = true; return; }
             if (e.Key == Key.Down) { TransposeRequested?.Invoke(shift ? -12 : -1); e.Handled = true; return; }
             return;
