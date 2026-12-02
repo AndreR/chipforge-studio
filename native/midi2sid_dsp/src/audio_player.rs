@@ -879,23 +879,28 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
 
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(buf.len());
     // 4x stride gives a ~11.6 ms window for 128 display points @ 44.1 kHz (~0.8 cycles at 65 Hz,
-    // ~5 cycles at 440 Hz), ideal for showing both low bass waves and noise->triangle transients.
+    // ~5 cycles at 440 Hz), centered on the nearest rising zero-crossing to `pos` so pitch changes
+    // stay visually locked to the center of the scope (matching the MP4 video generator).
     const STRIDE: usize = 4;
-    let window_frames = out_scope.len() * STRIDE;
-    let search_half = (window_frames / 2).min(512);
-    let base_start = pos.saturating_sub(window_frames / 2);
-    let trig_lo = base_start.saturating_sub(search_half);
-    let trig_hi = (base_start + search_half).min(buf.len().saturating_sub(2));
-
-    let mut start = base_start;
-    if trig_hi > trig_lo + 1 {
-        for f in trig_lo..trig_hi {
-            if buf[f] <= 0 && buf[f + 1] > 0 {
-                start = f;
+    let half_win = (out_scope.len() * STRIDE) / 2;
+    let search_half = half_win.min(512);
+    let mut center = pos;
+    let max_idx = buf.len().saturating_sub(2);
+    for d in 0..=search_half {
+        if pos >= d {
+            let f = pos - d;
+            if f < max_idx && buf[f] <= 0 && buf[f + 1] > 0 {
+                center = f;
                 break;
             }
         }
+        let f2 = pos + d;
+        if d > 0 && f2 < max_idx && buf[f2] <= 0 && buf[f2 + 1] > 0 {
+            center = f2;
+            break;
+        }
     }
+    let start = center.saturating_sub(half_win);
 
     const INV_I16: f32 = 1.0 / 32767.0;
     for (i, dst) in out_scope.iter_mut().enumerate() {
@@ -915,9 +920,30 @@ fn fill_scope_and_fft_from_mono(mono: &[f32], sr: u32, out_scope: &mut [f32], ou
     }
     let scope_len = out_scope.len();
     if scope_len > 0 {
-        let start = mono.len().saturating_sub(scope_len);
+        const STRIDE: usize = 4;
+        let win = scope_len * STRIDE;
+        let half_win = win / 2;
+        let anchor = mono.len().saturating_sub(half_win + 1);
+        let search_half = half_win.min(512);
+        let mut center = anchor;
+        let max_idx = mono.len().saturating_sub(2);
+        for d in 0..=search_half {
+            if anchor >= d {
+                let f = anchor - d;
+                if f < max_idx && mono[f] <= 0.0 && mono[f + 1] > 0.0 {
+                    center = f;
+                    break;
+                }
+            }
+            let f2 = anchor + d;
+            if d > 0 && f2 < max_idx && mono[f2] <= 0.0 && mono[f2 + 1] > 0.0 {
+                center = f2;
+                break;
+            }
+        }
+        let start = center.saturating_sub(half_win);
         for (i, dst) in out_scope.iter_mut().enumerate() {
-            if let Some(&v) = mono.get(start + i) {
+            if let Some(&v) = mono.get(start + i * STRIDE) {
                 *dst = v.clamp(-1.0, 1.0);
             }
         }
@@ -1006,14 +1032,36 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
     let pos = frame_pos.min(total);
     let scope_len = out_scope.len();
     if scope_len > 0 {
-        let start = pos.saturating_sub(scope_len / 2);
+        const STRIDE: usize = 4;
+        let half_win = (scope_len * STRIDE) / 2;
+        let search_half = half_win.min(512);
+        let sample_mono = |f: usize| -> f32 {
+            let idx = f * 2;
+            let l = samples.get(idx).copied().unwrap_or(0.0);
+            let r = samples.get(idx + 1).copied().unwrap_or(l);
+            0.5 * (l + r)
+        };
+        let mut center = pos;
+        let max_idx = total.saturating_sub(2);
+        for d in 0..=search_half {
+            if pos >= d {
+                let f = pos - d;
+                if f < max_idx && sample_mono(f) <= 0.0 && sample_mono(f + 1) > 0.0 {
+                    center = f;
+                    break;
+                }
+            }
+            let f2 = pos + d;
+            if d > 0 && f2 < max_idx && sample_mono(f2) <= 0.0 && sample_mono(f2 + 1) > 0.0 {
+                center = f2;
+                break;
+            }
+        }
+        let start = center.saturating_sub(half_win);
         for (i, dst) in out_scope.iter_mut().enumerate() {
-            let f = start + i;
+            let f = start + i * STRIDE;
             if f < total {
-                let idx = f * 2;
-                let l = samples.get(idx).copied().unwrap_or(0.0);
-                let r = samples.get(idx + 1).copied().unwrap_or(l);
-                *dst = (0.5 * (l + r)).clamp(-1.0, 1.0);
+                *dst = sample_mono(f).clamp(-1.0, 1.0);
             }
         }
     }
