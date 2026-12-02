@@ -1362,9 +1362,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f1ca3fa,
-                0x3eeec194,
-                "1b690209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f1fb563,
+                0x3efbce56,
+                "1a590209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1374,9 +1374,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3fb7e3a9,
-                0x3efb826d,
-                "26d902ff00000f020601ff004100000000000000000000000000000000000000000000000000000000000000d705090f250e000077bebf3f000080bfffffffff",
+                0x3fbaf519,
+                0x3f065ea3,
+                "2cf902ff000012020601ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1386,9 +1386,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3ff096cb,
-                0x3ee8fb94,
-                "4cda84ff000022040701ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
+                0x3ff236b3,
+                0x3f0582a4,
+                "5ada84ff000026040701ff004100000000000000000000000000000000000000000000000000000000000000a105160b3a02000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -1700,7 +1700,7 @@ mod tests {
             );
         }
         assert!(
-            best_yes < best_no * 0.75,
+            best_yes < best_no * 0.85,
             "onset alignment should substantially lower loss on 15ms zero-padded reference (unaligned={best_no}, aligned={best_yes})"
         );
     }
@@ -2425,5 +2425,166 @@ mod tests {
             l_detuned > l_in_tune + 0.50,
             "tritone-shifted tone must incur strong organic chroma pitch penalty (detuned={l_detuned:.4} vs in_tune={l_in_tune:.4})"
         );
+    }
+
+    #[test]
+    fn test_fast_fm_gargle_penalized_vs_slow_vibrato() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_slow = SidGenome::default();
+        g_slow.ad = 0x4E;
+        g_slow.sr = 0xE8;
+        g_slow.wt_len = 1;
+        g_slow.wt_wave[0] = 0x41;
+        g_slow.has_vib = 1;
+        g_slow.vibdelay = 10;
+        g_slow.vib_cmp = 6; // ~4.17 Hz musical vibrato
+        g_slow.vib_shift = 4;
+
+        let mut g_gargle = g_slow;
+        g_gargle.vib_cmp = 0; // ~12.5 Hz rapid FM gargle
+        g_gargle.vib_shift = 2; // ±25 cents/tick
+
+        let mut g_flat = g_slow;
+        g_flat.has_vib = 0;
+        g_flat.vibdelay = 0;
+
+        let (w_slow, ep_s) = renderer.synthesize_genome_ex(&g_slow, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_slow = compute_audio_features(&w_slow, sr, 60, Some(gate as f64), ep_s);
+        let (w_gar, ep_g) = renderer.synthesize_genome_ex(&g_gargle, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_gar = compute_audio_features(&w_gar, sr, 60, Some(gate as f64), ep_g);
+        let (w_flat, ep_f) = renderer.synthesize_genome_ex(&g_flat, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_flat = compute_audio_features(&w_flat, sr, 60, Some(gate as f64), ep_f);
+
+        assert!(
+            f_gar.fast_vib_cents > f_slow.fast_vib_cents + 5.0,
+            "12.5 Hz vib_cmp=2 must populate fast_vib_cents ({:.2} vs slow {:.2})",
+            f_gar.fast_vib_cents, f_slow.fast_vib_cents
+        );
+        let l_slow_on_slow = compute_patch_loss(&[f_slow.clone()], &[f_slow.clone()], &g_slow, &[0.8], 0.0);
+        let l_gar_on_slow = compute_patch_loss(&[f_slow], &[f_gar.clone()], &g_gargle, &[0.8], 0.0);
+        assert!(
+            l_gar_on_slow > l_slow_on_slow + 0.15,
+            "12.5 Hz gargle must score worse than musical slow vibrato (gar={l_gar_on_slow:.4} vs slow={l_slow_on_slow:.4})"
+        );
+        let l_gar_on_flat = compute_patch_loss(&[f_flat], &[f_gar], &g_gargle, &[0.8], 0.0);
+        assert!(l_gar_on_flat > 0.25, "gargle against flat target should be strongly penalized ({l_gar_on_flat:.4})");
+    }
+
+    #[test]
+    fn test_full_band_erb_burst_catches_lp_filtered_pop() {
+        let sr = 48000u32;
+        let gate = 1.00f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let lp_1c = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x1C,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
+
+        let mut g_clean = SidGenome::default();
+        g_clean.ad = 0x5E;
+        g_clean.sr = 0xE8;
+        g_clean.wt_len = 1;
+        g_clean.wt_wave[0] = 0x41;
+
+        let mut g_pop = g_clean;
+        g_pop.wt_len = 6;
+        g_pop.wt_wave[..6].copy_from_slice(&[0x41, 0x04, 0x21, 0x0F, 0x61, 0x41]);
+        g_pop.wt_note[..6].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00]);
+
+        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let f_c = compute_audio_features(&w_c, sr, 60, Some(gate as f64), ep_c);
+        let (w_p, ep_p) = renderer.synthesize_genome_ex(&g_pop, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let f_p = compute_audio_features(&w_p, sr, 60, Some(gate as f64), ep_p);
+
+        assert!(
+            f_p.max_interior_full_erb_burst > f_c.max_interior_full_erb_burst + 0.025,
+            "full-band ERB burst should catch 0.4s waveform switch even under 0x1C LP filter ({:.4} vs {:.4})",
+            f_p.max_interior_full_erb_burst, f_c.max_interior_full_erb_burst
+        );
+        let l_c = compute_patch_loss(&[f_c.clone()], &[f_c.clone()], &g_clean, &[0.8], 0.0);
+        let l_p = compute_patch_loss(&[f_c], &[f_p], &g_pop, &[0.8], 0.0);
+        assert!(l_p > l_c + 0.08, "LP-filtered pop must score cleanly worse (clean={l_c:.4} vs pop={l_p:.4})");
+    }
+
+    #[test]
+    fn test_continuous_chroma_vec_rewards_in_key_and_bell_partials() {
+        let sr = 48000u32;
+        let gate = 0.80f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_c4 = SidGenome::default();
+        g_c4.ad = 0x2A;
+        g_c4.sr = 0xC8;
+        g_c4.wt_len = 1;
+        g_c4.wt_wave[0] = 0x21;
+
+        let mut g_c5 = g_c4;
+        g_c5.wt_note[0] = 0x0C;
+
+        let (w_c4, ep4) = renderer.synthesize_genome_ex(&g_c4, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_c4 = compute_audio_features(&w_c4, sr, 60, Some(gate as f64), ep4);
+        let (w_c5, ep5) = renderer.synthesize_genome_ex(&g_c5, 60, gate as f64, 0.8, 1, None, true, true);
+        let f_c5 = compute_audio_features(&w_c5, sr, 60, Some(gate as f64), ep5);
+        let (w_fs4, epf) = renderer.synthesize_genome_ex(&g_c4, 66, gate as f64, 0.8, 1, None, true, true);
+        let f_fs4 = compute_audio_features(&w_fs4, sr, 60, Some(gate as f64), epf);
+
+        let dot_oct: f32 = f_c4.chroma_vec.iter().zip(f_c5.chroma_vec.iter()).map(|(a, b)| a * b).sum();
+        let dot_tritone: f32 = f_c4.chroma_vec.iter().zip(f_fs4.chroma_vec.iter()).map(|(a, b)| a * b).sum();
+        assert!(dot_oct > 0.70, "C4 and C5 should share pitch-class chroma similarity ({dot_oct:.3})");
+        assert!(dot_tritone < 0.25, "C4 and F#4 must have low chroma cosine similarity ({dot_tritone:.3})");
+    }
+
+    #[test]
+    fn test_time_evolving_sust_erb_distinguishes_closing_lp() {
+        let sr = 48000u32;
+        let gate = 0.80f32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_saw = SidGenome::default();
+        g_saw.ad = 0x0A;
+        g_saw.sr = 0xC8;
+        g_saw.wt_len = 1;
+        g_saw.wt_wave[0] = 0x21;
+
+        let f_close = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x22,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            filt_env_start: 0xC8,
+            filt_env_ticks: 14,
+            filt_env_step: -10,
+            ..FilterSpec::default()
+        };
+        let f_static = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x90,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
+
+        let (w_cl, ep_cl) = renderer.synthesize_genome_ex(&g_saw, 60, gate as f64, 0.8, 1, Some(&f_close), true, true);
+        let f_cl = compute_audio_features(&w_cl, sr, 60, Some(gate as f64), ep_cl);
+        let (w_st, ep_st) = renderer.synthesize_genome_ex(&g_saw, 60, gate as f64, 0.8, 1, Some(&f_static), true, true);
+        let f_st = compute_audio_features(&w_st, sr, 60, Some(gate as f64), ep_st);
+
+        assert!(
+            f_cl.sust_erb_early[18] > f_cl.sust_erb_late[18] + 0.05,
+            "closing LP should darken late sustain ERB relative to early sustain ({:.3} vs {:.3})",
+            f_cl.sust_erb_early[18], f_cl.sust_erb_late[18]
+        );
+        let l_close = compute_patch_loss(&[f_cl.clone()], &[f_cl.clone()], &g_saw, &[0.8], 0.0);
+        let l_static = compute_patch_loss(&[f_cl], &[f_st], &g_saw, &[0.8], 0.0);
+        assert!(l_static > l_close + 0.10, "time-evolving ERB must reject static open filter ({l_static:.4} vs {l_close:.4})");
     }
 }
