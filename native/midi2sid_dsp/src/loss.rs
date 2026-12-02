@@ -1170,17 +1170,20 @@ pub fn compute_audio_features(
                     if fc >= nyq_hz || fc < 30.0 {
                         return 0.0;
                     }
-                    let bw = (fc * 0.045).max(df_hz * 1.4);
+                    let bw = (fc * 0.035).max(df_hz * 0.65);
                     let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
                     let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
-                    let mut s = 0.0f32;
+                    let mut pk = 0.0f32;
                     for b in b0..=b1 {
-                        s += mean_pow[b];
+                        if mean_pow[b] > pk {
+                            pk = mean_pow[b];
+                        }
                     }
-                    s
+                    pk
                 };
-                // Search -12..=+26 semitones around target pitch in 0.25-semitone steps
-                for q in -48i32..=104i32 {
+                // Search -5..=+26 semitones around target pitch in 0.25-semitone steps
+                // (sub-harmonic candidates below -5 st cause wide-FFT false matches on low notes).
+                for q in -20i32..=104i32 {
                     let st = (q as f64) * 0.25;
                     let fc = f0 * 2.0f64.powf(st / 12.0);
                     if fc < 45.0 || fc * 2.0 >= nyq_hz {
@@ -1190,8 +1193,8 @@ pub fn compute_audio_features(
                     let h2 = comb_band(2.0 * fc);
                     let h3 = comb_band(3.0 * fc);
                     let h4 = comb_band(4.0 * fc);
-                    // Mild octave-0 bias prevents 2*f0 from beating f0 when f0 has fundamental energy
-                    let base_w = if st.abs() <= 0.75 { 1.05 } else { 1.0 };
+                    // Mild target-pitch bias prevents upper overtones from overriding true f0
+                    let base_w = if st.abs() <= 0.50 { 1.15 } else { 1.0 };
                     let score = base_w * (h1 + 0.70 * h2 + 0.50 * h3 + 0.35 * h4) / tot_p;
                     if score > best_score {
                         best_score = score;
@@ -1199,7 +1202,7 @@ pub fn compute_audio_features(
                     }
                 }
                 tonal_pitch_st = best_st;
-                tonal_strength = (best_score / 1.4).clamp(0.0, 1.0);
+                tonal_strength = best_score.clamp(0.0, 1.0);
             }
         }
     }
@@ -1601,12 +1604,10 @@ pub fn compute_patch_loss(
             0.0
         };
 
-        let acoustic_pitch_loss = if ref_f.tonal_strength >= 0.30 {
-            let diff = ((cand_f.tonal_pitch_st - ref_f.tonal_pitch_st) as f64).rem_euclid(12.0);
-            let chroma_dist = diff.min(12.0 - diff);
-            let chroma_ex = (chroma_dist - 0.65).max(0.0);
-            let oct_ex = (((cand_f.tonal_pitch_st - ref_f.tonal_pitch_st).abs() as f64) - 1.0).max(0.0);
-            (ref_f.tonal_strength as f64) * (0.28 * chroma_ex * chroma_ex + 0.04 * oct_ex * oct_ex)
+        let acoustic_pitch_loss = if ref_f.tonal_strength >= 0.20 && cand_f.tonal_strength >= 0.30 {
+            let cand_chroma = (cand_f.tonal_pitch_st as f64).rem_euclid(12.0);
+            let cand_chroma_dist = cand_chroma.min(12.0 - cand_chroma);
+            ((cand_chroma_dist - 0.65).max(0.0) * 0.45).min(2.5)
         } else {
             0.0
         };
