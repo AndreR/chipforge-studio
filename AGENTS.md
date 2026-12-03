@@ -32,3 +32,10 @@
 ## Multi-Agent Git Hygiene
 - Multiple agents may concurrently edit `native/midi2sid_dsp/`, `tools/Midi2Sid.Tools/`, or `tests/`.
 - Always check `git status -s` before committing and stage **only** the exact files modified by your task. Never stage, modify, or revert unrelated files.
+
+## DSP, CUDA & SidFont Invariants
+- **Zero-Guardrail Optimization:** Every loss metric, spectral/temporal guard, and search heuristic in `native/midi2sid_dsp/` MUST be 100% universal, continuous, and physically grounded. Never add instrument-specific `if` hacks or arbitrary clamps.
+- **1:1 CPU/GPU Parity:** Any change to `AudioFeatures`, `FeatureMasks`, or `compute_patch_loss` in `native/midi2sid_dsp/src/loss.rs` MUST be mirrored 1:1 in `cuda/resid_fp_loss.cu`, `cuda/resid_fp_types.h`, and `src/cuda_backend.rs`, verified with **0 register spills** (`build_cuda.ps1`) and `test_stage2b_gpu_features_and_loss_parity` (`pearson_r >= 0.9999`, `max_loss_diff < 1e-3`).
+- **Full-Audible-Span Guard Coverage:** Never cap perceptual guards (pitch/vibrato, spectral jumps, envelope clicks/steps, AM flutter) at `gate_f` / `gate_s` or disable them on `short` (`0.18s`) notes; always evaluate across all audible frames (`norm_rms >= 0.04`) through the release tail and up to `10.5 kHz`.
+- **Local Native DLL Build & Sync:** Locally build ONLY the `native` Rust DLL (`+stable-x86_64-pc-windows-msvc` + ScopeCppSDK `vc15`, `RUSTFLAGS="-C target-cpu=native -C target-feature=+crt-static"` — portable SIMD tiers are built by CI). Sync the built DLL to `native/midi2sid_dsp/target/native/release/midi2sid_dsp.dll`, `bin_dev/`, and `tools/Midi2Sid.Tools/bin/Release/net10.0/`. Avoid `MSB3027` locks by checking no `Midi2Sid.Tools.exe` is running (or build check outputs to `-o <scratch>`).
+- **SidFont Source Hygiene & Approval Gates:** Always check `manifest.json -> source_sf2` before merging `.sidfont` packs (never merge `FluidR3_GM.sf2` test outputs into `MuseScore_General.sf2` packs). Never launch multi-hour full-bank builds or push `main` to `origin/main` without explicit user approval.
