@@ -5,7 +5,9 @@ namespace Midi2Sid.Core.SidFont;
 public sealed record SidFontResolvedCell(
     SidFontEntry Entry,
     SidFontCell Cell,
-    SidFontFile SourcePack);
+    SidFontFile SourcePack,
+    bool IsExactMatch = false,
+    SidFontCellAlias? ResolvedAlias = null);
 
 public sealed record SidFontTierSelection(
     SidFontTier Tier,
@@ -127,8 +129,10 @@ public sealed class SidFontStack
         if (!_byGmProgram.TryGetValue(prog, out var hit))
             return null;
 
-        var cell = SelectBestCell(hit.Entry.Cells, reg, dur, vel, art);
-        return cell is null ? null : new SidFontResolvedCell(hit.Entry, cell, hit.Pack);
+        var resolved = ResolveCell(hit.Entry, reg, dur, vel, art);
+        return resolved is null
+            ? null
+            : new SidFontResolvedCell(hit.Entry, resolved.Value.Cell, hit.Pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
     }
 
     public SidFontResolvedCell? ResolveGmPercussion(
@@ -139,8 +143,104 @@ public sealed class SidFontStack
         if (!_byGmPercNote.TryGetValue(note, out var hit))
             return null;
 
-        var cell = SelectBestCell(hit.Entry.Cells, "any", "short", vel, art);
-        return cell is null ? null : new SidFontResolvedCell(hit.Entry, cell, hit.Pack);
+        var resolved = ResolveCell(hit.Entry, "any", "short", vel, art);
+        return resolved is null
+            ? null
+            : new SidFontResolvedCell(hit.Entry, resolved.Value.Cell, hit.Pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
+    }
+
+    public static (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? ResolveCell(
+        SidFontEntry entry,
+        string targetReg,
+        string targetDur,
+        string targetVel = "mid",
+        string targetArt = "retrigger")
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Cells.Count == 0)
+            return null;
+
+        string reg = string.IsNullOrWhiteSpace(targetReg) ? "mid" : targetReg.Trim().ToLowerInvariant();
+        string dur = string.IsNullOrWhiteSpace(targetDur) ? "any" : targetDur.Trim().ToLowerInvariant();
+        string vel = string.IsNullOrWhiteSpace(targetVel) ? "mid" : targetVel.Trim().ToLowerInvariant();
+        string art = string.IsNullOrWhiteSpace(targetArt) ? "retrigger" : targetArt.Trim().ToLowerInvariant();
+
+        // 1. Exact cell match
+        SidFontCell? exact = FindExactCell(entry.Cells, reg, dur, vel, art);
+        if (exact is not null)
+            return (exact, true, null);
+
+        // 2. Explicit alias lookup (up to 4 hops with cycle detection)
+        if (entry.Aliases is { Count: > 0 })
+        {
+            string currentKey = SidFontCellKey.Format(reg, dur, vel, art);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
+            SidFontCellAlias? firstAlias = null;
+
+            for (int hop = 0; hop < 4; hop++)
+            {
+                if (!TryGetAliasIgnoreCase(entry.Aliases, currentKey, out var alias) || alias is null)
+                    break;
+
+                firstAlias ??= alias;
+                if (!SidFontCellKey.TryParse(alias.Target, out string tReg, out string tDur, out string tVel, out string tArt))
+                    break;
+
+                SidFontCell? targetCell = FindExactCell(entry.Cells, tReg, tDur, tVel, tArt);
+                if (targetCell is not null)
+                    return (targetCell, false, firstAlias);
+
+                string nextKey = SidFontCellKey.Format(tReg, tDur, tVel, tArt);
+                if (!visited.Add(nextKey))
+                    break; // Cycle guard
+
+                currentKey = nextKey;
+            }
+        }
+
+        // 3. Heuristic fallback
+        SidFontCell? fallback = SelectBestCell(entry.Cells, reg, dur, vel, art);
+        return fallback is null ? null : (fallback, false, null);
+    }
+
+    private static SidFontCell? FindExactCell(
+        IReadOnlyList<SidFontCell> cells,
+        string reg,
+        string dur,
+        string vel,
+        string art)
+    {
+        for (int i = 0; i < cells.Count; i++)
+        {
+            var c = cells[i];
+            if (string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.Articulation, art, StringComparison.OrdinalIgnoreCase))
+            {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static bool TryGetAliasIgnoreCase(
+        IReadOnlyDictionary<string, SidFontCellAlias> aliases,
+        string key,
+        out SidFontCellAlias? alias)
+    {
+        if (aliases.TryGetValue(key, out alias))
+            return true;
+        foreach (var kv in aliases)
+        {
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                alias = kv.Value;
+                return true;
+            }
+        }
+        alias = null;
+        return false;
     }
 
     public IReadOnlyList<SidFontEntry> GetAllEntries() =>

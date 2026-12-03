@@ -329,6 +329,53 @@ public static class SidFontVisuals
         return result;
     }
 
+    /// <summary>
+    /// Computes the relative makeup gain in dB (<c>20 * log10(sf2Rms / sidRms)</c>, clamped to <c>[-24, +24]</c>
+    /// and rounded to 1 decimal place) over active samples (<c>|x| &gt; 1e-4</c>).
+    /// Positive values indicate the SID render is quieter than the SF2 reference and needs +dB makeup gain.
+    /// </summary>
+    public static float ComputeGainDb(ReadOnlySpan<float> sf2Wav, ReadOnlySpan<float> sidWav)
+    {
+        float sf2Rms = ComputeActiveRms(sf2Wav);
+        float sidRms = ComputeActiveRms(sidWav);
+        if (sf2Rms < 1e-6f || sidRms < 1e-6f)
+            return 0f;
+
+        double db = 20.0 * Math.Log10(sf2Rms / sidRms);
+        if (!double.IsFinite(db))
+            return 0f;
+
+        double clamped = Math.Clamp(db, -24.0, 24.0);
+        return (float)Math.Round(clamped, 1, MidpointRounding.AwayFromZero);
+    }
+
+    public static float ComputeActiveRms(ReadOnlySpan<float> wav)
+    {
+        if (wav.IsEmpty)
+            return 0f;
+
+        double activeSumSq = 0.0;
+        int activeCount = 0;
+        double fullSumSq = 0.0;
+
+        for (int i = 0; i < wav.Length; i++)
+        {
+            double v = wav[i];
+            double sq = v * v;
+            fullSumSq += sq;
+            if (Math.Abs(v) > 1e-4f)
+            {
+                activeSumSq += sq;
+                activeCount++;
+            }
+        }
+
+        if (activeCount >= 16)
+            return (float)Math.Sqrt(activeSumSq / activeCount);
+
+        return (float)Math.Sqrt(fullSumSq / wav.Length);
+    }
+
     private static void ReadExact(Stream stream, Span<byte> dest, string context)
     {
         int total = 0;

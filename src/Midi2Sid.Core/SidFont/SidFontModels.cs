@@ -54,6 +54,92 @@ public static class SidFontTierKinds
 }
 
 /// <summary>
+/// Deterministic SplitMix64 seeding helpers so successive <c>--improve</c> passes explore disjoint search trajectories.
+/// </summary>
+public static class SidFontSeedHelper
+{
+    public const ulong GoldenRatioStep = 0x9E37_79B9_7F4A_7C15UL;
+
+    public static ulong SplitMix64(ulong x)
+    {
+        x += 0x9E37_79B9_7F4A_7C15UL;
+        x = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
+        x = (x ^ (x >> 27)) * 0x94D0_49BB_1331_11EBUL;
+        return x ^ (x >> 31);
+    }
+
+    public static ulong ComputeSeedForRestartPass(ulong baseSeed, int prevRestarts) =>
+        SplitMix64(baseSeed ^ ((ulong)Math.Max(0, prevRestarts) * GoldenRatioStep));
+}
+
+/// <summary>
+/// Standard SidFont cell duration specifications (<c>short</c>, <c>long</c>, <c>sustained</c>) and sustain-ratio check.
+/// </summary>
+public static class SidFontDurationSpecs
+{
+    public const float SustainedMinRatio = 0.25f;
+
+    public static readonly IReadOnlyDictionary<string, (int Order, float GateSec)> Specs =
+        new Dictionary<string, (int Order, float GateSec)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["short"] = (0, 0.18f),
+            ["long"] = (1, 1.00f),
+            ["sustained"] = (2, 2.40f),
+        };
+
+    public static string[] Parse(string raw)
+    {
+        var list = new List<string>();
+        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string norm = part.ToLowerInvariant();
+            if (!Specs.ContainsKey(norm))
+                throw new ArgumentException($"Invalid value '{part}' in --durs. Allowed: {string.Join(", ", Specs.Keys)}");
+            if (!list.Contains(norm))
+                list.Add(norm);
+        }
+        if (list.Count == 0)
+            throw new ArgumentException("--durs must not be empty.");
+        return [.. list];
+    }
+
+    /// <summary>
+    /// Computes the ratio between late RMS (<c>0.85..1.05s</c>) and early peak (<c>0..0.30s</c>)
+    /// on a 1.0s probe WAV to detect whether an instrument sustains strongly enough for a 2.40s tier.
+    /// </summary>
+    public static float ComputeSustainRatio(ReadOnlySpan<float> probe1sWav, int sampleRate)
+    {
+        if (probe1sWav.IsEmpty || sampleRate <= 0)
+            return 0f;
+
+        int earlyEnd = Math.Min(probe1sWav.Length, (int)Math.Round(0.30 * sampleRate));
+        float earlyPeak = 0f;
+        for (int i = 0; i < earlyEnd; i++)
+        {
+            float a = Math.Abs(probe1sWav[i]);
+            if (a > earlyPeak)
+                earlyPeak = a;
+        }
+        if (earlyPeak <= 1e-6f)
+            return 0f;
+
+        int lateStart = Math.Clamp((int)Math.Round(0.85 * sampleRate), 0, probe1sWav.Length);
+        int lateEnd = Math.Clamp((int)Math.Round(1.05 * sampleRate), lateStart, probe1sWav.Length);
+        if (lateEnd <= lateStart)
+            return 0f;
+
+        double sumSq = 0.0;
+        for (int i = lateStart; i < lateEnd; i++)
+        {
+            double v = probe1sWav[i];
+            sumSq += v * v;
+        }
+        float lateRms = (float)Math.Sqrt(sumSq / (lateEnd - lateStart));
+        return lateRms / earlyPeak;
+    }
+}
+
+/// <summary>
 /// Standard General MIDI Level 1 categories, melodic names (0..127), and percussion names (35..81).
 /// </summary>
 public static class SidFontCategories
@@ -254,6 +340,51 @@ public sealed record SidFontBank
     public List<SidFontEntry> Entries { get; init; } = [];
 }
 
+public sealed record SidFontCellAlias
+{
+    [JsonPropertyName("target")]
+    public string Target { get; init; } = "";
+
+    [JsonPropertyName("reason")]
+    public string Reason { get; init; } = "";
+}
+
+public static class SidFontCellKey
+{
+    public static string Format(
+        string register,
+        string duration,
+        string velocityBand = "mid",
+        string articulation = "retrigger")
+    {
+        string r = string.IsNullOrWhiteSpace(register) ? "mid" : register.Trim().ToLowerInvariant();
+        string d = string.IsNullOrWhiteSpace(duration) ? "any" : duration.Trim().ToLowerInvariant();
+        string v = string.IsNullOrWhiteSpace(velocityBand) ? "mid" : velocityBand.Trim().ToLowerInvariant();
+        string a = string.IsNullOrWhiteSpace(articulation) ? "retrigger" : articulation.Trim().ToLowerInvariant();
+        return $"{r}/{d}/{v}/{a}";
+    }
+
+    public static bool TryParse(
+        string key,
+        out string register,
+        out string duration,
+        out string velocityBand,
+        out string articulation)
+    {
+        register = duration = velocityBand = articulation = "";
+        if (string.IsNullOrWhiteSpace(key))
+            return false;
+        string[] parts = key.Split('/');
+        if (parts.Length != 4)
+            return false;
+        register = parts[0].Trim().ToLowerInvariant();
+        duration = parts[1].Trim().ToLowerInvariant();
+        velocityBand = parts[2].Trim().ToLowerInvariant();
+        articulation = parts[3].Trim().ToLowerInvariant();
+        return register.Length > 0 && duration.Length > 0 && velocityBand.Length > 0 && articulation.Length > 0;
+    }
+}
+
 public sealed record SidFontEntry
 {
     public string Id { get; init; } = "";
@@ -267,6 +398,10 @@ public sealed record SidFontEntry
     public string? PreviewPattern { get; init; }
     public List<string>? SimilarIds { get; init; }
     public List<SidFontCell> Cells { get; init; } = [];
+
+    [JsonPropertyName("aliases")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, SidFontCellAlias>? Aliases { get; init; }
 }
 
 public sealed record SidFontCell
@@ -277,6 +412,7 @@ public sealed record SidFontCell
     public string Articulation { get; init; } = "retrigger";
     public float LoudnessDb { get; init; }
     public int? VisualId { get; init; }
+    public int TotalRestarts { get; init; }
     public List<SidFontTier> Tiers { get; init; } = [];
 }
 

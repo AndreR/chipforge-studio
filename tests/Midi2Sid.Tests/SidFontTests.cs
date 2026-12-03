@@ -835,6 +835,240 @@ public sealed class SidFontTests : IDisposable
         Assert.True(sinkSnapshots.Count >= 16);
     }
 
+    [Fact]
+    public void TotalRestarts_ArchiveRoundtripAndSplitMix64SeedUniqueness_Works()
+    {
+        // 1. SplitMix64 seed offset uniqueness & determinism across 64 restart passes
+        ulong baseSeed = 1364UL;
+        var seen = new HashSet<ulong>();
+        for (int prevRestarts = 0; prevRestarts < 64; prevRestarts++)
+        {
+            ulong s1 = SidFontSeedHelper.ComputeSeedForRestartPass(baseSeed, prevRestarts);
+            ulong s2 = SidFontSeedHelper.ComputeSeedForRestartPass(baseSeed, prevRestarts);
+            Assert.Equal(s1, s2);
+            Assert.True(seen.Add(s1), $"Duplicate SplitMix64 seed at prevRestarts={prevRestarts}");
+        }
+        Assert.NotEqual(
+            SidFontSeedHelper.ComputeSeedForRestartPass(baseSeed, 1),
+            SidFontSeedHelper.ComputeSeedForRestartPass(baseSeed + 1, 1));
+
+        // 2. TotalRestarts roundtrips through JSON + .sidfont archive
+        var g = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var cell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "long",
+            TotalRestarts = 12,
+            Tiers =
+            [
+                new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    Loss = 0.25f,
+                    Layers = [SidFontLayer.FromNative(in g, default)],
+                }
+            ],
+        };
+
+        string json = JsonSerializer.Serialize(cell, SidFontJson.Options);
+        Assert.Contains("\"total_restarts\": 12", json);
+
+        var font = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "restarts_test", Name = "Restarts Test" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:040",
+                        Name = "Violin",
+                        Category = SidFontCategories.ForGmProgram(40),
+                        GmProgram = 40,
+                        Cells = [cell],
+                    }
+                ],
+            },
+        };
+
+        string path = Path.Combine(_tempDir, "restarts.sidfont");
+        SidFontArchive.Save(path, font);
+        SidFontFile loaded = SidFontArchive.Load(path);
+        Assert.Equal(12, loaded.Bank.Entries[0].Cells[0].TotalRestarts);
+    }
+
+    [Fact]
+    public void SustainedDurationSpec_ParsingAndSustainRatio_Works()
+    {
+        string[] parsed = SidFontDurationSpecs.Parse("short,long,sustained");
+        Assert.Equal(["short", "long", "sustained"], parsed);
+        Assert.Equal((2, 2.40f), SidFontDurationSpecs.Specs["sustained"]);
+        Assert.Throws<ArgumentException>(() => SidFontDurationSpecs.Parse("short,invalid"));
+
+        const int sr = 22050;
+        int len = (int)(1.25 * sr);
+
+        // Decaying percussive probe -> sustainRatio < 0.25 -> auto-skip
+        var decaying = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            double t = (double)i / sr;
+            decaying[i] = (float)(0.85 * Math.Exp(-t * 10.0) * Math.Sin(2.0 * Math.PI * 220.0 * t));
+        }
+        float decayRatio = SidFontDurationSpecs.ComputeSustainRatio(decaying, sr);
+        Assert.True(decayRatio < SidFontDurationSpecs.SustainedMinRatio, $"Expected decaying ratio < 0.25, got {decayRatio}");
+
+        // Sustained organ/string probe -> sustainRatio >= 0.25 -> keep
+        var sustained = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            double t = (double)i / sr;
+            double gate = t <= 1.00 ? 1.0 : Math.Exp(-(t - 1.00) * 12.0);
+            sustained[i] = (float)(0.85 * gate * Math.Sin(2.0 * Math.PI * 220.0 * t));
+        }
+        float sustainRatio = SidFontDurationSpecs.ComputeSustainRatio(sustained, sr);
+        Assert.True(sustainRatio >= SidFontDurationSpecs.SustainedMinRatio, $"Expected sustained ratio >= 0.25, got {sustainRatio}");
+    }
+
+    [Fact]
+    public void ComputeGainDb_MeasuresMakeupGainClampsAndHandlesSilence()
+    {
+        var sf2 = new float[2048];
+        var sidEqual = new float[2048];
+        var sidHalf = new float[2048];
+        var sidDouble = new float[2048];
+        var sidTiny = new float[2048];
+        var sidHuge = new float[2048];
+
+        for (int i = 0; i < sf2.Length; i++)
+        {
+            double s = Math.Sin(2.0 * Math.PI * 440.0 * i / 48000.0);
+            sf2[i] = (float)(0.4 * s);
+            sidEqual[i] = (float)(0.4 * s);
+            sidHalf[i] = (float)(0.2 * s);
+            sidDouble[i] = (float)(0.8 * s);
+            sidTiny[i] = (float)(0.002 * s);
+            sidHuge[i] = (float)(40.0 * s);
+        }
+
+        Assert.Equal(0f, SidFontVisuals.ComputeGainDb(sf2, sidEqual));
+        Assert.InRange(SidFontVisuals.ComputeGainDb(sf2, sidHalf), 5.9f, 6.1f);   // +6.0 dB makeup
+        Assert.InRange(SidFontVisuals.ComputeGainDb(sf2, sidDouble), -6.1f, -5.9f); // -6.0 dB makeup
+        Assert.Equal(24.0f, SidFontVisuals.ComputeGainDb(sf2, sidTiny));            // Clamped +24
+        Assert.Equal(-24.0f, SidFontVisuals.ComputeGainDb(sf2, sidHuge));           // Clamped -24
+        Assert.Equal(0f, SidFontVisuals.ComputeGainDb(new float[256], sidEqual));   // Silent SF2 -> 0
+        Assert.Equal(0f, SidFontVisuals.ComputeGainDb(sf2, new float[256]));        // Silent SID -> 0
+    }
+
+    [Fact]
+    public void CellAliases_ZipRoundtripBackcompatResolveAndCycleSafety_Works()
+    {
+        var g = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var tier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Chips = ["8580"],
+            Loss = 0.28f,
+            Layers = [SidFontLayer.FromNative(in g, default)],
+        };
+
+        var shortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [tier] };
+        var longCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [tier] };
+
+        // 1. Key formatting & parsing
+        string sustKey = SidFontCellKey.Format("MID", "Sustained", "Mid", "Retrigger");
+        string longKey = SidFontCellKey.Format("mid", "long", "mid", "retrigger");
+        string legKey = SidFontCellKey.Format("mid", "long", "mid", "legato");
+        Assert.Equal("mid/sustained/mid/retrigger", sustKey);
+        Assert.True(SidFontCellKey.TryParse(sustKey, out var r, out var d, out var v, out var a));
+        Assert.Equal(("mid", "sustained", "mid", "retrigger"), (r, d, v, a));
+
+        // 2. Entry with explicit aliases (including 2-hop chain and a 2-node cycle) + entry without aliases (null backcompat)
+        var entryWithAliases = new SidFontEntry
+        {
+            Id = "gm:012",
+            Name = "Marimba",
+            Category = SidFontCategories.ForGmProgram(12),
+            GmProgram = 12,
+            Cells = [shortCell, longCell],
+            Aliases = new Dictionary<string, SidFontCellAlias>
+            {
+                [sustKey] = new() { Target = longKey, Reason = "percussive_decay" },
+                [legKey] = new() { Target = longKey, Reason = "legato_identical" },
+                ["mid/sustained/hard/retrigger"] = new() { Target = sustKey, Reason = "velocity_invariant" },
+                ["high/sustained/mid/retrigger"] = new() { Target = "high/sustained/hard/retrigger", Reason = "cycle_a" },
+                ["high/sustained/hard/retrigger"] = new() { Target = "high/sustained/mid/retrigger", Reason = "cycle_b" },
+            },
+        };
+        var legacyEntryNoAliases = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Legacy Piano",
+            Category = SidFontCategories.ForGmProgram(0),
+            GmProgram = 0,
+            Cells = [longCell],
+            Aliases = null,
+        };
+
+        // Backwards compatibility: legacy JSON without "aliases" field deserializes cleanly with Aliases == null
+        string legacyJson = JsonSerializer.Serialize(legacyEntryNoAliases, SidFontJson.Options);
+        Assert.DoesNotContain("\"aliases\"", legacyJson);
+        var legacyRoundtrip = JsonSerializer.Deserialize<SidFontEntry>(legacyJson, SidFontJson.Options);
+        Assert.NotNull(legacyRoundtrip);
+        Assert.Null(legacyRoundtrip!.Aliases);
+
+        // 3. ZIP Save/Load roundtrip preserves Aliases
+        string path = Path.Combine(_tempDir, "aliases.sidfont");
+        SidFontArchive.Save(path, new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "alias_test", Name = "Alias Test" },
+            Bank = new SidFontBank { Entries = [entryWithAliases, legacyEntryNoAliases] },
+        });
+        SidFontFile loaded = SidFontArchive.Load(path);
+        var stack = new SidFontStack([loaded]);
+
+        // Exact match -> IsExactMatch = true, ResolvedAlias = null
+        var exactRes = stack.ResolveGmProgram(12, "mid", "short", "mid", "retrigger");
+        Assert.NotNull(exactRes);
+        Assert.True(exactRes!.IsExactMatch);
+        Assert.Null(exactRes.ResolvedAlias);
+        Assert.Equal("short", exactRes.Cell.Duration);
+
+        // Explicit alias: sustained -> long (percussive_decay)
+        var aliasRes = stack.ResolveGmProgram(12, "mid", "sustained", "mid", "retrigger");
+        Assert.NotNull(aliasRes);
+        Assert.False(aliasRes!.IsExactMatch);
+        Assert.NotNull(aliasRes.ResolvedAlias);
+        Assert.Equal("percussive_decay", aliasRes.ResolvedAlias!.Reason);
+        Assert.Equal(longKey, aliasRes.ResolvedAlias.Target);
+        Assert.Equal("long", aliasRes.Cell.Duration);
+
+        // Multi-hop alias: mid/sustained/hard/retrigger -> mid/sustained/mid/retrigger -> mid/long/mid/retrigger
+        var multiHop = stack.ResolveGmProgram(12, "mid", "sustained", "hard", "retrigger");
+        Assert.NotNull(multiHop);
+        Assert.False(multiHop!.IsExactMatch);
+        Assert.NotNull(multiHop.ResolvedAlias);
+        Assert.Equal("velocity_invariant", multiHop.ResolvedAlias!.Reason);
+        Assert.Equal("long", multiHop.Cell.Duration);
+
+        // Cycle safety: cycle_a <-> cycle_b terminates immediately and falls back to heuristic without hanging
+        var cycleRes = stack.ResolveGmProgram(12, "high", "sustained", "mid", "retrigger");
+        Assert.NotNull(cycleRes);
+        Assert.False(cycleRes!.IsExactMatch);
+        Assert.Null(cycleRes.ResolvedAlias);
+
+        // Heuristic fallback when neither exact cell nor alias exists
+        var heuristicRes = stack.ResolveGmProgram(0, "low", "short", "mid", "retrigger");
+        Assert.NotNull(heuristicRes);
+        Assert.False(heuristicRes!.IsExactMatch);
+        Assert.Null(heuristicRes.ResolvedAlias);
+        Assert.Equal("long", heuristicRes.Cell.Duration);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);
