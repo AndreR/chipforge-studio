@@ -166,8 +166,9 @@ public class NativeDspTests
             Assert.True(dn > 500);
             var sample = new NativeNoteSample { MidiPitch = 36, GateSec = 0.14f, VelocityDyn = 1.0f };
             var seedD = MakeGenome(0x81, ad: 0x06, sr: 0x42);
-            int rcD = NativeDsp.midi2sid_optimize_drum(pDrum, dn, in sample, in seedD, 40, 1364UL, 22050, 0, 1, out var bestD, out float initL, out float bestL);
+            int rcD = NativeDsp.midi2sid_optimize_drum_ex(pDrum, dn, in sample, in seedD, 40, 1364UL, 22050, 0, 1, 0, out var bestD, out var bestDrumFilt, out float initL, out float bestL);
             Assert.Equal(0, rcD);
+            Assert.Equal(0, bestDrumFilt.FiltEnabled);
             Assert.True(bestL <= initL);
             Assert.True(bestD.WtLen >= 1);
         }

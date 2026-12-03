@@ -23,7 +23,7 @@ use autotune::{
     trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
     SearchOptions,
 };
-use drums::{optimize_drum_cross_sid_2v, optimize_drum_patch, optimize_drum_patch_ex, Drum2SidResult};
+use drums::{optimize_drum_cross_sid_2v, optimize_drum_patch_ex, Drum2SidResult};
 use loss::{compute_audio_features, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
@@ -1377,58 +1377,9 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe_vel(
     )
 }
 
-/// Optimizes a single unfiltered SID percussion patch against `ref_wav`.
-/// Returns `0` on success, `-1` on invalid arguments.
-#[no_mangle]
-pub unsafe extern "C" fn midi2sid_optimize_drum(
-    ref_wav: *const f32,
-    ref_len: usize,
-    sample: *const NoteSample,
-    seed_genome: *const SidGenome,
-    iterations: u32,
-    task_seed: u64,
-    sample_rate: u32,
-    is_6581: u8,
-    multispeed: i32,
-    out_best_genome: *mut SidGenome,
-    out_init_loss: *mut f32,
-    out_best_loss: *mut f32,
-) -> i32 {
-    if ref_wav.is_null()
-        || ref_len == 0
-        || sample.is_null()
-        || seed_genome.is_null()
-        || out_best_genome.is_null()
-    {
-        return -1;
-    }
-    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
-    let samp = &*sample;
-    let seed_g = &*seed_genome;
-
-    let (best_g, init_l, best_l) = optimize_drum_patch(
-        wav_slice,
-        samp,
-        seed_g,
-        iterations,
-        task_seed,
-        sample_rate,
-        is_6581 != 0,
-        multispeed,
-    );
-    *out_best_genome = best_g;
-    if !out_init_loss.is_null() {
-        *out_init_loss = init_l;
-    }
-    if !out_best_loss.is_null() {
-        *out_best_loss = best_l;
-    }
-    0
-}
-
-/// Optimizes a single SID percussion patch (including per-drum HP/BP/LP filter co-tuning,
-/// RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length) against `ref_wav`.
-/// Returns `0` on success, `-1` on invalid arguments.
+/// Optimizes a single SID percussion patch (when `enable_filter != 0`, includes per-drum HP/BP/LP
+/// filter co-tuning, RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length)
+/// against `ref_wav`. Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
 pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
     ref_wav: *const f32,
@@ -1440,6 +1391,7 @@ pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
     sample_rate: u32,
     is_6581: u8,
     multispeed: i32,
+    enable_filter: u8,
     out_genome: *mut SidGenome,
     out_filter: *mut FilterSpec,
     out_init_loss: *mut f32,
@@ -1466,6 +1418,7 @@ pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
         sample_rate,
         is_6581 != 0,
         multispeed,
+        enable_filter != 0,
     );
     *out_genome = best_g;
     if !out_filter.is_null() {
@@ -1756,10 +1709,11 @@ mod tests {
         bad_seed.wt_note[0] = 0x8C;
 
         let mut out_best = SidGenome::default();
+        let mut out_filter = FilterSpec::default();
         let mut init_loss = 0.0f32;
         let mut best_loss = 0.0f32;
         let rc = unsafe {
-            midi2sid_optimize_drum(
+            midi2sid_optimize_drum_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -1769,12 +1723,15 @@ mod tests {
                 sr,
                 0,
                 1,
+                0,
                 &mut out_best,
+                &mut out_filter,
                 &mut init_loss,
                 &mut best_loss,
             )
         };
         assert_eq!(rc, 0);
+        assert_eq!(out_filter.filt_enabled, 0, "dry drum optimization must leave filter disabled");
         assert!(
             best_loss < init_loss,
             "drum optimizer should improve over bad seed (init={init_loss}, best={best_loss})"
@@ -3922,6 +3879,7 @@ mod tests {
                 999,
                 sr,
                 0,
+                1,
                 1,
                 &mut out_best,
                 &mut out_filter,

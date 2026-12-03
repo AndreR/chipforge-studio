@@ -545,7 +545,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3. Specialized Drum Autotuner (midi2sid_optimize_drum + optional 2-voice DrumLayerInstId)
+        // 3. Specialized Drum Autotuner (midi2sid_optimize_drum_ex + optional 2-voice DrumLayerInstId)
         var percInstMap = new Dictionary<int, int>();
         var percGroups = request.PercEvents
             .Where(e => e.RawDrumNote.HasValue)
@@ -926,10 +926,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
     {
         fixed (float* pRef = refWav)
         {
-            int rc = NativeDsp.midi2sid_optimize_drum(
+            int rc = NativeDsp.midi2sid_optimize_drum_ex(
                 pRef, (nuint)refWav.Length, in sample, in seed,
-                iterations, seedVal, sampleRate, is6581, multispeed,
-                out bestDrum, out _, out _);
+                iterations, seedVal, sampleRate, is6581, multispeed, 0,
+                out bestDrum, out _, out _, out _);
             return rc == 0;
         }
     }

@@ -1932,23 +1932,23 @@ public sealed class SidFontBuilderService
                             byte chip6581Flag = is6581 ? (byte)1 : (byte)0;
 
                             NativeSidGenome bestDryDrum;
+                            NativeFilterSpec bestDryFilt;
                             float bestDryLoss;
                             unsafe
                             {
                                 fixed (float* pWav = wav)
                                 {
-                                    int rcDry = NativeDsp.midi2sid_optimize_drum(
+                                    int rcDry = NativeDsp.midi2sid_optimize_drum_ex(
                                         pWav, (nuint)wav.Length, in sample, in seedP,
                                         drumIters, item.BaseSeed,
-                                        sampleRate, chip6581Flag, multispeed,
-                                        out bestDryDrum, out _, out bestDryLoss);
+                                        sampleRate, chip6581Flag, multispeed, 0,
+                                        out bestDryDrum, out bestDryFilt, out _, out bestDryLoss);
                                     if (rcDry != 0)
-                                        throw new InvalidOperationException($"midi2sid_optimize_drum failed for note {item.Note} with code {rcDry}.");
+                                        throw new InvalidOperationException($"midi2sid_optimize_drum_ex (dry) failed for note {item.Note} with code {rcDry}.");
                                 }
                             }
 
-                            var noFilt = new NativeFilterSpec();
-                            var dryLayer = SidFontLayer.FromNative(in bestDryDrum, in noFilt, modelNorm);
+                            var dryLayer = SidFontLayer.FromNative(in bestDryDrum, in bestDryFilt, modelNorm);
                             var drumCandidates = new List<SidFontTier>(4)
                             {
                                 new SidFontTier
@@ -2027,7 +2027,7 @@ public sealed class SidFontBuilderService
                                         int rcEx = NativeDsp.midi2sid_optimize_drum_ex(
                                             pWav, (nuint)wav.Length, in sample, in seedP,
                                             drumIters, item.BaseSeed,
-                                            sampleRate, chip6581Flag, multispeed,
+                                            sampleRate, chip6581Flag, multispeed, 1,
                                             out bestFiltDrum, out bestFiltSpec, out _, out bestFiltLoss);
                                         if (rcEx != 0)
                                             throw new InvalidOperationException($"midi2sid_optimize_drum_ex failed for note {item.Note} with code {rcEx}.");

@@ -4452,31 +4452,6 @@ pub fn optimize_drum_cross_sid_2v(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn optimize_drum_patch(
-    ref_wav: &[f32],
-    sample: &NoteSample,
-    seed_genome: &SidGenome,
-    iterations: u32,
-    task_seed: u64,
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-) -> (SidGenome, f32, f32) {
-    let (best_g, _best_f, init_loss, best_loss) = optimize_drum_patch_internal(
-        ref_wav,
-        sample,
-        seed_genome,
-        iterations,
-        task_seed,
-        sample_rate,
-        is_6581,
-        multispeed,
-        false,
-    );
-    (best_g, init_loss, best_loss)
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn optimize_drum_patch_ex(
     ref_wav: &[f32],
     sample: &NoteSample,
@@ -4486,6 +4461,7 @@ pub fn optimize_drum_patch_ex(
     sample_rate: u32,
     is_6581: bool,
     multispeed: i32,
+    enable_filter: bool,
 ) -> (SidGenome, FilterSpec, f32, f32) {
     optimize_drum_patch_internal(
         ref_wav,
@@ -4496,7 +4472,7 @@ pub fn optimize_drum_patch_ex(
         sample_rate,
         is_6581,
         multispeed,
-        true,
+        enable_filter,
     )
 }
 
@@ -4623,7 +4599,7 @@ mod tests {
         };
         let bad_seed = SidGenome::default();
         let (best_g, best_f, init_l, best_l) =
-            optimize_drum_patch_ex(&ref_wav, &sample, &bad_seed, 60, 777, sr, false, 1);
+            optimize_drum_patch_ex(&ref_wav, &sample, &bad_seed, 60, 777, sr, false, 1, true);
         assert!(
             best_l < init_l * 0.4,
             "v2.2 should strongly optimize bidirectional arc + env target (init={init_l}, best={best_l})"

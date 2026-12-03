@@ -544,21 +544,6 @@ public static unsafe partial class NativeDsp
         nuint outFrames);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_optimize_drum(
-        float* refWav,
-        nuint refLen,
-        in NativeNoteSample sample,
-        in NativeSidGenome seedGenome,
-        uint iterations,
-        ulong taskSeed,
-        uint sampleRate,
-        byte is6581,
-        int multispeed,
-        out NativeSidGenome outBestGenome,
-        out float outInitLoss,
-        out float outBestLoss);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_drum_ex(
         float* refWav,
         nuint refLen,
@@ -569,6 +554,7 @@ public static unsafe partial class NativeDsp
         uint sampleRate,
         byte is6581,
         int multispeed,
+        byte enableFilter,
         out NativeSidGenome outGenome,
         out NativeFilterSpec outFilter,
         out float outInitLoss,
