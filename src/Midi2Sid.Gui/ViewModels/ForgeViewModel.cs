@@ -50,6 +50,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private bool _pausedByPlayback;
     private bool _isWindowOpen;
     private bool _disposed;
+    private string _lastAutoOutputPath = "";
     private readonly List<ForgeClusterTile> _tiles = [];
     private readonly Dictionary<int, int> _workerToSlot = [];
 
@@ -61,10 +62,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         Sf2Path = ResolveInitialSf2Path();
         OutputPath = ResolveInitialOutputPath();
+        _lastAutoOutputPath = OutputPath;
 
         SyncWorkerRows(Workers);
 
         _preview.PropertyChanged += OnPreviewPropertyChanged;
+        _sidFont.StackChanged += OnSidFontStackChanged;
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _pollTimer.Tick += OnPollTick;
@@ -179,8 +182,30 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (open)
         {
             SampleTelemetryOnce();
-            if (!IsRunning && _tiles.Count == 0)
-                PopulatePreviewFromLoadedSidFont();
+            if (!IsRunning)
+            {
+                SyncOutputPathFromLoadedSidFont();
+                if (_tiles.Count == 0)
+                    PopulatePreviewFromLoadedSidFont();
+            }
+        }
+    }
+
+    private void OnSidFontStackChanged()
+    {
+        if (!IsRunning)
+            SyncOutputPathFromLoadedSidFont();
+    }
+
+    private void SyncOutputPathFromLoadedSidFont()
+    {
+        if (_sidFont.LoadedPacks.Count == 0 || string.IsNullOrWhiteSpace(_sidFont.LoadedPacks[0].Path))
+            return;
+        string loadedPath = _sidFont.LoadedPacks[0].Path;
+        if (string.IsNullOrWhiteSpace(OutputPath) || string.Equals(OutputPath, _lastAutoOutputPath, StringComparison.OrdinalIgnoreCase))
+        {
+            OutputPath = loadedPath;
+            _lastAutoOutputPath = loadedPath;
         }
     }
 
@@ -646,7 +671,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (_sidFont.LoadedPacks.Count > 0 && !string.IsNullOrWhiteSpace(_sidFont.LoadedPacks[0].Path))
             return _sidFont.LoadedPacks[0].Path;
-        return Path.Combine(AppContext.BaseDirectory, "sidfonts", "Default_GM_8580_1x.sidfont");
+        string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(baseDir))
+            baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(baseDir, "ChipForgeStudio", "SidFonts", "Default_GM_8580_1x.sidfont");
     }
 
     public void Dispose()
@@ -654,6 +682,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _preview.PropertyChanged -= OnPreviewPropertyChanged;
+        _sidFont.StackChanged -= OnSidFontStackChanged;
         _pollTimer.Stop();
         Cancel();
         _telemetry.Dispose();
