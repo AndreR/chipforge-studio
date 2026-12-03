@@ -303,6 +303,12 @@ public sealed class ShellActions
             Session.SetMidiInput(path);
             _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
         }
+        else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
+        {
+            _vm.SidFont.LoadPackFile(path, append: false);
+            _vm.Log.Append($"[Drop] SidFont: {Path.GetFileName(path)}");
+            _vm.ActiveWorkspace = Workspace.SidFont;
+        }
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
             PickerFolderHelper.Remember("sng", path);

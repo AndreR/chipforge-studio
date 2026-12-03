@@ -1,0 +1,275 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Views.SidFontView"
+             x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button.sfEntry">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sfEntry:pointerover">
+      <Setter Property="Background" Value="#1B2333" />
+    </Style>
+    <Style Selector="Button.tierCard">
+      <Setter Property="Background" Value="#121722" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Top" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.tierCard:pointerover">
+      <Setter Property="Background" Value="#182030" />
+    </Style>
+    <Style Selector="Button.tierCard.pruned">
+      <Setter Property="Background" Value="#0E121B" />
+      <Setter Property="Opacity" Value="0.68" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*" Margin="12,8,12,8" RowSpacing="8">
+
+    <!-- ═════════════ Top Toolbar ═════════════ -->
+    <Border Grid.Row="0" Classes="card" Padding="10,7">
+      <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="6">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+          <TextBlock Classes="h1" Text="{l:T WsSidFont}" VerticalAlignment="Center" />
+          <Button Classes="accent dense" Padding="10,4" FontSize="11"
+                  Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick" />
+          <Button Classes="ghost dense" Padding="8,4" FontSize="11"
+                  Content="{l:T SidFontStackBtn}" Click="OnStackPackClick"
+                  ToolTip.Tip="{l:T SidFontStackTip}" />
+          <Button Classes="ghost dense" Padding="8,4" FontSize="11"
+                  Content="{l:T SidFontImportInsBtn}" Click="OnImportInsClick"
+                  ToolTip.Tip="{l:T SidFontImportInsTip}" />
+          <Button Classes="ghost dense" Padding="8,4" FontSize="11"
+                  Content="{l:T SidFontExportInsBtn}" Click="OnExportInsClick"
+                  IsEnabled="{Binding SidFont.HasActiveTier}"
+                  ToolTip.Tip="{l:T SidFontExportInsTip}" />
+        </FlexPanel>
+
+        <TextBlock Classes="muted mono" FontSize="10.5" Text="{Binding SidFont.StatusMessage}"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      </FlexPanel>
+    </Border>
+
+    <!-- ═════════════ Main 3-Pane Workspace ═════════════ -->
+    <Grid Grid.Row="1" ColumnDefinitions="255,*,430" ColumnSpacing="10">
+
+      <!-- ── Left Pane: Pack Stack & Category Browser ── -->
+      <Border Grid.Column="0" Classes="card" Padding="8">
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="6">
+          <TextBox Grid.Row="0" Classes="dense"
+                   Text="{Binding SidFont.SearchQuery}"
+                   PlaceholderText="{l:T SidFontSearchHint}" />
+
+          <!-- Loaded Pack Stack -->
+          <ItemsControl Grid.Row="1" ItemsSource="{Binding SidFont.LoadedPacks}"
+                        IsVisible="{Binding SidFont.HasPacks}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SidFontPackItem">
+                <Border Background="#141B29" BorderBrush="#26324A" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,0,0,3">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="mono" FontSize="9.5" Foreground="#7F93B3" Text="{Binding Summary}" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Category-grouped Instrument List -->
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+              <TextBlock IsVisible="{Binding !SidFont.HasPacks}"
+                         Classes="muted" FontSize="11" TextWrapping="Wrap" Margin="6,12"
+                         Text="{l:T SidFontEmptyHint}" />
+
+              <ItemsControl ItemsSource="{Binding SidFont.CategoryGroups}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SidFontCategoryGroup">
+                    <StackPanel Spacing="2" Margin="0,0,0,8">
+                      <DockPanel Margin="4,0,4,2">
+                        <TextBlock DockPanel.Dock="Left" Classes="section" FontSize="9.5" Text="{Binding Category}" Foreground="#F0B45A" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#6F7C94" Text="{Binding Count}" HorizontalAlignment="Right" />
+                      </DockPanel>
+                      <ItemsControl ItemsSource="{Binding Entries}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SidFontEntryItem">
+                            <Button Classes="sfEntry" Tag="{Binding}" Click="OnSelectEntryClick">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                                <Border Grid.Column="0" Background="#1A2233" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
+                                  <TextBlock Classes="mono" FontSize="9" Foreground="#8FA6C9" Text="{Binding BadgeText}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{Binding Name}"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" FontSize="10" Foreground="#F0B45A" Text="🔒"
+                                           IsVisible="{Binding UserLocked}" VerticalAlignment="Center"
+                                           ToolTip.Tip="user_locked" />
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <!-- ── Center Pane: Cell Selectors + 8-Tier Variant Matrix + Audition Bar ── -->
+      <Border Grid.Column="1" Classes="card" Padding="10">
+        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+
+          <!-- Cell Dimension Selectors -->
+          <FlexPanel Grid.Row="0" Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontRegLbl}" VerticalAlignment="Center" />
+              <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.RegisterOptions}"
+                        SelectedIndex="{Binding SidFont.SelectedRegisterIndex}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontDurLbl}" VerticalAlignment="Center" />
+              <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.DurationOptions}"
+                        SelectedIndex="{Binding SidFont.SelectedDurationIndex}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontVelLbl}" VerticalAlignment="Center" />
+              <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.VelocityOptions}"
+                        SelectedIndex="{Binding SidFont.SelectedVelocityIndex}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontArtLbl}" VerticalAlignment="Center" />
+              <ComboBox Classes="dense" Width="96" ItemsSource="{Binding SidFont.ArticulationOptions}"
+                        SelectedIndex="{Binding SidFont.SelectedArticulationIndex}" />
+            </StackPanel>
+          </FlexPanel>
+
+          <!-- Active Cell Summary -->
+          <TextBlock Grid.Row="1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+                     Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
+
+          <!-- 8-Tier Variant Matrix (Stored vs. Pruned/Inherited Fallback) -->
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding SidFont.TierCards}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <UniformGrid Columns="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SidFontTierCardItem">
+                  <Button Classes="tierCard" Classes.pruned="{Binding !IsStored}"
+                          BorderBrush="{Binding BorderBrush}" BorderThickness="1.5"
+                          Margin="4" Tag="{Binding Kind}" Click="OnSelectTierCardClick">
+                    <StackPanel Spacing="4">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                          <Ellipse Width="8" Height="8" Fill="{Binding AccentBrush}" VerticalAlignment="Center" />
+                          <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#E6EEF9" Text="{Binding DisplayName}" />
+                        </StackPanel>
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Foreground="#7F93B3"
+                                   Text="{Binding SpecSummary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                      </DockPanel>
+
+                      <!-- Stored Metrics -->
+                      <DockPanel IsVisible="{Binding IsStored}">
+                        <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" FontWeight="SemiBold"
+                                   Foreground="{Binding AccentBrush}" Text="{Binding LossText}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                                   Text="{Binding DeltaLossText}" HorizontalAlignment="Right" />
+                      </DockPanel>
+
+                      <!-- Pruned / Inherited Fallback Indicator -->
+                      <Border IsVisible="{Binding !IsStored}" Background="#171E2E" BorderBrush="#33415C"
+                              BorderThickness="1" CornerRadius="4" Padding="6,2">
+                        <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6" Text="{Binding FallbackLabel}" />
+                      </Border>
+
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" Foreground="#8FA6C9" Text="{Binding CostText}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#6F7C94"
+                                   Text="{Binding LayerSummary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                      </DockPanel>
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <!-- Live Stereo Audition & Quick A/B Switcher -->
+          <Border Grid.Row="3" Background="#0F141F" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="8,6">
+            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button Classes="accent dense" Padding="10,4" FontSize="11"
+                        Content="{l:T SidFontPlayNote}" Click="OnAuditionNoteClick"
+                        IsEnabled="{Binding SidFont.HasActiveTier}" />
+                <Button Classes="ghost dense" Padding="9,4" FontSize="11"
+                        Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
+                        IsEnabled="{Binding SidFont.HasActiveTier}" />
+                <Button Classes="ghost dense" Padding="8,4" FontSize="11"
+                        Content="■ Stop" Click="OnStopAuditionClick" />
+              </StackPanel>
+
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Classes="muted" FontSize="10" Text="A/B:" VerticalAlignment="Center" Margin="0,0,2,0" />
+                <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
+                <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
+                <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+              </StackPanel>
+            </FlexPanel>
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- ── Right Pane: Spectrogram Comparison & Register Inspector ── -->
+      <Border Grid.Column="2" Classes="card" Padding="8">
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+          <c:SidFontSpectrogramControl Grid.Row="0" Name="SpecControl" Height="270" />
+
+          <Border Grid.Row="1" Background="#111622" BorderBrush="#232D42" BorderThickness="1" CornerRadius="4" Padding="8,4">
+            <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6"
+                       Text="{Binding SidFont.LossBreakdownText}" TextTrimming="CharacterEllipsis" />
+          </Border>
+
+          <!-- Per-Layer Register Inspector -->
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding SidFont.LayerDetails}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
+                  <Border Background="#111622" BorderBrush="#243046" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,6">
+                    <StackPanel Spacing="3">
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" FontSize="11" FontWeight="SemiBold" Foreground="#F0B45A" Text="{Binding Title}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#3DD6C6"
+                                   Text="{Binding DetuneVolText}" HorizontalAlignment="Right" />
+                      </DockPanel>
+                      <TextBlock Classes="mono" FontSize="10" Foreground="#DCE5F3" Text="{Binding AdsrText}" />
+                      <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6" Text="{Binding PulseText}" />
+                      <TextBlock Classes="mono" FontSize="10" Foreground="#B8C7DE" Text="{Binding FilterText}" />
+                      <TextBlock Classes="mono" FontSize="9.5" Foreground="#7F93B3" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

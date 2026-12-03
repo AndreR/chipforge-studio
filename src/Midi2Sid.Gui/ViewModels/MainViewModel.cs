@@ -10,7 +10,7 @@ using Midi2Sid.Gui.State;
 
 namespace Midi2Sid.Gui.ViewModels;
 
-public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Timeline = 3, Tracker = 4, Synth = 5, Tools = 6 }
+public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Timeline = 3, Tracker = 4, Synth = 5, SidFont = 6, Tools = 7 }
 
 /// <summary>
 /// Root view model of the single-window workstation. Aggregates the project session, services and
@@ -33,6 +33,7 @@ public sealed partial class MainViewModel : ObservableObject
         Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview);
         Synth = new SynthViewModel(Session);
+        SidFont = new SidFontViewModel();
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
@@ -77,6 +78,7 @@ public sealed partial class MainViewModel : ObservableObject
     public TimelineViewModel Timeline { get; }
     public TrackerViewModel Tracker { get; }
     public SynthViewModel Synth { get; }
+    public SidFontViewModel SidFont { get; }
 
     /// <summary>Window-bound UI actions (pickers, clipboard). Set by the main window after construction.</summary>
     public ShellActions Actions { get; set; } = null!;
@@ -112,6 +114,7 @@ public sealed partial class MainViewModel : ObservableObject
         Workspace.Timeline => Loc.Instance["WsTimeline"],
         Workspace.Tracker => Loc.Instance["WsTracker"],
         Workspace.Synth => Loc.Instance["WsSynth"],
+        Workspace.SidFont => Loc.Instance["WsSidFont"],
         Workspace.Tools => Loc.Instance["WsTools"],
         _ => Loc.Instance["WsProject"],
     };
@@ -123,6 +126,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsTimeline { get => ActiveWorkspace == Workspace.Timeline; set { if (value) ActiveWorkspace = Workspace.Timeline; } }
     public bool IsTracker { get => ActiveWorkspace == Workspace.Tracker; set { if (value) ActiveWorkspace = Workspace.Tracker; } }
     public bool IsSynth { get => ActiveWorkspace == Workspace.Synth; set { if (value) ActiveWorkspace = Workspace.Synth; } }
+    public bool IsSidFont { get => ActiveWorkspace == Workspace.SidFont; set { if (value) ActiveWorkspace = Workspace.SidFont; } }
     public bool IsTools { get => ActiveWorkspace == Workspace.Tools; set { if (value) ActiveWorkspace = Workspace.Tools; } }
 
     public void ReturnToTracker()
@@ -139,6 +143,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTimeline));
         OnPropertyChanged(nameof(IsTracker));
         OnPropertyChanged(nameof(IsSynth));
+        OnPropertyChanged(nameof(IsSidFont));
         OnPropertyChanged(nameof(IsTools));
         OnPropertyChanged(nameof(WorkspaceTitle));
         if (value != Workspace.Synth)
@@ -322,6 +327,7 @@ public sealed partial class MainViewModel : ObservableObject
         Conversion.Cancel();
         Preview.Shutdown();
         (Tracker as IDisposable)?.Dispose();
+        SidFont.Dispose();
         Session.Shutdown();
         _settingsSaveTimer.Stop();
         SaveSettings();

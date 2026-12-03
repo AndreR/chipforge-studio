@@ -61,6 +61,12 @@
                 <TextBlock Text="{l:T RailSynth}" FontSize="9.5" HorizontalAlignment="Center" />
               </StackPanel>
             </RadioButton>
+            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSidFont}" ToolTip.Tip="{l:T WsSidFontTip}">
+              <StackPanel Spacing="3" HorizontalAlignment="Center">
+                <PathIcon Classes="lg" Data="{StaticResource IconNote}" />
+                <TextBlock Text="{l:T RailSidFont}" FontSize="9.5" HorizontalAlignment="Center" />
+              </StackPanel>
+            </RadioButton>
             <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTools}" ToolTip.Tip="{l:T WsToolsTip}">
               <StackPanel Spacing="3" HorizontalAlignment="Center">
                 <PathIcon Classes="lg" Data="{StaticResource IconWrench}" />
@@ -94,6 +100,7 @@
           <views:TimelineView IsVisible="{Binding IsTimeline}" />
           <views:TrackerView IsVisible="{Binding IsTracker}" />
           <views:SynthView IsVisible="{Binding IsSynth}" />
+          <views:SidFontView IsVisible="{Binding IsSidFont}" />
           <views:ToolsView IsVisible="{Binding IsTools}" />
         </Panel>
       </Border>

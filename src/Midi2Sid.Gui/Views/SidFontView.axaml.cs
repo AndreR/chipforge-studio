@@ -1,0 +1,115 @@
+using System;
+using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Views;
+
+/// <summary>Interactive .sidfont Visualizer &amp; Tester workspace view.</summary>
+public partial class SidFontView : UserControl
+{
+    private MainViewModel? _vm;
+
+    public SidFontView()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_vm is not null) _vm.SidFont.VisualsUpdated -= SyncVisuals;
+        _vm = DataContext as MainViewModel;
+        if (_vm is not null)
+        {
+            _vm.SidFont.VisualsUpdated += SyncVisuals;
+            SyncVisuals();
+        }
+    }
+
+    private void SyncVisuals()
+    {
+        if (_vm is null) return;
+        SpecControl.RefVisual = _vm.SidFont.ReferenceVisual;
+        SpecControl.SidVisual = _vm.SidFont.LiveSidVisual;
+    }
+
+    private async void OnOpenPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: false);
+    private async void OnStackPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: true);
+
+    private async Task PickAndLoadPackAsync(bool append)
+    {
+        if (_vm is null || TopLevel.GetTopLevel(this) is not { } top) return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["SidFontOpenBtn"],
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("Midi2Sid SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+            _vm.SidFont.LoadPackFile(path, append);
+    }
+
+    private async void OnImportInsClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || TopLevel.GetTopLevel(this) is not { } top) return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["SidFontImportInsBtn"],
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+            _vm.SidFont.ImportInsIntoUserOverlay(path);
+    }
+
+    private async void OnExportInsClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || !_vm.SidFont.HasActiveTier || TopLevel.GetTopLevel(this) is not { } top) return;
+        string suggested = $"{_vm.SidFont.SelectedEntry?.Id ?? "instrument"}_{_vm.SidFont.SelectedTierKind}.ins";
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["SidFontExportInsBtn"],
+            SuggestedFileName = suggested,
+            DefaultExtension = "ins",
+            FileTypeChoices = [new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+            _vm.SidFont.ExportLayerToIns(path, layerIndex: 0);
+    }
+
+    private void OnSelectEntryClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: SidFontEntryItem item })
+            _vm.SidFont.SelectEntry(item);
+    }
+
+    private void OnSelectTierCardClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: string kind })
+            _vm.SidFont.SelectTierCard(kind);
+    }
+
+    private void OnAuditionNoteClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSingleNote();
+    private void OnAuditionChordClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionChordOrPattern();
+    private void OnStopAuditionClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.StopAudition();
+
+    private void OnQuickAbClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: string kind })
+            _vm.SidFont.QuickSwitchAndAudition(kind);
+    }
+}
