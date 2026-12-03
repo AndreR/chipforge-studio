@@ -212,6 +212,9 @@
             </Flyout>
           </Button.Flyout>
         </Button>
+
+        <Button Classes="ghost icon" FontWeight="SemiBold" FontSize="12.5" Content="?"
+                Click="OnHelpClick" ToolTip.Tip="{l:T HelpBtnTip}" />
       </StackPanel>
       <!-- Column 4 reserves room for the OS caption buttons -->
     </Grid>

@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Shell;
+
+/// <summary>Modern searchable offline in-app manual for ChipForge Studio (triggered via F1 or Header '?').</summary>
+public partial class HelpWindow : Window
+{
+    private readonly IReadOnlyList<HelpArticle> _allArticles;
+    private List<HelpArticle> _filteredArticles;
+    private string _selectedId = "";
+
+    public HelpWindow() : this(Workspace.Project) { }
+
+    public HelpWindow(Workspace activeWorkspace)
+    {
+        InitializeComponent();
+        Title = Loc.Instance["HelpWindowTitle"];
+        _allArticles = HelpCatalog.GetArticles(Loc.Instance.CurrentLanguage);
+        _filteredArticles = _allArticles.ToList();
+
+        int defIdx = HelpCatalog.FindDefaultIndexForWorkspace(_allArticles, activeWorkspace);
+        _selectedId = _allArticles[defIdx].Id;
+
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
+
+        RebuildNavigation();
+        RenderSelectedArticle();
+    }
+
+    private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        string q = (SearchBox.Text ?? "").Trim();
+        if (q.Length == 0)
+        {
+            _filteredArticles = _allArticles.ToList();
+        }
+        else
+        {
+            _filteredArticles = _allArticles
+                .Where(a => MatchesArticle(a, q))
+                .ToList();
+        }
+
+        if (_filteredArticles.Count > 0 && !_filteredArticles.Any(a => a.Id == _selectedId))
+            _selectedId = _filteredArticles[0].Id;
+
+        RebuildNavigation();
+        RenderSelectedArticle();
+    }
+
+    private static bool MatchesArticle(HelpArticle a, string q)
+    {
+        if (a.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            a.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (var s in a.Sections)
+        {
+            if (s.Heading.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                s.Body.Contains(q, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (s.Rows is not null && s.Rows.Any(r =>
+                    r.Key.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    r.Description.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    private void RebuildNavigation()
+    {
+        NavList.Children.Clear();
+        foreach (var article in _filteredArticles)
+        {
+            var a = article;
+            bool active = a.Id == _selectedId;
+            var btn = new Button
+            {
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = a.Title,
+                            FontSize = 12,
+                            FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+                            Foreground = SolidColorBrush.Parse(active ? "#FF9F2E" : "#DCE5F3"),
+                        },
+                        new TextBlock
+                        {
+                            Text = a.Subtitle,
+                            FontSize = 9.5,
+                            Foreground = SolidColorBrush.Parse("#7F93B3"),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                        },
+                    },
+                },
+            };
+            btn.Classes.Add("helpNav");
+            if (active) btn.Classes.Add("active");
+            btn.Click += (_, _) =>
+            {
+                _selectedId = a.Id;
+                RebuildNavigation();
+                RenderSelectedArticle();
+                ArticleScroll.Offset = Vector.Zero;
+            };
+            NavList.Children.Add(btn);
+        }
+    }
+
+    private void RenderSelectedArticle()
+    {
+        ArticleHost.Children.Clear();
+        var article = _filteredArticles.FirstOrDefault(a => a.Id == _selectedId);
+        if (article is null)
+        {
+            ArticleHost.Children.Add(new TextBlock
+            {
+                Text = Loc.Instance["HelpNoResults"],
+                FontSize = 13,
+                Foreground = SolidColorBrush.Parse("#8FA6C9"),
+                Margin = new Thickness(0, 20, 0, 0),
+            });
+            return;
+        }
+
+        // Title header
+        ArticleHost.Children.Add(new StackPanel
+        {
+            Spacing = 4,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = article.Title,
+                    FontSize = 21,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = SolidColorBrush.Parse("#F0F5FC"),
+                },
+                new TextBlock
+                {
+                    Text = article.Subtitle,
+                    FontSize = 12,
+                    Foreground = SolidColorBrush.Parse("#8FA6C9"),
+                },
+            },
+        });
+
+        ArticleHost.Children.Add(new Border { Height = 1, Background = SolidColorBrush.Parse("#1F293B") });
+
+        foreach (var sec in article.Sections)
+        {
+            var card = new StackPanel { Spacing = 8 };
+            card.Children.Add(new TextBlock
+            {
+                Text = sec.Heading,
+                FontSize = 14,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = SolidColorBrush.Parse("#F0B45A"),
+            });
+            card.Children.Add(new TextBlock
+            {
+                Text = sec.Body,
+                FontSize = 12,
+                LineHeight = 19,
+                Foreground = SolidColorBrush.Parse("#D0DCF0"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+
+            if (sec.Rows is { Count: > 0 } rows)
+            {
+                var tbl = new StackPanel { Spacing = 4 };
+                foreach (var row in rows)
+                {
+                    var grid = new Grid
+                    {
+                        ColumnDefinitions = ColumnDefinitions.Parse("135,*"),
+                        ColumnSpacing = 12,
+                    };
+                    var keyChip = new Border
+                    {
+                        Background = SolidColorBrush.Parse("#151C2B"),
+                        BorderBrush = SolidColorBrush.Parse("#28354D"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(7, 3),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock
+                        {
+                            Text = row.Key,
+                            FontSize = 10.5,
+                            FontFamily = FontFamily.Parse("Consolas, Cascadia Mono, monospace"),
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = SolidColorBrush.Parse("#3DD6C6"),
+                        },
+                    };
+                    var desc = new TextBlock
+                    {
+                        Text = row.Description,
+                        FontSize = 11.5,
+                        Foreground = SolidColorBrush.Parse("#C4D4EB"),
+                        TextWrapping = TextWrapping.Wrap,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    Grid.SetColumn(keyChip, 0);
+                    Grid.SetColumn(desc, 1);
+                    grid.Children.Add(keyChip);
+                    grid.Children.Add(desc);
+                    tbl.Children.Add(grid);
+                }
+                card.Children.Add(new Border
+                {
+                    Background = SolidColorBrush.Parse("#0F141F"),
+                    BorderBrush = SolidColorBrush.Parse("#1E283B"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(12, 9),
+                    Child = tbl,
+                });
+            }
+
+            ArticleHost.Children.Add(card);
+        }
+    }
+
+    private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
+}

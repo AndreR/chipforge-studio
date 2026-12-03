@@ -166,6 +166,10 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Actions.SaveProjectAsync();
                 break;
+            case Key.F1:
+                e.Handled = true;
+                await new Shell.HelpWindow(_vm.ActiveWorkspace).ShowDialog(this);
+                break;
             case Key.F5:
                 e.Handled = true;
                 await _vm.Conversion.ConvertAsync();

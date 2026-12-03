@@ -96,6 +96,12 @@ public partial class HeaderBar : UserControl
             await new AboutDialog().ShowDialog(owner);
     }
 
+    private async void OnHelpClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && TopLevel.GetTopLevel(this) is Window owner)
+            await new HelpWindow(_vm.ActiveWorkspace).ShowDialog(owner);
+    }
+
     private void OnProjectMenuOpening(object? sender, System.EventArgs e)
     {
         RecentFilesMenu.Items.Clear();

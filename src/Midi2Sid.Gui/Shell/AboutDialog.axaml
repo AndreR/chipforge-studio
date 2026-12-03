@@ -52,7 +52,7 @@
       </Border>
 
       <TextBlock Grid.Row="3" Classes="muted" FontSize="10.5" TextAlignment="Center" VerticalAlignment="Center"
-                 Text="Powered by .NET 10 · Avalonia 12 · SkiaSharp · Rust Native DSP" />
+                 Text=".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP" />
 
       <Button Grid.Row="4" Classes="accent" HorizontalAlignment="Center" Padding="24,6"
               Content="{l:T AboutClose}" Click="OnCloseClick" />
