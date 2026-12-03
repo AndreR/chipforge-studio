@@ -14,10 +14,10 @@
     <Grid RowDefinitions="*,Auto,Auto" RowSpacing="14">
       <!-- Brand Header -->
       <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center" HorizontalAlignment="Center">
-        <Border CornerRadius="14" ClipToBounds="True" Width="76" Height="76"
-                BorderBrush="#2A3242" BorderThickness="1">
-          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png" Width="76" Height="76" />
-        </Border>
+        <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png"
+               Width="84" Height="84"
+               RenderOptions.BitmapInterpolationMode="HighQuality"
+               VerticalAlignment="Center" />
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold" Foreground="#E6E9EF" />
           <TextBlock Text="Multi-SID · FM · PSG Chiptune-Workstation" FontSize="11.5" Foreground="#9AA6BA" />
