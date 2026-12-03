@@ -816,7 +816,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
                 {
-                    string rmTag = l.Genome is { RingModRatio: > 0.01f } gm ? $" RM {gm.RingModRatio:F2}×" : "";
+                    var (hasRm, hasSync) = GetLayerModulationFlags(effective.Kind, l);
+                    string modTag = (hasRm, hasSync) switch
+                    {
+                        (true, true) => "RM+SYNC",
+                        (true, false) => "RM",
+                        (false, true) => "SYNC",
+                        _ => "",
+                    };
+                    string rmTag = modTag.Length > 0 && l.Genome is { RingModRatio: > 0.01f } gm
+                        ? $" {modTag} {gm.RingModRatio:F2}×"
+                        : "";
                     return $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{rmTag}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}";
                 }))
                 : "";
@@ -839,10 +849,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             {
                 var l = t.Layers[i];
                 var g = l.Genome;
-                bool hasModVoice = (g?.RingModRatio ?? 0f) > 0.01f
-                    || (g?.WtRows.Any(r => r.Wave >= 0x10 && r.Wave < 0xF0 && (r.Wave & 0x06) != 0) ?? false);
-                string layerTitle = (t.Voices >= 2 && t.Layers.Count == 1) || hasModVoice
-                    ? $"Layer {i + 1} · SID {i + 1} ({Math.Max(2, t.Voices)}V Ring-Mod/Sync)"
+                var (hasRm, hasSync) = GetLayerModulationFlags(t.Kind, l);
+                bool hasModVoice = hasRm || hasSync;
+                string modLabel = (hasRm, hasSync) switch
+                {
+                    (true, true) => "Ring-Mod+Sync",
+                    (true, false) => "Ring-Mod",
+                    (false, true) => "Hard-Sync",
+                    _ => "Multi-Voice",
+                };
+                string layerTitle = hasModVoice || (t.Voices >= 2 && t.Layers.Count == 1)
+                    ? $"Layer {i + 1} · SID {i + 1} ({Math.Max(2, t.Voices)}V {modLabel})"
                     : $"Layer {i + 1} · SID {i + 1}";
                 string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
                 string pulse = g is not null
@@ -855,7 +872,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string wtStr = g is not null && g.WtRows.Count > 0
                     ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
                     : "Keine Wavetable-Schritte";
-                if (g is { RingModRatio: > 0.01f })
+                if (hasModVoice && g is { RingModRatio: > 0.01f })
                     wtStr += $"  |  Stimme 2 (Modulator): Ratio {g.RingModRatio:F3}×";
 
                 LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l));
@@ -920,6 +937,25 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int a = (ad >> 4) & 0x0F, d = ad & 0x0F;
         int s = (sr >> 4) & 0x0F, r = sr & 0x0F;
         return $"Attack {AttackMs[a]} (${a:X})  ·  Decay {DecayRelMs[d]} (${d:X})  ·  Sustain {s * 100 / 15}% (${s:X})  ·  Release {DecayRelMs[r]} (${r:X})";
+    }
+
+    private static (bool HasRm, bool HasSync) GetLayerModulationFlags(string? tierKind, SidFontLayer layer)
+    {
+        if (tierKind is not (SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v))
+            return (false, false);
+        if (layer.Genome?.WtRows is not { Count: > 0 } rows)
+            return (false, false);
+
+        bool hasRm = false, hasSync = false;
+        foreach (var r in rows)
+        {
+            if (r.Wave is >= 0x10 and < 0xF0)
+            {
+                if ((r.Wave & 0x04) != 0) hasRm = true;
+                if ((r.Wave & 0x02) != 0) hasSync = true;
+            }
+        }
+        return (hasRm, hasSync);
     }
 
     private static string FormatWtStep(byte wave, byte note)
