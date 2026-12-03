@@ -34,20 +34,16 @@
           Background="{DynamicResource BgBaseBrush}"
           PointerPressed="OnHeaderPointerPressed"
           DoubleTapped="OnHeaderDoubleTapped">
-    <Grid ColumnDefinitions="Auto,Auto,*,Auto,192">
+    <Grid ColumnDefinitions="128,Auto,*,Auto,192">
 
-      <!-- Brand Logo + Name (clicks open About Dialog) -->
-      <Button Grid.Column="0" Classes="ghost" Padding="10,4,10,4" Margin="2,0,6,0" VerticalAlignment="Center"
-              Click="OnAboutClick" ToolTip.Tip="{l:T AboutTip}">
-        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="22" Height="22" VerticalAlignment="Center" />
-          <TextBlock Text="ChipForge Studio" FontSize="12.5" FontWeight="SemiBold"
-                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        </StackPanel>
-      </Button>
+      <!-- Column 0 reserves room for the native OS window title ("ChipForge Studio") -->
 
-      <!-- Project context -->
+      <!-- Project context + clickable Brand Emblem (opens About Dialog) -->
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <Button Classes="ghost icon" Padding="4" VerticalAlignment="Center"
+                Click="OnAboutClick" ToolTip.Tip="{l:T AboutTip}">
+          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="22" Height="22" />
+        </Button>
         <Button Classes="hdrChip" ToolTip.Tip="{l:T ProjectChipTip}" MaxWidth="320">
           <StackPanel Orientation="Horizontal" Spacing="7">
             <PathIcon Data="{StaticResource IconNote}" Foreground="{DynamicResource AccentBrush}" />
