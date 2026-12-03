@@ -2214,7 +2214,6 @@ fn run_sa_restarts_lockstep_cuda(
         top_local: Vec<(f32, SidGenome)>,
     }
 
-    let _n_r = starts.len();
     let mut states: Vec<RestartState> = starts
         .into_iter()
         .map(|(r_loss, r_seed, rng)| {
@@ -2240,9 +2239,38 @@ fn run_sa_restarts_lockstep_cuda(
         })
         .collect();
 
+    let n_r = states.len();
+    let funnel_enabled = n_r >= 6;
+    let cut1 = (steps_per_restart / 4).max(1);
+    let cut2 = ((steps_per_restart * 3) / 5).max(cut1 + 1);
+    let keep1 = (n_r + 1) / 2;
+    let keep2 = ((n_r + 3) / 4).max(2).min(keep1);
+    let mut stage1_pruned = false;
+    let mut stage2_pruned = false;
+    let prune_funnel = |st_slice: &mut [RestartState], keep: usize| {
+        let mut order: Vec<(f32, usize)> = st_slice
+            .iter()
+            .enumerate()
+            .map(|(i, st)| (st.restart_best_loss, i))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for &(_, idx) in order.iter().skip(keep) {
+            st_slice[idx].active = false;
+        }
+    };
+
     let base_pop = pop.max(8);
     let mut step_i = 0usize;
     while step_i < steps_per_restart {
+        if funnel_enabled && !stage1_pruned && step_i >= cut1 {
+            stage1_pruned = true;
+            prune_funnel(&mut states, keep1);
+        }
+        if funnel_enabled && !stage2_pruned && step_i >= cut2 {
+            stage2_pruned = true;
+            prune_funnel(&mut states, keep2);
+        }
+
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
         let n_active = states.iter().filter(|s| s.active).count();
         if n_active == 0 {
@@ -2520,6 +2548,18 @@ pub fn optimize_instrument_sa_top_k(
     });
     let req_restarts = (opts.restarts as usize).max(1);
     let n_restarts = scored_seeds.len().min(req_restarts);
+    let pop = (opts.population as usize).max(1);
+    let lockstep_cuda = voices_mode == 1
+        && !samples.is_empty()
+        && n_restarts > 1
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine().is_some_and(|cuda| {
+            cuda.has_gpu_feature_extraction()
+                && cuda_should_batch_note_jobs(
+                    cuda,
+                    n_restarts.saturating_mul(pop.max(8)).saturating_mul(samples.len()),
+                )
+        });
 
     let rem_budget = if opts.sweep_counts_in_budget == 0 {
         iterations.max(24)
@@ -2529,10 +2569,16 @@ pub fn optimize_instrument_sa_top_k(
     let polish_pct = (opts.polish_pct as usize).min(100);
     let polish_budget = (rem_budget * polish_pct / 100).max(12);
     let anneal_budget = rem_budget.saturating_sub(polish_budget).max(12);
-    let steps_per_restart = (anneal_budget / n_restarts.max(1)).max(10);
+    // For >= 8 restarts under the CUDA 3-stage Successive-Halving funnel, divide budget by
+    // effective weighted active restarts (~50% of n_restarts) so finalists keep deep cooling.
+    let budget_restarts = if opts.parallel_restarts != 0 && lockstep_cuda && n_restarts >= 8 {
+        ((n_restarts + 1) / 2).max(4)
+    } else {
+        n_restarts.max(1)
+    };
+    let steps_per_restart = (anneal_budget / budget_restarts).max(10);
     let plateau_patience = (steps_per_restart / 2).max(10);
 
-    let pop = (opts.population as usize).max(1);
     let p_wild = if opts.wildcard_pct > 0 {
         (opts.wildcard_pct as f64 / 100.0) * 0.25
     } else {
@@ -2545,18 +2591,6 @@ pub fn optimize_instrument_sa_top_k(
             cand_pool.push((sl, sg));
         }
     }
-
-    let lockstep_cuda = voices_mode == 1
-        && !samples.is_empty()
-        && n_restarts > 1
-        && crate::cuda_backend::cuda_microbatch_enabled()
-        && crate::cuda_backend::global_cuda_engine().is_some_and(|cuda| {
-            cuda.has_gpu_feature_extraction()
-                && cuda_should_batch_note_jobs(
-                    cuda,
-                    n_restarts.saturating_mul(pop.max(8)).saturating_mul(samples.len()),
-                )
-        });
 
     if opts.parallel_restarts != 0 && lockstep_cuda {
         let starts: Vec<(f32, SidGenome, SmallRng)> = (0..n_restarts)

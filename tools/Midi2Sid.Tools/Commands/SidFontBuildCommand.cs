@@ -396,24 +396,26 @@ public static class SidFontBuildCommand
 
                         var searchOpts = preset.Options;
                         searchOpts.MaxInnerThreads = maxInnerThreads;
+                        if (restarts > 1)
+                        {
+                            searchOpts.Restarts = (byte)Math.Clamp(restarts, 1, 24);
+                            searchOpts.ParallelRestarts = 1;
+                        }
 
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
                         foreach (var sc in item.SeedCandidates)
                         {
-                            for (int r = 0; r < restarts; r++)
+                            ulong taskSeed = item.BaseSeed;
+                            var (candGenome, _, candLoss) = Optimizer.OptimizeInstrumentEx(
+                                refs, samples, sc.SeedGenome, sectionFilter,
+                                (uint)iters, taskSeed, sampleRate, is6581,
+                                in searchOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
+                            if (!hasBest || candLoss < bestLoss)
                             {
-                                ulong taskSeed = item.BaseSeed + 7919UL * (ulong)r;
-                                var (candGenome, _, candLoss) = Optimizer.OptimizeInstrumentEx(
-                                    refs, samples, sc.SeedGenome, sectionFilter,
-                                    (uint)iters, taskSeed, sampleRate, is6581,
-                                    in searchOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
-                                if (!hasBest || candLoss < bestLoss)
-                                {
-                                    hasBest = true;
-                                    bestGenome = candGenome;
-                                    bestLoss = candLoss;
-                                    tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
-                                }
+                                hasBest = true;
+                                bestGenome = candGenome;
+                                bestLoss = candLoss;
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
                             }
                         }
 
