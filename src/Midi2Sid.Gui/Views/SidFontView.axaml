@@ -34,6 +34,25 @@
       <Setter Property="Background" Value="{DynamicResource BgPanelBrush}" />
       <Setter Property="Opacity" Value="0.72" />
     </Style>
+    <Style Selector="Button.matrixCell">
+      <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.matrixCell:pointerover">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+    </Style>
+    <Style Selector="Button.matrixCell.selected">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+    </Style>
+    <Style Selector="Button.matrixCell.fallback">
+      <Setter Property="Background" Value="{DynamicResource BgPanelBrush}" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*" Margin="12,8,12,8" RowSpacing="8">
@@ -175,31 +194,86 @@
           <Border Grid.Column="0" Classes="card" Padding="10">
             <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
 
-              <FlexPanel Grid.Row="0" Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontRegLbl}" VerticalAlignment="Center" />
-                  <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.RegisterOptions}"
-                            SelectedIndex="{Binding SidFont.SelectedRegisterIndex}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontDurLbl}" VerticalAlignment="Center" />
-                  <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.DurationOptions}"
-                            SelectedIndex="{Binding SidFont.SelectedDurationIndex}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontVelLbl}" VerticalAlignment="Center" />
-                  <ComboBox Classes="dense" Width="76" ItemsSource="{Binding SidFont.VelocityOptions}"
-                            SelectedIndex="{Binding SidFont.SelectedVelocityIndex}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontArtLbl}" VerticalAlignment="Center" />
-                  <ComboBox Classes="dense" Width="96" ItemsSource="{Binding SidFont.ArticulationOptions}"
-                            SelectedIndex="{Binding SidFont.SelectedArticulationIndex}" />
-                </StackPanel>
-              </FlexPanel>
+              <!-- Sampler-Map (Tonlage × Velocity) + Duration & Articulation Segments -->
+              <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+                  <!-- 3x3 Key-Zone × Velocity Matrix -->
+                  <Grid Grid.Column="0" RowDefinitions="Auto,Auto" ColumnDefinitions="36,246" ColumnSpacing="6" RowSpacing="3">
+                    <!-- Column headers (Key Zones) -->
+                    <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,*,*">
+                      <TextBlock Grid.Column="0" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="LOW C2–B3" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="MID C4–B4" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="HIGH C5–C7" HorizontalAlignment="Center" />
+                    </Grid>
+                    <!-- Row headers (Velocity: Hard / Mid / Soft) -->
+                    <UniformGrid Grid.Row="1" Grid.Column="0" Rows="3" Columns="1">
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="HARD" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="MID" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="SOFT" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                    </UniformGrid>
+                    <!-- 9 Interactive Cells -->
+                    <ItemsControl Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SidFont.SamplerMatrixCells}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <UniformGrid Rows="3" Columns="3" />
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SidFontMatrixCell">
+                          <Button Classes="matrixCell"
+                                  Classes.selected="{Binding IsSelected}"
+                                  Classes.fallback="{Binding !IsExact}"
+                                  BorderBrush="{Binding BorderBrush}" BorderThickness="1.2"
+                                  Margin="1.5" Tag="{Binding}"
+                                  ToolTip.Tip="{Binding Tooltip}"
+                                  Click="OnMatrixCellClick"
+                                  DoubleTapped="OnMatrixCellDoubleTapped">
+                            <StackPanel Orientation="Horizontal" Spacing="4" Opacity="{Binding ContentOpacity}">
+                              <Ellipse Width="6" Height="6" Fill="{Binding AccentBrush}" IsVisible="{Binding IsExact}" VerticalAlignment="Center" />
+                              <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding MainText}" VerticalAlignment="Center" />
+                              <TextBlock Classes="mono" FontSize="9" Foreground="{Binding AccentBrush}" Text="{Binding SubText}" IsVisible="{Binding IsExact}" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </Button>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Grid>
 
-              <TextBlock Grid.Row="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                         Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
+                  <!-- Duration & Articulation Segments + Cell Summary -->
+                  <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                    <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="5">
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontDurLbl}" VerticalAlignment="Center" />
+                        <Border Classes="segGroup">
+                          <StackPanel Orientation="Horizontal">
+                            <RadioButton Classes="seg" GroupName="sfDur" Content="Short"
+                                         IsChecked="{Binding SidFont.SelectedDurationIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                            <RadioButton Classes="seg" GroupName="sfDur" Content="Long"
+                                         IsChecked="{Binding SidFont.SelectedDurationIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                          </StackPanel>
+                        </Border>
+                      </StackPanel>
+
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontArtLbl}" VerticalAlignment="Center" />
+                        <Border Classes="segGroup">
+                          <StackPanel Orientation="Horizontal">
+                            <RadioButton Classes="seg" GroupName="sfArt" Content="Retrig"
+                                         IsChecked="{Binding SidFont.SelectedArticulationIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                            <RadioButton Classes="seg" GroupName="sfArt" Content="Legato"
+                                         IsChecked="{Binding SidFont.SelectedArticulationIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                          </StackPanel>
+                        </Border>
+                      </StackPanel>
+                    </FlexPanel>
+
+                    <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+
+              <Border Grid.Row="1" Height="0" />
 
               <!-- 8-Tier Variant Matrix (Top-aligned so cards never stretch vertically) -->
               <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
@@ -266,6 +340,10 @@
                     <Button Classes="ghost dense" Padding="9,4" FontSize="11"
                             Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
                             IsEnabled="{Binding SidFont.HasActiveTier}" />
+                    <Button Classes="ghost dense" Padding="9,4" FontSize="11"
+                            Content="{l:T SidFontPlayMelody}" Click="OnAuditionMelodyClick"
+                            IsEnabled="{Binding SidFont.HasActiveTier}"
+                            ToolTip.Tip="{l:T SidFontPlayMelodyTip}" />
                     <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                             Content="■ Stop" Click="OnStopAuditionClick" />
                   </FlexPanel>
@@ -422,6 +500,10 @@
                   <Button Classes="ghost dense" Padding="10,4" FontSize="11"
                           Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
                           IsEnabled="{Binding SidFont.HasActiveTier}" />
+                  <Button Classes="ghost dense" Padding="10,4" FontSize="11"
+                          Content="{l:T SidFontPlayMelody}" Click="OnAuditionMelodyClick"
+                          IsEnabled="{Binding SidFont.HasActiveTier}"
+                          ToolTip.Tip="{l:T SidFontPlayMelodyTip}" />
                   <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                           Content="■ Stop" Click="OnStopAuditionClick" />
                 </FlexPanel>

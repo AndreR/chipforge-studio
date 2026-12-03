@@ -54,6 +54,20 @@ public sealed record SidFontLayerInspectorItem(
     string WavetableText,
     SidFontLayer Layer);
 
+public sealed record SidFontMatrixCell(
+    int RegisterIndex,
+    int VelocityIndex,
+    string RegisterLabel,
+    string VelocityLabel,
+    bool IsExact,
+    bool IsSelected,
+    string MainText,
+    string SubText,
+    string Tooltip,
+    IBrush AccentBrush,
+    IBrush BorderBrush,
+    double ContentOpacity);
+
 /// <summary>ViewModel for the interactive .sidfont Visualizer &amp; Tester workspace.</summary>
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
@@ -90,8 +104,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<SidFontPackItem> LoadedPacks { get; } = [];
     public ObservableCollection<SidFontCategoryGroup> CategoryGroups { get; } = [];
+    public ObservableCollection<SidFontMatrixCell> SamplerMatrixCells { get; } = [];
     public ObservableCollection<SidFontTierCardItem> TierCards { get; } = [];
     public ObservableCollection<SidFontLayerInspectorItem> LayerDetails { get; } = [];
+    private bool _suppressCellRefresh;
 
     public string[] RegisterOptions { get; } = ["low", "mid", "high"];
     public string[] DurationOptions { get; } = ["short", "long"];
@@ -149,10 +165,21 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshActiveCellAndTiers();
     }
 
-    partial void OnSelectedRegisterIndexChanged(int value) => RefreshActiveCellAndTiers();
-    partial void OnSelectedDurationIndexChanged(int value) => RefreshActiveCellAndTiers();
-    partial void OnSelectedVelocityIndexChanged(int value) => RefreshActiveCellAndTiers();
-    partial void OnSelectedArticulationIndexChanged(int value) => RefreshActiveCellAndTiers();
+    partial void OnSelectedRegisterIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
+    partial void OnSelectedDurationIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
+    partial void OnSelectedVelocityIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
+    partial void OnSelectedArticulationIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
+
+    public void SelectSamplerCell(int registerIndex, int velocityIndex, bool audition = false)
+    {
+        _suppressCellRefresh = true;
+        SelectedRegisterIndex = Math.Clamp(registerIndex, 0, RegisterOptions.Length - 1);
+        SelectedVelocityIndex = Math.Clamp(velocityIndex, 0, VelocityOptions.Length - 1);
+        _suppressCellRefresh = false;
+        RefreshActiveCellAndTiers();
+        if (audition)
+            AuditionSingleNote();
+    }
 
     public void LoadPackFile(string path, bool append = false)
     {
@@ -285,6 +312,60 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _audition.PlayStereoPcm(pcm);
     }
 
+    public async void AuditionTestMelody()
+    {
+        if (ActiveTier is not { } tier) return;
+        int root = ResolveAuditPitch();
+        float vel = ResolveAuditVelocity();
+        int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+        bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
+
+        // Clamp melodic root so 3-voice bass (root - 12) and high melody (root + 12) stay in a musical range
+        if (!isPerc)
+            root = Math.Clamp(root, 48, 72);
+
+        List<(int Pitch, float StartSec, float GateSec, float Vel)> notes;
+        if (isPerc)
+        {
+            notes =
+            [
+                // 1V: steady pulse
+                (root, 0.00f, 0.16f, vel), (root, 0.34f, 0.16f, vel * 0.85f), (root, 0.68f, 0.16f, vel), (root, 1.02f, 0.16f, vel * 0.85f),
+                // 2V: syncopated double hits
+                (root, 1.50f, 0.14f, vel), (root, 1.68f, 0.12f, vel * 0.72f), (root, 2.02f, 0.14f, vel), (root, 2.20f, 0.12f, vel * 0.78f),
+                // 3V: dense roll + accent
+                (root, 2.65f, 0.10f, vel * 0.7f), (root, 2.78f, 0.10f, vel * 0.82f), (root, 2.91f, 0.10f, vel * 0.92f), (root, 3.05f, 0.24f, vel),
+            ];
+        }
+        else
+        {
+            notes =
+            [
+                // Part 1: 1-voice solo phrase (0.00s - 1.36s)
+                (root,     0.00f, 0.28f, vel),
+                (root + 2, 0.32f, 0.28f, vel * 0.92f),
+                (root + 4, 0.64f, 0.28f, vel * 0.95f),
+                (root + 7, 0.96f, 0.42f, vel),
+
+                // Part 2: 2-voice harmony in thirds/sixths (1.56s - 2.96s)
+                (root + 7, 1.56f, 0.30f, vel),        (root + 4, 1.56f, 0.30f, vel * 0.82f),
+                (root + 5, 1.90f, 0.30f, vel * 0.95f),(root + 2, 1.90f, 0.30f, vel * 0.80f),
+                (root + 4, 2.24f, 0.30f, vel * 0.95f),(root,     2.24f, 0.30f, vel * 0.82f),
+                (root + 2, 2.58f, 0.40f, vel * 0.92f),(root - 3, 2.58f, 0.40f, vel * 0.78f),
+
+                // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I (3.16s - 4.88s)
+                (root - 12, 3.16f, 0.36f, vel * 0.82f), (root + 4, 3.16f, 0.36f, vel * 0.80f), (root + 7, 3.16f, 0.36f, vel * 0.95f),
+                (root - 7,  3.56f, 0.36f, vel * 0.82f), (root + 5, 3.56f, 0.36f, vel * 0.80f), (root + 9, 3.56f, 0.36f, vel * 0.95f),
+                (root - 5,  3.96f, 0.36f, vel * 0.84f), (root + 2, 3.96f, 0.36f, vel * 0.80f), (root + 7, 3.96f, 0.36f, vel * 0.96f),
+                (root - 12, 4.36f, 0.72f, vel * 0.85f), (root + 4, 4.36f, 0.72f, vel * 0.82f), (root + 12,4.36f, 0.72f, vel),
+            ];
+        }
+
+        var pcm = await Task.Run(() => SidFontAuditionService.RenderStereoSequence(tier, notes, ms));
+        if (ReferenceEquals(ActiveTier, tier))
+            _audition.PlayStereoPcm(pcm);
+    }
+
     public void QuickSwitchAndAudition(string tierKind)
     {
         SelectTierCard(tierKind);
@@ -393,6 +474,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         {
             ActiveCell = null;
             ActiveTier = null;
+            SamplerMatrixCells.Clear();
             TierCards.Clear();
             LayerDetails.Clear();
             ActiveCellSummary = "";
@@ -407,6 +489,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string dur = DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
         string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
+
+        RebuildSamplerMatrix(item.Entry.Cells, dur, art);
 
         var cell = FindBestMatchingCell(item.Entry.Cells, reg, dur, vel, art);
         ActiveCell = cell;
@@ -430,6 +514,50 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             : null;
 
         RefreshTierSelectionAndDetails();
+    }
+
+    private void RebuildSamplerMatrix(List<SidFontCell> cells, string dur, string art)
+    {
+        SamplerMatrixCells.Clear();
+        // Rows: Hard (2) top -> Mid (1) middle -> Soft (0) bottom; Cols: Low (0) -> Mid (1) -> High (2)
+        int[] velOrder = [2, 1, 0];
+        foreach (int vi in velOrder)
+        {
+            string vel = VelocityOptions[vi];
+            for (int ri = 0; ri < RegisterOptions.Length; ri++)
+            {
+                string reg = RegisterOptions[ri];
+                bool isSel = ri == SelectedRegisterIndex && vi == SelectedVelocityIndex;
+
+                var exact = cells.FirstOrDefault(c =>
+                    (c.Register == reg || c.Register == "any") &&
+                    (c.Duration == dur || c.Duration == "any") &&
+                    c.VelocityBand == vel &&
+                    c.Articulation == art);
+
+                if (exact is not null)
+                {
+                    float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
+                    IBrush accent = bestLoss <= 0.16f ? LossGreen : bestLoss <= 0.28f ? LossAmber : LossRed;
+                    string tip = $"{reg}/{dur}/{vel}/{art} · {exact.Tiers.Count} Tiers · Bester Loss {bestLoss:F3} (Doppelklick: Anspielen)";
+                    SamplerMatrixCells.Add(new SidFontMatrixCell(
+                        ri, vi, reg, vel, true, isSel,
+                        $"{exact.Tiers.Count}T", $"{bestLoss:F2}", tip,
+                        accent, isSel ? SelectedBorder : MutedBorder, 1.0));
+                }
+                else
+                {
+                    var fb = FindBestMatchingCell(cells, reg, dur, vel, art);
+                    string tip = fb is not null
+                        ? $"{reg}/{dur}/{vel}/{art} (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
+                        : $"{reg}/{dur}/{vel}/{art} (keine Zelle)";
+                    SamplerMatrixCells.Add(new SidFontMatrixCell(
+                        ri, vi, reg, vel, false, isSel,
+                        "·", "", tip,
+                        PrunedBrush, isSel ? SelectedBorder : MutedBorder, 0.55));
+                }
+            }
+        }
     }
 
     private void RefreshTierSelectionAndDetails()
