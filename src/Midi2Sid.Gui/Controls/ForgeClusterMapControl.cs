@@ -234,11 +234,13 @@ public sealed class ForgeClusterMapControl : Control
 
             using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
             using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
-            using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f };
+            using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
             using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
-            using var symbolFill = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xF0), Style = SKPaintStyle.Fill, IsAntialias = true };
-            using var symbolShadow = new SKPaint { Color = new SKColor(0x00, 0x00, 0x00, 0x70), Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, IsAntialias = true };
-            using var failStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f, IsAntialias = true };
+            using var symbolFillLight = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var symbolOutlineDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14, 0xC8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f, IsAntialias = true };
+            using var symbolFillDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var symbolOutlineLight = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0x90), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f, IsAntialias = true };
+            using var failStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
 
             byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
 
@@ -251,23 +253,26 @@ public sealed class ForgeClusterMapControl : Control
                 float y = padY + r * pitch;
                 if (y > h) break;
 
-                tilePaint.Color = ResolveTileColor(t, isLight, pulseAlpha);
+                var fillColor = ResolveTileColor(t, isLight, pulseAlpha);
+                tilePaint.Color = fillColor;
                 var rect = new SKRect(x, y, x + size, y + size);
                 canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
 
                 if (t.State == ForgeTileVisualState.Improved)
                 {
-                    // Crisp centered upward arrow ▲ so improved cells stand out immediately at any zoom level
+                    // High-contrast centered upward triangle ▲ (dark ink on bright lime/yellow, pure white on emerald/red)
+                    float lum = (0.299f * fillColor.Red + 0.587f * fillColor.Green + 0.114f * fillColor.Blue) / 255f;
+                    bool brightBg = lum > 0.58f;
                     float cx = x + size * 0.5f;
                     float cy = y + size * 0.5f;
-                    float rTri = MathF.Max(2.2f, size * 0.27f);
+                    float rTri = MathF.Max(2.6f, size * 0.32f);
                     using var tri = new SKPath();
-                    tri.MoveTo(cx, cy - rTri * 0.95f);
+                    tri.MoveTo(cx, cy - rTri * 0.92f);
                     tri.LineTo(cx + rTri, cy + rTri * 0.85f);
                     tri.LineTo(cx - rTri, cy + rTri * 0.85f);
                     tri.Close();
-                    canvas.DrawPath(tri, symbolShadow);
-                    canvas.DrawPath(tri, symbolFill);
+                    canvas.DrawPath(tri, brightBg ? symbolOutlineLight : symbolOutlineDark);
+                    canvas.DrawPath(tri, brightBg ? symbolFillDark : symbolFillLight);
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
                 }
                 else if (t.State == ForgeTileVisualState.Failed)
