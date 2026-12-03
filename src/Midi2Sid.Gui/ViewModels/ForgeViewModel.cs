@@ -709,15 +709,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             avgTxt = improved > 0 ? $"Ø {avg:F3} · {improved} verbessert" : $"Ø {avg:F3}";
         }
 
+        static string FormatSummaryCellLabel(ForgeClusterTile t) =>
+            t.IsDrum ? t.EntryName : $"{t.EntryName} · {t.CellKey}";
+
         var best = scoredTiles
             .OrderBy(t => t.BestLoss!.Value)
             .Take(3)
-            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, $"{t.EntryName} · {t.CellKey}", $"{t.BestLoss:F3}"))
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), $"{t.BestLoss:F3}"))
             .ToList();
         var worst = scoredTiles
             .OrderByDescending(t => t.BestLoss!.Value)
             .Take(3)
-            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, $"{t.EntryName} · {t.CellKey}", $"{t.BestLoss:F3}"))
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), $"{t.BestLoss:F3}"))
             .ToList();
 
         var ts = TimeSpan.FromSeconds(Math.Max(0, s.ElapsedSec));
@@ -733,7 +736,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             fileSizeTxt = bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024.0):F2} MB" : $"{bytes / 1024.0:F0} KB";
         }
 
-        string cellsDetail = $"{aliased} Alias ↪ · {s.SkippedCells} überspr.{(failed > 0 ? $" · {failed} Fehler" : "")}";
+        string cellsDetail = $"{s.TotalEntries} Inst. · {aliased} Alias · {s.SkippedCells} überspr.{(failed > 0 ? $" · {failed} Err" : "")}";
         string hwTxt = _runSampleCount > 0 && _runHadGpu
             ? $"Ø GPU {_runGpuUtilSum / _runSampleCount:F0}% · Max {_runPeakGpuTemp:F0}°C · {_runPeakGpuWatts:F0}W"
             : _runSampleCount > 0
@@ -743,7 +746,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         string badge = s.Cancelled ? "Abgebrochen" : s.StoppedByTimeLimit ? "Zeitlimit erreicht" : "Abgeschlossen";
         return new ForgeRunSummaryVm(
             badge, s.Cancelled, durTxt, avgPerCell, fileSizeTxt,
-            $"{s.ComputedCells} berechnet ({s.TotalEntries} Inst.)",
+            $"{s.ComputedCells} berechnet",
             cellsDetail,
             medianTxt, avgTxt,
             veryClose, good, compromise, weak, aliased,

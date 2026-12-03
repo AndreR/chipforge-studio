@@ -273,7 +273,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
                       <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
                     </StackPanel>
-                    <TextBlock Classes="mono muted" FontSize="9" Text="Sehr nah · Gut · Kompr. · Schwach" />
+                    <TextBlock Classes="mono muted" FontSize="8.5" Text="Sehr nah · Gut · Kompr. · Schw." TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </Border>
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5">
