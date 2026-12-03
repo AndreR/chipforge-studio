@@ -835,31 +835,15 @@ mod win_backend {
     type FnCuMemHostAlloc =
         unsafe extern "system" fn(pp: *mut *mut c_void, bytesize: usize, flags: u32) -> CUresult;
     type FnCuMemFreeHost = unsafe extern "system" fn(p: *mut c_void) -> CUresult;
-    type FnCuStreamCreate =
-        unsafe extern "system" fn(ph_stream: *mut CUstream, flags: u32) -> CUresult;
-    type FnCuStreamDestroyV2 = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
-    type FnCuStreamSynchronize = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
     type FnCuMemcpyHtoDV2 = unsafe extern "system" fn(
         dst_device: CUdeviceptr,
         src_host: *const c_void,
         byte_count: usize,
     ) -> CUresult;
-    type FnCuMemcpyHtoDAsyncV2 = unsafe extern "system" fn(
-        dst_device: CUdeviceptr,
-        src_host: *const c_void,
-        byte_count: usize,
-        h_stream: CUstream,
-    ) -> CUresult;
     type FnCuMemcpyDtoHV2 = unsafe extern "system" fn(
         dst_host: *mut c_void,
         src_device: CUdeviceptr,
         byte_count: usize,
-    ) -> CUresult;
-    type FnCuMemcpyDtoHAsyncV2 = unsafe extern "system" fn(
-        dst_host: *mut c_void,
-        src_device: CUdeviceptr,
-        byte_count: usize,
-        h_stream: CUstream,
     ) -> CUresult;
     type FnCuLaunchKernel = unsafe extern "system" fn(
         f: CUfunction,
@@ -881,10 +865,7 @@ mod win_backend {
         unsafe extern "system" fn(error: CUresult, p_str: *mut *const i8) -> CUresult;
 
     const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: i32 = 9;
-    #[allow(dead_code)]
-    const CU_STREAM_NON_BLOCKING: u32 = 1;
 
-    #[allow(dead_code)]
     struct CudaDriverApi {
         hmodule: *mut c_void,
         cu_init: FnCuInit,
@@ -902,13 +883,8 @@ mod win_backend {
         cu_mem_free: FnCuMemFreeV2,
         cu_mem_host_alloc: Option<FnCuMemHostAlloc>,
         cu_mem_free_host: Option<FnCuMemFreeHost>,
-        cu_stream_create: Option<FnCuStreamCreate>,
-        cu_stream_destroy: Option<FnCuStreamDestroyV2>,
-        cu_stream_synchronize: Option<FnCuStreamSynchronize>,
         cu_memcpy_htod: FnCuMemcpyHtoDV2,
-        cu_memcpy_htod_async: Option<FnCuMemcpyHtoDAsyncV2>,
         cu_memcpy_dtoh: FnCuMemcpyDtoHV2,
-        cu_memcpy_dtoh_async: Option<FnCuMemcpyDtoHAsyncV2>,
         cu_launch_kernel: FnCuLaunchKernel,
         cu_ctx_synchronize: FnCuCtxSynchronize,
         cu_func_set_attribute: Option<FnCuFuncSetAttribute>,
@@ -961,13 +937,8 @@ mod win_backend {
                 cu_mem_free: load_req!("cuMemFree_v2", FnCuMemFreeV2),
                 cu_mem_host_alloc: load_opt!("cuMemHostAlloc", FnCuMemHostAlloc),
                 cu_mem_free_host: load_opt!("cuMemFreeHost", FnCuMemFreeHost),
-                cu_stream_create: load_opt!("cuStreamCreate", FnCuStreamCreate),
-                cu_stream_destroy: load_opt!("cuStreamDestroy_v2", FnCuStreamDestroyV2),
-                cu_stream_synchronize: load_opt!("cuStreamSynchronize", FnCuStreamSynchronize),
                 cu_memcpy_htod: load_req!("cuMemcpyHtoD_v2", FnCuMemcpyHtoDV2),
-                cu_memcpy_htod_async: load_opt!("cuMemcpyHtoDAsync_v2", FnCuMemcpyHtoDAsyncV2),
                 cu_memcpy_dtoh: load_req!("cuMemcpyDtoH_v2", FnCuMemcpyDtoHV2),
-                cu_memcpy_dtoh_async: load_opt!("cuMemcpyDtoHAsync_v2", FnCuMemcpyDtoHAsyncV2),
                 cu_launch_kernel: load_req!("cuLaunchKernel", FnCuLaunchKernel),
                 cu_ctx_synchronize: load_req!("cuCtxSynchronize", FnCuCtxSynchronize),
                 cu_func_set_attribute: load_opt!("cuFuncSetAttribute", FnCuFuncSetAttribute),
@@ -1412,6 +1383,7 @@ mod win_backend {
         fn run_fused_to_device(
             &mut self,
             jobs: &[GpuNoteJob],
+            order: Option<&[usize]>,
             n_frames: usize,
             samples_per_frame: usize,
             n_out_samples: usize,
@@ -1451,7 +1423,8 @@ mod win_backend {
                 hs.rm.resize(batch_size, 1.0);
                 hs.n_frames.resize(batch_size, max_frames as i32);
 
-                for (i, job) in jobs.iter().enumerate() {
+                for i in 0..batch_size {
+                    let job = &jobs[order.map_or(i, |o| o[i])];
                     let base = i * max_frames;
                     let end = base + max_frames;
                     pack_slice_padded(&mut hs.ctrl[base..end], &job.frame_ctrl, 0);
@@ -2779,6 +2752,7 @@ mod win_backend {
             let inner = &mut *guard;
             let (d_out, d_ep) = inner.run_fused_to_device(
                 jobs,
+                None,
                 n_frames,
                 samples_per_frame,
                 n_out_samples,
@@ -2886,7 +2860,6 @@ mod win_backend {
             };
 
             if let Some(order) = perm {
-                let s_jobs: Vec<GpuNoteJob> = order.iter().map(|&idx| jobs[idx].clone()).collect();
                 let s_pitches: Vec<i32> = order
                     .iter()
                     .map(|&idx| midi_pitches.get(idx).copied().unwrap_or(midi_pitches[0]))
@@ -2905,7 +2878,8 @@ mod win_backend {
                     return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
                 }
                 let (d_out, d_ep) = inner.run_fused_to_device(
-                    &s_jobs,
+                    jobs,
+                    Some(&order),
                     n_frames,
                     samples_per_frame,
                     n_out_samples,
@@ -2943,6 +2917,7 @@ mod win_backend {
             }
             let (d_out, d_ep) = inner.run_fused_to_device(
                 jobs,
+                None,
                 n_frames,
                 samples_per_frame,
                 n_out_samples,

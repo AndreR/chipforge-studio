@@ -84,7 +84,7 @@ __device__ __forceinline__ float block_reduce_max(float val, float* __restrict__
     return res;
 }
 
-// Batched 6-value block sum reduction: 2 __syncthreads() instead of 54!
+// Batched 6-value block sum reduction (requires bdim <= 256 / n_warps <= 8): 2 __syncthreads() instead of 54!
 __device__ __forceinline__ void block_reduce_sum6(
     float v0, float v1, float v2, float v3, float v4, float v5,
     float* __restrict__ s_red, int tid, int bdim,
@@ -98,7 +98,7 @@ __device__ __forceinline__ void block_reduce_sum6(
     v5 = warp_reduce_sum(v5);
     const int lane = tid & 31;
     const int warp = tid >> 5;
-    const int n_warps = bdim >> 5; // 8 for bdim=256
+    const int n_warps = bdim >> 5; // <= 8 for bdim <= 256
     if (lane == 0) {
         s_red[0 * 8 + warp] = v0;
         s_red[1 * 8 + warp] = v1;
@@ -110,9 +110,8 @@ __device__ __forceinline__ void block_reduce_sum6(
     __syncthreads();
     if (tid < 6) {
         float s = 0.0f;
-        #pragma unroll
-        for (int w = 0; w < 8; ++w) {
-            if (w < n_warps) s += s_red[tid * 8 + w];
+        for (int w = 0; w < n_warps; ++w) {
+            s += s_red[tid * 8 + w];
         }
         s_red[64 + tid] = s;
     }
@@ -125,10 +124,16 @@ __device__ __forceinline__ void block_reduce_sum6(
     *o5 = s_red[64 + 5];
 }
 
+static_assert(
+    RESID_FEAT_MAX_M_MAIN <= 4096 && RESID_FEAT_MAX_M_SHORT <= 4096,
+    "d_fft_twiddle_4096 supports FFT sizes M <= 4096"
+);
+
 // In-place mixed Radix-4 / Radix-2 Cooley-Tukey FFT in shared memory using precomputed twiddle LUT.
 // Zero __sincosf() SFU calls, half the stages and __syncthreads() for power-of-4 sizes (4096, 1024, 256).
 // dir = +1 for forward (exp(-i*2*pi*k*n/M)), -1 for UNSCALED inverse (exp(+i*2*pi*k*n/M); caller folds 1/M).
 __device__ void smem_fft_radix2(float2* __restrict__ buf, int M, int dir, int tid, int bdim) {
+    if (M <= 1) return;
     const int log_m = __ffs(M) - 1;
     const int shift = 32 - log_m;
     for (int i = tid; i < M; i += bdim) {
@@ -972,7 +977,8 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const int active_cnt = s_i[10];
 
         if (active_cnt > 0 && f0_f32 >= 40.0f) {
-            // 12-bin chroma via shared memory atomicAdd -> zero stack spill, 1 barrier instead of 108!
+            // 12-bin chroma via shared memory atomicAdd -> zero stack spill, 1 barrier instead of 108.
+            // (Parallel float atomicAdd order may vary by <= 1-2 ULP ~1e-7, negligible for loss parity.)
             if (tid < 12) s_red[tid] = 0.0f;
             __syncthreads();
 

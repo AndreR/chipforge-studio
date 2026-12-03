@@ -495,6 +495,8 @@ struct FilterDev {
         }
     }
 
+    // Note: Specialized CHIP_MODE == 1 (8580) and CHIP_MODE == 2 (6581) kernels always program
+    // master volume = 15 (volf == 1.0f), so the redundant vf *= volf multiply is elided there.
     template <int CHIP_MODE>
     __device__ __forceinline__ float clock_v1(float voice1) {
         float vi = ((filt & 1u) != 0u) ? voice1 : 0.0f;
@@ -1052,11 +1054,11 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         } else if (!trim_f0) {
-                            out_ptr[out_idx * out_sample_stride] = y;
+                            out_ptr[(size_t)out_idx * (size_t)out_sample_stride] = y;
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         } else if (out_idx >= samples_per_frame) {
-                            out_ptr[(out_idx - samples_per_frame) * out_sample_stride] = y;
+                            out_ptr[(size_t)(out_idx - samples_per_frame) * (size_t)out_sample_stride] = y;
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         }
@@ -1064,11 +1066,11 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
                 }
             } else {
                 if (!trim_f0) {
-                    out_ptr[i * out_sample_stride] = sample;
+                    out_ptr[(size_t)i * (size_t)out_sample_stride] = sample;
                     const float ay = fabsf(sample);
                     if (ay > out_peak) out_peak = ay;
                 } else if (i >= samples_per_frame) {
-                    out_ptr[(i - samples_per_frame) * out_sample_stride] = sample;
+                    out_ptr[(size_t)(i - samples_per_frame) * (size_t)out_sample_stride] = sample;
                     const float ay = fabsf(sample);
                     if (ay > out_peak) out_peak = ay;
                 }
@@ -1089,7 +1091,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     if (trim_f0) {
         const int32_t start_z = n_out_samples - samples_per_frame;
         for (int32_t k = start_z; k < n_out_samples; ++k) {
-            out_ptr[k * out_sample_stride] = 0.0f;
+            out_ptr[(size_t)k * (size_t)out_sample_stride] = 0.0f;
         }
     }
 
@@ -1097,7 +1099,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
         const float inv_peak = 1.0f / out_peak;
         const int32_t limit = trim_f0 ? (n_out_samples - samples_per_frame) : n_out_samples;
         for (int32_t k = 0; k < limit; ++k) {
-            out_ptr[k * out_sample_stride] *= inv_peak;
+            out_ptr[(size_t)k * (size_t)out_sample_stride] *= inv_peak;
         }
     }
 
@@ -1456,11 +1458,11 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         } else if (!trim_f0) {
-                            out_ptr[out_idx * out_sample_stride] = y;
+                            out_ptr[(size_t)out_idx * (size_t)out_sample_stride] = y;
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         } else if (out_idx >= samples_per_frame) {
-                            out_ptr[(out_idx - samples_per_frame) * out_sample_stride] = y;
+                            out_ptr[(size_t)(out_idx - samples_per_frame) * (size_t)out_sample_stride] = y;
                             const float ay = fabsf(y);
                             if (ay > out_peak) out_peak = ay;
                         }
@@ -1468,11 +1470,11 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
                 }
             } else {
                 if (!trim_f0) {
-                    out_ptr[i * out_sample_stride] = sample;
+                    out_ptr[(size_t)i * (size_t)out_sample_stride] = sample;
                     const float ay = fabsf(sample);
                     if (ay > out_peak) out_peak = ay;
                 } else if (i >= samples_per_frame) {
-                    out_ptr[(i - samples_per_frame) * out_sample_stride] = sample;
+                    out_ptr[(size_t)(i - samples_per_frame) * (size_t)out_sample_stride] = sample;
                     const float ay = fabsf(sample);
                     if (ay > out_peak) out_peak = ay;
                 }
@@ -1493,7 +1495,7 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
     if (trim_f0) {
         const int32_t start_z = n_out_samples - samples_per_frame;
         for (int32_t k = start_z; k < n_out_samples; ++k) {
-            out_ptr[k * out_sample_stride] = 0.0f;
+            out_ptr[(size_t)k * (size_t)out_sample_stride] = 0.0f;
         }
     }
 
@@ -1501,7 +1503,7 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
         const float inv_peak = 1.0f / out_peak;
         const int32_t limit = trim_f0 ? (n_out_samples - samples_per_frame) : n_out_samples;
         for (int32_t k = 0; k < limit; ++k) {
-            out_ptr[k * out_sample_stride] *= inv_peak;
+            out_ptr[(size_t)k * (size_t)out_sample_stride] *= inv_peak;
         }
     }
 }
