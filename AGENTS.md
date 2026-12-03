@@ -10,6 +10,11 @@
   ```pwsh
   dotnet run --project tests\Midi2Sid.Tests\Midi2Sid.Tests.csproj -- -class Midi2Sid.Tests.TrackerSnapshotTests
   ```
+- **GUI E2E Tests (Headless xUnit v3 + optional FlaUI UIA3):**
+  ```pwsh
+  dotnet test tests\Midi2Sid.Gui.Tests\Midi2Sid.Gui.Tests.csproj -c Release -p:UseSharedCompilation=false
+  ```
+  OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `Midi2Sid.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `Midi2Sid.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
@@ -20,6 +25,9 @@
 - **Responsive Wrapping (`1024×680` to 4K):** Use `<FlexPanel Wrap="Wrap" ...>` for toolbars, budget strips, and bottom edit bars instead of rigid single-row `<DockPanel>` / `<StackPanel>` so controls never clip at minimal window widths.
 - **No Vertical Card Stretching:** Set `VerticalAlignment="Top"` on `ItemsControl` using `<UniformGrid>` inside a `<ScrollViewer>` so card grids pack cleanly without large vertical gaps.
 - **Explicit Empty States:** Whenever a workspace depends on a loaded file (e.g. `.sidfont`, `.mid`, `.sng`), hide inactive controls and show a centered welcome/drop-zone card plus a prominent error banner if loading failed.
+- **Modern Window Chrome:** Every secondary window (`ForgeWindow`, `HelpWindow`, etc.) must use `ExtendClientAreaToDecorationsHint="True"` + `ExtendClientAreaTitleBarHeightHint="38..44"`, an integrated studio titlebar with `~148 px` right padding for native caption buttons, and `BeginMoveDrag` + double-click maximize. For borderless splash screens use `WindowDecorations="None"` (not obsolete `SystemDecorations`).
+- **Compact Studio Controls & StatusBar Pills:** Prefer `ToggleButton Classes="chip"`, `ComboBox Classes="dense"`, and `segGroup` switches over oversized checkboxes or `NumericUpDown` spinners in narrow sidebars. Set `ClickMode="Press"` on compact `Height="20"` StatusBar buttons so they open on a single click.
+- **In-Place Updates & Bound Collections:** Update matrix/tier card collections in-place via `ObservableObject` properties instead of `Clear()` + re-add (prevents layout jumps and broken double-clicks), and keep dynamic status lists (e.g. `ForgeViewModel.ActiveWorkers`) synchronized with their configured count (`OnWorkersChanged`).
 
 ## Multi-Agent Git Hygiene
 - Multiple agents may concurrently edit `native/midi2sid_dsp/`, `tools/Midi2Sid.Tools/`, or `tests/`.
