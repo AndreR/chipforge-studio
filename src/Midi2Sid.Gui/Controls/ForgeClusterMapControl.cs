@@ -240,7 +240,7 @@ public sealed class ForgeClusterMapControl : Control
             return t.State switch
             {
                 ForgeTileVisualState.Queued => isLight ? new SKColor(0xDC, 0xE2, 0xEC) : new SKColor(0x1E, 0x25, 0x33),
-                ForgeTileVisualState.Running => new SKColor(0xFF, 0x9F, 0x2E, pulseAlpha),
+                ForgeTileVisualState.Running => isLight ? new SKColor(0x93, 0x33, 0xEA, pulseAlpha) : new SKColor(0xC0, 0x84, 0xFC, pulseAlpha),
                 ForgeTileVisualState.Aliased => isLight ? new SKColor(0x25, 0x7C, 0xE6) : new SKColor(0x38, 0xBD, 0xF8),
                 ForgeTileVisualState.Skipped => isLight ? new SKColor(0xB8, 0xC4, 0xD4) : new SKColor(0x34, 0x3F, 0x54),
                 ForgeTileVisualState.Failed => new SKColor(0xEF, 0x44, 0x44),
@@ -252,12 +252,15 @@ public sealed class ForgeClusterMapControl : Control
         private static SKColor ResolveLossColor(float? loss, bool isDrum, bool isLight)
         {
             if (loss is not { } l)
-                return isLight ? new SKColor(0x16, 0xA3, 0x6A) : new SKColor(0x3D, 0xD6, 0x8C);
-            float greenMax = isDrum ? 1.30f : 0.20f;
-            float amberMax = isDrum ? 2.20f : 0.45f;
-            if (l <= greenMax) return isLight ? new SKColor(0x16, 0xA3, 0x6A) : new SKColor(0x3D, 0xD6, 0x8C);
-            if (l <= amberMax) return isLight ? new SKColor(0xD9, 0x77, 0x06) : new SKColor(0xF5, 0xB8, 0x41);
-            return isLight ? new SKColor(0xD6, 0x3A, 0x3F) : new SKColor(0xF2, 0x55, 0x5A);
+                return isLight ? new SKColor(0x05, 0x96, 0x69) : new SKColor(0x10, 0xB9, 0x81);
+            // 4-tier quality scale matching SidFontViewModel: Sehr nah (deep green) · Gut (lime) · Kompromiss (yellow) · Schwach (red)
+            float veryCloseMax = isDrum ? 1.00f : 0.15f;
+            float goodMax = isDrum ? 1.50f : 0.28f;
+            float compromiseMax = isDrum ? 2.20f : 0.48f;
+            if (l <= veryCloseMax) return isLight ? new SKColor(0x05, 0x96, 0x69) : new SKColor(0x10, 0xB9, 0x81);
+            if (l <= goodMax) return isLight ? new SKColor(0x65, 0xA3, 0x0D) : new SKColor(0x84, 0xCC, 0x16);
+            if (l <= compromiseMax) return isLight ? new SKColor(0xCA, 0x8A, 0x04) : new SKColor(0xFA, 0xCC, 0x15);
+            return isLight ? new SKColor(0xDC, 0x26, 0x26) : new SKColor(0xF2, 0x55, 0x5A);
         }
     }
 }

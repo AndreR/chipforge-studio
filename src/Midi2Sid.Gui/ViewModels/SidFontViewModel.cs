@@ -138,19 +138,23 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             ? b
             : new SolidColorBrush(Color.Parse(fallbackHex));
 
-    private static IBrush LossGreen => ResolveThemeBrush("OkBrush", "#16A36A");
-    private static IBrush LossAmber => ResolveThemeBrush("WarnBrush", "#C98A06");
+    private static IBrush LossVeryClose => new SolidColorBrush(Color.Parse(IsLightTheme ? "#059669" : "#10B981"));
+    private static IBrush LossGood => new SolidColorBrush(Color.Parse(IsLightTheme ? "#65A30D" : "#84CC16"));
+    private static IBrush LossAmber => new SolidColorBrush(Color.Parse(IsLightTheme ? "#CA8A04" : "#FACC15"));
     private static IBrush LossRed => ResolveThemeBrush("ErrorBrush", "#D63A3F");
     private static IBrush MutedBorder => ResolveThemeBrush("LineStrongBrush", "#BFC6D2");
     private static IBrush SelectedBorder => ResolveThemeBrush("AccentBrush", "#D97706");
     private static IBrush PrunedBrush => ResolveThemeBrush("TextMutedBrush", "#7B8494");
 
+    private static bool IsLightTheme =>
+        Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+
     private static bool IsPercussionEntry(SidFontEntryItem entry) =>
         entry.Entry.GmPercNote is not null || string.Equals(entry.Category, "Drums", StringComparison.OrdinalIgnoreCase);
 
     private static IBrush GetLossBrush(float loss, bool isPerc) => isPerc
-        ? (loss <= 1.30f ? LossGreen : loss <= 2.20f ? LossAmber : LossRed)
-        : (loss <= 0.20f ? LossGreen : loss <= 0.45f ? LossAmber : LossRed);
+        ? (loss <= 1.00f ? LossVeryClose : loss <= 1.50f ? LossGood : loss <= 2.20f ? LossAmber : LossRed)
+        : (loss <= 0.15f ? LossVeryClose : loss <= 0.28f ? LossGood : loss <= 0.48f ? LossAmber : LossRed);
 
     private static readonly (string Kind, string Name, int Voices, int Chips, bool Filter, int MaxWt, string Spec)[] AllTierSpecs =
     [
@@ -217,8 +221,14 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
+    private string? _sf2OverridePath;
+    private string? _lastLoadedPackPath;
+    private DateTime _lastLoadedWriteUtc;
+
     private string? ResolveSf2Path()
     {
+        if (!string.IsNullOrWhiteSpace(_sf2OverridePath) && File.Exists(_sf2OverridePath))
+            return _sf2OverridePath;
         if (!string.IsNullOrWhiteSpace(_session.SoundFontPath) && File.Exists(_session.SoundFontPath))
             return _session.SoundFontPath;
         const string fallback = @"C:\C64\SoundFonts\MuseScore_General.sf2";
@@ -984,6 +994,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         _stack.AddPack(pack);
         _loadedPaths.Add(path);
+        _lastLoadedPackPath = Path.GetFullPath(path);
+        _lastLoadedWriteUtc = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
         var m = pack.Manifest;
         string name = string.IsNullOrWhiteSpace(m.Name) ? Path.GetFileNameWithoutExtension(path) : m.Name;
         string summary = $"{m.PrimaryChip} · {m.Multispeed}× · {pack.Bank.Entries.Count} Inst.";
@@ -994,8 +1006,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RebuildCategoryBrowser();
     }
 
-    public async Task HotReloadPackAsync(string path)
+    public async Task HotReloadPackAsync(string path, string? sf2Path = null)
     {
+        if (!string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
+        {
+            _sf2OverridePath = sf2Path;
+            OnPropertyChanged(nameof(CanAuditionSf2));
+        }
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
         try
         {
@@ -1006,6 +1023,28 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         {
             // Ignore transient reload error if file is being replaced
         }
+    }
+
+    public async Task InspectFromForgeAsync(string outputPath, string sf2Path, string entryId, string cellKey)
+    {
+        if (!string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
+        {
+            _sf2OverridePath = sf2Path;
+            OnPropertyChanged(nameof(CanAuditionSf2));
+        }
+
+        if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
+        {
+            string fullOut = Path.GetFullPath(outputPath);
+            DateTime writeUtc = File.GetLastWriteTimeUtc(fullOut);
+            bool needsLoad = !string.Equals(_lastLoadedPackPath, fullOut, StringComparison.OrdinalIgnoreCase)
+                             || writeUtc > _lastLoadedWriteUtc
+                             || LoadedPacks.Count != 1;
+            if (needsLoad)
+                await HotReloadPackAsync(fullOut, sf2Path);
+        }
+
+        SelectEntryAndCell(entryId, cellKey);
     }
 
     public void SelectEntryAndCell(string entryId, string cellKey)

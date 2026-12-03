@@ -39,14 +39,14 @@ public sealed partial class MainViewModel : ObservableObject
         SidFont = new SidFontViewModel(Session);
         Forge = new ForgeViewModel(Session, Preview, SidFont);
 
-        Forge.InstrumentFinished += (toastMsg, outputPath) =>
+        Forge.InstrumentFinished += (toastMsg, outputPath, sf2Path) =>
         {
             ShowToast(toastMsg);
-            _ = SidFont.HotReloadPackAsync(outputPath);
+            _ = SidFont.HotReloadPackAsync(outputPath, sf2Path);
         };
-        Forge.InspectTileRequested += (entryId, cellKey) =>
+        Forge.InspectTileRequested += (outputPath, sf2Path, entryId, cellKey) =>
         {
-            SidFont.SelectEntryAndCell(entryId, cellKey);
+            _ = SidFont.InspectFromForgeAsync(outputPath, sf2Path, entryId, cellKey);
             ActiveWorkspace = Workspace.SidFont;
         };
 

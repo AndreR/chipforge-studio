@@ -162,12 +162,13 @@
           <Grid RowDefinitions="Auto,*" RowSpacing="8">
             <DockPanel Grid.Row="0">
               <TextBlock DockPanel.Dock="Left" Classes="section" Text="ZELLEN-CLUSTER-MAP (KLICK = IM TESTER ÖFFNEN)" VerticalAlignment="Center" />
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="9" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="Offen" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FF9F2E" /><TextBlock Classes="muted" FontSize="9.5" Text="Aktiv" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#3DD68C" /><TextBlock Classes="muted" FontSize="9.5" Text="Sehr nah" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F5B841" /><TextBlock Classes="muted" FontSize="9.5" Text="Gut" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="Aktiv" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="Sehr nah" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="Gut" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Schwach" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="Alias ↪" /></StackPanel>
               </StackPanel>
             </DockPanel>
@@ -184,7 +185,15 @@
         <!-- Active Workers Live Sub-Stage Bars -->
         <Border Grid.Row="2" Classes="card" Padding="10,8">
           <StackPanel Spacing="5">
-            <TextBlock Classes="section" Text="AKTIVE WORKER (LIVE SUB-PHASEN)" />
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Left" Classes="section" Text="AKTIVE WORKER (LIVE SUB-PHASEN)" VerticalAlignment="Center" />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#38BDF8" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Sweep" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#A78BFA" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Funnel" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#F59E0B" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Polish" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
+              </StackPanel>
+            </DockPanel>
             <ItemsControl ItemsSource="{Binding ActiveWorkers}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:ForgeWorkerVm">
@@ -194,7 +203,7 @@
                     </Border>
                     <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                    <ProgressBar Grid.Column="3" Minimum="0" Maximum="100" Value="{Binding SubPercent}" Height="4" VerticalAlignment="Center" />
+                    <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="4" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                   </Grid>
                 </DataTemplate>

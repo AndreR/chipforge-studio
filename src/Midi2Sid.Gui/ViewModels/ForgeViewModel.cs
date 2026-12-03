@@ -24,6 +24,8 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     [ObservableProperty] private string _cellLabel = "Leerlauf";
     [ObservableProperty] private string _stageText = "—";
     [ObservableProperty] private double _subPercent;
+    [ObservableProperty] private int _stageIndex = -1;
+    [ObservableProperty] private double _stageFill;
     [ObservableProperty] private string _lossText = "—";
 
     public double RowOpacity => IsActive ? 1.0 : 0.42;
@@ -81,8 +83,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public event Action<IReadOnlyList<ForgeClusterTile>>? TilesReplaced;
     public event Action? TilesUpdated;
     public event Action<HardwareTelemetrySample>? TelemetrySampled;
-    public event Action<string, string>? InstrumentFinished; // (toastText, outputPath)
-    public event Action<string, string>? InspectTileRequested; // (entryId, cellKey)
+    public event Action<string, string, string>? InstrumentFinished; // (toastText, outputPath, sf2Path)
+    public event Action<string, string, string, string>? InspectTileRequested; // (outputPath, sf2Path, entryId, cellKey)
     public event Action? OpenWindowRequested;
 
     // ── Configuration ──
@@ -220,7 +222,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public void NotifyTileClicked(ForgeClusterTile tile)
     {
         if (tile.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased)
-            InspectTileRequested?.Invoke(tile.EntryId, tile.CellKey);
+            InspectTileRequested?.Invoke(OutputPath, Sf2Path, tile.EntryId, tile.CellKey);
     }
 
     public async Task StartAsync()
@@ -318,7 +320,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 string toast = $"✦ {entryName} fertig ({completedCells} Zellen · Loss {bestLoss:F3})";
-                InstrumentFinished?.Invoke(toast, path);
+                InstrumentFinished?.Invoke(toast, path, sf2);
             });
         builder.OnLog += line => Dispatcher.UIThread.Post(() => LastLogLine = line);
 
@@ -351,6 +353,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.CellLabel = "Leerlauf";
                 w.StageText = "—";
                 w.SubPercent = 0;
+                w.StageIndex = -1;
+                w.StageFill = 0;
                 w.LossText = "—";
             }
             UpdateStatusBarText();
@@ -429,6 +433,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.CellLabel = $"{t.EntryName} · {cellKey}";
                 w.StageText = "Starte…";
                 w.SubPercent = 0;
+                w.StageIndex = 0;
+                w.StageFill = 0.04;
                 w.LossText = t.BestLoss is { } bl ? $"{bl:F3}" : "—";
             }
             TilesUpdated?.Invoke();
@@ -454,6 +460,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             w.CellLabel = "Leerlauf";
             w.StageText = "—";
             w.SubPercent = 0;
+            w.StageIndex = -1;
+            w.StageFill = 0;
         }
         _workerToSlot.Remove(workerId);
 
@@ -479,11 +487,40 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 string funnel = sp.FunnelTotal > 0 ? $" ({sp.FunnelActive}/{sp.FunnelTotal})" : "";
                 w.StageText = $"{sp.SubStage}{funnel}";
                 w.SubPercent = sp.SubPercent;
+                (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
+                if (segIdx > w.StageIndex)
+                {
+                    w.StageIndex = segIdx;
+                    w.StageFill = segFill;
+                }
+                else if (segIdx == w.StageIndex)
+                {
+                    w.StageFill = Math.Max(w.StageFill, segFill);
+                }
                 if (sp.BestLoss is { } bl)
                     w.LossText = $"{bl:F3}";
             }
         }
         UpdateStatusBarText();
+    }
+
+    private static (int StageIndex, double StageFill) MapSubStageToSegment(string subStage, int subPct)
+    {
+        double p = Math.Clamp(subPct, 0, 100) / 100.0;
+        return subStage switch
+        {
+            "CoarseSweep" => (0, p),
+            "FunnelS1" => (1, p / 3.0),
+            "FunnelS2" => (1, (1.0 + p) / 3.0),
+            "FunnelS3" => (1, (2.0 + p) / 3.0),
+            "LocalPolish" => (2, p * 0.40),
+            "CoordPolish" => (2, 0.40 + p * 0.35),
+            "FilterGrid" => (2, 0.75 + p * 0.25),
+            "RingMod" => (3, p / 3.0),
+            "Cross2v" => (3, (1.0 + p) / 3.0),
+            "Cross3v" => (3, (2.0 + p) / 3.0),
+            _ => (0, p),
+        };
     }
 
     private void SampleTelemetryOnce()
