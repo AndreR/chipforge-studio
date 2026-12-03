@@ -100,6 +100,14 @@ public partial class VoiceScopeStrip : WidgetBase
     [GeneratedStyledProperty(DefaultValue = false)]
     public partial bool ViceStereo { get; set; }
 
+    /// <summary>When true, renders a full-screen adaptive 1×3 / 2×3 / 3×3 oscilloscope stage layout.</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool StageMode { get; set; }
+
+    /// <summary>When true in StageMode, enables enhanced CRT phosphor bloom and subtle scanlines.</summary>
+    [GeneratedStyledProperty(DefaultValue = true)]
+    public partial bool StageGlow { get; set; }
+
     private static readonly IImmutableSolidColorBrush FallbackMute = new ImmutableSolidColorBrush(Color.Parse("#E8C547"));
     private static readonly IImmutableSolidColorBrush OnBadge = new ImmutableSolidColorBrush(Color.Parse("#14100A"));
 
@@ -125,7 +133,8 @@ public partial class VoiceScopeStrip : WidgetBase
         FontSizeProperty.OverrideDefaultValue<VoiceScopeStrip>(9.5);
         ClipToBoundsProperty.OverrideDefaultValue<VoiceScopeStrip>(true);
         AffectsRender<VoiceScopeStrip>(TraceColorsProperty, ScopeBackgroundProperty, GridColorProperty, FrameColorProperty,
-            MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty, ViceStereoProperty);
+            MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty,
+            ViceStereoProperty, StageModeProperty, StageGlowProperty);
     }
 
     /// <inheritdoc />
@@ -335,6 +344,11 @@ public partial class VoiceScopeStrip : WidgetBase
     {
         double w = Bounds.Width, h = Bounds.Height;
         if (w < 60 || h < 40) return;
+        if (StageMode)
+        {
+            RenderStage(context, w, h);
+            return;
+        }
 
         const double pad = 6, gap = 4, groupGap = 10, headerH = 15;
         double groupH = _sid ? 14 : 0;
@@ -502,6 +516,189 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 4));
             context.DrawText(GetText("SPECTRUM", label, fs, mono: true, bold: true), new Point(specRect.X + 6, specRect.Y + 1.5));
+        }
+    }
+
+    private void RenderStage(DrawingContext context, double w, double h)
+    {
+        const double pad = 12, gap = 8, colGap = 12;
+        double fs = Math.Clamp(h * 0.020, 11.5, 14.5);
+        double headerH = Math.Round(fs + 11);
+        double groupH = _sid ? 20 : 0;
+
+        int n = Math.Max(1, _voices);
+        int cols = _sid ? Math.Clamp((n + 2) / 3, 1, 3) : (n <= 3 ? 1 : n <= 6 ? 2 : 3);
+        int rows = _sid ? Math.Min(3, n) : (n + cols - 1) / cols;
+
+        bool showRoll = ShowRoll;
+        bool showSpec = ShowSpectrum;
+        double bottomH = Math.Clamp(h * 0.25, 96, 210);
+        double top = pad + groupH;
+        double voiceAreaH = Math.Max(60, h - pad - bottomH - colGap - top);
+        double cellW = Math.Max(40, (w - pad * 2 - (cols - 1) * colGap) / cols);
+        double cellH = Math.Max(36, (voiceAreaH - (rows - 1) * gap) / rows);
+
+        var cells = new List<ScopeCell>(n + 1);
+        var groupRects = new List<(Rect, string)>();
+        var states = _voiceStates;
+
+        if (_sid)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double gx = pad + c * (cellW + colGap);
+                string chipLbl = ViceStereo && cols >= 2
+                    ? c switch { 0 => "SID 1 · L", 1 => "SID 2 · R", _ => "SID 3 · C" }
+                    : $"SID {c + 1}";
+                groupRects.Add((new Rect(gx, pad, cellW, groupH), chipLbl));
+            }
+        }
+
+        for (int v = 0; v < n; v++)
+        {
+            int col = _sid ? v / 3 : v % cols;
+            int row = _sid ? v % 3 : v / cols;
+            double x = pad + col * (cellW + colGap);
+            double y = top + row * (cellH + gap);
+            var fr = new Rect(x, y, cellW, cellH);
+            var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
+            cells.Add(new ScopeCell
+            {
+                Frame = fr,
+                Body = new Rect(fr.X + 2, fr.Y + headerH, fr.Width - 4, Math.Max(8, fr.Height - headerH - 3)),
+                Color = TraceColor(v),
+                Samples = st.Samples,
+                Led = st.Sounding ? 1f : st.Led * 0.5f,
+                LedPos = new Point(fr.X + 13, fr.Y + headerH / 2 + 0.5),
+                Muted = st.Muted,
+                Highlight = st.Sounding,
+            });
+        }
+
+        // Bottom Visualizer Strip: MASTER + optional ROLL + optional SPECTRUM
+        double by = top + voiceAreaH + colGap;
+        double bw = w - pad * 2;
+        double masterWeight = 1.35;
+        double rollWeight = showRoll ? 1.25 : 0;
+        double specWeight = showSpec ? 0.90 : 0;
+        double totalWeight = masterWeight + rollWeight + specWeight;
+        int bottomPanels = 1 + (showRoll ? 1 : 0) + (showSpec ? 1 : 0);
+        double availBottomW = bw - (bottomPanels - 1) * gap;
+
+        double bx = pad;
+        double masterW = availBottomW * (masterWeight / totalWeight);
+        var masterRect = new Rect(bx, by, masterW, bottomH);
+        cells.Add(new ScopeCell
+        {
+            Frame = masterRect,
+            Body = new Rect(masterRect.X + 2, masterRect.Y + headerH, masterRect.Width - 4, Math.Max(8, masterRect.Height - headerH - 3)),
+            Color = MasterColor,
+            Samples = _master,
+        });
+        bx += masterW + gap;
+
+        Rect rollRect = default, specRect = default;
+        RollNote[]? roll = null;
+        double playX = 0;
+        if (showRoll)
+        {
+            double rollW = availBottomW * (rollWeight / totalWeight);
+            rollRect = new Rect(bx, by, rollW, bottomH);
+            bx += rollW + gap;
+            roll = BuildRoll(rollRect, out playX);
+        }
+        if (showSpec)
+            specRect = new Rect(bx, by, Math.Max(40, w - pad - bx), bottomH);
+
+        var bg = ScopeBackground;
+        var frame = new ScopeFrame
+        {
+            Bounds = new Rect(0, 0, w, h),
+            Background = bg,
+            CellBackground = ScopeDrawOperation.Lerp(bg, Colors.White, 0.03),
+            Grid = GridColor,
+            Frame = FrameColor,
+            Accent = PlayheadColor,
+            Cells = cells.ToArray(),
+            Groups = groupRects.ToArray(),
+            RollRect = rollRect,
+            RollNotes = roll,
+            PlayheadX = playX,
+            SpecRect = specRect,
+            Bins = showSpec ? _bins : null,
+            SpecLow = TraceColor(5),
+            SpecHigh = TraceColor(1),
+            StageMode = true,
+            EnhancedGlow = StageGlow,
+        };
+        context.Custom(new ScopeDrawOperation(frame));
+
+        var label = LabelFg;
+        var text = TextFg;
+        foreach (var (r, s) in groupRects)
+            context.DrawText(GetText(s, label, fs * 0.92, mono: true, bold: true), new Point(r.X + 4, r.Y + 1));
+
+        for (int v = 0; v < n; v++)
+        {
+            var c = cells[v];
+            var st = v < states.Length ? states[v] : default;
+            var fr = c.Frame;
+            double ty = fr.Y + (headerH - fs * 1.25) / 2;
+            string name = _sid ? $"V{v + 1}" : $"T{v + 1}";
+            IBrush nameBrush = st.Sounding && !c.Muted ? Brush(c.Color) : label;
+            var nameFt = GetText(name, nameBrush, fs, mono: true, bold: true);
+            context.DrawText(nameFt, new Point(fr.X + 24, ty));
+
+            double right = fr.Right - 8;
+            if (c.Muted)
+            {
+                var mft = GetText("MUTE", OnBadge, fs * 0.78, mono: true, bold: true);
+                var br = new Rect(right - mft.Width - 8, ty + 1, mft.Width + 8, mft.Height);
+                context.DrawRectangle(MuteBrush ?? FallbackMute, null, new RoundedRect(br, 3));
+                context.DrawText(mft, new Point(br.X + 4, ty + 1));
+                right = br.X - 6;
+            }
+            if (st.Samples is not null)
+            {
+                var noteFt = GetText(st.Note ?? "", c.Muted ? label : text, fs, mono: true, bold: true);
+                double nx = fr.X + 24 + nameFt.Width + 10;
+                double tagLeft = nx + noteFt.Width + 10;
+                if (nx + noteFt.Width <= right)
+                    context.DrawText(noteFt, new Point(nx, ty));
+
+                string rawTag = st.Wave ?? "";
+                if (rawTag.Length > 0 && right > tagLeft + 16)
+                {
+                    double maxW = right - tagLeft;
+                    var wft = GetText(rawTag, label, fs * 0.9, mono: true);
+                    if (wft.Width > maxW)
+                    {
+                        int keep = rawTag.Length - 1;
+                        while (keep >= 3)
+                        {
+                            string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
+                            wft = GetText(cand, label, fs * 0.9, mono: true);
+                            if (wft.Width <= maxW) break;
+                            keep--;
+                        }
+                    }
+                    if (wft.Width <= maxW)
+                        context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                }
+            }
+        }
+
+        double bty = by + (headerH - fs * 1.25) / 2;
+        context.DrawText(GetText("MASTER OUT", Brush(MasterColor), fs * 0.92, mono: true, bold: true), new Point(masterRect.X + 10, bty));
+        if (showRoll)
+        {
+            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(rollRect.Deflate(0.5), 7));
+            context.DrawText(GetText("PIANO ROLL", label, fs * 0.92, mono: true, bold: true), new Point(rollRect.X + 10, bty));
+        }
+        if (showSpec)
+        {
+            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 7));
+            context.DrawText(GetText("SPECTRUM", label, fs * 0.92, mono: true, bold: true), new Point(specRect.X + 10, bty));
         }
     }
 

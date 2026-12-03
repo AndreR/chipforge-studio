@@ -86,7 +86,12 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _consoleOpen;
     [ObservableProperty] private double _consoleHeight = 200;
     [ObservableProperty] private bool _monitorOpen = true;
+    [ObservableProperty] private bool _monitorStageOpen;
     [ObservableProperty] private string _cliPreview = "";
+
+    public bool ShowCompactMonitor => MonitorOpen && !MonitorStageOpen;
+
+    partial void OnMonitorStageOpenChanged(bool value) => OnPropertyChanged(nameof(ShowCompactMonitor));
     [ObservableProperty] private string _themeMode = "Dark";
     [ObservableProperty] private int _languageIndex;
     [ObservableProperty] private int _presetIndex;
@@ -162,7 +167,11 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     partial void OnConsoleOpenChanged(bool value) => ScheduleSave();
-    partial void OnMonitorOpenChanged(bool value) => ScheduleSave();
+    partial void OnMonitorOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowCompactMonitor));
+        ScheduleSave();
+    }
 
     // ───────────────────────────── Options → CLI / preset / persistence ─────────────────────────────
 

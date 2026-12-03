@@ -28,6 +28,8 @@ internal sealed class ScopeFrame
     public float[]? Bins { get; init; }
     public Color SpecLow { get; init; }
     public Color SpecHigh { get; init; }
+    public bool StageMode { get; init; }
+    public bool EnhancedGlow { get; init; }
 }
 
 /// <summary>One scope cell (voice or master).</summary>
@@ -78,8 +80,9 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
     }
 
     // --------------------------------------------------------------------------- Skia path
-    [ThreadStatic] private static SKPaint? t_fill, t_stroke, t_glow;
+    [ThreadStatic] private static SKPaint? t_fill, t_stroke, t_glow, t_stageGlow;
     private static readonly SKMaskFilter GlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.4f);
+    private static readonly SKMaskFilter StageGlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 5.2f);
     private static readonly SKMaskFilter LedBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.0f);
 
     private static SKColor Sk(Color c, double alpha = 1) =>
@@ -92,13 +95,18 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         var fill = t_fill ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
         var stroke = t_stroke ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
         var glow = t_glow ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, MaskFilter = GlowBlur };
+        var stageGlow = t_stageGlow ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, MaskFilter = StageGlowBlur };
+        float cellRadius = _f.StageMode ? 7f : 4f;
+        float traceWidth = _f.StageMode ? 2.2f : 1.4f;
+        float ledRadius = _f.StageMode ? 3.8f : 2.6f;
+        float ledHaloRadius = _f.StageMode ? 7.0f : 4.5f;
 
         canvas.Save();
         canvas.ClipRect(Sk(_f.Bounds));
 
         // Strip background
         fill.Color = Sk(_f.Background);
-        canvas.DrawRoundRect(Sk(_f.Bounds), 6, 6, fill);
+        canvas.DrawRoundRect(Sk(_f.Bounds), _f.StageMode ? 0 : 6, _f.StageMode ? 0 : 6, fill);
 
         // Group headers (underline)
         stroke.StrokeWidth = 1;
@@ -106,7 +114,9 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         {
             stroke.Color = Sk(_f.Frame);
             float y = (float)r.Bottom - 2.5f;
-            canvas.DrawLine((float)r.X + 30, y, (float)r.Right - 2, y, stroke);
+            float xStart = (float)r.X + (_f.StageMode ? 76 : 30);
+            if (xStart < r.Right - 4)
+                canvas.DrawLine(xStart, y, (float)r.Right - 2, y, stroke);
         }
 
         using var path = new SKPath();
@@ -114,7 +124,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         {
             var fr = Sk(c.Frame);
             fill.Color = Sk(_f.CellBackground);
-            canvas.DrawRoundRect(fr, 4, 4, fill);
+            canvas.DrawRoundRect(fr, cellRadius, cellRadius, fill);
 
             // Grid
             var b = c.Body;
@@ -127,20 +137,30 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 if (g == 2) continue;
                 canvas.DrawLine((float)b.X, gy, (float)b.Right, gy, stroke);
             }
-            for (int g = 1; g < 6; g++)
+            int vDivs = _f.StageMode ? 8 : 6;
+            for (int g = 1; g < vDivs; g++)
             {
-                float gx = (float)Math.Round(b.X + b.Width * g / 6) + 0.5f;
+                float gx = (float)Math.Round(b.X + b.Width * g / vDivs) + 0.5f;
                 canvas.DrawLine(gx, (float)b.Y, gx, (float)b.Bottom, stroke);
             }
             stroke.Color = Sk(_f.Frame);
             canvas.DrawLine((float)b.X, (float)Math.Round(cy) + 0.5f, (float)b.Right, (float)Math.Round(cy) + 0.5f, stroke);
+
+            // Optional subtle CRT scanlines in Stage mode
+            if (_f.StageMode && _f.EnhancedGlow && b.Height >= 40)
+            {
+                stroke.StrokeWidth = 1;
+                stroke.Color = new SKColor(0, 0, 0, 26);
+                for (float sy = (float)b.Y + 2; sy < (float)b.Bottom; sy += 3f)
+                    canvas.DrawLine((float)b.X, sy, (float)b.Right, sy, stroke);
+            }
 
             // Trace
             double dim = c.Muted ? 0.35 : 1.0;
             path.Reset();
             if (c.Samples is { Length: > 1 } s)
             {
-                double amp = b.Height * 0.42;
+                double amp = b.Height * (_f.StageMode ? 0.43 : 0.42);
                 for (int i = 0; i < s.Length; i++)
                 {
                     float x = (float)(b.X + 2 + i / (double)(s.Length - 1) * (b.Width - 4));
@@ -149,25 +169,37 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 }
                 if (!c.Muted)
                 {
-                    glow.StrokeWidth = 4f;
-                    glow.Color = Sk(c.Color, 0.55);
-                    canvas.DrawPath(path, glow);
+                    if (_f.StageMode && _f.EnhancedGlow)
+                    {
+                        stageGlow.StrokeWidth = 8.0f;
+                        stageGlow.Color = Sk(c.Color, 0.42);
+                        canvas.DrawPath(path, stageGlow);
+                        glow.StrokeWidth = 4.2f;
+                        glow.Color = Sk(c.Color, 0.65);
+                        canvas.DrawPath(path, glow);
+                    }
+                    else
+                    {
+                        glow.StrokeWidth = _f.StageMode ? 5.0f : 4f;
+                        glow.Color = Sk(c.Color, 0.55);
+                        canvas.DrawPath(path, glow);
+                    }
                 }
-                stroke.StrokeWidth = 1.4f;
+                stroke.StrokeWidth = traceWidth;
                 stroke.Color = Sk(c.Color, dim);
                 canvas.DrawPath(path, stroke);
             }
             else
             {
-                stroke.StrokeWidth = 1.2f;
+                stroke.StrokeWidth = _f.StageMode ? 1.5f : 1.2f;
                 stroke.Color = Sk(c.Color, 0.28 * dim);
                 canvas.DrawLine((float)b.X + 2, cy, (float)b.Right - 2, cy, stroke);
             }
 
             // Frame
             stroke.StrokeWidth = 1;
-            stroke.Color = c.Highlight && !c.Muted ? Sk(c.Color, 0.55) : Sk(_f.Frame);
-            canvas.DrawRoundRect(new SKRect(fr.Left + 0.5f, fr.Top + 0.5f, fr.Right - 0.5f, fr.Bottom - 0.5f), 4, 4, stroke);
+            stroke.Color = c.Highlight && !c.Muted ? Sk(c.Color, _f.StageMode ? 0.65 : 0.55) : Sk(_f.Frame);
+            canvas.DrawRoundRect(new SKRect(fr.Left + 0.5f, fr.Top + 0.5f, fr.Right - 0.5f, fr.Bottom - 0.5f), cellRadius, cellRadius, stroke);
 
             // LED
             if (c.LedPos != default)
@@ -176,19 +208,19 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 if (c.Led > 0.01f && !c.Muted)
                 {
                     fill.MaskFilter = LedBlur;
-                    fill.Color = Sk(c.Color, 0.8 * c.Led);
-                    canvas.DrawCircle(lx, ly, 4.5f, fill);
+                    fill.Color = Sk(c.Color, 0.85 * c.Led);
+                    canvas.DrawCircle(lx, ly, ledHaloRadius, fill);
                     fill.MaskFilter = null;
                 }
                 fill.Color = c.Led > 0.01f && !c.Muted ? Sk(c.Color, 0.35 + 0.65 * c.Led) : Sk(_f.Frame);
-                canvas.DrawCircle(lx, ly, 2.6f, fill);
+                canvas.DrawCircle(lx, ly, ledRadius, fill);
             }
         }
 
         // Roll / spectrum cell backgrounds
         fill.Color = Sk(_f.CellBackground);
-        if (_f.RollNotes is not null) canvas.DrawRoundRect(Sk(_f.RollRect), 4, 4, fill);
-        if (_f.Bins is not null) canvas.DrawRoundRect(Sk(_f.SpecRect), 4, 4, fill);
+        if (_f.RollNotes is not null) canvas.DrawRoundRect(Sk(_f.RollRect), cellRadius, cellRadius, fill);
+        if (_f.Bins is not null) canvas.DrawRoundRect(Sk(_f.SpecRect), cellRadius, cellRadius, fill);
 
         // Piano roll
         if (_f.RollNotes is { } notes)

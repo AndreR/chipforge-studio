@@ -44,6 +44,10 @@
                         IsChecked="True" Content="{l:T MonitorRoll}" />
           <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
                         IsChecked="True" Content="{l:T MonitorSpectrum}" />
+          <ToggleButton Classes="chip" MinHeight="20" Padding="7,0" FontSize="10.5"
+                        IsChecked="{Binding MonitorStageOpen}"
+                        Content="{l:T MonitorStageBtn}"
+                        ToolTip.Tip="{l:T MonitorStageTip}" />
         </StackPanel>
       </DockPanel>
 

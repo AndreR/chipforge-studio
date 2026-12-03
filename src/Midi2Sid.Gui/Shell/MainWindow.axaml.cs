@@ -81,6 +81,14 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Conversion.ConvertAsync();
                 break;
+            case Key.F11:
+                e.Handled = true;
+                _vm.MonitorStageOpen = !_vm.MonitorStageOpen;
+                break;
+            case Key.Escape when _vm.MonitorStageOpen:
+                e.Handled = true;
+                _vm.MonitorStageOpen = false;
+                break;
             case Key.Escape when _vm.Conversion.IsConverting:
                 e.Handled = true;
                 _vm.Conversion.Cancel();

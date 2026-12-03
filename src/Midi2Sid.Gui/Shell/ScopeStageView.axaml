@@ -1,0 +1,69 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="using:Midi2Sid.Gui"
+             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+             xmlns:svc="using:Midi2Sid.Gui.Services"
+             xmlns:c="using:Midi2Sid.Gui.Controls"
+             x:Class="Midi2Sid.Gui.Shell.ScopeStageView"
+             x:DataType="vm:MainViewModel">
+  <Border Background="#090B0F">
+    <Grid RowDefinitions="Auto,*">
+
+      <!-- Stage Header Bar -->
+      <Border Grid.Row="0" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="5">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+            <TextBlock Classes="section" Text="{l:T MonitorStageTitle}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+            <Border Background="#151B26" BorderBrush="#263146" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+              <TextBlock Classes="mono" FontSize="10.5" Foreground="#C8D6EA" Text="{Binding Session.HardwareSummary}" />
+            </Border>
+
+            <ItemsControl ItemsSource="{Binding Preview.Channels}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" ItemSpacing="4" LineSpacing="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="svc:MonitorChannel">
+                  <ToggleButton Classes="chip" MinHeight="22" Padding="8,0" FontSize="10.5"
+                                IsChecked="{Binding IsEnabled}"
+                                ToolTip.Tip="{l:T MonitorChannelTip}">
+                    <TextBlock Classes="mono" Text="{Binding Label}" />
+                  </ToggleButton>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </FlexPanel>
+
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
+            <Button Classes="dense" MinHeight="22" Padding="8,0" FontSize="10.5"
+                    Click="OnCycleViceStereoClick"
+                    IsVisible="{Binding Session.IsMultiSid}"
+                    Content="{Binding Session.ViceStereoLabel}"
+                    ToolTip.Tip="{l:T ViceStereoTip}" />
+            <ToggleButton Classes="chip" Name="GlowToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsChecked="True" Content="{l:T MonitorStageGlow}"
+                          ToolTip.Tip="{l:T MonitorStageGlowTip}" />
+            <ToggleButton Classes="chip" Name="RollToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsChecked="True" Content="{l:T MonitorRoll}" />
+            <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsChecked="True" Content="{l:T MonitorSpectrum}" />
+            <Button Classes="ghost dense" MinHeight="22" Padding="9,0" FontSize="10.5"
+                    Content="{l:T MonitorStageExit}"
+                    ToolTip.Tip="{l:T MonitorStageExitTip}"
+                    Click="OnExitStageClick" />
+          </FlexPanel>
+        </FlexPanel>
+      </Border>
+
+      <!-- Full-Size Adaptive SID Oscilloscope Stage -->
+      <c:VoiceScopeStrip Grid.Row="1" Name="StageScope"
+                         StageMode="True"
+                         StageGlow="{Binding #GlowToggle.IsChecked}"
+                         ViceStereo="{Binding Session.IsViceStereoActive}"
+                         ShowRoll="{Binding #RollToggle.IsChecked}"
+                         ShowSpectrum="{Binding #SpecToggle.IsChecked}" />
+    </Grid>
+  </Border>
+</UserControl>

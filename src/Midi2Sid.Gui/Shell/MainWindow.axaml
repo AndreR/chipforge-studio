@@ -99,9 +99,12 @@
       </Border>
     </Grid>
 
+    <!-- ═════════════ Full-Workspace SID Oscilloscope Stage ═════════════ -->
+    <shell:ScopeStageView Grid.Row="1" IsVisible="{Binding MonitorStageOpen}" />
+
     <!-- ═════════════ Transport, monitor, console, status ═════════════ -->
     <shell:TransportBar Grid.Row="2" />
-    <shell:MonitorDock Grid.Row="3" IsVisible="{Binding MonitorOpen}" />
+    <shell:MonitorDock Grid.Row="3" IsVisible="{Binding ShowCompactMonitor}" />
     <shell:ConsoleDrawer Grid.Row="4" IsVisible="{Binding ConsoleOpen}" Height="{Binding ConsoleHeight}" />
     <shell:StatusBar Grid.Row="5" />
   </Grid>
