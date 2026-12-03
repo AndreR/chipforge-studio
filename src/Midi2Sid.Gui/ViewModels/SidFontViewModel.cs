@@ -391,10 +391,22 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
         bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
 
-        List<(int Pitch, float StartSec, float GateSec, float Vel)> notes = isPerc
-            ? [(root, 0.00f, 0.18f, vel), (root, 0.25f, 0.18f, vel * 0.8f), (root, 0.50f, 0.18f, vel), (root, 0.75f, 0.22f, vel * 0.9f)]
-            : [(root, 0.00f, 0.35f, vel), (root + 4, 0.22f, 0.35f, vel * 0.9f), (root + 7, 0.44f, 0.40f, vel * 0.95f),
-               (root, 0.86f, 0.85f, vel * 0.85f), (root + 4, 0.86f, 0.85f, vel * 0.8f), (root + 7, 0.86f, 0.85f, vel * 0.85f)];
+        List<SidSequenceNoteInput> notes = isPerc
+            ? [
+                new(0.00f, 0.18f, root, vel,        Channel: 0),
+                new(0.25f, 0.18f, root, vel * 0.8f, Channel: 0),
+                new(0.50f, 0.18f, root, vel,        Channel: 0),
+                new(0.75f, 0.22f, root, vel * 0.9f, Channel: 0),
+              ]
+            : [
+                // 3-note arpeggio on channels 0..2 followed by a 3-voice chord re-triggering channels 0..2
+                new(0.00f, 0.35f, root,     vel,         Channel: 0),
+                new(0.22f, 0.35f, root + 4, vel * 0.90f, Channel: 1),
+                new(0.44f, 0.40f, root + 7, vel * 0.95f, Channel: 2),
+                new(0.86f, 0.85f, root,     vel * 0.85f, Channel: 0),
+                new(0.86f, 0.85f, root + 4, vel * 0.80f, Channel: 1),
+                new(0.86f, 0.85f, root + 7, vel * 0.85f, Channel: 2),
+              ];
 
         var pcm = SidFontAuditionService.RenderStereoSequence(tier, notes, ms);
         _audition.PlayStereoPcm(pcm);
@@ -412,40 +424,49 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (!isPerc)
             root = Math.Clamp(root, 48, 72);
 
-        List<(int Pitch, float StartSec, float GateSec, float Vel)> notes;
+        List<SidSequenceNoteInput> notes;
         if (isPerc)
         {
             notes =
             [
-                // 1V: steady pulse
-                (root, 0.00f, 0.16f, vel), (root, 0.34f, 0.16f, vel * 0.85f), (root, 0.68f, 0.16f, vel), (root, 1.02f, 0.16f, vel * 0.85f),
+                // 1V: steady pulse (monophonic channel 0 — each hit cuts off the previous tail)
+                new(0.00f, 0.16f, root, vel,        Channel: 0),
+                new(0.34f, 0.16f, root, vel * 0.85f, Channel: 0),
+                new(0.68f, 0.16f, root, vel,        Channel: 0),
+                new(1.02f, 0.16f, root, vel * 0.85f, Channel: 0),
                 // 2V: syncopated double hits
-                (root, 1.50f, 0.14f, vel), (root, 1.68f, 0.12f, vel * 0.72f), (root, 2.02f, 0.14f, vel), (root, 2.20f, 0.12f, vel * 0.78f),
+                new(1.50f, 0.14f, root, vel,        Channel: 0),
+                new(1.68f, 0.12f, root, vel * 0.72f, Channel: 0),
+                new(2.02f, 0.14f, root, vel,        Channel: 0),
+                new(2.20f, 0.12f, root, vel * 0.78f, Channel: 0),
                 // 3V: dense roll + accent
-                (root, 2.65f, 0.10f, vel * 0.7f), (root, 2.78f, 0.10f, vel * 0.82f), (root, 2.91f, 0.10f, vel * 0.92f), (root, 3.05f, 0.24f, vel),
+                new(2.65f, 0.10f, root, vel * 0.70f, Channel: 0),
+                new(2.78f, 0.10f, root, vel * 0.82f, Channel: 0),
+                new(2.91f, 0.10f, root, vel * 0.92f, Channel: 0),
+                new(3.05f, 0.24f, root, vel,        Channel: 0),
             ];
         }
         else
         {
             notes =
             [
-                // Part 1: 1-voice solo phrase (0.00s - 1.36s)
-                (root,     0.00f, 0.28f, vel),
-                (root + 2, 0.32f, 0.28f, vel * 0.92f),
-                (root + 4, 0.64f, 0.28f, vel * 0.95f),
-                (root + 7, 0.96f, 0.42f, vel),
+                // Part 1: 1-voice solo phrase on Channel 0 (true monophonic cutoff / hard-restart)
+                new(0.00f, 0.28f, root,     vel,         Channel: 0),
+                new(0.32f, 0.28f, root + 2, vel * 0.92f, Channel: 0),
+                new(0.64f, 0.28f, root + 4, vel * 0.95f, Channel: 0),
+                new(0.96f, 0.42f, root + 7, vel,         Channel: 0),
 
-                // Part 2: 2-voice harmony in thirds/sixths (1.56s - 2.96s)
-                (root + 7, 1.56f, 0.30f, vel),        (root + 4, 1.56f, 0.30f, vel * 0.82f),
-                (root + 5, 1.90f, 0.30f, vel * 0.95f),(root + 2, 1.90f, 0.30f, vel * 0.80f),
-                (root + 4, 2.24f, 0.30f, vel * 0.95f),(root,     2.24f, 0.30f, vel * 0.82f),
-                (root + 2, 2.58f, 0.40f, vel * 0.92f),(root - 3, 2.58f, 0.40f, vel * 0.78f),
+                // Part 2: 2-voice harmony on Channels 0 & 1
+                new(1.56f, 0.30f, root + 7, vel,         Channel: 0), new(1.56f, 0.30f, root + 4, vel * 0.82f, Channel: 1),
+                new(1.90f, 0.30f, root + 5, vel * 0.95f, Channel: 0), new(1.90f, 0.30f, root + 2, vel * 0.80f, Channel: 1),
+                new(2.24f, 0.30f, root + 4, vel * 0.95f, Channel: 0), new(2.24f, 0.30f, root,     vel * 0.82f, Channel: 1),
+                new(2.58f, 0.40f, root + 2, vel * 0.92f, Channel: 0), new(2.58f, 0.40f, root - 3, vel * 0.78f, Channel: 1),
 
-                // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I (3.16s - 4.88s)
-                (root - 12, 3.16f, 0.36f, vel * 0.82f), (root + 4, 3.16f, 0.36f, vel * 0.80f), (root + 7, 3.16f, 0.36f, vel * 0.95f),
-                (root - 7,  3.56f, 0.36f, vel * 0.82f), (root + 5, 3.56f, 0.36f, vel * 0.80f), (root + 9, 3.56f, 0.36f, vel * 0.95f),
-                (root - 5,  3.96f, 0.36f, vel * 0.84f), (root + 2, 3.96f, 0.36f, vel * 0.80f), (root + 7, 3.96f, 0.36f, vel * 0.96f),
-                (root - 12, 4.36f, 0.72f, vel * 0.85f), (root + 4, 4.36f, 0.72f, vel * 0.82f), (root + 12,4.36f, 0.72f, vel),
+                // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I on Channels 0, 1, 2
+                new(3.16f, 0.36f, root - 12, vel * 0.82f, Channel: 0), new(3.16f, 0.36f, root + 4,  vel * 0.80f, Channel: 1), new(3.16f, 0.36f, root + 7,  vel * 0.95f, Channel: 2),
+                new(3.56f, 0.36f, root - 7,  vel * 0.82f, Channel: 0), new(3.56f, 0.36f, root + 5,  vel * 0.80f, Channel: 1), new(3.56f, 0.36f, root + 9,  vel * 0.95f, Channel: 2),
+                new(3.96f, 0.36f, root - 5,  vel * 0.84f, Channel: 0), new(3.96f, 0.36f, root + 2,  vel * 0.80f, Channel: 1), new(3.96f, 0.36f, root + 7,  vel * 0.96f, Channel: 2),
+                new(4.36f, 0.72f, root - 12, vel * 0.85f, Channel: 0), new(4.36f, 0.72f, root + 4,  vel * 0.82f, Channel: 1), new(4.36f, 0.72f, root + 12, vel,         Channel: 2),
             ];
         }
 

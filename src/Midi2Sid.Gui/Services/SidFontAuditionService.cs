@@ -48,10 +48,13 @@ public sealed class SidFontAuditionService : IDisposable
         bool aaDecimation = true) =>
         SidFontRenderer.RenderTierStereoNote(tier, midiPitch, gateSec, velocityDyn, multispeed, SampleRate, aaDecimation);
 
-    /// <summary>Renders a multi-note chord or arpeggio/melody pattern by mixing stereo renders cleanly.</summary>
+    /// <summary>
+    /// Renders a multi-note chord, arpeggio, or melody sequence through persistent native <c>resid_fp</c> SID chip(s)
+    /// with true 3-voice polyphony, per-channel hard-restart voice stealing, shared chip filter, and stereo panning.
+    /// </summary>
     public static float[] RenderStereoSequence(
         SidFontTier tier,
-        IReadOnlyList<(int Pitch, float StartSec, float GateSec, float Vel)> notes,
+        IReadOnlyList<SidSequenceNoteInput> notes,
         int multispeed)
     {
         if (notes.Count == 0) return [];
@@ -59,30 +62,13 @@ public sealed class SidFontAuditionService : IDisposable
         foreach (var n in notes)
             maxEnd = MathF.Max(maxEnd, n.StartSec + n.GateSec + 0.65f);
 
-        int totalFrames = Math.Max(2048, (int)(maxEnd * SampleRate));
-        var mix = new float[totalFrames * 2];
-
-        foreach (var n in notes)
-        {
-            var seg = RenderStereoNote(tier, n.Pitch, n.GateSec, n.Vel, multispeed);
-            if (seg.Length == 0) continue;
-            int startSample = Math.Max(0, (int)(n.StartSec * SampleRate)) * 2;
-            int copyLen = Math.Min(seg.Length, mix.Length - startSample);
-            for (int i = 0; i < copyLen; i++)
-                mix[startSample + i] += seg[i];
-        }
-
-        // Gentle peak normalization to avoid clipping on dense chords
-        float peak = 0f;
-        for (int i = 0; i < mix.Length; i++)
-            peak = MathF.Max(peak, MathF.Abs(mix[i]));
-        if (peak > 0.92f)
-        {
-            float scale = 0.92f / peak;
-            for (int i = 0; i < mix.Length; i++)
-                mix[i] *= scale;
-        }
-        return mix;
+        return SidFontRenderer.RenderTierStereoSequence(
+            tier,
+            notes,
+            totalSec: MathF.Max(0.25f, maxEnd),
+            multispeed: Math.Max(1, multispeed),
+            sampleRate: (int)SampleRate,
+            aaDecimation: true);
     }
 
     /// <summary>Plays interleaved stereo float PCM asynchronously via in-memory WAV (Windows winmm).</summary>
