@@ -216,22 +216,30 @@
                 </ItemsControl>
               </ScrollViewer>
 
-              <!-- Live Stereo Audition & Quick A/B Switcher -->
+              <!-- Live Stereo Audition & SF2 A/B Compare Bar -->
               <Border Grid.Row="3" Background="#0F141F" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="8,6">
                 <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
-                  <StackPanel Orientation="Horizontal" Spacing="6">
+                  <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                     <Button Classes="accent dense" Padding="10,4" FontSize="11"
                             Content="{l:T SidFontPlayNote}" Click="OnAuditionNoteClick"
                             IsEnabled="{Binding SidFont.HasActiveTier}" />
+                    <Button Classes="ghost dense" Padding="9,4" FontSize="11"
+                            Content="{l:T SidFontPlaySf2}" Click="OnAuditionSf2Click"
+                            IsEnabled="{Binding SidFont.CanAuditionSf2}"
+                            ToolTip.Tip="{l:T SidFontPlaySf2Tip}" />
+                    <Button Classes="ghost dense" Padding="9,4" FontSize="11"
+                            Content="{l:T SidFontPlayAb}" Click="OnAuditionAbClick"
+                            IsEnabled="{Binding SidFont.HasActiveTier}"
+                            ToolTip.Tip="{l:T SidFontPlayAbTip}" />
                     <Button Classes="ghost dense" Padding="9,4" FontSize="11"
                             Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
                             IsEnabled="{Binding SidFont.HasActiveTier}" />
                     <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                             Content="■ Stop" Click="OnStopAuditionClick" />
-                  </StackPanel>
+                  </FlexPanel>
 
                   <StackPanel Orientation="Horizontal" Spacing="4">
-                    <TextBlock Classes="muted" FontSize="10" Text="A/B:" VerticalAlignment="Center" Margin="0,0,2,0" />
+                    <TextBlock Classes="muted" FontSize="10" Text="Tier A/B:" VerticalAlignment="Center" Margin="0,0,2,0" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
@@ -277,12 +285,12 @@
           </Border>
         </Grid>
 
-        <!-- EXPANDED DIAGNOSTICS MODE: Full-Width High-Res Spectrograms + 24-Band ERB Profile + Side-by-Side Layers -->
+        <!-- EXPANDED DIAGNOSTICS MODE: Full-Width High-Res Spectrograms + 24-Band ERB Profile + Structured Layers + Bottom Audition Bar -->
         <Border IsVisible="{Binding SidFont.IsExpandedDiagnostics}" Classes="card" Padding="10">
-          <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="8">
+          <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="8">
 
-            <!-- Compact Tier & Audition Strip -->
-            <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
+            <!-- Top Strip: Cell Dimension Selectors + 8 Tier Pills -->
+            <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
               <ItemsControl ItemsSource="{Binding SidFont.TierCards}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
@@ -305,32 +313,30 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
 
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <Button Classes="accent dense" Padding="10,4" FontSize="11"
-                        Content="{l:T SidFontPlayNote}" Click="OnAuditionNoteClick"
-                        IsEnabled="{Binding SidFont.HasActiveTier}" />
-                <Button Classes="ghost dense" Padding="9,4" FontSize="11"
-                        Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
-                        IsEnabled="{Binding SidFont.HasActiveTier}" />
-                <Button Classes="ghost dense" Padding="8,4" FontSize="11"
-                        Content="■ Stop" Click="OnStopAuditionClick" />
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.RegisterOptions}"
+                          SelectedIndex="{Binding SidFont.SelectedRegisterIndex}" />
+                <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.DurationOptions}"
+                          SelectedIndex="{Binding SidFont.SelectedDurationIndex}" />
+                <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.VelocityOptions}"
+                          SelectedIndex="{Binding SidFont.SelectedVelocityIndex}" />
               </StackPanel>
             </FlexPanel>
 
             <!-- Full-Width High-Res 5-Panel Diagnostics Control -->
-            <c:SidFontSpectrogramControl Grid.Row="1" Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="340" />
+            <c:SidFontSpectrogramControl Grid.Row="1" Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="300" />
 
             <!-- Loss Breakdown & Cell Summary -->
             <Border Grid.Row="2" Background="#111622" BorderBrush="#232D42" BorderThickness="1" CornerRadius="4" Padding="10,5">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10.5" Foreground="#DCE5F3"
+                <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" Foreground="#DCE5F3"
                            Text="{Binding SidFont.ActiveCellSummary}" />
-                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#F0B45A"
+                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="#F0B45A"
                            Text="{Binding SidFont.LossBreakdownText}" HorizontalAlignment="Right" />
               </DockPanel>
             </Border>
 
-            <!-- Side-by-Side Detailed Layer Register Cards -->
+            <!-- Side-by-Side Structured, Readable Layer Register Cards -->
             <ItemsControl Grid.Row="3" ItemsSource="{Binding SidFont.LayerDetails}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -339,22 +345,64 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
-                  <Border Background="#111622" BorderBrush="#243046" BorderThickness="1" CornerRadius="5" Padding="10,7" Margin="0,0,8,0">
-                    <StackPanel Spacing="3">
+                  <Border Background="#111622" BorderBrush="#26334C" BorderThickness="1" CornerRadius="6" Padding="12,9" Margin="0,0,8,0">
+                    <StackPanel Spacing="5">
                       <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" FontSize="11.5" FontWeight="SemiBold" Foreground="#F0B45A" Text="{Binding Title}" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Foreground="#3DD6C6"
-                                   Text="{Binding DetuneVolText}" HorizontalAlignment="Right" />
+                        <TextBlock DockPanel.Dock="Left" FontSize="12.5" FontWeight="SemiBold" Foreground="#F0B45A" Text="{Binding Title}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                                   Text="{Binding DetuneVolText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                       </DockPanel>
-                      <TextBlock Classes="mono" FontSize="10" Foreground="#DCE5F3" Text="{Binding AdsrText}" TextWrapping="Wrap" />
-                      <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6" Text="{Binding PulseText}" TextWrapping="Wrap" />
-                      <TextBlock Classes="mono" FontSize="10" Foreground="#B8C7DE" Text="{Binding FilterText}" TextWrapping="Wrap" />
-                      <TextBlock Classes="mono" FontSize="9.5" Foreground="#7F93B3" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                      <Border Height="1" Background="#1E283B" Margin="0,1" />
+                      <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                        <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="HÜLLKURVE" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#E6EEF9" Text="{Binding AdsrText}" TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="PULS / PWM" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#C4D4EB" Text="{Binding PulseText}" TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="SID-FILTER" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#DCE5F3" Text="{Binding FilterText}" TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                      </Grid>
                     </StackPanel>
                   </Border>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+
+            <!-- Bottom Audition & True SF2 ↔ SID A/B Compare Bar (same position as Standard Mode!) -->
+            <Border Grid.Row="4" Background="#0F141F" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="10,7">
+              <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
+                <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
+                  <Button Classes="accent dense" Padding="11,4" FontSize="11"
+                          Content="{l:T SidFontPlayNote}" Click="OnAuditionNoteClick"
+                          IsEnabled="{Binding SidFont.HasActiveTier}" />
+                  <Button Classes="ghost dense" Padding="10,4" FontSize="11"
+                          Content="{l:T SidFontPlaySf2}" Click="OnAuditionSf2Click"
+                          IsEnabled="{Binding SidFont.CanAuditionSf2}"
+                          ToolTip.Tip="{l:T SidFontPlaySf2Tip}" />
+                  <Button Classes="ghost dense" Padding="10,4" FontSize="11"
+                          Content="{l:T SidFontPlayAb}" Click="OnAuditionAbClick"
+                          IsEnabled="{Binding SidFont.HasActiveTier}"
+                          ToolTip.Tip="{l:T SidFontPlayAbTip}" />
+                  <Button Classes="ghost dense" Padding="10,4" FontSize="11"
+                          Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
+                          IsEnabled="{Binding SidFont.HasActiveTier}" />
+                  <Button Classes="ghost dense" Padding="8,4" FontSize="11"
+                          Content="■ Stop" Click="OnStopAuditionClick" />
+                </FlexPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Classes="muted" FontSize="10.5" Text="Tier A/B:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+                </StackPanel>
+              </FlexPanel>
+            </Border>
           </Grid>
         </Border>
       </Panel>

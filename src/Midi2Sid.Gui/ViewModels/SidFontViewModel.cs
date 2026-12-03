@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Midi2Sid.Core;
 using Midi2Sid.Core.SidFont;
 using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.State;
 
 namespace Midi2Sid.Gui.ViewModels;
 
@@ -56,6 +57,7 @@ public sealed record SidFontLayerInspectorItem(
 /// <summary>ViewModel for the interactive .sidfont Visualizer &amp; Tester workspace.</summary>
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
+    private readonly ProjectSession _session;
     private static readonly IBrush LossGreen = new SolidColorBrush(Color.Parse("#3DD6C6"));
     private static readonly IBrush LossAmber = new SolidColorBrush(Color.Parse("#F0B45A"));
     private static readonly IBrush LossRed = new SolidColorBrush(Color.Parse("#FF6B6B"));
@@ -109,19 +111,30 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public event Action? VisualsUpdated;
 
-    public SidFontViewModel()
+    public SidFontViewModel(ProjectSession session)
     {
+        _session = session;
         TryAutoLoadKnownSidFonts();
     }
 
     public bool HasActiveEntry => SelectedEntry is not null;
     public bool HasActiveTier => ActiveTier is not null;
+    public bool CanAuditionSf2 => SelectedEntry is not null && !string.IsNullOrWhiteSpace(ResolveSf2Path());
+
+    private string? ResolveSf2Path()
+    {
+        if (!string.IsNullOrWhiteSpace(_session.SoundFontPath) && File.Exists(_session.SoundFontPath))
+            return _session.SoundFontPath;
+        const string fallback = @"C:\C64\SoundFonts\MuseScore_General.sf2";
+        return File.Exists(fallback) ? fallback : null;
+    }
 
     partial void OnSearchQueryChanged(string value) => RebuildCategoryBrowser();
 
     partial void OnSelectedEntryChanged(SidFontEntryItem? value)
     {
         OnPropertyChanged(nameof(HasActiveEntry));
+        OnPropertyChanged(nameof(CanAuditionSf2));
         RefreshActiveCellAndTiers();
     }
 
@@ -199,11 +212,47 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         if (ActiveTier is not { } tier) return;
         int pitch = ResolveAuditPitch();
-        float gate = SelectedDurationIndex == 0 ? 0.28f : 0.95f;
-        float vel = SelectedVelocityIndex switch { 0 => 0.45f, 2 => 1.0f, _ => 0.78f };
+        float gate = ResolveAuditGateSec();
+        float vel = ResolveAuditVelocity();
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
         var pcm = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
         _audition.PlayStereoPcm(pcm);
+    }
+
+    public void AuditionSf2Reference()
+    {
+        var sf2 = ResolveSf2Path();
+        if (SelectedEntry is not { } item || string.IsNullOrWhiteSpace(sf2)) return;
+        bool isPerc = item.Entry.GmPercNote is not null;
+        int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
+        int pitch = ResolveAuditPitch();
+        float gate = ResolveAuditGateSec();
+        var mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate);
+        if (mono.Length > 0)
+            _audition.PlayStereoPcm(SidFontRenderer.MonoToStereo(mono));
+    }
+
+    public void AuditionAbCompare()
+    {
+        if (ActiveTier is not { } tier || SelectedEntry is not { } item) return;
+        var sf2 = ResolveSf2Path();
+        int pitch = ResolveAuditPitch();
+        float gate = ResolveAuditGateSec();
+        float vel = ResolveAuditVelocity();
+        int ms = item.Pack.Manifest.Multispeed;
+
+        var sidStereo = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
+        if (string.IsNullOrWhiteSpace(sf2))
+        {
+            _audition.PlayStereoPcm(sidStereo);
+            return;
+        }
+        bool isPerc = item.Entry.GmPercNote is not null;
+        int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
+        var sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate);
+        var sf2Stereo = SidFontRenderer.MonoToStereo(sf2Mono);
+        var ab = SidFontRenderer.ConcatStereoWithGap(sf2Stereo, sidStereo, gapSec: 0.22f);
+        _audition.PlayStereoPcm(ab);
     }
 
     public void AuditionChordOrPattern()
@@ -445,15 +494,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 var g = l.Genome;
                 string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
                 string pulse = g is not null
-                    ? $"PW ${g.PtInit:X3} ({g.PtInit * 100.0 / 4095.0:F0}% Duty) · Att {g.PtAttTicks}/{g.PtAttDelta} · LFO {g.PtLfoTicks}/{g.PtLfoSpeed}"
+                    ? $"Pulsbreite {g.PtInit * 100.0 / 4095.0:F0}% (${g.PtInit:X3})  ·  PWM-Attack {g.PtAttTicks}f/{g.PtAttDelta}  ·  PWM-LFO {g.PtLfoTicks}f / Speed {g.PtLfoSpeed}"
                     : "—";
                 string flt = l.Filter is { Enabled: > 0 } f
-                    ? $"Filter {FormatFilterMode(f.Mode)} · Cut ${f.Cutoff:X2} ({f.Cutoff * 100 / 255}%) · Res ${f.Res:X1}/F · Env {f.EnvStart}/{f.EnvTicks}"
-                    : "Filter AUS (Dry)";
-                string dv = $"Chip MOS {l.Chip} · Detune {l.DetuneCents:+0.0;-0.0;0.0}c · $D418 Vol ${l.LayerVol:X1}";
+                    ? $"{FormatFilterMode(f.Mode)}  ·  Cutoff {f.Cutoff * 100 / 255}% (${f.Cutoff:X2})  ·  Resonanz {f.Res}/15  ·  Env {f.EnvStart} / {f.EnvTicks}f"
+                    : "Kein Filter (Dry-Signal)";
+                string dv = $"MOS {l.Chip}  ·  Detune {l.DetuneCents:+0.0;-0.0;0.0} Cent  ·  Lautstärke {l.LayerVol}/15 ($D418=${l.LayerVol:X1})";
                 string wtStr = g is not null && g.WtRows.Count > 0
-                    ? string.Join("  ·  ", g.WtRows.Select((r, idx) => $"{idx:D2}:{FormatWtStep(r.Wave, r.Note)}"))
-                    : "—";
+                    ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
+                    : "Keine Wavetable-Schritte";
 
                 LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, $"Layer {i + 1} · SID {i + 1}", adsr, pulse, flt, dv, wtStr, l));
             }
@@ -511,32 +560,32 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         int a = (ad >> 4) & 0x0F, d = ad & 0x0F;
         int s = (sr >> 4) & 0x0F, r = sr & 0x0F;
-        return $"A${a:X}({AttackMs[a]}) · D${d:X}({DecayRelMs[d]}) · S${s:X}({s * 100 / 15}%) · R${r:X}({DecayRelMs[r]}) · FW${fw:X2} GT${gt:X2}";
+        return $"Attack {AttackMs[a]} (${a:X})  ·  Decay {DecayRelMs[d]} (${d:X})  ·  Sustain {s * 100 / 15}% (${s:X})  ·  Release {DecayRelMs[r]} (${r:X})";
     }
 
     private static string FormatWtStep(byte wave, byte note)
     {
-        if (wave is >= 0x01 and <= 0x0F) return $"Wait {wave}f";
-        if (wave >= 0xF0) return $"Ctrl ${wave:X2}/{note:X2}";
+        if (wave is >= 0x01 and <= 0x0F) return $"Halten {wave}f";
+        if (wave >= 0xF0) return $"Steuerung ${wave:X2}/{note:X2}";
         int hi = (wave >> 4) & 0x0F;
         var w = new List<string>(3);
-        if ((hi & 1) != 0) w.Add("TRI");
-        if ((hi & 2) != 0) w.Add("SAW");
-        if ((hi & 4) != 0) w.Add("PUL");
-        if ((hi & 8) != 0) w.Add("NOI");
+        if ((hi & 1) != 0) w.Add("Dreieck");
+        if ((hi & 2) != 0) w.Add("Säge");
+        if ((hi & 4) != 0) w.Add("Puls");
+        if ((hi & 8) != 0) w.Add("Rauschen");
         string ws = w.Count > 0 ? string.Join("+", w) : $"${wave:X2}";
-        string ns = note == 0x80 ? "hold" : note == 0x00 ? "+0" : $"${note:X2}";
-        return $"{ws}({ns})";
+        string ns = note == 0x80 ? "halten" : note == 0x00 ? "+0 HT" : $"${note:X2}";
+        return $"{ws} ({ns})";
     }
 
     private static string FormatFilterMode(byte mode)
     {
         int bits = mode >= 0x10 ? (mode >> 4) & 0x07 : mode & 0x07;
         var parts = new List<string>(3);
-        if ((bits & 1) != 0) parts.Add("LP");
-        if ((bits & 2) != 0) parts.Add("BP");
-        if ((bits & 4) != 0) parts.Add("HP");
-        return parts.Count > 0 ? $"{string.Join("+", parts)} (${mode:X2})" : $"${mode:X2}";
+        if ((bits & 1) != 0) parts.Add("Tiefpass LP");
+        if ((bits & 2) != 0) parts.Add("Bandpass BP");
+        if ((bits & 4) != 0) parts.Add("Hochpass HP");
+        return parts.Count > 0 ? $"{string.Join(" + ", parts)} (${mode:X2})" : $"Filter ${mode:X2}";
     }
 
     private static SidFontCell? FindBestMatchingCell(List<SidFontCell> cells, string reg, string dur, string vel, string art)

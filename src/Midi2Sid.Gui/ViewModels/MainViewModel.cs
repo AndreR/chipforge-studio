@@ -33,7 +33,7 @@ public sealed partial class MainViewModel : ObservableObject
         Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview);
         Synth = new SynthViewModel(Session);
-        SidFont = new SidFontViewModel();
+        SidFont = new SidFontViewModel(Session);
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
