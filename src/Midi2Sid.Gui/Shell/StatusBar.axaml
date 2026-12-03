@@ -35,15 +35,21 @@
         </StackPanel>
       </Button>
 
-      <!-- SidFont Forge Background Pill -->
-      <Button Grid.Column="2" Classes="ghost dense" Height="20" MinHeight="20" Padding="7,0"
+      <!-- SidFont Forge Background Pill with live progress fill -->
+      <Button Grid.Column="2" Classes="ghost dense" Height="20" MinHeight="20" Padding="0"
               ClickMode="Press" Click="OnOpenForgeClick" VerticalAlignment="Center"
+              ClipToBounds="True" CornerRadius="4"
               ToolTip.Tip="SidFont Forge — Hintergrund-Optimierung &amp; Cluster-Map öffnen">
-        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-          <Border Classes="led" Name="ForgeLed" />
-          <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                     Text="{Binding Forge.StatusBarText}" VerticalAlignment="Center" />
-        </StackPanel>
+        <Panel>
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding Forge.ProgressPercent}"
+                       Height="20" MinWidth="60" Opacity="0.28" CornerRadius="4"
+                       IsVisible="{Binding Forge.IsRunning}" IsHitTestVisible="False" />
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="7,0">
+            <Border Classes="led" Name="ForgeLed" />
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                       Text="{Binding Forge.StatusBarText}" VerticalAlignment="Center" />
+          </StackPanel>
+        </Panel>
       </Button>
 
       <!-- Active SidFont Stack Toggle for MIDI->SID Conversion & Preview -->

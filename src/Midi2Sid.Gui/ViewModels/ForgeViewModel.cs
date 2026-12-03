@@ -34,6 +34,11 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 
 public sealed record ForgeSummaryCellItem(string EntryId, string CellKey, string Label, string LossText);
 
+public sealed record ForgeMaxRestartChoice(int Value, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed record ForgeRunSummaryVm(
     string StatusBadge,
     bool IsCancelled,
@@ -104,8 +109,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string[] MultispeedOptions { get; } = ["1×", "2×", "3×", "4×"];
     public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
     public int[] WorkerChoices { get; } = [1, 2, 3, 4];
-    public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16];
-    public int[] MaxRestartChoices { get; } = [0, 12, 24, 36, 48];
+    public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+    public ForgeMaxRestartChoice[] MaxRestartChoices { get; } =
+    [
+        new(0, "Unbegrenzt (0)"),
+        new(12, "12"),
+        new(24, "24"),
+        new(36, "36"),
+        new(48, "48"),
+        new(64, "64"),
+        new(96, "96"),
+        new(128, "128"),
+    ];
     public ObservableCollection<ForgeWorkerVm> ActiveWorkers { get; } = [];
     public IReadOnlyList<ForgeClusterTile> ClusterTiles => _tiles;
 
@@ -124,6 +139,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isImproveMode;
     [ObservableProperty] private string _improveAboveText = "0.30";
     [ObservableProperty] private int _maxRestarts = 24;
+    public ForgeMaxRestartChoice SelectedMaxRestartChoice
+    {
+        get => MaxRestartChoices.FirstOrDefault(c => c.Value == MaxRestarts) ?? MaxRestartChoices[0];
+        set { if (value is not null) MaxRestarts = value.Value; }
+    }
+    partial void OnMaxRestartsChanged(int value) => OnPropertyChanged(nameof(SelectedMaxRestartChoice));
     [ObservableProperty] private string _programFilterText = "";
     [ObservableProperty] private bool _includeMelodic = true;
     [ObservableProperty] private bool _includeDrums = true;
@@ -386,7 +407,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Velocities = [.. vels],
             Legato = IncludeLegato,
             Effort = effort,
-            Restarts = Math.Clamp(Restarts, 1, 16),
+            Restarts = Math.Clamp(Restarts, 1, 128),
             MaxRestarts = IsImproveMode ? Math.Max(0, MaxRestarts) : 0,
             CrossSid = CrossSid,
             Compact = Compact,

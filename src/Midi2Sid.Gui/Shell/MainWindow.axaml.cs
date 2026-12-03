@@ -29,6 +29,7 @@ public partial class MainWindow : Window
         _vm = new MainViewModel();
         _vm.Actions = new ShellActions(this, _vm);
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
+        _vm.Forge.PropertyChanged += OnForgePropertyChanged;
         DataContext = _vm;
         InitializeComponent();
 
@@ -50,7 +51,31 @@ public partial class MainWindow : Window
         }
         _forgeWindow = new Shell.ForgeWindow(_vm.Forge);
         _forgeWindow.Closed += (_, _) => _forgeWindow = null;
+        _forgeWindow.Opened += (_, _) => SyncWindowsTaskbarProgress();
         _forgeWindow.Show(this);
+    }
+
+    private void OnForgePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ForgeViewModel.IsRunning)
+            or nameof(ForgeViewModel.IsPaused)
+            or nameof(ForgeViewModel.ProgressPercent))
+        {
+            SyncWindowsTaskbarProgress();
+        }
+    }
+
+    private void SyncWindowsTaskbarProgress()
+    {
+        var state = !_vm.Forge.IsRunning
+            ? WindowsTaskbarProgress.State.NoProgress
+            : _vm.Forge.IsPaused
+                ? WindowsTaskbarProgress.State.Paused
+                : WindowsTaskbarProgress.State.Normal;
+        double pct = _vm.Forge.ProgressPercent;
+        WindowsTaskbarProgress.SetProgress(this, state, pct);
+        if (_forgeWindow is { IsVisible: true })
+            WindowsTaskbarProgress.SetProgress(_forgeWindow, state, pct);
     }
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)

@@ -85,9 +85,10 @@
                 <TextBlock Classes="muted" FontSize="10" Text="Nur Loss &gt;" />
                 <TextBox Classes="dense mono" Text="{Binding ImproveAboveText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="2">
-                <TextBlock Classes="muted" FontSize="10" Text="Max Restarts" />
-                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding MaxRestarts}" IsEnabled="{Binding CanStart}" />
+              <StackPanel Grid.Column="1" Spacing="2"
+                          ToolTip.Tip="Maximale kumulative Restarts pro Zelle über alle Läufe hinweg (0 = kein Limit). Zellen mit ≥ diesem Wert werden übersprungen.">
+                <TextBlock Classes="muted" FontSize="10" Text="Limit gesamt" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding SelectedMaxRestartChoice}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
 
@@ -137,8 +138,9 @@
                 <TextBlock Classes="muted" FontSize="10" Text="Effort" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
-                <TextBlock Classes="muted" FontSize="10" Text="Restarts" />
+              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2"
+                          ToolTip.Tip="Anzahl neuer Optimierungs-Restarts pro Zelle in diesem Lauf (bis 64 für gezielte Einzelläufe).">
+                <TextBlock Classes="muted" FontSize="10" Text="Restarts / Lauf" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding RestartChoices}" SelectedItem="{Binding Restarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
