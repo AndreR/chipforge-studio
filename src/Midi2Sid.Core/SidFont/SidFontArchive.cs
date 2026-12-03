@@ -47,7 +47,7 @@ public static class SidFontArchive
                 SidFontVisuals.WriteTo(vs, file.Visuals);
             }
 
-            File.Move(tmpPath, fullPath, overwrite: true);
+            MoveWithRetry(tmpPath, fullPath);
         }
         catch
         {
@@ -64,14 +64,51 @@ public static class SidFontArchive
         }
     }
 
+    private static void MoveWithRetry(string sourcePath, string destPath)
+    {
+        const int maxAttempts = 12;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
+            {
+                Thread.Sleep(Math.Min(150, 25 * attempt));
+            }
+        }
+    }
+
+    private static MemoryStream OpenReadSnapshot(string path)
+    {
+        const int maxAttempts = 8;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var ms = new MemoryStream(fs.CanSeek && fs.Length <= int.MaxValue ? (int)fs.Length : 0);
+                fs.CopyTo(ms);
+                ms.Position = 0;
+                return ms;
+            }
+            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
+            {
+                Thread.Sleep(Math.Min(100, 20 * attempt));
+            }
+        }
+    }
+
     public static SidFontFile Load(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!File.Exists(path))
             throw new FileNotFoundException($"SidFont archive not found: '{path}'", path);
 
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var zip = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+        using var archiveStream = OpenReadSnapshot(path);
+        using var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: false);
 
         var manifest = ReadJsonEntry<SidFontManifest>(zip, ManifestEntryName)
             ?? throw new InvalidDataException($"Archive '{path}' does not contain a valid '{ManifestEntryName}'.");
@@ -113,8 +150,8 @@ public static class SidFontArchive
         if (!File.Exists(path))
             throw new FileNotFoundException($"SidFont archive not found: '{path}'", path);
 
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var zip = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+        using var archiveStream = OpenReadSnapshot(path);
+        using var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: false);
 
         var manifest = ReadJsonEntry<SidFontManifest>(zip, ManifestEntryName)
             ?? throw new InvalidDataException($"Archive '{path}' does not contain a valid '{ManifestEntryName}'.");
