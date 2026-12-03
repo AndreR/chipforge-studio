@@ -1,0 +1,263 @@
+using System;
+using System.Collections.Generic;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Platform;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
+using SkiaSharp;
+
+namespace Midi2Sid.Gui.Controls;
+
+public enum ForgeTileVisualState
+{
+    Queued = 0,
+    Running = 1,
+    Done = 2,
+    Improved = 3,
+    Aliased = 4,
+    Skipped = 5,
+    Failed = 6,
+}
+
+public sealed class ForgeClusterTile
+{
+    public int Index { get; init; }
+    public string EntryId { get; init; } = "";
+    public string EntryName { get; init; } = "";
+    public bool IsDrum { get; init; }
+    public string Category { get; init; } = "";
+    public string CellKey { get; init; } = "";
+    public ForgeTileVisualState State { get; set; }
+    public float? BestLoss { get; set; }
+    public string? AliasReason { get; set; }
+    public int TotalRestarts { get; set; }
+    public int ActiveWorkerId { get; set; } = -1;
+}
+
+/// <summary>
+/// Win95/98 Defrag-inspired SkiaSharp cluster-map rendering hundreds/thousands of SidFont cell jobs
+/// as crisp color-coded tiles with live pulsing active workers, hover tooltips, and click-to-inspect.
+/// </summary>
+public sealed class ForgeClusterMapControl : Control
+{
+    private IReadOnlyList<ForgeClusterTile> _tiles = [];
+    private int _hoveredIndex = -1;
+    private double _pulsePhase;
+    private int _cols = 1;
+    private float _tilePitch = 10f;
+    private float _tileSize = 8f;
+    private float _padX = 8f;
+    private float _padY = 8f;
+
+    public event Action<ForgeClusterTile>? TileClicked;
+
+    public ForgeClusterMapControl()
+    {
+        ClipToBounds = true;
+        Cursor = new Cursor(StandardCursorType.Hand);
+    }
+
+    public void SetTiles(IReadOnlyList<ForgeClusterTile> tiles)
+    {
+        _tiles = tiles;
+        _hoveredIndex = -1;
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    public void TickPulse(double dtSec)
+    {
+        _pulsePhase = (_pulsePhase + dtSec * 3.2) % (Math.PI * 2.0);
+        InvalidateVisual();
+    }
+
+    public void RefreshVisual() => InvalidateVisual();
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double w = double.IsInfinity(availableSize.Width) || availableSize.Width < 120 ? 640 : availableSize.Width;
+        ComputeLayout((float)w);
+        int rows = _tiles.Count == 0 ? 1 : (_tiles.Count + _cols - 1) / _cols;
+        double h = Math.Max(140, _padY * 2 + rows * _tilePitch);
+        return new Size(w, h);
+    }
+
+    private void ComputeLayout(float width)
+    {
+        int n = _tiles.Count;
+        // Adaptive tile pitch so 96 tiles look roomy (14px) and 2400 tiles stay dense & crisp (8px)
+        _tilePitch = n <= 160 ? 15f : n <= 500 ? 12f : n <= 1200 ? 10f : 8.5f;
+        _tileSize = _tilePitch - 2f;
+        _padX = 8f;
+        _padY = 8f;
+        _cols = Math.Max(1, (int)((width - _padX * 2) / _tilePitch));
+    }
+
+    private int HitTestIndex(Point p)
+    {
+        if (_tiles.Count == 0) return -1;
+        int col = (int)((p.X - _padX) / _tilePitch);
+        int row = (int)((p.Y - _padY) / _tilePitch);
+        if (col < 0 || col >= _cols || row < 0) return -1;
+        int idx = row * _cols + col;
+        return idx >= 0 && idx < _tiles.Count ? idx : -1;
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        int idx = HitTestIndex(e.GetPosition(this));
+        if (idx == _hoveredIndex) return;
+        _hoveredIndex = idx;
+        if (idx >= 0 && idx < _tiles.Count)
+        {
+            var t = _tiles[idx];
+            string stateTxt = t.State switch
+            {
+                ForgeTileVisualState.Running => $"Läuft (Worker {t.ActiveWorkerId + 1})",
+                ForgeTileVisualState.Done => "Fertig",
+                ForgeTileVisualState.Improved => "Verbessert",
+                ForgeTileVisualState.Aliased => $"Alias ↪ ({t.AliasReason ?? "verifiziert"})",
+                ForgeTileVisualState.Skipped => "Übersprungen",
+                ForgeTileVisualState.Failed => "Fehler",
+                _ => "Warteschlange",
+            };
+            string lossTxt = t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
+            string rTxt = t.TotalRestarts > 0 ? $" · {t.TotalRestarts}R" : "";
+            ToolTip.SetTip(this, $"{t.EntryName} ({t.EntryId})\n{t.CellKey}\n{stateTxt}{lossTxt}{rTxt}");
+        }
+        else
+        {
+            ToolTip.SetTip(this, null);
+        }
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        if (_hoveredIndex != -1)
+        {
+            _hoveredIndex = -1;
+            ToolTip.SetTip(this, null);
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        int idx = HitTestIndex(e.GetPosition(this));
+        if (idx >= 0 && idx < _tiles.Count)
+            TileClicked?.Invoke(_tiles[idx]);
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        var bounds = new Rect(Bounds.Size);
+        if (bounds.Width <= 4 || bounds.Height <= 4) return;
+        ComputeLayout((float)bounds.Width);
+        bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+        context.Custom(new ClusterDrawOp(bounds, _tiles, _cols, _tilePitch, _tileSize, _padX, _padY, _hoveredIndex, (float)_pulsePhase, isLight));
+    }
+
+    private sealed class ClusterDrawOp(
+        Rect bounds,
+        IReadOnlyList<ForgeClusterTile> tiles,
+        int cols,
+        float pitch,
+        float size,
+        float padX,
+        float padY,
+        int hoveredIdx,
+        float pulsePhase,
+        bool isLight) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+        public void Dispose() { }
+        public bool Equals(ICustomDrawOperation? other) => false;
+        public bool HitTest(Point p) => bounds.Contains(p);
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (leaseFeature is null) return;
+            using var lease = leaseFeature.Lease();
+            var canvas = lease.SkCanvas;
+
+            float w = (float)bounds.Width;
+            float h = (float)bounds.Height;
+
+            using var bgPaint = new SKPaint
+            {
+                Color = isLight ? new SKColor(0xF3, 0xF5, 0xF9) : new SKColor(0x0B, 0x0E, 0x14),
+                Style = SKPaintStyle.Fill,
+            };
+            canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 6, 6), bgPaint);
+
+            using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
+            using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
+            using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
+
+            byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
+
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                var t = tiles[i];
+                int r = i / cols;
+                int c = i % cols;
+                float x = padX + c * pitch;
+                float y = padY + r * pitch;
+                if (y > h) break;
+
+                tilePaint.Color = ResolveTileColor(t, isLight, pulseAlpha);
+                var rect = new SKRect(x, y, x + size, y + size);
+                canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
+
+                if (t.State == ForgeTileVisualState.Running)
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, activeStroke);
+                else if (i == hoveredIdx)
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, hoverStroke);
+            }
+
+            if (tiles.Count == 0)
+            {
+                using var font = new SKFont(SKTypeface.FromFamilyName("Inter", SKFontStyle.Normal), 12f);
+                using var txtPaint = new SKPaint
+                {
+                    Color = isLight ? new SKColor(0x64, 0x70, 0x84) : new SKColor(0x6F, 0x7C, 0x94),
+                    IsAntialias = true,
+                };
+                canvas.DrawText("Bereit — Ziel-Bank & Umfang wählen und Forge starten", w * 0.5f, h * 0.5f + 4f, SKTextAlign.Center, font, txtPaint);
+            }
+        }
+
+        private static SKColor ResolveTileColor(ForgeClusterTile t, bool isLight, byte pulseAlpha)
+        {
+            return t.State switch
+            {
+                ForgeTileVisualState.Queued => isLight ? new SKColor(0xDC, 0xE2, 0xEC) : new SKColor(0x1E, 0x25, 0x33),
+                ForgeTileVisualState.Running => new SKColor(0xFF, 0x9F, 0x2E, pulseAlpha),
+                ForgeTileVisualState.Aliased => isLight ? new SKColor(0x25, 0x7C, 0xE6) : new SKColor(0x38, 0xBD, 0xF8),
+                ForgeTileVisualState.Skipped => isLight ? new SKColor(0xB8, 0xC4, 0xD4) : new SKColor(0x34, 0x3F, 0x54),
+                ForgeTileVisualState.Failed => new SKColor(0xEF, 0x44, 0x44),
+                ForgeTileVisualState.Done or ForgeTileVisualState.Improved => ResolveLossColor(t.BestLoss, t.IsDrum, isLight),
+                _ => new SKColor(0x25, 0x2C, 0x3B),
+            };
+        }
+
+        private static SKColor ResolveLossColor(float? loss, bool isDrum, bool isLight)
+        {
+            if (loss is not { } l)
+                return isLight ? new SKColor(0x16, 0xA3, 0x6A) : new SKColor(0x3D, 0xD6, 0x8C);
+            float greenMax = isDrum ? 1.30f : 0.20f;
+            float amberMax = isDrum ? 2.20f : 0.45f;
+            if (l <= greenMax) return isLight ? new SKColor(0x16, 0xA3, 0x6A) : new SKColor(0x3D, 0xD6, 0x8C);
+            if (l <= amberMax) return isLight ? new SKColor(0xD9, 0x77, 0x06) : new SKColor(0xF5, 0xB8, 0x41);
+            return isLight ? new SKColor(0xD6, 0x3A, 0x3F) : new SKColor(0xF2, 0x55, 0x5A);
+        }
+    }
+}

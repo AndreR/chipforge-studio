@@ -1,0 +1,107 @@
+using System;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Midi2Sid.Gui.Controls;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Shell;
+
+public partial class ForgeWindow : Window
+{
+    private readonly ForgeViewModel? _vm;
+    private readonly DispatcherTimer? _pulseTimer;
+
+    public ForgeWindow()
+    {
+        InitializeComponent();
+    }
+
+    public ForgeWindow(ForgeViewModel vm) : this()
+    {
+        _vm = vm;
+        DataContext = vm;
+
+        ClusterMap.SetTiles(vm.ClusterTiles);
+        ClusterMap.TileClicked += vm.NotifyTileClicked;
+        vm.TilesReplaced += OnTilesReplaced;
+        vm.TilesUpdated += OnTilesUpdated;
+        vm.TelemetrySampled += OnTelemetrySampled;
+
+        _pulseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _pulseTimer.Tick += (_, _) =>
+        {
+            if (_vm is { IsRunning: true, IsPaused: false })
+                ClusterMap.TickPulse(0.12);
+        };
+
+        Opened += (_, _) =>
+        {
+            _vm?.SetWindowOpen(true);
+            _pulseTimer?.Start();
+        };
+        Closing += (_, _) =>
+        {
+            _pulseTimer?.Stop();
+            if (_vm is not null)
+            {
+                _vm.SetWindowOpen(false);
+                _vm.TilesReplaced -= OnTilesReplaced;
+                _vm.TilesUpdated -= OnTilesUpdated;
+                _vm.TelemetrySampled -= OnTelemetrySampled;
+                ClusterMap.TileClicked -= _vm.NotifyTileClicked;
+            }
+        };
+    }
+
+    private void OnTilesReplaced(System.Collections.Generic.IReadOnlyList<ForgeClusterTile> tiles) =>
+        ClusterMap.SetTiles(tiles);
+
+    private void OnTilesUpdated() =>
+        ClusterMap.RefreshVisual();
+
+    private void OnTelemetrySampled(HardwareTelemetrySample s) =>
+        TelemetryChart.PushSample(s.CpuPercent, s.HasGpu, s.GpuPercent, s.GpuTempC, s.GpuPowerWatts);
+
+    private async void OnStartClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null) await _vm.StartAsync();
+    }
+    private void OnPauseClick(object? sender, RoutedEventArgs e) => _vm?.TogglePause();
+    private void OnCancelClick(object? sender, RoutedEventArgs e) => _vm?.Cancel();
+
+    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "SoundFont (.sf2) wählen",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("SoundFont (.sf2)") { Patterns = ["*.sf2"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+            _vm.Sf2Path = path;
+    }
+
+    private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Ziel-.sidfont wählen",
+            DefaultExtension = "sidfont",
+            SuggestedFileName = "Default_GM_8580_1x.sidfont",
+            FileTypeChoices = [new FilePickerFileType("Midi2Sid SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrWhiteSpace(path))
+            _vm.OutputPath = path;
+    }
+}

@@ -18,6 +18,7 @@ namespace Midi2Sid.Gui;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    private Shell.ForgeWindow? _forgeWindow;
     private bool _allowCloseWithoutPrompt;
     private bool _showingClosePrompt;
 
@@ -27,6 +28,7 @@ public partial class MainWindow : Window
     {
         _vm = new MainViewModel();
         _vm.Actions = new ShellActions(this, _vm);
+        _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         DataContext = _vm;
         InitializeComponent();
 
@@ -37,6 +39,18 @@ public partial class MainWindow : Window
 
         Opened += (_, _) => _vm.Preview.Start();
         Closing += OnWindowClosing;
+    }
+
+    private void OpenOrFocusForgeWindow()
+    {
+        if (_forgeWindow is { IsVisible: true })
+        {
+            _forgeWindow.Activate();
+            return;
+        }
+        _forgeWindow = new Shell.ForgeWindow(_vm.Forge);
+        _forgeWindow.Closed += (_, _) => _forgeWindow = null;
+        _forgeWindow.Show(this);
     }
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)

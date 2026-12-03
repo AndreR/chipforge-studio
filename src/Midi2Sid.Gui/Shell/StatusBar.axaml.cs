@@ -22,11 +22,13 @@ public partial class StatusBar : UserControl
         {
             _vm.Conversion.PropertyChanged -= OnChanged;
             _vm.Log.PropertyChanged -= OnChanged;
+            _vm.Forge.PropertyChanged -= OnChanged;
         }
         _vm = DataContext as MainViewModel;
         if (_vm is null) return;
         _vm.Conversion.PropertyChanged += OnChanged;
         _vm.Log.PropertyChanged += OnChanged;
+        _vm.Forge.PropertyChanged += OnChanged;
         Loc.Instance.PropertyChanged += (_, _) => Refresh();
         Refresh();
     }
@@ -48,6 +50,10 @@ public partial class StatusBar : UserControl
         StatusLed.Classes.Set("warn", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount > 0);
         StatusLed.Classes.Set("ok", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount == 0);
 
+        ForgeLed.Classes.Set("busy", _vm.Forge.IsRunning && !_vm.Forge.IsPaused);
+        ForgeLed.Classes.Set("warn", _vm.Forge.IsRunning && _vm.Forge.IsPaused);
+        ForgeLed.Classes.Set("ok", !_vm.Forge.IsRunning && _vm.Forge.CompletedCount > 0);
+
         if (c.LastScore is { } s)
         {
             ScorePillText.Text = $"Score {s.Total:F1} · {s.Tier}";
@@ -66,6 +72,11 @@ public partial class StatusBar : UserControl
     private void OnToggleConsoleClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null) _vm.ConsoleOpen = !_vm.ConsoleOpen;
+    }
+
+    private void OnOpenForgeClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Forge.RequestOpenWindow();
     }
 
     private async void OnCopyCliClick(object? sender, RoutedEventArgs e)

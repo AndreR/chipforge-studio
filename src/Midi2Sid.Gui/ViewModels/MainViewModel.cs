@@ -37,6 +37,18 @@ public sealed partial class MainViewModel : ObservableObject
         Tracker = new TrackerViewModel(Session, Preview);
         Synth = new SynthViewModel(Session);
         SidFont = new SidFontViewModel(Session);
+        Forge = new ForgeViewModel(Session, Preview, SidFont);
+
+        Forge.InstrumentFinished += (toastMsg, outputPath) =>
+        {
+            ShowToast(toastMsg);
+            _ = SidFont.HotReloadPackAsync(outputPath);
+        };
+        Forge.InspectTileRequested += (entryId, cellKey) =>
+        {
+            SidFont.SelectEntryAndCell(entryId, cellKey);
+            ActiveWorkspace = Workspace.SidFont;
+        };
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
@@ -84,6 +96,7 @@ public sealed partial class MainViewModel : ObservableObject
     public TrackerViewModel Tracker { get; }
     public SynthViewModel Synth { get; }
     public SidFontViewModel SidFont { get; }
+    public ForgeViewModel Forge { get; }
 
     /// <summary>Window-bound UI actions (pickers, clipboard). Set by the main window after construction.</summary>
     public ShellActions Actions { get; set; } = null!;
@@ -372,6 +385,7 @@ public sealed partial class MainViewModel : ObservableObject
         Conversion.Cancel();
         Preview.Shutdown();
         (Tracker as IDisposable)?.Dispose();
+        Forge.Dispose();
         SidFont.Dispose();
         Session.Shutdown();
         _toastTimer.Stop();

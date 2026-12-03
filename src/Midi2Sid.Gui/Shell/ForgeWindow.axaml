@@ -1,0 +1,220 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Midi2Sid.Gui.ViewModels"
+        xmlns:c="using:Midi2Sid.Gui.Controls"
+        x:Class="Midi2Sid.Gui.Shell.ForgeWindow"
+        x:DataType="vm:ForgeViewModel"
+        Title="ChipForge Studio — SidFont Forge"
+        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Width="1020" Height="680"
+        MinWidth="780" MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgBaseBrush}">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="12,10" RowSpacing="10">
+
+    <!-- ═════════════ Top Action & Progress Strip ═════════════ -->
+    <Border Grid.Row="0" Classes="card" Padding="12,8">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Classes="primary dense" Padding="12,4" FontSize="11.5"
+                  Content="▶ Forge starten" Click="OnStartClick"
+                  IsEnabled="{Binding CanStart}" />
+          <Button Classes="dense" Padding="10,4" FontSize="11"
+                  Content="{Binding PauseButtonLabel}" Click="OnPauseClick"
+                  IsEnabled="{Binding IsRunning}" />
+          <Button Classes="ghost dense" Padding="10,4" FontSize="11"
+                  Content="■ Stop" Click="OnCancelClick"
+                  IsEnabled="{Binding IsRunning}" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding SummaryText}" />
+            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}"
+                       Text="{Binding LastLogLine}" TextTrimming="CharacterEllipsis" MaxWidth="360" HorizontalAlignment="Right" />
+          </DockPanel>
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="5" />
+        </StackPanel>
+
+        <TextBlock Grid.Column="2" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
+                   VerticalAlignment="Center" Text="{Binding ProgressPercent, StringFormat={}{0:F0} %}" />
+      </Grid>
+    </Border>
+
+    <!-- ═════════════ Main Split: Left Options (295px) | Right Defrag Cluster-Map + Telemetry + Workers ═════════════ -->
+    <Grid Grid.Row="1" ColumnDefinitions="295,*" ColumnSpacing="10">
+
+      <!-- Left: Compact Job Configuration -->
+      <Border Grid.Column="0" Classes="card" Padding="10">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="section" Text="QUELLE &amp; ZIEL" />
+            <StackPanel Spacing="4">
+              <TextBlock Classes="muted" FontSize="10" Text="SoundFont (.sf2)" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
+                <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="…" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Classes="muted" FontSize="10" Text="Ziel-Archiv (.sidfont)" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
+                <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="…" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
+              </Grid>
+            </StackPanel>
+
+            <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
+            <TextBlock Classes="section" Text="MODUS &amp; UMFANG" />
+
+            <CheckBox Classes="switch" Content="Nachoptimieren (--improve)" IsChecked="{Binding IsImproveMode}" IsEnabled="{Binding CanStart}" />
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsImproveMode}">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Nur Loss &gt;" />
+                <TextBox Classes="dense mono" Text="{Binding ImproveAboveText}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Max Restarts" />
+                <NumericUpDown Minimum="0" Maximum="128" Value="{Binding MaxRestarts}" FormatString="0" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="4">
+              <TextBlock Classes="muted" FontSize="10" Text="GM-Programme (leer = alle, z. B. 0-15,40)" />
+              <TextBox Classes="dense mono" Text="{Binding ProgramFilterText}" PlaceholderText="0-127" IsEnabled="{Binding CanStart}" />
+              <StackPanel Orientation="Horizontal" Spacing="12">
+                <CheckBox Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Drums (47)" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </StackPanel>
+
+            <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
+            <TextBlock Classes="section" Text="ZELLEN-DIMENSIONEN" />
+
+            <StackPanel Spacing="3">
+              <TextBlock Classes="muted" FontSize="10" Text="Tonlagen" />
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <CheckBox Content="Low" IsChecked="{Binding RegLow}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Mid" IsChecked="{Binding RegMid}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="High" IsChecked="{Binding RegHigh}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Classes="muted" FontSize="10" Text="Dauern" />
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <CheckBox Content="Short" IsChecked="{Binding DurShort}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Long" IsChecked="{Binding DurLong}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Sust" IsChecked="{Binding DurSustained}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="3">
+              <TextBlock Classes="muted" FontSize="10" Text="Velocity &amp; Artikulation" />
+              <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="2">
+                <CheckBox Content="Soft" IsChecked="{Binding VelSoft}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Mid" IsChecked="{Binding VelMid}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Hard" IsChecked="{Binding VelHard}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanStart}" />
+              </WrapPanel>
+            </StackPanel>
+
+            <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
+            <TextBlock Classes="section" Text="QUALITÄT &amp; LEISTUNG" />
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+              <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Effort" />
+                <ComboBox Classes="dense" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Restarts" />
+                <NumericUpDown Minimum="1" Maximum="16" Value="{Binding Restarts}" FormatString="0" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+
+              <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="SID-Chip" />
+                <ComboBox Classes="dense" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Multispeed" />
+                <ComboBox Classes="dense" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+
+              <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
+                <TextBlock Classes="muted" FontSize="10" Text="Worker (GPU/CPU)" />
+                <ComboBox Classes="dense" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" VerticalAlignment="Bottom">
+                <CheckBox Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
+                <CheckBox Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </Grid>
+
+            <CheckBox Classes="switch" Content="Bei Wiedergabe pausieren" IsChecked="{Binding AutoPauseOnPlayback}" />
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+
+      <!-- Right: Win95/98 Defrag Cluster-Map + GPU/CPU Telemetry + Live Workers -->
+      <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto" RowSpacing="10">
+
+        <!-- Win95/98-Style Defrag Cluster-Map -->
+        <Border Grid.Row="0" Classes="card" Padding="10">
+          <Grid RowDefinitions="Auto,*" RowSpacing="8">
+            <DockPanel Grid.Row="0">
+              <TextBlock DockPanel.Dock="Left" Classes="section" Text="ZELLEN-CLUSTER-MAP (KLICK = IM TESTER ÖFFNEN)" VerticalAlignment="Center" />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="Offen" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FF9F2E" /><TextBlock Classes="muted" FontSize="9.5" Text="Aktiv" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#3DD68C" /><TextBlock Classes="muted" FontSize="9.5" Text="Sehr nah" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F5B841" /><TextBlock Classes="muted" FontSize="9.5" Text="Gut" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="Alias ↪" /></StackPanel>
+              </StackPanel>
+            </DockPanel>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+              <c:ForgeClusterMapControl Name="ClusterMap" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <!-- 60s Live GPU / CPU Telemetry Sparkline -->
+        <c:ForgeTelemetryChartControl Grid.Row="1" Name="TelemetryChart" Height="86" />
+
+        <!-- Active Workers Live Sub-Stage Bars -->
+        <Border Grid.Row="2" Classes="card" Padding="10,8">
+          <StackPanel Spacing="5">
+            <TextBlock Classes="section" Text="AKTIVE WORKER (LIVE SUB-PHASEN)" />
+            <ItemsControl ItemsSource="{Binding ActiveWorkers}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ForgeWorkerVm">
+                  <Grid ColumnDefinitions="32,190,140,*,52" ColumnSpacing="8" Margin="0,2" Opacity="{Binding RowOpacity}">
+                    <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
+                      <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding WorkerTag}" HorizontalAlignment="Center" />
+                    </Border>
+                    <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <ProgressBar Grid.Column="3" Minimum="0" Maximum="100" Value="{Binding SubPercent}" Height="4" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- ═════════════ Footer Hint ═════════════ -->
+    <DockPanel Grid.Row="2">
+      <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="10"
+                 Text="Tipp: Dieses Fenster kann jederzeit geschlossen werden — Forge läuft im Hintergrund weiter und bleibt über die Statusbar erreichbar." />
+      <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="{Binding TelemetrySummaryText}" HorizontalAlignment="Right" />
+    </DockPanel>
+  </Grid>
+</Window>

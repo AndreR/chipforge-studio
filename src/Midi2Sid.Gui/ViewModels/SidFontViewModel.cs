@@ -994,5 +994,41 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RebuildCategoryBrowser();
     }
 
+    public async Task HotReloadPackAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        try
+        {
+            var pack = await Task.Run(() => SidFontArchive.Load(path));
+            ApplyLoadedPack(path, pack, append: false);
+        }
+        catch
+        {
+            // Ignore transient reload error if file is being replaced
+        }
+    }
+
+    public void SelectEntryAndCell(string entryId, string cellKey)
+    {
+        foreach (var grp in CategoryGroups)
+        {
+            var match = grp.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+            {
+                SelectedEntry = match;
+                break;
+            }
+        }
+
+        if (SidFontCellKey.TryParse(cellKey, out string reg, out string dur, out string vel, out string art))
+        {
+            int ri = Array.FindIndex(RegisterOptions, x => string.Equals(x, reg, StringComparison.OrdinalIgnoreCase));
+            int di = Array.FindIndex(DurationOptions, x => string.Equals(x, dur, StringComparison.OrdinalIgnoreCase));
+            int vi = Array.FindIndex(VelocityOptions, x => string.Equals(x, vel, StringComparison.OrdinalIgnoreCase));
+            int ai = Array.FindIndex(ArticulationOptions, x => string.Equals(x, art, StringComparison.OrdinalIgnoreCase));
+            SelectSamplerQuad(ri >= 0 ? ri : SelectedRegisterIndex, vi >= 0 ? vi : SelectedVelocityIndex, di >= 0 ? di : SelectedDurationIndex, ai >= 0 ? ai : SelectedArticulationIndex, audition: false);
+        }
+    }
+
     public void Dispose() => _audition.Dispose();
 }

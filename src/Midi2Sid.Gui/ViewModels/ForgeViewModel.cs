@@ -1,0 +1,530 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Midi2Sid.Core;
+using Midi2Sid.Core.SidFont;
+using Midi2Sid.Gui.Controls;
+using Midi2Sid.Gui.Services;
+using Midi2Sid.Gui.State;
+
+namespace Midi2Sid.Gui.ViewModels;
+
+public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
+{
+    public int WorkerId { get; } = workerId;
+    public string WorkerTag => $"W{WorkerId + 1}";
+
+    [ObservableProperty] private bool _isActive;
+    [ObservableProperty] private string _cellLabel = "Leerlauf";
+    [ObservableProperty] private string _stageText = "—";
+    [ObservableProperty] private double _subPercent;
+    [ObservableProperty] private string _lossText = "—";
+
+    public double RowOpacity => IsActive ? 1.0 : 0.42;
+    partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
+}
+
+/// <summary>
+/// ViewModel for the background Win95/98-Defrag-inspired SidFont Forge engine.
+/// Drives <see cref="SidFontBuilderService"/> in-process with pause/resume, auto-pause on audio playback,
+/// lock-free Rust worker sub-progress polling, and CPU/NVML-GPU hardware telemetry.
+/// </summary>
+public sealed partial class ForgeViewModel : ObservableObject, IDisposable
+{
+    private readonly ProjectSession _session;
+    private readonly PreviewController _preview;
+    private readonly SidFontViewModel _sidFont;
+    private readonly HardwareTelemetryService _telemetry = new();
+    private readonly DispatcherTimer _pollTimer;
+
+    private SidFontBuilderService? _builder;
+    private CancellationTokenSource? _cts;
+    private bool _pausedByPlayback;
+    private bool _isWindowOpen;
+    private bool _disposed;
+    private readonly List<ForgeClusterTile> _tiles = [];
+    private readonly Dictionary<int, int> _workerToSlot = [];
+
+    public ForgeViewModel(ProjectSession session, PreviewController preview, SidFontViewModel sidFont)
+    {
+        _session = session;
+        _preview = preview;
+        _sidFont = sidFont;
+
+        Sf2Path = ResolveInitialSf2Path();
+        OutputPath = ResolveInitialOutputPath();
+
+        for (int i = 0; i < 4; i++)
+            ActiveWorkers.Add(new ForgeWorkerVm(i));
+
+        _preview.PropertyChanged += OnPreviewPropertyChanged;
+
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _pollTimer.Tick += OnPollTick;
+    }
+
+    public string[] ChipOptions { get; } = ["8580", "6581"];
+    public string[] MultispeedOptions { get; } = ["1×", "2×", "3×", "4×"];
+    public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
+    public int[] WorkerChoices { get; } = [1, 2, 3, 4];
+    public ObservableCollection<ForgeWorkerVm> ActiveWorkers { get; } = [];
+    public IReadOnlyList<ForgeClusterTile> ClusterTiles => _tiles;
+
+    public event Action<IReadOnlyList<ForgeClusterTile>>? TilesReplaced;
+    public event Action? TilesUpdated;
+    public event Action<HardwareTelemetrySample>? TelemetrySampled;
+    public event Action<string, string>? InstrumentFinished; // (toastText, outputPath)
+    public event Action<string, string>? InspectTileRequested; // (entryId, cellKey)
+    public event Action? OpenWindowRequested;
+
+    // ── Configuration ──
+    [ObservableProperty] private string _sf2Path = "";
+    [ObservableProperty] private string _outputPath = "";
+    [ObservableProperty] private int _chipIndex; // 0=8580, 1=6581
+    [ObservableProperty] private int _multispeedIndex; // 0=1x
+    [ObservableProperty] private bool _isImproveMode;
+    [ObservableProperty] private string _improveAboveText = "0.30";
+    [ObservableProperty] private int _maxRestarts = 24;
+    [ObservableProperty] private string _programFilterText = "";
+    [ObservableProperty] private bool _includeMelodic = true;
+    [ObservableProperty] private bool _includeDrums = true;
+    [ObservableProperty] private bool _regLow = true;
+    [ObservableProperty] private bool _regMid = true;
+    [ObservableProperty] private bool _regHigh = true;
+    [ObservableProperty] private bool _durShort = true;
+    [ObservableProperty] private bool _durLong = true;
+    [ObservableProperty] private bool _durSustained;
+    [ObservableProperty] private bool _velSoft;
+    [ObservableProperty] private bool _velMid = true;
+    [ObservableProperty] private bool _velHard;
+    [ObservableProperty] private bool _includeLegato;
+    [ObservableProperty] private int _effortIndex = 2; // Thorough
+    [ObservableProperty] private int _restarts = 12;
+    [ObservableProperty] private bool _crossSid = true;
+    [ObservableProperty] private bool _compact = true;
+    [ObservableProperty] private int _workers = 2;
+    [ObservableProperty] private bool _autoPauseOnPlayback = true;
+
+    // ── Live Status ──
+    [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private bool _isPaused;
+    [ObservableProperty] private int _completedCount;
+    [ObservableProperty] private int _totalCount;
+    [ObservableProperty] private double _progressPercent;
+    [ObservableProperty] private string _statusBarText = "Forge";
+    [ObservableProperty] private string _summaryText = "Bereit";
+    [ObservableProperty] private string _telemetrySummaryText = "";
+    [ObservableProperty] private string _lastLogLine = "";
+
+    public bool CanStart => !IsRunning;
+    public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
+
+    partial void OnIsRunningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanStart));
+        UpdateTimerState();
+        UpdateStatusBarText();
+    }
+
+    partial void OnIsPausedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(PauseButtonLabel));
+        UpdateStatusBarText();
+    }
+
+    public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
+
+    public void SetWindowOpen(bool open)
+    {
+        _isWindowOpen = open;
+        UpdateTimerState();
+        if (open)
+            SampleTelemetryOnce();
+    }
+
+    public void NotifyTileClicked(ForgeClusterTile tile)
+    {
+        if (tile.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased)
+            InspectTileRequested?.Invoke(tile.EntryId, tile.CellKey);
+    }
+
+    public async Task StartAsync()
+    {
+        if (IsRunning) return;
+
+        string sf2 = (Sf2Path ?? "").Trim();
+        string outPath = (OutputPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+        {
+            SummaryText = "Bitte zuerst eine gültige .sf2 SoundFont-Datei wählen.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            outPath = ResolveInitialOutputPath();
+            OutputPath = outPath;
+        }
+
+        var regs = new List<string>(3);
+        if (RegLow) regs.Add("low");
+        if (RegMid) regs.Add("mid");
+        if (RegHigh) regs.Add("high");
+        if (regs.Count == 0) regs.Add("mid");
+
+        var durs = new List<string>(3);
+        if (DurShort) durs.Add("short");
+        if (DurLong) durs.Add("long");
+        if (DurSustained) durs.Add("sustained");
+        if (durs.Count == 0) durs.Add("long");
+
+        var vels = new List<string>(3);
+        if (VelSoft) vels.Add("soft");
+        if (VelMid) vels.Add("mid");
+        if (VelHard) vels.Add("hard");
+        if (vels.Count == 0) vels.Add("mid");
+
+        int[]? progs = ParseProgramFilter(ProgramFilterText);
+        float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
+            ? Math.Max(0f, ia) : 0f;
+
+        var effort = EffortIndex switch
+        {
+            0 => AutotuneEffort.Fast,
+            1 => AutotuneEffort.Normal,
+            3 => AutotuneEffort.Exhaustive,
+            _ => AutotuneEffort.Thorough,
+        };
+
+        var options = new SidFontBuildOptions
+        {
+            Sf2Path = sf2,
+            OutputPath = outPath,
+            Chip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)],
+            Multispeed = Math.Clamp(MultispeedIndex + 1, 1, 4),
+            Programs = progs,
+            IncludeMelodic = IncludeMelodic,
+            IncludeDrums = IncludeDrums,
+            Registers = [.. regs],
+            Durations = [.. durs],
+            Velocities = [.. vels],
+            Legato = IncludeLegato,
+            Effort = effort,
+            Restarts = Math.Clamp(Restarts, 1, 16),
+            MaxRestarts = IsImproveMode ? Math.Max(0, MaxRestarts) : 0,
+            CrossSid = CrossSid,
+            Compact = Compact,
+            Improve = IsImproveMode,
+            ImproveAbove = IsImproveMode ? improveAbove : 0f,
+            Resume = File.Exists(outPath) && !IsImproveMode,
+            Workers = Math.Clamp(Workers, 1, 4),
+            IntraThreads = 1,
+            IncludeVisuals = true,
+        };
+
+        _cts = new CancellationTokenSource();
+        var builder = new SidFontBuilderService();
+        _builder = builder;
+        _pausedByPlayback = false;
+        _workerToSlot.Clear();
+        CompletedCount = 0;
+        TotalCount = 0;
+        ProgressPercent = 0;
+        IsPaused = false;
+        IsRunning = true;
+        SummaryText = "Erstelle Zell-Plan…";
+
+        builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => HandlePlanReady(slots));
+        builder.OnCellStarted += (slotIdx, workerId, entryId, cellKey) =>
+            Dispatcher.UIThread.Post(() => HandleCellStarted(slotIdx, workerId, entryId, cellKey));
+        builder.OnCellCompleted += (slotIdx, workerId, entryId, cellKey, state, bestLoss, aliasReason, wasImproved, totalRestarts) =>
+            Dispatcher.UIThread.Post(() => HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts));
+        builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                string toast = $"✦ {entryName} fertig ({completedCells} Zellen · Loss {bestLoss:F3})";
+                InstrumentFinished?.Invoke(toast, path);
+            });
+        builder.OnLog += line => Dispatcher.UIThread.Post(() => LastLogLine = line);
+
+        try
+        {
+            var summary = await Task.Run(() => builder.RunAsync(options, _cts.Token), _cts.Token);
+            SummaryText = summary.Cancelled
+                ? $"Abgebrochen nach {summary.ComputedCells} Zellen ({summary.ElapsedSec:F0} s)."
+                : $"Fertig: {summary.ComputedCells} berechnet, {summary.SkippedCells} übersprungen ({summary.ElapsedSec:F0} s).";
+        }
+        catch (OperationCanceledException)
+        {
+            SummaryText = "Abgebrochen.";
+        }
+        catch (Exception ex)
+        {
+            SummaryText = $"Fehler: {ex.Message}";
+            LastLogLine = ex.Message;
+        }
+        finally
+        {
+            IsRunning = false;
+            IsPaused = false;
+            _builder = null;
+            _cts?.Dispose();
+            _cts = null;
+            foreach (var w in ActiveWorkers)
+            {
+                w.IsActive = false;
+                w.CellLabel = "Leerlauf";
+                w.StageText = "—";
+                w.SubPercent = 0;
+                w.LossText = "—";
+            }
+            UpdateStatusBarText();
+        }
+    }
+
+    public void TogglePause()
+    {
+        if (!IsRunning || _builder is null) return;
+        _pausedByPlayback = false;
+        if (_builder.IsPaused)
+        {
+            _builder.Resume();
+            IsPaused = false;
+        }
+        else
+        {
+            _builder.Pause();
+            IsPaused = true;
+        }
+    }
+
+    public void Cancel()
+    {
+        if (!IsRunning) return;
+        if (_builder?.IsPaused == true)
+            _builder.Resume();
+        _cts?.Cancel();
+        SummaryText = "Wird nach laufender Zelle gestoppt…";
+    }
+
+    private void HandlePlanReady(IReadOnlyList<SidFontClusterSlot> slots)
+    {
+        _tiles.Clear();
+        int done = 0;
+        foreach (var s in slots)
+        {
+            var st = MapState(s.InitialState);
+            if (st is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped)
+                done++;
+            _tiles.Add(new ForgeClusterTile
+            {
+                Index = s.Index,
+                EntryId = s.EntryId,
+                EntryName = s.EntryName,
+                IsDrum = s.IsDrum,
+                Category = s.Category,
+                CellKey = s.CellKey,
+                State = st,
+                BestLoss = s.InitialLoss,
+                AliasReason = s.AliasReason,
+                TotalRestarts = s.TotalRestarts,
+            });
+        }
+        TotalCount = _tiles.Count;
+        CompletedCount = done;
+        ProgressPercent = TotalCount > 0 ? done * 100.0 / TotalCount : 0;
+        SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F0} %)";
+        TilesReplaced?.Invoke(_tiles);
+        UpdateStatusBarText();
+    }
+
+    private void HandleCellStarted(int slotIdx, int workerId, string entryId, string cellKey)
+    {
+        if (slotIdx >= 0 && slotIdx < _tiles.Count)
+        {
+            var t = _tiles[slotIdx];
+            t.State = ForgeTileVisualState.Running;
+            t.ActiveWorkerId = workerId;
+            _workerToSlot[workerId] = slotIdx;
+
+            if (workerId >= 0 && workerId < ActiveWorkers.Count)
+            {
+                var w = ActiveWorkers[workerId];
+                w.IsActive = true;
+                w.CellLabel = $"{t.EntryName} · {cellKey}";
+                w.StageText = "Starte…";
+                w.SubPercent = 0;
+                w.LossText = t.BestLoss is { } bl ? $"{bl:F3}" : "—";
+            }
+            TilesUpdated?.Invoke();
+            UpdateStatusBarText();
+        }
+    }
+
+    private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, int totalRestarts)
+    {
+        if (slotIdx >= 0 && slotIdx < _tiles.Count)
+        {
+            var t = _tiles[slotIdx];
+            t.State = MapState(state);
+            t.BestLoss = bestLoss;
+            t.AliasReason = aliasReason;
+            t.TotalRestarts = totalRestarts;
+            t.ActiveWorkerId = -1;
+        }
+        if (workerId >= 0 && workerId < ActiveWorkers.Count)
+        {
+            var w = ActiveWorkers[workerId];
+            w.IsActive = false;
+            w.CellLabel = "Leerlauf";
+            w.StageText = "—";
+            w.SubPercent = 0;
+        }
+        _workerToSlot.Remove(workerId);
+
+        CompletedCount = _tiles.Count(x => x.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped or ForgeTileVisualState.Failed);
+        ProgressPercent = TotalCount > 0 ? CompletedCount * 100.0 / TotalCount : 0;
+        SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F1} %)";
+        TilesUpdated?.Invoke();
+        UpdateStatusBarText();
+    }
+
+    private void OnPollTick(object? sender, EventArgs e)
+    {
+        SampleTelemetryOnce();
+
+        if (!IsRunning) return;
+        for (int i = 0; i < ActiveWorkers.Count; i++)
+        {
+            var w = ActiveWorkers[i];
+            if (!w.IsActive) continue;
+            var sub = SidFontBuilderService.ReadWorkerSubProgress(i);
+            if (sub is { } sp)
+            {
+                string funnel = sp.FunnelTotal > 0 ? $" ({sp.FunnelActive}/{sp.FunnelTotal})" : "";
+                w.StageText = $"{sp.SubStage}{funnel}";
+                w.SubPercent = sp.SubPercent;
+                if (sp.BestLoss is { } bl)
+                    w.LossText = $"{bl:F3}";
+            }
+        }
+        UpdateStatusBarText();
+    }
+
+    private void SampleTelemetryOnce()
+    {
+        var sample = _telemetry.Sample();
+        TelemetrySummaryText = sample.HasGpu
+            ? $"{sample.GpuName}: {sample.GpuPercent:F0}% · {sample.GpuTempC}°C · {sample.GpuPowerWatts:F0}W   |   CPU {sample.CpuPercent:F0}%"
+            : $"CPU {sample.CpuPercent:F0}%";
+        TelemetrySampled?.Invoke(sample);
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(PreviewController.IsPlaying) || !AutoPauseOnPlayback || !IsRunning || _builder is null)
+            return;
+
+        if (_preview.IsPlaying && !_builder.IsPaused)
+        {
+            _builder.Pause();
+            _pausedByPlayback = true;
+            IsPaused = true;
+        }
+        else if (!_preview.IsPlaying && _pausedByPlayback && _builder.IsPaused)
+        {
+            _builder.Resume();
+            _pausedByPlayback = false;
+            IsPaused = false;
+        }
+    }
+
+    private void UpdateTimerState()
+    {
+        bool shouldRun = IsRunning || _isWindowOpen;
+        if (shouldRun && !_pollTimer.IsEnabled)
+            _pollTimer.Start();
+        else if (!shouldRun && _pollTimer.IsEnabled)
+            _pollTimer.Stop();
+    }
+
+    private void UpdateStatusBarText()
+    {
+        if (!IsRunning)
+        {
+            StatusBarText = TotalCount > 0 ? $"Forge {CompletedCount}/{TotalCount}" : "Forge";
+            return;
+        }
+        if (IsPaused)
+        {
+            StatusBarText = $"Forge Pausiert · {CompletedCount}/{TotalCount}";
+            return;
+        }
+        var active = ActiveWorkers.FirstOrDefault(w => w.IsActive);
+        string detail = active is not null ? $" · {active.StageText} {active.SubPercent:F0}%" : "";
+        StatusBarText = $"Forge {CompletedCount}/{TotalCount} ({ProgressPercent:F0}%){detail}";
+    }
+
+    private static ForgeTileVisualState MapState(SidFontClusterState s) => s switch
+    {
+        SidFontClusterState.Running => ForgeTileVisualState.Running,
+        SidFontClusterState.Done => ForgeTileVisualState.Done,
+        SidFontClusterState.Improved => ForgeTileVisualState.Improved,
+        SidFontClusterState.Aliased => ForgeTileVisualState.Aliased,
+        SidFontClusterState.Skipped => ForgeTileVisualState.Skipped,
+        SidFontClusterState.Failed => ForgeTileVisualState.Failed,
+        _ => ForgeTileVisualState.Queued,
+    };
+
+    private static int[]? ParseProgramFilter(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var set = new SortedSet<int>();
+        foreach (var part in raw.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
+        {
+            int dash = part.IndexOf('-');
+            if (dash > 0 && int.TryParse(part[..dash], out int a) && int.TryParse(part[(dash + 1)..], out int b))
+            {
+                int lo = Math.Clamp(Math.Min(a, b), 0, 127);
+                int hi = Math.Clamp(Math.Max(a, b), 0, 127);
+                for (int p = lo; p <= hi; p++) set.Add(p);
+            }
+            else if (int.TryParse(part, out int single) && single is >= 0 and <= 127)
+            {
+                set.Add(single);
+            }
+        }
+        return set.Count > 0 ? [.. set] : null;
+    }
+
+    private string ResolveInitialSf2Path()
+    {
+        if (!string.IsNullOrWhiteSpace(_session.SoundFontPath) && File.Exists(_session.SoundFontPath))
+            return _session.SoundFontPath;
+        const string fallback = @"C:\C64\SoundFonts\MuseScore_General.sf2";
+        return File.Exists(fallback) ? fallback : "";
+    }
+
+    private string ResolveInitialOutputPath()
+    {
+        if (_sidFont.LoadedPacks.Count > 0 && !string.IsNullOrWhiteSpace(_sidFont.LoadedPacks[0].Path))
+            return _sidFont.LoadedPacks[0].Path;
+        return Path.Combine(AppContext.BaseDirectory, "sidfonts", "Default_GM_8580_1x.sidfont");
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _preview.PropertyChanged -= OnPreviewPropertyChanged;
+        _pollTimer.Stop();
+        Cancel();
+        _telemetry.Dispose();
+    }
+}
