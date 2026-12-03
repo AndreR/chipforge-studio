@@ -6,11 +6,26 @@
         x:DataType="vm:ForgeViewModel"
         Title="ChipForge Studio — SidFont Forge"
         Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
-        Width="1020" Height="680"
-        MinWidth="780" MinHeight="520"
+        Width="1020" Height="700"
+        MinWidth="780" MinHeight="540"
         WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="38"
         Background="{DynamicResource BgBaseBrush}">
-  <Grid RowDefinitions="Auto,*,Auto" Margin="12,10" RowSpacing="10">
+  <Grid RowDefinitions="38,*">
+
+    <!-- ═════════════ Integrated Studio Title Bar ═════════════ -->
+    <Border Grid.Row="0" Background="{DynamicResource BgBaseBrush}" Padding="14,0,148,0"
+            PointerPressed="OnTitleBarPointerPressed">
+      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
+        <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="18" Height="18" VerticalAlignment="Center" />
+        <TextBlock Text="ChipForge Studio" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="·" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="SidFont Forge" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+      </StackPanel>
+    </Border>
+
+    <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto" Margin="12,4,12,10" RowSpacing="10">
 
     <!-- ═════════════ Top Action & Progress Strip ═════════════ -->
     <Border Grid.Row="0" Classes="card" Padding="12,8">
@@ -220,5 +235,6 @@
                  Text="Tipp: Dieses Fenster kann jederzeit geschlossen werden — Forge läuft im Hintergrund weiter und bleibt über die Statusbar erreichbar." />
       <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="{Binding TelemetrySummaryText}" HorizontalAlignment="Right" />
     </DockPanel>
+    </Grid>
   </Grid>
 </Window>

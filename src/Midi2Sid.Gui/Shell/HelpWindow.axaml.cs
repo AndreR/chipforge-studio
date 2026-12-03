@@ -43,6 +43,18 @@ public partial class HelpWindow : Window
         RenderSelectedArticle();
     }
 
+    private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is TextBox) return;
+        if (e.ClickCount == 2)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
+
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
     {
         string q = (SearchBox.Text ?? "").Trim();

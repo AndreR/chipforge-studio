@@ -1,5 +1,6 @@
 using System;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -64,6 +65,17 @@ public partial class ForgeWindow : Window
 
     private void OnTelemetrySampled(HardwareTelemetrySample s) =>
         TelemetryChart.PushSample(s.CpuPercent, s.HasGpu, s.GpuPercent, s.GpuTempC, s.GpuPowerWatts);
+
+    private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.ClickCount == 2)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
 
     private async void OnStartClick(object? sender, RoutedEventArgs e)
     {

@@ -8,6 +8,8 @@
         Width="900" Height="640"
         MinWidth="680" MinHeight="480"
         WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="44"
         Background="{DynamicResource BgBaseBrush}">
   <Window.Styles>
     <Style Selector="Button.helpNav">
@@ -30,18 +32,18 @@
   <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBaseBrush}">
 
     <!-- Top Header & Live Search -->
-    <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,10">
+    <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="14,8,148,8" PointerPressed="OnTitleBarPointerPressed">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="22" Height="22" VerticalAlignment="Center" />
-          <TextBlock Text="{l:T HelpWindowTitle}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
+          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="20" Height="20" VerticalAlignment="Center" />
+          <TextBlock Text="{l:T HelpWindowTitle}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBox Name="SearchBox" Classes="dense" Width="260"
                    PlaceholderText="{l:T HelpSearchHint}"
                    TextChanged="OnSearchTextChanged" />
-          <Button Classes="ghost dense" Padding="10,4" Content="{l:T AboutClose}" Click="OnCloseClick" />
         </StackPanel>
       </DockPanel>
     </Border>
