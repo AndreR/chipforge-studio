@@ -91,7 +91,7 @@
 
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
               <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
-                       PlaceholderText="GM 0–127 (z. B. 0-15,40)" IsEnabled="{Binding CanStart}" />
+                       PlaceholderText="{Binding ProgramFilterPlaceholder}" IsEnabled="{Binding CanStart}" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Drums" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
@@ -99,31 +99,33 @@
             </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
-            <TextBlock Classes="section" Text="ZELLEN-DIMENSIONEN" />
+            <StackPanel Spacing="6" Opacity="{Binding MelodicDimsOpacity}" IsEnabled="{Binding CanEditMelodicDims}">
+              <TextBlock Classes="section" Text="ZELLEN-DIMENSIONEN" />
 
-            <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
-              <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="Tonlage" VerticalAlignment="Center" />
-              <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                <ToggleButton Classes="chip" Padding="9,0" Content="Low" IsChecked="{Binding RegLow}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="9,0" Content="Mid" IsChecked="{Binding RegMid}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="9,0" Content="High" IsChecked="{Binding RegHigh}" IsEnabled="{Binding CanStart}" />
-              </StackPanel>
+              <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="Tonlage" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                  <ToggleButton Classes="chip" Padding="9,0" Content="Low" IsChecked="{Binding RegLow}" />
+                  <ToggleButton Classes="chip" Padding="9,0" Content="Mid" IsChecked="{Binding RegMid}" />
+                  <ToggleButton Classes="chip" Padding="9,0" Content="High" IsChecked="{Binding RegHigh}" />
+                </StackPanel>
 
-              <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="Dauer" VerticalAlignment="Center" />
-              <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                <ToggleButton Classes="chip" Padding="8,0" Content="Short" IsChecked="{Binding DurShort}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="8,0" Content="Long" IsChecked="{Binding DurLong}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="8,0" Content="Sust" IsChecked="{Binding DurSustained}" IsEnabled="{Binding CanStart}" />
-              </StackPanel>
+                <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="Dauer" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Short" IsChecked="{Binding DurShort}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Long" IsChecked="{Binding DurLong}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Sust" IsChecked="{Binding DurSustained}" />
+                </StackPanel>
 
-              <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="Anschlag" VerticalAlignment="Center" />
-              <WrapPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
-                <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="8,0" Content="Hard" IsChecked="{Binding VelHard}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanStart}" />
-              </WrapPanel>
-            </Grid>
+                <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="Anschlag" VerticalAlignment="Center" />
+                <WrapPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Hard" IsChecked="{Binding VelHard}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" />
+                </WrapPanel>
+              </Grid>
+            </StackPanel>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <TextBlock Classes="section" Text="QUALITÄT &amp; HARDWARE" />

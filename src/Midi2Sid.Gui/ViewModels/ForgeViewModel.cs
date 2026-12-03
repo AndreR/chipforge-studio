@@ -126,6 +126,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _lastLogLine = "";
 
     public bool CanStart => !IsRunning;
+    public bool CanEditMelodicDims => CanStart && IncludeMelodic;
+    public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
+    public string ProgramFilterPlaceholder => IncludeMelodic
+        ? "GM 0–127 (z. B. 0-15,40)"
+        : "Drum-Noten 35–81 (leer = alle)";
     public bool IsBuildMode
     {
         get => !IsImproveMode;
@@ -134,6 +139,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
 
     partial void OnIsImproveModeChanged(bool value) => OnPropertyChanged(nameof(IsBuildMode));
+    partial void OnIncludeMelodicChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanEditMelodicDims));
+        OnPropertyChanged(nameof(MelodicDimsOpacity));
+        OnPropertyChanged(nameof(ProgramFilterPlaceholder));
+    }
     partial void OnWorkersChanged(int value) => SyncWorkerRows(value);
 
     private void SyncWorkerRows(int count)
@@ -148,6 +159,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnIsRunningChanged(bool value)
     {
         OnPropertyChanged(nameof(CanStart));
+        OnPropertyChanged(nameof(CanEditMelodicDims));
         UpdateTimerState();
         UpdateStatusBarText();
     }
@@ -269,7 +281,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (VelHard) vels.Add("hard");
         if (vels.Count == 0) vels.Add("mid");
 
-        int[]? progs = ParseProgramFilter(ProgramFilterText);
+        int[]? progs = IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 0, 127) : [];
+        int[]? drums = IncludeDrums
+            ? (!IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 35, 81) : null)
+            : [];
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
             ? Math.Max(0f, ia) : 0f;
@@ -290,6 +305,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Multispeed = Math.Clamp(MultispeedIndex + 1, 1, 4),
             Programs = progs,
             IncludeMelodic = IncludeMelodic,
+            Drums = drums,
             IncludeDrums = IncludeDrums,
             Registers = [.. regs],
             Durations = [.. durs],
@@ -597,7 +613,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _ => ForgeTileVisualState.Queued,
     };
 
-    private static int[]? ParseProgramFilter(string? raw)
+    private static int[]? ParseRangeFilter(string? raw, int minVal, int maxVal)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var set = new SortedSet<int>();
@@ -606,11 +622,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             int dash = part.IndexOf('-');
             if (dash > 0 && int.TryParse(part[..dash], out int a) && int.TryParse(part[(dash + 1)..], out int b))
             {
-                int lo = Math.Clamp(Math.Min(a, b), 0, 127);
-                int hi = Math.Clamp(Math.Max(a, b), 0, 127);
+                int lo = Math.Clamp(Math.Min(a, b), minVal, maxVal);
+                int hi = Math.Clamp(Math.Max(a, b), minVal, maxVal);
                 for (int p = lo; p <= hi; p++) set.Add(p);
             }
-            else if (int.TryParse(part, out int single) && single is >= 0 and <= 127)
+            else if (int.TryParse(part, out int single) && single >= minVal && single <= maxVal)
             {
                 set.Add(single);
             }

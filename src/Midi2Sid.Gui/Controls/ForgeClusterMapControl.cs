@@ -79,21 +79,52 @@ public sealed class ForgeClusterMapControl : Control
     protected override Size MeasureOverride(Size availableSize)
     {
         double w = double.IsInfinity(availableSize.Width) || availableSize.Width < 120 ? 640 : availableSize.Width;
-        ComputeLayout((float)w);
+        double vh = ResolveViewportHeight(availableSize.Height);
+        ComputeLayout((float)w, (float)vh);
         int rows = _tiles.Count == 0 ? 1 : (_tiles.Count + _cols - 1) / _cols;
-        double h = Math.Max(140, _padY * 2 + rows * _tilePitch);
+        double h = Math.Max(vh, _padY * 2 + rows * _tilePitch);
         return new Size(w, h);
     }
 
-    private void ComputeLayout(float width)
+    private double ResolveViewportHeight(double availableHeight)
+    {
+        if (Parent is ScrollViewer sv && sv.Viewport.Height > 80)
+            return sv.Viewport.Height;
+        if (!double.IsInfinity(availableHeight) && availableHeight > 80)
+            return availableHeight;
+        return Bounds.Height > 80 ? Bounds.Height : 280;
+    }
+
+    private void ComputeLayout(float width, float viewportHeight)
     {
         int n = _tiles.Count;
-        // Adaptive tile pitch so 96 tiles look roomy (14px) and 2400 tiles stay dense & crisp (8px)
-        _tilePitch = n <= 160 ? 15f : n <= 500 ? 12f : n <= 1200 ? 10f : 8.5f;
-        _tileSize = _tilePitch - 2f;
         _padX = 8f;
         _padY = 8f;
-        _cols = Math.Max(1, (int)((width - _padX * 2) / _tilePitch));
+        float usableW = MathF.Max(40f, width - _padX * 2f);
+        float usableH = MathF.Max(80f, viewportHeight - _padY * 2f);
+
+        if (n <= 0)
+        {
+            _tilePitch = 15f;
+        }
+        else
+        {
+            // Auto-fit tile pitch to fill the visible viewport cleanly (between 8.5px min and 18px max)
+            float ideal = MathF.Sqrt((usableW * usableH) / n);
+            float pitch = Math.Clamp(MathF.Floor(ideal * 2f) * 0.5f, 8.5f, 18f);
+            while (pitch > 8.5f)
+            {
+                int c = Math.Max(1, (int)(usableW / pitch));
+                int r = (n + c - 1) / c;
+                if (r * pitch <= usableH + 1f)
+                    break;
+                pitch = MathF.Max(8.5f, pitch - 0.5f);
+            }
+            _tilePitch = pitch;
+        }
+
+        _tileSize = MathF.Max(4f, _tilePitch - (_tilePitch >= 12f ? 2.5f : 2f));
+        _cols = Math.Max(1, (int)(usableW / _tilePitch));
     }
 
     private int HitTestIndex(Point p)
@@ -159,7 +190,7 @@ public sealed class ForgeClusterMapControl : Control
     {
         var bounds = new Rect(Bounds.Size);
         if (bounds.Width <= 4 || bounds.Height <= 4) return;
-        ComputeLayout((float)bounds.Width);
+        ComputeLayout((float)bounds.Width, (float)ResolveViewportHeight(bounds.Height));
         bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
         context.Custom(new ClusterDrawOp(bounds, _tiles, _cols, _tilePitch, _tileSize, _padX, _padY, _hoveredIndex, (float)_pulsePhase, isLight));
     }
