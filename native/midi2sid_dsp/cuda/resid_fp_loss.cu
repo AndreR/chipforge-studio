@@ -359,6 +359,88 @@ __device__ void dev_measure_vib_bands(
     *out_rate = s_red[2];
 }
 
+__device__ float dev_compute_acf_window(
+    const float* __restrict__ wav,
+    int wav_len,
+    int w0,
+    int w1,
+    uint32_t sr,
+    double f0,
+    float* __restrict__ s_x,   // >= 6144 floats (in s_fft)
+    float* __restrict__ s_red, // >= 64 floats
+    int tid,
+    int bdim
+) {
+    int end = (w1 < wav_len) ? w1 : wav_len;
+    if (f0 < 40.0 || end <= w0 + 64) return 0.0f;
+    int wlen = end - w0;
+    if (wlen > 6144) wlen = 6144;
+    if (wlen < 64) return 0.0f;
+
+    float l_sum = 0.0f;
+    for (int i = tid; i < wlen; i += bdim) {
+        l_sum += __ldg(&wav[w0 + i]);
+    }
+    const float sum_x = block_reduce_sum(l_sum, s_red, tid, bdim);
+    const float mean_x = sum_x / (float)wlen;
+
+    float l_x2 = 0.0f;
+    for (int i = tid; i < wlen; i += bdim) {
+        const float d = __ldg(&wav[w0 + i]) - mean_x;
+        s_x[i] = d;
+        l_x2 += d * d;
+    }
+    const float tot_x2 = block_reduce_sum(l_x2, s_red, tid, bdim);
+    if (tot_x2 <= 1e-6f * (float)wlen) return 0.0f;
+
+    const double t0 = (double)sr / f0;
+    int l0 = (int)llround(t0 * 0.94);
+    if (l0 < 4) l0 = 4;
+    int l1 = (int)llround(t0 * 1.06);
+    if (l1 <= l0 || l1 + 32 > wlen) return 0.0f;
+    const int step = (l1 > l0 + 31) ? ((l1 - l0 + 30) / 31) : 1;
+    const int n_lags = (l1 - l0) / step + 1;
+
+    const int lag_idx = tid >> 3;
+    const int sub = tid & 7;
+    float num = 0.0f, d1 = 0.0f, d2 = 0.0f;
+    if (lag_idx < n_lags) {
+        const int lag = l0 + lag_idx * step;
+        const int n_p = wlen - lag;
+        for (int i = sub; i < n_p; i += 8) {
+            const float a = s_x[i];
+            const float b = s_x[i + lag];
+            num += a * b;
+            d1 += a * a;
+            d2 += b * b;
+        }
+    }
+    num += __shfl_xor_sync(0xFFFFFFFFu, num, 4);
+    d1  += __shfl_xor_sync(0xFFFFFFFFu, d1, 4);
+    d2  += __shfl_xor_sync(0xFFFFFFFFu, d2, 4);
+    num += __shfl_xor_sync(0xFFFFFFFFu, num, 2);
+    d1  += __shfl_xor_sync(0xFFFFFFFFu, d1, 2);
+    d2  += __shfl_xor_sync(0xFFFFFFFFu, d2, 2);
+    num += __shfl_xor_sync(0xFFFFFFFFu, num, 1);
+    d1  += __shfl_xor_sync(0xFFFFFFFFu, d1, 1);
+    d2  += __shfl_xor_sync(0xFFFFFFFFu, d2, 1);
+    if (lag_idx < n_lags && sub == 0) {
+        s_red[lag_idx] = num / fmaxf(sqrtf(d1 * d2), 1e-12f);
+    }
+    __syncthreads();
+
+    if (tid == 0) {
+        float best_acf = 0.0f;
+        for (int li = 0; li < n_lags; ++li) {
+            if (s_red[li] > best_acf) best_acf = s_red[li];
+        }
+        if (best_acf > 1.0f) best_acf = 1.0f;
+        s_red[32] = best_acf;
+    }
+    __syncthreads();
+    return s_red[32];
+}
+
 // ============================================================================
 // Stage 2b: Full-GPU AudioFeatures Extraction Kernel
 // Launch: gridDim.x = batch_size, blockDim.x = 256 (1 thread-block per note)
@@ -536,9 +618,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
 
         const float gs_val = (gs >= 0.0f) ? gs : 0.220f;
         const double gate_s = (gs >= 0.0f) ? (double)gs : ((double)gate_f / RESID_PAL_FPS);
-        int spec_f1 = (int)llround(fmax(gate_s - 0.04, 0.08) * RESID_PAL_FPS);
-        if (spec_f1 > gate_f) spec_f1 = gate_f;
-        if (spec_f1 > n_frames) spec_f1 = n_frames;
+        int spec_f1 = (gate_f < n_frames) ? gate_f : n_frames;
 
         s_i[0] = gate_f;
         s_i[1] = rise_frame;
@@ -551,9 +631,15 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         s_i[8] = att_slice_len;
         s_i[9] = spec_f1;
         s_i[10] = 0; // active_sust_cnt for chroma
+        s_i[11] = 0; // active_early_cnt for flatness/crest
+        s_i[12] = 0; // active_sust_cnt for flatness/crest
         s_f[3] = max_rms;
         s_f[4] = gs_val;
         s_f[5] = (float)gate_s;
+        s_f[10] = 0.0f;
+        s_f[11] = 0.0f;
+        s_f[12] = 0.0f;
+        s_f[13] = 0.0f;
     }
     __syncthreads();
 
@@ -726,6 +812,55 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                 if (accum_sust) s_i[10] += 1;
             }
             __syncthreads();
+
+            // 3b. 200..6000 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
+            const int early_flat_end = (gate_f < 7) ? gate_f : 7;
+            const bool in_early_flat = (f < early_flat_end);
+            const bool in_sust_flat = (f >= sust_s0 && f < sust_s1);
+            const int flat_b0 = m->flat_b0;
+            const int flat_b1 = m->flat_b1;
+            const int n_flat = flat_b1 - flat_b0;
+            if (n_flat >= 2 && (in_early_flat || in_sust_flat) && s_norm_rms[f] >= 0.05f) {
+                float l_sum_m = 0.0f, l_sum_p = 0.0f, l_max_m = 0.0f;
+                for (int b = flat_b0 + tid; b < flat_b1; b += bdim) {
+                    const float p = p_row[b];
+                    const float mag = sqrtf(p);
+                    l_sum_m += mag;
+                    l_sum_p += p;
+                    if (mag > l_max_m) l_max_m = mag;
+                }
+                const float sum_m = block_reduce_sum(l_sum_m, s_red, tid, bdim);
+                const float sum_p = block_reduce_sum(l_sum_p, s_red, tid, bdim);
+                const float max_m = block_reduce_max(l_max_m, s_red, tid, bdim);
+                const float inv_nf = 1.0f / (float)n_flat;
+                const float mean_m = sum_m * inv_nf;
+                const float rms_m = sqrtf(sum_p * inv_nf);
+                if (mean_m > 1e-9f && rms_m > 1e-9f) {
+                    const float m_floor = mean_m * 1e-4f;
+                    float l_sum_log = 0.0f;
+                    for (int b = flat_b0 + tid; b < flat_b1; b += bdim) {
+                        const float mag = sqrtf(p_row[b]);
+                        l_sum_log += logf(fmaxf(mag, m_floor));
+                    }
+                    const float sum_log = block_reduce_sum(l_sum_log, s_red, tid, bdim);
+                    if (tid == 0) {
+                        const float flat_f = fminf(fmaxf(expf(sum_log * inv_nf) / mean_m, 0.0f), 1.0f);
+                        const float crest_raw = fmaxf(max_m / rms_m, 1.0f);
+                        const float crest_f = fminf(fmaxf(logf(crest_raw) / (0.5f * logf((float)n_flat)), 0.0f), 1.0f);
+                        if (in_early_flat) {
+                            s_f[10] += flat_f;
+                            s_f[11] += crest_f;
+                            s_i[11] += 1;
+                        }
+                        if (in_sust_flat) {
+                            s_f[12] += flat_f;
+                            s_f[13] += crest_f;
+                            s_i[12] += 1;
+                        }
+                    }
+                    __syncthreads();
+                }
+            }
         }
     }
 
@@ -823,9 +958,10 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             amp_roughness = sqrtf(var / (float)nd);
         }
 
-        // Interior spectral jump, ERB bursts, DC thump
+        // Interior spectral jump, ERB bursts, upward mid/high ERB jump, DC thump
         const int spec_f0 = (gate_f > 0) ? 1 : 0;
-        float max_spec_jump = 0.0f, max_hf_erb_burst = 0.0f, max_full_erb_burst = 0.0f, max_dc_thump = 0.0f;
+        float max_spec_jump = 0.0f, max_hf_erb_burst = 0.0f, max_full_erb_burst = 0.0f;
+        float max_up_erb_jump = 0.0f, max_dc_thump = 0.0f;
         if (spec_f1 > spec_f0 + 1) {
             for (int f = spec_f0 + 1; f < spec_f1; ++f) {
                 if (s_norm_rms[f - 1] >= 0.05f && s_norm_rms[f] >= 0.05f) {
@@ -846,6 +982,30 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     for (int b = 18; b < 24; ++b) top6 += diffs[b];
                     const float sj = 0.4f * (l1 / 24.0f) + 0.6f * (top6 / 6.0f);
                     if (sj > max_spec_jump) max_spec_jump = sj;
+
+                    const bool has_f2 = (f >= spec_f0 + 2 && s_norm_rms[f - 2] >= 0.05f);
+                    float* up_diffs = (float*)s_fft;
+                    float up_sum = 0.0f;
+                    for (int bi = 0; bi < 18; ++bi) {
+                        const int b = 6 + bi;
+                        const float u1 = fmaxf(g_norm_erb[f * 24 + b] - g_norm_erb[(f - 1) * 24 + b], 0.0f);
+                        const float u2 = has_f2
+                            ? fmaxf(g_norm_erb[f * 24 + b] - g_norm_erb[(f - 2) * 24 + b], 0.0f)
+                            : 0.0f;
+                        const float u = fmaxf(u1, 0.85f * u2);
+                        up_diffs[bi] = u;
+                        up_sum += u;
+                    }
+                    for (int i = 1; i < 18; ++i) {
+                        float k = up_diffs[i];
+                        int j = i - 1;
+                        while (j >= 0 && up_diffs[j] > k) { up_diffs[j + 1] = up_diffs[j]; --j; }
+                        up_diffs[j + 1] = k;
+                    }
+                    float top6_up = 0.0f;
+                    for (int bi = 12; bi < 18; ++bi) top6_up += up_diffs[bi];
+                    const float uj = 0.4f * (up_sum / 18.0f) + 0.6f * (top6_up / 6.0f);
+                    if (uj > max_up_erb_jump) max_up_erb_jump = uj;
 
                     const float dc_j1 = fmaxf(s_dc_ratio[f] - s_dc_ratio[f - 1], 0.0f);
                     if (dc_j1 > max_dc_thump) max_dc_thump = dc_j1;
@@ -952,9 +1112,18 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         dst->max_interior_spec_jump = max_spec_jump;
         dst->max_interior_hf_erb_burst = max_hf_erb_burst;
         dst->max_interior_full_erb_burst = max_full_erb_burst;
+        dst->max_interior_up_erb_jump = max_up_erb_jump;
         dst->max_interior_dc_thump = max_dc_thump;
         dst->sub_rumble = sub_rumble;
         dst->interharm_ratio = interharm_ratio;
+        const float ef = (s_i[11] > 0) ? (s_f[10] / (float)s_i[11]) : 0.0f;
+        const float ec = (s_i[11] > 0) ? (s_f[11] / (float)s_i[11]) : 0.0f;
+        const float sf = (s_i[12] > 0) ? (s_f[12] / (float)s_i[12]) : ef;
+        const float sc = (s_i[12] > 0) ? (s_f[13] / (float)s_i[12]) : ec;
+        dst->early_flatness = ef;
+        dst->early_crest = ec;
+        dst->sust_flatness = sf;
+        dst->sust_crest = sc;
         dst->att_centroid = att_c;
         dst->early_centroid = early_c;
         dst->sust_centroid = sust_c;
@@ -977,10 +1146,12 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const int active_cnt = s_i[10];
 
         if (active_cnt > 0 && f0_f32 >= 40.0f) {
-            // 12-bin chroma via shared memory atomicAdd -> zero stack spill, 1 barrier instead of 108.
-            // (Parallel float atomicAdd order may vary by <= 1-2 ULP ~1e-7, negligible for loss parity.)
-            if (tid < 12) s_red[tid] = 0.0f;
-            __syncthreads();
+            // Bit-deterministic per-thread chroma accumulation in unused s_fft tail (0 atomics, 0 spills).
+            double* s_thr_chroma = (double*)(s_mp + 1026);
+            #pragma unroll
+            for (int c = 0; c < 12; ++c) {
+                s_thr_chroma[tid * 12 + c] = 0.0;
+            }
 
             const double df_hz = (double)sr / (double)win_len;
             const double nyq_hz = (double)sr * 0.45;
@@ -997,18 +1168,28 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                         int cls = ((int)nearest) % 12;
                         if (cls < 0) cls += 12;
                         const double w_sal = 1.0 / (1.0 + 0.35 * fmax(st / 12.0, 0.0));
-                        atomicAdd(&s_red[cls], (float)(sqrt((double)fmaxf(s_mp[b], 0.0f)) * w_sal));
+                        s_thr_chroma[tid * 12 + cls] += sqrt((double)fmaxf(s_mp[b], 0.0f)) * w_sal;
                     }
                 }
             }
             __syncthreads();
 
+            double* s_c_sum = (double*)s_red; // 12 doubles = 96 bytes << 1024 B s_red
+            if (tid < 12) {
+                double acc = 0.0;
+                for (int t = 0; t < bdim; ++t) {
+                    acc += s_thr_chroma[t * 12 + tid];
+                }
+                s_c_sum[tid] = acc;
+            }
+            __syncthreads();
+
             if (tid == 0) {
                 double n2 = 0.0;
-                for (int cls = 0; cls < 12; ++cls) n2 += (double)s_red[cls] * (double)s_red[cls];
+                for (int cls = 0; cls < 12; ++cls) n2 += s_c_sum[cls] * s_c_sum[cls];
                 const double cn = sqrt(n2);
                 for (int cls = 0; cls < 12; ++cls) {
-                    dst->chroma_vec[cls] = (cn > 1e-9) ? (float)((double)s_red[cls] / cn) : 0.0f;
+                    dst->chroma_vec[cls] = (cn > 1e-9) ? (float)(s_c_sum[cls] / cn) : 0.0f;
                 }
             }
             __syncthreads();
@@ -1334,7 +1515,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const int hop_20 = (sr >= 50u) ? (int)(sr / 50u) : 1;
         int i0_20 = (int)llround(0.015 * (double)sr);
         if (i0_20 > wav_len) i0_20 = wav_len;
-        int i1_20 = (int)llround(fmax(gate_s - 0.04, 0.06) * (double)sr);
+        int i1_20 = (int)llround(fmax(gate_s - 0.005, 0.06) * (double)sr);
         if (i1_20 > wav_len) i1_20 = wav_len;
 
         const int warp = tid >> 5;
@@ -1694,6 +1875,37 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             dst->fast_vib_cents = fast_vib_cents;
             dst->vib_rate_hz = vib_rate_hz;
             dst->p95_pitch_dev_cents = p95_pitch_dev_cents;
+        }
+        __syncthreads();
+
+        // Stage G: Time-Domain Pitch Periodicity (Normalized Zero-Mean ACF at T0 = sr / f0)
+        const double acf_gate_s = (double)s_f[5];
+        int e_acf_s0 = (int)llround(0.020 * (double)sr);
+        if (e_acf_s0 > wav_len) e_acf_s0 = wav_len;
+        int e_acf_s1 = (int)llround(fmax(fmin(acf_gate_s - 0.01, 0.140), 0.040) * (double)sr);
+        if (e_acf_s1 > wav_len) e_acf_s1 = wav_len;
+        if (e_acf_s1 > e_acf_s0 + 6144) e_acf_s1 = e_acf_s0 + 6144;
+        const float early_acf = dev_compute_acf_window(
+            wav, wav_len, e_acf_s0, e_acf_s1, sr, (double)f0_f32, (float*)s_fft, s_red, tid, bdim
+        );
+
+        int su_acf_s1 = (int)llround(acf_gate_s * (double)sr);
+        if (su_acf_s1 > wav_len) su_acf_s1 = wav_len;
+        const int min_su_len_a = (int)llround(0.060 * (double)sr);
+        const int min_su_len_b = (int)ceil(3.0 * (double)sr / fmax((double)f0_f32, 40.0)) + 64;
+        const int min_su_len = (min_su_len_a > min_su_len_b) ? min_su_len_a : min_su_len_b;
+        int su_acf_s0 = sust_s0 * hop;
+        const int su_floor = (su_acf_s1 > min_su_len) ? (su_acf_s1 - min_su_len) : 0;
+        if (su_acf_s0 > su_floor) su_acf_s0 = su_floor;
+        const int e_cap = (e_acf_s0 < su_acf_s1) ? e_acf_s0 : su_acf_s1;
+        if (su_acf_s0 < e_cap) su_acf_s0 = e_cap;
+        const int su_acf_s1_cap = (su_acf_s1 < su_acf_s0 + 6144) ? su_acf_s1 : (su_acf_s0 + 6144);
+        const float sust_acf = dev_compute_acf_window(
+            wav, wav_len, su_acf_s0, su_acf_s1_cap, sr, (double)f0_f32, (float*)s_fft, s_red, tid, bdim
+        );
+        if (tid == 0) {
+            dst->early_acf = early_acf;
+            dst->sust_acf = sust_acf;
         }
     }
 }

@@ -1799,9 +1799,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f5c8219,
-                0x3efbaba4,
-                "0a590209000000040401ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f83750e,
+                0x3efb69f5,
+                "0a5982ff000000040603ff001108110000000000000000000000000000800000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1811,9 +1811,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x3feb9b69,
-                0x3f1dc5bd,
-                "15c902ff000000020601ff00410000000000000000000000000000000000000000000000000000000000000029060c130000000077bebf3f000080bfffffffff",
+                0x40139a1b,
+                0x3f0089e0,
+                "3ef982ff000015020403ff001104110000000000000000000000000000800000000000000000000000000000b5050a151c08000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1823,9 +1823,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3fea9f2a,
-                0x3f02c750,
-                "47fa84ff000018080703ff001108110000000000000000000000000000800000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
+                0x3ff01483,
+                0x3efd183e,
+                "57fa84ff000012080701ff004100000000000000000000000000000000000000000000000000000000000000e00600000000000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -3101,6 +3101,96 @@ mod tests {
         let l_s = compute_patch_loss(&[f_s.clone()], &[f_s.clone()], &g_smooth, &[0.8], 0.0);
         let l_w = compute_patch_loss(&[f_s], &[f_w], &g_switch, &[0.8], 0.0);
         assert!(l_w > l_s + 0.08, "smooth must decisively beat wave-switch thump (smooth={l_s:.4} vs switch={l_w:.4})");
+    }
+
+    #[test]
+    fn test_short_low_noise_exploit_rejected_by_flatness_crest() {
+        let sr = 48000u32;
+        let gate = 0.18f32;
+        let midi_pitch = 36i32; // C2 = 65.41 Hz
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_tonal = SidGenome::default();
+        g_tonal.ad = 0x06;
+        g_tonal.sr = 0x44;
+        g_tonal.pt_init = 0x0380;
+        g_tonal.wt_len = 1;
+        g_tonal.wt_wave[0] = 0x41;
+
+        let mut g_noise_cheat = g_tonal;
+        g_noise_cheat.wt_len = 3;
+        // 00: Noise (0x81), 01: Delay 7 frames (~140 ms), 02: Pulse (0x41)
+        g_noise_cheat.wt_wave[0] = 0x81;
+        g_noise_cheat.wt_note[0] = 0x00;
+        g_noise_cheat.wt_wave[1] = 0x07;
+        g_noise_cheat.wt_note[1] = 0x80;
+        g_noise_cheat.wt_wave[2] = 0x41;
+        g_noise_cheat.wt_note[2] = 0x00;
+
+        let (w_tonal, ep_tonal) = renderer.synthesize_genome_ex(&g_tonal, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_tonal = compute_audio_features(&w_tonal, sr, midi_pitch, Some(gate as f64), ep_tonal);
+        let (w_cheat, ep_cheat) = renderer.synthesize_genome_ex(&g_noise_cheat, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_cheat = compute_audio_features(&w_cheat, sr, midi_pitch, Some(gate as f64), ep_cheat);
+
+        assert!(
+            f_tonal.early_acf > f_cheat.early_acf + 0.50,
+            "140ms white-noise cheat on C2 short note must collapse early_acf (tonal {:.3} vs cheat {:.3})",
+            f_tonal.early_acf, f_cheat.early_acf
+        );
+        assert!(
+            f_tonal.early_crest > f_cheat.early_crest + 0.08,
+            "140ms white-noise cheat on C2 short note must reduce early_crest (tonal {:.3} vs cheat {:.3})",
+            f_tonal.early_crest, f_cheat.early_crest
+        );
+        let loss_tonal = compute_patch_loss(&[f_tonal.clone()], &[f_tonal.clone()], &g_tonal, &[0.8], 0.0);
+        let loss_cheat = compute_patch_loss(&[f_tonal], &[f_cheat], &g_noise_cheat, &[0.8], 0.0);
+        assert!(
+            loss_cheat > loss_tonal + 0.50,
+            "noise exploit loss ({loss_cheat:.4}) must strongly exceed tonal self-loss ({loss_tonal:.4})"
+        );
+    }
+
+    #[test]
+    fn test_short_note_140ms_tri_to_pulse_burst_rejected() {
+        let sr = 48000u32;
+        let gate = 0.18f32;
+        let midi_pitch = 36i32; // C2
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_tri = SidGenome::default();
+        g_tri.ad = 0x05;
+        g_tri.sr = 0x85;
+        g_tri.gatetimer = 0x42; // hold full 180 ms gate
+        g_tri.pt_init = 0x0380;
+        g_tri.wt_len = 1;
+        g_tri.wt_wave[0] = 0x11;
+
+        let mut g_burst = g_tri;
+        g_burst.wt_len = 3;
+        // 00: Tri (0x11), 01: Delay 7 frames (~140 ms), 02: Pulse (0x41)
+        g_burst.wt_wave[0] = 0x11;
+        g_burst.wt_note[0] = 0x00;
+        g_burst.wt_wave[1] = 0x07;
+        g_burst.wt_note[1] = 0x80;
+        g_burst.wt_wave[2] = 0x41;
+        g_burst.wt_note[2] = 0x00;
+
+        let (w_tri, ep_tri) = renderer.synthesize_genome_ex(&g_tri, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_tri = compute_audio_features(&w_tri, sr, midi_pitch, Some(gate as f64), ep_tri);
+        let (w_burst, ep_burst) = renderer.synthesize_genome_ex(&g_burst, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_burst = compute_audio_features(&w_burst, sr, midi_pitch, Some(gate as f64), ep_burst);
+
+        assert!(
+            f_burst.max_interior_up_erb_jump > f_tri.max_interior_up_erb_jump + 0.15,
+            "t=140ms Tri->Pulse burst on short note must trigger upward mid/high ERB jump ({:.3} vs smooth {:.3})",
+            f_burst.max_interior_up_erb_jump, f_tri.max_interior_up_erb_jump
+        );
+        let loss_tri = compute_patch_loss(&[f_tri.clone()], &[f_tri.clone()], &g_tri, &[0.8], 0.0);
+        let loss_burst = compute_patch_loss(&[f_tri], &[f_burst], &g_burst, &[0.8], 0.0);
+        assert!(
+            loss_burst > loss_tri + 0.50,
+            "mid-note Tri->Pulse burst loss ({loss_burst:.4}) must strongly exceed smooth ({loss_tri:.4})"
+        );
     }
 
     #[test]

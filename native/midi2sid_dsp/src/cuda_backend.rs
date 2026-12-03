@@ -57,6 +57,8 @@ pub struct FeatureMasksGpu {
     pub vib_valid: i32,
     pub has_sub: i32,
     pub has_inter: i32,
+    pub flat_b0: i32,
+    pub flat_b1: i32,
     pub f0: f32,
     pub dc_max_hz: f32,
     pub harm_b0: [i32; 16],
@@ -82,7 +84,7 @@ pub struct FeatureMasksGpu {
     pub _pad: [u8; 1],
 }
 
-const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 120_484);
+const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 120_492);
 
 #[repr(C)]
 #[derive(Clone)]
@@ -126,6 +128,12 @@ pub struct GpuAudioFeatures {
     pub p95_pitch_dev_cents: f32,
     pub sub_rumble: f32,
     pub interharm_ratio: f32,
+    pub early_flatness: f32,
+    pub sust_flatness: f32,
+    pub early_crest: f32,
+    pub sust_crest: f32,
+    pub early_acf: f32,
+    pub sust_acf: f32,
     pub att_centroid: f32,
     pub early_centroid: f32,
     pub sust_centroid: f32,
@@ -136,6 +144,7 @@ pub struct GpuAudioFeatures {
     pub max_interior_spec_jump: f32,
     pub max_interior_hf_erb_burst: f32,
     pub max_interior_full_erb_burst: f32,
+    pub max_interior_up_erb_jump: f32,
     pub max_interior_hf_burst: f32,
     pub max_interior_sample_click: f32,
     pub max_interior_dc_thump: f32,
@@ -148,10 +157,10 @@ pub struct GpuAudioFeatures {
     pub gate_frames: i32,
     pub n_frames: i32,
     pub n_eframes: i32,
-    pub _pad: i32,
+    pub _pad: [i32; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_924);
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_960);
 
 impl Default for GpuAudioFeatures {
     fn default() -> Self {
@@ -216,6 +225,12 @@ impl GpuAudioFeatures {
             p95_pitch_dev_cents: self.p95_pitch_dev_cents,
             sub_rumble: self.sub_rumble,
             interharm_ratio: self.interharm_ratio,
+            early_flatness: self.early_flatness,
+            sust_flatness: self.sust_flatness,
+            early_crest: self.early_crest,
+            sust_crest: self.sust_crest,
+            early_acf: self.early_acf,
+            sust_acf: self.sust_acf,
             att_centroid: self.att_centroid,
             early_centroid: self.early_centroid,
             sust_centroid: self.sust_centroid,
@@ -228,6 +243,7 @@ impl GpuAudioFeatures {
             max_interior_spec_jump: self.max_interior_spec_jump,
             max_interior_hf_erb_burst: self.max_interior_hf_erb_burst,
             max_interior_full_erb_burst: self.max_interior_full_erb_burst,
+            max_interior_up_erb_jump: self.max_interior_up_erb_jump,
             max_interior_hf_burst: self.max_interior_hf_burst,
             max_interior_sample_click: self.max_interior_sample_click,
             max_interior_dc_thump: self.max_interior_dc_thump,
@@ -535,10 +551,18 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
 
     let mut has_sub = false;
     let mut has_inter = false;
+    let mut flat_b0 = n_bins;
+    let mut flat_b1 = 0usize;
     let hi_f_cap = ((sr as f64) * 0.45).min(22050.0 * 0.45);
     let lo_inter = (f0 * 0.72).max(220.0);
     for b in 0..n_bins {
         let fr = masks.freqs[b] as f64;
+        if (200.0..=6000.0).contains(&fr) {
+            if b < flat_b0 {
+                flat_b0 = b;
+            }
+            flat_b1 = b + 1;
+        }
         if f0 >= 140.0 && fr >= 25.0 && fr < f0 * 0.65 {
             masks.sub_mask[b] = 1;
             has_sub = true;
@@ -553,6 +577,13 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
     }
     masks.has_sub = if has_sub { 1 } else { 0 };
     masks.has_inter = if has_inter { 1 } else { 0 };
+    if flat_b0 < flat_b1 {
+        masks.flat_b0 = flat_b0 as i32;
+        masks.flat_b1 = flat_b1 as i32;
+    } else {
+        masks.flat_b0 = 0;
+        masks.flat_b1 = 0;
+    }
 
     fill_hanning_window(&mut masks.window, win_len);
     fill_hanning_window(&mut masks.s_window, s_win);

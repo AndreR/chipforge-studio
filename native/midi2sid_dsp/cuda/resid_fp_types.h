@@ -81,6 +81,8 @@ struct FeatureMasksGpu {
     int32_t vib_valid;
     int32_t has_sub;
     int32_t has_inter;
+    int32_t flat_b0;
+    int32_t flat_b1;
     float f0;
     float dc_max_hz;
     int32_t harm_b0[16];
@@ -147,6 +149,12 @@ struct GpuAudioFeatures {
     float p95_pitch_dev_cents;
     float sub_rumble;
     float interharm_ratio;
+    float early_flatness;
+    float sust_flatness;
+    float early_crest;
+    float sust_crest;
+    float early_acf;
+    float sust_acf;
     float att_centroid;
     float early_centroid;
     float sust_centroid;
@@ -157,6 +165,7 @@ struct GpuAudioFeatures {
     float max_interior_spec_jump;
     float max_interior_hf_erb_burst;
     float max_interior_full_erb_burst;
+    float max_interior_up_erb_jump;
     float max_interior_hf_burst;
     float max_interior_sample_click;
     float max_interior_dc_thump;
@@ -169,5 +178,5 @@ struct GpuAudioFeatures {
     int32_t gate_frames;
     int32_t n_frames;
     int32_t n_eframes;
-    int32_t _pad;
+    int32_t _pad[3];
 };
