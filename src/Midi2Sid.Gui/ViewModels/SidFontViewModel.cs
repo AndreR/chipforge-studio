@@ -235,6 +235,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     partial void OnShowcaseStatusTextChanged(string value) => OnPropertyChanged(nameof(IsShowcasePlaying));
 
     public event Action? VisualsUpdated;
+    public event Action? StackChanged;
+
+    public SidFontStack ActiveStack => _stack;
+    public string ActiveStackBadgeText => HasPacks ? $"✦ SidFont ({LoadedPacks.Sum(p => p.EntryCount)})" : "";
 
     public SidFontViewModel(ProjectSession session)
     {
@@ -310,9 +314,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             LoadedPacks.Add(BuildPackItem(path, pack));
 
             HasPacks = LoadedPacks.Count > 0;
+            OnPropertyChanged(nameof(ActiveStackBadgeText));
             ErrorMessage = "";
             StatusMessage = $"{Path.GetFileName(path)} geladen ({pack.Bank.Entries.Count} Instrumente, {pack.Visuals.Count} Visuals).";
             RebuildCategoryBrowser();
+            StackChanged?.Invoke();
         }
         catch (Exception ex)
         {
@@ -331,6 +337,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         LayerDetails.Clear();
         _stack = new SidFontStack();
         HasPacks = false;
+        OnPropertyChanged(nameof(ActiveStackBadgeText));
         SelectedEntry = null;
         ActiveCell = null;
         ActiveTier = null;
@@ -338,6 +345,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         LiveSidVisual = null;
         StatusMessage = "";
         VisualsUpdated?.Invoke();
+        StackChanged?.Invoke();
     }
 
     public void SelectEntry(SidFontEntryItem? item)
@@ -1398,9 +1406,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _lastLoadedWriteUtc = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
         LoadedPacks.Add(BuildPackItem(path, pack));
         HasPacks = true;
+        OnPropertyChanged(nameof(ActiveStackBadgeText));
         ErrorMessage = "";
         StatusMessage = $"{Path.GetFileName(path)} geladen ({pack.Bank.Entries.Count} Instrumente, {pack.Visuals.Count} Visuals)";
         RebuildCategoryBrowser();
+        StackChanged?.Invoke();
     }
 
     private static SidFontPackItem BuildPackItem(string path, SidFontFile pack)

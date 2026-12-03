@@ -49,6 +49,14 @@ public sealed partial class MainViewModel : ObservableObject
             _ = SidFont.InspectFromForgeAsync(outputPath, sf2Path, entryId, cellKey);
             ActiveWorkspace = Workspace.SidFont;
         };
+        SidFont.StackChanged += () =>
+        {
+            Session.ActiveSidFontStack = SidFont.HasPacks ? SidFont.ActiveStack : null;
+            Session.ActiveSidFontPaths = SidFont.HasPacks
+                ? string.Join(';', SidFont.LoadedPacks.Select(p => p.Path).Where(p => !string.IsNullOrWhiteSpace(p)))
+                : null;
+            UpdateCliPreview();
+        };
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;

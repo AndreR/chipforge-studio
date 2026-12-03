@@ -7,7 +7,7 @@
   <Border Background="{DynamicResource BgRailBrush}"
           BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,1,0,0"
           Padding="10,0">
-    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
 
       <!-- Status LED + text + conversion progress -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -46,18 +46,27 @@
         </StackPanel>
       </Button>
 
+      <!-- Active SidFont Stack Toggle for MIDI->SID Conversion & Preview -->
+      <ToggleButton Grid.Column="3" Classes="chip" Height="20" MinHeight="20" Padding="7,0"
+                    ClickMode="Press" VerticalAlignment="Center"
+                    IsVisible="{Binding SidFont.HasPacks}"
+                    IsChecked="{Binding Session.UseSidFont}"
+                    ToolTip.Tip="Geladene .sidfont-Bank direkt bei MIDI→SID Konvertierung &amp; Live-Vorschau verwenden">
+        <TextBlock Classes="mono" FontSize="10" Text="{Binding SidFont.ActiveStackBadgeText}" VerticalAlignment="Center" />
+      </ToggleButton>
+
       <!-- Last score pill -->
-      <Border Grid.Column="3" Classes="badge" Name="ScorePill" IsVisible="False">
+      <Border Grid.Column="4" Classes="badge" Name="ScorePill" IsVisible="False">
         <TextBlock Name="ScorePillText" Classes="mono" FontSize="10.5" />
       </Border>
 
       <!-- Live CLI one-liner -->
-      <TextBlock Grid.Column="4" Classes="mono muted" FontSize="10.5"
+      <TextBlock Grid.Column="5" Classes="mono muted" FontSize="10.5"
                  Text="{Binding CliPreview}" TextTrimming="CharacterEllipsis"
                  VerticalAlignment="Center" ToolTip.Tip="{Binding CliPreview}" />
 
       <!-- Quick copy CLI -->
-      <Button Grid.Column="5" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
+      <Button Grid.Column="6" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
         <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
       </Button>
     </Grid>

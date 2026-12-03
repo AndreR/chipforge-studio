@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Midi2Sid.Core;
 using Midi2Sid.Core.Accompaniment;
+using Midi2Sid.Core.SidFont;
 
 namespace Midi2Sid.Gui.State;
 
@@ -131,11 +132,18 @@ public sealed partial class ProjectSession : ObservableObject
     [ObservableProperty] private int _accompanyStyleIndex;
     [ObservableProperty] private bool _score = true;
 
-    // ───────────────────────────── Autotune / DSP ─────────────────────────────
+    // ───────────────────────────── Autotune / DSP / SidFont ─────────────────────────────
     [ObservableProperty] private bool _autotune;
+    [ObservableProperty] private bool _useSidFont = true;
+    [ObservableProperty] private bool _autotuneAlways;
     [ObservableProperty] private string _soundFontPath = "";
     [ObservableProperty] private double _brightness;
     [ObservableProperty] private int _filterRoutingIndex;    // auto, separate, all
+
+    /// <summary>Live in-process SidFont stack synced from <c>SidFontViewModel</c> (runtime only).</summary>
+    public SidFontStack? ActiveSidFontStack { get; set; }
+    /// <summary>Semicolon-separated paths of loaded <c>.sidfont</c> packs for CLI preview and fallback.</summary>
+    public string? ActiveSidFontPaths { get; set; }
 
     // ───────────────────────────── External tools ─────────────────────────────
     [ObservableProperty] private string _gt2RelocPath = "";
@@ -265,6 +273,7 @@ public sealed partial class ProjectSession : ObservableObject
         nameof(InputPath), nameof(OutputPath), nameof(Recursive), nameof(SongTitle), nameof(Author), nameof(Copyright),
         nameof(Gt2RelocPath), nameof(Zx02Path), nameof(VsidPath), nameof(Gt2ExePath), nameof(Ultimate64Host),
         nameof(SoundFontPath), nameof(TempoText), nameof(StrophesIndex), nameof(Sid2Address),
+        nameof(UseSidFont), nameof(AutotuneAlways),
     ];
 
     private static readonly HashSet<string> PlanAffectingProps =
@@ -834,6 +843,9 @@ public sealed partial class ProjectSession : ObservableObject
             Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
             AccompanyStyle = AccompanyStyleId,
             Autotune = Autotune,
+            AutotuneAlways = AutotuneAlways,
+            SidFontStack = UseSidFont && ActiveSidFontStack is { Packs.Count: > 0 } ? ActiveSidFontStack : null,
+            SidFontPath = UseSidFont ? NullIfBlank(ActiveSidFontPaths) : null,
             SoundFontPath = NullIfBlank(SoundFontPath),
             Brightness = Math.Round(Brightness, 2),
             FilterRouting = (FilterRoutingMode)Math.Clamp(FilterRoutingIndex, 0, 2),
@@ -905,6 +917,9 @@ public sealed partial class ProjectSession : ObservableObject
         Accompany = src.Accompany,
         AccompanyStyle = src.AccompanyStyle,
         Autotune = src.Autotune,
+        AutotuneAlways = src.AutotuneAlways,
+        SidFontStack = src.SidFontStack,
+        SidFontPath = src.SidFontPath,
         SoundFontPath = src.SoundFontPath,
         Brightness = src.Brightness,
         FilterRouting = src.FilterRouting,
@@ -972,9 +987,12 @@ public sealed partial class ProjectSession : ObservableObject
         if (Score) args.Add("--score");
         if (NullIfBlank(MaxRamBytesText) is { } maxRam) args.Add($"--max-ram-bytes {maxRam}");
 
+        if (UseSidFont && NullIfBlank(ActiveSidFontPaths) is { } sfPaths)
+            args.Add($"--sidfont {QuoteArg(sfPaths)}");
         if (Autotune)
         {
             args.Add("--autotune");
+            if (AutotuneAlways) args.Add("--autotune-always");
             if (NullIfBlank(SoundFontPath) is { } sf2) args.Add($"--soundfont {QuoteArg(sf2)}");
             double bright = Math.Round(Brightness, 2);
             if (Math.Abs(bright) > 0.001) args.Add($"--brightness {bright.ToString("0.##", CultureInfo.InvariantCulture)}");
