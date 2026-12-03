@@ -11,14 +11,14 @@
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Background="{DynamicResource BgSurfaceBrush}"
             BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
-            Padding="14,8">
-      <DockPanel LastChildFill="False">
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+            Padding="14,7">
+      <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="2">
           <TextBlock Classes="h1" Text="{l:T WsTimeline}" VerticalAlignment="Center" />
           <TextBlock Classes="muted" FontSize="11" VerticalAlignment="Center" Text="{l:T TimelineHint}" />
-        </StackPanel>
+        </FlexPanel>
 
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
           <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
             <TextBlock Classes="muted" FontSize="10.5" Text="Zoom" VerticalAlignment="Center" Margin="0,0,4,0" />
             <Button Classes="ghost" Padding="7,3" Content="−" Click="OnZoomOutClick" />
@@ -62,8 +62,8 @@
                     IsVisible="{Binding Timeline.ShowPianoRoll}"
                     ItemsSource="{Binding Timeline.VoiceFilterItems}"
                     SelectedIndex="{Binding Timeline.VoiceFilterIndex}" />
-        </StackPanel>
-      </DockPanel>
+        </FlexPanel>
+      </FlexPanel>
     </Border>
 
     <!-- ═════════════ Main Split: Playlist (Top) + Piano Roll (Bottom) ═════════════ -->
