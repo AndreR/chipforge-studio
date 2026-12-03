@@ -438,41 +438,51 @@ public static class SidFontBuildCommand
                             {
                                 var minOpts = searchOpts;
                                 minOpts.MaxWtRows = 2;
+                                var minSeed = TruncateGenomeWt(bestGenome, 2);
                                 var (minG, _, minLoss) = Optimizer.OptimizeInstrumentEx(
-                                    refs, samples, bestGenome, sectionFilter,
+                                    refs, samples, minSeed, sectionFilter,
                                     (uint)Math.Max(60, iters / 2), item.BaseSeed + 17, sampleRate, is6581,
                                     in minOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
                                 var minLayer = SidFontLayer.FromNative(in minG, in sectionFilter, modelNorm);
-                                candidates.Add(new SidFontTier
+                                var minCost = minLayer.ComputeTableCost();
+                                if (minCost.WtRows <= 2)
                                 {
-                                    Kind = SidFontTierKinds.Minimal,
-                                    Voices = 1,
-                                    Chips = [modelNorm],
-                                    NeedsFilter = false,
-                                    Loss = minLoss,
-                                    TableCost = minLayer.ComputeTableCost(),
-                                    Layers = [minLayer],
-                                });
+                                    candidates.Add(new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Minimal,
+                                        Voices = 1,
+                                        Chips = [modelNorm],
+                                        NeedsFilter = false,
+                                        Loss = minLoss,
+                                        TableCost = minCost,
+                                        Layers = [minLayer],
+                                    });
+                                }
                             }
                             if (dryCost.WtRows > 4)
                             {
                                 var cmpOpts = searchOpts;
                                 cmpOpts.MaxWtRows = 4;
+                                var cmpSeed = TruncateGenomeWt(bestGenome, 4);
                                 var (cmpG, _, cmpLoss) = Optimizer.OptimizeInstrumentEx(
-                                    refs, samples, bestGenome, sectionFilter,
+                                    refs, samples, cmpSeed, sectionFilter,
                                     (uint)Math.Max(80, iters / 2), item.BaseSeed + 31, sampleRate, is6581,
                                     in cmpOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
                                 var cmpLayer = SidFontLayer.FromNative(in cmpG, in sectionFilter, modelNorm);
-                                candidates.Add(new SidFontTier
+                                var cmpCost = cmpLayer.ComputeTableCost();
+                                if (cmpCost.WtRows <= 4)
                                 {
-                                    Kind = SidFontTierKinds.Compact,
-                                    Voices = 1,
-                                    Chips = [modelNorm],
-                                    NeedsFilter = false,
-                                    Loss = cmpLoss,
-                                    TableCost = cmpLayer.ComputeTableCost(),
-                                    Layers = [cmpLayer],
-                                });
+                                    candidates.Add(new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Compact,
+                                        Voices = 1,
+                                        Chips = [modelNorm],
+                                        NeedsFilter = false,
+                                        Loss = cmpLoss,
+                                        TableCost = cmpCost,
+                                        Layers = [cmpLayer],
+                                    });
+                                }
                             }
                         }
 
@@ -988,6 +998,17 @@ public static class SidFontBuildCommand
         if (list.Count == 0)
             throw new ArgumentException($"--{optName} must not be empty.");
         return [.. list];
+    }
+
+    private static NativeSidGenome TruncateGenomeWt(NativeSidGenome g, byte maxRows)
+    {
+        if (g.WtLen > maxRows)
+        {
+            g.WtLen = maxRows;
+            if (g.WtLoop >= maxRows)
+                g.WtLoop = -1;
+        }
+        return g;
     }
 
     private static string SanitizeId(string s)
