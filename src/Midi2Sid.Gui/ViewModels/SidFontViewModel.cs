@@ -94,6 +94,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private bool _hasPacks;
     [ObservableProperty] private string _statusMessage = "";
+    [ObservableProperty] private string _errorMessage = "";
     [ObservableProperty] private SidFontEntryItem? _selectedEntry;
     [ObservableProperty] private int _selectedRegisterIndex = 1; // mid
     [ObservableProperty] private int _selectedDurationIndex = 1; // long
@@ -119,7 +120,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public bool HasActiveEntry => SelectedEntry is not null;
     public bool HasActiveTier => ActiveTier is not null;
+    public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
     public bool CanAuditionSf2 => SelectedEntry is not null && !string.IsNullOrWhiteSpace(ResolveSf2Path());
+
+    partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
     private string? ResolveSf2Path()
     {
@@ -168,11 +172,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 $"{pack.Manifest.PrimaryChip} · {pack.Manifest.Multispeed}× · {pack.Bank.Entries.Count} Inst."));
 
             HasPacks = LoadedPacks.Count > 0;
+            ErrorMessage = "";
             StatusMessage = $"{Path.GetFileName(path)} geladen ({pack.Bank.Entries.Count} Instrumente, {pack.Visuals.Count} Visuals).";
             RebuildCategoryBrowser();
         }
         catch (Exception ex)
         {
+            ErrorMessage = $"{Path.GetFileName(path)}: {ex.Message}";
             StatusMessage = $"Fehler beim Laden: {ex.Message}";
         }
     }

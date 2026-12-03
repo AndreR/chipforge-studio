@@ -133,8 +133,40 @@
         </Grid>
       </Border>
 
-      <!-- ── Right Area: Standard 2-Pane Split OR Expanded Full-Width Detail Diagnostics ── -->
+      <!-- ── Right Area: Empty Welcome Drop-Zone OR Standard 2-Pane Split OR Expanded Detail Diagnostics ── -->
       <Panel Grid.Column="1">
+
+        <!-- EMPTY STATE (when no .sidfont pack is loaded) -->
+        <Border IsVisible="{Binding !SidFont.HasPacks}" Classes="card" Padding="32">
+          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="520">
+            <Border Width="56" Height="56" CornerRadius="14" Background="#161E2E" BorderBrush="#2A3750" BorderThickness="1"
+                    HorizontalAlignment="Center">
+              <PathIcon Data="{StaticResource IconNote}" Width="26" Height="26" Foreground="{DynamicResource AccentBrush}" />
+            </Border>
+
+            <TextBlock Text="{l:T SidFontEmptyTitle}" FontSize="17" FontWeight="SemiBold"
+                       Foreground="#E6EEF9" HorizontalAlignment="Center" />
+            <TextBlock Text="{l:T SidFontEmptyHint}" FontSize="12" Foreground="#8FA6C9"
+                       TextAlignment="Center" TextWrapping="Wrap" />
+
+            <!-- Visible Error Callout if last load failed (e.g. legacy 32x24 visuals.bin) -->
+            <Border IsVisible="{Binding SidFont.HasError}" Background="#29161A" BorderBrush="#8A3340"
+                    BorderThickness="1" CornerRadius="6" Padding="12,8">
+              <TextBlock Classes="mono" FontSize="11" Foreground="#FF9AA6" TextWrapping="Wrap"
+                         Text="{Binding SidFont.ErrorMessage}" />
+            </Border>
+
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
+              <Button Classes="accent" Padding="16,7" FontSize="12"
+                      Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick" />
+              <Button Classes="ghost" Padding="14,7" FontSize="12"
+                      Content="{l:T SidFontImportInsBtn}" Click="OnImportInsClick" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- LOADED CONTENT (Standard OR Expanded Diagnostics) -->
+        <Panel IsVisible="{Binding SidFont.HasPacks}">
 
         <!-- STANDARD MODE: Variant Matrix (Center) + Compact Diagnostics (Right) -->
         <Grid IsVisible="{Binding !SidFont.IsExpandedDiagnostics}" ColumnDefinitions="*,485" ColumnSpacing="10">
@@ -405,6 +437,7 @@
             </Border>
           </Grid>
         </Border>
+        </Panel>
       </Panel>
     </Grid>
   </Grid>
