@@ -117,6 +117,7 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
     [ObservableProperty] private string _mainText = "·";
     [ObservableProperty] private string _tooltip = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
+    [ObservableProperty] private IBrush _textBrush = Brushes.Gray;
     [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
     [ObservableProperty] private double _contentOpacity = 0.45;
 }
@@ -178,9 +179,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private bool _suppressCellRefresh;
 
     public string[] RegisterOptions { get; } = ["low", "mid", "high"];
-    public string[] DurationOptions { get; } = ["short", "long"];
+    public string[] DurationOptions { get; } = ["short", "long", "sustained"];
     public string[] VelocityOptions { get; } = ["soft", "mid", "hard"];
     public string[] ArticulationOptions { get; } = ["retrigger", "legato"];
+    private (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? _lastResolvedCell;
 
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private bool _hasPacks;
@@ -568,6 +570,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RebuildSamplerMatrix(item.Entry, IsPercussionEntry(item));
 
         var resolved = SidFontStack.ResolveCell(item.Entry, reg, dur, vel, art);
+        _lastResolvedCell = resolved;
         var cell = resolved?.Cell;
         ActiveCell = cell;
         if (cell is null)
@@ -585,15 +588,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             return;
         }
 
-        string cellTag;
-        if (resolved!.Value.ResolvedAlias is { } alias)
-            cellTag = $"{reg}/{dur}/{vel}/{art} (↪ {alias.Target}{(string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}")})";
-        else if (!resolved.Value.IsExactMatch)
-            cellTag = $"{reg}/{dur}/{vel}/{art} (Fallback → {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation})";
-        else
-            cellTag = $"{cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation}";
-        ActiveCellSummary = $"{item.Name}  ·  {cellTag}  ·  {cell.LoudnessDb:+0.0;-0.0;0.0} dB  ·  {cell.Tiers.Count} gespeicherte Tiers";
-
         // Load SF2 Reference Visual from visuals.bin if present
         ReferenceVisual = cell.VisualId is { } vid && vid >= 0 && vid < item.Pack.Visuals.Count
             ? item.Pack.Visuals[vid]
@@ -602,17 +596,49 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshTierSelectionAndDetails();
     }
 
+    private void UpdateActiveCellSummary(SidFontEntryItem item, SidFontCell cell, SidFontTier? activeTier)
+    {
+        string reg = RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
+        string dur = DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
+        string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
+        string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
+
+        string cellTag;
+        if (_lastResolvedCell is { ResolvedAlias: { } alias })
+            cellTag = $"{reg}/{dur}/{vel}/{art} (↪ {alias.Target}{(string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}")})";
+        else if (_lastResolvedCell is { IsExactMatch: false })
+            cellTag = $"{reg}/{dur}/{vel}/{art} (Fallback → {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation})";
+        else
+            cellTag = $"{cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation}";
+
+        float loudDb = activeTier?.LoudnessDb ?? cell.LoudnessDb;
+        var meta = new List<string>(5)
+        {
+            item.Name,
+            cellTag,
+            $"{loudDb:+0.0;-0.0;0.0} dB",
+            $"{cell.Tiers.Count} Tiers",
+        };
+        if (!string.IsNullOrWhiteSpace(cell.Effort))
+            meta.Add(cell.Effort);
+        if (cell.TotalRestarts > 0)
+            meta.Add($"{cell.TotalRestarts}R");
+        ActiveCellSummary = string.Join("  ·  ", meta);
+    }
+
     private void EnsureSamplerMatrixInitialized()
     {
         if (SamplerMatrixCells.Count == 9) return;
         SamplerMatrixCells.Clear();
+        // Outer 3x3: Hard (2) -> Mid (1) -> Soft (0) × Low (0) -> Mid (1) -> High (2)
+        // Inner 3x2 per cell: [Short, Long, Sust] × [Retrig, Legato]
         int[] velOrder = [2, 1, 0];
-        (int DurIdx, int ArtIdx)[] quadOrder = [(0, 0), (1, 0), (0, 1), (1, 1)];
+        (int DurIdx, int ArtIdx)[] quadOrder = [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)];
         foreach (int vi in velOrder)
         {
             for (int ri = 0; ri < RegisterOptions.Length; ri++)
             {
-                var quads = new List<SidFontQuadCell>(4);
+                var quads = new List<SidFontQuadCell>(6);
                 foreach (var (di, ai) in quadOrder)
                     quads.Add(new SidFontQuadCell(ri, vi, di, ai));
                 SamplerMatrixCells.Add(new SidFontMatrixCell(ri, vi, quads));
@@ -623,7 +649,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private void RebuildSamplerMatrix(SidFontEntry entry, bool isPerc)
     {
         EnsureSamplerMatrixInitialized();
-        // Update all 36 quadrant ViewModels in-place so Avalonia never destroys clicked buttons or breaks DoubleTapped
+        IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
+        IBrush soloBrush = ResolveThemeBrush("SoloBrush", "#4DA3FF");
+
+        // Update all 54 quadrant ViewModels in-place so Avalonia never destroys clicked buttons or breaks DoubleTapped
         foreach (var outer in SamplerMatrixCells)
         {
             foreach (var q in outer.Quads)
@@ -642,23 +671,32 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 if (resolved is { IsExactMatch: true } hit)
                 {
                     float bestLoss = hit.Cell.Tiers.Count > 0 ? hit.Cell.Tiers.Min(t => t.Loss) : 0f;
+                    string effortInfo = !string.IsNullOrWhiteSpace(hit.Cell.Effort) ? $" · {hit.Cell.Effort}" : "";
+                    string restartInfo = hit.Cell.TotalRestarts > 0 ? $" · {hit.Cell.TotalRestarts} Restarts" : "";
                     q.IsExact = true;
                     q.IsSelected = isSel;
-                    q.MainText = $"{hit.Cell.Tiers.Count}T · {bestLoss:F2}";
-                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  ·  {hit.Cell.Tiers.Count} Tiers  ·  Loss {bestLoss:F3} (Doppelklick: Anspielen)";
+                    q.MainText = $"{hit.Cell.Tiers.Count}T·{bestLoss:F2}";
+                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  ·  {hit.Cell.Tiers.Count} Tiers  ·  Loss {bestLoss:F3}{effortInfo}{restartInfo} (Doppelklick: Anspielen)";
                     q.AccentBrush = GetLossBrush(bestLoss, isPerc);
+                    q.TextBrush = primaryText;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
                     q.ContentOpacity = 1.0;
                 }
                 else if (resolved is { ResolvedAlias: { } alias })
                 {
+                    IBrush aliasBrush = alias.EvalLoss is { } evLoss ? GetLossBrush(evLoss, isPerc) : soloBrush;
+                    string reasonTxt = string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}";
+                    string evalTxt = alias.EvalLoss is { } ev ? $" · Eval {ev:F3}" : "";
+                    string deltaTxt = alias.DeltaLoss is { } dl ? $" · Δ {dl:+0.000;-0.000;0.000}" : "";
+                    string restartTxt = alias.TotalRestarts > 0 ? $" · {alias.TotalRestarts} Restarts" : "";
                     q.IsExact = false;
                     q.IsSelected = isSel;
-                    q.MainText = "↪";
-                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (↪ {alias.Target}{(string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}")})";
-                    q.AccentBrush = ResolveThemeBrush("SoloBrush", "#4DA3FF");
+                    q.MainText = alias.EvalLoss is { } evShort ? $"↪ {evShort:F2}" : "↪";
+                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (↪ {alias.Target}{reasonTxt}{evalTxt}{deltaTxt}{restartTxt})";
+                    q.AccentBrush = aliasBrush;
+                    q.TextBrush = aliasBrush;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
-                    q.ContentOpacity = 0.85;
+                    q.ContentOpacity = 0.88;
                 }
                 else
                 {
@@ -670,6 +708,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                         ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
                         : $"{reg} / {dur} / {vel} / {art}  (keine Zelle)";
                     q.AccentBrush = PrunedBrush;
+                    q.TextBrush = PrunedBrush;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
                     q.ContentOpacity = 0.45;
                 }
@@ -761,7 +800,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 : (effective is not null ? $"→ nutzt {effective.Kind} (geprunt)" : "nicht verfügbar");
             card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
             card.DeltaLossText = isStored && dLoss > 0.0005f ? $"−{dLoss:F3}" : (isStored ? "Basis" : "");
-            card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S" : "";
+            string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f ? $" · {tDb:+0.0;-0.0;0.0} dB" : "";
+            card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
             card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
                     $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}"))
@@ -773,6 +813,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         ActiveTier = chosenEffective ?? cell.Tiers.FirstOrDefault();
         OnPropertyChanged(nameof(HasActiveTier));
+        UpdateActiveCellSummary(entryItem, cell, ActiveTier);
 
         if (ActiveTier is { } t)
         {
@@ -836,7 +877,12 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private float ResolveAuditGateSec()
     {
         string dur = ActiveCell?.Duration ?? DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
-        return dur == "short" ? 0.18f : 1.00f;
+        return dur switch
+        {
+            "short" => 0.18f,
+            "sustained" => 2.40f,
+            _ => 1.00f,
+        };
     }
 
     private float ResolveAuditVelocity()

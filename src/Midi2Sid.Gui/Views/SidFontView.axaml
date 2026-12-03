@@ -277,11 +277,11 @@
           <Border Grid.Column="0" Classes="card" Padding="10">
             <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
 
-              <!-- Treemap Sampler-Map: 3×3 (Tonlage × Velocity) × 2×2 Viererkreuz (Short/Long × Retrig/Legato) -->
+              <!-- Treemap Sampler-Map: 3×3 (Tonlage × Velocity) × 3×2 (Short/Long/Sust × Retrig/Legato) -->
               <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
-                  <!-- 3x3 Key-Zone × Velocity Matrix with 2x2 Quadrant Cross inside each cell -->
-                  <Grid Grid.Column="0" RowDefinitions="Auto,Auto" ColumnDefinitions="34,420" ColumnSpacing="6" RowSpacing="3">
+                <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
+                  <!-- 3x3 Key-Zone × Velocity Matrix with 3x2 Sub-Grid inside each cell -->
+                  <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="34,540" ColumnSpacing="6" RowSpacing="3">
                     <!-- Column headers (Key Zones) -->
                     <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,*,*">
                       <TextBlock Grid.Column="0" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="LOW C2–B3" HorizontalAlignment="Center" />
@@ -294,7 +294,7 @@
                       <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="MID" VerticalAlignment="Center" HorizontalAlignment="Right" />
                       <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="SOFT" VerticalAlignment="Center" HorizontalAlignment="Right" />
                     </UniformGrid>
-                    <!-- 9 Outer Cells, each containing a 2x2 Quadrant Cross -->
+                    <!-- 9 Outer Cells, each containing a 3x2 (Short/Long/Sust × Retrig/Legato) Grid -->
                     <ItemsControl Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SidFont.SamplerMatrixCells}">
                       <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -308,7 +308,7 @@
                             <ItemsControl ItemsSource="{Binding Quads}">
                               <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                  <UniformGrid Rows="2" Columns="2" />
+                                  <UniformGrid Rows="2" Columns="3" />
                                 </ItemsPanelTemplate>
                               </ItemsControl.ItemsPanel>
                               <ItemsControl.ItemTemplate>
@@ -321,9 +321,9 @@
                                           ToolTip.Tip="{Binding Tooltip}"
                                           Click="OnMatrixQuadClick"
                                           DoubleTapped="OnMatrixQuadDoubleTapped">
-                                    <StackPanel Orientation="Horizontal" Spacing="3" Opacity="{Binding ContentOpacity}">
+                                    <StackPanel Orientation="Horizontal" Spacing="2" Opacity="{Binding ContentOpacity}">
                                       <Ellipse Width="5" Height="5" Fill="{Binding AccentBrush}" IsVisible="{Binding IsExact}" VerticalAlignment="Center" />
-                                      <TextBlock Classes="mono" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding MainText}" VerticalAlignment="Center" />
+                                      <TextBlock Classes="mono" FontSize="8" FontWeight="SemiBold" Foreground="{Binding TextBrush}" Text="{Binding MainText}" VerticalAlignment="Center" />
                                     </StackPanel>
                                   </Button>
                                 </DataTemplate>
@@ -335,24 +335,30 @@
                     </ItemsControl>
                   </Grid>
 
-                  <!-- Right Side: 2×2 Quadrant Key Legend + Active Cell Summary -->
-                  <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                  <!-- Right Side: 3×2 Sub-Cell Key Legend + Active Cell Summary -->
+                  <StackPanel Spacing="7" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                      <!-- Visual 2×2 Key -->
+                      <!-- Visual 3×2 Key -->
                       <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineStrongBrush}"
-                              BorderThickness="1" CornerRadius="5" Padding="3" Width="154">
-                        <UniformGrid Rows="2" Columns="2">
-                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="4,2">
-                            <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Retrig" HorizontalAlignment="Center" />
+                              BorderThickness="1" CornerRadius="5" Padding="3" Width="196">
+                        <UniformGrid Rows="2" Columns="3">
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Ret" HorizontalAlignment="Center" />
                           </Border>
-                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="4,2">
-                            <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Retrig" HorizontalAlignment="Center" />
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Ret" HorizontalAlignment="Center" />
                           </Border>
-                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="4,2">
-                            <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Legato" HorizontalAlignment="Center" />
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Sust·Ret" HorizontalAlignment="Center" />
                           </Border>
-                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="4,2">
-                            <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Legato" HorizontalAlignment="Center" />
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Leg" HorizontalAlignment="Center" />
+                          </Border>
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Leg" HorizontalAlignment="Center" />
+                          </Border>
+                          <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
+                            <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Sust·Leg" HorizontalAlignment="Center" />
                           </Border>
                         </UniformGrid>
                       </Border>
@@ -366,7 +372,7 @@
                     <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextPrimaryBrush}"
                                Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
-                </Grid>
+                </FlexPanel>
               </Border>
 
               <Border Grid.Row="1" Height="0" />
@@ -535,7 +541,7 @@
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.RegisterOptions}"
                           SelectedIndex="{Binding SidFont.SelectedRegisterIndex}" />
-                <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.DurationOptions}"
+                <ComboBox Classes="dense" Width="88" ItemsSource="{Binding SidFont.DurationOptions}"
                           SelectedIndex="{Binding SidFont.SelectedDurationIndex}" />
                 <ComboBox Classes="dense" Width="68" ItemsSource="{Binding SidFont.VelocityOptions}"
                           SelectedIndex="{Binding SidFont.SelectedVelocityIndex}" />
