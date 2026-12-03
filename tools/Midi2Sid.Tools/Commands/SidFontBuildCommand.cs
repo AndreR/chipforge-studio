@@ -271,13 +271,18 @@ public static class SidFontBuildCommand
                         }
                     }
                     else if ((improve || resume)
-                             && string.Equals(dur, "sustained", StringComparison.OrdinalIgnoreCase)
                              && existingEntry?.Aliases is { } exAliases
-                             && exAliases.TryGetValue(SidFontCellKey.Format(reg, "sustained", "mid", "retrigger"), out var exAlias)
-                             && string.Equals(exAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase))
+                             && exAliases.TryGetValue(SidFontCellKey.Format(reg, dur, "mid", "retrigger"), out var exAlias))
                     {
-                        skipped++;
-                        continue;
+                        bool shouldRetryImprove = improve
+                            && !string.Equals(exAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase)
+                            && (!exAlias.EvalLoss.HasValue || exAlias.EvalLoss.Value > improveAbove)
+                            && (maxRestarts <= 0 || exAlias.TotalRestarts < maxRestarts);
+                        if (!shouldRetryImprove)
+                        {
+                            skipped++;
+                            continue;
+                        }
                     }
 
                     var (durOrder, gateSec) = SidFontDurationSpecs.Specs[dur];
@@ -439,7 +444,66 @@ public static class SidFontBuildCommand
                             {
                                 string sustKey = SidFontCellKey.Format(item.Reg, "sustained", "mid", "retrigger");
                                 string longKey = SidFontCellKey.Format(item.Reg, "long", "mid", "retrigger");
-                                var decayAlias = new SidFontCellAlias { Target = longKey, Reason = "percussive_decay" };
+
+                                SidFontCell? longCell = null;
+                                int prevAliasRestarts = 0;
+                                lock (sync)
+                                {
+                                    if (entryMap.TryGetValue(item.EntryId, out var curEntry))
+                                    {
+                                        longCell = curEntry.Cells.FirstOrDefault(c =>
+                                            string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(c.Duration, "long", StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
+                                            && c.Tiers.Count > 0);
+                                        if (curEntry.Aliases is not null && curEntry.Aliases.TryGetValue(sustKey, out var curAlias))
+                                            prevAliasRestarts = curAlias.TotalRestarts;
+                                    }
+                                }
+
+                                float? sustEvalLoss = null;
+                                float? sustDeltaLoss = null;
+                                if (longCell is not null)
+                                {
+                                    SidFontTier? longTier = longCell.Tiers
+                                        .Where(t => t.Voices == 1 && t.Layers.Count > 0)
+                                        .OrderBy(t => t.Loss)
+                                        .FirstOrDefault()
+                                        ?? longCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+
+                                    if (longTier is not null)
+                                    {
+                                        float[] probeSust = Sf2Probe.Render(
+                                            sf2Path, progsArr, sustainedProbePitch,
+                                            item.GateSec, item.GateSec + 0.25f, sampleRate, isPerc: false);
+                                        var sustSample = new NativeNoteSample
+                                        {
+                                            MidiPitch = sustainedProbePitch,
+                                            GateSec = item.GateSec,
+                                            VelocityDyn = 0.8f,
+                                        };
+                                        NativeSidGenome longG = longTier.Layers[0].ResolveGenome();
+                                        NativeFilterSpec longF = longTier.Layers[0].ResolveFilter();
+                                        float rawEval = EvalGenomeLoss(
+                                            [probeSust], [sustSample], in longG, in longF,
+                                            sampleRate, is6581, multispeed, Math.Max(1, longTier.Voices));
+                                        if (float.IsFinite(rawEval))
+                                        {
+                                            float longBestLoss = longCell.Tiers.Min(t => t.Loss);
+                                            sustEvalLoss = rawEval;
+                                            sustDeltaLoss = rawEval - longBestLoss;
+                                        }
+                                    }
+                                }
+
+                                var decayAlias = new SidFontCellAlias
+                                {
+                                    Target = longKey,
+                                    Reason = "percussive_decay",
+                                    EvalLoss = sustEvalLoss,
+                                    DeltaLoss = sustDeltaLoss,
+                                    TotalRestarts = prevAliasRestarts,
+                                };
 
                                 lock (sync)
                                 {
@@ -470,9 +534,12 @@ public static class SidFontBuildCommand
 
                                     SidFontArchive.Save(outPath, BuildSnapshot());
                                     Interlocked.Increment(ref skipped);
+                                    string lossDesc = sustEvalLoss.HasValue
+                                        ? string.Create(CultureInfo.InvariantCulture, $" eval={sustEvalLoss.Value:F4} d={sustDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
+                                        : "";
                                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                                        "  [skip-sustained] {0} ({1}) sustain_ratio={2:F3} < {3:F2} -> alias {4}",
-                                        label, SidFontGmCatalog.GetMelodicName(item.Program), sustainRatio, SidFontDurationSpecs.SustainedMinRatio, longKey));
+                                        "  [skip-sustained] {0} ({1}) sustain_ratio={2:F3} < {3:F2} -> alias {4}{5}",
+                                        label, SidFontGmCatalog.GetMelodicName(item.Program), sustainRatio, SidFontDurationSpecs.SustainedMinRatio, longKey, lossDesc));
                                 }
 
                                 tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
@@ -708,24 +775,32 @@ public static class SidFontBuildCommand
                             candidates.AddRange(item.ExistingCell.Tiers);
                         }
 
-                        List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates);
-                        SidFontTier bestTier = pruned.OrderBy(t => t.Loss).First();
-                        float prunedBestLoss = bestTier.Loss;
-                        string tierKinds = string.Join(",", pruned.Select(t => t.Kind));
-                        int cumulativeRestarts = (item.ExistingCell?.TotalRestarts ?? 0) + effectiveRestarts;
-
                         int centerIdx = refs.Length / 2;
                         float[] centerRef = refs[centerIdx];
                         int centerPitch = item.Pitches[centerIdx];
                         bool aaDecimation = preset.Options.EnableAaDecimation != 0;
-                        float[] bestSidWav = RenderTierMonoForLoudness(
-                            bestTier, centerPitch, item.GateSec, 0.8f,
-                            multispeed, sampleRate, is6581, aaDecimation);
-                        float cellLoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, bestSidWav);
+
+                        List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
+                            .Select(t =>
+                            {
+                                if (t.LoudnessDb.HasValue)
+                                    return t;
+                                float[] tWav = RenderTierMonoForLoudness(
+                                    t, centerPitch, item.GateSec, 0.8f,
+                                    multispeed, sampleRate, is6581, aaDecimation);
+                                return t with { LoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, tWav) };
+                            })
+                            .ToList();
+                        SidFontTier bestTier = pruned.OrderBy(t => t.Loss).First();
+                        float prunedBestLoss = bestTier.Loss;
+                        string tierKinds = string.Join(",", pruned.Select(t => t.Kind));
+                        int cumulativeRestarts = (item.ExistingCell?.TotalRestarts ?? 0) + effectiveRestarts;
+                        float cellLoudnessDb = bestTier.LoudnessDb ?? 0f;
 
                         SidFontTier? legatoTier = null;
                         float legatoLoudnessDb = 0f;
                         bool legatoIdentical = false;
+                        float? legatoIdenticalEvalLoss = null;
                         if (legato)
                         {
                             NativeNoteSample centerSample = samples[centerIdx];
@@ -758,7 +833,7 @@ public static class SidFontBuildCommand
                                         sampleRate, is6581, multispeed);
                                     var legLayer = SidFontLayer.FromNative(in legatoGenome, in winner1vF, modelNorm);
                                     bool legFiltered = winner1vF.FiltEnabled != 0;
-                                    legatoTier = new SidFontTier
+                                    var rawLegTier = new SidFontTier
                                     {
                                         Kind = legFiltered ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
                                         Voices = 1,
@@ -769,13 +844,18 @@ public static class SidFontBuildCommand
                                         Layers = [legLayer],
                                     };
                                     float[] legSidWav = RenderTierMonoForLoudness(
-                                        legatoTier, centerPitch, item.GateSec, 0.8f,
+                                        rawLegTier, centerPitch, item.GateSec, 0.8f,
                                         multispeed, sampleRate, is6581, aaDecimation);
                                     legatoLoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, legSidWav);
+                                    legatoTier = rawLegTier with { LoudnessDb = legatoLoudnessDb };
                                 }
                                 else
                                 {
                                     legatoIdentical = true;
+                                    float evalRetrig = EvalGenomeLoss(
+                                        [centerRef], [centerSample], in winner1vG, in winner1vF,
+                                        sampleRate, is6581, multispeed);
+                                    legatoIdenticalEvalLoss = float.IsFinite(evalRetrig) ? evalRetrig : currentBest;
                                 }
                             }
                         }
@@ -812,6 +892,7 @@ public static class SidFontBuildCommand
                                 LoudnessDb = cellLoudnessDb,
                                 VisualId = visualId,
                                 TotalRestarts = cumulativeRestarts,
+                                Effort = effortLabel,
                                 Tiers = pruned,
                             };
 
@@ -826,6 +907,7 @@ public static class SidFontBuildCommand
                                     LoudnessDb = legatoLoudnessDb,
                                     VisualId = visualId,
                                     TotalRestarts = cumulativeRestarts,
+                                    Effort = effortLabel,
                                     Tiers = [legatoTier],
                                 };
 
@@ -843,7 +925,14 @@ public static class SidFontBuildCommand
                                 {
                                     initAliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
                                     {
-                                        [legatoKey] = new SidFontCellAlias { Target = retriggerKey, Reason = "legato_identical" },
+                                        [legatoKey] = new SidFontCellAlias
+                                        {
+                                            Target = retriggerKey,
+                                            Reason = "legato_identical",
+                                            EvalLoss = legatoIdenticalEvalLoss,
+                                            DeltaLoss = 0f,
+                                            TotalRestarts = 0,
+                                        },
                                     };
                                 }
 
@@ -879,7 +968,17 @@ public static class SidFontBuildCommand
                                 if (legatoCell is not null)
                                     aliasMap.Remove(legatoKey);
                                 else if (legatoIdentical)
-                                    aliasMap[legatoKey] = new SidFontCellAlias { Target = retriggerKey, Reason = "legato_identical" };
+                                {
+                                    int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
+                                    aliasMap[legatoKey] = new SidFontCellAlias
+                                    {
+                                        Target = retriggerKey,
+                                        Reason = "legato_identical",
+                                        EvalLoss = legatoIdenticalEvalLoss,
+                                        DeltaLoss = 0f,
+                                        TotalRestarts = prevLegRestarts,
+                                    };
+                                }
 
                                 entry = entry with
                                 {
@@ -968,14 +1067,22 @@ public static class SidFontBuildCommand
                             if (improve && item.ExistingCell is not null)
                                 drumCandidates.AddRange(item.ExistingCell.Tiers);
 
-                            List<SidFontTier> drumPruned = SidFontArchive.ParetoPruneTiers(drumCandidates);
+                            bool drumAaDecimation = preset.Options.EnableAaDecimation != 0;
+                            List<SidFontTier> drumPruned = SidFontArchive.ParetoPruneTiers(drumCandidates)
+                                .Select(t =>
+                                {
+                                    if (t.LoudnessDb.HasValue)
+                                        return t;
+                                    float[] tWav = RenderTierMonoForLoudness(
+                                        t, item.Note, 0.14f, 1.0f,
+                                        multispeed, sampleRate, is6581, drumAaDecimation);
+                                    return t with { LoudnessDb = SidFontVisuals.ComputeGainDb(wav, tWav) };
+                                })
+                                .ToList();
                             SidFontTier drumBestTier = drumPruned.OrderBy(t => t.Loss).First();
                             float drumPrunedBest = drumBestTier.Loss;
                             int drumRestarts = (item.ExistingCell?.TotalRestarts ?? 0) + 1;
-                            float[] drumSidWav = RenderTierMonoForLoudness(
-                                drumBestTier, item.Note, 0.14f, 1.0f,
-                                multispeed, sampleRate, is6581, preset.Options.EnableAaDecimation != 0);
-                            float drumLoudnessDb = SidFontVisuals.ComputeGainDb(wav, drumSidWav);
+                            float drumLoudnessDb = drumBestTier.LoudnessDb ?? 0f;
 
                             lock (sync)
                             {
@@ -1009,6 +1116,7 @@ public static class SidFontBuildCommand
                                             LoudnessDb = drumLoudnessDb,
                                             VisualId = visualId,
                                             TotalRestarts = drumRestarts,
+                                            Effort = effortLabel,
                                             Tiers = drumPruned,
                                         }
                                     ],
@@ -1389,7 +1497,8 @@ public static class SidFontBuildCommand
         in NativeFilterSpec filter,
         uint sampleRate,
         bool is6581,
-        int multispeed)
+        int multispeed,
+        int voicesMode = 1)
     {
         int n = refs.Count;
         var handles = new GCHandle[n];
@@ -1411,7 +1520,7 @@ public static class SidFontBuildCommand
                     ppWavs, pLens, pSamples, (nuint)n,
                     in genome, in filter, sampleRate,
                     is6581 ? (byte)1 : (byte)0, multispeed,
-                    voicesMode: 1, brightness: 0f);
+                    voicesMode: voicesMode, brightness: 0f);
             }
         }
         finally

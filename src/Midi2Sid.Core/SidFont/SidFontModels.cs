@@ -347,6 +347,18 @@ public sealed record SidFontCellAlias
 
     [JsonPropertyName("reason")]
     public string Reason { get; init; } = "";
+
+    [JsonPropertyName("eval_loss")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? EvalLoss { get; init; }
+
+    [JsonPropertyName("delta_loss")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? DeltaLoss { get; init; }
+
+    [JsonPropertyName("total_restarts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int TotalRestarts { get; init; }
 }
 
 public static class SidFontCellKey
@@ -413,6 +425,11 @@ public sealed record SidFontCell
     public float LoudnessDb { get; init; }
     public int? VisualId { get; init; }
     public int TotalRestarts { get; init; }
+
+    [JsonPropertyName("effort")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Effort { get; init; }
+
     public List<SidFontTier> Tiers { get; init; } = [];
 }
 
@@ -439,6 +456,11 @@ public sealed record SidFontTier
     public List<string> Chips { get; init; } = ["8580"];
     public bool NeedsFilter { get; init; }
     public float Loss { get; init; }
+
+    [JsonPropertyName("loudness_db")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? LoudnessDb { get; init; }
+
     public SidFontLossBreakdown? LossBreakdown { get; init; }
     public SidFontTableCost? TableCost { get; init; }
     public List<SidFontLayer> Layers { get; init; } = [];

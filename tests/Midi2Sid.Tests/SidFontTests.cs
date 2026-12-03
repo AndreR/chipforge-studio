@@ -973,11 +973,21 @@ public sealed class SidFontTests : IDisposable
             Voices = 1,
             Chips = ["8580"],
             Loss = 0.28f,
+            LoudnessDb = -3.4f,
+            Layers = [SidFontLayer.FromNative(in g, default)],
+        };
+        var legacyTierNoLoudness = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Chips = ["8580"],
+            Loss = 0.30f,
             Layers = [SidFontLayer.FromNative(in g, default)],
         };
 
-        var shortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [tier] };
-        var longCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [tier] };
+        var shortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Effort = "thorough", Tiers = [tier] };
+        var longCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Effort = "exhaustive", Tiers = [tier] };
+        var legacyCellNoEffort = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [legacyTierNoLoudness] };
 
         // 1. Key formatting & parsing
         string sustKey = SidFontCellKey.Format("MID", "Sustained", "Mid", "Retrigger");
@@ -997,8 +1007,8 @@ public sealed class SidFontTests : IDisposable
             Cells = [shortCell, longCell],
             Aliases = new Dictionary<string, SidFontCellAlias>
             {
-                [sustKey] = new() { Target = longKey, Reason = "percussive_decay" },
-                [legKey] = new() { Target = longKey, Reason = "legato_identical" },
+                [sustKey] = new() { Target = longKey, Reason = "percussive_decay", EvalLoss = 0.295f, DeltaLoss = 0.015f, TotalRestarts = 2 },
+                [legKey] = new() { Target = longKey, Reason = "legato_identical", EvalLoss = 0.280f, DeltaLoss = 0f },
                 ["mid/sustained/hard/retrigger"] = new() { Target = sustKey, Reason = "velocity_invariant" },
                 ["high/sustained/mid/retrigger"] = new() { Target = "high/sustained/hard/retrigger", Reason = "cycle_a" },
                 ["high/sustained/hard/retrigger"] = new() { Target = "high/sustained/mid/retrigger", Reason = "cycle_b" },
@@ -1010,16 +1020,26 @@ public sealed class SidFontTests : IDisposable
             Name = "Legacy Piano",
             Category = SidFontCategories.ForGmProgram(0),
             GmProgram = 0,
-            Cells = [longCell],
+            Cells = [legacyCellNoEffort],
             Aliases = null,
         };
 
-        // Backwards compatibility: legacy JSON without "aliases" field deserializes cleanly with Aliases == null
+        // Backwards compatibility: legacy JSON without "aliases", "effort", or tier "loudness_db" deserializes cleanly
         string legacyJson = JsonSerializer.Serialize(legacyEntryNoAliases, SidFontJson.Options);
         Assert.DoesNotContain("\"aliases\"", legacyJson);
+        Assert.DoesNotContain("\"effort\"", legacyJson);
+        Assert.DoesNotContain("\"loudness_db\": -", legacyJson);
         var legacyRoundtrip = JsonSerializer.Deserialize<SidFontEntry>(legacyJson, SidFontJson.Options);
         Assert.NotNull(legacyRoundtrip);
         Assert.Null(legacyRoundtrip!.Aliases);
+        Assert.Null(legacyRoundtrip.Cells[0].Effort);
+        Assert.Null(legacyRoundtrip.Cells[0].Tiers[0].LoudnessDb);
+
+        var legacyAlias = JsonSerializer.Deserialize<SidFontCellAlias>("""{"target":"mid/long/mid/retrigger","reason":"percussive_decay"}""", SidFontJson.Options);
+        Assert.NotNull(legacyAlias);
+        Assert.Null(legacyAlias!.EvalLoss);
+        Assert.Null(legacyAlias.DeltaLoss);
+        Assert.Equal(0, legacyAlias.TotalRestarts);
 
         // 3. ZIP Save/Load roundtrip preserves Aliases
         string path = Path.Combine(_tempDir, "aliases.sidfont");
@@ -1031,21 +1051,34 @@ public sealed class SidFontTests : IDisposable
         SidFontFile loaded = SidFontArchive.Load(path);
         var stack = new SidFontStack([loaded]);
 
-        // Exact match -> IsExactMatch = true, ResolvedAlias = null
+        // Exact match -> IsExactMatch = true, ResolvedAlias = null, Effort & per-tier LoudnessDb roundtrip
         var exactRes = stack.ResolveGmProgram(12, "mid", "short", "mid", "retrigger");
         Assert.NotNull(exactRes);
         Assert.True(exactRes!.IsExactMatch);
         Assert.Null(exactRes.ResolvedAlias);
         Assert.Equal("short", exactRes.Cell.Duration);
+        Assert.Equal("thorough", exactRes.Cell.Effort);
+        Assert.Equal(-3.4f, exactRes.Cell.Tiers[0].LoudnessDb);
 
-        // Explicit alias: sustained -> long (percussive_decay)
+        // Explicit alias: sustained -> long (percussive_decay) + EvalLoss/DeltaLoss/TotalRestarts roundtrip
         var aliasRes = stack.ResolveGmProgram(12, "mid", "sustained", "mid", "retrigger");
         Assert.NotNull(aliasRes);
         Assert.False(aliasRes!.IsExactMatch);
         Assert.NotNull(aliasRes.ResolvedAlias);
         Assert.Equal("percussive_decay", aliasRes.ResolvedAlias!.Reason);
         Assert.Equal(longKey, aliasRes.ResolvedAlias.Target);
+        Assert.Equal(0.295f, aliasRes.ResolvedAlias.EvalLoss);
+        Assert.Equal(0.015f, aliasRes.ResolvedAlias.DeltaLoss);
+        Assert.Equal(2, aliasRes.ResolvedAlias.TotalRestarts);
         Assert.Equal("long", aliasRes.Cell.Duration);
+
+        // Legato identical alias with omitted default TotalRestarts == 0
+        var legAliasRes = stack.ResolveGmProgram(12, "mid", "long", "mid", "legato");
+        Assert.NotNull(legAliasRes?.ResolvedAlias);
+        Assert.Equal("legato_identical", legAliasRes!.ResolvedAlias!.Reason);
+        Assert.Equal(0.280f, legAliasRes.ResolvedAlias.EvalLoss);
+        Assert.Equal(0f, legAliasRes.ResolvedAlias.DeltaLoss);
+        Assert.Equal(0, legAliasRes.ResolvedAlias.TotalRestarts);
 
         // Multi-hop alias: mid/sustained/hard/retrigger -> mid/sustained/mid/retrigger -> mid/long/mid/retrigger
         var multiHop = stack.ResolveGmProgram(12, "mid", "sustained", "hard", "retrigger");
