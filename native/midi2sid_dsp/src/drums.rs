@@ -1,14 +1,14 @@
 use crate::autotune::{should_use_rayon, NoteSample};
 use crate::sid_model::{
-    compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable, FastGt2SidRenderer,
-    FilterSpec, SidGenome, ERB_BAND_EDGES,
+    compute_physical_gatetimers, genome_uses_pulse, gt2_cutoff_byte_to_hz, sanitize_pulsetable,
+    FastGt2SidRenderer, FilterSpec, SidGenome, ERB_BAND_EDGES,
 };
 use once_cell::sync::Lazy;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 use realfft::{RealFftPlanner, RealToComplex};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +20,9 @@ const CHATTER_BAND_EDGES: [f64; 9] = [
 ];
 const DRUM_GATE_LONG_W: f32 = 0.88;
 const DRUM_GATE_SHORT_W: f32 = 0.12;
+const FINE_SPEC_BINS: usize = 48;
+const FINE_F_MIN: f64 = 40.0;
+const FINE_F_MAX: f64 = 12000.0;
 
 fn get_drum_fft(len: usize) -> Arc<dyn RealToComplex<f32>> {
     {
@@ -44,6 +47,7 @@ pub struct DrumAudioFeatures {
     pub erb_trans: [f32; 24],
     pub erb_body: [f32; 24],
     pub erb_tail: [f32; 24],
+    pub fine_spec_db: [f32; 48],
     pub env_curve: [f32; 20],
     pub far_tail_curve: Option<[f32; 6]>,
     pub centroid_trans: f32,
@@ -56,6 +60,456 @@ pub struct DrumAudioFeatures {
     pub hf_band_chatter: f32,
     pub f0_curve: [f32; 8],
     pub centroid_curve: [f32; 8],
+}
+
+#[derive(Clone, Debug)]
+pub struct BlueIsland {
+    pub f_hz: f32,
+    pub t_start_frac: f32,
+    pub t_end_frac: f32,
+    pub deficit_db: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffSpecCompass {
+    pub pitch_shift_st: f32,
+    pub pitch_slope_err_st: f32,
+    pub hf_bias_db: f32,
+    pub lf_bias_db: f32,
+    pub early_bias_db: f32,
+    pub tail_bias_db: f32,
+    pub blue_island: BlueIsland,
+}
+
+#[inline]
+fn log48_bin_bounds(bi: usize) -> (f64, f64, f64) {
+    let ratio = FINE_F_MAX / FINE_F_MIN;
+    let f_lo = FINE_F_MIN * ratio.powf((bi as f64) / (FINE_SPEC_BINS as f64));
+    let f_hi = FINE_F_MIN * ratio.powf(((bi + 1) as f64) / (FINE_SPEC_BINS as f64));
+    let f_mid = (f_lo * f_hi).sqrt();
+    (f_lo, f_mid, f_hi)
+}
+
+fn extract_log48_frame_pow_and_peak(seg: &[f32], sr: u32, fft_len: usize) -> ([f32; 48], f32) {
+    let fft = get_drum_fft(fft_len);
+    let mut in_buf = fft.make_input_vec();
+    let mut out_buf = fft.make_output_vec();
+    let mut scratch = fft.make_scratch_vec();
+
+    let copy_len = seg.len().min(fft_len);
+    if copy_len <= 1 {
+        in_buf[0] = seg.first().copied().unwrap_or(0.0);
+    } else {
+        let denom = (copy_len - 1) as f32;
+        for i in 0..copy_len {
+            let win = 0.5 - 0.5 * (2.0 * PI * (i as f32) / denom).cos();
+            in_buf[i] = seg[i] * win;
+        }
+    }
+    for v in &mut in_buf[copy_len..] {
+        *v = 0.0;
+    }
+    let _ = fft.process_with_scratch(&mut in_buf, &mut out_buf, &mut scratch);
+
+    let n_bins = out_buf.len();
+    let df = sr as f64 / fft_len as f64;
+    let max_freq = sr as f64 * 0.46;
+    let mut spec_pow = vec![0.0f32; n_bins];
+    let mut tot_p = 0.0f64;
+    let mut p_max = 0.0f32;
+    let mut b_peak = 0usize;
+    let mut valid_bins = 0usize;
+    for (b, c) in out_buf.iter().enumerate() {
+        let f = (b as f64) * df;
+        let p = c.re * c.re + c.im * c.im;
+        spec_pow[b] = p;
+        if f >= 30.0 && f <= max_freq {
+            tot_p += (p + 1e-12) as f64;
+            valid_bins += 1;
+            if p > p_max {
+                p_max = p;
+                b_peak = b;
+            }
+        }
+    }
+
+    let mut bins = [0.0f32; FINE_SPEC_BINS];
+    for bi in 0..FINE_SPEC_BINS {
+        let (f_lo, f_mid, f_hi) = log48_bin_bounds(bi);
+        if f_lo > max_freq {
+            continue;
+        }
+        let b0 = ((f_lo / df).ceil() as usize).clamp(1, n_bins.saturating_sub(1));
+        let b1 = ((f_hi / df).floor() as usize).clamp(0, n_bins.saturating_sub(1));
+        if b1 >= b0 {
+            let mut sum_p = 0.0f32;
+            let mut cnt = 0usize;
+            for b in b0..=b1 {
+                if (b as f64) * df <= max_freq {
+                    sum_p += spec_pow[b];
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                bins[bi] = sum_p / (cnt as f32);
+            }
+        } else {
+            let b_f = (f_mid / df).clamp(0.0, (n_bins.saturating_sub(1)) as f64);
+            let lo_idx = (b_f.floor() as usize).min(n_bins.saturating_sub(1));
+            let hi_idx = (lo_idx + 1).min(n_bins.saturating_sub(1));
+            let frac = (b_f - lo_idx as f64) as f32;
+            bins[bi] = spec_pow[lo_idx] * (1.0 - frac) + spec_pow[hi_idx] * frac;
+        }
+    }
+
+    let thresh = (p_max * 1e-3).max(1e-12);
+    let mut log_sum = 0.0f64;
+    let mut lin_sum = 0.0f64;
+    let mut act_cnt = 0usize;
+    for b in 0..n_bins {
+        let f = (b as f64) * df;
+        if f >= 30.0 && f <= max_freq {
+            let pv = spec_pow[b] + 1e-12;
+            if pv >= thresh {
+                log_sum += (pv as f64).ln();
+                lin_sum += pv as f64;
+                act_cnt += 1;
+            }
+        }
+    }
+    let flatness = if act_cnt >= 4 {
+        let gmean = (log_sum / act_cnt as f64).exp();
+        let amean = (lin_sum / act_cnt as f64).max(1e-12);
+        (gmean / amean).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
+    let mean_p = (tot_p / (valid_bins.max(1) as f64)) as f32;
+    let crest_ratio = p_max / mean_p.max(1e-12);
+
+    let peak_hz = if flatness < 0.28 && crest_ratio > 15.0 && b_peak >= 1 && p_max > 1e-9 {
+        let b_interp = if b_peak + 1 < n_bins {
+            let y0 = (spec_pow[b_peak - 1] + 1e-12).ln() as f64;
+            let y1 = (spec_pow[b_peak] + 1e-12).ln() as f64;
+            let y2 = (spec_pow[b_peak + 1] + 1e-12).ln() as f64;
+            let denom_p = y0 - 2.0 * y1 + y2;
+            if denom_p.abs() > 1e-9 {
+                let delta = (0.5 * (y0 - y2) / denom_p).clamp(-0.5, 0.5);
+                (b_peak as f64) + delta
+            } else {
+                b_peak as f64
+            }
+        } else {
+            b_peak as f64
+        };
+        (b_interp * df).clamp(30.0, max_freq) as f32
+    } else {
+        0.0
+    };
+
+    (bins, peak_hz)
+}
+
+pub fn hz_to_gt2_cutoff_byte(f_hz: f32, is_6581: bool) -> u8 {
+    let floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+    let target = f_hz.clamp(30.0, 16000.0) as f64;
+    let mut lo = floor as i32;
+    let mut hi = 0xF4i32;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if gt2_cutoff_byte_to_hz(mid as f64, is_6581) < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let c1 = lo.clamp(floor as i32, 0xF4);
+    let c0 = (c1 - 1).clamp(floor as i32, 0xF4);
+    let d1 = (gt2_cutoff_byte_to_hz(c1 as f64, is_6581) - target).abs();
+    let d0 = (gt2_cutoff_byte_to_hz(c0 as f64, is_6581) - target).abs();
+    if d0 < d1 { c0 as u8 } else { c1 as u8 }
+}
+
+pub fn hz_to_gt2_wt_note(f_hz: f32) -> u8 {
+    let note_idx = ((57.0 + 12.0 * ((f_hz.max(20.0) as f64) / 440.0).log2()).round() as i32)
+        .clamp(6, 95) as u8;
+    0x80 | note_idx
+}
+
+pub fn compute_drum_diff_compass(ref_wav: &[f32], cand_wav: &[f32], sr: u32) -> DiffSpecCompass {
+    let n = ref_wav
+        .len()
+        .min(cand_wav.len())
+        .min(((1.0 * sr as f64).round() as usize).max(256));
+    let neutral = DiffSpecCompass {
+        pitch_shift_st: 0.0,
+        pitch_slope_err_st: 0.0,
+        hf_bias_db: 0.0,
+        lf_bias_db: 0.0,
+        early_bias_db: 0.0,
+        tail_bias_db: 0.0,
+        blue_island: BlueIsland {
+            f_hz: 1000.0,
+            t_start_frac: 0.0,
+            t_end_frac: 0.25,
+            deficit_db: 0.0,
+        },
+    };
+    if n < 128 || sr < 8000 {
+        return neutral;
+    }
+
+    let r_peak = ref_wav[..n].iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+    let c_peak = cand_wav[..n].iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+    if r_peak < 1e-6 {
+        return neutral;
+    }
+
+    let inv_r = 1.0 / r_peak;
+    let inv_c = if c_peak > 1e-6 { 1.0 / c_peak } else { 0.0 };
+    let r_norm: Vec<f32> = ref_wav[..n].iter().map(|&v| v * inv_r).collect();
+    let c_norm: Vec<f32> = cand_wav[..n].iter().map(|&v| v * inv_c).collect();
+
+    let win_len = (n / 4).clamp(512, 4096);
+    let fft_len = win_len.next_power_of_two().clamp(1024, 4096);
+    let half_w = win_len / 2;
+
+    let mut r_pow = [[0.0f32; FINE_SPEC_BINS]; 8];
+    let mut c_pow = [[0.0f32; FINE_SPEC_BINS]; 8];
+    let mut r_f_peak = [0.0f32; 8];
+    let mut c_f_peak = [0.0f32; 8];
+    let mut r_frame_rms = [0.0f32; 8];
+    let mut r_max_p = 1e-12f32;
+    let mut c_max_p = 1e-12f32;
+    let mut r_max_rms = 0.0f32;
+    let mut frame_center_sec = [0.0f32; 8];
+
+    for t in 0..8 {
+        let center = (((t as f64) + 0.5) * (n as f64) / 8.0).round() as usize;
+        frame_center_sec[t] = center as f32 / (sr as f32);
+        let s0 = center.saturating_sub(half_w).min(n.saturating_sub(1));
+        let s1 = (s0 + win_len).min(n);
+        if s1 <= s0 + 16 {
+            continue;
+        }
+        let mut sum_sq = 0.0f32;
+        for &v in &r_norm[s0..s1] {
+            sum_sq += v * v;
+        }
+        let r = (sum_sq / ((s1 - s0) as f32) + 1e-12).sqrt();
+        r_frame_rms[t] = r;
+        if r > r_max_rms {
+            r_max_rms = r;
+        }
+        let (rp, rf) = extract_log48_frame_pow_and_peak(&r_norm[s0..s1], sr, fft_len);
+        let (cp, cf) = extract_log48_frame_pow_and_peak(&c_norm[s0..s1], sr, fft_len);
+        r_pow[t] = rp;
+        c_pow[t] = cp;
+        r_f_peak[t] = rf;
+        c_f_peak[t] = cf;
+        for bi in 0..FINE_SPEC_BINS {
+            if rp[bi] > r_max_p {
+                r_max_p = rp[bi];
+            }
+            if cp[bi] > c_max_p {
+                c_max_p = cp[bi];
+            }
+        }
+    }
+
+    let r_max_db = 10.0 * (r_max_p + 1e-10).log10();
+    let c_max_db = if c_peak > 1e-6 {
+        10.0 * (c_max_p + 1e-10).log10()
+    } else {
+        0.0
+    };
+
+    let mut r_db = [[-60.0f32; FINE_SPEC_BINS]; 8];
+    let mut c_db = [[-60.0f32; FINE_SPEC_BINS]; 8];
+    let mut diff = [[0.0f32; FINE_SPEC_BINS]; 8];
+
+    let mut hf_sum = 0.0f32;
+    let mut hf_cnt = 0usize;
+    let mut lf_sum = 0.0f32;
+    let mut lf_cnt = 0usize;
+    let mut early_sum = 0.0f32;
+    let mut early_cnt = 0usize;
+    let mut tail_sum = 0.0f32;
+    let mut tail_cnt = 0usize;
+
+    let mut f_mids = [0.0f32; FINE_SPEC_BINS];
+    for bi in 0..FINE_SPEC_BINS {
+        f_mids[bi] = log48_bin_bounds(bi).1 as f32;
+    }
+
+    for t in 0..8 {
+        let tc = frame_center_sec[t];
+        let is_early = tc <= 0.080 || t == 0;
+        let is_tail = tc >= 0.200 || (frame_center_sec[7] < 0.220 && t >= 5);
+        for bi in 0..FINE_SPEC_BINS {
+            let rd = (10.0 * (r_pow[t][bi] + 1e-10).log10() - r_max_db).clamp(-60.0, 0.0);
+            let cd = if c_peak > 1e-6 {
+                (10.0 * (c_pow[t][bi] + 1e-10).log10() - c_max_db).clamp(-60.0, 0.0)
+            } else {
+                -60.0
+            };
+            r_db[t][bi] = rd;
+            c_db[t][bi] = cd;
+            if rd < -50.0 && cd < -50.0 {
+                diff[t][bi] = 0.0;
+                continue;
+            }
+            let d = (cd - rd).clamp(-30.0, 30.0);
+            diff[t][bi] = d;
+            let fm = f_mids[bi];
+            if fm > 2000.0 {
+                hf_sum += d;
+                hf_cnt += 1;
+            } else if fm < 300.0 {
+                lf_sum += d;
+                lf_cnt += 1;
+            }
+            if is_early {
+                early_sum += d;
+                early_cnt += 1;
+            }
+            if is_tail {
+                tail_sum += d;
+                tail_cnt += 1;
+            }
+        }
+    }
+
+    let r_act_thresh = (0.06 * r_max_rms).max(0.015);
+    let mut st_diffs: Vec<f32> = Vec::with_capacity(8);
+    let mut ref_tonal: Vec<(usize, f32)> = Vec::with_capacity(8);
+    let mut cand_tonal: Vec<(usize, f32)> = Vec::with_capacity(8);
+    for t in 0..8 {
+        if r_frame_rms[t] > r_act_thresh && r_f_peak[t] > 0.0 {
+            ref_tonal.push((t, 12.0 * (r_f_peak[t] / 440.0).log2()));
+            if c_f_peak[t] > 0.0 {
+                st_diffs.push(12.0 * (r_f_peak[t] / c_f_peak[t]).log2());
+            }
+        }
+        if c_f_peak[t] > 0.0 {
+            cand_tonal.push((t, 12.0 * (c_f_peak[t] / 440.0).log2()));
+        }
+    }
+    let pitch_shift_st = if !st_diffs.is_empty() {
+        st_diffs.sort_by(|a, b| a.total_cmp(b));
+        st_diffs[st_diffs.len() / 2]
+    } else {
+        0.0
+    };
+    let pitch_slope_err_st = if ref_tonal.len() >= 2 && cand_tonal.len() >= 2 {
+        let trend = |pts: &[(usize, f32)]| -> f32 {
+            let n_p = pts.len();
+            let k = (n_p / 2).max(1);
+            let early = pts[..k].iter().map(|&(_, s)| s).sum::<f32>() / (k as f32);
+            let late_slice = &pts[n_p - k..];
+            let late = late_slice.iter().map(|&(_, s)| s).sum::<f32>() / (late_slice.len() as f32);
+            late - early
+        };
+        trend(&ref_tonal) - trend(&cand_tonal)
+    } else {
+        0.0
+    };
+
+    // Contiguous Blue Island (SF2 >> SID deficit) detection
+    let mut deficit = [[0.0f32; FINE_SPEC_BINS]; 8];
+    let mut best_box = 0.0f32;
+    let mut seed_t = 0usize;
+    let mut seed_b = 18usize;
+    for t in 0..8 {
+        for bi in 0..FINE_SPEC_BINS {
+            if r_db[t][bi] > -42.0 && diff[t][bi] < -3.0 {
+                deficit[t][bi] = -diff[t][bi];
+            }
+        }
+    }
+    for t in 0..8 {
+        for bi in 0..FINE_SPEC_BINS {
+            if deficit[t][bi] <= 0.0 {
+                continue;
+            }
+            let mut box_sum = 0.0f32;
+            let t1 = (t + 1).min(7);
+            let b0 = bi.saturating_sub(1);
+            let b1 = (bi + 1).min(FINE_SPEC_BINS - 1);
+            for tt in t..=t1 {
+                for bb in b0..=b1 {
+                    box_sum += deficit[tt][bb];
+                }
+            }
+            if box_sum > best_box {
+                best_box = box_sum;
+                seed_t = t;
+                seed_b = bi;
+            }
+        }
+    }
+
+    let blue_island = if best_box > 0.0 {
+        let min_cell = (0.35 * deficit[seed_t][seed_b]).max(3.5);
+        let mut vis = [[false; FINE_SPEC_BINS]; 8];
+        let mut q = VecDeque::new();
+        vis[seed_t][seed_b] = true;
+        q.push_back((seed_t, seed_b));
+        let mut w_sum = 0.0f64;
+        let mut logf_sum = 0.0f64;
+        let mut max_def = 0.0f32;
+        let mut min_t = seed_t;
+        let mut max_t = seed_t;
+        while let Some((ct, cb)) = q.pop_front() {
+            let w = deficit[ct][cb];
+            if w > max_def {
+                max_def = w;
+            }
+            w_sum += w as f64;
+            logf_sum += (w as f64) * (f_mids[cb] as f64).ln();
+            if ct < min_t {
+                min_t = ct;
+            }
+            if ct > max_t {
+                max_t = ct;
+            }
+            let nbrs = [
+                (ct.wrapping_sub(1), cb, ct > 0),
+                (ct + 1, cb, ct + 1 < 8),
+                (ct, cb.wrapping_sub(1), cb > 0),
+                (ct, cb + 1, cb + 1 < FINE_SPEC_BINS),
+            ];
+            for (nt, nb, ok) in nbrs {
+                if ok && !vis[nt][nb] && deficit[nt][nb] >= min_cell {
+                    vis[nt][nb] = true;
+                    q.push_back((nt, nb));
+                }
+            }
+        }
+        let f_hz = if w_sum > 0.0 {
+            (logf_sum / w_sum).exp().clamp(40.0, 12000.0) as f32
+        } else {
+            f_mids[seed_b]
+        };
+        BlueIsland {
+            f_hz,
+            t_start_frac: (min_t as f32) / 8.0,
+            t_end_frac: ((max_t + 1) as f32) / 8.0,
+            deficit_db: max_def,
+        }
+    } else {
+        neutral.blue_island
+    };
+
+    DiffSpecCompass {
+        pitch_shift_st,
+        pitch_slope_err_st,
+        hf_bias_db: if hf_cnt > 0 { hf_sum / hf_cnt as f32 } else { 0.0 },
+        lf_bias_db: if lf_cnt > 0 { lf_sum / lf_cnt as f32 } else { 0.0 },
+        early_bias_db: if early_cnt > 0 { early_sum / early_cnt as f32 } else { 0.0 },
+        tail_bias_db: if tail_cnt > 0 { tail_sum / tail_cnt as f32 } else { 0.0 },
+        blue_island,
+    }
 }
 
 fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 24], f32, f32) {
@@ -367,6 +821,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             erb_trans: [0.0; 24],
             erb_body: [0.0; 24],
             erb_tail: [0.0; 24],
+            fine_spec_db: [0.0; FINE_SPEC_BINS],
             env_curve: [0.0; 20],
             far_tail_curve: None,
             centroid_trans: 1000.0,
@@ -483,11 +938,43 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
     let (am_chatter, hf_band_chatter) = compute_chatter_metrics(&w_norm, sr);
     let (f0_curve, centroid_curve) = compute_trajectory_curves(&w_norm, sr);
 
+    let fine_max_n = ((0.35 * sr as f64).round() as usize).min(n);
+    let fine_fft = 4096usize;
+    let mut fine_pow_sum = [0.0f32; FINE_SPEC_BINS];
+    let fine_step = ((fine_max_n.saturating_sub(fine_fft)) / 3).max(fine_fft / 2).max(1);
+    let mut s0_f = 0usize;
+    let mut f_cnt = 0usize;
+    while s0_f < fine_max_n && f_cnt < 4 {
+        let s1_f = (s0_f + fine_fft).min(fine_max_n);
+        if s1_f > s0_f + 32 {
+            let (p_bins, _) = extract_log48_frame_pow_and_peak(&w_norm[s0_f..s1_f], sr, fine_fft);
+            for bi in 0..FINE_SPEC_BINS {
+                fine_pow_sum[bi] += p_bins[bi];
+            }
+            f_cnt += 1;
+        }
+        s0_f += fine_step;
+    }
+    let mut fine_spec_db = [0.0f32; FINE_SPEC_BINS];
+    let mut fine_max_db = f32::NEG_INFINITY;
+    let inv_fc = 1.0 / (f_cnt.max(1) as f32);
+    for bi in 0..FINE_SPEC_BINS {
+        let db = 10.0 * (fine_pow_sum[bi] * inv_fc + 1e-10).log10();
+        fine_spec_db[bi] = db;
+        if db > fine_max_db {
+            fine_max_db = db;
+        }
+    }
+    for bi in 0..FINE_SPEC_BINS {
+        fine_spec_db[bi] = (fine_spec_db[bi] - fine_max_db).clamp(-48.0, 0.0);
+    }
+
     DrumAudioFeatures {
         peak,
         erb_trans,
         erb_body,
         erb_tail,
+        fine_spec_db,
         env_curve,
         far_tail_curve,
         centroid_trans,
@@ -673,6 +1160,13 @@ pub fn compute_drum_patch_loss(
         .map(|(&a, &b)| (a - b).abs())
         .sum::<f32>()
         / (24.0 * 16.0);
+    let d_fine = ref_feat
+        .fine_spec_db
+        .iter()
+        .zip(cand_feat.fine_spec_db.iter())
+        .map(|(&a, &b)| (a - b).abs())
+        .sum::<f32>()
+        / ((FINE_SPEC_BINS as f32) * 16.0);
 
     let d_env_punch = (0..5)
         .map(|i| (ref_feat.env_curve[i] - cand_feat.env_curve[i]).abs())
@@ -812,6 +1306,7 @@ pub fn compute_drum_patch_loss(
     1.25 * d_trans
         + 1.35 * d_body
         + 0.55 * d_tail
+        + 0.55 * d_fine
         + 2.60 * d_env_punch
         + 1.00 * d_env_tail
         + 2.20 * d_env_far
@@ -2411,7 +2906,393 @@ fn optimize_drum_patch_internal(
         sanitize_drum_genome(&mut cur_g, eff_pitch, ms);
     }
 
+    // Stage 6 (v2.3): Error-Driven 2D Difference-Spectrogram Compass Polish
+    compass_guided_polish_drum(
+        ref_wav,
+        &mut cur_g,
+        &mut cur_f,
+        &mut cur_loss,
+        eff_pitch,
+        ms,
+        gate_long,
+        gate_short,
+        n_target,
+        &ref_feat,
+        &renderer,
+        use_par,
+    );
+
     (cur_g, cur_f, init_loss, cur_loss)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compass_guided_polish_drum(
+    ref_wav: &[f32],
+    cur_g: &mut SidGenome,
+    cur_f: &mut FilterSpec,
+    cur_loss: &mut f32,
+    eff_pitch: i32,
+    ms: i32,
+    gate_long: f64,
+    gate_short: f64,
+    n_target: usize,
+    ref_feat: &DrumAudioFeatures,
+    renderer: &FastGt2SidRenderer,
+    use_par: bool,
+) {
+    let c_note = (eff_pitch - 12).clamp(0, 95);
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let p_spd = |base: i32| ((base as f64 / ms_scale).round() as i32).clamp(2, 240) as u8;
+    let d_hold = ((4.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+    let (gt_hr, _) = compute_physical_gatetimers(ms);
+    let cut_floor: i32 = if renderer.is_6581 { 0x34 } else { 0x0C };
+    let mut any_improved = false;
+
+    for _iter in 0..3 {
+        let f_opt = (cur_f.filt_enabled != 0).then_some(cur_f as &FilterSpec);
+        let cand_wav = render_drum_wav_for_gate(cur_g, f_opt, eff_pitch, gate_long, n_target, renderer);
+        let compass = compute_drum_diff_compass(ref_wav, &cand_wav, renderer.sr);
+
+        let mut cands: Vec<(SidGenome, FilterSpec)> = Vec::with_capacity(64);
+        let mut push_pair = |mut g: SidGenome, mut f: FilterSpec| {
+            sanitize_drum_genome(&mut g, eff_pitch, ms);
+            sanitize_drum_filter(&mut f);
+            cands.push((g, f));
+        };
+
+        // 1. Narrowband pitch dipole correction (|pitch_shift_st| >= 0.6)
+        if compass.pitch_shift_st.abs() >= 0.6 {
+            let base_shift = (compass.pitch_shift_st.round() as i32).clamp(-24, 24);
+            for d in [base_shift - 1, base_shift, base_shift + 1] {
+                if d == 0 {
+                    continue;
+                }
+                let mut tg = *cur_g;
+                let mut changed = false;
+                let wn = (tg.wt_len as usize).min(8);
+                for i in 0..wn {
+                    let wb = tg.wt_wave[i];
+                    let nb = tg.wt_note[i];
+                    if (0x10..0xF0).contains(&wb) && (wb & 0xF0) != 0x80 && nb != 0x80 {
+                        let abs_n = if nb > 0x80 {
+                            (nb & 0x7F) as i32
+                        } else {
+                            c_note + nb as i32
+                        };
+                        tg.wt_note[i] = 0x80 | ((abs_n + d).clamp(6, 95) as u8);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    push_pair(tg, *cur_f);
+                    if cur_f.filt_enabled != 0 && cur_f.filt_env_ticks == 0 {
+                        let mut sf = *cur_f;
+                        sf.filt_cutoff = ((sf.filt_cutoff as i32) + d * 3).clamp(cut_floor, 0xF4) as u8;
+                        push_pair(tg, sf);
+                    }
+                }
+            }
+            if genome_uses_mod(cur_g) {
+                for &extra in &[-1.0f32, 0.0, 1.0] {
+                    let st = compass.pitch_shift_st + extra;
+                    if st.abs() >= 0.3 {
+                        let mut tg = *cur_g;
+                        tg.ring_mod_ratio =
+                            (tg.ring_mod_ratio * 2.0f32.powf(st / 12.0)).clamp(0.35, 6.0);
+                        push_pair(tg, *cur_f);
+                    }
+                }
+            }
+        }
+
+        // 2. Pitch slope / slide direction steering (|pitch_slope_err_st| >= 0.8)
+        if compass.pitch_slope_err_st.abs() >= 0.8 {
+            let want_up = compass.pitch_slope_err_st > 0.0;
+            let tgt_cmd: u8 = if want_up { 0xF1 } else { 0xF2 };
+            let opp_cmd: u8 = if want_up { 0xF2 } else { 0xF1 };
+            let wn = (cur_g.wt_len as usize).min(8);
+            let has_slide = (0..wn).any(|i| cur_g.wt_wave[i] == 0xF1 || cur_g.wt_wave[i] == 0xF2);
+
+            if has_slide {
+                for &base_spd in &[0x18i32, 0x38, 0x70] {
+                    let spd = p_spd(base_spd);
+                    let mut tg = *cur_g;
+                    for i in 0..wn {
+                        if tg.wt_wave[i] == opp_cmd || tg.wt_wave[i] == tgt_cmd {
+                            tg.wt_wave[i] = tgt_cmd;
+                            if tg.wt_note[i] > 0 {
+                                tg.wt_note[i] = spd;
+                            }
+                        }
+                    }
+                    push_pair(tg, *cur_f);
+
+                    // Also try centered base note when flipping slide direction
+                    let comp_shift = (-compass.pitch_slope_err_st * 0.45).round() as i32;
+                    if comp_shift != 0 {
+                        let mut tg2 = tg;
+                        for i in 0..wn {
+                            let wb = tg2.wt_wave[i];
+                            let nb = tg2.wt_note[i];
+                            if (0x10..0xF0).contains(&wb) && (wb & 0xF0) != 0x80 && nb != 0x80 {
+                                let abs_n = if nb > 0x80 {
+                                    (nb & 0x7F) as i32
+                                } else {
+                                    c_note + nb as i32
+                                };
+                                tg2.wt_note[i] = 0x80 | ((abs_n + comp_shift).clamp(6, 95) as u8);
+                            }
+                        }
+                        push_pair(tg2, *cur_f);
+                    }
+                }
+            }
+            if let Some(t_idx) = (0..wn)
+                .find(|&i| (0x10..0xF0).contains(&cur_g.wt_wave[i]) && (cur_g.wt_wave[i] & 0xF0) != 0x80)
+            {
+                let w0 = cur_g.wt_wave[t_idx];
+                let n0_raw = cur_g.wt_note[t_idx];
+                let n0_abs = if n0_raw == 0x80 {
+                    c_note
+                } else if n0_raw > 0x80 {
+                    (n0_raw & 0x7F) as i32
+                } else {
+                    c_note + n0_raw as i32
+                };
+                for &base_spd in &[0x14i32, 0x30, 0x60] {
+                    let spd = p_spd(base_spd);
+                    for &off in &[0i32, if want_up { -3 } else { 3 }] {
+                        let nb = 0x80 | ((n0_abs + off).clamp(6, 95) as u8);
+                        push_pair(
+                            make_drum_genome(
+                                &[(w0, nb), (tgt_cmd, spd)],
+                                cur_g.pt_init,
+                                -1,
+                                cur_g.ad,
+                                cur_g.sr,
+                                gt_hr,
+                                cur_g.ring_mod_ratio,
+                                eff_pitch,
+                                ms,
+                            ),
+                            *cur_f,
+                        );
+                        push_pair(
+                            make_drum_genome(
+                                &[(w0, nb), (tgt_cmd, spd), (d_hold, 0x80), (tgt_cmd, 0x00)],
+                                cur_g.pt_init,
+                                -1,
+                                cur_g.ad,
+                                cur_g.sr,
+                                gt_hr,
+                                cur_g.ring_mod_ratio,
+                                eff_pitch,
+                                ms,
+                            ),
+                            *cur_f,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Spectral HF (> 2 kHz) and LF (< 300 Hz) bias filter steering
+        if compass.hf_bias_db > 3.5 {
+            if cur_f.filt_enabled != 0 && (cur_f.filt_mode & 0x10) != 0 {
+                for &delta in &[-16i32, -32, -52] {
+                    let mut tf = *cur_f;
+                    if tf.filt_env_ticks > 0 {
+                        tf.filt_env_start =
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    } else {
+                        tf.filt_cutoff =
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    }
+                    push_pair(*cur_g, tf);
+                }
+            } else {
+                for &cut in &[0x38u8, 0x58, 0x80] {
+                    for &res in &[1u8, 5] {
+                        push_pair(
+                            *cur_g,
+                            FilterSpec {
+                                filt_enabled: 1,
+                                filt_mode: 0x90,
+                                filt_cutoff: cut,
+                                filt_res: res,
+                                filt_voice_mask: 0x07,
+                                ..FilterSpec::default()
+                            },
+                        );
+                    }
+                }
+            }
+            if (0x10..0xF0).contains(&cur_g.wt_wave[0]) && (cur_g.wt_wave[0] & 0xF0) != 0x80 {
+                let mut tg = *cur_g;
+                tg.wt_wave[0] = (tg.wt_wave[0] & 0x0F) | 0x10;
+                push_pair(tg, *cur_f);
+            }
+        } else if compass.hf_bias_db < -3.5 {
+            if cur_f.filt_enabled != 0 {
+                for &delta in &[16i32, 32, 56] {
+                    let mut tf = *cur_f;
+                    if tf.filt_env_ticks > 0 {
+                        tf.filt_env_start =
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    } else {
+                        tf.filt_cutoff =
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    }
+                    push_pair(*cur_g, tf);
+                }
+                push_pair(*cur_g, FilterSpec::default());
+            }
+            if (0x10..0xF0).contains(&cur_g.wt_wave[0]) && (cur_g.wt_wave[0] & 0xF0) != 0x80 {
+                for &w_hi in &[0x50u8, 0x20u8] {
+                    let mut tg = *cur_g;
+                    tg.wt_wave[0] = (tg.wt_wave[0] & 0x0F) | w_hi;
+                    push_pair(tg, *cur_f);
+                }
+            }
+        }
+
+        if compass.lf_bias_db > 3.5 {
+            if cur_f.filt_enabled != 0 && (cur_f.filt_mode & 0x60) != 0 {
+                for &delta in &[16i32, 32] {
+                    let mut tf = *cur_f;
+                    if tf.filt_env_ticks > 0 {
+                        tf.filt_env_start =
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    } else {
+                        tf.filt_cutoff =
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                    }
+                    push_pair(*cur_g, tf);
+                }
+            } else {
+                for &cut in &[0x28u8, 0x44, 0x64] {
+                    push_pair(
+                        *cur_g,
+                        FilterSpec {
+                            filt_enabled: 1,
+                            filt_mode: 0xC0,
+                            filt_cutoff: cut,
+                            filt_res: 2,
+                            filt_voice_mask: 0x07,
+                            ..FilterSpec::default()
+                        },
+                    );
+                }
+            }
+        }
+
+        // 4. Temporal early / tail envelope bias steering
+        let a_cur = (cur_g.ad >> 4) as i32;
+        let d_cur = (cur_g.ad & 0x0F) as i32;
+        let s_cur = ((cur_g.sr >> 4) & 0x0F) as i32;
+        let r_cur = (cur_g.sr & 0x0F) as i32;
+        if compass.early_bias_db > 4.0 {
+            for &da in &[1i32, 2, 3] {
+                let mut tg = *cur_g;
+                tg.ad = (((a_cur + da).clamp(0, 8) as u8) << 4) | (d_cur as u8);
+                push_pair(tg, *cur_f);
+            }
+            for &dd in &[-1i32, -2] {
+                let mut tg = *cur_g;
+                tg.ad = ((a_cur as u8) << 4) | ((d_cur + dd).clamp(0, 15) as u8);
+                push_pair(tg, *cur_f);
+            }
+        } else if compass.early_bias_db < -4.0 && a_cur > 0 {
+            for a_new in [0i32, (a_cur - 1).max(0), (a_cur - 2).max(0)] {
+                let mut tg = *cur_g;
+                tg.ad = ((a_new as u8) << 4) | (d_cur as u8);
+                push_pair(tg, *cur_f);
+            }
+        }
+        if compass.tail_bias_db > 4.0 {
+            for s_new in [0i32, (s_cur - 3).max(0)] {
+                for &dr in &[0i32, -1, -2] {
+                    let mut tg = *cur_g;
+                    tg.sr = ((s_new as u8) << 4) | ((r_cur + dr).clamp(0, 15) as u8);
+                    push_pair(tg, *cur_f);
+                }
+            }
+            for &dd in &[-1i32, -2] {
+                let mut tg = *cur_g;
+                tg.ad = ((a_cur as u8) << 4) | ((d_cur + dd).clamp(0, 15) as u8);
+                push_pair(tg, *cur_f);
+            }
+        } else if compass.tail_bias_db < -4.0 {
+            for &dd in &[1i32, 2] {
+                let mut tg = *cur_g;
+                tg.ad = ((a_cur as u8) << 4) | ((d_cur + dd).clamp(0, 15) as u8);
+                push_pair(tg, *cur_f);
+            }
+            for &dr in &[1i32, 2] {
+                let mut tg = *cur_g;
+                tg.sr = ((s_cur as u8) << 4) | ((r_cur + dr).clamp(0, 15) as u8);
+                push_pair(tg, *cur_f);
+            }
+        }
+
+        if cands.is_empty() {
+            break;
+        }
+        let eval_pair = |&(ref tg, ref tf): &(SidGenome, FilterSpec)| {
+            let tf_opt = (tf.filt_enabled != 0).then_some(tf);
+            eval_drum_dual_gate(
+                tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer,
+            )
+        };
+        let losses: Vec<f32> = if use_par {
+            cands.par_iter().map(eval_pair).collect()
+        } else {
+            cands.iter().map(eval_pair).collect()
+        };
+        let mut iter_best = *cur_loss;
+        let mut best_pair: Option<(SidGenome, FilterSpec)> = None;
+        for (lv, pair) in losses.into_iter().zip(cands.into_iter()) {
+            if lv < iter_best - 1e-4 {
+                iter_best = lv;
+                best_pair = Some(pair);
+            }
+        }
+        if let Some((bg, bf)) = best_pair {
+            *cur_g = bg;
+            *cur_f = bf;
+            *cur_loss = iter_best;
+            any_improved = true;
+        } else {
+            break;
+        }
+    }
+
+    if any_improved {
+        polish_drum_filtered_pair(
+            cur_g,
+            cur_f,
+            cur_loss,
+            eff_pitch,
+            ms,
+            gate_long,
+            gate_short,
+            n_target,
+            ref_feat,
+            renderer,
+            use_par,
+            true,
+        );
+        if cur_f.filt_enabled != 0 {
+            let dry_check = eval_drum_dual_gate(
+                cur_g, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer,
+            );
+            if *cur_loss > dry_check - 0.02 {
+                *cur_f = FilterSpec::default();
+                *cur_loss = dry_check;
+            }
+        }
+        sanitize_drum_genome(cur_g, eff_pitch, ms);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3096,6 +3977,89 @@ pub fn optimize_drum_cross_sid_2v(
         }
     }
 
+    // Seed Group D (v2.3): Targeted Blue-Island Layer 2 synthesis from 2D DiffSpecCompass
+    let compass_l1 = compute_drum_diff_compass(ref_wav, &y1_long, sr);
+    let bi = &compass_l1.blue_island;
+    if bi.deficit_db > 3.0 {
+        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+        let bi_note = hz_to_gt2_wt_note(bi.f_hz);
+        let bi_raw = (bi_note & 0x7F) as i32;
+        let bi_cut = hz_to_gt2_cutoff_byte(bi.f_hz, is_6581);
+        let bi_filters = vec![
+            FilterSpec::default(),
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xA0,
+                filt_cutoff: bi_cut,
+                filt_res: 5,
+                filt_voice_mask: 0x07,
+                ..Default::default()
+            },
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xA0,
+                filt_cutoff: bi_cut,
+                filt_res: 9,
+                filt_voice_mask: 0x07,
+                ..Default::default()
+            },
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0x90,
+                filt_cutoff: ((bi_cut as i32) + 12).clamp(cut_floor as i32, 0xF4) as u8,
+                filt_res: 4,
+                filt_voice_mask: 0x07,
+                ..Default::default()
+            },
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xC0,
+                filt_cutoff: ((bi_cut as i32) - 12).clamp(cut_floor as i32, 0xF4) as u8,
+                filt_res: 3,
+                filt_voice_mask: 0x07,
+                ..Default::default()
+            },
+        ];
+
+        let mut bi_adsrs: Vec<(u8, u8)> = if bi.t_start_frac < 0.15 {
+            vec![(0x03, 0x04), (0x06, 0x06), (0x09, 0x08)]
+        } else {
+            vec![(0x07, 0x07), (0x38, 0x08), (0x59, 0x09), (0x79, 0x48)]
+        };
+        let span_sec = ((bi.t_end_frac - bi.t_start_frac).max(0.10) as f64) * dur_sec;
+        if span_sec > 0.35 {
+            bi_adsrs.push((0x0A, 0x4A));
+        }
+
+        for &off in &[-1i32, 0, 1] {
+            let nb = 0x80 | ((bi_raw + off).clamp(6, 95) as u8);
+            for &(w_b, rm_b) in &[
+                (0x11u8, 1.498f32),
+                (0x41, 1.498),
+                (0x21, 1.498),
+                (0x15, 1.414),
+                (0x57, 1.587),
+            ] {
+                for &(ad_v, sr_v) in &bi_adsrs {
+                    add_g2_group(
+                        make_drum_genome(&[(w_b, nb)], 0x0500, -1, ad_v, sr_v, gt_hr, rm_b, eff_pitch, ms),
+                        bi_filters.clone(),
+                    );
+                }
+            }
+        }
+        if bi.f_hz > 1400.0 {
+            for &n_noise in &[0xD2u8, 0xD8, 0xDF] {
+                for &(ad_v, sr_v) in &bi_adsrs {
+                    add_g2_group(
+                        make_drum_genome(&[(0x81, n_noise)], 0x0400, -1, ad_v, sr_v, gt_hr, 1.498, eff_pitch, ms),
+                        bi_filters.clone(),
+                    );
+                }
+            }
+        }
+    }
+
     // Screen all Layer 2 (g2, f2, vol2) combinations in parallel (dry y2 rendered once per g2)
     let eval_g2_group = |&(ref g2, ref f_list): &(SidGenome, Vec<FilterSpec>)| {
         let (dry_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_ex(
@@ -3635,6 +4599,105 @@ mod tests {
             "should discover soft attack or opening filter envelope for swelling arc (ad=0x{:02X}, step={})",
             best_g.ad,
             best_f.filt_env_step
+        );
+    }
+
+    #[test]
+    fn test_v23_diff_spec_compass_steering_and_blue_island() {
+        let sr = 48000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // 1. 2-semitone dipole detection: ref at 0xBC vs cand at 0xBA
+        let mut g_ref = SidGenome::default();
+        g_ref.role_ch = 2;
+        g_ref.ad = 0x0A;
+        g_ref.sr = 0x08;
+        g_ref.firstwave = 0x09;
+        g_ref.wt_len = 1;
+        g_ref.wt_wave[0] = 0x11;
+        g_ref.wt_note[0] = 0xBC;
+
+        let mut g_lo = g_ref;
+        g_lo.wt_note[0] = 0xBA;
+
+        let (w_ref, _) = renderer.synthesize_genome_with_len_ex(
+            &g_ref, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let (w_lo, _) = renderer.synthesize_genome_with_len_ex(
+            &g_lo, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let f_ref = compute_drum_audio_features(&w_ref, sr);
+        let f_lo = compute_drum_audio_features(&w_lo, sr);
+        let loss_dipole = compute_drum_patch_loss(&f_ref, &f_lo, Some(&g_lo));
+        assert!(loss_dipole > 0.2, "48-bin fine spec must expose 2-semitone dipole ({loss_dipole})");
+
+        let comp_dip = compute_drum_diff_compass(&w_ref, &w_lo, sr);
+        assert!(
+            (comp_dip.pitch_shift_st - 2.0).abs() < 0.7,
+            "compass must detect +2 st shift, got {}",
+            comp_dip.pitch_shift_st
+        );
+
+        // 2. Pitch slope polarity error: ref glides up (0xF1) vs cand glides down (0xF2)
+        let mut g_up = g_ref;
+        g_up.wt_len = 2;
+        g_up.wt_wave[0] = 0x11;
+        g_up.wt_note[0] = 0xB2;
+        g_up.wt_wave[1] = 0xF1;
+        g_up.wt_note[1] = 0x70;
+        let mut g_dn = g_up;
+        g_dn.wt_wave[1] = 0xF2;
+        let (w_up, _) = renderer.synthesize_genome_with_len_ex(
+            &g_up, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let (w_dn, _) = renderer.synthesize_genome_with_len_ex(
+            &g_dn, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let comp_slp = compute_drum_diff_compass(&w_up, &w_dn, sr);
+        assert!(
+            comp_slp.pitch_slope_err_st > 1.5,
+            "compass must detect opposing slope polarity ({})",
+            comp_slp.pitch_slope_err_st
+        );
+
+        // 3. Blue island localization: synthetic ref = 180 Hz + mid/late 2200 Hz partial vs 180 Hz only
+        let n = (0.50 * sr as f64) as usize;
+        let mut s_ref = vec![0.0f32; n];
+        let mut s_cand = vec![0.0f32; n];
+        for i in 0..n {
+            let t = (i as f32) / (sr as f32);
+            let env_lo = (-t * 7.0).exp();
+            let lo = (2.0 * PI * 180.0 * t).sin() * env_lo;
+            let env_hi = ((t - 0.12).max(0.0) * 18.0).min(1.0) * (-(t - 0.12).max(0.0) * 6.0).exp();
+            let hi = 0.65 * (2.0 * PI * 2200.0 * t).sin() * env_hi;
+            s_cand[i] = lo;
+            s_ref[i] = lo + hi;
+        }
+        let comp_bi = compute_drum_diff_compass(&s_ref, &s_cand, sr);
+        assert!(
+            comp_bi.blue_island.deficit_db > 10.0,
+            "must detect strong blue island deficit ({})",
+            comp_bi.blue_island.deficit_db
+        );
+        assert!(
+            (comp_bi.blue_island.f_hz / 2200.0).log2().abs() < 0.25,
+            "blue island freq should localize near 2200 Hz, got {} Hz",
+            comp_bi.blue_island.f_hz
+        );
+        assert!(
+            comp_bi.blue_island.t_start_frac >= 0.12,
+            "late partial blue island should report t_start_frac >= 0.12, got {}",
+            comp_bi.blue_island.t_start_frac
+        );
+
+        // 4. Cutoff & GT2 note conversion helpers
+        let n_440 = hz_to_gt2_wt_note(440.0);
+        assert_eq!(n_440, 0x80 | 57);
+        let c_2200 = hz_to_gt2_cutoff_byte(2200.0, false);
+        let rt_hz = gt2_cutoff_byte_to_hz(c_2200 as f64, false);
+        assert!(
+            (rt_hz / 2200.0 - 1.0).abs() < 0.08,
+            "hz_to_gt2_cutoff_byte roundtrip off: 2200 vs {rt_hz}"
         );
     }
 }
