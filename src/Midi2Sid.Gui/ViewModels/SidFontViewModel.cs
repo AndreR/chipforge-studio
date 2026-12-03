@@ -648,7 +648,21 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         EnsureTierCardsInitialized();
         string primaryChip = string.IsNullOrWhiteSpace(entryItem.Pack.Manifest.PrimaryChip) ? "8580" : entryItem.Pack.Manifest.PrimaryChip;
-        var storedByKind = cell.Tiers.ToDictionary(t => t.Kind, StringComparer.OrdinalIgnoreCase);
+        var storedByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tier in cell.Tiers)
+        {
+            if (!storedByKind.TryGetValue(tier.Kind, out var existing))
+            {
+                storedByKind[tier.Kind] = tier;
+            }
+            else
+            {
+                bool tMatchesChip = tier.Chips.Any(c => string.Equals(c, primaryChip, StringComparison.OrdinalIgnoreCase));
+                bool eMatchesChip = existing.Chips.Any(c => string.Equals(c, primaryChip, StringComparison.OrdinalIgnoreCase));
+                if ((tMatchesChip && !eMatchesChip) || (tMatchesChip == eMatchesChip && tier.Loss < existing.Loss))
+                    storedByKind[tier.Kind] = tier;
+            }
+        }
 
         // Compute baseline (cheapest stored tier) for Δloss display
         float baselineLoss = cell.Tiers.Count > 0
