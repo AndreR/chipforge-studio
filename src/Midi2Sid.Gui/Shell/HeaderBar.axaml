@@ -194,9 +194,9 @@
           <PathIcon Data="{StaticResource IconSliders}" />
           <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedRight">
-              <StackPanel Spacing="10" Width="230" Margin="4">
+              <StackPanel Spacing="10" MinWidth="260" Margin="4">
                 <TextBlock Classes="section" Text="{l:T SectionAppearance}" />
-                <Grid ColumnDefinitions="80,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                <Grid ColumnDefinitions="72,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
                   <TextBlock Classes="label" Text="{l:T Theme}" />
                   <Border Grid.Column="1" Classes="segGroup">
                     <StackPanel Orientation="Horizontal">
