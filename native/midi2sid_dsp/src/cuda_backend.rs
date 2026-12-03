@@ -689,10 +689,57 @@ pub struct MicroBatchMeta {
     pub peak_norm: bool,
 }
 
+/// Mix specification for GPU Cross-SID layer screening and joint SA:
+/// mixes `fixed_wavs[fixed_idx]` + `(layer_vol/15.0) * d_layer_wavs[layer_job_idx]`.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossSidMixSpec {
+    pub layer_job_idx: usize,
+    pub fixed_idx: usize,
+    pub fixed_gain_sum: f32,
+    pub layer_vol: u8,
+    pub midi_pitch: i32,
+    pub gate_sec: Option<f64>,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct MixSpecGpu {
+    layer_idx: u32,
+    fixed_idx: u32,
+    layer_gain: f32,
+    inv_gain: f32,
+    fixed_peak: f32,
+}
+
 #[inline]
 pub fn default_samples_per_frame(sample_rate: u32) -> usize {
     let sr = sample_rate.max(8000);
     ((sr as f64 / PAL_FPS).round() as usize).max(16)
+}
+
+#[cfg(windows)]
+#[inline]
+fn warp_sort_key(job: &GpuNoteJob) -> u32 {
+    let mut has_noise = false;
+    let mut need_mod = false;
+    for &c in &job.frame_ctrl {
+        if (c & 0x80) != 0 {
+            has_noise = true;
+        }
+        if (c & 0x06) != 0 {
+            need_mod = true;
+        }
+    }
+    let wf0 = job.frame_ctrl.first().copied().unwrap_or(0) >> 4;
+    let ad0 = job.frame_ad.first().copied().unwrap_or(0) >> 4;
+    ((has_noise as u32) << 25)
+        | ((need_mod as u32) << 24)
+        | ((job.voice_is_filtered as u32) << 23)
+        | ((wf0 as u32) << 19)
+        | ((ad0 as u32) << 15)
+        | ((job.trim_test_f0 as u32) << 14)
+        | ((job.frame_ctrl.len() as u32) & 0x3FFF)
 }
 
 #[cfg(windows)]
@@ -1115,6 +1162,9 @@ mod win_backend {
         gate_sec: GpuBuffer,
         feat_scratch: GpuBuffer,
         out_feats: GpuBuffer,
+        mix_out: GpuBuffer,
+        mix_ep: GpuBuffer,
+        mix_specs: GpuBuffer,
     }
 
     impl DeviceScratch {
@@ -1140,6 +1190,9 @@ mod win_backend {
                 gate_sec: GpuBuffer::empty(),
                 feat_scratch: GpuBuffer::empty(),
                 out_feats: GpuBuffer::empty(),
+                mix_out: GpuBuffer::empty(),
+                mix_ep: GpuBuffer::empty(),
+                mix_specs: GpuBuffer::empty(),
             }
         }
 
@@ -1164,6 +1217,9 @@ mod win_backend {
             self.gate_sec.free(api);
             self.feat_scratch.free(api);
             self.out_feats.free(api);
+            self.mix_out.free(api);
+            self.mix_ep.free(api);
+            self.mix_specs.free(api);
         }
     }
 
@@ -1182,6 +1238,7 @@ mod win_backend {
         #[allow(dead_code)]
         fn_transpose_f32: Option<CUfunction>,
         fn_extract_features: Option<CUfunction>,
+        fn_mix_layers: Option<CUfunction>,
         d_tables_8580: CUdeviceptr,
         d_tables_6581: CUdeviceptr,
         mask_map: std::collections::HashMap<(u32, i32), usize>,
@@ -2283,6 +2340,7 @@ mod win_backend {
                 let fn_apply_filter_6581 = get_fn(b"resid_fp_apply_filter_6581\0");
                 let fn_transpose_f32 = get_fn(b"resid_fp_transpose_f32\0");
                 let fn_extract_features = get_fn(b"resid_fp_extract_features_batch\0");
+                let fn_mix_layers = get_fn(b"resid_fp_mix_layers_batch\0");
 
                 // Request 100% shared memory carveout (100 KB on SM 8.9) for resid_fp_extract_features_batch
                 // so 2 blocks x 40 KB = 80 KB fit concurrently per SM (2x occupancy: 16.7% -> 33.3%).
@@ -2367,6 +2425,7 @@ mod win_backend {
                         fn_apply_filter_6581,
                         fn_transpose_f32,
                         fn_extract_features,
+                        fn_mix_layers,
                         d_tables_8580,
                         d_tables_6581,
                         mask_map: std::collections::HashMap::new(),
@@ -2405,6 +2464,13 @@ mod win_backend {
             self.inner
                 .lock()
                 .map(|g| g.fn_extract_features.is_some())
+                .unwrap_or(false)
+        }
+
+        pub fn has_cross_sid_mix_gpu(&self) -> bool {
+            self.inner
+                .lock()
+                .map(|g| g.fn_extract_features.is_some() && g.fn_mix_layers.is_some())
                 .unwrap_or(false)
         }
 
@@ -2824,25 +2890,7 @@ mod win_backend {
                 let mut sorted = true;
                 let mut prev_k = 0u32;
                 for (i, job) in jobs.iter().enumerate() {
-                    let mut has_noise = false;
-                    let mut need_mod = false;
-                    for &c in &job.frame_ctrl {
-                        if (c & 0x80) != 0 {
-                            has_noise = true;
-                        }
-                        if (c & 0x06) != 0 {
-                            need_mod = true;
-                        }
-                    }
-                    let wf0 = job.frame_ctrl.first().copied().unwrap_or(0) >> 4;
-                    let ad0 = job.frame_ad.first().copied().unwrap_or(0) >> 4;
-                    let k = ((has_noise as u32) << 25)
-                        | ((need_mod as u32) << 24)
-                        | ((job.voice_is_filtered as u32) << 23)
-                        | ((wf0 as u32) << 19)
-                        | ((ad0 as u32) << 15)
-                        | ((job.trim_test_f0 as u32) << 14)
-                        | ((job.frame_ctrl.len() as u32) & 0x3FFF);
+                    let k = warp_sort_key(job);
                     if i > 0 && k < prev_k {
                         sorted = false;
                     }
@@ -3171,6 +3219,240 @@ mod win_backend {
                 sample_rate,
             )
         }
+
+        /// Renders `layer_jobs` in VRAM, mixes each requested `(layer_job_idx, fixed_idx, layer_vol)`
+        /// using `resid_fp_mix_layers_batch` (`mix_fixed_and_layer_vol` math), and runs Stage-2b
+        /// `resid_fp_extract_features_batch` in VRAM — 0 MB waveform D2H and 0 CPU FFTs.
+        #[allow(clippy::too_many_arguments)]
+        pub fn render_cross_sid_layer_mix_features_ex(
+            &self,
+            layer_jobs: &[GpuNoteJob],
+            fixed_wavs: &[&[f32]],
+            fixed_peaks: &[f32],
+            mixes: &[CrossSidMixSpec],
+            n_frames: usize,
+            samples_per_frame: usize,
+            n_out_samples: usize,
+            sample_rate: u32,
+            is_6581: bool,
+            aa_decimation: bool,
+            peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let n_layers = layer_jobs.len();
+            let n_mixes = mixes.len();
+            if n_mixes == 0 {
+                return Ok(Vec::new());
+            }
+            if n_layers == 0 || fixed_wavs.is_empty() || fixed_peaks.len() < fixed_wavs.len() || n_out_samples == 0 {
+                return Err("Invalid arguments for CUDA Cross-SID mix feature batch".to_string());
+            }
+            let fixed_len = fixed_wavs[0].len().min(n_out_samples);
+            for fw in fixed_wavs {
+                if fw.len().min(n_out_samples) != fixed_len {
+                    return Err("Inconsistent fixed_wav lengths for CUDA Cross-SID mix batch".to_string());
+                }
+            }
+            for sp in mixes {
+                if sp.layer_job_idx >= n_layers || sp.fixed_idx >= fixed_wavs.len() {
+                    return Err("CrossSidMixSpec index out of bounds".to_string());
+                }
+            }
+
+            // Warp-homogeneous sorting on layer_jobs so blockDim>=16 runs without warp divergence.
+            let (perm_opt, inv_perm): (Option<Vec<usize>>, Vec<usize>) =
+                if optimal_fused_block_dim(n_layers) >= 2 {
+                    let mut keys: Vec<(u32, usize)> = Vec::with_capacity(n_layers);
+                    let mut prev = 0u32;
+                    let mut sorted = true;
+                    for (i, j) in layer_jobs.iter().enumerate() {
+                        let k = warp_sort_key(j);
+                        if i > 0 && k < prev {
+                            sorted = false;
+                        }
+                        prev = k;
+                        keys.push((k, i));
+                    }
+                if sorted {
+                    (None, Vec::new())
+                } else {
+                    keys.sort_unstable_by_key(|&(k, _)| k);
+                    let mut perm = Vec::with_capacity(n_layers);
+                    let mut inv = vec![0usize; n_layers];
+                    for (sorted_pos, &(_, orig_i)) in keys.iter().enumerate() {
+                        perm.push(orig_i);
+                        inv[orig_i] = sorted_pos;
+                    }
+                    (Some(perm), inv)
+                }
+            } else {
+                (None, Vec::new())
+            };
+
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
+            let inner = &mut *guard;
+            let fn_mix = inner
+                .fn_mix_layers
+                .ok_or_else(|| "CUDA PTX lacks resid_fp_mix_layers_batch".to_string())?;
+            if inner.fn_extract_features.is_none() {
+                return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
+            }
+
+            let (d_layer_wavs, d_layer_eps) = inner.run_fused_to_device(
+                layer_jobs,
+                perm_opt.as_deref(),
+                n_frames,
+                samples_per_frame,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                peak_norm,
+            )?;
+
+            // Upload all fixed_sum slices (e.g. 3 x 69,934 floats = 840 KB) once into dev_scratch.dry.
+            let n_fixed = fixed_wavs.len();
+            let total_fixed = n_fixed
+                .checked_mul(fixed_len.max(1))
+                .ok_or_else(|| "CUDA Cross-SID fixed_wavs size overflow".to_string())?;
+            let d_fixed = inner
+                .dev_scratch
+                .dry
+                .ensure(&inner.api, total_fixed * std::mem::size_of::<f32>())?;
+            if fixed_len > 0 {
+                let dp = &mut inner.host_scratch.dry_pad;
+                dp.resize(total_fixed, 0.0);
+                for (fi, fw) in fixed_wavs.iter().enumerate() {
+                    let off = fi * fixed_len;
+                    dp[off..off + fixed_len].copy_from_slice(&fw[..fixed_len]);
+                }
+                unsafe {
+                    inner.api.check(
+                        "cuMemcpyHtoD_v2(fixed_wavs)",
+                        (inner.api.cu_memcpy_htod)(
+                            d_fixed,
+                            dp.as_ptr() as *const c_void,
+                            total_fixed * std::mem::size_of::<f32>(),
+                        ),
+                    )?;
+                }
+            }
+
+            const MAX_MIX_CHUNK: usize = 2048;
+            let max_chunk_len = n_mixes.min(MAX_MIX_CHUNK);
+            let mix_samples_bytes = max_chunk_len
+                .checked_mul(n_out_samples)
+                .and_then(|v| v.checked_mul(std::mem::size_of::<f32>()))
+                .ok_or_else(|| "CUDA Cross-SID mix_out size overflow".to_string())?;
+            let d_mix_out = inner.dev_scratch.mix_out.ensure(&inner.api, mix_samples_bytes)?;
+            let d_mix_ep = inner
+                .dev_scratch
+                .mix_ep
+                .ensure(&inner.api, max_chunk_len * std::mem::size_of::<f32>())?;
+            let d_mix_specs = inner
+                .dev_scratch
+                .mix_specs
+                .ensure(&inner.api, max_chunk_len * std::mem::size_of::<MixSpecGpu>())?;
+
+            let mut out_feats = Vec::with_capacity(n_mixes);
+            let mut h_specs: Vec<MixSpecGpu> = Vec::with_capacity(max_chunk_len);
+            let mut chunk_pitches: Vec<i32> = Vec::with_capacity(max_chunk_len);
+            let mut chunk_gates: Vec<Option<f64>> = Vec::with_capacity(max_chunk_len);
+
+            for chunk in mixes.chunks(MAX_MIX_CHUNK) {
+                let c_len = chunk.len();
+                h_specs.clear();
+                chunk_pitches.clear();
+                chunk_gates.clear();
+                for sp in chunk {
+                    let g_k = (sp.layer_vol.clamp(1, 15) as f32) / 15.0;
+                    let inv_gain = 1.0f32 / (sp.fixed_gain_sum + g_k).max(1e-6);
+                    let mapped_layer = if perm_opt.is_some() {
+                        inv_perm[sp.layer_job_idx] as u32
+                    } else {
+                        sp.layer_job_idx as u32
+                    };
+                    h_specs.push(MixSpecGpu {
+                        layer_idx: mapped_layer,
+                        fixed_idx: sp.fixed_idx as u32,
+                        layer_gain: g_k,
+                        inv_gain,
+                        fixed_peak: fixed_peaks[sp.fixed_idx],
+                    });
+                    chunk_pitches.push(sp.midi_pitch);
+                    chunk_gates.push(sp.gate_sec);
+                }
+
+                unsafe {
+                    let api = &inner.api;
+                    api.check(
+                        "cuMemcpyHtoD_v2(mix_specs)",
+                        (api.cu_memcpy_htod)(
+                            d_mix_specs,
+                            h_specs.as_ptr() as *const c_void,
+                            c_len * std::mem::size_of::<MixSpecGpu>(),
+                        ),
+                    )?;
+
+                    let mut arg_layer = d_layer_wavs;
+                    let mut arg_lep = d_layer_eps;
+                    let mut arg_fixed = d_fixed;
+                    let mut arg_specs = d_mix_specs;
+                    let mut arg_out = d_mix_out;
+                    let mut arg_oep = d_mix_ep;
+                    let mut arg_nmix = c_len as i32;
+                    let mut arg_nout = n_out_samples as i32;
+                    let mut arg_nfix = fixed_len as i32;
+                    let mut arg_fstride = fixed_len as i32;
+
+                    let mut params: [*mut c_void; 10] = [
+                        (&mut arg_layer) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_lep) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_fixed) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_specs) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_oep) as *mut CUdeviceptr as *mut c_void,
+                        (&mut arg_nmix) as *mut i32 as *mut c_void,
+                        (&mut arg_nout) as *mut i32 as *mut c_void,
+                        (&mut arg_nfix) as *mut i32 as *mut c_void,
+                        (&mut arg_fstride) as *mut i32 as *mut c_void,
+                    ];
+
+                    api.check(
+                        "cuLaunchKernel(resid_fp_mix_layers_batch)",
+                        (api.cu_launch_kernel)(
+                            fn_mix,
+                            c_len as u32,
+                            1,
+                            1,
+                            256,
+                            1,
+                            1,
+                            0,
+                            std::ptr::null_mut(),
+                            params.as_mut_ptr(),
+                            std::ptr::null_mut(),
+                        ),
+                    )?;
+                }
+
+                let chunk_feats = inner.extract_features_from_device(
+                    d_mix_out,
+                    d_mix_ep,
+                    0.0,
+                    &chunk_pitches,
+                    &chunk_gates,
+                    c_len,
+                    n_out_samples,
+                    sample_rate,
+                )?;
+                out_feats.extend(chunk_feats);
+            }
+
+            Ok(out_feats)
+        }
     }
 }
 
@@ -3330,6 +3612,28 @@ mod stub_backend {
 
         pub fn has_concurrent_callers(&self) -> bool {
             false
+        }
+
+        pub fn has_cross_sid_mix_gpu(&self) -> bool {
+            false
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn render_cross_sid_layer_mix_features_ex(
+            &self,
+            _layer_jobs: &[GpuNoteJob],
+            _fixed_wavs: &[&[f32]],
+            _fixed_peaks: &[f32],
+            _mixes: &[CrossSidMixSpec],
+            _n_frames: usize,
+            _samples_per_frame: usize,
+            _n_out_samples: usize,
+            _sample_rate: u32,
+            _is_6581: bool,
+            _aa_decimation: bool,
+            _peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
         }
 
         pub fn microbatch_stats(&self) -> (u64, u64) {

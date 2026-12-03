@@ -1697,3 +1697,58 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         }
     }
 }
+
+struct MixSpecGpu {
+    uint32_t layer_idx;
+    uint32_t fixed_idx;
+    float layer_gain;
+    float inv_gain;
+    float fixed_peak;
+};
+
+// Matches shared_opt::mix_fixed_and_layer_vol in VRAM so Cross-SID screening & joint SA
+// can evaluate many (layer, vol) combinations without D2H waveform copies or CPU FFTs.
+extern "C" __global__ void resid_fp_mix_layers_batch(
+    const float* __restrict__ layer_wavs,
+    const float* __restrict__ layer_eps,
+    const float* __restrict__ fixed_wavs,
+    const MixSpecGpu* __restrict__ specs,
+    float* __restrict__ out_mixed,
+    float* __restrict__ out_eps,
+    int n_mixes,
+    int n_out,
+    int n_fixed,
+    int fixed_stride
+) {
+    const int m = (int)blockIdx.x;
+    if (m >= n_mixes) return;
+    const int tid = (int)threadIdx.x;
+    const int bdim = (int)blockDim.x;
+
+    const MixSpecGpu sp = specs[m];
+    const float* __restrict__ layer_ptr = layer_wavs + (size_t)sp.layer_idx * (size_t)n_out;
+    const float* __restrict__ fixed_ptr = fixed_wavs + (size_t)sp.fixed_idx * (size_t)fixed_stride;
+    float* __restrict__ dst = out_mixed + (size_t)m * (size_t)n_out;
+
+    float local_peak = 0.0f;
+    for (int i = tid; i < n_out; i += bdim) {
+        const float fv = (i < n_fixed) ? __ldg(&fixed_ptr[i]) : 0.0f;
+        const float lv = __ldg(&layer_ptr[i]);
+        const float v = (fv + sp.layer_gain * lv) * sp.inv_gain;
+        dst[i] = v;
+        const float av = fabsf(v);
+        if (av > local_peak) local_peak = av;
+    }
+
+    __shared__ float s_red[64];
+    const float peak = block_reduce_max(local_peak, s_red, tid, bdim);
+    if (peak > 1.0f) {
+        const float inv_p = 1.0f / peak;
+        for (int i = tid; i < n_out; i += bdim) {
+            dst[i] *= inv_p;
+        }
+    }
+    if (tid == 0) {
+        out_eps[m] = fmaxf(sp.fixed_peak, layer_eps[sp.layer_idx]);
+    }
+}
