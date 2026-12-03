@@ -898,6 +898,14 @@ public sealed class SidFontTests : IDisposable
         SidFontArchive.Save(path, font);
         SidFontFile loaded = SidFontArchive.Load(path);
         Assert.Equal(12, loaded.Bank.Entries[0].Cells[0].TotalRestarts);
+
+        // 3. Drum pass budget parity with Restarts & MaxRestarts
+        Assert.Equal(1, SidFontBuilderService.ComputeDrumPassBudget(0, 0, 0));
+        Assert.Equal(4, SidFontBuilderService.ComputeDrumPassBudget(4, 0, 10));
+        Assert.Equal(4, SidFontBuilderService.ComputeDrumPassBudget(4, 10, 2));
+        Assert.Equal(2, SidFontBuilderService.ComputeDrumPassBudget(4, 10, 8));
+        Assert.Equal(0, SidFontBuilderService.ComputeDrumPassBudget(4, 10, 10));
+        Assert.Equal(0, SidFontBuilderService.ComputeDrumPassBudget(4, 10, 15));
     }
 
     [Fact]
