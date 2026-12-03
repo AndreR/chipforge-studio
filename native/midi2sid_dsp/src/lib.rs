@@ -48,6 +48,16 @@ pub extern "C" fn midi2sid_cuda_available() -> u8 {
 }
 
 #[no_mangle]
+pub extern "C" fn midi2sid_set_worker_slot(slot: i32) {
+    autotune::set_worker_slot(slot);
+}
+
+#[no_mangle]
+pub extern "C" fn midi2sid_get_worker_subprogress(slot: i32) -> u64 {
+    autotune::get_worker_subprogress(slot)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn midi2sid_audio_load_midi_preview(
     sf2_path: *const c_char,
     notes: *const MidiPreviewNote,

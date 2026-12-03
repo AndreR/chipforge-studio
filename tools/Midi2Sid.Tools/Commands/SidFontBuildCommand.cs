@@ -324,7 +324,7 @@ public static class SidFontBuildCommand
         else if (drumWork.Count > 0)
             _ = Sf2Probe.Render(sf2Path, [0], drumWork[0].Note, 0.14f, 0.32f, sampleRate, isPerc: true);
 
-        var tracker = new SidFontProgressTracker(totalRequested, workers);
+        var tracker = new SidFontProgressTracker(totalRequested, workers, subProgressReader: ReadWorkerSubProgress);
         if (skipped > 0)
             tracker.MarkSkipped(skipped);
 
@@ -385,7 +385,7 @@ public static class SidFontBuildCommand
                     var snap = tracker.GetSnapshot();
                     if (snap.ActiveWorkers.Count > 0)
                     {
-                        string summary = string.Join(" ", snap.ActiveWorkers.Select(w => $"W{w.WorkerId}={w.ItemLabel}:{w.Stage}"));
+                        string summary = string.Join(" ", snap.ActiveWorkers.Select(FormatActiveWorker));
                         Console.WriteLine($"Active({snap.ActiveWorkers.Count}): {summary}");
                     }
                     swConsole.Restart();
@@ -415,6 +415,7 @@ public static class SidFontBuildCommand
                     string label = $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]";
                     try
                     {
+                        NativeDsp.midi2sid_set_worker_slot(workerId);
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
                         float totalSec = item.GateSec + 0.25f;
                         var samples = new NativeNoteSample[item.Pitches.Length];
@@ -712,6 +713,7 @@ public static class SidFontBuildCommand
                     }
                     finally
                     {
+                        NativeDsp.midi2sid_set_worker_slot(-1);
                         ReturnWorkerSlot(workerId);
                     }
                 });
@@ -734,6 +736,7 @@ public static class SidFontBuildCommand
                         string label = $"PERC{item.Note:D2}";
                         try
                         {
+                            NativeDsp.midi2sid_set_worker_slot(workerId);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
                             float[] wav = Sf2Probe.Render(sf2Path, [0], item.Note, 0.14f, 0.32f, sampleRate, isPerc: true);
                             SidFontVisualRecord visualRec = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
@@ -811,6 +814,7 @@ public static class SidFontBuildCommand
                         }
                         finally
                         {
+                            NativeDsp.midi2sid_set_worker_slot(-1);
                             ReturnWorkerSlot(workerId);
                         }
                     });
@@ -940,6 +944,62 @@ public static class SidFontBuildCommand
             : (byte)0,
         _ => throw new ArgumentException($"Invalid --intra-threads '{mode}'. Expected auto|0|1."),
     };
+
+    private static SidFontWorkerSubProgress? ReadWorkerSubProgress(int workerId)
+    {
+        ulong packed = NativeDsp.midi2sid_get_worker_subprogress(workerId);
+        if (packed == 0)
+            return null;
+
+        int subStageId = (int)(packed >> 56);
+        string? subStage = subStageId switch
+        {
+            1 => "CoarseSweep",
+            2 => "FunnelS1",
+            3 => "FunnelS2",
+            4 => "FunnelS3",
+            5 => "LocalPolish",
+            6 => "CoordPolish",
+            7 => "FilterGrid",
+            8 => "RingMod",
+            9 => "Cross2v",
+            10 => "Cross3v",
+            _ => null,
+        };
+        if (subStage is null)
+            return null;
+
+        int subPct = (int)((packed >> 32) & 0xFF);
+        int funnelActive = (int)((packed >> 40) & 0xFF);
+        int funnelTotal = (int)((packed >> 48) & 0xFF);
+        float bestLoss = BitConverter.UInt32BitsToSingle((uint)(packed & 0xFFFF_FFFFu));
+        return new SidFontWorkerSubProgress(
+            subStage,
+            subPct,
+            funnelActive,
+            funnelTotal,
+            float.IsFinite(bestLoss) ? bestLoss : null);
+    }
+
+    private static string FormatActiveWorker(SidFontWorkerStatus w)
+    {
+        string baseLabel = $"W{w.WorkerId}={w.ItemLabel}:{w.Stage}";
+        if (string.IsNullOrEmpty(w.SubStage))
+            return baseLabel;
+
+        string detail = w.SubStage;
+        if (w.FunnelTotal is > 1 && w.FunnelActive is > 0 && w.SubStage.StartsWith("Funnel", StringComparison.Ordinal))
+        {
+            detail = w.FunnelActive == w.FunnelTotal
+                ? $"F{w.FunnelTotal}"
+                : $"F{w.FunnelTotal}->{w.FunnelActive}";
+        }
+        string pctPart = w.SubPercent.HasValue ? $" {w.SubPercent.Value}%" : "";
+        string lossPart = w.CurrentLoss is { } loss && float.IsFinite(loss)
+            ? string.Create(CultureInfo.InvariantCulture, $" {loss:F3}")
+            : "";
+        return $"{baseLabel}({detail}{pctPart}{lossPart})";
+    }
 
     private static void PrintCompletedLine(SidFontProgressSnapshot snap, string label, float bestLoss, string tiers)
     {

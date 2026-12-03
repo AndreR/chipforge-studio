@@ -132,8 +132,17 @@ public static class SidFontArchive
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
-        var ordered = candidates
+        // 1. Keep at most one tier per Kind: lowest loss first, tie-breaking by lower WtRows/Voices.
+        var bestByKind = candidates
             .Select(c => new TierCandidate(c, GetCost(c), BuildLayerSignature(c)))
+            .GroupBy(c => c.Tier.Kind ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g
+                .OrderBy(c => c.Tier.Loss)
+                .ThenBy(c => c.Cost.WtRows)
+                .ThenBy(c => c.Cost.Voices)
+                .First());
+
+        var ordered = bestByKind
             .OrderBy(c => c.Cost.ChipCount)
             .ThenBy(c => c.Cost.Voices)
             .ThenBy(c => c.Cost.NeedsFilter)
@@ -142,7 +151,7 @@ public static class SidFontArchive
             .ThenBy(c => c.Tier.Loss)
             .ToList();
 
-        // 1. Deduplicate identical (genome, filter, detune, vol, chip) signatures, keeping cheapest.
+        // 2. Deduplicate identical (genome, filter, detune, vol, chip) signatures across distinct kinds, keeping cheapest.
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
         var unique = new List<TierCandidate>(ordered.Count);
         foreach (var item in ordered)

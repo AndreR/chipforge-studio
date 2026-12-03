@@ -315,6 +315,71 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public void ParetoPruneTiers_CollapsesDuplicateKindsKeepingLowestLossTier()
+    {
+        var gCheap = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var gRich = MakeSampleGenome(ad: 0x08, sr: 0x84, ptInit: 0x0400, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x41, wtNote1: 0x0C);
+        var fOn = MakeSampleFilter(mode: Gt2Constants.FilterLp, cutoff: 0x60, res: 4, mask: 0x01);
+
+        var lCheap = SidFontLayer.FromNative(in gCheap, default, "8580");
+        var lRich = SidFontLayer.FromNative(in gRich, default, "8580");
+        var lRichFilt = SidFontLayer.FromNative(in gRich, in fOn, "8580");
+
+        var candidates = new List<SidFontTier>
+        {
+            // Old dry_1v (2 WT rows, loss 0.480) vs improved dry_1v (6 WT rows, loss 0.420)
+            // Neither Pareto-dominates the other cleanly; per-Kind dedup must keep ONLY the better 0.420 tier.
+            new()
+            {
+                Kind = SidFontTierKinds.Dry1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = false,
+                Loss = 0.480f,
+                TableCost = new SidFontTableCost { WtRows = 2 },
+                Layers = [lCheap],
+            },
+            new()
+            {
+                Kind = SidFontTierKinds.Dry1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = false,
+                Loss = 0.420f,
+                TableCost = new SidFontTableCost { WtRows = 6 },
+                Layers = [lRich],
+            },
+            // Same for filtered_1v: duplicate kinds with distinct WtRows -> keep only lower loss (0.210)
+            new()
+            {
+                Kind = SidFontTierKinds.Filtered1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = true,
+                Loss = 0.250f,
+                TableCost = new SidFontTableCost { WtRows = 4, FtRows = 2 },
+                Layers = [SidFontLayer.FromNative(in gCheap, in fOn, "8580")],
+            },
+            new()
+            {
+                Kind = SidFontTierKinds.Filtered1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = true,
+                Loss = 0.210f,
+                TableCost = new SidFontTableCost { WtRows = 6, FtRows = 2 },
+                Layers = [lRichFilt],
+            },
+        };
+
+        List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates, minGain: 0.010f);
+        Assert.Equal(2, pruned.Count);
+        Assert.Equal([SidFontTierKinds.Dry1v, SidFontTierKinds.Filtered1v], pruned.Select(t => t.Kind).ToArray());
+        Assert.Equal(0.420f, pruned[0].Loss, 3);
+        Assert.Equal(0.210f, pruned[1].Loss, 3);
+    }
+
+    [Fact]
     public async Task SidFontStack_ParallelOverlayUserLockAndMixAndMatch_Works()
     {
         var gBase = MakeSampleGenome(ad: 0x08, sr: 0xA0, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);

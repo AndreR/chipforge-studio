@@ -19,12 +19,23 @@ public enum SidFontBuildStage
     Skipped,
 }
 
+public readonly record struct SidFontWorkerSubProgress(
+    string SubStage,
+    int SubPercent,
+    int FunnelActive,
+    int FunnelTotal,
+    float? BestLoss);
+
 public sealed record SidFontWorkerStatus(
     int WorkerId,
     string ItemLabel,
     SidFontBuildStage Stage,
     float? CurrentLoss,
-    double StageElapsedSec);
+    double StageElapsedSec,
+    string? SubStage = null,
+    int? SubPercent = null,
+    int? FunnelActive = null,
+    int? FunnelTotal = null);
 
 public sealed record SidFontProgressSnapshot(
     int CompletedItems,
@@ -45,6 +56,7 @@ public sealed class SidFontProgressTracker
     private readonly Lock _lock = new();
     private readonly int _totalItems;
     private readonly IProgress<SidFontProgressSnapshot>? _sink;
+    private readonly Func<int, SidFontWorkerSubProgress?>? _subProgressReader;
     private readonly long _startTimestamp;
     private readonly Dictionary<int, WorkerState> _workers;
 
@@ -56,10 +68,12 @@ public sealed class SidFontProgressTracker
     public SidFontProgressTracker(
         int totalItems,
         int workerCount,
-        IProgress<SidFontProgressSnapshot>? sink = null)
+        IProgress<SidFontProgressSnapshot>? sink = null,
+        Func<int, SidFontWorkerSubProgress?>? subProgressReader = null)
     {
         _totalItems = Math.Max(0, totalItems);
         _sink = sink;
+        _subProgressReader = subProgressReader;
         _startTimestamp = Stopwatch.GetTimestamp();
         int cap = Math.Max(1, workerCount);
         _workers = new Dictionary<int, WorkerState>(cap);
@@ -165,12 +179,18 @@ public sealed class SidFontProgressTracker
                 continue;
 
             double stageSec = Math.Max(0.0, Stopwatch.GetElapsedTime(w.StageStartTimestamp, now).TotalSeconds);
+            SidFontWorkerSubProgress? sub = _subProgressReader?.Invoke(w.WorkerId);
+            float? loss = sub is { BestLoss: { } sl } && float.IsFinite(sl) ? sl : w.CurrentLoss;
             active.Add(new SidFontWorkerStatus(
                 w.WorkerId,
                 w.ItemLabel,
                 w.Stage,
-                w.CurrentLoss,
-                Math.Round(stageSec, 2)));
+                loss,
+                Math.Round(stageSec, 2),
+                SubStage: sub?.SubStage,
+                SubPercent: sub?.SubPercent,
+                FunnelActive: sub is { FunnelActive: > 0 } ? sub.Value.FunnelActive : null,
+                FunnelTotal: sub is { FunnelTotal: > 0 } ? sub.Value.FunnelTotal : null));
         }
 
         return new SidFontProgressSnapshot(

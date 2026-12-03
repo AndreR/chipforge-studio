@@ -10,8 +10,74 @@ use crate::sid_model::{
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const SUBSTAGE_IDLE: u8 = 0;
+pub const SUBSTAGE_COARSE_SWEEP: u8 = 1;
+pub const SUBSTAGE_FUNNEL_S1: u8 = 2;
+pub const SUBSTAGE_FUNNEL_S2: u8 = 3;
+pub const SUBSTAGE_FUNNEL_S3: u8 = 4;
+pub const SUBSTAGE_LOCAL_POLISH: u8 = 5;
+pub const SUBSTAGE_COORD_POLISH: u8 = 6;
+pub const SUBSTAGE_FILTER_GRID: u8 = 7;
+pub const SUBSTAGE_RINGMOD: u8 = 8;
+pub const SUBSTAGE_CROSS_2V: u8 = 9;
+pub const SUBSTAGE_CROSS_3V: u8 = 10;
+
+const MAX_WORKER_SUBPROGRESS_SLOTS: usize = 64;
+static WORKER_SUBPROGRESS: [AtomicU64; MAX_WORKER_SUBPROGRESS_SLOTS] =
+    [const { AtomicU64::new(0) }; MAX_WORKER_SUBPROGRESS_SLOTS];
+
+thread_local! {
+    static CURRENT_WORKER_SLOT: Cell<i32> = const { Cell::new(-1) };
+}
+
+#[inline]
+pub fn set_worker_slot(slot: i32) {
+    CURRENT_WORKER_SLOT.with(|c| {
+        let prev = c.get();
+        if prev >= 0 && (prev as usize) < MAX_WORKER_SUBPROGRESS_SLOTS && prev != slot {
+            WORKER_SUBPROGRESS[prev as usize].store(0, Ordering::Relaxed);
+        }
+        if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+            WORKER_SUBPROGRESS[slot as usize].store(0, Ordering::Relaxed);
+            c.set(slot);
+        } else {
+            c.set(-1);
+        }
+    });
+}
+
+#[inline]
+pub fn get_worker_subprogress(slot: i32) -> u64 {
+    if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+        WORKER_SUBPROGRESS[slot as usize].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+#[inline]
+pub(crate) fn report_subprogress(
+    sub_stage: u8,
+    sub_pct: u8,
+    active_restarts: u8,
+    total_restarts: u8,
+    best_loss: f32,
+) {
+    let slot = CURRENT_WORKER_SLOT.with(|c| c.get());
+    if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+        let packed = (best_loss.to_bits() as u64)
+            | (((sub_pct.min(100)) as u64) << 32)
+            | ((active_restarts as u64) << 40)
+            | ((total_restarts as u64) << 48)
+            | ((sub_stage as u64) << 56);
+        WORKER_SUBPROGRESS[slot as usize].store(packed, Ordering::Relaxed);
+    }
+}
 
 /// Returns `true` when Rayon has >1 thread available; when `RAYON_NUM_THREADS=1`,
 /// external caller threads run work inline to avoid serializing onto 1 global pool thread.
@@ -2276,6 +2342,25 @@ fn run_sa_restarts_lockstep_cuda(
         if n_active == 0 {
             break;
         }
+        let sub_stage = if !funnel_enabled || stage2_pruned {
+            SUBSTAGE_FUNNEL_S3
+        } else if stage1_pruned {
+            SUBSTAGE_FUNNEL_S2
+        } else {
+            SUBSTAGE_FUNNEL_S1
+        };
+        let sub_pct = ((step_i * 100) / steps_per_restart.max(1)).min(99) as u8;
+        let cur_best_l = states
+            .iter()
+            .map(|s| s.restart_best_loss)
+            .fold(f32::INFINITY, f32::min);
+        report_subprogress(
+            sub_stage,
+            sub_pct,
+            n_active.min(255) as u8,
+            n_r.min(255) as u8,
+            cur_best_l,
+        );
         let (cands_per_r, step_advance) =
             cuda_sa_batch_params(n_active, pop, samples.len(), plateau_patience);
 
@@ -2474,6 +2559,13 @@ pub fn optimize_instrument_sa_top_k(
 
     let mut global_best_genome = *seed_genome;
     let mut global_best_loss = init_loss;
+    report_subprogress(
+        SUBSTAGE_COARSE_SWEEP,
+        0,
+        (opts.restarts).max(1),
+        (opts.restarts).max(1),
+        global_best_loss,
+    );
 
     let mut sweep_candidates = generate_coarse_sweep_candidates_ex(seed_genome, multispeed, opts);
     let base_sweep_len = sweep_candidates.len();
@@ -2748,6 +2840,8 @@ pub fn optimize_instrument_sa_top_k(
     let mut no_improve_polish = 0usize;
     let mut polish_step = 0usize;
     while polish_step < polish_budget {
+        let pol_pct = ((polish_step * 100) / polish_budget.max(1)).min(99) as u8;
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, pol_pct, 1, 1, global_best_loss);
         let (cand_genome, loss) = if eff_polish_pop <= 1 {
             let cand = mutate_genome_ex(&global_best_genome, &mut polish_rng, 0.20, multispeed, opts);
             let ck = genome_cache_key(&cand, voices_mode, multispeed);
@@ -3069,6 +3163,7 @@ fn coordinate_descent_polish(
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
     let mut best = init_genome;
     let mut best_loss = init_loss;
+    report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
 
     let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
         if cands.is_empty() {
@@ -3359,6 +3454,7 @@ pub fn focused_48k_coord_polish(
     eval_cache.insert(genome_cache_key(&init_genome, voices_mode, multispeed), init_loss);
     let mut best = init_genome;
     let mut best_loss = init_loss;
+    report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
 
     let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
         if cands.is_empty() {
@@ -3521,6 +3617,7 @@ pub fn eval_filter_grid_ex(
 
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     let use_par = should_use_rayon(max_inner_threads);
+    report_subprogress(SUBSTAGE_FILTER_GRID, 0, 1, 1, f32::INFINITY);
 
     // For smaller / single-genome filter grids (< cuda_batch_threshold()), skip CPU dry pre-rendering
     // and evaluate fused Stage 2b note features directly via the cross-worker micro-batcher.
@@ -4051,6 +4148,7 @@ fn eval_multi_genome_filter_grid_ex(
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     let total_pairs = n_b.saturating_mul(n_f);
     let total_note_jobs = total_pairs.saturating_mul(n_s);
+    report_subprogress(SUBSTAGE_FILTER_GRID, 15, 1, 1, f32::INFINITY);
 
     if total_note_jobs >= crate::cuda_backend::cuda_batch_threshold() {
         if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
@@ -5253,6 +5351,13 @@ pub fn refine_instrument_variants_ex(
         })
         .collect();
     ranked_rm.sort_by(|a, b| a.0.total_cmp(&b.0));
+    report_subprogress(
+        SUBSTAGE_RINGMOD,
+        35,
+        1,
+        1,
+        ranked_rm.first().map(|r| r.0).unwrap_or(best_1v_loss),
+    );
 
     let mut rm_refined_cands: Vec<(SidGenome, FilterSpec)> = Vec::new();
     let opt_filt = if best_lp_ff.filt_enabled != 0 {
@@ -8660,6 +8765,10 @@ fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
 
     let mut step = 0usize;
     while step < n_steps {
+        let j_stage = if K == 2 { SUBSTAGE_CROSS_2V } else { SUBSTAGE_CROSS_3V };
+        let j_pct = ((step * 100) / n_steps.max(1)).min(99) as u8;
+        let j_best = states.iter().map(|s| s.best_loss).fold(f32::INFINITY, f32::min);
+        report_subprogress(j_stage, j_pct, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
         let frac = (step as f32) / denom;
         let temp = t_start * (t_end / t_start).powf(frac);
 
@@ -9554,6 +9663,7 @@ pub fn refine_cross_sid_variants_ex(
     lib_2v.extend(blue_2v_seeds.iter().cloned());
 
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) ---
+    report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, base_1v_loss);
     let (_loss_a, g2_2v_a, f2_2v_a, d2_2v_a, v2_2v_a) =
         screen_and_polish_cross_sid_layer(
             &lib_2v,
@@ -9777,6 +9887,7 @@ pub fn refine_cross_sid_variants_ex(
     }
 
     // --- Stage C: Multi-Seed Layer 3 Screening + Compass Blue-Island Targeting + Joint 3-Chip SA ---
+    report_subprogress(SUBSTAGE_CROSS_3V, 5, 1, 1, loss_2v.min(base_1v_loss));
     let feats_2v_post = render_mix_feats(&final_2v, samples, renderer, aa_decim);
     let compass_2v = compute_tonal_diff_compass(ref_feats, &feats_2v_post, renderer.is_6581);
     let blue_3v_seeds = build_blue_island_layer_seeds(&compass_2v, &g1_2v, multispeed);
