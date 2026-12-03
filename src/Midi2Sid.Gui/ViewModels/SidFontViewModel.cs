@@ -799,7 +799,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 ? ""
                 : (effective is not null ? $"→ nutzt {effective.Kind} (geprunt)" : "nicht verfügbar");
             card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
-            card.DeltaLossText = isStored && dLoss > 0.0005f ? $"−{dLoss:F3}" : (isStored ? "Basis" : "");
+            card.DeltaLossText = isStored && dLoss > 0.0005f
+                ? (baselineLoss > 0.001f ? $"−{dLoss:F3} (−{dLoss / baselineLoss * 100f:F0} % vs. Basis)" : $"−{dLoss:F3} vs. Basis")
+                : (isStored ? "Basis (1V-Referenz)" : "");
             string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f ? $" · {tDb:+0.0;-0.0;0.0} dB" : "";
             card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
             card.LayerSummary = effective is not null
