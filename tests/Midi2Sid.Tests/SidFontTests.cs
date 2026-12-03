@@ -1442,6 +1442,318 @@ public sealed class SidFontTests : IDisposable
         Assert.InRange(maxAbs, 0.02f, 1.0001f);
     }
 
+    [Fact]
+    public void SidFontAutotuneHook_FeatureClassificationAndMultiSidLayering_Work()
+    {
+        // 1. Classification helpers
+        Assert.Equal("low", SidFontAutotuneHook.ClassifyRegister(40));
+        Assert.Equal("mid", SidFontAutotuneHook.ClassifyRegister(60));
+        Assert.Equal("high", SidFontAutotuneHook.ClassifyRegister(76));
+
+        Assert.Equal("short", SidFontAutotuneHook.ClassifyDuration(0.18));
+        Assert.Equal("long", SidFontAutotuneHook.ClassifyDuration(0.90));
+        Assert.Equal("sustained", SidFontAutotuneHook.ClassifyDuration(2.20));
+
+        Assert.Equal("soft", SidFontAutotuneHook.ClassifyVelocity(48, 0.40));
+        Assert.Equal("mid", SidFontAutotuneHook.ClassifyVelocity(96, 0.80));
+        Assert.Equal("hard", SidFontAutotuneHook.ClassifyVelocity(127, 1.00));
+
+        // 2. Build a pack containing 1V, CrossSid2v, CrossSid3v Piano + GM Drum 36
+        var gBase = MakeSampleGenome(0x1B, 0xA6, 0x0580, 0x41, 0x00, 0x00, 0x00);
+        gBase.WtLen = 1;
+        var gLayer2 = MakeSampleGenome(0x2C, 0x95, 0x0640, 0x21, 0x00, 0x00, 0x00);
+        gLayer2.WtLen = 1;
+        var gLayer3 = MakeSampleGenome(0x3D, 0x84, 0x0720, 0x41, 0x00, 0x00, 0x00);
+        gLayer3.WtLen = 1;
+        var fFilt = MakeSampleFilter(0x90, 0x58, 3, 0x07);
+        var fDry = new NativeFilterSpec();
+
+        var layer1v = SidFontLayer.FromNative(in gBase, in fFilt, "8580");
+        var layer2v0 = SidFontLayer.FromNative(in gBase, in fFilt, "8580", 0f, 15);
+        var layer2v1 = SidFontLayer.FromNative(in gLayer2, in fDry, "8580", 7f, 12);
+        var layer3v2 = SidFontLayer.FromNative(in gLayer3, in fFilt, "8580", -6f, 11);
+
+        var pianoCell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "long",
+            VelocityBand = "mid",
+            Articulation = "retrigger",
+            LoudnessDb = -2.5f,
+            Tiers =
+            [
+                new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Filtered1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    NeedsFilter = true,
+                    Loss = 0.25f,
+                    LoudnessDb = -2.5f,
+                    TableCost = layer1v.ComputeTableCost(),
+                    Layers = [layer1v],
+                },
+                new SidFontTier
+                {
+                    Kind = SidFontTierKinds.CrossSid2v,
+                    Voices = 2,
+                    Chips = ["8580", "8580"],
+                    NeedsFilter = true,
+                    Loss = 0.18f,
+                    LoudnessDb = -2.5f,
+                    TableCost = layer2v0.ComputeTableCost(),
+                    Layers = [layer2v0, layer2v1],
+                },
+                new SidFontTier
+                {
+                    Kind = SidFontTierKinds.CrossSid3v,
+                    Voices = 3,
+                    Chips = ["8580", "8580", "8580"],
+                    NeedsFilter = true,
+                    Loss = 0.12f,
+                    LoudnessDb = -2.5f,
+                    TableCost = layer2v0.ComputeTableCost(),
+                    Layers = [layer2v0, layer2v1, layer3v2],
+                },
+            ],
+        };
+
+        var gDrum = MakeSampleGenome(0x06, 0x31, 0x0400, 0x81, 0xB8, 0x11, 0x00);
+        var drumLayer = SidFontLayer.FromNative(in gDrum, in fDry, "8580");
+
+        var pack = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                FormatVersion = 1,
+                Id = "test_multi",
+                Name = "Test Multi",
+                Multispeed = 1,
+                PrimaryChip = "8580",
+            },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Test Piano",
+                        Category = SidFontCategories.ForGmProgram(0),
+                        GmProgram = 0,
+                        Cells = [pianoCell],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "perc:36",
+                        Name = "Test Kick",
+                        Category = SidFontCategories.Drums,
+                        GmPercNote = 36,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.20f,
+                                        Layers = [drumLayer],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var stack = new SidFontStack([pack]);
+        var hook = new SidFontAutotuneHook(stack);
+
+        List<QuantizedEvent> BuildEvents() =>
+        [
+            new QuantizedEvent
+            {
+                Id = 0, R0 = 0, R1 = 10, Pitch = 60, Vel = 96, Dyn = 0.80,
+                Prog = 0, Progs = [0], Trk = 0,
+            },
+            new QuantizedEvent
+            {
+                Id = 1, R0 = 0, R1 = 2, Pitch = 36, Vel = 100, Dyn = 0.85,
+                Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani],
+                IsDrum = true, RawDrumNote = 36, Trk = 9,
+            },
+        ];
+
+        // 1-SID picks Filtered1v (NOT CrossSid2v), plus Perc 36
+        var res1 = ChannelAllocator.AllocateChannels(
+            BuildEvents(), totalRows: 16, autotune: true, secPerRow: 0.08,
+            sidModel: "8580", numSids: 1, autotuneHook: hook, layering: true);
+        Assert.Contains(res1.Instruments, i => i.Ad == 0x1B && i.IsAutotunedMelodic && i.ExtraLayers is null);
+        Assert.Contains(res1.Instruments, i => i.Ad == 0x06 && i.IsAutotunedPerc);
+
+        // 3-SID picks CrossSid3v and places layers across all 3 physical SID chips (ch 0..2, 3..5, 6..8)
+        var res3 = ChannelAllocator.AllocateChannels(
+            BuildEvents(), totalRows: 16, autotune: true, secPerRow: 0.08,
+            sidModel: "8580", numSids: 3, autotuneHook: hook, layering: true);
+        Assert.Contains(res3.Instruments, i => i.Ad == 0x1B && i.ExtraLayers is { Count: 2 });
+        bool chip0HasPiano = res3.ChRows[0..3].Any(col => col[0].Inst > 0 && res3.Instruments[col[0].Inst - 1].Ad is 0x1B or 0x2C or 0x3D);
+        bool chip1HasPiano = res3.ChRows[3..6].Any(col => col[0].Inst > 0 && res3.Instruments[col[0].Inst - 1].Ad is 0x1B or 0x2C or 0x3D);
+        bool chip2HasPiano = res3.ChRows[6..9].Any(col => col[0].Inst > 0 && res3.Instruments[col[0].Inst - 1].Ad is 0x1B or 0x2C or 0x3D);
+        Assert.True(chip0HasPiano && chip1HasPiano && chip2HasPiano, "Expected Cross-SID 3V tier to span all 3 SID chips");
+    }
+
+    [Fact]
+    public void ConversionPipeline_WithSidFontPath_ConvertsPianoMidiToSng()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"sidfont_conv_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var gPiano = MakeSampleGenome(0x1A, 0xB5, 0x0580, 0x41, 0x00, 0x00, 0x00);
+            gPiano.WtLen = 1;
+            var gSub = MakeSampleGenome(0x2B, 0xA4, 0x0660, 0x21, 0x00, 0x00, 0x00);
+            gSub.WtLen = 1;
+            var fDry = new NativeFilterSpec();
+            var l0 = SidFontLayer.FromNative(in gPiano, in fDry, "8580", 0f, 15);
+            var l1 = SidFontLayer.FromNative(in gSub, in fDry, "8580", 5f, 12);
+
+            var sfFile = new SidFontFile
+            {
+                Manifest = new SidFontManifest
+                {
+                    FormatVersion = 1,
+                    Id = "conv_smoke",
+                    Name = "Conv Smoke",
+                    Multispeed = 1,
+                    PrimaryChip = "8580",
+                },
+                Bank = new SidFontBank
+                {
+                    Entries =
+                    [
+                        new SidFontEntry
+                        {
+                            Id = "gm:000",
+                            Name = "SmokePiano",
+                            Category = SidFontCategories.ForGmProgram(0),
+                            GmProgram = 0,
+                            Cells =
+                            [
+                                new SidFontCell
+                                {
+                                    Register = "mid",
+                                    Duration = "long",
+                                    VelocityBand = "mid",
+                                    Articulation = "retrigger",
+                                    LoudnessDb = -4.2f,
+                                    Tiers =
+                                    [
+                                        new SidFontTier
+                                        {
+                                            Kind = SidFontTierKinds.CrossSid2v,
+                                            Voices = 2,
+                                            Chips = ["8580", "8580"],
+                                            Loss = 0.22f,
+                                            LoudnessDb = -4.2f,
+                                            Layers = [l0, l1],
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            };
+
+            string sfPath = Path.Combine(tmpDir, "piano_pack.sidfont");
+            SidFontArchive.Save(sfPath, sfFile);
+
+            // Verify LoadFromPathSpec with semicolon stacking works too
+            SidFontStack? loadedStack = SidFontStack.LoadFromPathSpec(sfPath);
+            Assert.NotNull(loadedStack);
+            Assert.Single(loadedStack!.Packs);
+
+            string midPath = Path.Combine(tmpDir, "piano.mid");
+            string sngPath = Path.Combine(tmpDir, "piano.sng");
+            WriteMinimalPianoMidi(midPath);
+
+            var logs = new List<string>();
+            ConversionResult res = new ConversionPipeline().Convert(
+                new ConversionOptions
+                {
+                    MidiPath = midPath,
+                    SngPath = sngPath,
+                    SidFontPath = sfPath,
+                    NumSids = 2,
+                    SidModel = SidChipModel.Mos8580,
+                    Accompany = AccompanimentMode.Off,
+                },
+                log: logs.Add);
+
+            Assert.True(File.Exists(res.SngPath));
+            var parsedSng = SngReader.ReadFile(res.SngPath);
+            Assert.Equal(2, parsedSng.NumSids);
+            Assert.Contains(parsedSng.Instruments, ins => ins.Ad == 0x1A && ins.Sr == 0xB5 && ins.Name.Contains("SmokePiano", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(parsedSng.Instruments, ins => ins.Ad == 0x2B && ins.Name.Contains("SmokePiano", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(logs, l => l.Contains("[SidFont] Resolved", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir))
+                Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    private static void WriteMinimalPianoMidi(string path)
+    {
+        // Standard SMF Format 0, 1 track, division 480, 120 BPM, Program 0 + 4 quarter notes (C4, E4, G4, C5)
+        var trk = new List<byte>();
+        static void WriteVarLen(List<byte> dst, int val)
+        {
+            uint v = (uint)val;
+            var bytes = new Stack<byte>();
+            bytes.Push((byte)(v & 0x7F));
+            while ((v >>= 7) > 0)
+                bytes.Push((byte)((v & 0x7F) | 0x80));
+            while (bytes.Count > 0)
+                dst.Add(bytes.Pop());
+        }
+
+        // Tempo 500000 us (120 BPM) at tick 0
+        trk.AddRange([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+        // Program Change ch 0 -> 0 (Acoustic Grand Piano)
+        trk.AddRange([0x00, 0xC0, 0x00]);
+        foreach (byte note in new byte[] { 60, 64, 67, 72 })
+        {
+            WriteVarLen(trk, 0);
+            trk.AddRange([0x90, note, 96]);
+            WriteVarLen(trk, 480);
+            trk.AddRange([0x80, note, 0]);
+        }
+        // End of track
+        trk.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+
+        using var fs = File.Create(path);
+        using var bw = new BinaryWriter(fs);
+        // Header MThd (6 bytes): format 0, 1 track, div 480
+        bw.Write("MThd"u8);
+        bw.Write([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]);
+        // Track MTrk
+        bw.Write("MTrk"u8);
+        int len = trk.Count;
+        bw.Write([(byte)((len >> 24) & 0xFF), (byte)((len >> 16) & 0xFF), (byte)((len >> 8) & 0xFF), (byte)(len & 0xFF)]);
+        bw.Write(trk.ToArray());
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);

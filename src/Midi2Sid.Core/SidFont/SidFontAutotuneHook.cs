@@ -1,0 +1,480 @@
+using Midi2Sid.Core.Autotune;
+
+namespace Midi2Sid.Core.SidFont;
+
+/// <summary>
+/// <see cref="IAutotuneHook"/> implementation that resolves GM melodic instruments and GM drum notes
+/// from a <see cref="SidFontStack"/> (honoring register, duration, velocity, articulation, explicit aliases,
+/// chip model/count, Cross-SID 2V/3V &amp; Same-Chip 2V layering, and LUFS loudness profiles), optionally
+/// falling back to live <see cref="RustAutotuneHook"/> for programs missing from the stack.
+/// </summary>
+public sealed class SidFontAutotuneHook : IAutotuneHook
+{
+    private const int MaxFineGrainedExportBudget = 36;
+
+    private readonly SidFontStack _stack;
+    private readonly IAutotuneHook? _fallbackHook;
+    private readonly Action<string>? _log;
+
+    public SidFontAutotuneHook(
+        SidFontStack stack,
+        IAutotuneHook? fallbackHook = null,
+        Action<string>? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+        _stack = stack;
+        _fallbackHook = fallbackHook;
+        _log = log;
+    }
+
+    public static string ClassifyRegister(int midiPitch) => midiPitch switch
+    {
+        < 52 => "low",
+        <= 69 => "mid",
+        _ => "high",
+    };
+
+    public static string ClassifyDuration(double gateSec) => gateSec switch
+    {
+        < 0.45 => "short",
+        < 1.65 => "long",
+        _ => "sustained",
+    };
+
+    public static string ClassifyVelocity(int vel, double dyn)
+    {
+        if (vel < 72 || dyn < 0.56)
+            return "soft";
+        if (vel >= 112 && dyn >= 0.88)
+            return "hard";
+        return "mid";
+    }
+
+    public static HashSet<int> DetectLegatoEventIds(IReadOnlyList<QuantizedEvent> events, double secPerRow)
+    {
+        var legatoIds = new HashSet<int>();
+        if (events.Count == 0)
+            return legatoIds;
+
+        foreach (var trkGroup in events.GroupBy(e => e.Trk))
+        {
+            var ordered = trkGroup.OrderBy(e => e.R0).ThenBy(e => e.Pitch).ToList();
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                QuantizedEvent ev = ordered[i];
+                if (ev.Legato)
+                {
+                    legatoIds.Add(ev.Id);
+                    continue;
+                }
+
+                if (i == 0)
+                    continue;
+
+                QuantizedEvent prev = ordered[i - 1];
+                double prevDurSec = Math.Max(1, prev.R1 - prev.R0) * secPerRow;
+                int deltaPitch = Math.Abs(ev.Pitch - prev.Pitch);
+                if (ev.R0 > prev.R0
+                    && Math.Abs(ev.R0 - prev.R1) <= 1
+                    && prevDurSec >= 0.12
+                    && deltaPitch is >= 1 and <= 12)
+                {
+                    legatoIds.Add(ev.Id);
+                }
+            }
+        }
+
+        return legatoIds;
+    }
+
+    public static (NativeSidGenome Genome, NativeFilterSpec Filter)? ResolveWarmStartSeed(
+        SidFontStack stack,
+        int prog,
+        string reg,
+        string dur,
+        string vel,
+        string art,
+        string[] availableChips,
+        bool filterAllowed)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+        SidFontResolvedCell? resolved = stack.ResolveGmProgram(prog, reg, dur, vel, art);
+        if (resolved is null)
+            return null;
+
+        SidFontTierSelection? sel = SidFontStack.SelectBestTier(
+            resolved.Cell,
+            availableVoices: 1,
+            availableChips: availableChips,
+            filterAllowed: filterAllowed,
+            maxWtRows: 16);
+        if (sel is null || sel.Tier.Layers.Count == 0)
+            return null;
+
+        SidFontLayer layer0 = sel.Tier.Layers[0];
+        NativeSidGenome g = layer0.ResolveGenome();
+        NativeFilterSpec f = layer0.ResolveFilter();
+        if (f.FiltEnabled != 0 && (f.FiltVoiceMask & 0x07) is 0 or 0x01)
+            f = f with { FiltVoiceMask = 0x07 };
+        return (g, f);
+    }
+
+    public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
+    {
+        if (request.ActiveCleanEvents.Count == 0 && request.PercEvents.Count == 0)
+            return new AutotuneResult();
+
+        int numSids = Math.Clamp(request.NumSids, 1, 3);
+        string[] chipModels = DualSid.ResolveSidModels(request.SidModel, numSids, request.SidModels);
+        bool filterAllowed = !string.Equals(request.FilterRouting, "off", StringComparison.OrdinalIgnoreCase);
+        int maxWtRows = request.MaxClustersOverride is <= 12 ? 4 : 16;
+        int availableVoices = !request.Layering
+            ? 1
+            : (numSids >= 3 ? 3 : 2);
+
+        int maxRow = request.ActiveCleanEvents.Count > 0 ? request.ActiveCleanEvents.Max(e => e.R1) : 1;
+        if (request.PercEvents.Count > 0)
+            maxRow = Math.Max(maxRow, request.PercEvents.Max(e => e.R1));
+        maxRow = Math.Max(1, maxRow);
+
+        int secSpan = Math.Max(request.BarRows * 4, 32);
+        var sections = new List<(int R0, int R1)>();
+        for (int r0 = 0; r0 < maxRow; r0 += secSpan)
+        {
+            int r1 = Math.Min(maxRow, r0 + secSpan);
+            sections.Add((r0, r1));
+            if (sections.Count >= 8 && r1 < maxRow)
+            {
+                sections[^1] = (sections[^1].R0, maxRow);
+                break;
+            }
+        }
+        if (sections.Count == 0)
+            sections.Add((0, maxRow));
+
+        int ResolveSectionId(int row)
+        {
+            for (int si = 0; si < sections.Count; si++)
+            {
+                if (row >= sections[si].R0 && row < sections[si].R1)
+                    return si;
+            }
+            return Math.Max(0, sections.Count - 1);
+        }
+
+        var instruments = request.Instruments;
+        var tables = request.Tables;
+        var emitter = new TableEmitter(tables);
+        var lufsProfiles = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
+        var instMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>();
+        var eventInstMap = new Dictionary<int, int>();
+        var percInstMap = new Dictionary<int, int>();
+        var matchedEventIds = new HashSet<int>();
+        var matchedPercNotes = new HashSet<int>();
+        var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier), int>();
+        var tierKindsUsed = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool canMeasureNativeLufs = NativeDsp.IsAvailable();
+
+        int? ExportResolvedTier(SidFontResolvedCell resolved, SidFontTierSelection selection, string labelTag)
+        {
+            var cacheKey = (resolved.Entry.Id, resolved.Cell, selection.Tier);
+            if (exportedTierCache.TryGetValue(cacheKey, out int cachedId))
+                return cachedId;
+
+            if (selection.Tier.Layers.Count == 0)
+                return null;
+
+            bool isPerc = resolved.Entry.GmPercNote.HasValue;
+            int? baseProg = isPerc ? null : resolved.Entry.GmProgram;
+            string prefix = isPerc ? "SF Dr" : "SF";
+            string shortTitle = string.IsNullOrWhiteSpace(resolved.Entry.Name)
+                ? labelTag
+                : resolved.Entry.Name.Trim();
+            string primaryName = $"{prefix} {shortTitle}";
+
+            SidFontLayer layer0 = selection.Tier.Layers[0];
+            int? primaryIdOpt = SidFontInsCodec.ExportLayerAsInstrument(
+                layer0, primaryName, instruments, tables, emitter, baseProg: baseProg, isPerc: isPerc);
+            if (primaryIdOpt is not { } primaryId)
+                return null;
+
+            tierKindsUsed.Add(selection.Tier.Kind);
+            InstrumentDef primaryInst = instruments[primaryId - 1];
+            float? loudnessDb = selection.Tier.LoudnessDb ?? resolved.Cell.LoudnessDb;
+            LoudnessProfileEntry primaryLufs = ComputeLayerLufsProfile(layer0, request.Multispeed, loudnessDb, canMeasureNativeLufs);
+            primaryInst.LufsProfile = primaryLufs;
+            lufsProfiles[primaryId.ToString()] = primaryLufs;
+
+            if (!isPerc && selection.Tier.Layers.Count > 1 && request.Layering)
+            {
+                bool isCrossSid = string.Equals(selection.Tier.Kind, SidFontTierKinds.CrossSid2v, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(selection.Tier.Kind, SidFontTierKinds.CrossSid3v, StringComparison.OrdinalIgnoreCase)
+                    || selection.Tier.Chips.Count > 1;
+                var extraSpecs = new List<ExtraVoiceLayerSpec>(selection.Tier.Layers.Count - 1);
+
+                for (int li = 1; li < selection.Tier.Layers.Count; li++)
+                {
+                    SidFontLayer subLayer = selection.Tier.Layers[li];
+                    string subName = $"SL{li} {shortTitle}";
+                    int? subIdOpt = SidFontInsCodec.ExportLayerAsInstrument(
+                        subLayer, subName, instruments, tables, emitter, baseProg: baseProg, isPerc: false);
+                    if (subIdOpt is not { } subId)
+                        continue;
+
+                    LoudnessProfileEntry subLufs = ComputeLayerLufsProfile(subLayer, request.Multispeed, loudnessDb, canMeasureNativeLufs);
+                    instruments[subId - 1].LufsProfile = subLufs;
+                    lufsProfiles[subId.ToString()] = subLufs;
+
+                    extraSpecs.Add(new ExtraVoiceLayerSpec(
+                        InstId: subId,
+                        CrossChip: isCrossSid,
+                        TargetChipOffset: li,
+                        DetuneCents: subLayer.DetuneCents,
+                        LayerVol: subLayer.LayerVol));
+                }
+
+                if (extraSpecs.Count > 0)
+                {
+                    primaryInst.ExtraLayers = extraSpecs;
+                    primaryInst.DualLayerInstId = extraSpecs[0].InstId;
+                }
+            }
+
+            exportedTierCache[cacheKey] = primaryId;
+            return primaryId;
+        }
+
+        // 1. Melodic resolution
+        if (request.ActiveCleanEvents.Count > 0)
+        {
+            HashSet<int> legatoIds = DetectLegatoEventIds(request.ActiveCleanEvents, request.SecPerRow);
+
+            var eventQueries = new List<(QuantizedEvent Ev, string ProgKey, int Prog, string Reg, string Dur, string Vel, string Art, SidFontResolvedCell? Resolved, SidFontTierSelection? Selection)>(request.ActiveCleanEvents.Count);
+            var uniqueFineKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier)>();
+
+            foreach (QuantizedEvent ev in request.ActiveCleanEvents)
+            {
+                string pk = string.Join(",", ev.Progs.OrderBy(p => p));
+                int prog = ev.Prog;
+                string reg = ClassifyRegister(ev.Pitch);
+                double gateSec = Math.Max(1, ev.R1 - ev.R0) * request.SecPerRow;
+                string dur = ClassifyDuration(gateSec);
+                string vel = ClassifyVelocity(ev.Vel, ev.Dyn);
+                string art = legatoIds.Contains(ev.Id) ? "legato" : "retrigger";
+
+                SidFontResolvedCell? resolved = _stack.ResolveGmProgram(prog, reg, dur, vel, art);
+                SidFontTierSelection? sel = resolved is not null
+                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
+                    : null;
+
+                if (resolved is not null && sel is not null)
+                    uniqueFineKeys.Add((resolved.Entry.Id, resolved.Cell, sel.Tier));
+
+                eventQueries.Add((ev, pk, prog, reg, dur, vel, art, resolved, sel));
+            }
+
+            bool useTrackCoalescing = uniqueFineKeys.Count > MaxFineGrainedExportBudget;
+            if (!useTrackCoalescing)
+            {
+                foreach (var item in eventQueries)
+                {
+                    if (item.Resolved is null || item.Selection is null)
+                        continue;
+
+                    int? instId = ExportResolvedTier(item.Resolved, item.Selection, $"GM{item.Prog:D3}");
+                    if (instId is not { } idVal)
+                        continue;
+
+                    eventInstMap[item.Ev.Id] = idVal;
+                    matchedEventIds.Add(item.Ev.Id);
+
+                    int secId = ResolveSectionId(item.Ev.R0);
+                    string shortOrLong = string.Equals(item.Dur, "short", StringComparison.OrdinalIgnoreCase) ? "short" : "long";
+                    instMap.TryAdd((secId, item.ProgKey, null, null, shortOrLong), idVal);
+                    instMap.TryAdd((null, item.ProgKey, null, null, shortOrLong), idVal);
+                    instMap.TryAdd((null, item.ProgKey, null, null, null), idVal);
+                }
+            }
+            else
+            {
+                // Coalesce to dominant cell per (Trk, ProgKey) so total instruments stay comfortably below GT2's 63 cap.
+                foreach (var trkGrp in eventQueries.GroupBy(q => (q.Ev.Trk, q.ProgKey, q.Prog)))
+                {
+                    var items = trkGrp.ToList();
+                    var sortedPitches = items.Select(x => x.Ev.Pitch).OrderBy(p => p).ToList();
+                    int medPitch = sortedPitches[sortedPitches.Count / 2];
+                    double medGate = items.Select(x => Math.Max(1, x.Ev.R1 - x.Ev.R0) * request.SecPerRow).OrderBy(d => d).ElementAt(items.Count / 2);
+                    int medVel = items.Select(x => x.Ev.Vel).OrderBy(v => v).ElementAt(items.Count / 2);
+                    double medDyn = items.Select(x => x.Ev.Dyn).OrderBy(d => d).ElementAt(items.Count / 2);
+                    bool domLegato = items.Count(x => x.Art == "legato") * 2 >= items.Count;
+
+                    string reg = ClassifyRegister(medPitch);
+                    string dur = ClassifyDuration(medGate);
+                    string vel = ClassifyVelocity(medVel, medDyn);
+                    string art = domLegato ? "legato" : "retrigger";
+
+                    SidFontResolvedCell? resolved = _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art);
+                    SidFontTierSelection? sel = resolved is not null
+                        ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
+                        : null;
+                    if (resolved is null || sel is null)
+                        continue;
+
+                    int? instId = ExportResolvedTier(resolved, sel, $"GM{trkGrp.Key.Prog:D3}");
+                    if (instId is not { } idVal)
+                        continue;
+
+                    string shortOrLong = dur == "short" ? "short" : "long";
+                    foreach (var item in items)
+                    {
+                        eventInstMap[item.Ev.Id] = idVal;
+                        matchedEventIds.Add(item.Ev.Id);
+                        instMap.TryAdd((ResolveSectionId(item.Ev.R0), trkGrp.Key.ProgKey, null, null, shortOrLong), idVal);
+                    }
+                    instMap.TryAdd((null, trkGrp.Key.ProgKey, null, null, shortOrLong), idVal);
+                    instMap.TryAdd((null, trkGrp.Key.ProgKey, null, null, null), idVal);
+                }
+            }
+        }
+
+        // 2. Percussion resolution (GM drum notes 35..81)
+        var unmatchedPerc = new List<QuantizedEvent>();
+        if (request.PercEvents.Count > 0)
+        {
+            foreach (var pGrp in request.PercEvents.GroupBy(e => e.RawDrumNote))
+            {
+                var pList = pGrp.ToList();
+                if (pGrp.Key is not int drumNote)
+                {
+                    unmatchedPerc.AddRange(pList);
+                    continue;
+                }
+
+                int medVel = pList.Select(e => e.Vel).OrderBy(v => v).ElementAt(pList.Count / 2);
+                double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
+                string velBand = ClassifyVelocity(medVel, medDyn);
+
+                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger");
+                SidFontTierSelection? sel = resolved is not null
+                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices: 1, chipModels, filterAllowed, maxWtRows)
+                    : null;
+
+                if (resolved is null || sel is null)
+                {
+                    unmatchedPerc.AddRange(pList);
+                    continue;
+                }
+
+                int? pidOpt = ExportResolvedTier(resolved, sel, $"Perc {drumNote}");
+                if (pidOpt is not { } pid)
+                {
+                    unmatchedPerc.AddRange(pList);
+                    continue;
+                }
+
+                percInstMap[drumNote] = pid;
+                matchedPercNotes.Add(drumNote);
+            }
+        }
+
+        // 3. Optional fallback to live Rust autotuner ONLY for events/drums absent from the SidFontStack
+        Dictionary<int, int>? sectionFtPtrs = null;
+        Dictionary<int, Dictionary<int, int>>? sectionFtPtrsByChip = null;
+        Dictionary<(int SecId, string ProgKey), int>? chipAffinityMap = null;
+
+        var unmatchedMelodic = request.ActiveCleanEvents.Where(e => !matchedEventIds.Contains(e.Id)).ToList();
+        if (_fallbackHook is not null && (unmatchedMelodic.Count > 0 || unmatchedPerc.Count > 0))
+        {
+            var subReq = request with
+            {
+                ActiveCleanEvents = unmatchedMelodic,
+                PercEvents = unmatchedPerc,
+            };
+            AutotuneResult fbRes = _fallbackHook.AutotuneSongInstruments(subReq);
+
+            foreach (var kv in fbRes.InstMap)
+                instMap.TryAdd(kv.Key, kv.Value);
+            if (fbRes.EventInstMap is not null)
+            {
+                foreach (var kv in fbRes.EventInstMap)
+                    eventInstMap.TryAdd(kv.Key, kv.Value);
+            }
+            if (fbRes.PercInstMap is not null)
+            {
+                foreach (var kv in fbRes.PercInstMap)
+                    percInstMap.TryAdd(kv.Key, kv.Value);
+            }
+            if (fbRes.LufsProfiles is not null)
+            {
+                foreach (var kv in fbRes.LufsProfiles)
+                    lufsProfiles.TryAdd(kv.Key, kv.Value);
+            }
+            sectionFtPtrs = fbRes.SectionFtPtrs;
+            sectionFtPtrsByChip = fbRes.SectionFtPtrsByChip;
+            chipAffinityMap = fbRes.ChipAffinityMap;
+        }
+
+        if (exportedTierCache.Count > 0 || percInstMap.Count > 0)
+        {
+            string tiersTag = tierKindsUsed.Count > 0 ? string.Join(",", tierKindsUsed) : "none";
+            _log?.Invoke($"  [SidFont] Resolved {matchedEventIds.Count}/{request.ActiveCleanEvents.Count} melodic events ({exportedTierCache.Count} instruments), {matchedPercNotes.Count} drum notes [tiers={tiersTag}]");
+        }
+
+        return new AutotuneResult
+        {
+            InstMap = instMap,
+            EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
+            Sections = sections,
+            ChipAffinityMap = chipAffinityMap,
+            SectionFtPtrs = sectionFtPtrs,
+            SectionFtPtrsByChip = sectionFtPtrsByChip,
+            PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
+            LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+        };
+    }
+
+    private static LoudnessProfileEntry ComputeLayerLufsProfile(
+        SidFontLayer layer,
+        int multispeed,
+        float? cellLoudnessDb,
+        bool canMeasureNative)
+    {
+        if (canMeasureNative)
+        {
+            try
+            {
+                NativeSidGenome g = layer.ResolveGenome();
+                NativeFilterSpec f = layer.ResolveFilter();
+                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                return LoudnessProfiler.MeasureGenomeProfile(in g, in f, is6581, multispeed);
+            }
+            catch
+            {
+                // Fall back to metadata-derived LUFS entry if native render is unavailable.
+            }
+        }
+
+        // LoudnessDb is 20*log10(sf2Rms / sidRms); negative means SID voice is hotter -> higher LUFS.
+        double avgLufs = Math.Clamp(-16.0 - (cellLoudnessDb ?? 0f), -35.0, -4.0);
+        double rounded = Math.Round(avgLufs, 1);
+        return new LoudnessProfileEntry
+        {
+            AvgSustainLufs = rounded,
+            PitchAnchors =
+            [
+                [36, rounded],
+                [48, rounded],
+                [60, rounded],
+                [72, rounded],
+                [84, rounded],
+            ],
+            Registers = new Dictionary<string, LoudnessRegisterEntry>(StringComparer.Ordinal)
+            {
+                ["c2"] = new() { SustainLufs = rounded },
+                ["c3"] = new() { SustainLufs = rounded },
+                ["c4"] = new() { SustainLufs = rounded },
+                ["c5"] = new() { SustainLufs = rounded },
+            },
+        };
+    }
+}

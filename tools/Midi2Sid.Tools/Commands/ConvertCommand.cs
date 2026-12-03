@@ -1,0 +1,152 @@
+using Midi2Sid.Core;
+using Midi2Sid.Core.Autotune;
+
+namespace Midi2Sid.Tools.Commands;
+
+/// <summary>
+/// Converts a MIDI file to GT2 <c>.sng</c> / PSID <c>.sid</c> using <see cref="ConversionPipeline"/>,
+/// supporting stacked <c>--sidfont</c> packs, Multi-SID, and optional Rust autotune fallback.
+/// </summary>
+public static class ConvertCommand
+{
+    public static int Run(string[] args)
+    {
+        if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
+        {
+            PrintUsage();
+            return args.Length == 0 ? 1 : 0;
+        }
+
+        var opts = new ConversionOptions();
+        var sidFontPaths = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            string Next() => (i + 1 < args.Length) ? args[++i] : throw new ArgumentException($"Missing value for {a}");
+
+            switch (a)
+            {
+                case "-o":
+                case "--out":
+                case "--output":
+                    opts.SngPath = Next();
+                    break;
+                case "--sidfont":
+                    sidFontPaths.Add(Next());
+                    break;
+                case "--sf2":
+                    opts.SoundFontPath = Next();
+                    break;
+                case "--autotune":
+                    opts.Autotune = true;
+                    if (i + 1 < args.Length && string.Equals(args[i + 1], "always", StringComparison.OrdinalIgnoreCase))
+                    {
+                        opts.AutotuneAlways = true;
+                        i++;
+                    }
+                    break;
+                case "--autotune-always":
+                    opts.Autotune = true;
+                    opts.AutotuneAlways = true;
+                    break;
+                case "--autotune-effort":
+                    opts.AutotuneEffort = SearchOptionsPresets.Parse(Next());
+                    break;
+                case "--model":
+                case "--sid-model":
+                    opts.SidModel = OptionEnumExtensions.ParseSidChipModel(Next());
+                    break;
+                case "--sid-models":
+                    opts.SidModels = Next()
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(OptionEnumExtensions.ParseSidChipModel)
+                        .ToArray();
+                    break;
+                case "--dual-sid":
+                    opts.NumSids = 2;
+                    break;
+                case "--triple-sid":
+                    opts.NumSids = 3;
+                    break;
+                case "--sids":
+                case "--num-sids":
+                    opts.NumSids = int.Parse(Next());
+                    break;
+                case "--multispeed":
+                    opts.Multispeed = int.Parse(Next());
+                    break;
+                case "--accompany":
+                    opts.Accompany = AccompanimentMode.On;
+                    break;
+                case "--no-accompany":
+                    opts.Accompany = AccompanimentMode.Off;
+                    break;
+                case "--accompany-style":
+                    opts.AccompanyStyle = Next();
+                    break;
+                case "--no-layering":
+                    opts.Layering = false;
+                    break;
+                case "--no-master-vol":
+                    opts.NoMasterVol = true;
+                    break;
+                case "--score":
+                case "-s":
+                    opts.Score = true;
+                    break;
+                case "--title":
+                    opts.SongTitle = Next();
+                    break;
+                case "--author":
+                    opts.Author = Next();
+                    break;
+                default:
+                    if (!a.StartsWith('-'))
+                    {
+                        if (string.IsNullOrWhiteSpace(opts.MidiPath))
+                            opts.MidiPath = a;
+                        else if (string.IsNullOrWhiteSpace(opts.SngPath))
+                            opts.SngPath = a;
+                    }
+                    else
+                    {
+                        throw new ArgumentException($"Unknown option '{a}' in convert command.");
+                    }
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(opts.MidiPath))
+            throw new ArgumentException("Input MIDI path is required.");
+        if (!File.Exists(opts.MidiPath))
+            throw new FileNotFoundException($"MIDI file not found: '{opts.MidiPath}'", opts.MidiPath);
+
+        if (sidFontPaths.Count > 0)
+            opts.SidFontPath = string.Join(";", sidFontPaths);
+
+        var res = new ConversionPipeline().Convert(opts);
+        Console.WriteLine($"  -> SNG: {res.SngPath}");
+        if (res.SidPath is not null)
+            Console.WriteLine($"  -> SID: {res.SidPath} ({res.RelocatedBytes} B)");
+        return 0;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("""
+            Usage: Midi2Sid.Tools convert <input.mid> [-o <out.sng>] [options]
+
+            Options:
+              --sidfont <path>       .sidfont pack path (repeatable or comma/semicolon-separated for stacking)
+              --autotune [always]    Enable live Rust autotuner fallback (or 'always' to re-tune with .sidfont seed)
+              --autotune-effort E    fast|normal|thorough|exhaustive
+              --sf2 <path>           SoundFont path for live autotuner
+              --sids 1|2|3           Number of SID chips (or --dual-sid / --triple-sid)
+              --sid-model 8580|6581  Primary SID model (--sid-models 8580,6581,... for mixed chips)
+              --multispeed 1|2|4     Player speed multiplier
+              --accompany / --no-accompany / --accompany-style <style>
+              --no-layering / --no-master-vol / --score
+            """);
+    }
+}

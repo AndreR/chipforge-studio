@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Midi2Sid.Core.Accompaniment;
+using Midi2Sid.Core.SidFont;
 
 namespace Midi2Sid.Core;
 
@@ -324,11 +325,17 @@ public static unsafe class PreviewAudioService
             numSids,
             opts.SidModels?.Select(m => m.ToCliString()));
         string sidModelStr = chipModels[0];
-        IAutotuneHook? autotuneHook = opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null;
+        SidFontStack? sidFontStack = opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath);
+        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null;
+        IAutotuneHook? autotuneHook = sidFontStack is not null && opts.AutotuneAlways
+            ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort, sidFontStack: sidFontStack)
+            : sidFontStack is not null
+                ? new SidFontAutotuneHook(sidFontStack, fallbackHook: opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null)
+                : (opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null);
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
             returnSounding: true,
-            autotune: opts.Autotune,
+            autotune: useAutotunePipeline,
             secPerRow: secPerRow,
             sidModel: sidModelStr,
             barRows: meter.BarRows,

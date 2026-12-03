@@ -77,6 +77,23 @@ public sealed class SidFontStack
         return new SidFontStack(loaded, respectUserLock);
     }
 
+    /// <summary>
+    /// Parses a single path or semicolon/comma-separated list of <c>.sidfont</c> pack paths
+    /// into a <see cref="SidFontStack"/> (base-to-overlay priority order).
+    /// </summary>
+    public static SidFontStack? LoadFromPathSpec(string? pathSpec, bool respectUserLock = true)
+    {
+        if (string.IsNullOrWhiteSpace(pathSpec))
+            return null;
+
+        string trimmed = pathSpec.Trim();
+        if (File.Exists(trimmed))
+            return LoadParallel([trimmed], respectUserLock);
+
+        string[] parts = trimmed.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length > 0 ? LoadParallel(parts, respectUserLock) : null;
+    }
+
     public void AddPack(SidFontFile pack)
     {
         ArgumentNullException.ThrowIfNull(pack);

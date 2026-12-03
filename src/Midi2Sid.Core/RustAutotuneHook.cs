@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Midi2Sid.Core.Autotune;
+using Midi2Sid.Core.SidFont;
 
 namespace Midi2Sid.Core;
 
@@ -9,6 +10,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
     internal static double MaxMergeLossIncrease { get; set; } = DefaultMaxMergeLossIncrease;
 
     private readonly string? _soundFontPath;
+    private readonly SidFontStack? _sidFontStack;
     private readonly int _iterations;
     private readonly ulong _seed;
     private readonly uint _sampleRate;
@@ -19,9 +21,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
         int iterations = 140,
         ulong seed = 1364,
         uint sampleRate = 22050,
-        AutotuneEffort? effort = null)
+        AutotuneEffort? effort = null,
+        SidFontStack? sidFontStack = null)
     {
         _soundFontPath = soundFontPath;
+        _sidFontStack = sidFontStack;
         _seed = seed;
         if (effort is { } eff)
         {
@@ -250,6 +254,22 @@ public sealed class RustAutotuneHook : IAutotuneHook
             var usedFilter = sectionFiltersByChip[0].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
             int baseId = SidTables.MapProgsAndRoleToInst(repEvs[0].Progs, 1, false, false, false, repEvs[0].Vel);
             var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows, request.Multispeed);
+            if (_sidFontStack is not null && progs.Length > 0)
+            {
+                string regHint = SidFontAutotuneHook.ClassifyRegister(repEvs[0].Pitch);
+                string durHint = SidFontAutotuneHook.ClassifyDuration(maxGate);
+                string velHint = SidFontAutotuneHook.ClassifyVelocity(repEvs[0].Vel, repEvs[0].Dyn);
+                var sfWarm = SidFontAutotuneHook.ResolveWarmStartSeed(
+                    _sidFontStack, progs[0], regHint, durHint, velHint, "retrigger", chipModels, allowFilter);
+                if (sfWarm is { } warm)
+                {
+                    seedG = warm.Genome;
+                    seedG.MaxGateSec = maxGate;
+                    seedG.DurRows = avgDurRows;
+                    if (allowFilter && warm.Filter.FiltEnabled != 0 && usedFilter.FiltEnabled == 0)
+                        usedFilter = warm.Filter;
+                }
+            }
 
             if (OptimizeSingleGenome(
                 refWavs, samples, seedG, usedFilter,
@@ -557,6 +577,13 @@ public sealed class RustAutotuneHook : IAutotuneHook
             seedP.WtNote[0] = 0xD0;
             seedP.WtWave[1] = 0x11;
             seedP.WtNote[1] = 0x00;
+
+            if (_sidFontStack?.ResolveGmPercussion(drumNote) is { } percWarm)
+            {
+                var pTier = SidFontStack.SelectBestTier(percWarm.Cell, 1, chipModels, allowFilter, 16);
+                if (pTier is not null && pTier.Tier.Layers.Count > 0)
+                    seedP = pTier.Tier.Layers[0].ResolveGenome();
+            }
 
             if (OptimizeDrumPatch(
                 wav, sample, seedP,

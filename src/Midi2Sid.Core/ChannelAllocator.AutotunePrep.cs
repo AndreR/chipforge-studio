@@ -191,6 +191,9 @@ public static partial class ChannelAllocator
         if (evCand.ForcedInst is { } forcedId && forcedId >= 1)
             return (forcedId, forcedId);
 
+        if (autotuneRes is { EventInstMap: { Count: > 0 } evMap } && evMap.TryGetValue(evCand.Id, out int evInst))
+            return (evInst, evInst);
+
         string pkC = MakeProgKey(evCand.Progs);
         int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
         string stC = dbC <= 3 ? "short" : "long";

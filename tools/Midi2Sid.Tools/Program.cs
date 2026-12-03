@@ -27,6 +27,7 @@ public static class Program
                 "roundtrip" => RoundtripCommand.Run(rest),
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "convert" => ConvertCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
         }
@@ -75,6 +76,8 @@ public static class Program
                                      --cross-sid --compact --author <str> --name <str> --resume --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
                             Usage: sidfont-info <file.sidfont>
+              convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
+                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> [--sids 1|2|3] [--autotune [always]]
             """);
     }
 }

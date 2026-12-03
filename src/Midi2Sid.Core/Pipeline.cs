@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Midi2Sid.Core.Accompaniment;
+using Midi2Sid.Core.SidFont;
 
 namespace Midi2Sid.Core;
 
@@ -217,8 +218,12 @@ public sealed class ConversionPipeline
         double domUs = bpm > 10.0 ? (60_000_000.0 / bpm) : (tempos.Count > 0 ? tempos.Average(t => (double)t.TempoUs) : 500_000.0);
         double trueSecPerRow = Math.Clamp((grid / Math.Max(1, division)) * (domUs / 1_000_000.0), 0.04, 0.40);
 
+        SidFontStack? sidFontStack = opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath);
+        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null;
+
         string modelsTag = chipModels.Distinct().Count() > 1 ? string.Join("+", chipModels) : sidModel;
-        log($"MIDI2SID {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={(opts.Autotune ? "ON" : "OFF")}]");
+        string sfTag = sidFontStack is not null ? $" | SidFont={sidFontStack.Packs.Count}pk" : "";
+        log($"MIDI2SID {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={(opts.Autotune ? (opts.AutotuneAlways ? "ALWAYS" : "ON") : "OFF")}{sfTag}]");
         log($"  [1/3] MIDI-Analyse: {tracks.Count} Tracks, {bpm:F1} BPM, {meter.TsNum}/{meter.TsDen}, Grid={grid}, ~{origTotalRows} Rows");
 
         string resolvedStyle = "none";
@@ -276,12 +281,29 @@ public sealed class ConversionPipeline
 
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
             IAutotuneHook? effectiveAutotuneHook = _autotuneHook;
-            if (opts.Autotune && effectiveAutotuneHook is null)
-                effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort);
+            if (effectiveAutotuneHook is null)
+            {
+                if (sidFontStack is not null && opts.AutotuneAlways)
+                {
+                    effectiveAutotuneHook = new RustAutotuneHook(
+                        opts.SoundFontPath, effort: opts.AutotuneEffort, sidFontStack: sidFontStack);
+                }
+                else if (sidFontStack is not null)
+                {
+                    IAutotuneHook? rustFallback = opts.Autotune
+                        ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort)
+                        : null;
+                    effectiveAutotuneHook = new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log);
+                }
+                else if (opts.Autotune)
+                {
+                    effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort);
+                }
+            }
 
             var alloc = ChannelAllocator.AllocateThreeChannels(
                 qEvs, totRows,
-                autotune: opts.Autotune,
+                autotune: useAutotunePipeline,
                 secPerRow: trueSecPerRow,
                 sidModel: sidModel,
                 barRows: detectedBarRows,

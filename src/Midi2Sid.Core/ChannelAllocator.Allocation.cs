@@ -1650,11 +1650,12 @@ public static partial class ChannelAllocator
             tables, secPerRow, multispeed, chTailRing, percPlacedMeta,
             sidModel, autotune, audibilityMap);
 
-        if (layering && autotune && numSids >= 2 && maxRamBytes is null)
+        bool hasExtraVoiceLayers = instruments.Any(ins => ins.ExtraLayers is { Count: > 0 });
+        if (layering && autotune && (numSids >= 2 || hasExtraVoiceLayers) && maxRamBytes is null)
         {
             Stage3Fx.ApplyDualVoiceLayering(
                 chRows, chActiveEv, chInstAt, totalRows, instruments, instMaxWtRel,
-                audibilityMap, chTailRing);
+                audibilityMap, chTailRing, tables);
         }
 
         if (!(effVoiceAlloc == "poly" && reverb is null && polySpillCount > 0))

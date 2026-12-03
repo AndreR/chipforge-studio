@@ -98,8 +98,11 @@ public static class Program
         AccompanyStyle = src.AccompanyStyle,
         Score = src.Score,
         Autotune = src.Autotune,
+        AutotuneAlways = src.AutotuneAlways,
         AutotuneEffort = src.AutotuneEffort,
         SoundFontPath = src.SoundFontPath,
+        SidFontStack = src.SidFontStack,
+        SidFontPath = src.SidFontPath,
         SidModel = src.SidModel,
         SidModels = src.SidModels,
         NumSids = src.NumSids,
@@ -175,6 +178,15 @@ public static class Program
                     break;
                 case "--autotune":
                     opts.Autotune = true;
+                    if (i + 1 < args.Length && string.Equals(args[i + 1], "always", StringComparison.OrdinalIgnoreCase))
+                    {
+                        opts.AutotuneAlways = true;
+                        i++;
+                    }
+                    break;
+                case "--autotune-always":
+                    opts.Autotune = true;
+                    opts.AutotuneAlways = true;
                     break;
                 case "--autotune-effort":
                     opts.AutotuneEffort = SearchOptionsPresets.Parse(Next());
@@ -182,6 +194,14 @@ public static class Program
                 case "--sf2":
                     opts.SoundFontPath = Next();
                     break;
+                case "--sidfont":
+                {
+                    string sfPath = Next();
+                    opts.SidFontPath = string.IsNullOrWhiteSpace(opts.SidFontPath)
+                        ? sfPath
+                        : $"{opts.SidFontPath};{sfPath}";
+                    break;
+                }
                 case "--sid-model":
                     opts.SidModel = OptionEnumExtensions.ParseSidChipModel(Next());
                     break;
@@ -285,7 +305,7 @@ public static class Program
         Console.WriteLine("Usage: Midi2Sid.Cli [options] <input.mid>");
         Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
         Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
-        Console.WriteLine("         --autotune, --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>,");
+        Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>, --sidfont <pack.sidfont>,");
         Console.WriteLine("         --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
     }
 }

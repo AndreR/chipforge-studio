@@ -628,15 +628,48 @@ public static partial class Stage3Fx
         IReadOnlyList<InstrumentDef> instruments,
         IReadOnlyDictionary<int, int> instMaxWtRel,
         ChannelAudibilityMap? audibilityMap = null,
-        bool[][]? chTailRing = null)
+        bool[][]? chTailRing = null,
+        SongTables? tables = null)
     {
         int numCh = chRows.Length;
-        if (numCh < 6 || totalRows <= 0)
+        bool hasExtraLayers = instruments.Any(ins => ins.ExtraLayers is { Count: > 0 });
+        if ((numCh < 6 && !hasExtraLayers) || totalRows <= 0)
             return 0;
 
-        bool hasAnyLayered = instruments.Any(ins => ins.DualLayerInstId > 0);
+        bool hasAnyLayered = hasExtraLayers || instruments.Any(ins => ins.DualLayerInstId > 0);
         if (!hasAnyLayered)
             return 0;
+
+        int numSids = Math.Max(1, numCh / 3);
+        var detuneStCache = new Dictionary<(byte Cmd, byte Delta), int>();
+
+        int? GetDetuneStPtr(byte cmd, float detuneCents, int midiPitch)
+        {
+            if (tables is null || Math.Abs(detuneCents) < 1.5f)
+                return null;
+            double hz = 440.0 * Math.Pow(2.0, (midiPitch - 69) / 12.0);
+            double fWord = Math.Max(1.0, hz / 0.058725357);
+            double ratio = Math.Pow(2.0, Math.Abs(detuneCents) / 1200.0) - 1.0;
+            int deltaF = Math.Clamp((int)Math.Round(fWord * ratio), 1, 25);
+            byte dByte = (byte)deltaF;
+            if (detuneStCache.TryGetValue((cmd, dByte), out int cached))
+                return cached;
+            for (int i = 0; i < Math.Min(tables.StL.Count, tables.StR.Count); i++)
+            {
+                if (tables.StL[i] == 0x80 && tables.StR[i] == dByte)
+                {
+                    detuneStCache[(cmd, dByte)] = i + 1;
+                    return i + 1;
+                }
+            }
+            if (tables.StL.Count >= Gt2Constants.MaxTableRows)
+                return null;
+            tables.StL.Add(0x80);
+            tables.StR.Add(dByte);
+            int stPtr = tables.StL.Count;
+            detuneStCache[(cmd, dByte)] = stPtr;
+            return stPtr;
+        }
 
         int layeredNotes = 0;
         for (int r = 0; r < totalRows; r++)
@@ -650,9 +683,14 @@ public static partial class Stage3Fx
                 if (srcId > instruments.Count)
                     continue;
                 var srcDef = instruments[srcId - 1];
-                int layerBId = srcDef.DualLayerInstId;
-                if (layerBId < 1 || layerBId > instruments.Count)
+                IReadOnlyList<ExtraVoiceLayerSpec>? layerSpecs = srcDef.ExtraLayers is { Count: > 0 } el
+                    ? el
+                    : (srcDef.DualLayerInstId >= 1 && srcDef.DualLayerInstId <= instruments.Count && numCh >= 6
+                        ? [new ExtraVoiceLayerSpec(srcDef.DualLayerInstId, CrossChip: false)]
+                        : null);
+                if (layerSpecs is null)
                     continue;
+
                 var ev = chActiveEv[ch][r];
                 if (ev is null ||
                     ev.IsDrum ||
@@ -674,97 +712,143 @@ public static partial class Stage3Fx
                     continue;
 
                 int ownChip = DualSid.SidChipOf(ch);
-                var (cc0, cc1, cc2) = DualSid.ChipChannels(ownChip);
-                int[] candChs = new[] { cc0, cc1, cc2 }.Where(c => c != ch && c < numCh).ToArray();
-
                 double cDyn = ev.Dyn;
                 double cDb = 20.0 * Math.Log10(Math.Max(1e-4, cDyn));
                 int cPitch = ev.Pitch > 0 ? ev.Pitch : ((rowC.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset);
 
-                int? chosenB = null;
-                foreach (int cb in candChs)
+                bool IsChannelFreeForLayer(int cb)
                 {
-                    bool freeOk = true;
+                    if (cb == ch || cb < 0 || cb >= numCh)
+                        return false;
                     for (int k = r; k < r1; k++)
                     {
                         if (chActiveEv[cb][k] is not null)
-                        {
-                            freeOk = false;
-                            break;
-                        }
+                            return false;
                         var rkB = chRows[cb][k];
                         if ((rkB.Note >= Gt2Constants.NoteMin && rkB.Note <= Gt2Constants.NoteMax) || rkB.Note == Gt2Constants.NoteKeyOn || rkB.Inst != 0)
-                        {
-                            freeOk = false;
-                            break;
-                        }
+                            return false;
                         if (k == r && rkB.Cmd != Gt2Constants.CmdNone)
-                        {
-                            freeOk = false;
-                            break;
-                        }
+                            return false;
                         if (chTailRing is not null && chTailRing[cb][k])
                         {
                             if (audibilityMap is null || !audibilityMap.IsMasked(cb, k, cDb, cPitch))
-                            {
-                                freeOk = false;
-                                break;
-                            }
+                                return false;
                         }
                         else if (k == r && audibilityMap is not null)
                         {
                             if (!audibilityMap.IsMasked(cb, k, cDb, cPitch))
+                                return false;
+                        }
+                    }
+                    return true;
+                }
+
+                var usedChips = new HashSet<int> { ownChip };
+                foreach (var spec in layerSpecs)
+                {
+                    if (spec.InstId < 1 || spec.InstId > instruments.Count)
+                        continue;
+
+                    var candChs = new List<int>(numCh);
+                    if (spec.CrossChip && numSids >= 2)
+                    {
+                        int prefChip = (ownChip + Math.Max(1, spec.TargetChipOffset)) % numSids;
+                        var chipOrder = new List<int>(numSids) { prefChip };
+                        for (int ci = 0; ci < numSids; ci++)
+                        {
+                            if (ci != prefChip && ci != ownChip)
+                                chipOrder.Add(ci);
+                        }
+                        foreach (int ci in chipOrder)
+                        {
+                            if (usedChips.Contains(ci))
+                                continue;
+                            var (cc0, cc1, cc2) = DualSid.ChipChannels(ci);
+                            foreach (int c in new[] { cc0, cc1, cc2 })
                             {
-                                freeOk = false;
-                                break;
+                                if (c < numCh)
+                                    candChs.Add(c);
                             }
                         }
                     }
-                    if (freeOk)
+                    else
                     {
-                        chosenB = cb;
-                        break;
+                        var (cc0, cc1, cc2) = DualSid.ChipChannels(ownChip);
+                        foreach (int c in new[] { cc0, cc1, cc2 })
+                        {
+                            if (c != ch && c < numCh)
+                                candChs.Add(c);
+                        }
                     }
-                }
 
-                if (chosenB is not { } cbChosen)
-                    continue;
-
-                var bDef = instruments[layerBId - 1];
-                int bNote = MidiParser.MidiPitchToGt(cPitch, instMaxWtRel.GetValueOrDefault(layerBId, 0));
-                chRows[cbChosen][r].Note = (byte)bNote;
-                chRows[cbChosen][r].Inst = (byte)layerBId;
-
-                int bBaseS = bDef.BaseS;
-                int bBaseR = bDef.BaseR;
-                if (bBaseS >= 2 && cDyn < 0.92)
-                {
-                    int scS = Math.Max(1, Math.Min(bBaseS, (int)(bBaseS * cDyn + 0.5)));
-                    if (scS < bBaseS && chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
+                    int? chosenB = null;
+                    foreach (int cb in candChs)
                     {
-                        chRows[cbChosen][r].Cmd = Gt2Constants.CmdSetSr;
-                        chRows[cbChosen][r].Data = (byte)((scS << 4) | bBaseR);
+                        if (IsChannelFreeForLayer(cb))
+                        {
+                            chosenB = cb;
+                            break;
+                        }
                     }
-                }
-                if (r1 < totalRows && chActiveEv[cbChosen][r1] is null && chRows[cbChosen][r1].Note == Gt2Constants.NoteRest)
-                    chRows[cbChosen][r1].Note = Gt2Constants.NoteKeyOff;
 
-                var layerEv = new QuantizedEvent
-                {
-                    R0 = r,
-                    R1 = r1,
-                    Pitch = cPitch,
-                    Dyn = cDyn,
-                    Prog = ev.Prog,
-                    Progs = [.. ev.Progs],
-                    IsLayerSecondary = true,
-                };
-                for (int k = r; k < r1; k++)
-                {
-                    chActiveEv[cbChosen][k] = layerEv;
-                    chInstAt[cbChosen][k] = layerBId;
+                    if (chosenB is not { } cbChosen)
+                        continue;
+
+                    if (spec.CrossChip)
+                        usedChips.Add(DualSid.SidChipOf(cbChosen));
+
+                    var bDef = instruments[spec.InstId - 1];
+                    int bNote = MidiParser.MidiPitchToGt(cPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
+                    chRows[cbChosen][r].Note = (byte)bNote;
+                    chRows[cbChosen][r].Inst = (byte)spec.InstId;
+
+                    int bBaseS = bDef.BaseS;
+                    int bBaseR = bDef.BaseR;
+                    double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
+                    double effDyn = cDyn * layerGain;
+                    if (bBaseS >= 2 && effDyn < 0.92)
+                    {
+                        int scS = Math.Max(1, Math.Min(bBaseS, (int)(bBaseS * effDyn + 0.5)));
+                        if (scS < bBaseS && chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
+                        {
+                            chRows[cbChosen][r].Cmd = Gt2Constants.CmdSetSr;
+                            chRows[cbChosen][r].Data = (byte)((scS << 4) | bBaseR);
+                        }
+                    }
+
+                    if (Math.Abs(spec.DetuneCents) >= 1.5f
+                        && r + 1 < r1
+                        && chRows[cbChosen][r + 1].Cmd == Gt2Constants.CmdNone
+                        && (r + 2 >= r1 || chRows[cbChosen][r + 2].Cmd == Gt2Constants.CmdNone))
+                    {
+                        byte detCmd = spec.DetuneCents > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                        if (GetDetuneStPtr(detCmd, spec.DetuneCents, cPitch) is { } detStPtr)
+                        {
+                            chRows[cbChosen][r + 1].Cmd = detCmd;
+                            chRows[cbChosen][r + 1].Data = (byte)detStPtr;
+                        }
+                    }
+
+                    if (r1 < totalRows && chActiveEv[cbChosen][r1] is null && chRows[cbChosen][r1].Note == Gt2Constants.NoteRest)
+                        chRows[cbChosen][r1].Note = Gt2Constants.NoteKeyOff;
+
+                    var layerEv = new QuantizedEvent
+                    {
+                        R0 = r,
+                        R1 = r1,
+                        Pitch = cPitch,
+                        Dyn = effDyn,
+                        Prog = ev.Prog,
+                        Progs = [.. ev.Progs],
+                        IsLayerSecondary = true,
+                    };
+                    for (int k = r; k < r1; k++)
+                    {
+                        chActiveEv[cbChosen][k] = layerEv;
+                        chInstAt[cbChosen][k] = spec.InstId;
+                    }
+                    layeredNotes++;
                 }
-                layeredNotes++;
             }
         }
 

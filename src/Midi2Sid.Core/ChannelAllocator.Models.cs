@@ -3,6 +3,7 @@ namespace Midi2Sid.Core;
 public sealed class AutotuneResult
 {
     public Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int> InstMap { get; init; } = [];
+    public Dictionary<int, int>? EventInstMap { get; init; }
     public List<(int R0, int R1)> Sections { get; init; } = [];
     public Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap { get; init; }
     public Dictionary<int, int>? SectionFtPtrs { get; init; }

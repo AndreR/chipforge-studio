@@ -1,3 +1,5 @@
+using Midi2Sid.Core.SidFont;
+
 namespace Midi2Sid.Core;
 
 public sealed record MidiNoteRaw(
@@ -146,6 +148,14 @@ public sealed record AutotuneRmVariant(
     double MalletPingSec = 0.0
 );
 
+public sealed record ExtraVoiceLayerSpec(
+    int InstId,
+    bool CrossChip,
+    int TargetChipOffset = 1,
+    float DetuneCents = 0f,
+    byte LayerVol = 15
+);
+
 public sealed class InstrumentDef
 {
     public int Id { get; set; }
@@ -171,6 +181,7 @@ public sealed class InstrumentDef
     public int? BaseProg { get; set; }
     public int DrumLayerInstId { get; set; }
     public int DualLayerInstId { get; set; }
+    public List<ExtraVoiceLayerSpec>? ExtraLayers { get; set; }
     public AutotuneRmVariant? AutotuneRmVariant { get; set; }
     public LoudnessProfileEntry? LufsProfile { get; set; }
     public int BaseS => (Sr >> 4) & 0x0F;
@@ -201,6 +212,7 @@ public sealed class InstrumentDef
         BaseProg = BaseProg,
         DrumLayerInstId = DrumLayerInstId,
         DualLayerInstId = DualLayerInstId,
+        ExtraLayers = ExtraLayers is null ? null : [.. ExtraLayers],
         AutotuneRmVariant = AutotuneRmVariant,
         LufsProfile = LufsProfile,
     };
@@ -605,7 +617,10 @@ public sealed class ConversionOptions
     public string AccompanyStyle { get; set; } = "auto";
     public bool Score { get; set; }
     public bool Autotune { get; set; }
+    public bool AutotuneAlways { get; set; }
     public string? SoundFontPath { get; set; }
+    public SidFontStack? SidFontStack { get; set; }
+    public string? SidFontPath { get; set; }
     public SidChipModel SidModel { get; set; } = SidChipModel.Mos8580;
     public SidChipModel[]? SidModels { get; set; }
     public int NumSids { get; set; } = 1;
