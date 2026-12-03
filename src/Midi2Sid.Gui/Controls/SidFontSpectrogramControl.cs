@@ -11,14 +11,25 @@ using SkiaSharp;
 namespace Midi2Sid.Gui.Controls;
 
 /// <summary>
-/// Renders a 4-panel visual diagnostic comparison for a <c>.sidfont</c> cell:
+/// Renders visual diagnostics for a <c>.sidfont</c> cell:
 /// (1) SF2 Reference ERB Spectrogram from <c>visuals.bin</c>,
 /// (2) Live SID ERB Spectrogram,
 /// (3) <c>RdBu_r</c> Difference Spectrogram (SID − SF2),
-/// (4) 64-point RMS Envelope Overlay (SF2 cyan vs. SID amber).
+/// (4) 64-point RMS Envelope Overlay (SF2 cyan vs. SID amber),
+/// and in <see cref="ExpandedMode"/>:
+/// (5) 24-Band Time-Averaged ERB Spectral Profile (SF2 vs. Live SID) + Hz/dB/time axes &amp; colorbars.
 /// </summary>
 public sealed class SidFontSpectrogramControl : WidgetBase
 {
+    public static readonly StyledProperty<bool> ExpandedModeProperty =
+        AvaloniaProperty.Register<SidFontSpectrogramControl, bool>(nameof(ExpandedMode), false);
+
+    public bool ExpandedMode
+    {
+        get => GetValue(ExpandedModeProperty);
+        set => SetValue(ExpandedModeProperty, value);
+    }
+
     private SidFontVisualRecord? _refVisual;
     private SidFontVisualRecord? _sidVisual;
 
@@ -37,55 +48,111 @@ public sealed class SidFontSpectrogramControl : WidgetBase
     static SidFontSpectrogramControl()
     {
         ClipToBoundsProperty.OverrideDefaultValue<SidFontSpectrogramControl>(true);
+        AffectsRender<SidFontSpectrogramControl>(ExpandedModeProperty);
     }
 
-    protected override Size MeasureOverride(Size availableSize) => new(520, 260);
+    protected override Size MeasureOverride(Size availableSize) =>
+        ExpandedMode ? new(900, 440) : new(460, 270);
 
     public override void Render(DrawingContext context)
     {
         double w = Bounds.Width, h = Bounds.Height;
         if (w < 120 || h < 100) return;
 
-        const double pad = 8, gap = 8, hdrH = 18;
-        double topH = Math.Max(70, (h - pad * 2 - gap) * 0.62);
-        double botH = Math.Max(48, h - pad * 2 - gap - topH);
+        bool expanded = ExpandedMode;
+        const double pad = 8, gap = 8;
+        double hdrH = expanded ? 22 : 18;
+        double topH = Math.Max(75, (h - pad * 2 - gap) * (expanded ? 0.56 : 0.62));
+        double botH = Math.Max(52, h - pad * 2 - gap - topH);
         double colW = Math.Max(40, (w - pad * 2 - gap * 2) / 3.0);
 
         var rRef = new Rect(pad, pad, colW, topH);
         var rSid = new Rect(pad + colW + gap, pad, colW, topH);
         var rDiff = new Rect(pad + (colW + gap) * 2, pad, Math.Max(40, w - pad - (pad + (colW + gap) * 2)), topH);
-        var rEnv = new Rect(pad, pad + topH + gap, w - pad * 2, botH);
 
-        context.Custom(new SidFontVisualDrawOp(new Rect(0, 0, w, h), rRef, rSid, rDiff, rEnv, hdrH, _refVisual, _sidVisual));
+        Rect rEnv, rBands = default;
+        if (expanded && w >= 560)
+        {
+            double envW = (w - pad * 2 - gap) * 0.54;
+            rEnv = new Rect(pad, pad + topH + gap, envW, botH);
+            rBands = new Rect(pad + envW + gap, pad + topH + gap, Math.Max(80, w - pad - (pad + envW + gap)), botH);
+        }
+        else
+        {
+            rEnv = new Rect(pad, pad + topH + gap, w - pad * 2, botH);
+        }
+
+        context.Custom(new SidFontVisualDrawOp(new Rect(0, 0, w, h), rRef, rSid, rDiff, rEnv, rBands, hdrH, expanded, _refVisual, _sidVisual));
 
         var label = LabelFg;
         var cyan = new ImmutableSolidColorBrush(Color.Parse("#3DD6C6"));
         var amber = new ImmutableSolidColorBrush(Color.Parse("#FFB257"));
-        context.DrawText(GetText("SF2 REF (ERB)", cyan, 9.5, mono: true, bold: true), new Point(rRef.X + 6, rRef.Y + 3));
-        context.DrawText(GetText("LIVE SID (ERB)", amber, 9.5, mono: true, bold: true), new Point(rSid.X + 6, rSid.Y + 3));
-        context.DrawText(GetText("DIFF (SID − SF2 · RdBu_r)", label, 9.5, mono: true, bold: true), new Point(rDiff.X + 6, rDiff.Y + 3));
-        context.DrawText(GetText("RMS ENVELOPE", label, 9.5, mono: true, bold: true), new Point(rEnv.X + 6, rEnv.Y + 3));
-        context.DrawText(GetText("━ SF2 Ref", cyan, 9.0, mono: true), new Point(rEnv.Right - 134, rEnv.Y + 3));
-        context.DrawText(GetText("━ Live SID", amber, 9.0, mono: true), new Point(rEnv.Right - 66, rEnv.Y + 3));
+        double fs = expanded ? 10.5 : 9.5;
+
+        context.DrawText(GetText("SF2 REF (ERB)", cyan, fs, mono: true, bold: true), new Point(rRef.X + 7, rRef.Y + 4));
+        context.DrawText(GetText("LIVE SID (ERB)", amber, fs, mono: true, bold: true), new Point(rSid.X + 7, rSid.Y + 4));
+        context.DrawText(GetText(expanded ? "DIFF (SID − SF2 · RdBu_r)" : "DIFF (SID − SF2)", label, fs, mono: true, bold: true), new Point(rDiff.X + 7, rDiff.Y + 4));
+        context.DrawText(GetText("RMS ENVELOPE", label, fs, mono: true, bold: true), new Point(rEnv.X + 7, rEnv.Y + 4));
+        context.DrawText(GetText("━ SF2 Ref", cyan, 9.0, mono: true), new Point(rEnv.Right - 134, rEnv.Y + 4));
+        context.DrawText(GetText("━ Live SID", amber, 9.0, mono: true), new Point(rEnv.Right - 66, rEnv.Y + 4));
+
+        if (rBands.Width > 80)
+        {
+            context.DrawText(GetText("24-BAND ERB SPECTRUM (AVG)", label, fs, mono: true, bold: true), new Point(rBands.X + 7, rBands.Y + 4));
+            context.DrawText(GetText("■ SF2", cyan, 9.0, mono: true), new Point(rBands.Right - 94, rBands.Y + 4));
+            context.DrawText(GetText("■ SID", amber, 9.0, mono: true), new Point(rBands.Right - 48, rBands.Y + 4));
+
+            string[] bandFreqs = ["30Hz", "290Hz", "1.1k", "3.8k", "10.8k"];
+            double bLeft = rBands.X + 8, bW = rBands.Width - 16;
+            for (int i = 0; i < bandFreqs.Length; i++)
+            {
+                double fx = bLeft + bW * (i / (double)(bandFreqs.Length - 1));
+                var ft = GetText(bandFreqs[i], label, 8.5, mono: true);
+                double drawX = i == 0 ? bLeft : (i == bandFreqs.Length - 1 ? bLeft + bW - ft.Width : fx - ft.Width * 0.5);
+                context.DrawText(ft, new Point(drawX, rBands.Bottom - 13));
+            }
+        }
+
+        if (expanded)
+        {
+            // Frequency axis labels on the left of each spectrogram
+            string[] freqTicks = ["10.8k", "3.8k", "1.1k", "290Hz", "30Hz"];
+            Rect[] specPanels = [rRef, rSid, rDiff];
+            foreach (var sp in specPanels)
+            {
+                double plotTop = sp.Y + hdrH + 2;
+                double plotH = Math.Max(20, sp.Height - hdrH - 18);
+                for (int i = 0; i < freqTicks.Length; i++)
+                {
+                    double y = plotTop + plotH * (i / (double)(freqTicks.Length - 1)) - 5;
+                    context.DrawText(GetText(freqTicks[i], label, 8.5, mono: true), new Point(sp.X + 5, y));
+                }
+            }
+            // Scale hints in header right
+            context.DrawText(GetText("-60..0 dB", label, 8.5, mono: true), new Point(rRef.Right - 56, rRef.Y + 5));
+            context.DrawText(GetText("-60..0 dB", label, 8.5, mono: true), new Point(rSid.Right - 56, rSid.Y + 5));
+            context.DrawText(GetText("−Blau · +Rot", label, 8.5, mono: true), new Point(rDiff.Right - 72, rDiff.Y + 5));
+        }
 
         if (_refVisual is null)
-            context.DrawText(GetText("Keine visuals.bin", label, 9.5, mono: true), new Point(rRef.X + 10, rRef.Y + topH * 0.48));
+            context.DrawText(GetText("Keine visuals.bin", label, 9.5, mono: true), new Point(rRef.X + 42, rRef.Y + topH * 0.48));
         if (_sidVisual is null)
-            context.DrawText(GetText("Kein SID-Render", label, 9.5, mono: true), new Point(rSid.X + 10, rSid.Y + topH * 0.48));
+            context.DrawText(GetText("Kein SID-Render", label, 9.5, mono: true), new Point(rSid.X + 42, rSid.Y + topH * 0.48));
     }
 
     private sealed class SidFontVisualDrawOp : ICustomDrawOperation
     {
-        private readonly Rect _bounds, _rRef, _rSid, _rDiff, _rEnv;
+        private readonly Rect _bounds, _rRef, _rSid, _rDiff, _rEnv, _rBands;
         private readonly double _hdrH;
+        private readonly bool _expanded;
         private readonly SidFontVisualRecord? _refVis, _sidVis;
 
         public SidFontVisualDrawOp(
-            Rect bounds, Rect rRef, Rect rSid, Rect rDiff, Rect rEnv, double hdrH,
+            Rect bounds, Rect rRef, Rect rSid, Rect rDiff, Rect rEnv, Rect rBands, double hdrH, bool expanded,
             SidFontVisualRecord? refVis, SidFontVisualRecord? sidVis)
         {
-            _bounds = bounds; _rRef = rRef; _rSid = rSid; _rDiff = rDiff; _rEnv = rEnv;
-            _hdrH = hdrH; _refVis = refVis; _sidVis = sidVis;
+            _bounds = bounds; _rRef = rRef; _rSid = rSid; _rDiff = rDiff; _rEnv = rEnv; _rBands = rBands;
+            _hdrH = hdrH; _expanded = expanded; _refVis = refVis; _sidVis = sidVis;
         }
 
         public Rect Bounds => _bounds;
@@ -110,7 +177,6 @@ public sealed class SidFontSpectrogramControl : WidgetBase
             var fill = t_fill ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
             var stroke = t_stroke ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
 
-            // Outer backdrop
             fill.Color = new SKColor(10, 13, 19, 255);
             canvas.DrawRoundRect(Sk(_bounds), 6, 6, fill);
 
@@ -118,18 +184,34 @@ public sealed class SidFontSpectrogramControl : WidgetBase
             DrawPanelFrame(canvas, fill, stroke, _rSid);
             DrawPanelFrame(canvas, fill, stroke, _rDiff);
             DrawPanelFrame(canvas, fill, stroke, _rEnv);
+            if (_rBands.Width > 80)
+                DrawPanelFrame(canvas, fill, stroke, _rBands);
 
             if (_refVis is not null)
-                DrawErbHeatmap(canvas, fill, Body(_rRef), _refVis.RefErbThumb);
+                DrawErbHeatmap(canvas, fill, stroke, SpecBody(_rRef), _refVis.RefErbThumb, _expanded);
             if (_sidVis is not null)
-                DrawErbHeatmap(canvas, fill, Body(_rSid), _sidVis.RefErbThumb);
+                DrawErbHeatmap(canvas, fill, stroke, SpecBody(_rSid), _sidVis.RefErbThumb, _expanded);
             if (_refVis is not null && _sidVis is not null)
-                DrawRdBuDiffHeatmap(canvas, fill, Body(_rDiff), _refVis.RefErbThumb, _sidVis.RefErbThumb);
+                DrawRdBuDiffHeatmap(canvas, fill, stroke, SpecBody(_rDiff), _refVis.RefErbThumb, _sidVis.RefErbThumb, _expanded);
 
-            DrawRmsOverlay(canvas, fill, stroke, Body(_rEnv), _refVis?.RefRmsCurve, _sidVis?.RefRmsCurve);
+            DrawRmsOverlay(canvas, fill, stroke, EnvBody(_rEnv), _refVis?.RefRmsCurve, _sidVis?.RefRmsCurve);
+
+            if (_rBands.Width > 80)
+                DrawBandProfile(canvas, fill, stroke, BandBody(_rBands), _refVis?.RefErbThumb, _sidVis?.RefErbThumb);
         }
 
-        private Rect Body(Rect panel) => new(panel.X + 2, panel.Y + _hdrH, Math.Max(4, panel.Width - 4), Math.Max(4, panel.Height - _hdrH - 2));
+        private Rect SpecBody(Rect panel)
+        {
+            double leftPad = _expanded ? 38 : 2;
+            double botPad = _expanded ? 14 : 2;
+            return new(panel.X + leftPad, panel.Y + _hdrH, Math.Max(8, panel.Width - leftPad - 4), Math.Max(8, panel.Height - _hdrH - botPad));
+        }
+
+        private Rect EnvBody(Rect panel) =>
+            new(panel.X + 4, panel.Y + _hdrH, Math.Max(8, panel.Width - 8), Math.Max(8, panel.Height - _hdrH - 4));
+
+        private Rect BandBody(Rect panel) =>
+            new(panel.X + 8, panel.Y + _hdrH + 2, Math.Max(8, panel.Width - 16), Math.Max(8, panel.Height - _hdrH - 18));
 
         private static void DrawPanelFrame(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect r)
         {
@@ -141,10 +223,10 @@ public sealed class SidFontSpectrogramControl : WidgetBase
             canvas.DrawRoundRect(new SKRect(sr.Left + 0.5f, sr.Top + 0.5f, sr.Right - 0.5f, sr.Bottom - 0.5f), 5, 5, stroke);
         }
 
-        private static void DrawErbHeatmap(SKCanvas canvas, SKPaint fill, Rect body, byte[] erb)
+        private static void DrawErbHeatmap(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[] erb, bool drawGrid)
         {
-            const int frames = SidFontVisualRecord.ErbTimeFrames; // 32
-            const int bands = SidFontVisualRecord.ErbBands;       // 24
+            const int frames = SidFontVisualRecord.ErbTimeFrames;
+            const int bands = SidFontVisualRecord.ErbBands;
             if (erb.Length < frames * bands) return;
 
             float cw = (float)body.Width / frames;
@@ -158,16 +240,18 @@ public sealed class SidFontSpectrogramControl : WidgetBase
                 for (int b = 0; b < bands; b++)
                 {
                     byte v = erb[rowBase + b];
-                    // Low frequency (b=0) at bottom, high frequency (b=23) at top
                     float y = (float)body.Bottom - (b + 1) * ch;
                     fill.Color = MagmaColor(v / 255f);
                     canvas.DrawRect(new SKRect(x, y, x + cw + 0.5f, y + ch + 0.5f), fill);
                 }
             }
             fill.IsAntialias = true;
+
+            if (drawGrid)
+                DrawSubtleGrid(canvas, stroke, body, 4, 4);
         }
 
-        private static void DrawRdBuDiffHeatmap(SKCanvas canvas, SKPaint fill, Rect body, byte[] refErb, byte[] sidErb)
+        private static void DrawRdBuDiffHeatmap(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[] refErb, byte[] sidErb, bool drawGrid)
         {
             const int frames = SidFontVisualRecord.ErbTimeFrames;
             const int bands = SidFontVisualRecord.ErbBands;
@@ -183,7 +267,6 @@ public sealed class SidFontSpectrogramControl : WidgetBase
                 int rowBase = t * bands;
                 for (int b = 0; b < bands; b++)
                 {
-                    // diff in [-1, +1]: negative = SID quieter (Blue), positive = SID louder (Red)
                     float diff = (sidErb[rowBase + b] - refErb[rowBase + b]) / 128f;
                     float y = (float)body.Bottom - (b + 1) * ch;
                     fill.Color = RdBuColor(Math.Clamp(diff, -1f, 1f));
@@ -191,11 +274,63 @@ public sealed class SidFontSpectrogramControl : WidgetBase
                 }
             }
             fill.IsAntialias = true;
+
+            if (drawGrid)
+                DrawSubtleGrid(canvas, stroke, body, 4, 4);
+        }
+
+        private static void DrawBandProfile(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[]? refErb, byte[]? sidErb)
+        {
+            DrawSubtleGrid(canvas, stroke, body, 4, 4);
+            const int frames = SidFontVisualRecord.ErbTimeFrames;
+            const int bands = SidFontVisualRecord.ErbBands;
+            float slotW = (float)body.Width / bands;
+            float barW = Math.Max(2f, slotW * 0.40f);
+            float bottom = (float)body.Bottom;
+            float h = (float)body.Height;
+
+            for (int b = 0; b < bands; b++)
+            {
+                float xCenter = (float)body.X + (b + 0.5f) * slotW;
+                if (refErb is { Length: >= frames * bands })
+                {
+                    float sum = 0;
+                    for (int t = 0; t < frames; t++) sum += refErb[t * bands + b];
+                    float avg = (sum / frames) / 255f;
+                    float bh = avg * h;
+                    fill.Color = new SKColor(61, 214, 198, 200);
+                    canvas.DrawRoundRect(new SKRect(xCenter - barW - 0.5f, bottom - bh, xCenter - 0.5f, bottom), 1.5f, 1.5f, fill);
+                }
+                if (sidErb is { Length: >= frames * bands })
+                {
+                    float sum = 0;
+                    for (int t = 0; t < frames; t++) sum += sidErb[t * bands + b];
+                    float avg = (sum / frames) / 255f;
+                    float bh = avg * h;
+                    fill.Color = new SKColor(255, 178, 87, 215);
+                    canvas.DrawRoundRect(new SKRect(xCenter + 0.5f, bottom - bh, xCenter + barW + 0.5f, bottom), 1.5f, 1.5f, fill);
+                }
+            }
+        }
+
+        private static void DrawSubtleGrid(SKCanvas canvas, SKPaint stroke, Rect body, int hDivs, int vDivs)
+        {
+            stroke.StrokeWidth = 1f;
+            stroke.Color = new SKColor(255, 255, 255, 22);
+            for (int g = 1; g < hDivs; g++)
+            {
+                float gy = (float)(body.Y + body.Height * g / hDivs);
+                canvas.DrawLine((float)body.X, gy, (float)body.Right, gy, stroke);
+            }
+            for (int g = 1; g < vDivs; g++)
+            {
+                float gx = (float)(body.X + body.Width * g / vDivs);
+                canvas.DrawLine(gx, (float)body.Y, gx, (float)body.Bottom, stroke);
+            }
         }
 
         private static void DrawRmsOverlay(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[]? refRms, byte[]? sidRms)
         {
-            // Subtle grid
             stroke.StrokeWidth = 1f;
             stroke.Color = new SKColor(28, 36, 52, 255);
             for (int g = 1; g < 4; g++)
@@ -246,42 +381,24 @@ public sealed class SidFontSpectrogramControl : WidgetBase
 
             fill.Color = fillCol;
             canvas.DrawPath(area, fill);
-            stroke.StrokeWidth = 1.8f;
+            stroke.StrokeWidth = 1.9f;
             stroke.Color = lineCol;
             canvas.DrawPath(path, stroke);
         }
 
-        /// <summary>Dark-studio Magma/Plasma colormap for 0..1 ERB energy.</summary>
         private static SKColor MagmaColor(float v)
         {
             v = Math.Clamp(v, 0f, 1f);
-            if (v < 0.25f)
-            {
-                float t = v / 0.25f;
-                return LerpSk(new SKColor(12, 15, 24), new SKColor(58, 26, 108), t);
-            }
-            if (v < 0.55f)
-            {
-                float t = (v - 0.25f) / 0.30f;
-                return LerpSk(new SKColor(58, 26, 108), new SKColor(186, 54, 108), t);
-            }
-            if (v < 0.82f)
-            {
-                float t = (v - 0.55f) / 0.27f;
-                return LerpSk(new SKColor(186, 54, 108), new SKColor(248, 156, 58), t);
-            }
-            {
-                float t = (v - 0.82f) / 0.18f;
-                return LerpSk(new SKColor(248, 156, 58), new SKColor(254, 244, 188), t);
-            }
+            if (v < 0.25f) return LerpSk(new SKColor(12, 15, 24), new SKColor(58, 26, 108), v / 0.25f);
+            if (v < 0.55f) return LerpSk(new SKColor(58, 26, 108), new SKColor(186, 54, 108), (v - 0.25f) / 0.30f);
+            if (v < 0.82f) return LerpSk(new SKColor(186, 54, 108), new SKColor(248, 156, 58), (v - 0.55f) / 0.27f);
+            return LerpSk(new SKColor(248, 156, 58), new SKColor(254, 244, 188), (v - 0.82f) / 0.18f);
         }
 
-        /// <summary>Diverging RdBu_r colormap: -1 = Blue (SID quieter), 0 = Dark Neutral (match), +1 = Red (SID louder).</summary>
         private static SKColor RdBuColor(float d)
         {
             var neutral = new SKColor(24, 30, 42);
-            if (d < 0f)
-                return LerpSk(neutral, new SKColor(48, 148, 242), Math.Min(1f, -d));
+            if (d < 0f) return LerpSk(neutral, new SKColor(48, 148, 242), Math.Min(1f, -d));
             return LerpSk(neutral, new SKColor(242, 74, 82), Math.Min(1f, d));
         }
 

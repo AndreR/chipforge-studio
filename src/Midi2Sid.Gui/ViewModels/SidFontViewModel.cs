@@ -103,6 +103,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _activeCellSummary = "";
     [ObservableProperty] private string _lossBreakdownText = "";
     [ObservableProperty] private bool _isRenderingVisuals;
+    [ObservableProperty] private bool _isExpandedDiagnostics;
     [ObservableProperty] private SidFontVisualRecord? _referenceVisual;
     [ObservableProperty] private SidFontVisualRecord? _liveSidVisual;
 
@@ -442,14 +443,16 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             {
                 var l = t.Layers[i];
                 var g = l.Genome;
-                string adsr = g is not null ? $"AD ${g.Ad:X2} · SR ${g.Sr:X2} · FW ${g.FirstWave:X2} · GT ${g.GateTimer:X2}" : "—";
-                string pulse = g is not null ? $"PW ${g.PtInit:X3} · Att {g.PtAttTicks}/{g.PtAttDelta} · LFO {g.PtLfoTicks}/{g.PtLfoSpeed}" : "—";
+                string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
+                string pulse = g is not null
+                    ? $"PW ${g.PtInit:X3} ({g.PtInit * 100.0 / 4095.0:F0}% Duty) · Att {g.PtAttTicks}/{g.PtAttDelta} · LFO {g.PtLfoTicks}/{g.PtLfoSpeed}"
+                    : "—";
                 string flt = l.Filter is { Enabled: > 0 } f
-                    ? $"Mode {FormatFilterMode(f.Mode)} · Cut ${f.Cutoff:X2} · Res ${f.Res:X1} · Env {f.EnvStart}/{f.EnvTicks}"
+                    ? $"Filter {FormatFilterMode(f.Mode)} · Cut ${f.Cutoff:X2} ({f.Cutoff * 100 / 255}%) · Res ${f.Res:X1}/F · Env {f.EnvStart}/{f.EnvTicks}"
                     : "Filter AUS (Dry)";
                 string dv = $"Chip MOS {l.Chip} · Detune {l.DetuneCents:+0.0;-0.0;0.0}c · $D418 Vol ${l.LayerVol:X1}";
                 string wtStr = g is not null && g.WtRows.Count > 0
-                    ? string.Join("  ", g.WtRows.Select((r, idx) => $"{idx:D2}:{r.Wave:X2}/{r.Note:X2}"))
+                    ? string.Join("  ·  ", g.WtRows.Select((r, idx) => $"{idx:D2}:{FormatWtStep(r.Wave, r.Note)}"))
                     : "—";
 
                 LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, $"Layer {i + 1} · SID {i + 1}", adsr, pulse, flt, dv, wtStr, l));
@@ -469,8 +472,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         IsRenderingVisuals = true;
         int pitch = ResolveAuditPitch();
-        float gate = SelectedDurationIndex == 0 ? 0.28f : 0.90f;
-        float vel = SelectedVelocityIndex switch { 0 => 0.45f, 2 => 1.0f, _ => 0.78f };
+        float gate = ResolveAuditGateSec();
+        float vel = ResolveAuditVelocity();
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
 
         var (_, vis) = await Task.Run(() => SidFontAuditionService.RenderMonoAndVisual(tier, pitch, gate, vel, ms));
@@ -485,7 +488,55 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private int ResolveAuditPitch()
     {
         if (SelectedEntry?.Entry.GmPercNote is { } perc) return perc;
-        return SelectedRegisterIndex switch { 0 => 48, 2 => 72, _ => 60 }; // C3 / C4 / C5
+        string reg = ActiveCell?.Register ?? RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
+        return reg switch { "low" => 48, "high" => 79, _ => 60 }; // C3 / C4 / G5
+    }
+
+    private float ResolveAuditGateSec()
+    {
+        string dur = ActiveCell?.Duration ?? DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
+        return dur == "short" ? 0.18f : 1.00f;
+    }
+
+    private float ResolveAuditVelocity()
+    {
+        string vel = ActiveCell?.VelocityBand ?? VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
+        return vel switch { "soft" => 0.45f, "hard" => 1.0f, _ => 0.78f };
+    }
+
+    private static readonly string[] AttackMs = ["2ms", "8ms", "16ms", "24ms", "38ms", "56ms", "68ms", "80ms", "100ms", "250ms", "500ms", "800ms", "1s", "3s", "5s", "8s"];
+    private static readonly string[] DecayRelMs = ["6ms", "24ms", "48ms", "72ms", "114ms", "168ms", "204ms", "240ms", "300ms", "750ms", "1.5s", "2.4s", "3s", "9s", "15s", "24s"];
+
+    private static string FormatAdsrDetailed(byte ad, byte sr, byte fw, byte gt)
+    {
+        int a = (ad >> 4) & 0x0F, d = ad & 0x0F;
+        int s = (sr >> 4) & 0x0F, r = sr & 0x0F;
+        return $"A${a:X}({AttackMs[a]}) · D${d:X}({DecayRelMs[d]}) · S${s:X}({s * 100 / 15}%) · R${r:X}({DecayRelMs[r]}) · FW${fw:X2} GT${gt:X2}";
+    }
+
+    private static string FormatWtStep(byte wave, byte note)
+    {
+        if (wave is >= 0x01 and <= 0x0F) return $"Wait {wave}f";
+        if (wave >= 0xF0) return $"Ctrl ${wave:X2}/{note:X2}";
+        int hi = (wave >> 4) & 0x0F;
+        var w = new List<string>(3);
+        if ((hi & 1) != 0) w.Add("TRI");
+        if ((hi & 2) != 0) w.Add("SAW");
+        if ((hi & 4) != 0) w.Add("PUL");
+        if ((hi & 8) != 0) w.Add("NOI");
+        string ws = w.Count > 0 ? string.Join("+", w) : $"${wave:X2}";
+        string ns = note == 0x80 ? "hold" : note == 0x00 ? "+0" : $"${note:X2}";
+        return $"{ws}({ns})";
+    }
+
+    private static string FormatFilterMode(byte mode)
+    {
+        int bits = mode >= 0x10 ? (mode >> 4) & 0x07 : mode & 0x07;
+        var parts = new List<string>(3);
+        if ((bits & 1) != 0) parts.Add("LP");
+        if ((bits & 2) != 0) parts.Add("BP");
+        if ((bits & 4) != 0) parts.Add("HP");
+        return parts.Count > 0 ? $"{string.Join("+", parts)} (${mode:X2})" : $"${mode:X2}";
     }
 
     private static SidFontCell? FindBestMatchingCell(List<SidFontCell> cells, string reg, string dur, string vel, string art)
@@ -497,15 +548,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                                   + (c.VelocityBand == vel ? 2 : 0)
                                   + (c.Articulation == art ? 1 : 0))
             .First();
-    }
-
-    private static string FormatFilterMode(byte mode)
-    {
-        var parts = new List<string>(3);
-        if ((mode & 1) != 0) parts.Add("LP");
-        if ((mode & 2) != 0) parts.Add("BP");
-        if ((mode & 4) != 0) parts.Add("HP");
-        return parts.Count > 0 ? string.Join("+", parts) : $"${mode:X2}";
     }
 
     private void TryAutoLoadKnownSidFonts()

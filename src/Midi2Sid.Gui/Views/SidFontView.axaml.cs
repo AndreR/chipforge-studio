@@ -34,6 +34,8 @@ public partial class SidFontView : UserControl
         if (_vm is null) return;
         SpecControl.RefVisual = _vm.SidFont.ReferenceVisual;
         SpecControl.SidVisual = _vm.SidFont.LiveSidVisual;
+        ExpandedSpecControl.RefVisual = _vm.SidFont.ReferenceVisual;
+        ExpandedSpecControl.SidVisual = _vm.SidFont.LiveSidVisual;
     }
 
     private async void OnOpenPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: false);
