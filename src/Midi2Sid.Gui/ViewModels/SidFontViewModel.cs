@@ -805,7 +805,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
             card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
-                    $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}"))
+                {
+                    string rmTag = l.Genome is { RingModRatio: > 0.01f } gm ? $" RM {gm.RingModRatio:F2}×" : "";
+                    return $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{rmTag}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}";
+                }))
                 : "";
             card.AccentBrush = !isStored ? PrunedBrush : GetLossBrush(loss, isPerc);
             card.BorderBrush = isSelected ? SelectedBorder : MutedBorder;
@@ -826,6 +829,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             {
                 var l = t.Layers[i];
                 var g = l.Genome;
+                bool hasModVoice = (g?.RingModRatio ?? 0f) > 0.01f
+                    || (g?.WtRows.Any(r => r.Wave >= 0x10 && r.Wave < 0xF0 && (r.Wave & 0x06) != 0) ?? false);
+                string layerTitle = (t.Voices >= 2 && t.Layers.Count == 1) || hasModVoice
+                    ? $"Layer {i + 1} · SID {i + 1} ({Math.Max(2, t.Voices)}V Ring-Mod/Sync)"
+                    : $"Layer {i + 1} · SID {i + 1}";
                 string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
                 string pulse = g is not null
                     ? $"Pulsbreite {g.PtInit * 100.0 / 4095.0:F0}% (${g.PtInit:X3})  ·  PWM-Attack {g.PtAttTicks}f/{g.PtAttDelta}  ·  PWM-LFO {g.PtLfoTicks}f / Speed {g.PtLfoSpeed}"
@@ -837,8 +845,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string wtStr = g is not null && g.WtRows.Count > 0
                     ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
                     : "Keine Wavetable-Schritte";
+                if (g is { RingModRatio: > 0.01f })
+                    wtStr += $"  |  Stimme 2 (Modulator): Ratio {g.RingModRatio:F3}×";
 
-                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, $"Layer {i + 1} · SID {i + 1}", adsr, pulse, flt, dv, wtStr, l));
+                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l));
             }
 
             _ = RenderLiveVisualAsync(t);
@@ -907,11 +917,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (wave is >= 0x01 and <= 0x0F) return $"Halten {wave}f";
         if (wave >= 0xF0) return $"Steuerung ${wave:X2}/{note:X2}";
         int hi = (wave >> 4) & 0x0F;
-        var w = new List<string>(3);
+        var w = new List<string>(5);
         if ((hi & 1) != 0) w.Add("Dreieck");
         if ((hi & 2) != 0) w.Add("Säge");
         if ((hi & 4) != 0) w.Add("Puls");
         if ((hi & 8) != 0) w.Add("Rauschen");
+        if ((wave & 0x04) != 0) w.Add("RingMod");
+        if ((wave & 0x02) != 0) w.Add("Sync");
         string ws = w.Count > 0 ? string.Join("+", w) : $"${wave:X2}";
         string ns = note == 0x80 ? "halten" : note == 0x00 ? "+0 HT" : $"${note:X2}";
         return $"{ws} ({ns})";
