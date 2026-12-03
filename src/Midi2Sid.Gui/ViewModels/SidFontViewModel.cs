@@ -592,96 +592,110 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
         else
         {
-            // 1/9 Low · Short · Soft · Retrigger (Bass staccato, 1V)
-            int tiLowShortSoft = RegisterTier("low", "short", "soft", "retrigger");
-            spans.Add(new(t, t + 0.92f, 0, 0, 0, 0, "▶ 1/9 Low · Short · Soft"));
-            notes.Add(new(t + 0.00f, 0.16f, 48, 0.45f, Channel: 0, TierIndex: tiLowShortSoft));
-            notes.Add(new(t + 0.22f, 0.16f, 50, 0.45f, Channel: 0, TierIndex: tiLowShortSoft));
-            notes.Add(new(t + 0.44f, 0.16f, 52, 0.48f, Channel: 0, TierIndex: tiLowShortSoft));
-            notes.Add(new(t + 0.66f, 0.22f, 55, 0.50f, Channel: 0, TierIndex: tiLowShortSoft));
-            t += 1.02f;
+            // Cohesive Baroque Canon in C (Pachelbel-inspired I–V–vi–iii–IV–I–IV–V–I)
+            // naturally stepping through Low/Mid/High × Short/Long/Sustained × Soft/Mid/Hard × Retrigger/Legato.
+            int tiLowLongSoft    = RegisterTier("low",  "long",      "soft", "retrigger");
+            int tiLowLongMid     = RegisterTier("low",  "long",      "mid",  "retrigger");
+            int tiLowLongHard    = RegisterTier("low",  "long",      "hard", "retrigger");
+            int tiLowShortMid    = RegisterTier("low",  "short",     "mid",  "retrigger");
+            int tiMidShortMid    = RegisterTier("mid",  "short",     "mid",  "retrigger");
+            int tiHighShortHard  = RegisterTier("high", "short",     "hard", "retrigger");
+            int tiMidLongSoftLeg = RegisterTier("mid",  "long",      "soft", "legato");
+            int tiMidLongHard    = RegisterTier("mid",  "long",      "hard", "retrigger");
+            int tiHighLongMidLeg = RegisterTier("high", "long",      "mid",  "legato");
+            int tiLowSustSoft    = RegisterTier("low",  "sustained", "soft", "retrigger");
+            int tiMidSustSoft    = RegisterTier("mid",  "sustained", "soft", "retrigger");
+            int tiHighSustSoft   = RegisterTier("high", "sustained", "soft", "retrigger");
+            int tiLowSustHard    = RegisterTier("low",  "sustained", "hard", "retrigger");
+            int tiMidSustHard    = RegisterTier("mid",  "sustained", "hard", "retrigger");
+            int tiHighSustHard   = RegisterTier("high", "sustained", "hard", "retrigger");
 
-            // 2/9 Mid · Short · Mid · Retrigger (Crisp mid phrase, 1V)
-            int tiMidShortMid = RegisterTier("mid", "short", "mid", "retrigger");
-            spans.Add(new(t, t + 0.92f, 1, 1, 0, 0, "▶ 2/9 Mid · Short · Mid"));
-            notes.Add(new(t + 0.00f, 0.16f, 60, 0.78f, Channel: 0, TierIndex: tiMidShortMid));
-            notes.Add(new(t + 0.22f, 0.16f, 62, 0.78f, Channel: 0, TierIndex: tiMidShortMid));
-            notes.Add(new(t + 0.44f, 0.16f, 64, 0.80f, Channel: 0, TierIndex: tiMidShortMid));
-            notes.Add(new(t + 0.66f, 0.22f, 67, 0.82f, Channel: 0, TierIndex: tiMidShortMid));
-            t += 1.02f;
+            // 1/6 Intro: Iconic descending ground bass (C3 → G2 → A2 → E2), Low · Long · Soft (1V)
+            const float beatLong = 0.92f;
+            spans.Add(new(t, t + beatLong * 4f, 0, 0, 1, 0, "▶ 1/6 Intro · Low · Long · Soft (1V)"));
+            int[] groundBass = [48, 43, 45, 40];
+            for (int i = 0; i < 4; i++)
+                notes.Add(new(t + i * beatLong, 0.84f, groundBass[i], 0.48f, Channel: 0, TierIndex: tiLowLongSoft));
+            t += beatLong * 4f;
 
-            // 3/9 High · Short · Hard · Retrigger (Bright accents, 1V)
-            int tiHighShortHard = RegisterTier("high", "short", "hard", "retrigger");
-            spans.Add(new(t, t + 0.94f, 2, 2, 0, 0, "▶ 3/9 High · Short · Hard"));
-            notes.Add(new(t + 0.00f, 0.16f, 76, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
-            notes.Add(new(t + 0.22f, 0.16f, 79, 0.96f, Channel: 0, TierIndex: tiHighShortHard));
-            notes.Add(new(t + 0.44f, 0.16f, 81, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
-            notes.Add(new(t + 0.66f, 0.24f, 84, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
-            t += 1.12f;
+            // 2/6 Cantabile Theme: Descending legato melody (E4 → D4 → C4 → B3) over ground bass (2V)
+            spans.Add(new(t, t + beatLong * 4f, 0, 1, 1, 0, "▶ 2/6 Thema · Mid · Long · Soft · Legato (2V)"));
+            spans.Add(new(t, t + beatLong * 4f, 1, 0, 1, 1, "▶ 2/6 Thema · Mid · Long · Soft · Legato (2V)"));
+            int[] themeMid = [64, 62, 60, 59];
+            for (int i = 0; i < 4; i++)
+            {
+                notes.Add(new(t + i * beatLong, 0.86f, groundBass[i], 0.72f, Channel: 0, TierIndex: tiLowLongMid));
+                notes.Add(new(t + i * beatLong, 0.95f, themeMid[i],   0.52f, Channel: 1, TierIndex: tiMidLongSoftLeg));
+            }
+            t += beatLong * 4f;
 
-            // 4/9 Low · Long · Hard · Retrigger (Full 0.90s bass line, 1V)
-            int tiLowLongHard = RegisterTier("low", "long", "hard", "retrigger");
-            spans.Add(new(t, t + 2.85f, 0, 2, 1, 0, "▶ 4/9 Low · Long · Hard"));
-            notes.Add(new(t + 0.00f, 0.82f, 48, 0.96f, Channel: 0, TierIndex: tiLowLongHard));
-            notes.Add(new(t + 0.92f, 0.82f, 43, 0.94f, Channel: 0, TierIndex: tiLowLongHard));
-            notes.Add(new(t + 1.84f, 0.95f, 45, 1.00f, Channel: 0, TierIndex: tiLowLongHard));
-            t += 3.00f;
+            // 3/6 Baroque Staccato Variation: IV – I – IV – V dancing across Low/Mid/High Short cells (3V)
+            const float eighth = 0.23f;
+            (int Bass, int Mid1, int Mid2, int High1, int High2)[] staccBars =
+            [
+                (41, 57, 60, 77, 81), // F major
+                (48, 64, 67, 79, 76), // C major
+                (41, 57, 60, 77, 74), // F major -> D
+                (43, 59, 62, 79, 83), // G major
+            ];
+            float staccLen = staccBars.Length * 4 * eighth;
+            spans.Add(new(t, t + staccLen, 0, 1, 0, 0, "▶ 3/6 Variation · Low/Mid/High · Short (3V)"));
+            spans.Add(new(t, t + staccLen, 1, 1, 0, 0, "▶ 3/6 Variation · Low/Mid/High · Short (3V)"));
+            spans.Add(new(t, t + staccLen, 2, 2, 0, 0, "▶ 3/6 Variation · Low/Mid/High · Short (3V)"));
+            foreach (var bar in staccBars)
+            {
+                notes.Add(new(t + 0 * eighth, 0.19f, bar.Bass,  0.76f, Channel: 0, TierIndex: tiLowShortMid));
+                notes.Add(new(t + 1 * eighth, 0.17f, bar.Mid1,  0.76f, Channel: 1, TierIndex: tiMidShortMid));
+                notes.Add(new(t + 2 * eighth, 0.19f, bar.Bass,  0.72f, Channel: 0, TierIndex: tiLowShortMid));
+                notes.Add(new(t + 2 * eighth, 0.17f, bar.High1, 0.98f, Channel: 2, TierIndex: tiHighShortHard));
+                notes.Add(new(t + 3 * eighth, 0.17f, bar.Mid2,  0.78f, Channel: 1, TierIndex: tiMidShortMid));
+                notes.Add(new(t + 3 * eighth, 0.17f, bar.High2, 0.96f, Channel: 2, TierIndex: tiHighShortHard));
+                t += 4 * eighth;
+            }
 
-            // 5/9 Mid · Long · Soft · Legato (Soft bound 2-voice harmony, ~0.95s notes)
-            int tiMidLongSoftLeg = RegisterTier("mid", "long", "soft", "legato");
-            spans.Add(new(t, t + 2.95f, 1, 0, 1, 1, "▶ 5/9 Mid · Long · Soft · Legato (2V)"));
-            notes.Add(new(t + 0.00f, 0.98f, 64, 0.50f, Channel: 0, TierIndex: tiMidLongSoftLeg));
-            notes.Add(new(t + 0.00f, 0.98f, 60, 0.44f, Channel: 1, TierIndex: tiMidLongSoftLeg));
-            notes.Add(new(t + 0.95f, 0.98f, 65, 0.50f, Channel: 0, TierIndex: tiMidLongSoftLeg));
-            notes.Add(new(t + 0.95f, 0.98f, 62, 0.44f, Channel: 1, TierIndex: tiMidLongSoftLeg));
-            notes.Add(new(t + 1.90f, 1.02f, 67, 0.52f, Channel: 0, TierIndex: tiMidLongSoftLeg));
-            notes.Add(new(t + 1.90f, 1.02f, 64, 0.46f, Channel: 1, TierIndex: tiMidLongSoftLeg));
-            t += 3.12f;
+            // 4/6 Climax: Full 3-voice fortissimo chorale with soaring high legato line (C6 → B5 → A5 → G5)
+            const float climaxBeat = 0.94f;
+            int[] climaxHigh = [84, 83, 81, 79];
+            spans.Add(new(t, t + climaxBeat * 4f, 0, 2, 1, 0, "▶ 4/6 Höhepunkt · High · Long · Legato (3V)"));
+            spans.Add(new(t, t + climaxBeat * 4f, 1, 2, 1, 0, "▶ 4/6 Höhepunkt · High · Long · Legato (3V)"));
+            spans.Add(new(t, t + climaxBeat * 4f, 2, 1, 1, 1, "▶ 4/6 Höhepunkt · High · Long · Legato (3V)"));
+            for (int i = 0; i < 4; i++)
+            {
+                notes.Add(new(t + i * climaxBeat, 0.88f, groundBass[i], 0.94f, Channel: 0, TierIndex: tiLowLongHard));
+                notes.Add(new(t + i * climaxBeat, 0.88f, themeMid[i],   0.88f, Channel: 1, TierIndex: tiMidLongHard));
+                notes.Add(new(t + i * climaxBeat, 0.98f, climaxHigh[i], 0.86f, Channel: 2, TierIndex: tiHighLongMidLeg));
+            }
+            t += climaxBeat * 4f;
 
-            // 6/9 High · Long · Mid · Legato (Singing high 2-voice legato line, ~0.95s notes)
-            int tiHighLongMidLeg = RegisterTier("high", "long", "mid", "legato");
-            spans.Add(new(t, t + 2.95f, 2, 1, 1, 1, "▶ 6/9 High · Long · Mid · Legato (2V)"));
-            notes.Add(new(t + 0.00f, 0.98f, 79, 0.80f, Channel: 0, TierIndex: tiHighLongMidLeg));
-            notes.Add(new(t + 0.00f, 0.98f, 76, 0.72f, Channel: 1, TierIndex: tiHighLongMidLeg));
-            notes.Add(new(t + 0.95f, 0.98f, 81, 0.82f, Channel: 0, TierIndex: tiHighLongMidLeg));
-            notes.Add(new(t + 0.95f, 0.98f, 77, 0.72f, Channel: 1, TierIndex: tiHighLongMidLeg));
-            notes.Add(new(t + 1.90f, 1.02f, 79, 0.80f, Channel: 0, TierIndex: tiHighLongMidLeg));
-            notes.Add(new(t + 1.90f, 1.02f, 74, 0.70f, Channel: 1, TierIndex: tiHighLongMidLeg));
-            t += 3.15f;
+            // 5/6 Soft Sustained Subdominant (F major, 2.15s) -> Dominant G major (1.05s)
+            const float softSustGate = 2.15f;
+            spans.Add(new(t, t + softSustGate, 0, 0, 2, 0, "▶ 5/6 Kadenz · Low+Mid+High · Sustained · Soft (3V)"));
+            spans.Add(new(t, t + softSustGate, 1, 0, 2, 0, "▶ 5/6 Kadenz · Low+Mid+High · Sustained · Soft (3V)"));
+            spans.Add(new(t, t + softSustGate, 2, 0, 2, 0, "▶ 5/6 Kadenz · Low+Mid+High · Sustained · Soft (3V)"));
+            notes.Add(new(t, softSustGate, 41, 0.48f, Channel: 0, TierIndex: tiLowSustSoft));
+            notes.Add(new(t, softSustGate, 57, 0.46f, Channel: 1, TierIndex: tiMidSustSoft));
+            notes.Add(new(t, softSustGate, 77, 0.50f, Channel: 2, TierIndex: tiHighSustSoft));
+            t += softSustGate + 0.08f;
 
-            // 7/9 Mid · Long · Hard · Retrigger (Full 1.00s 3-voice chord progression IV -> V)
-            int tiMidLongHard = RegisterTier("mid", "long", "hard", "retrigger");
-            spans.Add(new(t, t + 2.15f, 1, 2, 1, 0, "▶ 7/9 Mid · Long · Hard (3V)"));
-            notes.Add(new(t + 0.00f, 0.95f, 53, 0.90f, Channel: 0, TierIndex: tiMidLongHard));
-            notes.Add(new(t + 0.00f, 0.95f, 60, 0.92f, Channel: 1, TierIndex: tiMidLongHard));
-            notes.Add(new(t + 0.00f, 0.95f, 65, 1.00f, Channel: 2, TierIndex: tiMidLongHard));
-            notes.Add(new(t + 1.08f, 1.05f, 55, 0.92f, Channel: 0, TierIndex: tiMidLongHard));
-            notes.Add(new(t + 1.08f, 1.05f, 62, 0.92f, Channel: 1, TierIndex: tiMidLongHard));
-            notes.Add(new(t + 1.08f, 1.05f, 67, 1.00f, Channel: 2, TierIndex: tiMidLongHard));
-            t += 2.35f;
+            // Dominant G major leading into final C major
+            const float domGate = 1.02f;
+            spans.Add(new(t, t + domGate, 0, 2, 1, 0, "▶ 5/6 Dominante G-Dur · Long · Hard (3V)"));
+            spans.Add(new(t, t + domGate, 1, 2, 1, 0, "▶ 5/6 Dominante G-Dur · Long · Hard (3V)"));
+            spans.Add(new(t, t + domGate, 2, 1, 1, 1, "▶ 5/6 Dominante G-Dur · Long · Hard (3V)"));
+            notes.Add(new(t, domGate, 43, 0.90f, Channel: 0, TierIndex: tiLowLongHard));
+            notes.Add(new(t, domGate, 62, 0.88f, Channel: 1, TierIndex: tiMidLongHard));
+            notes.Add(new(t, domGate, 79, 0.90f, Channel: 2, TierIndex: tiHighLongMidLeg));
+            t += domGate + 0.06f;
 
-            // 8/9 Low + Mid · Sustained · Soft (Expressive 2.20s soft sustained pad/bed, 2V)
-            int tiLowSustSoft = RegisterTier("low", "sustained", "soft", "retrigger");
-            int tiMidSustSoft = RegisterTier("mid", "sustained", "soft", "retrigger");
-            const float softSustGate = 2.20f;
-            spans.Add(new(t, t + softSustGate, 0, 0, 2, 0, "▶ 8/9 Low+Mid · Sustained · Soft (2V)"));
-            spans.Add(new(t, t + softSustGate, 1, 0, 2, 0, "▶ 8/9 Low+Mid · Sustained · Soft (2V)"));
-            notes.Add(new(t, softSustGate, 48, 0.48f, Channel: 0, TierIndex: tiLowSustSoft));
-            notes.Add(new(t, softSustGate, 64, 0.48f, Channel: 1, TierIndex: tiMidSustSoft));
-            t += softSustGate + 0.30f;
-
-            // 9/9 Low + Mid + High · Sustained · Hard (Full 2.50s 3-voice finale across all 3 registers!)
-            int tiLowSustHard  = RegisterTier("low",  "sustained", "hard", "retrigger");
-            int tiMidSustHard  = RegisterTier("mid",  "sustained", "hard", "retrigger");
-            int tiHighSustHard = RegisterTier("high", "sustained", "hard", "retrigger");
-            const float hardSustGate = 2.50f;
-            spans.Add(new(t, t + hardSustGate, 0, 2, 2, 0, "▶ 9/9 Low+Mid+High · Sustained · Hard (3V)"));
-            spans.Add(new(t, t + hardSustGate, 1, 2, 2, 0, "▶ 9/9 Low+Mid+High · Sustained · Hard (3V)"));
-            spans.Add(new(t, t + hardSustGate, 2, 2, 2, 0, "▶ 9/9 Low+Mid+High · Sustained · Hard (3V)"));
-            notes.Add(new(t, hardSustGate, 48, 0.94f, Channel: 0, TierIndex: tiLowSustHard));
-            notes.Add(new(t, hardSustGate, 64, 0.92f, Channel: 1, TierIndex: tiMidSustHard));
-            notes.Add(new(t, hardSustGate, 79, 1.00f, Channel: 2, TierIndex: tiHighSustHard));
-            t += hardSustGate + 0.50f;
+            // 6/6 Finale: Grand C major sustained chord across all 3 registers (2.50s)
+            const float finaleGate = 2.50f;
+            spans.Add(new(t, t + finaleGate, 0, 2, 2, 0, "▶ 6/6 Finale C-Dur · Sustained · Hard (3V)"));
+            spans.Add(new(t, t + finaleGate, 1, 2, 2, 0, "▶ 6/6 Finale C-Dur · Sustained · Hard (3V)"));
+            spans.Add(new(t, t + finaleGate, 2, 2, 2, 0, "▶ 6/6 Finale C-Dur · Sustained · Hard (3V)"));
+            notes.Add(new(t, finaleGate, 48, 0.94f, Channel: 0, TierIndex: tiLowSustHard));
+            notes.Add(new(t, finaleGate, 64, 0.92f, Channel: 1, TierIndex: tiMidSustHard));
+            notes.Add(new(t, finaleGate, 79, 1.00f, Channel: 2, TierIndex: tiHighSustHard));
+            t += finaleGate + 0.50f;
         }
 
         var pcm = await Task.Run(() => SidFontAuditionService.RenderMultiTierStereoSequence(tiers, notes, ms));
