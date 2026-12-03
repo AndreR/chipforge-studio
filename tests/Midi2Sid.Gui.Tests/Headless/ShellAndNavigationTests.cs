@@ -172,4 +172,56 @@ public sealed class ShellAndNavigationTests
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public void DarkAndLightThemes_RenderTimelineTrackerSidFontAndScopeStageCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            int[] themes = [0, 1]; // 0 = Dark, 1 = Light
+            Workspace[] workspaces = [Workspace.Timeline, Workspace.Tracker, Workspace.SidFont];
+
+            foreach (int themeIdx in themes)
+            {
+                win.ViewModel.ThemeIndex = themeIdx;
+                win.ViewModel.MonitorStageOpen = false;
+                Dispatcher.UIThread.RunJobs();
+
+                foreach (Workspace ws in workspaces)
+                {
+                    win.ViewModel.ActiveWorkspace = ws;
+                    Dispatcher.UIThread.RunJobs();
+
+                    var wsFrame = win.CaptureRenderedFrame();
+                    Assert.NotNull(wsFrame);
+                    Assert.True(wsFrame!.PixelSize.Width > 0);
+                    Assert.True(wsFrame.PixelSize.Height > 0);
+                }
+
+                win.ViewModel.MonitorStageOpen = true;
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(win.ViewModel.MonitorStageOpen);
+
+                var stageFrame = win.CaptureRenderedFrame();
+                Assert.NotNull(stageFrame);
+                Assert.True(stageFrame!.PixelSize.Width > 0);
+                Assert.True(stageFrame.PixelSize.Height > 0);
+
+                win.ViewModel.MonitorStageOpen = false;
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            win.ViewModel.MonitorStageOpen = false;
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }

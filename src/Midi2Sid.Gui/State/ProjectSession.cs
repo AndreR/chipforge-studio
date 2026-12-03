@@ -257,7 +257,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     private static readonly HashSet<string> NonOptionProps =
     [
-        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy),
+        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy), nameof(HasUnsavedChanges),
     ];
 
     private static readonly HashSet<string> PresetNeutralProps =

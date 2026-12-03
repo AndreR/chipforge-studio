@@ -171,6 +171,129 @@ public sealed class SidFontWorkflowTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public void ExportImportInsRoundtrip_AndSameChip2VRingModDisplay()
+    {
+        using var _ = new SettingsBackupScope();
+        string sidFontPath = Path.Combine(_tempDir, "ringmod_ins_test.sidfont");
+        string insPath = Path.Combine(_tempDir, "exported_layer.ins");
+        SidFontArchive.Save(sidFontPath, BuildPackWithRingMod2V());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.SidFont;
+            var sf = vm.SidFont;
+            sf.LoadPackFile(sidFontPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(sf.HasPacks);
+            var ringEntry = sf.CategoryGroups.SelectMany(g => g.Entries).Single(e => e.Id == "gm:080");
+            sf.SelectEntry(ringEntry);
+            sf.SelectTierCard(SidFontTierKinds.SameChip2v);
+            Dispatcher.UIThread.RunJobs();
+
+            // Verify Same-Chip 2V Ring-Mod/Sync details
+            var sameChip2vCard = Assert.Single(sf.SingleSidMultiVCards, c => c.Kind == SidFontTierKinds.SameChip2v);
+            Assert.True(sameChip2vCard.IsStored);
+            Assert.Contains("RM", sameChip2vCard.LayerSummary);
+            Assert.Single(sf.LayerDetails);
+            Assert.Contains("Ring-Mod/Sync", sf.LayerDetails[0].Title);
+            Assert.Contains("RingMod", sf.LayerDetails[0].WavetableText);
+            Assert.True(
+                sf.LayerDetails[0].WavetableText.Contains("1.498", StringComparison.Ordinal)
+                || sf.LayerDetails[0].WavetableText.Contains("1,498", StringComparison.Ordinal),
+                $"Expected formatted RingMod ratio 1.498 / 1,498 in '{sf.LayerDetails[0].WavetableText}'.");
+
+            // Export active layer to .ins and re-import as user_locked overlay
+            sf.ExportLayerToIns(insPath, layerIndex: 0);
+            Assert.True(File.Exists(insPath));
+
+            sf.ImportInsIntoUserOverlay(insPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.NotNull(sf.SelectedEntry);
+            Assert.True(sf.SelectedEntry!.UserLocked);
+            Assert.Contains(sf.CategoryGroups.SelectMany(g => g.Entries), e => e.UserLocked);
+        }
+        finally
+        {
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static SidFontFile BuildPackWithRingMod2V()
+    {
+        var ringLayer = new SidFontLayer
+        {
+            Chip = "8580",
+            LayerVol = 15,
+            Genome = new SidFontGenomeData
+            {
+                Ad = 0x18,
+                Sr = 0xA6,
+                PtInit = 0x0800,
+                RingModRatio = 1.498f,
+                WtRows = [new SidFontWtRow(0x15, 0x00)], // Triangle + RingMod
+            },
+        };
+
+        var entry = new SidFontEntry
+        {
+            Id = "gm:080",
+            Name = "Lead 1 (square)",
+            Category = SidFontCategories.ForGmProgram(80),
+            GmProgram = 80,
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "long",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -1.2f,
+                    Tiers =
+                    [
+                        new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.SameChip2v,
+                            Voices = 2,
+                            Chips = ["8580"],
+                            NeedsFilter = false,
+                            Loss = 0.17f,
+                            TableCost = new SidFontTableCost { WtRows = 1, PtRows = 0, FtRows = 0 },
+                            Layers = [ringLayer],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        return new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "ringmod_test_pack",
+                Name = "RingMod Test Pack",
+                Author = "GuiTest",
+                Version = "1.0.0",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+                SupportedChipProfiles = [["8580"]],
+            },
+            Bank = new SidFontBank { Entries = [entry] },
+            Visuals = [],
+        };
+    }
+
     private static Color GetBrushColor(string resourceKey, string fallbackHex)
     {
         if (Avalonia.Application.Current is { } app
