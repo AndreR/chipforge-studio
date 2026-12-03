@@ -63,8 +63,9 @@ public partial class MainWindow : Window
                 Height = 165,
                 CanResize = false,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Background = SolidColorBrush.Parse("#101520"),
             };
+            if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
+                dlg.Background = bgBrush;
 
             var btnSave = new Button { Content = Loc.Instance["UnsavedSave"], Padding = new Thickness(14, 6) };
             btnSave.Classes.Add("accent");
@@ -90,7 +91,6 @@ public partial class MainWindow : Window
                         {
                             Text = Loc.Instance["UnsavedPrompt"],
                             FontSize = 12.5,
-                            Foreground = SolidColorBrush.Parse("#E6EEF9"),
                             TextWrapping = TextWrapping.Wrap,
                         },
                         new StackPanel

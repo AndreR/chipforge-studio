@@ -82,9 +82,18 @@ public partial class HelpWindow : Window
         return false;
     }
 
+    private IBrush ThemeBrush(string key, string fallbackHex) =>
+        this.TryFindResource(key, ActualThemeVariant, out var obj) && obj is IBrush b
+            ? b
+            : SolidColorBrush.Parse(fallbackHex);
+
     private void RebuildNavigation()
     {
         NavList.Children.Clear();
+        var accent = ThemeBrush("AccentBrush", "#FF9F2E");
+        var textPrim = ThemeBrush("TextPrimaryBrush", "#DCE5F3");
+        var textMuted = ThemeBrush("TextMutedBrush", "#7F93B3");
+
         foreach (var article in _filteredArticles)
         {
             var a = article;
@@ -101,13 +110,13 @@ public partial class HelpWindow : Window
                             Text = a.Title,
                             FontSize = 12,
                             FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
-                            Foreground = SolidColorBrush.Parse(active ? "#FF9F2E" : "#DCE5F3"),
+                            Foreground = active ? accent : textPrim,
                         },
                         new TextBlock
                         {
                             Text = a.Subtitle,
                             FontSize = 9.5,
-                            Foreground = SolidColorBrush.Parse("#7F93B3"),
+                            Foreground = textMuted,
                             TextTrimming = TextTrimming.CharacterEllipsis,
                         },
                     },
@@ -129,6 +138,14 @@ public partial class HelpWindow : Window
     private void RenderSelectedArticle()
     {
         ArticleHost.Children.Clear();
+        var textPrim = ThemeBrush("TextPrimaryBrush", "#F0F5FC");
+        var textSec = ThemeBrush("TextSecondaryBrush", "#C4D4EB");
+        var accent = ThemeBrush("AccentBrush", "#F0B45A");
+        var okBrush = ThemeBrush("OkBrush", "#3DD6C6");
+        var line = ThemeBrush("LineSubtleBrush", "#1F293B");
+        var bgCard = ThemeBrush("BgCardBrush", "#0F141F");
+        var bgCtrl = ThemeBrush("BgControlBrush", "#151C2B");
+
         var article = _filteredArticles.FirstOrDefault(a => a.Id == _selectedId);
         if (article is null)
         {
@@ -136,7 +153,7 @@ public partial class HelpWindow : Window
             {
                 Text = Loc.Instance["HelpNoResults"],
                 FontSize = 13,
-                Foreground = SolidColorBrush.Parse("#8FA6C9"),
+                Foreground = textSec,
                 Margin = new Thickness(0, 20, 0, 0),
             });
             return;
@@ -153,18 +170,18 @@ public partial class HelpWindow : Window
                     Text = article.Title,
                     FontSize = 21,
                     FontWeight = FontWeight.Bold,
-                    Foreground = SolidColorBrush.Parse("#F0F5FC"),
+                    Foreground = textPrim,
                 },
                 new TextBlock
                 {
                     Text = article.Subtitle,
                     FontSize = 12,
-                    Foreground = SolidColorBrush.Parse("#8FA6C9"),
+                    Foreground = textSec,
                 },
             },
         });
 
-        ArticleHost.Children.Add(new Border { Height = 1, Background = SolidColorBrush.Parse("#1F293B") });
+        ArticleHost.Children.Add(new Border { Height = 1, Background = line });
 
         foreach (var sec in article.Sections)
         {
@@ -174,14 +191,14 @@ public partial class HelpWindow : Window
                 Text = sec.Heading,
                 FontSize = 14,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = SolidColorBrush.Parse("#F0B45A"),
+                Foreground = accent,
             });
             card.Children.Add(new TextBlock
             {
                 Text = sec.Body,
                 FontSize = 12,
                 LineHeight = 19,
-                Foreground = SolidColorBrush.Parse("#D0DCF0"),
+                Foreground = textPrim,
                 TextWrapping = TextWrapping.Wrap,
             });
 
@@ -197,8 +214,8 @@ public partial class HelpWindow : Window
                     };
                     var keyChip = new Border
                     {
-                        Background = SolidColorBrush.Parse("#151C2B"),
-                        BorderBrush = SolidColorBrush.Parse("#28354D"),
+                        Background = bgCtrl,
+                        BorderBrush = line,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(4),
                         Padding = new Thickness(7, 3),
@@ -210,14 +227,14 @@ public partial class HelpWindow : Window
                             FontSize = 10.5,
                             FontFamily = FontFamily.Parse("Consolas, Cascadia Mono, monospace"),
                             FontWeight = FontWeight.SemiBold,
-                            Foreground = SolidColorBrush.Parse("#3DD6C6"),
+                            Foreground = okBrush,
                         },
                     };
                     var desc = new TextBlock
                     {
                         Text = row.Description,
                         FontSize = 11.5,
-                        Foreground = SolidColorBrush.Parse("#C4D4EB"),
+                        Foreground = textSec,
                         TextWrapping = TextWrapping.Wrap,
                         VerticalAlignment = VerticalAlignment.Center,
                     };
@@ -229,8 +246,8 @@ public partial class HelpWindow : Window
                 }
                 card.Children.Add(new Border
                 {
-                    Background = SolidColorBrush.Parse("#0F141F"),
-                    BorderBrush = SolidColorBrush.Parse("#1E283B"),
+                    Background = bgCard,
+                    BorderBrush = line,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(12, 9),

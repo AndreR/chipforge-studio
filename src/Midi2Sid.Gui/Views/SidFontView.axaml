@@ -16,10 +16,10 @@
       <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.sfEntry:pointerover">
-      <Setter Property="Background" Value="#1B2333" />
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
     </Style>
     <Style Selector="Button.tierCard">
-      <Setter Property="Background" Value="#121722" />
+      <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
       <Setter Property="Padding" Value="10,8" />
       <Setter Property="CornerRadius" Value="6" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -28,11 +28,11 @@
       <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.tierCard:pointerover">
-      <Setter Property="Background" Value="#182030" />
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
     </Style>
     <Style Selector="Button.tierCard.pruned">
-      <Setter Property="Background" Value="#0E121B" />
-      <Setter Property="Opacity" Value="0.68" />
+      <Setter Property="Background" Value="{DynamicResource BgPanelBrush}" />
+      <Setter Property="Opacity" Value="0.72" />
     </Style>
   </UserControl.Styles>
 
@@ -81,10 +81,10 @@
                         IsVisible="{Binding SidFont.HasPacks}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:SidFontPackItem">
-                <Border Background="#141B29" BorderBrush="#26324A" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,0,0,3">
+                <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,0,0,3">
                   <StackPanel Spacing="1">
-                    <TextBlock Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Classes="mono" FontSize="9.5" Foreground="#7F93B3" Text="{Binding Summary}" />
+                    <TextBlock Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding Summary}" />
                   </StackPanel>
                 </Border>
               </DataTemplate>
@@ -103,20 +103,20 @@
                   <DataTemplate x:DataType="vm:SidFontCategoryGroup">
                     <StackPanel Spacing="2" Margin="0,0,0,8">
                       <DockPanel Margin="4,0,4,2">
-                        <TextBlock DockPanel.Dock="Left" Classes="section" FontSize="9.5" Text="{Binding Category}" Foreground="#F0B45A" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#6F7C94" Text="{Binding Count}" HorizontalAlignment="Right" />
+                        <TextBlock DockPanel.Dock="Left" Classes="section" FontSize="9.5" Text="{Binding Category}" Foreground="{DynamicResource AccentBrush}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding Count}" HorizontalAlignment="Right" />
                       </DockPanel>
                       <ItemsControl ItemsSource="{Binding Entries}">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:SidFontEntryItem">
                             <Button Classes="sfEntry" Tag="{Binding}" Click="OnSelectEntryClick">
                               <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                                <Border Grid.Column="0" Background="#1A2233" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
-                                  <TextBlock Classes="mono" FontSize="9" Foreground="#8FA6C9" Text="{Binding BadgeText}" />
+                                <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
+                                  <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding BadgeText}" />
                                 </Border>
-                                <TextBlock Grid.Column="1" FontSize="11" Foreground="#DCE5F3" Text="{Binding Name}"
+                                <TextBlock Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Name}"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="2" FontSize="10" Foreground="#F0B45A" Text="🔒"
+                                <TextBlock Grid.Column="2" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="🔒"
                                            IsVisible="{Binding UserLocked}" VerticalAlignment="Center"
                                            ToolTip.Tip="user_locked" />
                               </Grid>
@@ -139,20 +139,20 @@
         <!-- EMPTY STATE (when no .sidfont pack is loaded) -->
         <Border IsVisible="{Binding !SidFont.HasPacks}" Classes="card" Padding="32">
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="520">
-            <Border Width="56" Height="56" CornerRadius="14" Background="#161E2E" BorderBrush="#2A3750" BorderThickness="1"
+            <Border Width="56" Height="56" CornerRadius="14" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1"
                     HorizontalAlignment="Center">
               <PathIcon Data="{StaticResource IconNote}" Width="26" Height="26" Foreground="{DynamicResource AccentBrush}" />
             </Border>
 
             <TextBlock Text="{l:T SidFontEmptyTitle}" FontSize="17" FontWeight="SemiBold"
-                       Foreground="#E6EEF9" HorizontalAlignment="Center" />
-            <TextBlock Text="{l:T SidFontEmptyHint}" FontSize="12" Foreground="#8FA6C9"
+                       Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />
+            <TextBlock Text="{l:T SidFontEmptyHint}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                        TextAlignment="Center" TextWrapping="Wrap" />
 
             <!-- Visible Error Callout if last load failed (e.g. legacy 32x24 visuals.bin) -->
-            <Border IsVisible="{Binding SidFont.HasError}" Background="#29161A" BorderBrush="#8A3340"
+            <Border IsVisible="{Binding SidFont.HasError}" Background="{DynamicResource ErrorSoftBrush}" BorderBrush="{DynamicResource ErrorBrush}"
                     BorderThickness="1" CornerRadius="6" Padding="12,8">
-              <TextBlock Classes="mono" FontSize="11" Foreground="#FF9AA6" TextWrapping="Wrap"
+              <TextBlock Classes="mono" FontSize="11" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap"
                          Text="{Binding SidFont.ErrorMessage}" />
             </Border>
 
@@ -198,7 +198,7 @@
                 </StackPanel>
               </FlexPanel>
 
-              <TextBlock Grid.Row="1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+              <TextBlock Grid.Row="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
                          Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
 
               <!-- 8-Tier Variant Matrix (Top-aligned so cards never stretch vertically) -->
@@ -218,27 +218,27 @@
                           <DockPanel>
                             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                               <Ellipse Width="8" Height="8" Fill="{Binding AccentBrush}" VerticalAlignment="Center" />
-                              <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#E6EEF9" Text="{Binding DisplayName}" />
+                              <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding DisplayName}" />
                             </StackPanel>
-                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Foreground="#7F93B3"
+                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}"
                                        Text="{Binding SpecSummary}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                           </DockPanel>
 
                           <DockPanel IsVisible="{Binding IsStored}">
                             <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" FontWeight="SemiBold"
                                        Foreground="{Binding AccentBrush}" Text="{Binding LossText}" />
-                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}"
                                        Text="{Binding DeltaLossText}" HorizontalAlignment="Right" />
                           </DockPanel>
 
-                          <Border IsVisible="{Binding !IsStored}" Background="#171E2E" BorderBrush="#33415C"
+                          <Border IsVisible="{Binding !IsStored}" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
                                   BorderThickness="1" CornerRadius="4" Padding="6,2">
-                            <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6" Text="{Binding FallbackLabel}" />
+                            <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FallbackLabel}" />
                           </Border>
 
                           <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" Foreground="#8FA6C9" Text="{Binding CostText}" />
-                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#6F7C94"
+                            <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding CostText}" />
+                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}"
                                        Text="{Binding LayerSummary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
                           </DockPanel>
                         </StackPanel>
@@ -249,7 +249,7 @@
               </ScrollViewer>
 
               <!-- Live Stereo Audition & SF2 A/B Compare Bar -->
-              <Border Grid.Row="3" Background="#0F141F" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="8,6">
+              <Border Grid.Row="3" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
                 <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
                   <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                     <Button Classes="accent dense" Padding="10,4" FontSize="11"
@@ -287,8 +287,8 @@
             <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
               <c:SidFontSpectrogramControl Grid.Row="0" Name="SpecControl" Height="270" />
 
-              <Border Grid.Row="1" Background="#111622" BorderBrush="#232D42" BorderThickness="1" CornerRadius="4" Padding="8,4">
-                <TextBlock Classes="mono" FontSize="10" Foreground="#9FB5D6"
+              <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4">
+                <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"
                            Text="{Binding SidFont.LossBreakdownText}" TextTrimming="CharacterEllipsis" />
               </Border>
 
@@ -296,17 +296,17 @@
                 <ItemsControl ItemsSource="{Binding SidFont.LayerDetails}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
-                      <Border Background="#111622" BorderBrush="#243046" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,6">
+                      <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,6">
                         <StackPanel Spacing="3">
                           <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" FontSize="11" FontWeight="SemiBold" Foreground="#F0B45A" Text="{Binding Title}" />
-                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="#3DD6C6"
+                            <TextBlock DockPanel.Dock="Left" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
+                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="{DynamicResource OkBrush}"
                                        Text="{Binding DetuneVolText}" HorizontalAlignment="Right" />
                           </DockPanel>
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#DCE5F3" Text="{Binding AdsrText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#9FB5D6" Text="{Binding PulseText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#B8C7DE" Text="{Binding FilterText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="#7F93B3" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
                         </StackPanel>
                       </Border>
                     </DataTemplate>
@@ -359,11 +359,11 @@
             <c:SidFontSpectrogramControl Grid.Row="1" Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="300" />
 
             <!-- Loss Breakdown & Cell Summary -->
-            <Border Grid.Row="2" Background="#111622" BorderBrush="#232D42" BorderThickness="1" CornerRadius="4" Padding="10,5">
+            <Border Grid.Row="2" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" Foreground="#DCE5F3"
+                <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
                            Text="{Binding SidFont.ActiveCellSummary}" />
-                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="#F0B45A"
+                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
                            Text="{Binding SidFont.LossBreakdownText}" HorizontalAlignment="Right" />
               </DockPanel>
             </Border>
@@ -377,26 +377,26 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
-                  <Border Background="#111622" BorderBrush="#26334C" BorderThickness="1" CornerRadius="6" Padding="12,9" Margin="0,0,8,0">
+                  <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,9" Margin="0,0,8,0">
                     <StackPanel Spacing="5">
                       <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" FontSize="12.5" FontWeight="SemiBold" Foreground="#F0B45A" Text="{Binding Title}" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                        <TextBlock DockPanel.Dock="Left" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}"
                                    Text="{Binding DetuneVolText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                       </DockPanel>
-                      <Border Height="1" Background="#1E283B" Margin="0,1" />
+                      <Border Height="1" Background="{DynamicResource LineSubtleBrush}" Margin="0,1" />
                       <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
-                        <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="HÜLLKURVE" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#E6EEF9" Text="{Binding AdsrText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="HÜLLKURVE" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="PULS / PWM" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#C4D4EB" Text="{Binding PulseText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="PULS / PWM" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="SID-FILTER" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="#DCE5F3" Text="{Binding FilterText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="SID-FILTER" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="#7F93B3" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
-                        <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
                       </Grid>
                     </StackPanel>
                   </Border>
@@ -405,7 +405,7 @@
             </ItemsControl>
 
             <!-- Bottom Audition & True SF2 ↔ SID A/B Compare Bar (same position as Standard Mode!) -->
-            <Border Grid.Row="4" Background="#0F141F" BorderBrush="#232D42" BorderThickness="1" CornerRadius="6" Padding="10,7">
+            <Border Grid.Row="4" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,7">
               <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
                 <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                   <Button Classes="accent dense" Padding="11,4" FontSize="11"

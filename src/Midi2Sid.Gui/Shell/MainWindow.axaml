@@ -122,13 +122,13 @@
             IsHitTestVisible="False"
             HorizontalAlignment="Right" VerticalAlignment="Bottom"
             Margin="0,0,18,16"
-            Background="#161D2B" BorderBrush="#FF9F2E" BorderThickness="1"
+            Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
             CornerRadius="7" Padding="14,8"
-            BoxShadow="0 6 20 0 #80000000">
+            BoxShadow="0 6 20 0 #55000000">
       <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Ellipse Width="7" Height="7" Fill="#3DD6C6" VerticalAlignment="Center" />
+        <Ellipse Width="7" Height="7" Fill="{DynamicResource OkBrush}" VerticalAlignment="Center" />
         <TextBlock Text="{Binding ToastMessage}" FontSize="11.5" FontWeight="Medium"
-                   Foreground="#EEF4FC" VerticalAlignment="Center" />
+                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
       </StackPanel>
     </Border>
   </Grid>
