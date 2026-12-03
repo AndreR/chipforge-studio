@@ -26,6 +26,7 @@
     </Style>
   </UserControl.Styles>
 
+  <ThemeVariantScope RequestedThemeVariant="Dark">
   <Border Background="#090B0F">
     <Grid RowDefinitions="Auto,Auto,*">
 
@@ -155,4 +156,5 @@
                          ShowSpectrum="{Binding #SpecToggle.IsChecked}" />
     </Grid>
   </Border>
+  </ThemeVariantScope>
 </UserControl>

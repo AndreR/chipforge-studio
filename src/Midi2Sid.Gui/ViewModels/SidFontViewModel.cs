@@ -58,12 +58,19 @@ public sealed record SidFontLayerInspectorItem(
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
-    private static readonly IBrush LossGreen = new SolidColorBrush(Color.Parse("#3DD6C6"));
-    private static readonly IBrush LossAmber = new SolidColorBrush(Color.Parse("#F0B45A"));
-    private static readonly IBrush LossRed = new SolidColorBrush(Color.Parse("#FF6B6B"));
-    private static readonly IBrush MutedBorder = new SolidColorBrush(Color.Parse("#2B364A"));
-    private static readonly IBrush SelectedBorder = new SolidColorBrush(Color.Parse("#FF9F2E"));
-    private static readonly IBrush PrunedBrush = new SolidColorBrush(Color.Parse("#6F7C94"));
+    private static IBrush ResolveThemeBrush(string key, string fallbackHex)
+        => Avalonia.Application.Current is { } app
+           && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, key, out var res)
+           && res is IBrush b
+            ? b
+            : new SolidColorBrush(Color.Parse(fallbackHex));
+
+    private static IBrush LossGreen => ResolveThemeBrush("OkBrush", "#16A36A");
+    private static IBrush LossAmber => ResolveThemeBrush("WarnBrush", "#C98A06");
+    private static IBrush LossRed => ResolveThemeBrush("ErrorBrush", "#D63A3F");
+    private static IBrush MutedBorder => ResolveThemeBrush("LineStrongBrush", "#BFC6D2");
+    private static IBrush SelectedBorder => ResolveThemeBrush("AccentBrush", "#D97706");
+    private static IBrush PrunedBrush => ResolveThemeBrush("TextMutedBrush", "#7B8494");
 
     private static readonly (string Kind, string Name, int Voices, int Chips, bool Filter, int MaxWt, string Spec)[] AllTierSpecs =
     [

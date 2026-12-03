@@ -539,7 +539,7 @@ public sealed partial class StropheVm : ObservableObject
 
 public sealed record StropheLane(string Role, string Instrument, IBrush Brush, bool Muted)
 {
-    public double Opacity => Muted ? 0.35 : 1.0;
+    public double Opacity => Muted ? 0.58 : 1.0;
     public string Text => $"{Role} · {Instrument}";
 }
 
