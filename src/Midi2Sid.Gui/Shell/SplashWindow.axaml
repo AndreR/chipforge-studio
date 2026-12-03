@@ -1,0 +1,50 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Midi2Sid.Gui.Shell.SplashWindow"
+        Title="ChipForge Studio"
+        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Width="440" Height="236"
+        CanResize="False"
+        WindowDecorations="None"
+        WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="False"
+        Topmost="True"
+        Background="#0F1115">
+  <Border Background="#0F1115" BorderBrush="#2D3648" BorderThickness="1" CornerRadius="8" Padding="24,20">
+    <Grid RowDefinitions="*,Auto,Auto" RowSpacing="14">
+      <!-- Brand Header -->
+      <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center" HorizontalAlignment="Center">
+        <Border CornerRadius="14" ClipToBounds="True" Width="76" Height="76"
+                BorderBrush="#2A3242" BorderThickness="1">
+          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png" Width="76" Height="76" />
+        </Border>
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold" Foreground="#E6E9EF" />
+          <TextBlock Text="Multi-SID · FM · PSG Chiptune-Workstation" FontSize="11.5" Foreground="#9AA6BA" />
+          <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+            <Border Background="#1B1F27" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="3" Padding="6,2">
+              <TextBlock Classes="mono" FontSize="9.5" Foreground="#3DD68C" Text="reSIDfp 6581/8580" />
+            </Border>
+            <Border Background="#1B1F27" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="3" Padding="6,2">
+              <TextBlock Classes="mono" FontSize="9.5" Foreground="#FF9F2E" Text=".sidfont v1 · GTS5" />
+            </Border>
+          </StackPanel>
+        </StackPanel>
+      </StackPanel>
+
+      <!-- Progress Bar & Live Status -->
+      <StackPanel Grid.Row="1" Spacing="6">
+        <DockPanel>
+          <TextBlock Name="StatusLabel" DockPanel.Dock="Left" FontSize="11" Foreground="#C8D2E2" Text="Starte ChipForge Studio…" />
+          <TextBlock Name="PercentLabel" DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#FF9F2E" Text="10 %" HorizontalAlignment="Right" />
+        </DockPanel>
+        <ProgressBar Name="LoadProgress" Minimum="0" Maximum="100" Value="10" Height="4"
+                     Foreground="#FF9F2E" Background="#1F2633" CornerRadius="2" />
+      </StackPanel>
+
+      <!-- Tech Footer -->
+      <TextBlock Grid.Row="2" FontSize="9.5" Foreground="#6B7383" HorizontalAlignment="Center"
+                 Text=".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP" />
+    </Grid>
+  </Border>
+</Window>

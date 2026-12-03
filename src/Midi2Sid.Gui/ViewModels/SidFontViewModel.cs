@@ -208,7 +208,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public SidFontViewModel(ProjectSession session)
     {
         _session = session;
-        TryAutoLoadKnownSidFonts();
     }
 
     public bool HasActiveEntry => SelectedEntry is not null;
@@ -939,21 +938,48 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             .First();
     }
 
-    private void TryAutoLoadKnownSidFonts()
+    public async Task AutoLoadKnownSidFontsAsync()
     {
+        if (HasPacks) return;
         string[] candidates =
         [
             @"C:\Users\Andre\.gemini\antigravity\brain\93520723-7ccb-40c8-8092-d019e77f2752\scratch\sidfont_build\Default_GM_8580_1x.sidfont",
             Path.Combine(AppContext.BaseDirectory, "sidfonts", "Default_GM_8580_1x.sidfont"),
         ];
-        foreach (var c in candidates)
+        string? found = candidates.FirstOrDefault(File.Exists);
+        if (string.IsNullOrWhiteSpace(found)) return;
+
+        try
         {
-            if (File.Exists(c))
-            {
-                LoadPackFile(c, append: false);
-                return;
-            }
+            var pack = await Task.Run(() => SidFontArchive.Load(found));
+            ApplyLoadedPack(found, pack, append: false);
         }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"{Path.GetFileName(found)}: {ex.Message}";
+            StatusMessage = $"Fehler beim Laden: {ex.Message}";
+        }
+    }
+
+    private void ApplyLoadedPack(string path, SidFontFile pack, bool append)
+    {
+        if (!append)
+        {
+            _stack = new SidFontStack();
+            LoadedPacks.Clear();
+            _loadedPaths.Clear();
+        }
+
+        _stack.AddPack(pack);
+        _loadedPaths.Add(path);
+        var m = pack.Manifest;
+        string name = string.IsNullOrWhiteSpace(m.Name) ? Path.GetFileNameWithoutExtension(path) : m.Name;
+        string summary = $"{m.PrimaryChip} · {m.Multispeed}× · {pack.Bank.Entries.Count} Inst.";
+        LoadedPacks.Add(new SidFontPackItem(path, name, m.Version, m.PrimaryChip, m.Multispeed, pack.Bank.Entries.Count, summary));
+        HasPacks = true;
+        ErrorMessage = "";
+        StatusMessage = $"{Path.GetFileName(path)} geladen ({pack.Bank.Entries.Count} Instrumente, {pack.Visuals.Count} Visuals)";
+        RebuildCategoryBrowser();
     }
 
     public void Dispose() => _audition.Dispose();

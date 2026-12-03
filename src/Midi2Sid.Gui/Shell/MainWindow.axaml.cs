@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     private bool _allowCloseWithoutPrompt;
     private bool _showingClosePrompt;
 
+    public MainViewModel ViewModel => _vm;
+
     public MainWindow()
     {
         _vm = new MainViewModel();
