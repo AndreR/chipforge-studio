@@ -90,6 +90,30 @@ public partial class HeaderBar : UserControl
     }
 
     // ── actions ──
+    private async void OnAboutClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is Window owner)
+            await new AboutDialog().ShowDialog(owner);
+    }
+
+    private void OnProjectMenuOpening(object? sender, System.EventArgs e)
+    {
+        RecentFilesMenu.Items.Clear();
+        if (_vm is null || _vm.RecentFiles.Count == 0)
+        {
+            RecentFilesMenu.Items.Add(new MenuItem { Header = Loc.Instance["RecentFilesEmpty"], IsEnabled = false });
+            return;
+        }
+        foreach (var path in _vm.RecentFiles)
+        {
+            string p = path;
+            var mi = new MenuItem { Header = System.IO.Path.GetFileName(p) };
+            ToolTip.SetTip(mi, p);
+            mi.Click += async (_, _) => await Vm.Actions.OpenRecentFileAsync(p);
+            RecentFilesMenu.Items.Add(mi);
+        }
+    }
+
     private async void OnOpenMidiClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenMidiAsync();
     private async void OnOpenBatchClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenBatchFolderAsync();
     private async void OnOpenSngClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenSngAsync();

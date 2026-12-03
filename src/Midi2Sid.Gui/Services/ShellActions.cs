@@ -46,6 +46,9 @@ public sealed class ShellActions
         if (string.IsNullOrWhiteSpace(file)) return;
         PickerFolderHelper.Remember("midi", file);
         Session.SetMidiInput(file);
+        Session.ClearDirty();
+        _vm.AddRecentFile(file);
+        _vm.ShowToast($"MIDI: {Path.GetFileName(file)}");
     }
 
     public async Task OpenBatchFolderAsync()
@@ -118,7 +121,57 @@ public sealed class ShellActions
 
         PickerFolderHelper.Remember("sng", path);
         await _vm.Tracker.ImportSngFileAsync(path);
+        Session.ClearDirty();
+        _vm.AddRecentFile(path);
         _vm.ActiveWorkspace = Workspace.Tracker;
+        _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+    }
+
+    public async Task OpenRecentFileAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            _vm.ShowToast($"Datei nicht gefunden: {Path.GetFileName(path)}");
+            return;
+        }
+        var ext = Path.GetExtension(path);
+        if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
+        {
+            Session.SetMidiInput(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
+            _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
+        }
+        else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
+        {
+            await _vm.Tracker.ImportSngFileAsync(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
+            _vm.ActiveWorkspace = Workspace.Tracker;
+            _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+        }
+        else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
+        {
+            _vm.SidFont.LoadPackFile(path, append: false);
+            _vm.AddRecentFile(path);
+            _vm.ActiveWorkspace = Workspace.SidFont;
+            _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
+        }
+        else if (path.EndsWith(".m2s.json", StringComparison.OrdinalIgnoreCase) || ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                Session.LoadProject(path);
+                Session.ClearDirty();
+                _vm.AddRecentFile(path);
+                _vm.ShowToast($"Projekt: {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                _vm.Log.Append($"ERROR loading project: {ex.Message}");
+                _vm.ShowToast($"Fehler: {ex.Message}", 4000);
+            }
+        }
     }
 
     public async Task BrowseSoundFontAsync()
@@ -181,7 +234,10 @@ public sealed class ShellActions
         try
         {
             Session.LoadProject(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
             _vm.Log.Append($"[Project] Loaded: {path}");
+            _vm.ShowToast($"Projekt geladen: {Path.GetFileName(path)}");
         }
         catch (Exception ex)
         {
@@ -189,7 +245,7 @@ public sealed class ShellActions
         }
     }
 
-    public async Task SaveProjectAsync()
+    public async Task<bool> SaveProjectAsync()
     {
         var suggested = Session.HasMidi
             ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".m2s.json"
@@ -202,16 +258,21 @@ public sealed class ShellActions
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
         });
         var path = file?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(path)) return;
+        if (string.IsNullOrWhiteSpace(path)) return false;
         PickerFolderHelper.Remember("project", path);
         try
         {
             Session.SaveProject(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
             _vm.Log.Append($"[Project] Saved: {path}");
+            _vm.ShowToast($"Projekt gespeichert: {Path.GetFileName(path)}");
+            return true;
         }
         catch (Exception ex)
         {
             _vm.Log.Append($"ERROR saving project: {ex.Message}");
+            return false;
         }
     }
 
@@ -301,17 +362,23 @@ public sealed class ShellActions
         else if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
         {
             Session.SetMidiInput(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
             _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
+            _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
         }
         else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
         {
             _vm.SidFont.LoadPackFile(path, append: false);
+            _vm.AddRecentFile(path);
             _vm.Log.Append($"[Drop] SidFont: {Path.GetFileName(path)}");
             _vm.ActiveWorkspace = Workspace.SidFont;
+            _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
         }
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
             PickerFolderHelper.Remember("sng", path);
+            _vm.AddRecentFile(path);
             _vm.Log.Append($"[Drop] GoatTracker2 Song: {Path.GetFileName(path)}");
             _ = ImportDroppedSngAsync(path);
         }

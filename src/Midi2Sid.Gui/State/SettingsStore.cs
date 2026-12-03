@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
@@ -45,6 +46,7 @@ internal sealed class GuiToolSettings
     public double? WindowWidth { get; set; }
     public double? WindowHeight { get; set; }
     public bool? WindowMaximized { get; set; }
+    public List<string>? RecentFiles { get; set; }
 }
 
 /// <summary>Loads/saves <see cref="GuiToolSettings"/> and maps them onto a <see cref="ProjectSession"/>.</summary>

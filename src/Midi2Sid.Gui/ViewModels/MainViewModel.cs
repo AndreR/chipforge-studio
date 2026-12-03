@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using Avalonia;
 using Avalonia.Styling;
@@ -19,6 +21,7 @@ public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Timeline = 3, 
 public sealed partial class MainViewModel : ObservableObject
 {
     private readonly DispatcherTimer _settingsSaveTimer;
+    private readonly DispatcherTimer _toastTimer;
     private GuiToolSettings _settings = new();
     private bool _loadingSettings;
 
@@ -63,6 +66,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         _settingsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveSettings(); };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2800) };
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); IsToastVisible = false; };
 
         Languages = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
         LoadSettings();
@@ -90,6 +95,36 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _monitorOpen = true;
     [ObservableProperty] private bool _monitorStageOpen;
     [ObservableProperty] private string _cliPreview = "";
+    [ObservableProperty] private string _toastMessage = "";
+    [ObservableProperty] private bool _isToastVisible;
+
+    public ObservableCollection<string> RecentFiles { get; } = [];
+
+    public void ShowToast(string message, int durationMs = 2800)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            ToastMessage = message;
+            IsToastVisible = true;
+            _toastTimer.Stop();
+            _toastTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 1000, 8000));
+            _toastTimer.Start();
+        });
+    }
+
+    public void AddRecentFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        string full = Path.GetFullPath(path);
+        for (int i = RecentFiles.Count - 1; i >= 0; i--)
+            if (string.Equals(RecentFiles[i], full, StringComparison.OrdinalIgnoreCase))
+                RecentFiles.RemoveAt(i);
+        RecentFiles.Insert(0, full);
+        while (RecentFiles.Count > 8)
+            RecentFiles.RemoveAt(RecentFiles.Count - 1);
+        ScheduleSave();
+    }
 
     public bool ShowCompactMonitor => MonitorOpen && !MonitorStageOpen;
 
@@ -182,6 +217,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void OnOptionsChanged()
     {
+        if (!_loadingSettings && Session.HasActiveSong)
+            Session.MarkDirty();
         UpdateCliPreview();
         SyncPresetIndex();
         ScheduleSave();
@@ -284,10 +321,17 @@ public sealed partial class MainViewModel : ObservableObject
                 ApplyLanguageIndex();
                 SettingsStore.ApplyTo(s, Session);
                 if (!string.IsNullOrWhiteSpace(s.Theme)) ThemeMode = s.Theme!;
-                if (s.Workspace is >= 0 and <= 4) ActiveWorkspace = (Workspace)s.Workspace.Value;
+                if (s.Workspace is >= 0 and <= 7) ActiveWorkspace = (Workspace)s.Workspace.Value;
                 if (s.ConsoleOpen is bool co) ConsoleOpen = co;
                 if (s.ConsoleHeight is double ch and >= 80 and <= 900) ConsoleHeight = ch;
                 if (s.MonitorOpen is bool mo) MonitorOpen = mo;
+                RecentFiles.Clear();
+                if (s.RecentFiles is { Count: > 0 })
+                {
+                    foreach (var rf in s.RecentFiles)
+                        if (!string.IsNullOrWhiteSpace(rf) && File.Exists(rf))
+                            RecentFiles.Add(rf);
+                }
             }
             OnThemeModeChanged(ThemeMode);
             SyncPresetIndex();
@@ -319,6 +363,7 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.ConsoleOpen = ConsoleOpen;
         _settings.ConsoleHeight = Math.Round(ConsoleHeight);
         _settings.MonitorOpen = MonitorOpen;
+        _settings.RecentFiles = RecentFiles.ToList();
         SettingsStore.Save(_settings);
     }
 
@@ -329,6 +374,7 @@ public sealed partial class MainViewModel : ObservableObject
         (Tracker as IDisposable)?.Dispose();
         SidFont.Dispose();
         Session.Shutdown();
+        _toastTimer.Stop();
         _settingsSaveTimer.Stop();
         SaveSettings();
     }

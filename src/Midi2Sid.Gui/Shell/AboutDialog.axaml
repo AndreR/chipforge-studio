@@ -1,0 +1,61 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:Midi2Sid.Gui"
+        x:Class="Midi2Sid.Gui.Shell.AboutDialog"
+        Title="ChipForge Studio"
+        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Width="480" Height="450"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#0C1018">
+  <Border Padding="24,22" BorderBrush="#232D42" BorderThickness="1">
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="14">
+
+      <!-- Anvil Emblem + Title -->
+      <StackPanel Grid.Row="0" Spacing="10" HorizontalAlignment="Center">
+        <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png"
+               Width="112" Height="112" HorizontalAlignment="Center" />
+        <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
+                   Foreground="#F0F5FC" HorizontalAlignment="Center" />
+        <TextBlock Text="{l:T AboutSubtitle}" FontSize="12"
+                   Foreground="#8FA6C9" HorizontalAlignment="Center" />
+      </StackPanel>
+
+      <!-- Live Engine Badges -->
+      <WrapPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="6" LineSpacing="6">
+        <Border Background="#151D2C" BorderBrush="#2A3750" BorderThickness="1" CornerRadius="4" Padding="8,3">
+          <TextBlock Classes="mono" FontSize="10.5" Foreground="#3DD6C6" Text="reSIDfp 6581/8580" />
+        </Border>
+        <Border Background="#151D2C" BorderBrush="#2A3750" BorderThickness="1" CornerRadius="4" Padding="8,3">
+          <TextBlock Name="CudaBadgeText" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="DSP Engine" />
+        </Border>
+        <Border Background="#151D2C" BorderBrush="#2A3750" BorderThickness="1" CornerRadius="4" Padding="8,3">
+          <TextBlock Classes="mono" FontSize="10.5" Foreground="#B8C7DE" Text=".sidfont v1 · GTS5" />
+        </Border>
+      </WrapPanel>
+
+      <!-- Quick Shortcuts Reference -->
+      <Border Grid.Row="2" Background="#111622" BorderBrush="#222C40" BorderThickness="1" CornerRadius="6" Padding="12,10">
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="5">
+          <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+O / Ctrl+S" />
+          <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#C4D4EB" Text="{l:T AboutKeyFile}" />
+
+          <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="F5 / Ctrl+Space" />
+          <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="#C4D4EB" Text="{l:T AboutKeyPlay}" />
+
+          <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="F11 / Esc" />
+          <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#C4D4EB" Text="{l:T AboutKeyStage}" />
+
+          <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="#F0B45A" Text="Ctrl+K / F1" />
+          <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#C4D4EB" Text="{l:T AboutKeyCmd}" />
+        </Grid>
+      </Border>
+
+      <TextBlock Grid.Row="3" Classes="muted" FontSize="10.5" TextAlignment="Center" VerticalAlignment="Center"
+                 Text="Powered by .NET 10 · Avalonia 12 · SkiaSharp · Rust Native DSP" />
+
+      <Button Grid.Row="4" Classes="accent" HorizontalAlignment="Center" Padding="24,6"
+              Content="{l:T AboutClose}" Click="OnCloseClick" />
+    </Grid>
+  </Border>
+</Window>

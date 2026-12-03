@@ -1,7 +1,11 @@
 using System;
+using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Midi2Sid.Gui.Services;
 using Midi2Sid.Gui.ViewModels;
 
@@ -14,6 +18,8 @@ namespace Midi2Sid.Gui;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    private bool _allowCloseWithoutPrompt;
+    private bool _showingClosePrompt;
 
     public MainWindow()
     {
@@ -28,11 +34,94 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
 
         Opened += (_, _) => _vm.Preview.Start();
-        Closing += (_, _) =>
+        Closing += OnWindowClosing;
+    }
+
+    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (!_allowCloseWithoutPrompt && _vm.Session.HasUnsavedChanges)
         {
-            CaptureWindowBounds();
-            _vm.Shutdown();
-        };
+            e.Cancel = true;
+            if (!_showingClosePrompt)
+                _ = PromptUnsavedAndCloseAsync();
+            return;
+        }
+        CaptureWindowBounds();
+        _vm.Shutdown();
+    }
+
+    private async Task PromptUnsavedAndCloseAsync()
+    {
+        _showingClosePrompt = true;
+        try
+        {
+            string choice = "cancel";
+            var dlg = new Window
+            {
+                Title = Loc.Instance["UnsavedTitle"],
+                Width = 420,
+                Height = 165,
+                CanResize = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = SolidColorBrush.Parse("#101520"),
+            };
+
+            var btnSave = new Button { Content = Loc.Instance["UnsavedSave"], Padding = new Thickness(14, 6) };
+            btnSave.Classes.Add("accent");
+            btnSave.Click += (_, _) => { choice = "save"; dlg.Close(); };
+
+            var btnDiscard = new Button { Content = Loc.Instance["UnsavedDiscard"], Padding = new Thickness(12, 6) };
+            btnDiscard.Classes.Add("ghost");
+            btnDiscard.Click += (_, _) => { choice = "discard"; dlg.Close(); };
+
+            var btnCancel = new Button { Content = Loc.Instance["UnsavedCancel"], Padding = new Thickness(12, 6) };
+            btnCancel.Classes.Add("ghost");
+            btnCancel.Click += (_, _) => { choice = "cancel"; dlg.Close(); };
+
+            dlg.Content = new Border
+            {
+                Padding = new Thickness(20),
+                Child = new StackPanel
+                {
+                    Spacing = 16,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = Loc.Instance["UnsavedPrompt"],
+                            FontSize = 12.5,
+                            Foreground = SolidColorBrush.Parse("#E6EEF9"),
+                            TextWrapping = TextWrapping.Wrap,
+                        },
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            Spacing = 8,
+                            Children = { btnCancel, btnDiscard, btnSave },
+                        },
+                    },
+                },
+            };
+
+            await dlg.ShowDialog(this);
+            if (choice == "save")
+            {
+                bool saved = await _vm.Actions.SaveProjectAsync();
+                if (!saved) return;
+                _allowCloseWithoutPrompt = true;
+                Close();
+            }
+            else if (choice == "discard")
+            {
+                _allowCloseWithoutPrompt = true;
+                Close();
+            }
+        }
+        finally
+        {
+            _showingClosePrompt = false;
+        }
     }
 
     private void RestoreWindowBounds()

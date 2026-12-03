@@ -56,6 +56,13 @@ public sealed partial class ProjectSession : ObservableObject
     private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) =>
         RebuildStyleOptions(keepSelection: true);
 
+    public void ClearDirty() => HasUnsavedChanges = false;
+    public void MarkDirty()
+    {
+        if (HasActiveSong)
+            HasUnsavedChanges = true;
+    }
+
     public void Shutdown()
     {
         _autoSaveTimer.Stop();
@@ -76,6 +83,8 @@ public sealed partial class ProjectSession : ObservableObject
     public event Action<string>? Message;
 
     // ───────────────────────────── Input / Output ─────────────────────────────
+
+    [ObservableProperty] private bool _hasUnsavedChanges;
     [ObservableProperty] private string _inputPath = "";
     [ObservableProperty] private string _outputPath = "";
     [ObservableProperty] private bool _recursive;
