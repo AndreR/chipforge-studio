@@ -17,32 +17,48 @@ public sealed record SidFontPackItem(string Path, string Name, string Version, s
 
 public sealed record SidFontCategoryGroup(string Category, int Count, IReadOnlyList<SidFontEntryItem> Entries);
 
-public sealed record SidFontEntryItem(
-    string Id,
-    string Name,
-    string Category,
-    string PackName,
-    string BadgeText,
-    bool UserLocked,
-    int CellCount,
-    SidFontEntry Entry,
-    SidFontFile Pack);
+public sealed partial class SidFontEntryItem(
+    string id,
+    string name,
+    string category,
+    string packName,
+    string badgeText,
+    bool userLocked,
+    int cellCount,
+    SidFontEntry entry,
+    SidFontFile pack) : ObservableObject
+{
+    public string Id { get; } = id;
+    public string Name { get; } = name;
+    public string Category { get; } = category;
+    public string PackName { get; } = packName;
+    public string BadgeText { get; } = badgeText;
+    public bool UserLocked { get; } = userLocked;
+    public int CellCount { get; } = cellCount;
+    public SidFontEntry Entry { get; } = entry;
+    public SidFontFile Pack { get; } = pack;
 
-/// <summary>One card in the 8-tier Variant Matrix (either stored directly or pruned/inherited with fallback info).</summary>
-public sealed record SidFontTierCardItem(
-    string Kind,
-    string DisplayName,
-    string SpecSummary,
-    bool IsStored,
-    bool IsSelected,
-    string FallbackLabel,
-    string LossText,
-    string DeltaLossText,
-    string CostText,
-    string LayerSummary,
-    IBrush AccentBrush,
-    IBrush BorderBrush,
-    SidFontTier? EffectiveTier);
+    [ObservableProperty] private bool _isSelected;
+}
+
+/// <summary>One card in the 8-tier Variant Matrix (updated in-place to avoid visual tree teardown/jumps).</summary>
+public sealed partial class SidFontTierCardItem(string kind, string displayName, string specSummary) : ObservableObject
+{
+    public string Kind { get; } = kind;
+    public string DisplayName { get; } = displayName;
+    public string SpecSummary { get; } = specSummary;
+
+    [ObservableProperty] private bool _isStored;
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private string _fallbackLabel = "";
+    [ObservableProperty] private string _lossText = "—";
+    [ObservableProperty] private string _deltaLossText = "";
+    [ObservableProperty] private string _costText = "";
+    [ObservableProperty] private string _layerSummary = "";
+    [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
+    [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
+    [ObservableProperty] private SidFontTier? _effectiveTier;
+}
 
 public sealed record SidFontLayerInspectorItem(
     int Index,
@@ -54,24 +70,25 @@ public sealed record SidFontLayerInspectorItem(
     string WavetableText,
     SidFontLayer Layer);
 
-public sealed record SidFontQuadCell(
-    int RegisterIndex,
-    int VelocityIndex,
-    int DurationIndex,
-    int ArticulationIndex,
-    bool IsExact,
-    bool IsSelected,
-    string MainText,
-    string Tooltip,
-    IBrush AccentBrush,
-    IBrush BorderBrush,
-    double ContentOpacity);
+public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex, int durationIndex, int articulationIndex) : ObservableObject
+{
+    public int RegisterIndex { get; } = registerIndex;
+    public int VelocityIndex { get; } = velocityIndex;
+    public int DurationIndex { get; } = durationIndex;
+    public int ArticulationIndex { get; } = articulationIndex;
+
+    [ObservableProperty] private bool _isExact;
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private string _mainText = "·";
+    [ObservableProperty] private string _tooltip = "";
+    [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
+    [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
+    [ObservableProperty] private double _contentOpacity = 0.45;
+}
 
 public sealed record SidFontMatrixCell(
     int RegisterIndex,
     int VelocityIndex,
-    bool HasAnyExact,
-    bool HasSelectedQuad,
     IReadOnlyList<SidFontQuadCell> Quads);
 
 /// <summary>ViewModel for the interactive .sidfont Visualizer &amp; Tester workspace.</summary>
@@ -171,8 +188,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     partial void OnSearchQueryChanged(string value) => RebuildCategoryBrowser();
 
-    partial void OnSelectedEntryChanged(SidFontEntryItem? value)
+    partial void OnSelectedEntryChanged(SidFontEntryItem? oldValue, SidFontEntryItem? newValue)
     {
+        if (oldValue is not null) oldValue.IsSelected = false;
+        if (newValue is not null) newValue.IsSelected = true;
         OnPropertyChanged(nameof(HasActiveEntry));
         OnPropertyChanged(nameof(CanAuditionSf2));
         RefreshActiveCellAndTiers();
@@ -521,7 +540,14 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             return;
         }
 
-        ActiveCellSummary = $"{item.Name}  ·  {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation}  ·  {cell.LoudnessDb:+0.0;-0.0;0.0} dB  ·  {cell.Tiers.Count} gespeicherte Tiers";
+        bool isFallback = (cell.Register != reg && cell.Register != "any")
+                       || (cell.Duration != dur && cell.Duration != "any")
+                       || cell.VelocityBand != vel
+                       || cell.Articulation != art;
+        string cellTag = isFallback
+            ? $"{reg}/{dur}/{vel}/{art} (Fallback → {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation})"
+            : $"{cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation}";
+        ActiveCellSummary = $"{item.Name}  ·  {cellTag}  ·  {cell.LoudnessDb:+0.0;-0.0;0.0} dB  ·  {cell.Tiers.Count} gespeicherte Tiers";
 
         // Load SF2 Reference Visual from visuals.bin if present
         ReferenceVisual = cell.VisualId is { } vid && vid >= 0 && vid < item.Pack.Visuals.Count
@@ -531,87 +557,96 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshTierSelectionAndDetails();
     }
 
-    private void RebuildSamplerMatrix(List<SidFontCell> cells, bool isPerc)
+    private void EnsureSamplerMatrixInitialized()
     {
+        if (SamplerMatrixCells.Count == 9) return;
         SamplerMatrixCells.Clear();
-        // Outer 3x3: Rows = Hard (2) -> Mid (1) -> Soft (0); Cols = Low (0) -> Mid (1) -> High (2)
-        // Inner 2x2 per cell: [0]=Short/Retrig, [1]=Long/Retrig, [2]=Short/Legato, [3]=Long/Legato
         int[] velOrder = [2, 1, 0];
-        (int DurIdx, int ArtIdx, string ShortTag)[] quadOrder =
-        [
-            (0, 0, "SR"),
-            (1, 0, "LR"),
-            (0, 1, "SL"),
-            (1, 1, "LL"),
-        ];
-
+        (int DurIdx, int ArtIdx)[] quadOrder = [(0, 0), (1, 0), (0, 1), (1, 1)];
         foreach (int vi in velOrder)
         {
-            string vel = VelocityOptions[vi];
             for (int ri = 0; ri < RegisterOptions.Length; ri++)
             {
-                string reg = RegisterOptions[ri];
                 var quads = new List<SidFontQuadCell>(4);
-                bool hasAnyExact = false;
-                bool hasSelected = false;
-
-                foreach (var (di, ai, _) in quadOrder)
-                {
-                    string dur = DurationOptions[di];
-                    string art = ArticulationOptions[ai];
-                    bool isSel = ri == SelectedRegisterIndex
-                              && vi == SelectedVelocityIndex
-                              && di == SelectedDurationIndex
-                              && ai == SelectedArticulationIndex;
-                    if (isSel) hasSelected = true;
-
-                    var exact = cells.FirstOrDefault(c =>
-                        (c.Register == reg || c.Register == "any") &&
-                        (c.Duration == dur || c.Duration == "any") &&
-                        c.VelocityBand == vel &&
-                        c.Articulation == art);
-
-                    if (exact is not null)
-                    {
-                        hasAnyExact = true;
-                        float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
-                        IBrush accent = GetLossBrush(bestLoss, isPerc);
-                        string tip = $"{reg} / {dur} / {vel} / {art}  ·  {exact.Tiers.Count} Tiers  ·  Loss {bestLoss:F3} (Doppelklick: Anspielen)";
-                        quads.Add(new SidFontQuadCell(
-                            ri, vi, di, ai, true, isSel,
-                            $"{exact.Tiers.Count}T · {bestLoss:F2}", tip,
-                            accent, isSel ? SelectedBorder : MutedBorder, 1.0));
-                    }
-                    else
-                    {
-                        var fb = FindBestMatchingCell(cells, reg, dur, vel, art);
-                        string tip = fb is not null
-                            ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
-                            : $"{reg} / {dur} / {vel} / {art}  (keine Zelle)";
-                        quads.Add(new SidFontQuadCell(
-                            ri, vi, di, ai, false, isSel,
-                            "·", tip,
-                            PrunedBrush, isSel ? SelectedBorder : MutedBorder, 0.45));
-                    }
-                }
-
-                SamplerMatrixCells.Add(new SidFontMatrixCell(ri, vi, hasAnyExact, hasSelected, quads));
+                foreach (var (di, ai) in quadOrder)
+                    quads.Add(new SidFontQuadCell(ri, vi, di, ai));
+                SamplerMatrixCells.Add(new SidFontMatrixCell(ri, vi, quads));
             }
         }
     }
 
+    private void RebuildSamplerMatrix(List<SidFontCell> cells, bool isPerc)
+    {
+        EnsureSamplerMatrixInitialized();
+        // Update all 36 quadrant ViewModels in-place so Avalonia never destroys clicked buttons or breaks DoubleTapped
+        foreach (var outer in SamplerMatrixCells)
+        {
+            foreach (var q in outer.Quads)
+            {
+                string reg = RegisterOptions[q.RegisterIndex];
+                string vel = VelocityOptions[q.VelocityIndex];
+                string dur = DurationOptions[q.DurationIndex];
+                string art = ArticulationOptions[q.ArticulationIndex];
+                bool isSel = q.RegisterIndex == SelectedRegisterIndex
+                          && q.VelocityIndex == SelectedVelocityIndex
+                          && q.DurationIndex == SelectedDurationIndex
+                          && q.ArticulationIndex == SelectedArticulationIndex;
+
+                var exact = cells.FirstOrDefault(c =>
+                    (c.Register == reg || c.Register == "any") &&
+                    (c.Duration == dur || c.Duration == "any") &&
+                    c.VelocityBand == vel &&
+                    c.Articulation == art);
+
+                if (exact is not null)
+                {
+                    float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
+                    q.IsExact = true;
+                    q.IsSelected = isSel;
+                    q.MainText = $"{exact.Tiers.Count}T · {bestLoss:F2}";
+                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  ·  {exact.Tiers.Count} Tiers  ·  Loss {bestLoss:F3} (Doppelklick: Anspielen)";
+                    q.AccentBrush = GetLossBrush(bestLoss, isPerc);
+                    q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
+                    q.ContentOpacity = 1.0;
+                }
+                else
+                {
+                    var fb = FindBestMatchingCell(cells, reg, dur, vel, art);
+                    q.IsExact = false;
+                    q.IsSelected = isSel;
+                    q.MainText = "·";
+                    q.Tooltip = fb is not null
+                        ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
+                        : $"{reg} / {dur} / {vel} / {art}  (keine Zelle)";
+                    q.AccentBrush = PrunedBrush;
+                    q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
+                    q.ContentOpacity = 0.45;
+                }
+            }
+        }
+    }
+
+    private void EnsureTierCardsInitialized()
+    {
+        if (TierCards.Count == AllTierSpecs.Length) return;
+        TierCards.Clear();
+        foreach (var spec in AllTierSpecs)
+            TierCards.Add(new SidFontTierCardItem(spec.Kind, spec.Name, spec.Spec));
+    }
+
     private void RefreshTierSelectionAndDetails()
     {
-        TierCards.Clear();
         LayerDetails.Clear();
 
         if (ActiveCell is not { } cell || SelectedEntry is not { } entryItem)
         {
+            TierCards.Clear();
             ActiveTier = null;
             OnPropertyChanged(nameof(HasActiveTier));
             return;
         }
 
+        EnsureTierCardsInitialized();
         string primaryChip = string.IsNullOrWhiteSpace(entryItem.Pack.Manifest.PrimaryChip) ? "8580" : entryItem.Pack.Manifest.PrimaryChip;
         var storedByKind = cell.Tiers.ToDictionary(t => t.Kind, StringComparer.OrdinalIgnoreCase);
 
@@ -621,9 +656,12 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             : 0f;
 
         SidFontTier? chosenEffective = null;
+        bool isPerc = IsPercussionEntry(entryItem);
 
-        foreach (var spec in AllTierSpecs)
+        for (int idx = 0; idx < AllTierSpecs.Length; idx++)
         {
+            var spec = AllTierSpecs[idx];
+            var card = TierCards[idx];
             bool isStored = storedByKind.TryGetValue(spec.Kind, out var storedTier);
             bool isSelected = string.Equals(SelectedTierKind, spec.Kind, StringComparison.OrdinalIgnoreCase);
 
@@ -634,30 +672,25 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             if (isSelected)
                 chosenEffective = effective;
 
-            string fallbackLbl = isStored
-                ? ""
-                : (effective is not null ? $"→ nutzt {effective.Kind} (geprunt)" : "nicht verfügbar");
-
             float loss = effective?.Loss ?? 0f;
             float dLoss = effective is not null ? Math.Max(0f, baselineLoss - effective.Loss) : 0f;
             int wt = effective?.TableCost?.WtRows ?? (effective?.Layers.Sum(l => l.Genome?.WtRows.Count ?? 0) ?? 0);
 
-            string lossTxt = effective is not null ? $"Loss {loss:F3}" : "—";
-            string deltaTxt = isStored && dLoss > 0.0005f ? $"−{dLoss:F3}" : (isStored ? "Basis" : "");
-            string costTxt = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S" : "";
-            string layerSum = effective is not null
+            card.IsStored = isStored;
+            card.IsSelected = isSelected;
+            card.FallbackLabel = isStored
+                ? ""
+                : (effective is not null ? $"→ nutzt {effective.Kind} (geprunt)" : "nicht verfügbar");
+            card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
+            card.DeltaLossText = isStored && dLoss > 0.0005f ? $"−{dLoss:F3}" : (isStored ? "Basis" : "");
+            card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S" : "";
+            card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
                     $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}"))
                 : "";
-
-            IBrush accent = !isStored
-                ? PrunedBrush
-                : GetLossBrush(loss, IsPercussionEntry(entryItem));
-            IBrush border = isSelected ? SelectedBorder : MutedBorder;
-
-            TierCards.Add(new SidFontTierCardItem(
-                spec.Kind, spec.Name, spec.Spec, isStored, isSelected, fallbackLbl,
-                lossTxt, deltaTxt, costTxt, layerSum, accent, border, effective));
+            card.AccentBrush = !isStored ? PrunedBrush : GetLossBrush(loss, isPerc);
+            card.BorderBrush = isSelected ? SelectedBorder : MutedBorder;
+            card.EffectiveTier = effective;
         }
 
         ActiveTier = chosenEffective ?? cell.Tiers.FirstOrDefault();
