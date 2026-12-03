@@ -247,6 +247,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public bool HasActiveEntry => SelectedEntry is not null;
     public bool HasActiveTier => ActiveTier is not null;
+    public bool IsSelectedEntryPercussion => SelectedEntry is not null && IsPercussionEntry(SelectedEntry);
+    public string PercussionBadgeText => SelectedEntry is { Entry.GmPercNote: { } pn } ? $"DR {pn:D2}" : "PERC";
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
     public bool CanAuditionSf2 => SelectedEntry is not null && !string.IsNullOrWhiteSpace(ResolveSf2Path());
 
@@ -274,6 +276,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (oldValue is not null) oldValue.IsSelected = false;
         if (newValue is not null) newValue.IsSelected = true;
         OnPropertyChanged(nameof(HasActiveEntry));
+        OnPropertyChanged(nameof(IsSelectedEntryPercussion));
+        OnPropertyChanged(nameof(PercussionBadgeText));
         OnPropertyChanged(nameof(CanAuditionSf2));
         RefreshActiveCellAndTiers();
     }
@@ -938,7 +942,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
         string cellTag;
-        if (_lastResolvedCell is { ResolvedAlias: { } alias })
+        if (IsPercussionEntry(item))
+        {
+            cellTag = "One-Shot Percussion";
+        }
+        else if (_lastResolvedCell is { ResolvedAlias: { } alias })
         {
             string reasonPart = string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}";
             string evalPart = alias.EvalLoss is { } ev ? $" · Eval {ev:F3}" : "";

@@ -286,9 +286,22 @@
           <Border Grid.Column="0" Classes="card" Padding="10">
             <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
 
-              <!-- Treemap Sampler-Map: 3×3 (Tonlage × Velocity) × 3×2 (Short/Long/Sust × Retrig/Legato) -->
+              <!-- Treemap Sampler-Map (Melodic) OR Compact One-Shot Percussion Header (Drums) -->
               <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
-                <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
+                <Panel>
+                  <!-- Compact One-Shot Percussion Bar for GM Drums -->
+                  <DockPanel IsVisible="{Binding SidFont.IsSelectedEntryPercussion}" Margin="2,2">
+                    <Border DockPanel.Dock="Left" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                            BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                      <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
+                                 Text="{Binding SidFont.PercussionBadgeText}" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
+                               Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  </DockPanel>
+
+                  <!-- Melodic 3×3 (Tonlage × Velocity) × 3×2 (Short/Long/Sust × Retrig/Legato) Matrix -->
+                  <FlexPanel IsVisible="{Binding !SidFont.IsSelectedEntryPercussion}" Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
                   <!-- 3x3 Key-Zone × Velocity Matrix with 3x2 Sub-Grid inside each cell -->
                   <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="34,540" ColumnSpacing="6" RowSpacing="3">
                     <!-- Column headers (Key Zones) -->
@@ -383,6 +396,7 @@
                                Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </FlexPanel>
+                </Panel>
               </Border>
 
               <Border Grid.Row="1" Height="0" />
