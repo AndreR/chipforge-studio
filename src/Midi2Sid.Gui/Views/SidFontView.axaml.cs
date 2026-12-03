@@ -105,16 +105,16 @@ public partial class SidFontView : UserControl
             _vm.SidFont.SelectTierCard(kind);
     }
 
-    private void OnMatrixCellClick(object? sender, RoutedEventArgs e)
+    private void OnMatrixQuadClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null && sender is Button { Tag: SidFontMatrixCell cell })
-            _vm.SidFont.SelectSamplerCell(cell.RegisterIndex, cell.VelocityIndex, audition: false);
+        if (_vm is not null && sender is Button { Tag: SidFontQuadCell q })
+            _vm.SidFont.SelectSamplerQuad(q.RegisterIndex, q.VelocityIndex, q.DurationIndex, q.ArticulationIndex, audition: false);
     }
 
-    private void OnMatrixCellDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
+    private void OnMatrixQuadDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
     {
-        if (_vm is not null && sender is Button { Tag: SidFontMatrixCell cell })
-            _vm.SidFont.SelectSamplerCell(cell.RegisterIndex, cell.VelocityIndex, audition: true);
+        if (_vm is not null && sender is Button { Tag: SidFontQuadCell q })
+            _vm.SidFont.SelectSamplerQuad(q.RegisterIndex, q.VelocityIndex, q.DurationIndex, q.ArticulationIndex, audition: true);
     }
 
     private void OnAuditionNoteClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSingleNote();

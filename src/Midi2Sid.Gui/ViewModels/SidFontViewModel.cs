@@ -54,19 +54,25 @@ public sealed record SidFontLayerInspectorItem(
     string WavetableText,
     SidFontLayer Layer);
 
-public sealed record SidFontMatrixCell(
+public sealed record SidFontQuadCell(
     int RegisterIndex,
     int VelocityIndex,
-    string RegisterLabel,
-    string VelocityLabel,
+    int DurationIndex,
+    int ArticulationIndex,
     bool IsExact,
     bool IsSelected,
     string MainText,
-    string SubText,
     string Tooltip,
     IBrush AccentBrush,
     IBrush BorderBrush,
     double ContentOpacity);
+
+public sealed record SidFontMatrixCell(
+    int RegisterIndex,
+    int VelocityIndex,
+    bool HasAnyExact,
+    bool HasSelectedQuad,
+    IReadOnlyList<SidFontQuadCell> Quads);
 
 /// <summary>ViewModel for the interactive .sidfont Visualizer &amp; Tester workspace.</summary>
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
@@ -170,11 +176,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     partial void OnSelectedVelocityIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
     partial void OnSelectedArticulationIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
 
-    public void SelectSamplerCell(int registerIndex, int velocityIndex, bool audition = false)
+    public void SelectSamplerQuad(int registerIndex, int velocityIndex, int durationIndex, int articulationIndex, bool audition = false)
     {
         _suppressCellRefresh = true;
         SelectedRegisterIndex = Math.Clamp(registerIndex, 0, RegisterOptions.Length - 1);
         SelectedVelocityIndex = Math.Clamp(velocityIndex, 0, VelocityOptions.Length - 1);
+        SelectedDurationIndex = Math.Clamp(durationIndex, 0, DurationOptions.Length - 1);
+        SelectedArticulationIndex = Math.Clamp(articulationIndex, 0, ArticulationOptions.Length - 1);
         _suppressCellRefresh = false;
         RefreshActiveCellAndTiers();
         if (audition)
@@ -490,7 +498,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
-        RebuildSamplerMatrix(item.Entry.Cells, dur, art);
+        RebuildSamplerMatrix(item.Entry.Cells);
 
         var cell = FindBestMatchingCell(item.Entry.Cells, reg, dur, vel, art);
         ActiveCell = cell;
@@ -516,46 +524,71 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshTierSelectionAndDetails();
     }
 
-    private void RebuildSamplerMatrix(List<SidFontCell> cells, string dur, string art)
+    private void RebuildSamplerMatrix(List<SidFontCell> cells)
     {
         SamplerMatrixCells.Clear();
-        // Rows: Hard (2) top -> Mid (1) middle -> Soft (0) bottom; Cols: Low (0) -> Mid (1) -> High (2)
+        // Outer 3x3: Rows = Hard (2) -> Mid (1) -> Soft (0); Cols = Low (0) -> Mid (1) -> High (2)
+        // Inner 2x2 per cell: [0]=Short/Retrig, [1]=Long/Retrig, [2]=Short/Legato, [3]=Long/Legato
         int[] velOrder = [2, 1, 0];
+        (int DurIdx, int ArtIdx, string ShortTag)[] quadOrder =
+        [
+            (0, 0, "SR"),
+            (1, 0, "LR"),
+            (0, 1, "SL"),
+            (1, 1, "LL"),
+        ];
+
         foreach (int vi in velOrder)
         {
             string vel = VelocityOptions[vi];
             for (int ri = 0; ri < RegisterOptions.Length; ri++)
             {
                 string reg = RegisterOptions[ri];
-                bool isSel = ri == SelectedRegisterIndex && vi == SelectedVelocityIndex;
+                var quads = new List<SidFontQuadCell>(4);
+                bool hasAnyExact = false;
+                bool hasSelected = false;
 
-                var exact = cells.FirstOrDefault(c =>
-                    (c.Register == reg || c.Register == "any") &&
-                    (c.Duration == dur || c.Duration == "any") &&
-                    c.VelocityBand == vel &&
-                    c.Articulation == art);
+                foreach (var (di, ai, _) in quadOrder)
+                {
+                    string dur = DurationOptions[di];
+                    string art = ArticulationOptions[ai];
+                    bool isSel = ri == SelectedRegisterIndex
+                              && vi == SelectedVelocityIndex
+                              && di == SelectedDurationIndex
+                              && ai == SelectedArticulationIndex;
+                    if (isSel) hasSelected = true;
 
-                if (exact is not null)
-                {
-                    float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
-                    IBrush accent = bestLoss <= 0.16f ? LossGreen : bestLoss <= 0.28f ? LossAmber : LossRed;
-                    string tip = $"{reg}/{dur}/{vel}/{art} · {exact.Tiers.Count} Tiers · Bester Loss {bestLoss:F3} (Doppelklick: Anspielen)";
-                    SamplerMatrixCells.Add(new SidFontMatrixCell(
-                        ri, vi, reg, vel, true, isSel,
-                        $"{exact.Tiers.Count}T", $"{bestLoss:F2}", tip,
-                        accent, isSel ? SelectedBorder : MutedBorder, 1.0));
+                    var exact = cells.FirstOrDefault(c =>
+                        (c.Register == reg || c.Register == "any") &&
+                        (c.Duration == dur || c.Duration == "any") &&
+                        c.VelocityBand == vel &&
+                        c.Articulation == art);
+
+                    if (exact is not null)
+                    {
+                        hasAnyExact = true;
+                        float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
+                        IBrush accent = bestLoss <= 0.16f ? LossGreen : bestLoss <= 0.28f ? LossAmber : LossRed;
+                        string tip = $"{reg} / {dur} / {vel} / {art}  ·  {exact.Tiers.Count} Tiers  ·  Loss {bestLoss:F3} (Doppelklick: Anspielen)";
+                        quads.Add(new SidFontQuadCell(
+                            ri, vi, di, ai, true, isSel,
+                            $"{exact.Tiers.Count}T · {bestLoss:F2}", tip,
+                            accent, isSel ? SelectedBorder : MutedBorder, 1.0));
+                    }
+                    else
+                    {
+                        var fb = FindBestMatchingCell(cells, reg, dur, vel, art);
+                        string tip = fb is not null
+                            ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
+                            : $"{reg} / {dur} / {vel} / {art}  (keine Zelle)";
+                        quads.Add(new SidFontQuadCell(
+                            ri, vi, di, ai, false, isSel,
+                            "·", tip,
+                            PrunedBrush, isSel ? SelectedBorder : MutedBorder, 0.45));
+                    }
                 }
-                else
-                {
-                    var fb = FindBestMatchingCell(cells, reg, dur, vel, art);
-                    string tip = fb is not null
-                        ? $"{reg}/{dur}/{vel}/{art} (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
-                        : $"{reg}/{dur}/{vel}/{art} (keine Zelle)";
-                    SamplerMatrixCells.Add(new SidFontMatrixCell(
-                        ri, vi, reg, vel, false, isSel,
-                        "·", "", tip,
-                        PrunedBrush, isSel ? SelectedBorder : MutedBorder, 0.55));
-                }
+
+                SamplerMatrixCells.Add(new SidFontMatrixCell(ri, vi, hasAnyExact, hasSelected, quads));
             }
         }
     }
