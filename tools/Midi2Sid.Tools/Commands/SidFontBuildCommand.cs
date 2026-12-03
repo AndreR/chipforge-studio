@@ -12,6 +12,7 @@ namespace Midi2Sid.Tools.Commands;
 public static class SidFontBuildCommand
 {
     private static readonly string[] AllowedRegisters = ["low", "mid", "high"];
+    private static readonly string[] AllowedVelocities = ["soft", "mid", "hard"];
 
     public static int Run(string[] args)
     {
@@ -61,6 +62,7 @@ public static class SidFontBuildCommand
         int[] drumNotes = ParseDrums(ap.GetString("drums", "all")!);
         string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, AllowedRegisters, "regs");
         string[] durs = SidFontDurationSpecs.Parse(ap.GetString("durs", "short,long")!);
+        string[] vels = ParseEnumList(ap.GetString("velocities", "mid")!, AllowedVelocities, "velocities");
 
         string? explicitCoverage = ap.GetString("coverage");
         string seedModeArg = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
@@ -87,7 +89,7 @@ public static class SidFontBuildCommand
             IncludeDrums = drumNotes.Length > 0,
             Registers = regs,
             Durations = durs,
-            Velocities = ["mid"],
+            Velocities = vels,
             Legato = ap.HasFlag("legato"),
             Effort = effort,
             IterationsOverride = itersOverride,

@@ -139,6 +139,88 @@ public sealed class SidFontBuilderService
         return DecodeWorkerSubProgress(packed);
     }
 
+    public static int VelocityBandToMidi(string velBand) => velBand.Trim().ToLowerInvariant() switch
+    {
+        "soft" => 48,
+        "mid" => 96,
+        "hard" => 127,
+        _ => throw new ArgumentException($"Invalid velocity band '{velBand}'. Expected soft|mid|hard.", nameof(velBand)),
+    };
+
+    public static float VelocityBandToDyn(string velBand) => velBand.Trim().ToLowerInvariant() switch
+    {
+        "soft" => 0.40f,
+        "mid" => 0.80f,
+        "hard" => 1.00f,
+        _ => throw new ArgumentException($"Invalid velocity band '{velBand}'. Expected soft|mid|hard.", nameof(velBand)),
+    };
+
+    /// <summary>
+    /// Compares two normalized SF2 reference waveforms (<c>vel</c> vs <c>mid</c>) across 24 ERB bands (in dB)
+    /// and 64-point RMS envelope correlation to detect loudness-independent velocity invariance
+    /// (e.g. single-layer organs/harpsichords).
+    /// </summary>
+    public static bool AreVelocityTimbresEquivalent(
+        ReadOnlySpan<float> probeVelWav,
+        ReadOnlySpan<float> probeMidWav,
+        int sampleRate,
+        out float meanErbDbDiff,
+        out float envCorrelation)
+    {
+        meanErbDbDiff = float.PositiveInfinity;
+        envCorrelation = 0f;
+
+        if (probeVelWav.IsEmpty || probeMidWav.IsEmpty || sampleRate <= 0)
+            return false;
+
+        SidFontVisualRecord visVel = SidFontVisuals.ComputeVisualRecord(probeVelWav, sampleRate);
+        SidFontVisualRecord visMid = SidFontVisuals.ComputeVisualRecord(probeMidWav, sampleRate);
+
+        float[] erbVel = SidFontVisuals.Compute24BandErbAverage(visVel);
+        float[] erbMid = SidFontVisuals.Compute24BandErbAverage(visMid);
+
+        double sumDbDiff = 0.0;
+        for (int b = 0; b < 24; b++)
+            sumDbDiff += Math.Abs(erbVel[b] - erbMid[b]) * 60.0;
+        meanErbDbDiff = (float)(sumDbDiff / 24.0);
+
+        envCorrelation = ComputeRmsCorrelation(visVel.RefRmsCurve, visMid.RefRmsCurve);
+        return meanErbDbDiff < 1.0f && envCorrelation >= 0.96f;
+    }
+
+    private static float ComputeRmsCorrelation(byte[] a, byte[] b)
+    {
+        int n = Math.Min(a.Length, b.Length);
+        if (n == 0)
+            return 0f;
+
+        double sumA = 0.0, sumB = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            sumA += a[i];
+            sumB += b[i];
+        }
+        double meanA = sumA / n;
+        double meanB = sumB / n;
+
+        double cov = 0.0, varA = 0.0, varB = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double da = a[i] - meanA;
+            double db = b[i] - meanB;
+            cov += da * db;
+            varA += da * da;
+            varB += db * db;
+        }
+
+        if (varA <= 1e-6 && varB <= 1e-6)
+            return Math.Abs(meanA - meanB) <= 5.0 ? 1.0f : 0f;
+        if (varA <= 1e-6 || varB <= 1e-6)
+            return 0f;
+
+        return (float)Math.Clamp(cov / Math.Sqrt(varA * varB), -1.0, 1.0);
+    }
+
     public static SidFontWorkerSubProgress? DecodeWorkerSubProgress(ulong packed)
     {
         if (packed == 0)
@@ -440,7 +522,8 @@ public sealed class SidFontBuilderService
 
                         var (durOrder, gateSec) = SidFontDurationSpecs.Specs[dur];
                         int prevRestarts = existingCell?.TotalRestarts ?? 0;
-                        ulong rawSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + durOrder);
+                        int velOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
+                        ulong rawSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + durOrder * 3 + velOrder);
                         ulong baseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(rawSeed, prevRestarts);
 
                         melodicWork.Add(new MelodicWorkItem(
@@ -589,12 +672,12 @@ public sealed class SidFontBuilderService
                 CancellationToken = ct,
             };
 
-            // 1. Melodic optimization
-            Parallel.ForEach(
-                melodicWork,
-                parallelOpts,
-                item =>
-                {
+            // 1. Melodic optimization ("mid" always runs before "soft" and "hard" so alias targets exist)
+            var melodicMidWork = melodicWork.Where(m => string.Equals(m.Vel, "mid", StringComparison.OrdinalIgnoreCase)).ToList();
+            var melodicVelWork = melodicWork.Where(m => !string.Equals(m.Vel, "mid", StringComparison.OrdinalIgnoreCase)).ToList();
+
+            void ProcessMelodicItem(MelodicWorkItem item)
+            {
                     _pauseGate.Wait(ct);
                     ct.ThrowIfCancellationRequested();
 
@@ -605,7 +688,11 @@ public sealed class SidFontBuilderService
                     }
 
                     int workerId = RentWorkerSlot();
-                    string label = $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]";
+                    string label = string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase)
+                        ? $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]"
+                        : $"GM{item.Program:D3}[{item.Reg}/{item.Dur}/{item.Vel}]";
+                    byte midiVel = (byte)VelocityBandToMidi(item.Vel);
+                    float velDyn = VelocityBandToDyn(item.Vel);
                     try
                     {
                         NativeDsp.midi2sid_set_worker_slot(workerId);
@@ -616,7 +703,7 @@ public sealed class SidFontBuilderService
                         if (string.Equals(item.Dur, "sustained", StringComparison.OrdinalIgnoreCase))
                         {
                             int sustainedProbePitch = item.Pitches[item.Pitches.Length / 2];
-                            float[] probe1s = RenderSf2Probe(sf2Path, progsArr, sustainedProbePitch, 1.00f, 1.25f, sampleRate, isPerc: false);
+                            float[] probe1s = RenderSf2Probe(sf2Path, progsArr, sustainedProbePitch, 1.00f, 1.25f, sampleRate, isPerc: false, midiVel);
                             float sustainRatio = SidFontDurationSpecs.ComputeSustainRatio(probe1s, (int)sampleRate);
                             if (sustainRatio < SidFontDurationSpecs.SustainedMinRatio)
                             {
@@ -654,12 +741,12 @@ public sealed class SidFontBuilderService
                                     {
                                         float[] probeSust = RenderSf2Probe(
                                             sf2Path, progsArr, sustainedProbePitch,
-                                            item.GateSec, item.GateSec + 0.25f, sampleRate, isPerc: false);
+                                            item.GateSec, item.GateSec + 0.25f, sampleRate, isPerc: false, midiVel);
                                         var sustSample = new NativeNoteSample
                                         {
                                             MidiPitch = sustainedProbePitch,
                                             GateSec = item.GateSec,
-                                            VelocityDyn = 0.8f,
+                                            VelocityDyn = velDyn,
                                         };
                                         NativeSidGenome longG = longTier.Layers[0].ResolveGenome();
                                         NativeFilterSpec longF = longTier.Layers[0].ResolveFilter();
@@ -753,6 +840,147 @@ public sealed class SidFontBuilderService
                         }
 
                         float totalSec = item.GateSec + 0.25f;
+                        int centerIdx = item.Pitches.Length / 2;
+                        int centerPitch = item.Pitches[centerIdx];
+                        float[]? precomputedCenterRef = null;
+
+                        if (!string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase))
+                        {
+                            float[] probeVel = RenderSf2Probe(sf2Path, progsArr, centerPitch, item.GateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                            float[] probeMid = RenderSf2Probe(sf2Path, progsArr, centerPitch, item.GateSec, totalSec, sampleRate, isPerc: false, 96);
+                            precomputedCenterRef = probeVel;
+
+                            if (AreVelocityTimbresEquivalent(probeVel, probeMid, (int)sampleRate, out float meanErbDbDiff, out float envCorr))
+                            {
+                                string velKey = item.CellKey;
+                                string midKey = SidFontCellKey.Format(item.Reg, item.Dur, "mid", "retrigger");
+
+                                SidFontCell? midCell = null;
+                                int prevVelAliasRestarts = 0;
+                                lock (sync)
+                                {
+                                    if (entryMap.TryGetValue(item.EntryId, out var curEntry))
+                                    {
+                                        midCell = curEntry.Cells.FirstOrDefault(c =>
+                                            string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(c.VelocityBand, "mid", StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
+                                            && c.Tiers.Count > 0);
+                                        if (curEntry.Aliases is not null && curEntry.Aliases.TryGetValue(velKey, out var curAlias))
+                                            prevVelAliasRestarts = curAlias.TotalRestarts;
+                                    }
+                                }
+
+                                float? velEvalLoss = null;
+                                float? velDeltaLoss = null;
+                                if (midCell is not null)
+                                {
+                                    SidFontTier? midTier = midCell.Tiers
+                                        .Where(t => t.Voices == 1 && t.Layers.Count > 0)
+                                        .OrderBy(t => t.Loss)
+                                        .FirstOrDefault()
+                                        ?? midCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+
+                                    if (midTier is not null)
+                                    {
+                                        var velSample = new NativeNoteSample
+                                        {
+                                            MidiPitch = centerPitch,
+                                            GateSec = item.GateSec,
+                                            VelocityDyn = velDyn,
+                                        };
+                                        NativeSidGenome midG = midTier.Layers[0].ResolveGenome();
+                                        NativeFilterSpec midF = midTier.Layers[0].ResolveFilter();
+                                        float rawEval = EvalGenomeLoss(
+                                            [probeVel], [velSample], in midG, in midF,
+                                            sampleRate, is6581, multispeed, Math.Max(1, midTier.Voices));
+                                        if (float.IsFinite(rawEval))
+                                        {
+                                            float midBestLoss = midCell.Tiers.Min(t => t.Loss);
+                                            velEvalLoss = rawEval;
+                                            velDeltaLoss = rawEval - midBestLoss;
+                                        }
+                                    }
+                                }
+
+                                var velAlias = new SidFontCellAlias
+                                {
+                                    Target = midKey,
+                                    Reason = "velocity_invariant",
+                                    EvalLoss = velEvalLoss,
+                                    DeltaLoss = velDeltaLoss,
+                                    TotalRestarts = prevVelAliasRestarts,
+                                };
+
+                                string velEntryNameSnap;
+                                float velEntryBestLossSnap = float.PositiveInfinity;
+                                int velEntryCellsCountSnap;
+                                bool velEntryDone = false;
+
+                                lock (sync)
+                                {
+                                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                                    if (!entryMap.TryGetValue(item.EntryId, out var existingEntry))
+                                    {
+                                        existingEntry = new SidFontEntry
+                                        {
+                                            Id = item.EntryId,
+                                            Name = item.EntryName,
+                                            Category = SidFontCategories.ForGmProgram(item.Program),
+                                            GmProgram = item.Program,
+                                            PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
+                                            Cells = [],
+                                            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                                            {
+                                                [velKey] = velAlias,
+                                            },
+                                            UpdatedUtc = entryUpdatedUtc,
+                                        };
+                                    }
+                                    else
+                                    {
+                                        var aliasMap = existingEntry.Aliases is not null
+                                            ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
+                                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+                                        aliasMap[velKey] = velAlias;
+                                        existingEntry = existingEntry with
+                                        {
+                                            Aliases = aliasMap,
+                                            UpdatedUtc = entryUpdatedUtc,
+                                        };
+                                    }
+
+                                    entryMap[item.EntryId] = existingEntry;
+                                    velEntryNameSnap = existingEntry.Name;
+                                    velEntryCellsCountSnap = existingEntry.Cells.Count;
+                                    if (existingEntry.Cells.Count > 0)
+                                        velEntryBestLossSnap = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
+
+                                    SidFontArchive.Save(outPath, BuildSnapshot());
+                                    Interlocked.Increment(ref skipped);
+                                    velEntryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                                }
+
+                                string velLossDesc = velEvalLoss.HasValue
+                                    ? string.Create(CultureInfo.InvariantCulture, $" eval={velEvalLoss.Value:F4} d={velDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
+                                    : "";
+                                OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                                    "  [skip-vel] {0} ({1}) dERB={2:F2}dB corr={3:F3} -> alias {4}{5}",
+                                    label, item.EntryName, meanErbDbDiff, envCorr, midKey, velLossDesc));
+
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+                                tracker.MarkSkipped(1);
+                                EmitProgress(tracker.GetSnapshot());
+                                OnCellCompleted?.Invoke(
+                                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                                    SidFontClusterState.Aliased, velEvalLoss, "velocity_invariant", false, prevVelAliasRestarts);
+                                if (velEntryDone)
+                                    OnInstrumentCompleted?.Invoke(item.EntryId, velEntryNameSnap, float.IsFinite(velEntryBestLossSnap) ? velEntryBestLossSnap : 0f, velEntryCellsCountSnap, outPath);
+                                return;
+                            }
+                        }
+
                         var samples = new NativeNoteSample[item.Pitches.Length];
                         var refs = new float[item.Pitches.Length][];
                         for (int k = 0; k < item.Pitches.Length; k++)
@@ -761,9 +989,11 @@ public sealed class SidFontBuilderService
                             {
                                 MidiPitch = item.Pitches[k],
                                 GateSec = item.GateSec,
-                                VelocityDyn = 0.8f,
+                                VelocityDyn = velDyn,
                             };
-                            refs[k] = RenderSf2Probe(sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, sampleRate, isPerc: false);
+                            refs[k] = (k == centerIdx && precomputedCenterRef is not null)
+                                ? precomputedCenterRef
+                                : RenderSf2Probe(sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, sampleRate, isPerc: false, midiVel);
                         }
 
                         SidFontVisualRecord? visualRec = options.IncludeVisuals
@@ -976,9 +1206,7 @@ public sealed class SidFontBuilderService
                         if (improve && item.ExistingCell is not null)
                             candidates.AddRange(item.ExistingCell.Tiers);
 
-                        int centerIdx = refs.Length / 2;
                         float[] centerRef = refs[centerIdx];
-                        int centerPitch = item.Pitches[centerIdx];
                         bool aaDecimation = preset.Options.EnableAaDecimation != 0;
 
                         List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
@@ -987,7 +1215,7 @@ public sealed class SidFontBuilderService
                                 if (t.LoudnessDb.HasValue)
                                     return t;
                                 float[] tWav = RenderTierMonoForLoudness(
-                                    t, centerPitch, item.GateSec, 0.8f,
+                                    t, centerPitch, item.GateSec, velDyn,
                                     multispeed, sampleRate, is6581, aaDecimation);
                                 return t with { LoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, tWav) };
                             })
@@ -1046,7 +1274,7 @@ public sealed class SidFontBuilderService
                                         Layers = [legLayer],
                                     };
                                     float[] legSidWav = RenderTierMonoForLoudness(
-                                        rawLegTier, centerPitch, item.GateSec, 0.8f,
+                                        rawLegTier, centerPitch, item.GateSec, velDyn,
                                         multispeed, sampleRate, is6581, aaDecimation);
                                     legatoLoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, legSidWav);
                                     legatoTier = rawLegTier with { LoudnessDb = legatoLoudnessDb };
@@ -1243,7 +1471,12 @@ public sealed class SidFontBuilderService
                         NativeDsp.midi2sid_set_worker_slot(-1);
                         ReturnWorkerSlot(workerId);
                     }
-                });
+            }
+
+            if (melodicMidWork.Count > 0)
+                Parallel.ForEach(melodicMidWork, parallelOpts, ProcessMelodicItem);
+            if (stoppedByTimeLimit == 0 && melodicVelWork.Count > 0)
+                Parallel.ForEach(melodicVelWork, parallelOpts, ProcessMelodicItem);
 
             // 2. Percussion optimization
             if (stoppedByTimeLimit == 0 && drumWork.Count > 0)
@@ -1554,7 +1787,9 @@ public sealed class SidFontBuilderService
             if (!list.Contains(norm))
                 list.Add(norm);
         }
-        return [.. list];
+        return list
+            .OrderBy(v => v switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 })
+            .ToArray();
     }
 
     private static byte ResolveIntraThreads(SidFontBuildOptions options, int pendingCount, int workers, int cpuCount)
@@ -1609,35 +1844,37 @@ public sealed class SidFontBuilderService
         float gateSec,
         float totalSec,
         uint sampleRate,
-        bool isPerc)
+        bool isPerc,
+        int velocity = 96)
     {
         int[] safeProgs = progs.Length > 0 ? progs : [0];
         nuint numProgs = (nuint)progs.Length;
         byte percFlag = isPerc ? (byte)1 : (byte)0;
+        byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
 
         int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
         var buf = new float[estCap];
         fixed (int* pProgs = safeProgs)
         fixed (float* pBuf = buf)
         {
-            nuint req = NativeDsp.midi2sid_render_sf2_probe(
-                sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, null, 0);
+            nuint req = NativeDsp.midi2sid_render_sf2_probe_vel(
+                sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, null, 0);
             int reqLen = Math.Max(1, (int)req);
             if (reqLen > buf.Length)
             {
                 buf = new float[reqLen];
                 fixed (float* pBuf2 = buf)
                 {
-                    nuint written = NativeDsp.midi2sid_render_sf2_probe(
-                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, pBuf2, (nuint)buf.Length);
+                    nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
                     int actual = Math.Clamp((int)written, 0, buf.Length);
                     return actual == buf.Length ? buf : buf[..actual];
                 }
             }
             else
             {
-                nuint written = NativeDsp.midi2sid_render_sf2_probe(
-                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, pBuf, (nuint)buf.Length);
+                nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
                 int actual = Math.Clamp((int)written, 0, buf.Length);
                 return actual == buf.Length ? buf : buf[..actual];
             }

@@ -1170,6 +1170,52 @@ public sealed class SidFontTests : IDisposable
         Assert.Null(decodedNaN.Value.BestLoss);
     }
 
+    [Fact]
+    public void VelocityTimbreInvariance_HelpersAndEquivalence_Work()
+    {
+        // 1. Velocity band -> MIDI / VelocityDyn mapping
+        Assert.Equal((byte)48, SidFontBuilderService.VelocityBandToMidi("soft"));
+        Assert.Equal((byte)96, SidFontBuilderService.VelocityBandToMidi("MID"));
+        Assert.Equal((byte)127, SidFontBuilderService.VelocityBandToMidi("hard"));
+        Assert.Throws<ArgumentException>(() => SidFontBuilderService.VelocityBandToMidi("unknown"));
+
+        Assert.Equal(0.40f, SidFontBuilderService.VelocityBandToDyn("soft"), 3);
+        Assert.Equal(0.80f, SidFontBuilderService.VelocityBandToDyn("mid"), 3);
+        Assert.Equal(1.00f, SidFontBuilderService.VelocityBandToDyn("hard"), 3);
+
+        // 2. Purely loudness-scaled identical timbre -> equivalent (true)
+        const int sr = 22050;
+        const int n = sr; // 1.0 s
+        var midWav = new float[n];
+        var softSameTimbre = new float[n];
+        var hardBrightTimbre = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / sr;
+            double env = Math.Exp(-2.2 * t);
+            double baseSig = Math.Sin(2.0 * Math.PI * 220.0 * t) + 0.35 * Math.Sin(2.0 * Math.PI * 440.0 * t);
+            midWav[i] = (float)(0.75 * env * baseSig);
+            softSameTimbre[i] = (float)(0.25 * env * baseSig);
+
+            // Distinct spectral brightness + faster decay envelope
+            double fastEnv = Math.Exp(-8.0 * t);
+            double brightSig = Math.Sin(2.0 * Math.PI * 220.0 * t)
+                             + 0.90 * Math.Sin(2.0 * Math.PI * 1320.0 * t)
+                             + 0.75 * Math.Sin(2.0 * Math.PI * 2640.0 * t);
+            hardBrightTimbre[i] = (float)(0.65 * fastEnv * brightSig);
+        }
+
+        bool same = SidFontBuilderService.AreVelocityTimbresEquivalent(
+            softSameTimbre, midWav, sr, out float sameErbDiff, out float sameEnvCorr);
+        Assert.True(same, $"Expected pure gain scale to be timbre-equivalent, got dERB={sameErbDiff}, r={sameEnvCorr}");
+        Assert.True(sameErbDiff < 1.0f);
+        Assert.True(sameEnvCorr >= 0.96f);
+
+        bool diff = SidFontBuilderService.AreVelocityTimbresEquivalent(
+            hardBrightTimbre, midWav, sr, out float diffErbDiff, out float diffEnvCorr);
+        Assert.False(diff, $"Expected bright/fast-decay waveform to differ, got dERB={diffErbDiff}, r={diffEnvCorr}");
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);

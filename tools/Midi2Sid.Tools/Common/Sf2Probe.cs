@@ -47,7 +47,8 @@ public static class Sf2Probe
         float gateSec,
         float totalSec,
         uint sampleRate,
-        bool isPerc)
+        bool isPerc,
+        int velocity = 96)
     {
         if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
             throw new FileNotFoundException($"SoundFont file not found: '{sf2}'", sf2);
@@ -55,30 +56,31 @@ public static class Sf2Probe
         int[] safeProgs = progs.Length > 0 ? progs : [0];
         nuint numProgs = (nuint)progs.Length;
         byte percFlag = isPerc ? (byte)1 : (byte)0;
+        byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
 
         int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
         var buf = new float[estCap];
         fixed (int* pProgs = safeProgs)
         fixed (float* pBuf = buf)
         {
-            nuint req = NativeDsp.midi2sid_render_sf2_probe(
-                sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, null, 0);
+            nuint req = NativeDsp.midi2sid_render_sf2_probe_vel(
+                sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, null, 0);
             int reqLen = Math.Max(1, (int)req);
             if (reqLen > buf.Length)
             {
                 buf = new float[reqLen];
                 fixed (float* pBuf2 = buf)
                 {
-                    nuint written = NativeDsp.midi2sid_render_sf2_probe(
-                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, pBuf2, (nuint)buf.Length);
+                    nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
                     int actual = Math.Clamp((int)written, 0, buf.Length);
                     return actual == buf.Length ? buf : buf[..actual];
                 }
             }
             else
             {
-                nuint written = NativeDsp.midi2sid_render_sf2_probe(
-                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, pBuf, (nuint)buf.Length);
+                nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
                 int actual = Math.Clamp((int)written, 0, buf.Length);
                 return actual == buf.Length ? buf : buf[..actual];
             }

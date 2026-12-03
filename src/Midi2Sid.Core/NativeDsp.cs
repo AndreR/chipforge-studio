@@ -531,6 +531,20 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_render_sf2_probe_vel(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int* progs,
+        nuint numProgs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte isPerc,
+        byte velocity,
+        float* outBuf,
+        nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint midi2sid_audio_load_midi_preview(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
