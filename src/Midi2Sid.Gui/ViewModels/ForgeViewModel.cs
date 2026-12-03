@@ -31,14 +31,17 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     public double RowOpacity => IsActive ? 1.0 : 0.42;
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
 
-    /// <summary>Estimated 0..0.99 completion fraction of this worker's currently running cell across the 4 pipeline stages.</summary>
+    public int CurrentPass { get; set; } = 1;
+    public int TotalPasses { get; set; } = 1;
+
+    /// <summary>Estimated 0..0.99 completion fraction of this worker's currently running cell across all passes and pipeline stages.</summary>
     public double OverallCellFraction
     {
         get
         {
             if (!IsActive || StageIndex < 0) return 0.0;
             double f = Math.Clamp(StageFill, 0.0, 1.0);
-            double raw = StageIndex switch
+            double passFrac = StageIndex switch
             {
                 0 => 0.15 * f,
                 1 => 0.15 + 0.35 * f,
@@ -46,7 +49,9 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
                 3 => 0.78 + 0.22 * f,
                 _ => 0.0,
             };
-            return Math.Clamp(raw, 0.0, 0.99);
+            int total = Math.Max(1, TotalPasses);
+            int curPass = Math.Clamp(CurrentPass, 1, total);
+            return Math.Clamp(((curPass - 1) + Math.Clamp(passFrac, 0.0, 0.99)) / total, 0.0, 0.99);
         }
     }
 }
@@ -460,6 +465,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => HandlePlanReady(slots));
         builder.OnCellStarted += (slotIdx, workerId, entryId, cellKey) =>
             Dispatcher.UIThread.Post(() => HandleCellStarted(slotIdx, workerId, entryId, cellKey));
+        builder.OnWorkerPassChanged += (workerId, pass, total) =>
+            Dispatcher.UIThread.Post(() => HandleWorkerPassChanged(workerId, pass, total));
         builder.OnCellCompleted += (slotIdx, workerId, entryId, cellKey, state, bestLoss, aliasReason, wasImproved, totalRestarts) =>
             Dispatcher.UIThread.Post(() => HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts));
         builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
@@ -580,7 +587,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             {
                 var w = ActiveWorkers[workerId];
                 w.IsActive = true;
-                w.CellLabel = $"{t.EntryName} · {cellKey}";
+                w.CurrentPass = 1;
+                w.TotalPasses = 1;
+                w.CellLabel = t.IsDrum ? t.EntryName : $"{t.EntryName} · {cellKey}";
                 w.StageText = "Starte…";
                 w.SubPercent = 0;
                 w.StageIndex = 0;
@@ -590,6 +599,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             TilesUpdated?.Invoke();
             UpdateStatusBarText();
         }
+    }
+
+    private void HandleWorkerPassChanged(int workerId, int pass, int totalPasses)
+    {
+        if (workerId < 0 || workerId >= ActiveWorkers.Count) return;
+        var w = ActiveWorkers[workerId];
+        if (!w.IsActive) return;
+        w.CurrentPass = Math.Max(1, pass);
+        w.TotalPasses = Math.Max(1, totalPasses);
+        w.StageIndex = 0;
+        w.StageFill = 0.04;
+        w.StageText = w.TotalPasses > 1 ? $"R{w.CurrentPass}/{w.TotalPasses} · Sweep" : "Starte…";
+        RecomputeEffectiveProgress();
     }
 
     private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, int totalRestarts)
@@ -633,8 +655,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             var sub = SidFontBuilderService.ReadWorkerSubProgress(i);
             if (sub is { } sp)
             {
+                string passPrefix = w.TotalPasses > 1 ? $"R{w.CurrentPass}/{w.TotalPasses} · " : "";
                 string funnel = sp.FunnelTotal > 0 ? $" ({sp.FunnelActive}/{sp.FunnelTotal})" : "";
-                w.StageText = $"{sp.SubStage}{funnel}";
+                w.StageText = $"{passPrefix}{sp.SubStage}{funnel}";
                 w.SubPercent = sp.SubPercent;
                 (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
                 if (segIdx > w.StageIndex)
