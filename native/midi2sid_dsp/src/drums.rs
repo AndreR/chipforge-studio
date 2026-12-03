@@ -1,6 +1,10 @@
 use crate::autotune::{should_use_rayon, NoteSample};
+use crate::shared_opt::{
+    active_filter_opt, hz_to_gt2_cutoff_byte, hz_to_gt2_note_and_cents, mix_fixed_and_layer_vol,
+    sanitize_filter_spec as sanitize_drum_filter,
+};
 use crate::sid_model::{
-    compute_physical_gatetimers, genome_uses_pulse, gt2_cutoff_byte_to_hz, sanitize_pulsetable,
+    compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable,
     FastGt2SidRenderer, FilterSpec, SidGenome, ERB_BAND_EDGES,
 };
 use once_cell::sync::Lazy;
@@ -54,6 +58,8 @@ pub struct DrumAudioFeatures {
     pub centroid_body: f32,
     pub flatness_trans: f32,
     pub flatness_body: f32,
+    pub crest_trans: f32,
+    pub crest_body: f32,
     pub band_ratios: [f32; 3],
     pub decay_ratio: f32,
     pub am_chatter: f32,
@@ -208,32 +214,6 @@ fn extract_log48_frame_pow_and_peak(seg: &[f32], sr: u32, fft_len: usize) -> ([f
     };
 
     (bins, peak_hz)
-}
-
-pub fn hz_to_gt2_cutoff_byte(f_hz: f32, is_6581: bool) -> u8 {
-    let floor: u8 = if is_6581 { 0x34 } else { 0x0C };
-    let target = f_hz.clamp(30.0, 16000.0) as f64;
-    let mut lo = floor as i32;
-    let mut hi = 0xF4i32;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if gt2_cutoff_byte_to_hz(mid as f64, is_6581) < target {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    let c1 = lo.clamp(floor as i32, 0xF4);
-    let c0 = (c1 - 1).clamp(floor as i32, 0xF4);
-    let d1 = (gt2_cutoff_byte_to_hz(c1 as f64, is_6581) - target).abs();
-    let d0 = (gt2_cutoff_byte_to_hz(c0 as f64, is_6581) - target).abs();
-    if d0 < d1 { c0 as u8 } else { c1 as u8 }
-}
-
-pub fn hz_to_gt2_wt_note(f_hz: f32) -> u8 {
-    let note_idx = ((57.0 + 12.0 * ((f_hz.max(20.0) as f64) / 440.0).log2()).round() as i32)
-        .clamp(6, 95) as u8;
-    0x80 | note_idx
 }
 
 pub fn compute_drum_diff_compass(ref_wav: &[f32], cand_wav: &[f32], sr: u32) -> DiffSpecCompass {
@@ -512,7 +492,7 @@ pub fn compute_drum_diff_compass(ref_wav: &[f32], cand_wav: &[f32], sr: u32) -> 
     }
 }
 
-fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 24], f32, f32) {
+fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 24], f32, f32, f32) {
     let n = w_norm.len();
     let i0 = ((s0_ms * 1e-3 * sr as f64).round() as usize).min(n);
     let i1 = ((s1_ms * 1e-3 * sr as f64).round() as usize).min(n);
@@ -580,9 +560,13 @@ fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 
     }
 
     let max_freq = sr as f64 * 0.46;
+    let mh_max_freq = max_freq.min(8000.0);
     let mut tot_p = 0.0f64;
     let mut sum_fp = 0.0f64;
     let mut p_max = 0.0f32;
+    let mut mh_sum = 0.0f64;
+    let mut mh_max = 0.0f32;
+    let mut mh_cnt = 0usize;
     let mut valid_p: Vec<f32> = Vec::with_capacity(n_bins);
     for b in 0..n_bins {
         let f = (b as f64) * df;
@@ -594,9 +578,23 @@ fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 
             }
             tot_p += pv as f64;
             sum_fp += f * (pv as f64);
+            if f >= 400.0 && f <= mh_max_freq {
+                let raw_p = spec_pow[b];
+                if raw_p > mh_max {
+                    mh_max = raw_p;
+                }
+                mh_sum += raw_p as f64;
+                mh_cnt += 1;
+            }
         }
     }
     let centroid = (sum_fp / tot_p.max(1e-12)) as f32;
+    let crest = if mh_cnt >= 4 && mh_sum > 1e-12 {
+        let mh_mean = (mh_sum / mh_cnt as f64) as f32;
+        ((mh_max / mh_mean.max(1e-12)).max(1.0)).log10()
+    } else {
+        0.0
+    };
 
     let thresh = (p_max * 1e-3).max(1e-12);
     let mut log_sum = 0.0f64;
@@ -617,7 +615,7 @@ fn window_spec_stats(w_norm: &[f32], sr: u32, s0_ms: f64, s1_ms: f64) -> ([f32; 
         0.0
     };
 
-    (erb_db, centroid, flatness)
+    (erb_db, centroid, flatness, crest)
 }
 
 fn compute_chatter_metrics(w_norm: &[f32], sr: u32) -> (f32, f32) {
@@ -828,6 +826,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             centroid_body: 500.0,
             flatness_trans: 0.5,
             flatness_body: 0.5,
+            crest_trans: 1.0,
+            crest_body: 1.0,
             band_ratios: [0.33, 0.34, 0.33],
             decay_ratio: 0.0,
             am_chatter: 0.0,
@@ -840,9 +840,11 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
     let inv_peak = 1.0 / peak;
     let w_norm: Vec<f32> = wav.iter().map(|&v| v * inv_peak).collect();
 
-    let (erb_trans, centroid_trans, flatness_trans) = window_spec_stats(&w_norm, sr, 0.0, 42.0);
-    let (erb_body, centroid_body, flatness_body) = window_spec_stats(&w_norm, sr, 35.0, 165.0);
-    let (erb_tail, _, _) = window_spec_stats(&w_norm, sr, 155.0, 380.0);
+    let (erb_trans, centroid_trans, flatness_trans, crest_trans) =
+        window_spec_stats(&w_norm, sr, 0.0, 42.0);
+    let (erb_body, centroid_body, flatness_body, crest_body) =
+        window_spec_stats(&w_norm, sr, 35.0, 165.0);
+    let (erb_tail, _, _, _) = window_spec_stats(&w_norm, sr, 155.0, 380.0);
 
     // 3-band energy ratios (low < 250 Hz, mid 250..2000 Hz, high > 2000 Hz) over 0..165 ms
     let i_end_165 = ((0.165 * sr as f64).round() as usize).min(n);
@@ -981,6 +983,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
         centroid_body,
         flatness_trans,
         flatness_body,
+        crest_trans,
+        crest_body,
         band_ratios,
         decay_ratio,
         am_chatter,
@@ -1192,6 +1196,8 @@ pub fn compute_drum_patch_loss(
     let ref_flat_b = ref_feat.flatness_body;
     let d_flat_t = (ref_feat.flatness_trans - cand_feat.flatness_trans).abs();
     let d_flat_b = (ref_flat_b - cand_feat.flatness_body).abs();
+    let d_crest_t = (ref_feat.crest_trans - cand_feat.crest_trans).abs();
+    let d_crest_b = (ref_feat.crest_body - cand_feat.crest_body).abs();
 
     let d_bands = (0..3)
         .map(|i| (ref_feat.band_ratios[i] - cand_feat.band_ratios[i]).abs())
@@ -1313,8 +1319,10 @@ pub fn compute_drum_patch_loss(
         + 0.45 * d_dec
         + 0.70 * d_cent_t
         + 1.40 * d_cent_b
-        + 1.00 * d_flat_t
-        + 0.85 * d_flat_b
+        + 1.60 * d_flat_t
+        + 1.40 * d_flat_b
+        + 1.10 * d_crest_t
+        + 1.00 * d_crest_b
         + 1.80 * d_bands
         + 2.50 * d_am_chatter
         + 2.50 * d_hf_chatter
@@ -1322,26 +1330,6 @@ pub fn compute_drum_patch_loss(
         + 0.85 * d_cent_slope
         + tonal_f0_w * (0.90 * d_f0_traj + 1.25 * d_f0_slope)
         + tonal_noise_pen
-}
-
-#[inline]
-fn sanitize_drum_filter(f: &mut FilterSpec) {
-    if f.filt_enabled == 0 {
-        return;
-    }
-    f.filt_res = f.filt_res.min(15);
-    f.filt_cutoff = f.filt_cutoff.clamp(0x0C, 0xF4);
-    if f.filt_env_ticks > 0 && f.filt_env_step != 0 {
-        let ticks = (f.filt_env_ticks as i32).clamp(1, 32);
-        f.filt_env_ticks = ticks as u8;
-        f.filt_env_start = f.filt_env_start.clamp(0x0C, 0xF4);
-        let end_cut = ((f.filt_env_start as i32) + ticks * (f.filt_env_step as i32))
-            .clamp(0x0C, 0xF4) as u8;
-        f.filt_cutoff = end_cut;
-    } else {
-        f.filt_env_ticks = 0;
-        f.filt_env_step = 0;
-    }
 }
 
 #[inline]
@@ -3755,27 +3743,30 @@ pub struct Drum2SidResult {
     pub g2: SidGenome,
     pub f2: FilterSpec,
     pub loss_2sid: f32,
+    pub detune2_cents: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<Drum2SidResult>() == 164);
+const _: () = assert!(std::mem::size_of::<Drum2SidResult>() == 168);
 
-fn render_drum_wav_for_gate(
+fn render_drum_wav_for_gate_detuned(
     g: &SidGenome,
     filter: Option<&FilterSpec>,
     eff_pitch: i32,
     gate_sec: f64,
+    detune_cents: f32,
     n_target: usize,
     renderer: &FastGt2SidRenderer,
 ) -> Vec<f32> {
     let target_sec = n_target as f64 / (renderer.sr as f64);
     let aa_decim = renderer.sr >= 44100;
-    let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_ex(
+    let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
         g,
         eff_pitch,
         gate_sec,
         1.0,
         1,
         true,
+        detune_cents,
         aa_decim,
         Some(target_sec + 0.025),
     );
@@ -3797,27 +3788,15 @@ fn render_drum_wav_for_gate(
 }
 
 #[inline]
-fn mix_2sid_drum_audio(y1: &[f32], y2: &[f32], vol2: u8) -> Vec<f32> {
-    let v2 = vol2.clamp(1, 15) as f32;
-    let inv = 1.0f32 / (15.0 + v2);
-    let n = y1.len().min(y2.len());
-    let mut out = Vec::with_capacity(n);
-    let mut peak = 0.0f32;
-    for i in 0..n {
-        let s = (15.0 * y1[i] + v2 * y2[i]) * inv;
-        let av = s.abs();
-        if av > peak {
-            peak = av;
-        }
-        out.push(s);
-    }
-    if peak > 1.0 {
-        let p_inv = 1.0 / peak;
-        for s in &mut out {
-            *s *= p_inv;
-        }
-    }
-    out
+fn render_drum_wav_for_gate(
+    g: &SidGenome,
+    filter: Option<&FilterSpec>,
+    eff_pitch: i32,
+    gate_sec: f64,
+    n_target: usize,
+    renderer: &FastGt2SidRenderer,
+) -> Vec<f32> {
+    render_drum_wav_for_gate_detuned(g, filter, eff_pitch, gate_sec, 0.0, n_target, renderer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3832,8 +3811,8 @@ fn eval_2sid_layer2_loss(
     ref_feat: &DrumAudioFeatures,
     sr: u32,
 ) -> f32 {
-    let m_long = mix_2sid_drum_audio(y1_long, y2_long, vol2);
-    let m_short = mix_2sid_drum_audio(y1_short, y2_short, vol2);
+    let m_long = mix_fixed_and_layer_vol(y1_long, 1.0, y2_long, vol2);
+    let m_short = mix_fixed_and_layer_vol(y1_short, 1.0, y2_short, vol2);
     let f_long = compute_drum_audio_features(&m_long, sr);
     let f_short = compute_drum_audio_features(&m_short, sr);
     DRUM_GATE_LONG_W * compute_drum_patch_loss(ref_feat, &f_long, None)
@@ -3878,23 +3857,27 @@ pub fn optimize_drum_cross_sid_2v(
     let aa_decim = renderer.sr >= 44100;
     let target_sec = n_target as f64 / (renderer.sr as f64);
 
-    let f1_opt = if f1.filt_enabled != 0 { Some(&f1) } else { None };
-    let y1_long = render_drum_wav_for_gate(&g1, f1_opt, eff_pitch, gate_long, n_target, &renderer);
-    let y1_short = render_drum_wav_for_gate(&g1, f1_opt, eff_pitch, gate_short, n_target, &renderer);
+    let f1_opt = active_filter_opt(&f1);
+    let y1_long = render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_long, 0.0, n_target, &renderer);
+    let y1_short = render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_short, 0.0, n_target, &renderer);
     let loss_1v_audio = DRUM_GATE_LONG_W
         * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
         + DRUM_GATE_SHORT_W
             * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_short, sr), None);
 
     let (gt_hr, _) = compute_physical_gatetimers(ms);
-    let mut g2_pool: Vec<(SidGenome, Vec<FilterSpec>)> = Vec::new();
-    let mut seen_g2: HashSet<DrumBaseKey> = HashSet::new();
+    let mut g2_pool: Vec<(SidGenome, f32, Vec<FilterSpec>)> = Vec::new();
+    let mut seen_g2: HashSet<(DrumBaseKey, i32)> = HashSet::new();
 
-    let mut add_g2_group = |mut g: SidGenome, filters: Vec<FilterSpec>| {
+    let mut add_g2_group_detuned = |mut g: SidGenome, det_cents: f32, filters: Vec<FilterSpec>| {
         sanitize_drum_genome(&mut g, eff_pitch, ms);
-        if seen_g2.insert(drum_base_key(&g)) {
-            g2_pool.push((g, filters));
+        let det_q = (det_cents.clamp(-50.0, 50.0) * 10.0).round() as i32;
+        if seen_g2.insert((drum_base_key(&g), det_q)) {
+            g2_pool.push((g, det_cents.clamp(-50.0, 50.0), filters));
         }
+    };
+    let mut add_g2_group = |g: SidGenome, filters: Vec<FilterSpec>| {
+        add_g2_group_detuned(g, 0.0, filters);
     };
 
     let noise_filters = vec![
@@ -3977,12 +3960,12 @@ pub fn optimize_drum_cross_sid_2v(
         }
     }
 
-    // Seed Group D (v2.3): Targeted Blue-Island Layer 2 synthesis from 2D DiffSpecCompass
+    // Seed Group D (v2.3+): Targeted Blue-Island Layer 2 synthesis with 16-bit ±50c micro-detune
     let compass_l1 = compute_drum_diff_compass(ref_wav, &y1_long, sr);
     let bi = &compass_l1.blue_island;
     if bi.deficit_db > 3.0 {
         let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
-        let bi_note = hz_to_gt2_wt_note(bi.f_hz);
+        let (bi_note, bi_cents) = hz_to_gt2_note_and_cents(bi.f_hz);
         let bi_raw = (bi_note & 0x7F) as i32;
         let bi_cut = hz_to_gt2_cutoff_byte(bi.f_hz, is_6581);
         let bi_filters = vec![
@@ -4033,6 +4016,7 @@ pub fn optimize_drum_cross_sid_2v(
 
         for &off in &[-1i32, 0, 1] {
             let nb = 0x80 | ((bi_raw + off).clamp(6, 95) as u8);
+            let det_off = if off == 0 { bi_cents } else { 0.0 };
             for &(w_b, rm_b) in &[
                 (0x11u8, 1.498f32),
                 (0x41, 1.498),
@@ -4041,8 +4025,9 @@ pub fn optimize_drum_cross_sid_2v(
                 (0x57, 1.587),
             ] {
                 for &(ad_v, sr_v) in &bi_adsrs {
-                    add_g2_group(
+                    add_g2_group_detuned(
                         make_drum_genome(&[(w_b, nb)], 0x0500, -1, ad_v, sr_v, gt_hr, rm_b, eff_pitch, ms),
+                        det_off,
                         bi_filters.clone(),
                     );
                 }
@@ -4051,8 +4036,9 @@ pub fn optimize_drum_cross_sid_2v(
         if bi.f_hz > 1400.0 {
             for &n_noise in &[0xD2u8, 0xD8, 0xDF] {
                 for &(ad_v, sr_v) in &bi_adsrs {
-                    add_g2_group(
+                    add_g2_group_detuned(
                         make_drum_genome(&[(0x81, n_noise)], 0x0400, -1, ad_v, sr_v, gt_hr, 1.498, eff_pitch, ms),
+                        0.0,
                         bi_filters.clone(),
                     );
                 }
@@ -4060,25 +4046,27 @@ pub fn optimize_drum_cross_sid_2v(
         }
     }
 
-    // Screen all Layer 2 (g2, f2, vol2) combinations in parallel (dry y2 rendered once per g2)
-    let eval_g2_group = |&(ref g2, ref f_list): &(SidGenome, Vec<FilterSpec>)| {
-        let (dry_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_ex(
+    // Screen all Layer 2 (g2, detune2_cents, f2, vol2) combinations in parallel (dry y2 rendered once per g2)
+    let eval_g2_group = |&(ref g2, det2, ref f_list): &(SidGenome, f32, Vec<FilterSpec>)| {
+        let (dry_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
             g2,
             eff_pitch,
             gate_long,
             1.0,
             1,
             true,
+            det2,
             aa_decim,
             Some(target_sec + 0.025),
         );
-        let (dry_s, nf_s, t0_s, _) = renderer.synthesize_prefilter_dry_with_len_ex(
+        let (dry_s, nf_s, t0_s, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
             g2,
             eff_pitch,
             gate_short,
             1.0,
             1,
             true,
+            det2,
             aa_decim,
             Some(target_sec + 0.025),
         );
@@ -4086,7 +4074,7 @@ pub fn optimize_drum_cross_sid_2v(
         let mut best_f = FilterSpec::default();
         let mut best_v = 10u8;
         for fspec in f_list {
-            let f_opt = if fspec.filt_enabled != 0 { Some(fspec) } else { None };
+            let f_opt = active_filter_opt(fspec);
             let mut y2_l = renderer.apply_filter_to_dry_ex(
                 &dry_l, nf_l, t0_l, f_opt, g2.role_ch, true, aa_decim,
             );
@@ -4114,27 +4102,35 @@ pub fn optimize_drum_cross_sid_2v(
                 }
             }
         }
-        (best_l, *g2, best_f, best_v)
+        (best_l, *g2, det2, best_f, best_v)
     };
 
-    let mut ranked_l2: Vec<(f32, SidGenome, FilterSpec, u8)> = if use_par {
+    let mut ranked_l2: Vec<(f32, SidGenome, f32, FilterSpec, u8)> = if use_par {
         g2_pool.par_iter().map(eval_g2_group).collect()
     } else {
         g2_pool.iter().map(eval_g2_group).collect()
     };
     ranked_l2.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let eval_pair_2v = |cand_g2: &SidGenome, cand_f2: &FilterSpec, vol2: u8| {
-        let f2_opt = if cand_f2.filt_enabled != 0 { Some(cand_f2) } else { None };
-        let y2_l = render_drum_wav_for_gate(cand_g2, f2_opt, eff_pitch, gate_long, n_target, &renderer);
-        let y2_s = render_drum_wav_for_gate(cand_g2, f2_opt, eff_pitch, gate_short, n_target, &renderer);
+    let eval_pair_2v = |cand_g2: &SidGenome, det2: f32, cand_f2: &FilterSpec, vol2: u8| {
+        let f2_opt = active_filter_opt(cand_f2);
+        let y2_l = render_drum_wav_for_gate_detuned(
+            cand_g2, f2_opt, eff_pitch, gate_long, det2, n_target, &renderer,
+        );
+        let y2_s = render_drum_wav_for_gate_detuned(
+            cand_g2, f2_opt, eff_pitch, gate_short, det2, n_target, &renderer,
+        );
         eval_2sid_layer2_loss(&y1_long, &y1_short, &y2_l, &y2_s, vol2, &g1, cand_g2, &ref_feat, sr)
     };
 
-    let polish_vol2_for_pair = |cand_g2: &SidGenome, cand_f2: &FilterSpec| -> (f32, u8) {
-        let f2_opt = if cand_f2.filt_enabled != 0 { Some(cand_f2) } else { None };
-        let y2_l = render_drum_wav_for_gate(cand_g2, f2_opt, eff_pitch, gate_long, n_target, &renderer);
-        let y2_s = render_drum_wav_for_gate(cand_g2, f2_opt, eff_pitch, gate_short, n_target, &renderer);
+    let polish_vol2_for_pair = |cand_g2: &SidGenome, det2: f32, cand_f2: &FilterSpec| -> (f32, u8) {
+        let f2_opt = active_filter_opt(cand_f2);
+        let y2_l = render_drum_wav_for_gate_detuned(
+            cand_g2, f2_opt, eff_pitch, gate_long, det2, n_target, &renderer,
+        );
+        let y2_s = render_drum_wav_for_gate_detuned(
+            cand_g2, f2_opt, eff_pitch, gate_short, det2, n_target, &renderer,
+        );
         let vols: [u8; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
         let scores: Vec<(f32, u8)> = if use_par {
             vols.par_iter()
@@ -4161,20 +4157,22 @@ pub fn optimize_drum_cross_sid_2v(
             .unwrap_or((f32::INFINITY, 10))
     };
 
-    // Coordinate-polish (g2, f2, vol2) on the top 2 Layer-2 seeds
+    // Coordinate-polish (g2, detune2_cents, f2, vol2) on the top 2 Layer-2 seeds
     let mut best_2v_loss = loss_1v_audio;
     let mut best_g2 = SidGenome::default();
+    let mut best_det2 = 0.0f32;
     let mut best_f2 = FilterSpec::default();
     let mut best_vol2 = 0u8;
 
-    for &(seed_l, seed_g2, seed_f2, seed_v2) in ranked_l2.iter().take(2) {
+    for &(seed_l, seed_g2, seed_det2, seed_f2, seed_v2) in ranked_l2.iter().take(2) {
         let mut cg2 = seed_g2;
+        let mut cdet2 = seed_det2.clamp(-50.0, 50.0);
         let mut cf2 = seed_f2;
         let mut cv2 = seed_v2;
         let mut cl = seed_l;
 
         // 1. Polish vol2 (1..=15)
-        let (vl, vv) = polish_vol2_for_pair(&cg2, &cf2);
+        let (vl, vv) = polish_vol2_for_pair(&cg2, cdet2, &cf2);
         if vl < cl {
             cl = vl;
             cv2 = vv;
@@ -4190,9 +4188,9 @@ pub fn optimize_drum_cross_sid_2v(
             })
             .collect();
         let d_losses: Vec<f32> = if use_par {
-            d_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            d_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         } else {
-            d_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            d_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
         for (lv, tg) in d_losses.into_iter().zip(d_cands.into_iter()) {
             if lv < cl {
@@ -4210,9 +4208,9 @@ pub fn optimize_drum_cross_sid_2v(
             })
             .collect();
         let s_losses: Vec<f32> = if use_par {
-            s_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            s_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         } else {
-            s_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            s_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
         for (lv, tg) in s_losses.into_iter().zip(s_cands.into_iter()) {
             if lv < cl {
@@ -4230,9 +4228,9 @@ pub fn optimize_drum_cross_sid_2v(
             })
             .collect();
         let r_losses: Vec<f32> = if use_par {
-            r_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            r_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         } else {
-            r_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+            r_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
         for (lv, tg) in r_losses.into_iter().zip(r_cands.into_iter()) {
             if lv < cl {
@@ -4241,7 +4239,7 @@ pub fn optimize_drum_cross_sid_2v(
             }
         }
 
-        // 3. Polish g2 pitch
+        // 3. Polish g2 pitch (semitones)
         let nb0 = cg2.wt_note[0];
         if (0x10..0xF0).contains(&cg2.wt_wave[0]) && nb0 != 0x80 {
             let n_cands: Vec<SidGenome> = [-12i32, -7, -5, -2, -1, 1, 2, 5, 7, 12]
@@ -4255,14 +4253,47 @@ pub fn optimize_drum_cross_sid_2v(
                 })
                 .collect();
             let n_losses: Vec<f32> = if use_par {
-                n_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                n_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             } else {
-                n_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                n_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             };
             for (lv, tg) in n_losses.into_iter().zip(n_cands.into_iter()) {
                 if lv < cl {
                     cl = lv;
                     cg2 = tg;
+                }
+            }
+        }
+
+        // 3b. Coarse-to-fine ±50c micro-detune polish (16-bit SID frequency precision)
+        if (0x10..0xF0).contains(&cg2.wt_wave[0]) && (cg2.wt_wave[0] & 0xF0) != 0x80 {
+            let steps_and_deltas: &[(f32, &[f32])] = &[
+                (25.0, &[-50.0, -25.0, 25.0, 50.0]),
+                (10.0, &[-10.0, 10.0]),
+                (3.0, &[-3.0, 3.0]),
+                (1.0, &[-1.0, 1.0]),
+            ];
+            for &(_step, deltas) in steps_and_deltas {
+                let mut det_cands: Vec<f32> = Vec::with_capacity(deltas.len());
+                for &dd in deltas {
+                    let d = (cdet2 + dd).clamp(-50.0, 50.0);
+                    if (d - cdet2).abs() > 1e-3 && !det_cands.iter().any(|&x| (x - d).abs() < 1e-3) {
+                        det_cands.push(d);
+                    }
+                }
+                if det_cands.is_empty() {
+                    continue;
+                }
+                let det_losses: Vec<f32> = if use_par {
+                    det_cands.par_iter().map(|&d| eval_pair_2v(&cg2, d, &cf2, cv2)).collect()
+                } else {
+                    det_cands.iter().map(|&d| eval_pair_2v(&cg2, d, &cf2, cv2)).collect()
+                };
+                for (lv, d) in det_losses.into_iter().zip(det_cands.into_iter()) {
+                    if lv < cl {
+                        cl = lv;
+                        cdet2 = d;
+                    }
                 }
             }
         }
@@ -4280,9 +4311,9 @@ pub fn optimize_drum_cross_sid_2v(
                 })
                 .collect();
             let rm_losses: Vec<f32> = if use_par {
-                rm_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                rm_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             } else {
-                rm_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                rm_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             };
             for (lv, tg) in rm_losses.into_iter().zip(rm_cands.into_iter()) {
                 if lv < cl {
@@ -4302,9 +4333,9 @@ pub fn optimize_drum_cross_sid_2v(
                 })
                 .collect();
             let pw_losses: Vec<f32> = if use_par {
-                pw_cands.par_iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                pw_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             } else {
-                pw_cands.iter().map(|g| eval_pair_2v(g, &cf2, cv2)).collect()
+                pw_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             };
             for (lv, tg) in pw_losses.into_iter().zip(pw_cands.into_iter()) {
                 if lv < cl {
@@ -4314,13 +4345,13 @@ pub fn optimize_drum_cross_sid_2v(
             }
         }
 
-        // 5. Polish f2 (cutoff & resonance) with dry cg2 cached
+        // 5. Polish f2 (cutoff & resonance) with dry detuned cg2 cached
         if cf2.filt_enabled != 0 {
-            let (dry_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_ex(
-                &cg2, eff_pitch, gate_long, 1.0, 1, true, aa_decim, Some(target_sec + 0.025),
+            let (dry_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+                &cg2, eff_pitch, gate_long, 1.0, 1, true, cdet2, aa_decim, Some(target_sec + 0.025),
             );
-            let (dry_s, nf_s, t0_s, _) = renderer.synthesize_prefilter_dry_with_len_ex(
-                &cg2, eff_pitch, gate_short, 1.0, 1, true, aa_decim, Some(target_sec + 0.025),
+            let (dry_s, nf_s, t0_s, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+                &cg2, eff_pitch, gate_short, 1.0, 1, true, cdet2, aa_decim, Some(target_sec + 0.025),
             );
             let eval_f2 = |fspec: &FilterSpec| {
                 let mut y2_l = renderer.apply_filter_to_dry_ex(
@@ -4375,7 +4406,7 @@ pub fn optimize_drum_cross_sid_2v(
         }
 
         // 6. Final vol2 polish (1..=15)
-        let (vl2, vv2) = polish_vol2_for_pair(&cg2, &cf2);
+        let (vl2, vv2) = polish_vol2_for_pair(&cg2, cdet2, &cf2);
         if vl2 < cl {
             cl = vl2;
             cv2 = vv2;
@@ -4385,6 +4416,7 @@ pub fn optimize_drum_cross_sid_2v(
         if cl < best_2v_loss {
             best_2v_loss = cl;
             best_g2 = cg2;
+            best_det2 = cdet2;
             best_f2 = cf2;
             best_vol2 = cv2;
         }
@@ -4401,6 +4433,7 @@ pub fn optimize_drum_cross_sid_2v(
             g2: best_g2,
             f2: best_f2,
             loss_2sid: best_2v_loss,
+            detune2_cents: best_det2,
         }
     } else {
         Drum2SidResult {
@@ -4413,6 +4446,7 @@ pub fn optimize_drum_cross_sid_2v(
             g2: SidGenome::default(),
             f2: FilterSpec::default(),
             loss_2sid: loss_1v_audio,
+            detune2_cents: 0.0,
         }
     }
 }
@@ -4691,13 +4725,42 @@ mod tests {
         );
 
         // 4. Cutoff & GT2 note conversion helpers
-        let n_440 = hz_to_gt2_wt_note(440.0);
+        let n_440 = hz_to_gt2_note_and_cents(440.0).0;
         assert_eq!(n_440, 0x80 | 57);
+        let (n_bi, c_bi) = hz_to_gt2_note_and_cents(440.0 * 2.0f32.powf(0.35 / 12.0));
+        assert_eq!(n_bi, 0x80 | 57);
+        assert!((c_bi - 35.0).abs() < 0.25);
         let c_2200 = hz_to_gt2_cutoff_byte(2200.0, false);
-        let rt_hz = gt2_cutoff_byte_to_hz(c_2200 as f64, false);
+        let rt_hz = crate::sid_model::gt2_cutoff_byte_to_hz(c_2200 as f64, false);
         assert!(
             (rt_hz / 2200.0 - 1.0).abs() < 0.08,
             "hz_to_gt2_cutoff_byte roundtrip off: 2200 vs {rt_hz}"
+        );
+
+        // 5. Mid/High crest factor distinguishes broadband noise vs discrete RingMod spikes
+        let mut g_noise = SidGenome::default();
+        g_noise.ad = 0x06;
+        g_noise.sr = 0x05;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        g_noise.wt_note[0] = 0xDF;
+        let mut g_rm = g_noise;
+        g_rm.wt_wave[0] = 0x15;
+        g_rm.wt_note[0] = 0xB1;
+        g_rm.ring_mod_ratio = 1.498;
+        let (w_noise, _) = renderer.synthesize_genome_with_len_ex(
+            &g_noise, 38, 0.25, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let (w_rm, _) = renderer.synthesize_genome_with_len_ex(
+            &g_rm, 38, 0.25, 1.0, 1, None, true, true, Some(0.50),
+        );
+        let fn_noise = compute_drum_audio_features(&w_noise, sr);
+        let fn_rm = compute_drum_audio_features(&w_rm, sr);
+        assert!(
+            fn_rm.crest_body > fn_noise.crest_body + 0.30,
+            "RingMod must show higher mid/high crest factor than broadband noise (rm={} vs noise={})",
+            fn_rm.crest_body,
+            fn_noise.crest_body
         );
     }
 }

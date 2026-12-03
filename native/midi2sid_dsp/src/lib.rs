@@ -6,6 +6,7 @@ pub mod live_synth;
 pub mod loss;
 pub mod resid_fp;
 pub mod sf2_synth;
+pub mod shared_opt;
 pub mod sid_model;
 
 use audio_player::{
@@ -368,6 +369,72 @@ pub unsafe extern "C" fn midi2sid_synth_genome_ex(
         trim_test_f0 != 0,
         enable_aa_decimation != 0,
         min_tot,
+    );
+    if !out_env_peak.is_null() {
+        *out_env_peak = env_peak;
+    }
+    if out_buf.is_null() || out_len == 0 {
+        return wav.len();
+    }
+    let copy_n = wav.len().min(out_len);
+    let dst = slice::from_raw_parts_mut(out_buf, copy_n);
+    dst.copy_from_slice(&wav[..copy_n]);
+    copy_n
+}
+
+/// Extended single-voice synthesis supporting fractional `detune_cents` (16-bit SID pitch),
+/// 4x anti-aliased decimation (`enable_aa_decimation != 0`), and minimum duration (`min_total_sec > 0.0`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_synth_genome_detuned_ex(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    trim_test_f0: u8,
+    detune_cents: f32,
+    enable_aa_decimation: u8,
+    min_total_sec: f32,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    if genome.is_null() {
+        return 0;
+    }
+    let g = &*genome;
+    let f_opt = if filter.is_null() { None } else { Some(&*filter) };
+    let f_enabled_opt = f_opt.filter(|f| f.filt_enabled != 0);
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let min_tot = if min_total_sec > 0.0 {
+        Some(min_total_sec as f64)
+    } else {
+        None
+    };
+    let aa_decim = enable_aa_decimation != 0;
+    let (dry, n_frames, has_t0, env_peak) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+        g,
+        midi_pitch,
+        gate_sec as f64,
+        velocity_dyn as f64,
+        voices_mode,
+        trim_test_f0 != 0,
+        detune_cents,
+        aa_decim,
+        min_tot,
+    );
+    let wav = renderer.apply_filter_to_dry_ex(
+        &dry,
+        n_frames,
+        has_t0,
+        f_enabled_opt,
+        g.role_ch,
+        trim_test_f0 != 0,
+        aa_decim,
     );
     if !out_env_peak.is_null() {
         *out_env_peak = env_peak;
@@ -3338,7 +3405,7 @@ mod tests {
 
     #[test]
     fn test_midi2sid_optimize_drum_2sid_and_rescue() {
-        assert_eq!(std::mem::size_of::<Drum2SidResult>(), 164);
+        assert_eq!(std::mem::size_of::<Drum2SidResult>(), 168);
 
         let sr = 48000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);

@@ -1,4 +1,7 @@
 use crate::loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
+use crate::shared_opt::{
+    active_filter_opt, hz_to_gt2_cutoff_byte, layer_vol_to_gain, mix_fixed_and_layer_vol,
+};
 use crate::sid_model::{
     compute_physical_gatetimers, enforce_nohr_noise_invariant, genome_uses_pulse,
     is_nohr_lfsr_safe, sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome, PAL_FPS,
@@ -3940,7 +3943,7 @@ fn compute_tonal_diff_compass(
     let blue_hz = 0.5
         * (crate::sid_model::ERB_BAND_EDGES[blue_band]
             + crate::sid_model::ERB_BAND_EDGES[blue_band + 1]);
-    let blue_cut = hz_to_gt2_cutoff_byte(blue_hz, is_6581);
+    let blue_cut = hz_to_gt2_cutoff_byte(blue_hz as f32, is_6581);
 
     let mut missing_h = 1usize;
     let mut best_h_def = f32::NEG_INFINITY;
@@ -5001,8 +5004,35 @@ impl Default for CrossSidVariantsResult {
 }
 
 #[inline]
-fn layer_vol_to_gain(vol: u8) -> f32 {
-    (vol.clamp(1, 15) as f32) / 15.0
+fn is_pitched_tonal_layer(g: &SidGenome) -> bool {
+    let n = (g.wt_len as usize).min(16);
+    (0..n).any(|i| {
+        let w = g.wt_wave[i];
+        (0x10..0xF0).contains(&w) && (w & 0xF0) != 0x80
+    })
+}
+
+#[inline]
+fn sync_vibrato_from_primary(dst: &mut SidGenome, src: &SidGenome) {
+    dst.has_vib = src.has_vib;
+    dst.vibdelay = src.vibdelay;
+    dst.vib_cmp = src.vib_cmp;
+    dst.vib_shift = src.vib_shift;
+}
+
+#[inline]
+fn clear_vibrato(g: &mut SidGenome) {
+    g.has_vib = 0;
+    g.vibdelay = 0;
+    g.vib_cmp = 0;
+    g.vib_shift = 0;
+}
+
+#[inline]
+fn maybe_inherit_primary_vibrato(dst: &mut SidGenome, src: &SidGenome) {
+    if src.has_vib != 0 && is_pitched_tonal_layer(dst) {
+        sync_vibrato_from_primary(dst, src);
+    }
 }
 
 #[inline]
@@ -5016,15 +5046,6 @@ fn strip_ringmod_sync_bits(g: &mut SidGenome) {
     }
     if g.firstwave < 0xFE {
         g.firstwave &= !0x06;
-    }
-}
-
-#[inline]
-fn active_filter_opt(f: &FilterSpec) -> Option<&FilterSpec> {
-    if f.filt_enabled != 0 {
-        Some(f)
-    } else {
-        None
     }
 }
 
@@ -5322,35 +5343,6 @@ fn sum_two_weighted_layer_wavs(
     (out_wavs, out_peaks, ga + gb)
 }
 
-#[inline]
-fn mix_fixed_and_layer_vol(
-    fixed_sum: &[f32],
-    fixed_gain_sum: f32,
-    layer_wav: &[f32],
-    layer_vol: u8,
-) -> Vec<f32> {
-    let g_k = layer_vol_to_gain(layer_vol);
-    let inv_gain = 1.0f32 / (fixed_gain_sum + g_k).max(1e-6);
-    let n = fixed_sum.len().min(layer_wav.len());
-    let mut mix = Vec::with_capacity(n);
-    let mut peak = 0.0f32;
-    for i in 0..n {
-        let v = (fixed_sum[i] + g_k * layer_wav[i]) * inv_gain;
-        let av = v.abs();
-        if av > peak {
-            peak = av;
-        }
-        mix.push(v);
-    }
-    if peak > 1.0 {
-        let inv_p = 1.0 / peak;
-        for v in &mut mix {
-            *v *= inv_p;
-        }
-    }
-    mix
-}
-
 #[allow(clippy::too_many_arguments)]
 fn eval_rendered_layer_vols(
     layer_wavs: &[Vec<f32>],
@@ -5563,6 +5555,7 @@ fn build_cross_sid_candidate_library(
                 enforce_nohr_noise_invariant(&mut g, ms);
                 clamp_cmd_setsr_invariant(&mut g);
                 strip_ringmod_sync_bits(&mut g);
+                maybe_inherit_primary_vibrato(&mut g, base_g1);
                 library.push(CrossSidCandGroup {
                     genome: g,
                     detune_cents: 0.0,
@@ -5639,6 +5632,7 @@ fn build_cross_sid_candidate_library(
                     enforce_nohr_noise_invariant(&mut g, ms);
                     clamp_cmd_setsr_invariant(&mut g);
                     strip_ringmod_sync_bits(&mut g);
+                    maybe_inherit_primary_vibrato(&mut g, base_g1);
                     library.push(CrossSidCandGroup {
                         genome: g,
                         detune_cents: det,
@@ -5699,6 +5693,7 @@ fn build_cross_sid_candidate_library(
         enforce_nohr_noise_invariant(&mut g, ms);
         clamp_cmd_setsr_invariant(&mut g);
         strip_ringmod_sync_bits(&mut g);
+        maybe_inherit_primary_vibrato(&mut g, base_g1);
         role_c_base_genomes.push(g);
     }
     for g in role_c_base_genomes {
@@ -6459,21 +6454,6 @@ struct CrossSidLayerSpec {
     vol: u8,
 }
 
-fn hz_to_gt2_cutoff_byte(target_hz: f64, is_6581: bool) -> u8 {
-    let mut best_c = 0x40u8;
-    let mut best_err = f64::INFINITY;
-    let target_ln = target_hz.max(20.0).ln();
-    for c in 0x10u8..=0xF0u8 {
-        let hz = crate::sid_model::gt2_cutoff_byte_to_hz(c as f64, is_6581);
-        let err = (hz.max(20.0).ln() - target_ln).abs();
-        if err < best_err {
-            best_err = err;
-            best_c = c;
-        }
-    }
-    best_c
-}
-
 fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581: bool) -> (u8, u8, u8) {
     if ref_feats.is_empty() {
         return (0x1C, 0x48, 0x88);
@@ -6504,7 +6484,7 @@ fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581: bool) -> (
     } else {
         420.0
     };
-    let lp_cut = hz_to_gt2_cutoff_byte(low_hz, is_6581).clamp(0x14, 0x28);
+    let lp_cut = hz_to_gt2_cutoff_byte(low_hz as f32, is_6581).clamp(0x14, 0x28);
 
     // Mid formant peak (500..2200 Hz)
     let mut mid_best_hz = 1050.0f64;
@@ -6516,7 +6496,7 @@ fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581: bool) -> (
             mid_best_hz = c;
         }
     }
-    let mid_cut = hz_to_gt2_cutoff_byte(mid_best_hz, is_6581).clamp(0x20, 0x88);
+    let mid_cut = hz_to_gt2_cutoff_byte(mid_best_hz as f32, is_6581).clamp(0x20, 0x88);
 
     // Upper brilliance / breath band peak (2200..6500 Hz)
     let mut hi_best_hz = 3600.0f64;
@@ -6531,7 +6511,7 @@ fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581: bool) -> (
             }
         }
     }
-    let hi_cut = hz_to_gt2_cutoff_byte(hi_best_hz, is_6581).clamp(0x48, 0xC8);
+    let hi_cut = hz_to_gt2_cutoff_byte(hi_best_hz as f32, is_6581).clamp(0x48, 0xC8);
 
     (lp_cut, mid_cut, hi_cut)
 }
@@ -6558,6 +6538,23 @@ fn make_clean_cross_genome(
     enforce_nohr_noise_invariant(&mut g, multispeed.max(0));
     clamp_cmd_setsr_invariant(&mut g);
     strip_ringmod_sync_bits(&mut g);
+    g
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn make_clean_cross_genome_synced(
+    ad: u8,
+    sr: u8,
+    gatetimer: u8,
+    pt_init: u16,
+    wave: u8,
+    wt_note: u8,
+    multispeed: i32,
+    primary: &SidGenome,
+) -> SidGenome {
+    let mut g = make_clean_cross_genome(ad, sr, gatetimer, pt_init, wave, wt_note, multispeed);
+    maybe_inherit_primary_vibrato(&mut g, primary);
     g
 }
 
@@ -6665,7 +6662,7 @@ fn build_analytical_2band_seed(
         });
     }
     chip0_cands.push(CrossSidLayerSpec {
-        genome: make_clean_cross_genome(
+        genome: make_clean_cross_genome_synced(
             base_g1.ad,
             base_g1.sr,
             base_g1.gatetimer,
@@ -6673,6 +6670,7 @@ fn build_analytical_2band_seed(
             0x41,
             0x00,
             multispeed,
+            base_g1,
         ),
         filter: make_cross_filter(0x90, lp_cut, 2),
         detune_cents: 0.0,
@@ -6687,7 +6685,7 @@ fn build_analytical_2band_seed(
         (0x11, 0x0C, hi_cut.min(0x78), 11),
     ] {
         chip1_cands.push(CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 base_g1.ad,
                 base_g1.sr,
                 base_g1.gatetimer,
@@ -6695,6 +6693,7 @@ fn build_analytical_2band_seed(
                 w,
                 n_off,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xA0, cut, 5),
             detune_cents: 5.0,
@@ -6712,7 +6711,7 @@ fn build_analytical_2band_seed(
         f_sw.filt_env_ticks = 14;
         f_sw.filt_env_step = -8;
         chip1_cands.push(CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 sweep_ad,
                 sweep_sr,
                 base_g1.gatetimer,
@@ -6720,6 +6719,7 @@ fn build_analytical_2band_seed(
                 w,
                 n_off,
                 multispeed,
+                base_g1,
             ),
             filter: f_sw,
             detune_cents: 5.0,
@@ -6799,7 +6799,7 @@ fn build_analytical_3band_seed(
         });
     }
     chip0_cands.push(CrossSidLayerSpec {
-        genome: make_clean_cross_genome(
+        genome: make_clean_cross_genome_synced(
             base_g1.ad,
             base_g1.sr,
             base_g1.gatetimer,
@@ -6807,6 +6807,7 @@ fn build_analytical_3band_seed(
             0x41,
             0x00,
             multispeed,
+            base_g1,
         ),
         filter: make_cross_filter(0x90, lp_cut, 2),
         detune_cents: 0.0,
@@ -6816,7 +6817,7 @@ fn build_analytical_3band_seed(
     // Chip 1: Mid Formant / Harmonic Core (BP 0xA0 / LP+BP 0xB0 mapped from mid-band ERB peak)
     let chip1_cands = [
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 base_g1.ad,
                 base_g1.sr,
                 base_g1.gatetimer,
@@ -6824,13 +6825,14 @@ fn build_analytical_3band_seed(
                 0x21,
                 0x00,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xA0, mid_cut, 5),
             detune_cents: 5.0,
             vol: 10,
         },
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 0x39,
                 0xA8,
                 base_g1.gatetimer,
@@ -6838,13 +6840,14 @@ fn build_analytical_3band_seed(
                 0x41,
                 0x0C,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xB0, mid_cut, 4),
             detune_cents: 5.0,
             vol: 10,
         },
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 base_g1.ad,
                 base_g1.sr,
                 base_g1.gatetimer,
@@ -6852,6 +6855,7 @@ fn build_analytical_3band_seed(
                 0x11,
                 0x0C,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xB0, mid_cut, 4),
             detune_cents: 6.0,
@@ -6876,7 +6880,7 @@ fn build_analytical_3band_seed(
     let chip2_cands = [
         // Variant A1: Saw/Pulse attack filter sweep
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 sweep_ad,
                 sweep_sr,
                 base_g1.gatetimer,
@@ -6884,13 +6888,14 @@ fn build_analytical_3band_seed(
                 0x21,
                 0x00,
                 multispeed,
+                base_g1,
             ),
             filter: f_sweep_lp,
             detune_cents: -5.0,
             vol: 8,
         },
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 sweep_ad,
                 sweep_sr,
                 base_g1.gatetimer,
@@ -6898,6 +6903,7 @@ fn build_analytical_3band_seed(
                 0x41,
                 0x0C,
                 multispeed,
+                base_g1,
             ),
             filter: f_sweep_bp,
             detune_cents: -5.0,
@@ -6905,7 +6911,7 @@ fn build_analytical_3band_seed(
         },
         // Variant B1: Upper +12/+19 BP formant
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 0x39,
                 0xA8,
                 base_g1.gatetimer,
@@ -6913,6 +6919,7 @@ fn build_analytical_3band_seed(
                 0x41,
                 0x13,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xA0, hi_cut.min(0x88), 4),
             detune_cents: -6.0,
@@ -6920,7 +6927,7 @@ fn build_analytical_3band_seed(
         },
         // Variant B2: Sustained low-volume breath noise
         CrossSidLayerSpec {
-            genome: make_clean_cross_genome(
+            genome: make_clean_cross_genome_synced(
                 0x18,
                 0xB8,
                 base_g1.gatetimer,
@@ -6928,6 +6935,7 @@ fn build_analytical_3band_seed(
                 0x81,
                 0x80 | 58,
                 multispeed,
+                base_g1,
             ),
             filter: make_cross_filter(0xA0, hi_cut.clamp(0x50, 0xA8), 4),
             detune_cents: 0.0,
@@ -7186,6 +7194,13 @@ fn joint_multi_chip_sa<const K: usize>(
                 };
                 set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off)], -1);
                 strip_ringmod_sync_bits(&mut cand.genome);
+                if w == 0x81 {
+                    clear_vibrato(&mut cand.genome);
+                } else if cur_layers[0].genome.has_vib != 0
+                    && orig.genome.has_vib == cur_layers[0].genome.has_vib
+                {
+                    sync_vibrato_from_primary(&mut cand.genome, &cur_layers[0].genome);
+                }
             }
             sanitize_pulsetable(&mut cand.genome);
             enforce_nohr_noise_invariant(&mut cand.genome, ms);
@@ -7213,8 +7228,37 @@ fn joint_multi_chip_sa<const K: usize>(
                 let dd = rng.random_range(-4.0f32..=4.0);
                 cand.detune_cents = (cand.detune_cents + dd).clamp(-12.0, 12.0);
             }
+        } else if m_kind >= 94 && k > 0 && cur_layers[0].genome.has_vib != 0 && is_pitched_tonal_layer(&cand.genome) {
+            // 6. Toggle Cross-SID vibrato sync with Chip 0
+            let is_synced = cand.genome.has_vib == cur_layers[0].genome.has_vib
+                && cand.genome.vibdelay == cur_layers[0].genome.vibdelay
+                && cand.genome.vib_cmp == cur_layers[0].genome.vib_cmp
+                && cand.genome.vib_shift == cur_layers[0].genome.vib_shift;
+            if is_synced {
+                clear_vibrato(&mut cand.genome);
+            } else {
+                sync_vibrato_from_primary(&mut cand.genome, &cur_layers[0].genome);
+            }
+        } else if m_kind >= 94 && k == 0 && orig.genome.has_vib != 0 {
+            // 6b. Gently tune Chip 0 vibrato (synced chips stay in lockstep below)
+            match rng.random_range(0..3) {
+                0 => {
+                    let dd = rng.random_range(-6i32..=6);
+                    cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, 60) as u8;
+                }
+                1 => {
+                    let cur_cmp = (cand.genome.vib_cmp & 0x7F) as i32;
+                    let dc = rng.random_range(-2i32..=2);
+                    let bit7 = cand.genome.vib_cmp & 0x80;
+                    cand.genome.vib_cmp = bit7 | ((cur_cmp + dc).clamp(1, 24) as u8);
+                }
+                _ => {
+                    let ds = if rng.random_bool(0.5) { 1i32 } else { -1 };
+                    cand.genome.vib_shift = ((cand.genome.vib_shift as i32) + ds).clamp(2, 7) as u8;
+                }
+            }
         } else {
-            // 6. $D418 4-bit chip volume (1..=15) — 0 SID renders!
+            // 7. $D418 4-bit chip volume (1..=15) — 0 SID renders!
             let dv = rng.random_range(-4i32..=4);
             cand.vol = ((cand.vol as i32) + dv).clamp(1, 15) as u8;
         }
@@ -7229,6 +7273,88 @@ fn joint_multi_chip_sa<const K: usize>(
             || cand.filter != orig.filter
             || (cand.detune_cents - orig.detune_cents).abs() > 1e-4;
         if !synth_changed && cand.vol == orig.vol {
+            continue;
+        }
+
+        let k0_vib_changed = k == 0
+            && (cand.genome.has_vib != orig.genome.has_vib
+                || cand.genome.vibdelay != orig.genome.vibdelay
+                || cand.genome.vib_cmp != orig.genome.vib_cmp
+                || cand.genome.vib_shift != orig.genome.vib_shift);
+        let synced_followers: Vec<usize> = if k0_vib_changed && orig.genome.has_vib != 0 {
+            (1..K)
+                .filter(|&j| {
+                    is_pitched_tonal_layer(&cur_layers[j].genome)
+                        && cur_layers[j].genome.has_vib == orig.genome.has_vib
+                        && cur_layers[j].genome.vibdelay == orig.genome.vibdelay
+                        && cur_layers[j].genome.vib_cmp == orig.genome.vib_cmp
+                        && cur_layers[j].genome.vib_shift == orig.genome.vib_shift
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if !synced_followers.is_empty() {
+            let saved_layers = cur_layers;
+            let mut follower_renders: Vec<(usize, Vec<Vec<f32>>, Vec<f32>)> =
+                Vec::with_capacity(synced_followers.len() + 1);
+            let (nw0, np0) = render_layer_wavs(
+                &cand.genome,
+                &cand.filter,
+                cand.detune_cents,
+                samples,
+                renderer,
+                aa_decim,
+            );
+            cur_layers[0] = cand;
+            follower_renders.push((0, nw0, np0));
+            for &j in &synced_followers {
+                sync_vibrato_from_primary(&mut cur_layers[j].genome, &cand.genome);
+                let (nwj, npj) = render_layer_wavs(
+                    &cur_layers[j].genome,
+                    &cur_layers[j].filter,
+                    cur_layers[j].detune_cents,
+                    samples,
+                    renderer,
+                    aa_decim,
+                );
+                follower_renders.push((j, nwj, npj));
+            }
+            let saved_wavs: Vec<(usize, Vec<Vec<f32>>, Vec<f32>)> = follower_renders
+                .iter()
+                .map(|&(j, _, _)| (j, layer_wavs[j].clone(), layer_peaks[j].clone()))
+                .collect();
+            for (j, nw, np) in follower_renders {
+                layer_wavs[j] = nw;
+                layer_peaks[j] = np;
+            }
+            let cand_loss = eval_joint_layers_with_cache(
+                &layer_wavs,
+                &layer_peaks,
+                &cur_layers,
+                None,
+                samples,
+                ref_feats,
+                &dyns,
+                renderer.sr,
+                brightness,
+            );
+            let accept = cand_loss <= cur_loss
+                || (temp > 1e-6 && rng.random::<f32>() < ((cur_loss - cand_loss) / temp).exp());
+            if accept {
+                cur_loss = cand_loss;
+                if cand_loss < best_loss {
+                    best_loss = cand_loss;
+                    best_layers = cur_layers;
+                }
+            } else {
+                cur_layers = saved_layers;
+                for (j, ow, op) in saved_wavs {
+                    layer_wavs[j] = ow;
+                    layer_peaks[j] = op;
+                }
+            }
             continue;
         }
 
@@ -7568,7 +7694,7 @@ fn build_blue_island_layer_seeds(
         for &w in &[0x11u8, 0x21, 0x41, 0x61] {
             for &wt_n in &note_opts {
                 out.push(CrossSidCandGroup {
-                    genome: make_clean_cross_genome(
+                    genome: make_clean_cross_genome_synced(
                         ad,
                         sr,
                         base_g1.gatetimer,
@@ -7576,6 +7702,7 @@ fn build_blue_island_layer_seeds(
                         w,
                         wt_n,
                         ms,
+                        base_g1,
                     ),
                     detune_cents: if wt_n == 0x00 { 5.0 } else { 0.0 },
                     role: 4,
@@ -8530,5 +8657,25 @@ mod tests {
             assert!(!has_ringmod_or_sync(&grp.genome));
             assert_eq!(grp.role, 4);
         }
+
+        // Verify Cross-SID vibrato synchronization on Chips 1 & 2 (pitched inherits, 0x81 noise does not)
+        let mut g_vib = g_dark;
+        g_vib.has_vib = 1;
+        g_vib.vibdelay = 22;
+        g_vib.vib_cmp = 0x86;
+        g_vib.vib_shift = 4;
+        let lib_vib = build_cross_sid_candidate_library(&g_vib, 1);
+        let pitched_synced = lib_vib.iter().any(|grp| {
+            is_pitched_tonal_layer(&grp.genome)
+                && grp.genome.has_vib == 1
+                && grp.genome.vibdelay == 22
+                && grp.genome.vib_cmp == 0x86
+                && grp.genome.vib_shift == 4
+        });
+        let noise_unsynced = lib_vib.iter().all(|grp| {
+            is_pitched_tonal_layer(&grp.genome) || grp.genome.has_vib == 0
+        });
+        assert!(pitched_synced, "Pitched Cross-SID candidates should inherit Chip 0 vibrato");
+        assert!(noise_unsynced, "Noise Cross-SID candidates must not inherit Chip 0 vibrato");
     }
 }
