@@ -6,8 +6,28 @@
              xmlns:c="using:Midi2Sid.Gui.Controls"
              x:Class="Midi2Sid.Gui.Shell.ScopeStageView"
              x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <Style Selector="Ellipse.stageLed">
+      <Setter Property="Width" Value="7" />
+      <Setter Property="Height" Value="7" />
+      <Setter Property="Fill" Value="#2D3B52" />
+    </Style>
+    <Style Selector="Ellipse.stageLed.beat">
+      <Setter Property="Fill" Value="#F0B45A" />
+    </Style>
+    <Style Selector="Ellipse.stageLed.bar">
+      <Setter Property="Fill" Value="#FFF0B8" />
+    </Style>
+    <Style Selector="Ellipse.stageLed.active">
+      <Setter Property="Fill" Value="#3DD6C6" />
+    </Style>
+    <Style Selector="Ellipse.stageLed.clip">
+      <Setter Property="Fill" Value="#FF5252" />
+    </Style>
+  </UserControl.Styles>
+
   <Border Background="#090B0F">
-    <Grid RowDefinitions="Auto,*">
+    <Grid RowDefinitions="Auto,Auto,*">
 
       <!-- Stage Header Bar -->
       <Border Grid.Row="0" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
@@ -42,6 +62,9 @@
                     IsVisible="{Binding Session.IsMultiSid}"
                     Content="{Binding Session.ViceStereoLabel}"
                     ToolTip.Tip="{l:T ViceStereoTip}" />
+            <ToggleButton Classes="chip" Name="HudToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsChecked="True" Content="{l:T MonitorStageHud}"
+                          ToolTip.Tip="{l:T MonitorStageHudTip}" />
             <ToggleButton Classes="chip" Name="GlowToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="True" Content="{l:T MonitorStageGlow}"
                           ToolTip.Tip="{l:T MonitorStageGlowTip}" />
@@ -57,8 +80,74 @@
         </FlexPanel>
       </Border>
 
+      <!-- Global Hardware Telemetry Strip (DAW / Analyzer Style) -->
+      <Border Grid.Row="1" Background="#0B0F17" BorderBrush="#1A2231" BorderThickness="0,0,0,1" Padding="14,5"
+              IsVisible="{Binding #HudToggle.IsChecked}">
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="14" RowSpacing="4">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">
+            <!-- Beat Sync LED + Position -->
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Ellipse Name="BeatLed" Classes="stageLed" VerticalAlignment="Center" />
+              <TextBlock Text="SYNC" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Name="PosReadout" Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3"
+                         Text="T001 · $000" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border Width="1" Height="12" Background="#232D42" />
+
+            <!-- Clock & Engine Rate -->
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Name="ClockReadout" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+                         Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border Width="1" Height="12" Background="#232D42" />
+
+            <!-- Polyphony Activity LED -->
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Ellipse Name="PolyLed" Classes="stageLed" VerticalAlignment="Center" />
+              <TextBlock Text="POLY" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Name="PolyReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                         Text="0 / 3" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border Width="1" Height="12" Background="#232D42" />
+
+            <!-- Master Peak dB + Clip LED -->
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Ellipse Name="ClipLed" Classes="stageLed" VerticalAlignment="Center" />
+              <TextBlock Text="PEAK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="#FFB257"
+                         Text="-∞ dB" VerticalAlignment="Center" />
+            </StackPanel>
+          </FlexPanel>
+
+          <!-- Right: C64 Hardware Budget (RAM & Raster) -->
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4"
+                     IsVisible="{Binding Tracker.HasSnapshot}">
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                         Foreground="{Binding Tracker.RamStatusBrush}"
+                         Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border Width="1" Height="12" Background="#232D42" />
+
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                        ToolTip.Tip="{l:T TrackerRasterTip}">
+              <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+              <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                         Foreground="{Binding Tracker.RasterStatusBrush}"
+                         Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
+            </StackPanel>
+          </FlexPanel>
+        </FlexPanel>
+      </Border>
+
       <!-- Full-Size Adaptive SID Oscilloscope Stage -->
-      <c:VoiceScopeStrip Grid.Row="1" Name="StageScope"
+      <c:VoiceScopeStrip Grid.Row="2" Name="StageScope"
                          StageMode="True"
                          StageGlow="{Binding #GlowToggle.IsChecked}"
                          ViceStereo="{Binding Session.IsViceStereoActive}"

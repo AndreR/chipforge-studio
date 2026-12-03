@@ -30,7 +30,26 @@ internal sealed class ScopeFrame
     public Color SpecHigh { get; init; }
     public bool StageMode { get; init; }
     public bool EnhancedGlow { get; init; }
+    public StageChipTelemetry[]? ChipTelemetry { get; init; }
+    public float MasterRms { get; init; }
+    public float MasterPeak { get; init; }
 }
+
+/// <summary>Per-SID chip-global hardware telemetry rendered in StageMode chip column headers.</summary>
+internal readonly record struct StageChipTelemetry(
+    Rect Rect,
+    string ChipTitle,
+    string FilterMode,
+    byte Cutoff,
+    byte Resonance,
+    bool FilterActive,
+    bool FilterConflict,
+    byte ActiveVoiceMask,
+    Color AccentColor,
+    Color V0Color,
+    Color V1Color,
+    Color V2Color,
+    string VolumeLabel);
 
 /// <summary>One scope cell (voice or master).</summary>
 internal sealed class ScopeCell
@@ -108,15 +127,106 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         fill.Color = Sk(_f.Background);
         canvas.DrawRoundRect(Sk(_f.Bounds), _f.StageMode ? 0 : 6, _f.StageMode ? 0 : 6, fill);
 
-        // Group headers (underline)
+        // Group headers (underline in dock mode; full hardware telemetry strip in stage mode)
         stroke.StrokeWidth = 1;
-        foreach (var (r, _) in _f.Groups)
+        if (_f.StageMode && _f.ChipTelemetry is { Length: > 0 } chips)
         {
-            stroke.Color = Sk(_f.Frame);
-            float y = (float)r.Bottom - 2.5f;
-            float xStart = (float)r.X + (_f.StageMode ? 76 : 30);
-            if (xStart < r.Right - 4)
-                canvas.DrawLine(xStart, y, (float)r.Right - 2, y, stroke);
+            foreach (var ch in chips)
+            {
+                var hr = Sk(ch.Rect);
+                fill.Color = new SKColor(15, 20, 30, 255);
+                canvas.DrawRoundRect(hr, 5, 5, fill);
+                // Top accent line in chip primary color
+                fill.Color = Sk(ch.AccentColor, 0.85);
+                canvas.DrawRect(new SKRect(hr.Left + 4, hr.Top, hr.Right - 4, hr.Top + 2f), fill);
+                stroke.Color = Sk(_f.Frame);
+                canvas.DrawRoundRect(new SKRect(hr.Left + 0.5f, hr.Top + 0.5f, hr.Right - 0.5f, hr.Bottom - 0.5f), 5, 5, stroke);
+
+                float midY = hr.MidY + 1f;
+                // Right-aligned hardware indicators: [3 Voice LEDs] [Filter Pill] [Cutoff Bar] [Res 4-LED]
+                float rx = hr.Right - 10f;
+
+                // 3 Voice Activity LEDs (V1, V2, V3)
+                Color[] vCols = [ch.V0Color, ch.V1Color, ch.V2Color];
+                for (int vi = 2; vi >= 0; vi--)
+                {
+                    bool on = (ch.ActiveVoiceMask & (1 << vi)) != 0;
+                    if (on)
+                    {
+                        fill.MaskFilter = LedBlur;
+                        fill.Color = Sk(vCols[vi], 0.85);
+                        canvas.DrawCircle(rx, midY, 5.0f, fill);
+                        fill.MaskFilter = null;
+                    }
+                    fill.Color = on ? Sk(vCols[vi], 1.0) : new SKColor(38, 48, 66, 255);
+                    canvas.DrawCircle(rx, midY, 2.8f, fill);
+                    rx -= 9.5f;
+                }
+                rx -= 6f;
+
+                // Resonance 4-segment micro LED bar (0..15)
+                if (hr.Width >= 250)
+                {
+                    float resNorm = ch.Resonance / 15f;
+                    for (int ri = 3; ri >= 0; ri--)
+                    {
+                        bool lit = ch.FilterActive && resNorm >= (ri + 0.5f) / 4f;
+                        fill.Color = lit
+                            ? (ri == 3 ? new SKColor(255, 110, 96, 255) : new SKColor(240, 180, 90, 255))
+                            : new SKColor(32, 41, 56, 255);
+                        canvas.DrawRoundRect(new SKRect(rx - 4f, midY - 4f, rx, midY + 4f), 1.2f, 1.2f, fill);
+                        rx -= 6f;
+                    }
+                    rx -= 8f;
+                }
+
+                // Cutoff horizontal phosphor gauge ($00..$FF)
+                if (hr.Width >= 200)
+                {
+                    float barW = Math.Clamp(hr.Width * 0.16f, 38f, 76f);
+                    float bx0 = rx - barW;
+                    var track = new SKRect(bx0, midY - 3.5f, rx, midY + 3.5f);
+                    fill.Color = new SKColor(22, 29, 43, 255);
+                    canvas.DrawRoundRect(track, 2.5f, 2.5f, fill);
+                    if (ch.FilterActive && ch.Cutoff > 0)
+                    {
+                        float fw = Math.Max(3f, barW * (ch.Cutoff / 255f));
+                        var barCol = ch.FilterConflict
+                            ? new SKColor(255, 92, 92, 255)
+                            : new SKColor(61, 214, 198, 255);
+                        fill.Color = barCol;
+                        canvas.DrawRoundRect(new SKRect(bx0, midY - 3.5f, bx0 + fw, midY + 3.5f), 2.5f, 2.5f, fill);
+                    }
+                    stroke.Color = new SKColor(46, 59, 82, 255);
+                    canvas.DrawRoundRect(track, 2.5f, 2.5f, stroke);
+                    rx = bx0 - 8f;
+                }
+
+                // Filter status LED dot
+                Color fDotCol = ch.FilterConflict
+                    ? Color.Parse("#FF5C5C")
+                    : (ch.FilterActive ? Color.Parse("#F0B45A") : Color.Parse("#364663"));
+                if (ch.FilterActive || ch.FilterConflict)
+                {
+                    fill.MaskFilter = LedBlur;
+                    fill.Color = Sk(fDotCol, 0.8);
+                    canvas.DrawCircle(rx - 2f, midY, 4.5f, fill);
+                    fill.MaskFilter = null;
+                }
+                fill.Color = Sk(fDotCol, 1.0);
+                canvas.DrawCircle(rx - 2f, midY, 2.5f, fill);
+            }
+        }
+        else
+        {
+            foreach (var (r, _) in _f.Groups)
+            {
+                stroke.Color = Sk(_f.Frame);
+                float y = (float)r.Bottom - 2.5f;
+                float xStart = (float)r.X + (_f.StageMode ? 76 : 30);
+                if (xStart < r.Right - 4)
+                    canvas.DrawLine(xStart, y, (float)r.Right - 2, y, stroke);
+            }
         }
 
         using var path = new SKPath();
@@ -221,6 +331,36 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         fill.Color = Sk(_f.CellBackground);
         if (_f.RollNotes is not null) canvas.DrawRoundRect(Sk(_f.RollRect), cellRadius, cellRadius, fill);
         if (_f.Bins is not null) canvas.DrawRoundRect(Sk(_f.SpecRect), cellRadius, cellRadius, fill);
+
+        // Stage Mode: 16-segment Studio LED VU Meter with Peak-Hold inside MASTER cell header
+        if (_f.StageMode && _f.Cells.Length > 0)
+        {
+            var mf = _f.Cells[^1].Frame;
+            if (mf.Width >= 210)
+            {
+                const int segs = 16;
+                float segW = 5.5f, segGap = 2.5f;
+                float totalW = segs * segW + (segs - 1) * segGap;
+                float x0 = (float)mf.Right - totalW - 10f;
+                float y0 = (float)mf.Y + 8.5f;
+                float segH = 8.5f;
+                int rmsLit = (int)Math.Round(Math.Clamp(_f.MasterRms * 1.45f, 0f, 1f) * segs);
+                int peakIdx = (int)Math.Round(Math.Clamp(_f.MasterPeak, 0f, 1f) * (segs - 1));
+                for (int i = 0; i < segs; i++)
+                {
+                    float sx = x0 + i * (segW + segGap);
+                    bool isPeak = _f.MasterPeak > 0.04f && i == peakIdx;
+                    bool isLit = i < rmsLit || isPeak;
+                    SKColor segCol = i >= 13
+                        ? new SKColor(255, 86, 86, 255)    // red clip zone
+                        : i >= 10
+                            ? new SKColor(245, 184, 76, 255) // amber hot zone
+                            : new SKColor(58, 214, 152, 255); // emerald normal zone
+                    fill.Color = isLit ? segCol : new SKColor(28, 36, 50, 255);
+                    canvas.DrawRoundRect(new SKRect(sx, y0, sx + segW, y0 + segH), 1.5f, 1.5f, fill);
+                }
+            }
+        }
 
         // Piano roll
         if (_f.RollNotes is { } notes)

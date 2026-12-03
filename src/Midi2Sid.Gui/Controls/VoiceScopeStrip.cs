@@ -125,6 +125,42 @@ public partial class VoiceScopeStrip : WidgetBase
     private readonly float[] _smooth = new float[32];
     private IReadOnlyList<PreviewNoteEvent>? _rangeFor;
     private int _rangeCount, _pitchLo = 36, _pitchHi = 84;
+    private float _masterRms, _masterPeakHold;
+    private PreviewTrackerSnapshot? _stageSnapshot;
+    private string _stageSid2Address = "$D420";
+    private bool _stageNoMasterVol;
+
+    /// <summary>Live smoothed Master Peak (0..1) for external dB/clip telemetry.</summary>
+    public float MasterPeakLevel => _masterPeakHold;
+
+    /// <summary>Count of currently sounding (unmuted) voices in the last frame.</summary>
+    public int ActiveVoiceCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _voiceStates.Length; i++)
+                if (_voiceStates[i].Sounding && !_voiceStates[i].Muted) count++;
+            return count;
+        }
+    }
+
+    /// <summary>Provides optional tracker snapshot + chip addressing for rich StageMode chip headers.</summary>
+    public void UpdateStageTelemetry(PreviewTrackerSnapshot? snapshot, string? sid2Address, bool noMasterVol)
+    {
+        _stageSnapshot = snapshot;
+        _stageSid2Address = FormatSidAddress(sid2Address, "$D420");
+        _stageNoMasterVol = noMasterVol;
+    }
+
+    private static string FormatSidAddress(string? raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        string s = raw.Trim().ToUpperInvariant();
+        if (s.StartsWith("0X", StringComparison.Ordinal)) s = "$" + s[2..];
+        else if (!s.StartsWith('$')) s = "$" + s;
+        return s;
+    }
 
     private readonly record struct VoiceState(float[]? Samples, string Note, string Wave, float Led, bool Muted, bool Sounding);
 
@@ -174,6 +210,19 @@ public partial class VoiceScopeStrip : WidgetBase
         }
         _master = master;
         _bins = bins;
+
+        // Compute Master RMS + decaying Peak-Hold for studio VU meter
+        double sumSq = 0;
+        float masterPeak = 0;
+        for (int i = 0; i < master.Length; i++)
+        {
+            float a = MathF.Abs(master[i]);
+            if (a > masterPeak) masterPeak = a;
+            sumSq += master[i] * master[i];
+        }
+        float rms = master.Length > 0 ? MathF.Sqrt((float)(sumSq / master.Length)) : 0f;
+        _masterRms = _masterRms * 0.55f + rms * 0.45f;
+        _masterPeakHold = masterPeak >= _masterPeakHold ? masterPeak : MathF.Max(0f, _masterPeakHold - 0.022f);
 
         // Active/releasing note per voice (latest start wins)
         var best = new PreviewNoteEvent?[_voices];
@@ -524,7 +573,7 @@ public partial class VoiceScopeStrip : WidgetBase
         const double pad = 12, gap = 8, colGap = 12;
         double fs = Math.Clamp(h * 0.020, 11.5, 14.5);
         double headerH = Math.Round(fs + 11);
-        double groupH = _sid ? 20 : 0;
+        double groupH = _sid ? 32 : 0;
 
         int n = Math.Max(1, _voices);
         int cols = _sid ? Math.Clamp((n + 2) / 3, 1, 3) : (n <= 3 ? 1 : n <= 6 ? 2 : 3);
@@ -533,24 +582,68 @@ public partial class VoiceScopeStrip : WidgetBase
         bool showRoll = ShowRoll;
         bool showSpec = ShowSpectrum;
         double bottomH = Math.Clamp(h * 0.25, 96, 210);
-        double top = pad + groupH;
+        double top = pad + groupH + (_sid ? 6 : 0);
         double voiceAreaH = Math.Max(60, h - pad - bottomH - colGap - top);
         double cellW = Math.Max(40, (w - pad * 2 - (cols - 1) * colGap) / cols);
         double cellH = Math.Max(36, (voiceAreaH - (rows - 1) * gap) / rows);
 
         var cells = new List<ScopeCell>(n + 1);
         var groupRects = new List<(Rect, string)>();
+        var chipTelemetry = new List<StageChipTelemetry>(cols);
         var states = _voiceStates;
+
+        var snap = _stageSnapshot;
+        int curRow = snap is not null && snap.SecPerRow > 0
+            ? Math.Clamp((int)Math.Floor(_t / snap.SecPerRow), 0, Math.Max(0, snap.TotalRows - 1))
+            : 0;
 
         if (_sid)
         {
             for (int c = 0; c < cols; c++)
             {
                 double gx = pad + c * (cellW + colGap);
-                string chipLbl = ViceStereo && cols >= 2
-                    ? c switch { 0 => "SID 1 · L", 1 => "SID 2 · R", _ => "SID 3 · C" }
-                    : $"SID {c + 1}";
-                groupRects.Add((new Rect(gx, pad, cellW, groupH), chipLbl));
+                var hr = new Rect(gx, pad, cellW, groupH);
+                string stereoTag = ViceStereo && cols >= 2
+                    ? c switch { 0 => " · L", 1 => " · R", _ => " · C" }
+                    : "";
+                string addr = c switch
+                {
+                    0 => "$D400",
+                    1 => _stageSid2Address,
+                    _ => "$D440",
+                };
+                string model = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581
+                    ? "6581"
+                    : "8580";
+                string chipLbl = $"SID {c + 1} · {model} · {addr}{stereoTag}";
+                groupRects.Add((hr, chipLbl));
+
+                var filt = snap is not null
+                    ? snap.GetChipFilterStateAt(c, curRow)
+                    : new ChipFilterState("OFF", 0, 0, 0, false);
+
+                byte activeMask = 0;
+                for (int vi = 0; vi < 3; vi++)
+                {
+                    int vIdx = c * 3 + vi;
+                    if (vIdx < states.Length && states[vIdx].Sounding && !states[vIdx].Muted)
+                        activeMask |= (byte)(1 << vi);
+                }
+
+                chipTelemetry.Add(new StageChipTelemetry(
+                    hr,
+                    chipLbl,
+                    filt.FilterPtr > 0 ? $"{filt.Mode} ${filt.Cutoff:X2} R{filt.Resonance:X1}" : "FLT OFF",
+                    filt.Cutoff,
+                    filt.Resonance,
+                    filt.FilterPtr > 0,
+                    filt.HasConflict,
+                    activeMask,
+                    TraceColor(c * 3),
+                    TraceColor(c * 3),
+                    TraceColor(c * 3 + 1),
+                    TraceColor(c * 3 + 2),
+                    _stageNoMasterVol ? "VOL —" : "VOL $F"));
             }
         }
 
@@ -630,13 +723,43 @@ public partial class VoiceScopeStrip : WidgetBase
             SpecHigh = TraceColor(1),
             StageMode = true,
             EnhancedGlow = StageGlow,
+            ChipTelemetry = chipTelemetry.Count > 0 ? chipTelemetry.ToArray() : null,
+            MasterRms = _masterRms,
+            MasterPeak = _masterPeakHold,
         };
         context.Custom(new ScopeDrawOperation(frame));
 
         var label = LabelFg;
         var text = TextFg;
-        foreach (var (r, s) in groupRects)
-            context.DrawText(GetText(s, label, fs * 0.92, mono: true, bold: true), new Point(r.X + 4, r.Y + 1));
+        if (chipTelemetry.Count > 0)
+        {
+            foreach (var ch in chipTelemetry)
+            {
+                double hty = ch.Rect.Y + (ch.Rect.Height - fs * 1.15) / 2 + 1;
+                var titleFt = GetText(ch.ChipTitle, text, fs * 0.88, mono: true, bold: true);
+                context.DrawText(titleFt, new Point(ch.Rect.X + 10, hty));
+
+                // Filter mode + Cutoff + Resonance readout beside title if space permits
+                double fltX = ch.Rect.X + 10 + titleFt.Width + 12;
+                double reservedRight = ch.Rect.Width >= 250 ? 154 : (ch.Rect.Width >= 200 ? 116 : 50);
+                double maxFltW = ch.Rect.Right - reservedRight - fltX;
+                if (maxFltW > 46)
+                {
+                    IBrush fBrush = ch.FilterConflict
+                        ? Brush(Color.Parse("#FF5C5C"))
+                        : (ch.FilterActive ? Brush(Color.Parse("#F0B45A")) : label);
+                    string fText = maxFltW > 130 ? $"{ch.FilterMode} · {ch.VolumeLabel}" : ch.FilterMode;
+                    var fFt = GetText(fText, fBrush, fs * 0.82, mono: true, bold: ch.FilterActive);
+                    if (fFt.Width <= maxFltW)
+                        context.DrawText(fFt, new Point(fltX, hty + 0.5));
+                }
+            }
+        }
+        else
+        {
+            foreach (var (r, s) in groupRects)
+                context.DrawText(GetText(s, label, fs * 0.92, mono: true, bold: true), new Point(r.X + 4, r.Y + 1));
+        }
 
         for (int v = 0; v < n; v++)
         {
