@@ -15,7 +15,16 @@ using Midi2Sid.Gui.State;
 
 namespace Midi2Sid.Gui.ViewModels;
 
-public sealed record SidFontPackItem(string Path, string Name, string Version, string Chip, int Multispeed, int EntryCount, string Summary);
+public sealed record SidFontPackItem(
+    string Path,
+    string Name,
+    string Version,
+    string Chip,
+    int Multispeed,
+    int EntryCount,
+    string Summary,
+    string MetaLine = "",
+    string Tooltip = "");
 
 public sealed record SidFontCategoryGroup(string Category, int Count, IReadOnlyList<SidFontEntryItem> Entries);
 
@@ -298,14 +307,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
             _loadedPaths.Add(path);
             _stack.AddPack(pack);
-            LoadedPacks.Add(new SidFontPackItem(
-                path,
-                string.IsNullOrWhiteSpace(pack.Manifest.Name) ? Path.GetFileNameWithoutExtension(path) : pack.Manifest.Name,
-                pack.Manifest.Version,
-                pack.Manifest.PrimaryChip,
-                pack.Manifest.Multispeed,
-                pack.Bank.Entries.Count,
-                $"{pack.Manifest.PrimaryChip} · {pack.Manifest.Multispeed}× · {pack.Bank.Entries.Count} Inst."));
+            LoadedPacks.Add(BuildPackItem(path, pack));
 
             HasPacks = LoadedPacks.Count > 0;
             ErrorMessage = "";
@@ -866,14 +868,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         string cellTag;
         if (_lastResolvedCell is { ResolvedAlias: { } alias })
-            cellTag = $"{reg}/{dur}/{vel}/{art} (↪ {alias.Target}{(string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}")})";
+        {
+            string reasonPart = string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}";
+            string evalPart = alias.EvalLoss is { } ev ? $" · Eval {ev:F3}" : "";
+            string deltaPart = alias.DeltaLoss is { } dl ? $" · Δ {dl:+0.000;-0.000;0.000}" : "";
+            cellTag = $"{reg}/{dur}/{vel}/{art} (↪ {alias.Target}{reasonPart}{evalPart}{deltaPart})";
+        }
         else if (_lastResolvedCell is { IsExactMatch: false })
             cellTag = $"{reg}/{dur}/{vel}/{art} (Fallback → {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation})";
         else
             cellTag = $"{cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation}";
 
         float loudDb = activeTier?.LoudnessDb ?? cell.LoudnessDb;
-        var meta = new List<string>(5)
+        var meta = new List<string>(8)
         {
             item.Name,
             cellTag,
@@ -884,6 +891,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             meta.Add(cell.Effort);
         if (cell.TotalRestarts > 0)
             meta.Add($"{cell.TotalRestarts}R");
+        string updatedShort = FormatUtcShort(item.Entry.UpdatedUtc);
+        if (updatedShort.Length > 0)
+            meta.Add(updatedShort);
         ActiveCellSummary = string.Join("  ·  ", meta);
     }
 
@@ -1058,7 +1068,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.UsesFilter = effective?.Layers.Any(l => l.Filter is { Enabled: > 0 }) ?? spec.Filter;
             card.FallbackLabel = isStored
                 ? ""
-                : (effective is not null ? $"Fallback → {effective.Kind}" : "nicht verfügbar");
+                : (effective is not null
+                    ? $"Fallback → {FormatTierKindName(effective.Kind)} · Loss {effective.Loss:F3}"
+                    : "nicht verfügbar");
             card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
             card.DeltaLossText = isStored && dLoss > 0.0005f
                 ? (baselineLoss > 0.001f ? $"−{dLoss:F3} (−{dLoss / baselineLoss * 100f:F0} % vs. Basis)" : $"−{dLoss:F3} vs. Basis")
@@ -1321,14 +1333,62 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _loadedPaths.Add(path);
         _lastLoadedPackPath = Path.GetFullPath(path);
         _lastLoadedWriteUtc = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
-        var m = pack.Manifest;
-        string name = string.IsNullOrWhiteSpace(m.Name) ? Path.GetFileNameWithoutExtension(path) : m.Name;
-        string summary = $"{m.PrimaryChip} · {m.Multispeed}× · {pack.Bank.Entries.Count} Inst.";
-        LoadedPacks.Add(new SidFontPackItem(path, name, m.Version, m.PrimaryChip, m.Multispeed, pack.Bank.Entries.Count, summary));
+        LoadedPacks.Add(BuildPackItem(path, pack));
         HasPacks = true;
         ErrorMessage = "";
         StatusMessage = $"{Path.GetFileName(path)} geladen ({pack.Bank.Entries.Count} Instrumente, {pack.Visuals.Count} Visuals)";
         RebuildCategoryBrowser();
+    }
+
+    private static SidFontPackItem BuildPackItem(string path, SidFontFile pack)
+    {
+        var m = pack.Manifest;
+        string name = string.IsNullOrWhiteSpace(m.Name) ? Path.GetFileNameWithoutExtension(path) : m.Name;
+        string summary = $"{m.PrimaryChip} · {m.Multispeed}× · {pack.Bank.Entries.Count} Inst.";
+
+        var metaParts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(m.SourceSf2?.FileName))
+            metaParts.Add(Path.GetFileNameWithoutExtension(m.SourceSf2.FileName));
+        if (!string.IsNullOrWhiteSpace(m.Engine?.LossVersion))
+            metaParts.Add(m.Engine.LossVersion);
+        string dateTxt = FormatUtcShort(string.IsNullOrWhiteSpace(m.UpdatedUtc) ? m.CreatedUtc : m.UpdatedUtc);
+        if (dateTxt.Length > 0)
+            metaParts.Add(dateTxt);
+        string metaLine = string.Join(" · ", metaParts);
+
+        var tipLines = new List<string>(6) { $"{name} (v{m.Version})", summary };
+        if (!string.IsNullOrWhiteSpace(m.SourceSf2?.FileName))
+            tipLines.Add($"Quelle SF2: {m.SourceSf2.FileName}");
+        if (m.Engine is { } eng)
+            tipLines.Add($"Engine: Loss {eng.LossVersion} · {eng.Effort} · {eng.SampleRate / 1000} kHz");
+        if (m.Coverage is { } cov && (cov.MedianLoss1v.HasValue || cov.MedianLossBest.HasValue))
+        {
+            string m1 = cov.MedianLoss1v is { } l1 ? $"1V {l1:F3}" : "—";
+            string mb = cov.MedianLossBest is { } lb ? $"Best {lb:F3}" : "—";
+            tipLines.Add($"Median-Loss: {m1} · {mb}");
+        }
+        string created = FormatUtcShort(m.CreatedUtc);
+        string updated = FormatUtcShort(m.UpdatedUtc);
+        if (created.Length > 0) tipLines.Add($"Erstellt: {created}");
+        if (updated.Length > 0 && updated != created) tipLines.Add($"Aktualisiert: {updated}");
+
+        return new SidFontPackItem(path, name, m.Version, m.PrimaryChip, m.Multispeed, pack.Bank.Entries.Count, summary, metaLine, string.Join("\n", tipLines));
+    }
+
+    private static string FormatUtcShort(string? isoUtc)
+    {
+        if (string.IsNullOrWhiteSpace(isoUtc)) return "";
+        if (DateTimeOffset.TryParse(isoUtc, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var dto))
+            return dto.ToLocalTime().ToString("dd.MM.yyyy HH:mm");
+        return isoUtc.Length >= 10 ? isoUtc[..10] : isoUtc;
+    }
+
+    private static string FormatTierKindName(string? kind)
+    {
+        foreach (var spec in AllTierSpecs)
+            if (string.Equals(spec.Kind, kind, StringComparison.OrdinalIgnoreCase))
+                return spec.Name;
+        return kind ?? "";
     }
 
     public async Task HotReloadPackAsync(string path, string? sf2Path = null)

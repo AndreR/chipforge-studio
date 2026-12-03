@@ -188,10 +188,14 @@
                         IsVisible="{Binding SidFont.HasPacks}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:SidFontPackItem">
-                <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,0,0,3">
+                <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,3"
+                        ToolTip.Tip="{Binding Tooltip}">
                   <StackPanel Spacing="1">
                     <TextBlock Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding Summary}" />
+                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Summary}" />
+                    <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding MetaLine}"
+                               IsVisible="{Binding MetaLine, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                               TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </Border>
               </DataTemplate>
