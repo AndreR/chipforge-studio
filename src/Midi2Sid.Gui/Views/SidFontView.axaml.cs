@@ -122,6 +122,7 @@ public partial class SidFontView : UserControl
     private void OnAuditionAbClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionAbCompare();
     private void OnAuditionChordClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionChordOrPattern();
     private void OnAuditionMelodyClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionTestMelody();
+    private void OnAuditionShowcaseClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionFullMatrixShowcase();
     private void OnStopAuditionClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.StopAudition();
 
     private void OnQuickAbClick(object? sender, RoutedEventArgs e)

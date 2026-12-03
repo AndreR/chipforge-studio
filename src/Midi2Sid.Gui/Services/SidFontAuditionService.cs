@@ -71,6 +71,29 @@ public sealed class SidFontAuditionService : IDisposable
             aaDecimation: true);
     }
 
+    /// <summary>
+    /// Multi-tier variant switching each note's resolved cell patch (<see cref="SidSequenceNoteInput.TierIndex"/>)
+    /// across persistent <c>resid_fp</c> SID chip(s) for full-matrix showcase demos.
+    /// </summary>
+    public static float[] RenderMultiTierStereoSequence(
+        IReadOnlyList<SidFontTier> tiers,
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        int multispeed)
+    {
+        if (tiers.Count == 0 || notes.Count == 0) return [];
+        float maxEnd = 0f;
+        foreach (var n in notes)
+            maxEnd = MathF.Max(maxEnd, n.StartSec + n.GateSec + 0.65f);
+
+        return SidFontRenderer.RenderMultiTierStereoSequence(
+            tiers,
+            notes,
+            totalSec: MathF.Max(0.25f, maxEnd),
+            multispeed: Math.Max(1, multispeed),
+            sampleRate: (int)SampleRate,
+            aaDecimation: true);
+    }
+
     /// <summary>Plays interleaved stereo float PCM asynchronously via in-memory WAV (Windows winmm).</summary>
     public void PlayStereoPcm(float[] interleavedStereo)
     {

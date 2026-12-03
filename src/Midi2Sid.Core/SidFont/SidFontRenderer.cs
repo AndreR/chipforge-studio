@@ -244,14 +244,19 @@ public static class SidFontRenderer
         return floats <= 0 ? [] : (floats == outBuf.Length ? outBuf : outBuf[..floats]);
     }
 
-    /// <summary>Renders a mono SoundFont (.sf2) reference note via <see cref="NativeDsp.midi2sid_render_sf2_probe"/>.</summary>
+    /// <summary>
+    /// Renders a mono SoundFont (.sf2) reference note via <see cref="NativeDsp.midi2sid_render_sf2_probe_vel"/>,
+    /// honoring MIDI velocity (<c>48=soft, 96=mid, 127=hard</c>) and soft-onset legato shaping when requested.
+    /// </summary>
     public static unsafe float[] RenderSf2ReferenceMono(
         string? sf2Path,
         int gmProgramOrPerc,
         bool isPercussion,
         int midiPitch,
         float gateSec,
-        uint sampleRate = DefaultSampleRate)
+        uint sampleRate = DefaultSampleRate,
+        int midiVelocity = 96,
+        bool legato = false)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || !NativeDsp.IsAvailable())
             return [];
@@ -260,19 +265,37 @@ public static class SidFontRenderer
         int totalSamples = Math.Max(2048, (int)(totalSec * sampleRate));
         var outBuf = new float[totalSamples];
         int prog = isPercussion ? 0 : Math.Clamp(gmProgramOrPerc, 0, 127);
+        byte vel = (byte)Math.Clamp(midiVelocity, 1, 127);
 
         nuint written;
         fixed (float* pOut = outBuf)
         {
-            written = NativeDsp.midi2sid_render_sf2_probe(
+            written = NativeDsp.midi2sid_render_sf2_probe_vel(
                 sf2Path, &prog, 1,
                 midiPitch, gateSec, totalSec,
                 sampleRate, isPercussion ? (byte)1 : (byte)0,
+                vel,
                 pOut, (nuint)outBuf.Length);
         }
 
         int len = Math.Min(outBuf.Length, (int)written);
-        return len <= 0 ? [] : (len == outBuf.Length ? outBuf : outBuf[..len]);
+        if (len <= 0) return [];
+        var result = len == outBuf.Length ? outBuf : outBuf[..len];
+
+        // Legato audition: soften the hard initial attack transient (24 ms smooth cosine-squared fade-in)
+        // so the SF2 reference matches a bound legato entry without percussive re-attack click.
+        if (legato && !isPercussion)
+        {
+            int fadeSamples = Math.Min(result.Length, (int)(sampleRate * 0.024f));
+            for (int i = 0; i < fadeSamples; i++)
+            {
+                float t = i / (float)Math.Max(1, fadeSamples);
+                float env = 0.5f - 0.5f * MathF.Cos(t * MathF.PI);
+                result[i] *= env;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>Converts mono float PCM into interleaved stereo (L=R).</summary>

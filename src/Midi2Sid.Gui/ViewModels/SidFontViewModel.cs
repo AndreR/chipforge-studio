@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Media;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Midi2Sid.Core;
 using Midi2Sid.Core.SidFont;
@@ -119,6 +121,7 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
 
     [ObservableProperty] private bool _isExact;
     [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isPlayingCell;
     [ObservableProperty] private string _mainText = "·";
     [ObservableProperty] private string _tooltip = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
@@ -211,6 +214,16 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isExpandedDiagnostics;
     [ObservableProperty] private SidFontVisualRecord? _referenceVisual;
     [ObservableProperty] private SidFontVisualRecord? _liveSidVisual;
+    [ObservableProperty] private string _showcaseStatusText = "";
+
+    private sealed record ShowcaseSpan(float StartSec, float EndSec, int RegIdx, int VelIdx, int DurIdx, int ArtIdx, string Label);
+    private readonly Stopwatch _showcaseClock = new();
+    private DispatcherTimer? _showcaseTimer;
+    private List<ShowcaseSpan> _showcaseSpans = [];
+    private float _showcaseTotalSec;
+
+    public bool IsShowcasePlaying => !string.IsNullOrEmpty(ShowcaseStatusText);
+    partial void OnShowcaseStatusTextChanged(string value) => OnPropertyChanged(nameof(IsShowcasePlaying));
 
     public event Action? VisualsUpdated;
 
@@ -244,6 +257,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedEntryChanged(SidFontEntryItem? oldValue, SidFontEntryItem? newValue)
     {
+        ClearShowcaseHighlight();
         if (oldValue is not null) oldValue.IsSelected = false;
         if (newValue is not null) newValue.IsSelected = true;
         OnPropertyChanged(nameof(HasActiveEntry));
@@ -355,7 +369,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
         int pitch = ResolveAuditPitch();
         float gate = ResolveAuditGateSec();
-        var mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate);
+        int midiVel = ResolveAuditMidiVelocity();
+        bool isLegato = ResolveAuditIsLegato();
+        var mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
         if (mono.Length > 0)
             _audition.PlayStereoPcm(SidFontRenderer.MonoToStereo(mono));
     }
@@ -367,6 +383,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int pitch = ResolveAuditPitch();
         float gate = ResolveAuditGateSec();
         float vel = ResolveAuditVelocity();
+        int midiVel = ResolveAuditMidiVelocity();
+        bool isLegato = ResolveAuditIsLegato();
         int ms = item.Pack.Manifest.Multispeed;
 
         var sidStereo = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
@@ -377,7 +395,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
         bool isPerc = item.Entry.GmPercNote is not null;
         int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
-        var sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate);
+        var sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
         var sf2Stereo = SidFontRenderer.MonoToStereo(sf2Mono);
         var ab = SidFontRenderer.ConcatStereoWithGap(sf2Stereo, sidStereo, gapSec: 0.22f);
         _audition.PlayStereoPcm(ab);
@@ -417,56 +435,81 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (ActiveTier is not { } tier) return;
         int root = ResolveAuditPitch();
         float vel = ResolveAuditVelocity();
+        bool isLegato = ResolveAuditIsLegato();
+        string durBand = ActiveCell?.Duration ?? DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
         bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
 
-        // Clamp melodic root so 3-voice bass (root - 12) and high melody (root + 12) stay in a musical range
+        // Keep bass (root - 12) and high melody (root + 12) in a clean SID pitch range while respecting low/mid/high
         if (!isPerc)
-            root = Math.Clamp(root, 48, 72);
+            root = Math.Clamp(root, 48, 79);
 
         List<SidSequenceNoteInput> notes;
         if (isPerc)
         {
+            float stepScale = durBand switch { "short" => 0.78f, "sustained" => 1.35f, _ => 1.0f };
+            float g1 = 0.16f * stepScale;
+            float s1 = 0.34f * stepScale;
+            float t2 = s1 * 4f + 0.14f;
+            float t3 = t2 + 1.15f * stepScale;
             notes =
             [
                 // 1V: steady pulse (monophonic channel 0 — each hit cuts off the previous tail)
-                new(0.00f, 0.16f, root, vel,        Channel: 0),
-                new(0.34f, 0.16f, root, vel * 0.85f, Channel: 0),
-                new(0.68f, 0.16f, root, vel,        Channel: 0),
-                new(1.02f, 0.16f, root, vel * 0.85f, Channel: 0),
+                new(0.00f,          g1, root, vel,         Channel: 0),
+                new(s1,             g1, root, vel * 0.85f, Channel: 0),
+                new(s1 * 2f,        g1, root, vel,         Channel: 0),
+                new(s1 * 3f,        g1, root, vel * 0.85f, Channel: 0),
                 // 2V: syncopated double hits
-                new(1.50f, 0.14f, root, vel,        Channel: 0),
-                new(1.68f, 0.12f, root, vel * 0.72f, Channel: 0),
-                new(2.02f, 0.14f, root, vel,        Channel: 0),
-                new(2.20f, 0.12f, root, vel * 0.78f, Channel: 0),
+                new(t2,                     0.14f * stepScale, root, vel,         Channel: 0),
+                new(t2 + 0.18f * stepScale, 0.12f * stepScale, root, vel * 0.72f, Channel: 0),
+                new(t2 + 0.52f * stepScale, 0.14f * stepScale, root, vel,         Channel: 0),
+                new(t2 + 0.70f * stepScale, 0.12f * stepScale, root, vel * 0.78f, Channel: 0),
                 // 3V: dense roll + accent
-                new(2.65f, 0.10f, root, vel * 0.70f, Channel: 0),
-                new(2.78f, 0.10f, root, vel * 0.82f, Channel: 0),
-                new(2.91f, 0.10f, root, vel * 0.92f, Channel: 0),
-                new(3.05f, 0.24f, root, vel,        Channel: 0),
+                new(t3,                     0.10f * stepScale, root, vel * 0.70f, Channel: 0),
+                new(t3 + 0.13f * stepScale, 0.10f * stepScale, root, vel * 0.82f, Channel: 0),
+                new(t3 + 0.26f * stepScale, 0.10f * stepScale, root, vel * 0.92f, Channel: 0),
+                new(t3 + 0.40f * stepScale, 0.24f * stepScale, root, vel,         Channel: 0),
             ];
         }
         else
         {
+            // Adapt phrasing tempo & note durations directly to short / long / sustained + retrigger / legato
+            (float step1, float step2, float step3, float finalGate, float partGap) = durBand switch
+            {
+                "short"     => (0.22f, 0.24f, 0.28f, 0.36f, 0.16f),
+                "sustained" => (0.82f, 0.96f, 1.15f, 1.95f, 0.34f),
+                _           => (0.32f, 0.34f, 0.40f, 0.76f, 0.22f),
+            };
+            // Legato overlaps slightly on the same channel (bound phrasing); retrigger leaves a crisp gate-off breath
+            float duty = isLegato ? 1.03f : 0.82f;
+            float g1 = step1 * duty;
+            float g2 = step2 * duty;
+            float g3 = step3 * duty;
+
+            float p1End = step1 * 3f + step1 * 1.25f;
+            float p2Start = p1End + partGap;
+            float p2End = p2Start + step2 * 3f + step2 * 1.20f;
+            float p3Start = p2End + partGap;
+
             notes =
             [
                 // Part 1: 1-voice solo phrase on Channel 0 (true monophonic cutoff / hard-restart)
-                new(0.00f, 0.28f, root,     vel,         Channel: 0),
-                new(0.32f, 0.28f, root + 2, vel * 0.92f, Channel: 0),
-                new(0.64f, 0.28f, root + 4, vel * 0.95f, Channel: 0),
-                new(0.96f, 0.42f, root + 7, vel,         Channel: 0),
+                new(0.00f,       g1,            root,     vel,         Channel: 0),
+                new(step1,       g1,            root + 2, vel * 0.92f, Channel: 0),
+                new(step1 * 2f,  g1,            root + 4, vel * 0.95f, Channel: 0),
+                new(step1 * 3f,  step1 * 1.25f, root + 7, vel,         Channel: 0),
 
                 // Part 2: 2-voice harmony on Channels 0 & 1
-                new(1.56f, 0.30f, root + 7, vel,         Channel: 0), new(1.56f, 0.30f, root + 4, vel * 0.82f, Channel: 1),
-                new(1.90f, 0.30f, root + 5, vel * 0.95f, Channel: 0), new(1.90f, 0.30f, root + 2, vel * 0.80f, Channel: 1),
-                new(2.24f, 0.30f, root + 4, vel * 0.95f, Channel: 0), new(2.24f, 0.30f, root,     vel * 0.82f, Channel: 1),
-                new(2.58f, 0.40f, root + 2, vel * 0.92f, Channel: 0), new(2.58f, 0.40f, root - 3, vel * 0.78f, Channel: 1),
+                new(p2Start,              g2,            root + 7, vel,         Channel: 0), new(p2Start,              g2,            root + 4, vel * 0.82f, Channel: 1),
+                new(p2Start + step2,      g2,            root + 5, vel * 0.95f, Channel: 0), new(p2Start + step2,      g2,            root + 2, vel * 0.80f, Channel: 1),
+                new(p2Start + step2 * 2f, g2,            root + 4, vel * 0.95f, Channel: 0), new(p2Start + step2 * 2f, g2,            root,     vel * 0.82f, Channel: 1),
+                new(p2Start + step2 * 3f, step2 * 1.20f, root + 2, vel * 0.92f, Channel: 0), new(p2Start + step2 * 3f, step2 * 1.20f, root - 3, vel * 0.78f, Channel: 1),
 
                 // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I on Channels 0, 1, 2
-                new(3.16f, 0.36f, root - 12, vel * 0.82f, Channel: 0), new(3.16f, 0.36f, root + 4,  vel * 0.80f, Channel: 1), new(3.16f, 0.36f, root + 7,  vel * 0.95f, Channel: 2),
-                new(3.56f, 0.36f, root - 7,  vel * 0.82f, Channel: 0), new(3.56f, 0.36f, root + 5,  vel * 0.80f, Channel: 1), new(3.56f, 0.36f, root + 9,  vel * 0.95f, Channel: 2),
-                new(3.96f, 0.36f, root - 5,  vel * 0.84f, Channel: 0), new(3.96f, 0.36f, root + 2,  vel * 0.80f, Channel: 1), new(3.96f, 0.36f, root + 7,  vel * 0.96f, Channel: 2),
-                new(4.36f, 0.72f, root - 12, vel * 0.85f, Channel: 0), new(4.36f, 0.72f, root + 4,  vel * 0.82f, Channel: 1), new(4.36f, 0.72f, root + 12, vel,         Channel: 2),
+                new(p3Start,              g3,        root - 12, vel * 0.82f, Channel: 0), new(p3Start,              g3,        root + 4,  vel * 0.80f, Channel: 1), new(p3Start,              g3,        root + 7,  vel * 0.95f, Channel: 2),
+                new(p3Start + step3,      g3,        root - 7,  vel * 0.82f, Channel: 0), new(p3Start + step3,      g3,        root + 5,  vel * 0.80f, Channel: 1), new(p3Start + step3,      g3,        root + 9,  vel * 0.95f, Channel: 2),
+                new(p3Start + step3 * 2f, g3,        root - 5,  vel * 0.84f, Channel: 0), new(p3Start + step3 * 2f, g3,        root + 2,  vel * 0.80f, Channel: 1), new(p3Start + step3 * 2f, g3,        root + 7,  vel * 0.96f, Channel: 2),
+                new(p3Start + step3 * 3f, finalGate, root - 12, vel * 0.85f, Channel: 0), new(p3Start + step3 * 3f, finalGate, root + 4,  vel * 0.82f, Channel: 1), new(p3Start + step3 * 3f, finalGate, root + 12, vel,         Channel: 2),
             ];
         }
 
@@ -475,13 +518,196 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             _audition.PlayStereoPcm(pcm);
     }
 
+    /// <summary>
+    /// Plays a full-range musical showcase piece that dynamically switches between resolved cells
+    /// (Low/Mid/High × Short/Long/Sustained × Soft/Mid/Hard × Retrigger/Legato) using
+    /// <see cref="SidFontAuditionService.RenderMultiTierStereoSequence"/> and highlights the active
+    /// cell(s) live in the Sampler-Map.
+    /// </summary>
+    public async void AuditionFullMatrixShowcase()
+    {
+        if (SelectedEntry is not { } item || ActiveTier is not { } fallbackTier) return;
+        ClearShowcaseHighlight();
+
+        string preferredKind = SelectedTierKind;
+        int ms = item.Pack.Manifest.Multispeed;
+        bool isPerc = item.Entry.GmPercNote is not null;
+        int percNote = item.Entry.GmPercNote ?? 36;
+
+        var tiers = new List<SidFontTier>();
+        var tierMap = new Dictionary<SidFontTier, int>();
+        int RegisterTier(string reg, string dur, string vel, string art)
+        {
+            var cell = FindBestMatchingCell(item.Entry.Cells, reg, dur, vel, art);
+            SidFontTier resolved = cell?.Tiers.FirstOrDefault(t => string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase))
+                                   ?? cell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault()
+                                   ?? fallbackTier;
+            if (!tierMap.TryGetValue(resolved, out int idx))
+            {
+                idx = tiers.Count;
+                tiers.Add(resolved);
+                tierMap[resolved] = idx;
+            }
+            return idx;
+        }
+
+        var notes = new List<SidSequenceNoteInput>();
+        var spans = new List<ShowcaseSpan>();
+        float t = 0f;
+
+        if (isPerc)
+        {
+            int tiSoft = RegisterTier("mid", "short", "soft", "retrigger");
+            int tiMid = RegisterTier("mid", "short", "mid", "retrigger");
+            int tiHard = RegisterTier("mid", "long", "hard", "retrigger");
+
+            spans.Add(new(t, t + 1.00f, 1, 0, 0, 0, "▶ Soft · Short"));
+            for (int k = 0; k < 4; k++)
+                notes.Add(new(t + k * 0.24f, 0.16f, percNote, 0.45f, Channel: 0, TierIndex: tiSoft));
+            t += 1.08f;
+
+            spans.Add(new(t, t + 1.00f, 1, 1, 0, 0, "▶ Mid · Short"));
+            for (int k = 0; k < 4; k++)
+                notes.Add(new(t + k * 0.24f, 0.18f, percNote, 0.78f, Channel: 0, TierIndex: tiMid));
+            t += 1.08f;
+
+            spans.Add(new(t, t + 1.45f, 1, 2, 1, 0, "▶ Hard · Long"));
+            notes.Add(new(t, 0.28f, percNote, 1.00f, Channel: 0, TierIndex: tiHard));
+            notes.Add(new(t + 0.34f, 0.28f, percNote, 0.92f, Channel: 0, TierIndex: tiHard));
+            notes.Add(new(t + 0.68f, 0.65f, percNote, 1.00f, Channel: 0, TierIndex: tiHard));
+            t += 1.50f;
+        }
+        else
+        {
+            // 1) Low · Short · Soft · Retrigger (Bass staccato, 1V)
+            int tiLowShortSoft = RegisterTier("low", "short", "soft", "retrigger");
+            spans.Add(new(t, t + 0.96f, 0, 0, 0, 0, "▶ Low · Short · Soft"));
+            notes.Add(new(t + 0.00f, 0.16f, 48, 0.45f, Channel: 0, TierIndex: tiLowShortSoft));
+            notes.Add(new(t + 0.22f, 0.16f, 50, 0.45f, Channel: 0, TierIndex: tiLowShortSoft));
+            notes.Add(new(t + 0.44f, 0.16f, 52, 0.48f, Channel: 0, TierIndex: tiLowShortSoft));
+            notes.Add(new(t + 0.66f, 0.22f, 55, 0.50f, Channel: 0, TierIndex: tiLowShortSoft));
+            t += 1.04f;
+
+            // 2) Mid · Short · Mid · Retrigger (Crisp mid phrase, 1V)
+            int tiMidShortMid = RegisterTier("mid", "short", "mid", "retrigger");
+            spans.Add(new(t, t + 0.96f, 1, 1, 0, 0, "▶ Mid · Short · Mid"));
+            notes.Add(new(t + 0.00f, 0.16f, 60, 0.78f, Channel: 0, TierIndex: tiMidShortMid));
+            notes.Add(new(t + 0.22f, 0.16f, 62, 0.78f, Channel: 0, TierIndex: tiMidShortMid));
+            notes.Add(new(t + 0.44f, 0.16f, 64, 0.80f, Channel: 0, TierIndex: tiMidShortMid));
+            notes.Add(new(t + 0.66f, 0.22f, 67, 0.82f, Channel: 0, TierIndex: tiMidShortMid));
+            t += 1.04f;
+
+            // 3) High · Short · Hard · Retrigger (Bright accents, 1V)
+            int tiHighShortHard = RegisterTier("high", "short", "hard", "retrigger");
+            spans.Add(new(t, t + 0.96f, 2, 2, 0, 0, "▶ High · Short · Hard"));
+            notes.Add(new(t + 0.00f, 0.16f, 76, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
+            notes.Add(new(t + 0.22f, 0.16f, 79, 0.96f, Channel: 0, TierIndex: tiHighShortHard));
+            notes.Add(new(t + 0.44f, 0.16f, 81, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
+            notes.Add(new(t + 0.66f, 0.24f, 84, 1.00f, Channel: 0, TierIndex: tiHighShortHard));
+            t += 1.10f;
+
+            // 4) Mid · Long · Mid · Legato (Bound 2-voice harmony, Ch 0+1)
+            int tiMidLongLeg = RegisterTier("mid", "long", "mid", "legato");
+            spans.Add(new(t, t + 2.00f, 1, 1, 1, 1, "▶ Mid · Long · Legato (2V)"));
+            notes.Add(new(t + 0.00f, 0.50f, 67, 0.82f, Channel: 0, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 0.00f, 0.50f, 64, 0.72f, Channel: 1, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 0.48f, 0.50f, 65, 0.80f, Channel: 0, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 0.48f, 0.50f, 62, 0.70f, Channel: 1, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 0.96f, 0.50f, 64, 0.82f, Channel: 0, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 0.96f, 0.50f, 60, 0.72f, Channel: 1, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 1.44f, 0.56f, 62, 0.80f, Channel: 0, TierIndex: tiMidLongLeg));
+            notes.Add(new(t + 1.44f, 0.56f, 59, 0.70f, Channel: 1, TierIndex: tiMidLongLeg));
+            t += 2.18f;
+
+            // 5) Low + Mid + High · Sustained · Hard (3-voice sustained chord across all 3 registers!)
+            int tiLowSust = RegisterTier("low", "sustained", "hard", "retrigger");
+            int tiMidSust = RegisterTier("mid", "sustained", "hard", "retrigger");
+            int tiHighSust = RegisterTier("high", "sustained", "hard", "retrigger");
+            const float sustGate = 2.05f;
+            spans.Add(new(t, t + sustGate, 0, 2, 2, 0, "▶ Low+Mid+High · Sustained · Hard (3V)"));
+            spans.Add(new(t, t + sustGate, 1, 2, 2, 0, "▶ Low+Mid+High · Sustained · Hard (3V)"));
+            spans.Add(new(t, t + sustGate, 2, 2, 2, 0, "▶ Low+Mid+High · Sustained · Hard (3V)"));
+            notes.Add(new(t, sustGate, 48, 0.92f, Channel: 0, TierIndex: tiLowSust));
+            notes.Add(new(t, sustGate, 64, 0.90f, Channel: 1, TierIndex: tiMidSust));
+            notes.Add(new(t, sustGate, 79, 1.00f, Channel: 2, TierIndex: tiHighSust));
+            t += sustGate + 0.45f;
+        }
+
+        var pcm = await Task.Run(() => SidFontAuditionService.RenderMultiTierStereoSequence(tiers, notes, ms));
+        if (!ReferenceEquals(SelectedEntry, item) || pcm.Length < 2)
+            return;
+
+        _showcaseSpans = spans;
+        _showcaseTotalSec = t;
+        _showcaseClock.Restart();
+        _audition.PlayStereoPcm(pcm);
+
+        _showcaseTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _showcaseTimer.Tick -= OnShowcaseTick;
+        _showcaseTimer.Tick += OnShowcaseTick;
+        _showcaseTimer.Start();
+        OnShowcaseTick(null, EventArgs.Empty);
+    }
+
+    private void OnShowcaseTick(object? sender, EventArgs e)
+    {
+        float sec = (float)_showcaseClock.Elapsed.TotalSeconds;
+        if (sec >= _showcaseTotalSec)
+        {
+            ClearShowcaseHighlight();
+            return;
+        }
+
+        string activeLabel = "";
+        foreach (var cell in SamplerMatrixCells)
+        {
+            foreach (var q in cell.Quads)
+            {
+                bool hit = false;
+                foreach (var sp in _showcaseSpans)
+                {
+                    if (sec >= sp.StartSec && sec <= sp.EndSec)
+                    {
+                        if (activeLabel.Length == 0)
+                            activeLabel = sp.Label;
+                        if (q.RegisterIndex == sp.RegIdx && q.VelocityIndex == sp.VelIdx
+                            && q.DurationIndex == sp.DurIdx && q.ArticulationIndex == sp.ArtIdx)
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (q.IsPlayingCell != hit)
+                    q.IsPlayingCell = hit;
+            }
+        }
+        ShowcaseStatusText = activeLabel;
+    }
+
+    private void ClearShowcaseHighlight()
+    {
+        _showcaseTimer?.Stop();
+        _showcaseClock.Reset();
+        _showcaseSpans.Clear();
+        ShowcaseStatusText = "";
+        foreach (var cell in SamplerMatrixCells)
+            foreach (var q in cell.Quads)
+                if (q.IsPlayingCell)
+                    q.IsPlayingCell = false;
+    }
+
     public void QuickSwitchAndAudition(string tierKind)
     {
         SelectTierCard(tierKind);
         AuditionSingleNote();
     }
 
-    public void StopAudition() => _audition.Stop();
+    public void StopAudition()
+    {
+        ClearShowcaseHighlight();
+        _audition.Stop();
+    }
 
     public void ExportLayerToIns(string path, int layerIndex = 0)
     {
@@ -980,6 +1206,18 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         return vel switch { "soft" => 0.45f, "hard" => 1.0f, _ => 0.78f };
     }
 
+    private int ResolveAuditMidiVelocity()
+    {
+        string vel = ActiveCell?.VelocityBand ?? VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
+        return vel switch { "soft" => 48, "hard" => 127, _ => 96 };
+    }
+
+    private bool ResolveAuditIsLegato()
+    {
+        string art = ActiveCell?.Articulation ?? ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
+        return string.Equals(art, "legato", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static readonly string[] AttackMs = ["2ms", "8ms", "16ms", "24ms", "38ms", "56ms", "68ms", "80ms", "100ms", "250ms", "500ms", "800ms", "1s", "3s", "5s", "8s"];
     private static readonly string[] DecayRelMs = ["6ms", "24ms", "48ms", "72ms", "114ms", "168ms", "204ms", "240ms", "300ms", "750ms", "1.5s", "2.4s", "3s", "9s", "15s", "24s"];
 
@@ -1156,5 +1394,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void Dispose() => _audition.Dispose();
+    public void Dispose()
+    {
+        ClearShowcaseHighlight();
+        _audition.Dispose();
+    }
 }
