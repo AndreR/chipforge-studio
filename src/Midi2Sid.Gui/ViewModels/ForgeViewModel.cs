@@ -30,6 +30,25 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 
     public double RowOpacity => IsActive ? 1.0 : 0.42;
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
+
+    /// <summary>Estimated 0..0.99 completion fraction of this worker's currently running cell across the 4 pipeline stages.</summary>
+    public double OverallCellFraction
+    {
+        get
+        {
+            if (!IsActive || StageIndex < 0) return 0.0;
+            double f = Math.Clamp(StageFill, 0.0, 1.0);
+            double raw = StageIndex switch
+            {
+                0 => 0.15 * f,
+                1 => 0.15 + 0.35 * f,
+                2 => 0.50 + 0.28 * f,
+                3 => 0.78 + 0.22 * f,
+                _ => 0.0,
+            };
+            return Math.Clamp(raw, 0.0, 0.99);
+        }
+    }
 }
 
 public sealed record ForgeSummaryCellItem(string EntryId, string CellKey, string Label, string LossText);
@@ -597,8 +616,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _workerToSlot.Remove(workerId);
 
         CompletedCount = _tiles.Count(x => x.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped or ForgeTileVisualState.Failed);
-        ProgressPercent = TotalCount > 0 ? CompletedCount * 100.0 / TotalCount : 0;
-        SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F1} %)";
+        RecomputeEffectiveProgress();
         TilesUpdated?.Invoke();
         UpdateStatusBarText();
     }
@@ -632,7 +650,28 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     w.LossText = $"{bl:F3}";
             }
         }
+        RecomputeEffectiveProgress();
         UpdateStatusBarText();
+    }
+
+    private void RecomputeEffectiveProgress()
+    {
+        if (TotalCount <= 0)
+        {
+            ProgressPercent = 0;
+            return;
+        }
+        double inFlight = 0.0;
+        if (IsRunning)
+        {
+            foreach (var w in ActiveWorkers)
+                if (w.IsActive)
+                    inFlight += w.OverallCellFraction;
+        }
+        double effective = Math.Min(TotalCount, CompletedCount + inFlight);
+        ProgressPercent = Math.Clamp(effective * 100.0 / TotalCount, 0.0, 100.0);
+        if (IsRunning)
+            SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F1} %)";
     }
 
     private static (int StageIndex, double StageFill) MapSubStageToSegment(string subStage, int subPct)
