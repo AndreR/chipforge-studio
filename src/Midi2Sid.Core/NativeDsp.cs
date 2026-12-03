@@ -207,6 +207,21 @@ public struct NativeCrossSidVariantsResult
     public byte PadVol2;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeDrum2SidResult
+{
+    public NativeSidGenome G1;
+    public NativeFilterSpec F1;
+    public float Loss1v;
+    public byte Has2sid;
+    public byte Vol2;
+    public ushort Pad0;
+    public NativeSidGenome G2;
+    public NativeFilterSpec F2;
+    public float Loss2sid;
+    public float Detune2Cents;
+}
+
 public static unsafe partial class NativeDsp
 {
     private const string LibName = "midi2sid_dsp";
@@ -542,6 +557,35 @@ public static unsafe partial class NativeDsp
         out NativeSidGenome outBestGenome,
         out float outInitLoss,
         out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_optimize_drum_ex(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeSidGenome seedGenome,
+        uint iterations,
+        ulong taskSeed,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeSidGenome outGenome,
+        out NativeFilterSpec outFilter,
+        out float outInitLoss,
+        out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int midi2sid_optimize_drum_2sid_ex(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeSidGenome seedGenome,
+        uint iterations,
+        ulong taskSeed,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeDrum2SidResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_refine_legato_retrigger(

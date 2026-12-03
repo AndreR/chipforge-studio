@@ -1928,27 +1928,28 @@ public sealed class SidFontBuilderService
                             NativeSidGenome seedP = CreateDrumSeedGenome();
 
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize);
-                            NativeSidGenome bestDrum;
-                            float bestDrumLoss;
+                            uint drumIters = (uint)Math.Clamp(iters, 60, 400);
+                            byte chip6581Flag = is6581 ? (byte)1 : (byte)0;
+
+                            NativeSidGenome bestDryDrum;
+                            float bestDryLoss;
                             unsafe
                             {
                                 fixed (float* pWav = wav)
                                 {
-                                    int rc = NativeDsp.midi2sid_optimize_drum(
+                                    int rcDry = NativeDsp.midi2sid_optimize_drum(
                                         pWav, (nuint)wav.Length, in sample, in seedP,
-                                        (uint)Math.Clamp(iters, 60, 400),
-                                        item.BaseSeed,
-                                        sampleRate, is6581 ? (byte)1 : (byte)0, multispeed,
-                                        out bestDrum, out _, out bestDrumLoss);
-
-                                    if (rc != 0)
-                                        throw new InvalidOperationException($"midi2sid_optimize_drum failed for note {item.Note} with code {rc}.");
+                                        drumIters, item.BaseSeed,
+                                        sampleRate, chip6581Flag, multispeed,
+                                        out bestDryDrum, out _, out bestDryLoss);
+                                    if (rcDry != 0)
+                                        throw new InvalidOperationException($"midi2sid_optimize_drum failed for note {item.Note} with code {rcDry}.");
                                 }
                             }
 
                             var noFilt = new NativeFilterSpec();
-                            var layer = SidFontLayer.FromNative(in bestDrum, in noFilt, modelNorm);
-                            var drumCandidates = new List<SidFontTier>(2)
+                            var dryLayer = SidFontLayer.FromNative(in bestDryDrum, in noFilt, modelNorm);
+                            var drumCandidates = new List<SidFontTier>(4)
                             {
                                 new SidFontTier
                                 {
@@ -1956,11 +1957,100 @@ public sealed class SidFontBuilderService
                                     Voices = 1,
                                     Chips = [modelNorm],
                                     NeedsFilter = false,
-                                    Loss = bestDrumLoss,
-                                    TableCost = layer.ComputeTableCost(),
-                                    Layers = [layer],
+                                    Loss = bestDryLoss,
+                                    TableCost = dryLayer.ComputeTableCost(),
+                                    Layers = [dryLayer],
                                 }
                             };
+
+                            if (options.CrossSid)
+                            {
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.Drum2Sid, bestDryLoss);
+                                NativeDrum2SidResult drum2Res;
+                                unsafe
+                                {
+                                    fixed (float* pWav = wav)
+                                    {
+                                        int rc2 = NativeDsp.midi2sid_optimize_drum_2sid_ex(
+                                            pWav, (nuint)wav.Length, in sample, in seedP,
+                                            drumIters, item.BaseSeed,
+                                            sampleRate, chip6581Flag, multispeed,
+                                            out drum2Res);
+                                        if (rc2 != 0)
+                                            throw new InvalidOperationException($"midi2sid_optimize_drum_2sid_ex failed for note {item.Note} with code {rc2}.");
+                                    }
+                                }
+
+                                if (float.IsFinite(drum2Res.Loss1v))
+                                {
+                                    bool filt1vActive = drum2Res.F1.FiltEnabled != 0;
+                                    var l1v = SidFontLayer.FromNative(in drum2Res.G1, in drum2Res.F1, modelNorm);
+                                    drumCandidates.Add(new SidFontTier
+                                    {
+                                        Kind = filt1vActive ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = [modelNorm],
+                                        NeedsFilter = filt1vActive,
+                                        Loss = drum2Res.Loss1v,
+                                        TableCost = l1v.ComputeTableCost(),
+                                        Layers = [l1v],
+                                    });
+                                }
+
+                                if (drum2Res.Has2sid != 0 && float.IsFinite(drum2Res.Loss2sid))
+                                {
+                                    var l2v0 = SidFontLayer.FromNative(in drum2Res.G1, in drum2Res.F1, modelNorm, detuneCents: 0f, layerVol: 15);
+                                    byte vol2 = Math.Clamp(drum2Res.Vol2, (byte)1, (byte)15);
+                                    var l2v1 = SidFontLayer.FromNative(in drum2Res.G2, in drum2Res.F2, modelNorm, detuneCents: drum2Res.Detune2Cents, layerVol: vol2);
+                                    drumCandidates.Add(new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.CrossSid2v,
+                                        Voices = 2,
+                                        Chips = [modelNorm, modelNorm],
+                                        NeedsFilter = drum2Res.F1.FiltEnabled != 0 || drum2Res.F2.FiltEnabled != 0,
+                                        Loss = drum2Res.Loss2sid,
+                                        TableCost = CombineTableCost(l2v0.ComputeTableCost(), l2v1.ComputeTableCost()),
+                                        Layers = [l2v0, l2v1],
+                                    });
+                                }
+                            }
+                            else
+                            {
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, bestDryLoss);
+                                NativeSidGenome bestFiltDrum;
+                                NativeFilterSpec bestFiltSpec;
+                                float bestFiltLoss;
+                                unsafe
+                                {
+                                    fixed (float* pWav = wav)
+                                    {
+                                        int rcEx = NativeDsp.midi2sid_optimize_drum_ex(
+                                            pWav, (nuint)wav.Length, in sample, in seedP,
+                                            drumIters, item.BaseSeed,
+                                            sampleRate, chip6581Flag, multispeed,
+                                            out bestFiltDrum, out bestFiltSpec, out _, out bestFiltLoss);
+                                        if (rcEx != 0)
+                                            throw new InvalidOperationException($"midi2sid_optimize_drum_ex failed for note {item.Note} with code {rcEx}.");
+                                    }
+                                }
+
+                                if (float.IsFinite(bestFiltLoss))
+                                {
+                                    bool filtActive = bestFiltSpec.FiltEnabled != 0;
+                                    var fLayer = SidFontLayer.FromNative(in bestFiltDrum, in bestFiltSpec, modelNorm);
+                                    drumCandidates.Add(new SidFontTier
+                                    {
+                                        Kind = filtActive ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = [modelNorm],
+                                        NeedsFilter = filtActive,
+                                        Loss = bestFiltLoss,
+                                        TableCost = fLayer.ComputeTableCost(),
+                                        Layers = [fLayer],
+                                    });
+                                }
+                            }
+
                             if (improve && item.ExistingCell is not null)
                                 drumCandidates.AddRange(item.ExistingCell.Tiers);
 
@@ -2044,7 +2134,8 @@ public sealed class SidFontBuilderService
 
                             var snap = tracker.MarkCompleted(workerId, label, drumPrunedBest);
                             EmitProgress(snap);
-                            OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName})", drumPrunedBest, SidFontTierKinds.Dry1v));
+                            string drumTierKinds = string.Join(",", drumPruned.Select(t => t.Kind));
+                            OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName})", drumPrunedBest, drumTierKinds));
 
                             SidFontClusterState doneState = wasImproved ? SidFontClusterState.Improved : SidFontClusterState.Done;
                             OnCellCompleted?.Invoke(
