@@ -612,8 +612,8 @@ pub struct GpuNoteJob {
     pub ring_mod_ratio: f32,
 }
 
-/// Batch size threshold above which autotuning/batch callers should offload to CUDA.
-/// Defaults to `384`, overridable via `MIDI2SID_CUDA_THRESHOLD`.
+/// Batch size threshold above which autotuning/batch callers should offload directly to CUDA
+/// without micro-batching. Defaults to `384`, overridable via `MIDI2SID_CUDA_THRESHOLD`.
 pub fn cuda_batch_threshold() -> usize {
     static THRESHOLD: Lazy<usize> = Lazy::new(|| {
         std::env::var("MIDI2SID_CUDA_THRESHOLD")
@@ -625,6 +625,70 @@ pub fn cuda_batch_threshold() -> usize {
     *THRESHOLD
 }
 
+/// Whether cross-worker GPU micro-batching is enabled (default `true`, disable via `MIDI2SID_GPU_MICROBATCH=0`).
+pub fn cuda_microbatch_enabled() -> bool {
+    static ENABLED: Lazy<bool> = Lazy::new(|| {
+        std::env::var("MIDI2SID_GPU_MICROBATCH")
+            .ok()
+            .map(|v| {
+                let t = v.trim().to_ascii_lowercase();
+                !(t == "0" || t == "false" || t == "no")
+            })
+            .unwrap_or(true)
+    });
+    *ENABLED
+}
+
+/// Maximum time in milliseconds a micro-batch leader waits to accumulate jobs from peer workers
+/// (`MIDI2SID_GPU_BATCH_WAIT_MS`, default `8`).
+pub fn gpu_batch_wait_ms() -> u64 {
+    static WAIT_MS: Lazy<u64> = Lazy::new(|| {
+        std::env::var("MIDI2SID_GPU_BATCH_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(8)
+    });
+    *WAIT_MS
+}
+
+/// Target accumulated job count that immediately triggers a micro-batch GPU launch
+/// (`MIDI2SID_GPU_TARGET_BATCH`, default `4096`).
+pub fn gpu_target_batch() -> usize {
+    static TARGET: Lazy<usize> = Lazy::new(|| {
+        std::env::var("MIDI2SID_GPU_TARGET_BATCH")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(4096)
+    });
+    *TARGET
+}
+
+/// Minimum deterministic batch size to route through the cross-worker micro-batcher
+/// (`16` default, overridable via `MIDI2SID_GPU_MIN_JOBS`).
+pub fn cuda_microbatch_min_jobs() -> usize {
+    static MIN_JOBS: Lazy<usize> = Lazy::new(|| {
+        std::env::var("MIDI2SID_GPU_MIN_JOBS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(16)
+    });
+    *MIN_JOBS
+}
+
+/// Homogeneous launch metadata used to coalesce cross-worker micro-batches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MicroBatchMeta {
+    pub sample_rate: u32,
+    pub is_6581: bool,
+    pub aa_decimation: bool,
+    pub n_frames: usize,
+    pub samples_per_frame: usize,
+    pub n_out_samples: usize,
+    pub peak_norm: bool,
+}
+
 #[inline]
 pub fn default_samples_per_frame(sample_rate: u32) -> usize {
     let sr = sample_rate.max(8000);
@@ -634,10 +698,12 @@ pub fn default_samples_per_frame(sample_rate: u32) -> usize {
 #[cfg(windows)]
 #[inline]
 fn optimal_fused_block_dim(batch_size: usize) -> u32 {
-    if batch_size < 1536 {
-        1
-    } else {
+    if batch_size >= 3072 {
         32
+    } else if batch_size >= 1536 {
+        16
+    } else {
+        1
     }
 }
 
@@ -693,13 +759,29 @@ mod win_backend {
     use std::ffi::{c_void, CStr, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     pub type CUresult = i32;
     pub type CUdevice = i32;
     pub type CUcontext = *mut c_void;
     pub type CUmodule = *mut c_void;
     pub type CUfunction = *mut c_void;
+    #[inline]
+    fn cuda_trace_enabled() -> bool {
+        static TRACE: Lazy<bool> = Lazy::new(|| {
+            std::env::var("MIDI2SID_CUDA_TRACE")
+                .ok()
+                .map(|v| {
+                    let t = v.trim();
+                    t == "1" || t.eq_ignore_ascii_case("true")
+                })
+                .unwrap_or(false)
+        });
+        *TRACE
+    }
+
     pub type CUstream = *mut c_void;
     pub type CUdeviceptr = u64;
 
@@ -750,15 +832,34 @@ mod win_backend {
     type FnCuMemAllocV2 =
         unsafe extern "system" fn(dptr: *mut CUdeviceptr, bytesize: usize) -> CUresult;
     type FnCuMemFreeV2 = unsafe extern "system" fn(dptr: CUdeviceptr) -> CUresult;
+    type FnCuMemHostAlloc =
+        unsafe extern "system" fn(pp: *mut *mut c_void, bytesize: usize, flags: u32) -> CUresult;
+    type FnCuMemFreeHost = unsafe extern "system" fn(p: *mut c_void) -> CUresult;
+    type FnCuStreamCreate =
+        unsafe extern "system" fn(ph_stream: *mut CUstream, flags: u32) -> CUresult;
+    type FnCuStreamDestroyV2 = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
+    type FnCuStreamSynchronize = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
     type FnCuMemcpyHtoDV2 = unsafe extern "system" fn(
         dst_device: CUdeviceptr,
         src_host: *const c_void,
         byte_count: usize,
     ) -> CUresult;
+    type FnCuMemcpyHtoDAsyncV2 = unsafe extern "system" fn(
+        dst_device: CUdeviceptr,
+        src_host: *const c_void,
+        byte_count: usize,
+        h_stream: CUstream,
+    ) -> CUresult;
     type FnCuMemcpyDtoHV2 = unsafe extern "system" fn(
         dst_host: *mut c_void,
         src_device: CUdeviceptr,
         byte_count: usize,
+    ) -> CUresult;
+    type FnCuMemcpyDtoHAsyncV2 = unsafe extern "system" fn(
+        dst_host: *mut c_void,
+        src_device: CUdeviceptr,
+        byte_count: usize,
+        h_stream: CUstream,
     ) -> CUresult;
     type FnCuLaunchKernel = unsafe extern "system" fn(
         f: CUfunction,
@@ -774,9 +875,16 @@ mod win_backend {
         extra: *mut *mut c_void,
     ) -> CUresult;
     type FnCuCtxSynchronize = unsafe extern "system" fn() -> CUresult;
+    type FnCuFuncSetAttribute =
+        unsafe extern "system" fn(hfunc: CUfunction, attrib: i32, value: i32) -> CUresult;
     type FnCuGetErrorName =
         unsafe extern "system" fn(error: CUresult, p_str: *mut *const i8) -> CUresult;
 
+    const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: i32 = 9;
+    #[allow(dead_code)]
+    const CU_STREAM_NON_BLOCKING: u32 = 1;
+
+    #[allow(dead_code)]
     struct CudaDriverApi {
         hmodule: *mut c_void,
         cu_init: FnCuInit,
@@ -792,10 +900,18 @@ mod win_backend {
         cu_module_get_function: FnCuModuleGetFunction,
         cu_mem_alloc: FnCuMemAllocV2,
         cu_mem_free: FnCuMemFreeV2,
+        cu_mem_host_alloc: Option<FnCuMemHostAlloc>,
+        cu_mem_free_host: Option<FnCuMemFreeHost>,
+        cu_stream_create: Option<FnCuStreamCreate>,
+        cu_stream_destroy: Option<FnCuStreamDestroyV2>,
+        cu_stream_synchronize: Option<FnCuStreamSynchronize>,
         cu_memcpy_htod: FnCuMemcpyHtoDV2,
+        cu_memcpy_htod_async: Option<FnCuMemcpyHtoDAsyncV2>,
         cu_memcpy_dtoh: FnCuMemcpyDtoHV2,
+        cu_memcpy_dtoh_async: Option<FnCuMemcpyDtoHAsyncV2>,
         cu_launch_kernel: FnCuLaunchKernel,
         cu_ctx_synchronize: FnCuCtxSynchronize,
+        cu_func_set_attribute: Option<FnCuFuncSetAttribute>,
         cu_get_error_name: Option<FnCuGetErrorName>,
     }
 
@@ -843,10 +959,18 @@ mod win_backend {
                 cu_module_get_function: load_req!("cuModuleGetFunction", FnCuModuleGetFunction),
                 cu_mem_alloc: load_req!("cuMemAlloc_v2", FnCuMemAllocV2),
                 cu_mem_free: load_req!("cuMemFree_v2", FnCuMemFreeV2),
+                cu_mem_host_alloc: load_opt!("cuMemHostAlloc", FnCuMemHostAlloc),
+                cu_mem_free_host: load_opt!("cuMemFreeHost", FnCuMemFreeHost),
+                cu_stream_create: load_opt!("cuStreamCreate", FnCuStreamCreate),
+                cu_stream_destroy: load_opt!("cuStreamDestroy_v2", FnCuStreamDestroyV2),
+                cu_stream_synchronize: load_opt!("cuStreamSynchronize", FnCuStreamSynchronize),
                 cu_memcpy_htod: load_req!("cuMemcpyHtoD_v2", FnCuMemcpyHtoDV2),
+                cu_memcpy_htod_async: load_opt!("cuMemcpyHtoDAsync_v2", FnCuMemcpyHtoDAsyncV2),
                 cu_memcpy_dtoh: load_req!("cuMemcpyDtoH_v2", FnCuMemcpyDtoHV2),
+                cu_memcpy_dtoh_async: load_opt!("cuMemcpyDtoHAsync_v2", FnCuMemcpyDtoHAsyncV2),
                 cu_launch_kernel: load_req!("cuLaunchKernel", FnCuLaunchKernel),
                 cu_ctx_synchronize: load_req!("cuCtxSynchronize", FnCuCtxSynchronize),
+                cu_func_set_attribute: load_opt!("cuFuncSetAttribute", FnCuFuncSetAttribute),
                 cu_get_error_name: load_opt!("cuGetErrorName", FnCuGetErrorName),
             })
         }
@@ -917,6 +1041,67 @@ mod win_backend {
         }
     }
 
+    struct PinnedFeatureBuf {
+        ptr: *mut GpuAudioFeatures,
+        cap_elems: usize,
+        is_pinned: bool,
+        fallback: Vec<GpuAudioFeatures>,
+    }
+
+    impl Default for PinnedFeatureBuf {
+        fn default() -> Self {
+            Self {
+                ptr: std::ptr::null_mut(),
+                cap_elems: 0,
+                is_pinned: false,
+                fallback: Vec::new(),
+            }
+        }
+    }
+
+    impl PinnedFeatureBuf {
+        fn ensure(&mut self, api: &CudaDriverApi, elems: usize) -> &mut [GpuAudioFeatures] {
+            let need = elems.max(1);
+            if self.is_pinned && self.cap_elems >= need {
+                return unsafe { std::slice::from_raw_parts_mut(self.ptr, elems) };
+            }
+            if let (Some(alloc), Some(free)) = (api.cu_mem_host_alloc, api.cu_mem_free_host) {
+                if self.is_pinned && !self.ptr.is_null() {
+                    unsafe {
+                        let _ = free(self.ptr as *mut c_void);
+                    }
+                    self.ptr = std::ptr::null_mut();
+                    self.cap_elems = 0;
+                    self.is_pinned = false;
+                }
+                let alloc_elems = need.next_power_of_two().max(64);
+                let bytes = alloc_elems * std::mem::size_of::<GpuAudioFeatures>();
+                let mut raw: *mut c_void = std::ptr::null_mut();
+                if unsafe { alloc(&mut raw, bytes, 0) } == CUDA_SUCCESS && !raw.is_null() {
+                    self.ptr = raw as *mut GpuAudioFeatures;
+                    self.cap_elems = alloc_elems;
+                    self.is_pinned = true;
+                    return unsafe { std::slice::from_raw_parts_mut(self.ptr, elems) };
+                }
+            }
+            if self.fallback.len() < elems {
+                self.fallback.resize_with(elems, GpuAudioFeatures::default);
+            }
+            &mut self.fallback[..elems]
+        }
+
+        unsafe fn free(&mut self, api: &CudaDriverApi) {
+            if self.is_pinned && !self.ptr.is_null() {
+                if let Some(free) = api.cu_mem_free_host {
+                    let _ = free(self.ptr as *mut c_void);
+                }
+                self.ptr = std::ptr::null_mut();
+                self.cap_elems = 0;
+                self.is_pinned = false;
+            }
+        }
+    }
+
     #[derive(Default)]
     struct HostScratch {
         ctrl: Vec<u8>,
@@ -935,7 +1120,7 @@ mod win_backend {
         ep: Vec<f32>,
         mask_indices: Vec<i32>,
         gate_sec: Vec<f32>,
-        out_feats: Vec<GpuAudioFeatures>,
+        out_feats: PinnedFeatureBuf,
     }
 
     struct DeviceScratch {
@@ -1022,6 +1207,7 @@ mod win_backend {
         fn_render_dry: CUfunction,
         fn_apply_filter_batch: CUfunction,
         fn_apply_filter_8580: CUfunction,
+        fn_apply_filter_6581: Option<CUfunction>,
         #[allow(dead_code)]
         fn_transpose_f32: Option<CUfunction>,
         fn_extract_features: Option<CUfunction>,
@@ -1042,6 +1228,7 @@ mod win_backend {
         fn drop(&mut self) {
             unsafe {
                 let _ = (self.api.cu_ctx_set_current)(self.ctx);
+                self.host_scratch.out_feats.free(&self.api);
                 self.dev_scratch.free_all(&self.api);
                 if self.d_tables_8580 != 0 {
                     let _ = (self.api.cu_mem_free)(self.d_tables_8580);
@@ -1631,7 +1818,7 @@ mod win_backend {
                 )?;
 
                 let kernel_fn = if is_6581 {
-                    self.fn_apply_filter_batch
+                    self.fn_apply_filter_6581.unwrap_or(self.fn_apply_filter_batch)
                 } else {
                     self.fn_apply_filter_8580
                 };
@@ -1719,6 +1906,8 @@ mod win_backend {
             n_out_samples: usize,
             sample_rate: u32,
         ) -> Result<Vec<AudioFeatures>, String> {
+            let trace = cuda_trace_enabled();
+            let t_start = if trace { Some(Instant::now()) } else { None };
             let fn_feat = self
                 .fn_extract_features
                 .ok_or_else(|| "CUDA PTX lacks resid_fp_extract_features_batch".to_string())?;
@@ -1752,7 +1941,6 @@ mod win_backend {
                         None => -1.0f32,
                     };
                 }
-                hs.out_feats.resize_with(batch_size, GpuAudioFeatures::default);
             }
 
             let d_masks = self.upload_masks_if_needed()?;
@@ -1775,7 +1963,7 @@ mod win_backend {
 
             unsafe {
                 let api = &self.api;
-                let hs = &self.host_scratch;
+                let hs = &mut self.host_scratch;
                 api.check(
                     "cuMemcpyHtoD_v2(mask_indices)",
                     (api.cu_memcpy_htod)(
@@ -1819,6 +2007,10 @@ mod win_backend {
                     (&mut arg_ep_scalar) as *mut f32 as *mut c_void,
                 ];
 
+                if trace {
+                    let _ = (api.cu_ctx_synchronize)();
+                }
+                let t_before_feat = if trace { Some(Instant::now()) } else { None };
                 api.check(
                     "cuLaunchKernel(resid_fp_extract_features_batch)",
                     (api.cu_launch_kernel)(
@@ -1835,21 +2027,147 @@ mod win_backend {
                         std::ptr::null_mut(),
                     ),
                 )?;
-                api.check("cuCtxSynchronize", (api.cu_ctx_synchronize)())?;
+                if trace {
+                    let _ = (api.cu_ctx_synchronize)();
+                }
+                let t_after_feat = if trace { Some(Instant::now()) } else { None };
+                let out_slice = hs.out_feats.ensure(api, batch_size);
                 api.check(
                     "cuMemcpyDtoH_v2(out_feats)",
                     (api.cu_memcpy_dtoh)(
-                        self.host_scratch.out_feats.as_mut_ptr() as *mut c_void,
+                        out_slice.as_mut_ptr() as *mut c_void,
                         d_out_feats,
                         feats_bytes,
                     ),
                 )?;
-            }
+                let t_after_d2h = if trace { Some(Instant::now()) } else { None };
 
-            Ok(self.host_scratch.out_feats[..batch_size]
+                let res: Vec<AudioFeatures> = if batch_size >= 64 {
+                    use rayon::prelude::*;
+                    out_slice.par_iter().map(|gf| gf.to_audio_features()).collect()
+                } else {
+                    out_slice.iter().map(|gf| gf.to_audio_features()).collect()
+                };
+                if let (Some(t0), Some(t1), Some(t2), Some(t3)) =
+                    (t_start, t_before_feat, t_after_feat, t_after_d2h)
+                {
+                    let t4 = Instant::now();
+                    eprintln!(
+                        "[CUDA_TRACE] N={} n_out={} | prev_kern+prep={:.2}ms | feat_kern={:.2}ms | d2h({:.1}MB)={:.2}ms | cpu_conv={:.2}ms",
+                        batch_size,
+                        n_out_samples,
+                        t1.duration_since(t0).as_secs_f64() * 1e3,
+                        t2.duration_since(t1).as_secs_f64() * 1e3,
+                        feats_bytes as f64 / (1024.0 * 1024.0),
+                        t3.duration_since(t2).as_secs_f64() * 1e3,
+                        t4.duration_since(t3).as_secs_f64() * 1e3,
+                    );
+                }
+                Ok(res)
+            }
+        }
+    }
+
+    const MAX_MICROBATCH_CHUNK: usize = 8192;
+
+    struct MicroBatchSlot<T> {
+        done: Mutex<Option<Result<T, String>>>,
+        cv: Condvar,
+    }
+
+    impl<T> MicroBatchSlot<T> {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                done: Mutex::new(None),
+                cv: Condvar::new(),
+            })
+        }
+
+        fn resolve(&self, res: Result<T, String>) {
+            if let Ok(mut g) = self.done.lock() {
+                if g.is_none() {
+                    *g = Some(res);
+                }
+            }
+            self.cv.notify_one();
+        }
+    }
+
+    struct PendingFeatReq {
+        jobs: Vec<GpuNoteJob>,
+        midi_pitches: Vec<i32>,
+        gate_secs: Vec<Option<f64>>,
+        slot: Arc<MicroBatchSlot<Vec<AudioFeatures>>>,
+    }
+
+    struct PendingWavReq {
+        jobs: Vec<GpuNoteJob>,
+        slot: Arc<MicroBatchSlot<(Vec<Vec<f32>>, Vec<f32>)>>,
+    }
+
+    #[derive(Default)]
+    struct MicroBatchState {
+        leader_collecting: bool,
+        feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
+        wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
+        total_jobs: usize,
+    }
+
+    impl MicroBatchState {
+        fn push_feat(&mut self, meta: MicroBatchMeta, req: PendingFeatReq) {
+            self.total_jobs += req.jobs.len();
+            if let Some((_, list)) = self.feat_buckets.iter_mut().find(|(k, _)| *k == meta) {
+                list.push(req);
+            } else {
+                self.feat_buckets.push((meta, vec![req]));
+            }
+        }
+
+        fn push_wav(&mut self, meta: MicroBatchMeta, req: PendingWavReq) {
+            self.total_jobs += req.jobs.len();
+            if let Some((_, list)) = self.wav_buckets.iter_mut().find(|(k, _)| *k == meta) {
+                list.push(req);
+            } else {
+                self.wav_buckets.push((meta, vec![req]));
+            }
+        }
+
+        fn max_bucket_jobs(&self) -> usize {
+            let max_f = self
+                .feat_buckets
                 .iter()
-                .map(|gf| gf.to_audio_features())
-                .collect())
+                .map(|(_, v)| v.iter().map(|r| r.jobs.len()).sum::<usize>())
+                .max()
+                .unwrap_or(0);
+            let max_w = self
+                .wav_buckets
+                .iter()
+                .map(|(_, v)| v.iter().map(|r| r.jobs.len()).sum::<usize>())
+                .max()
+                .unwrap_or(0);
+            max_f.max(max_w)
+        }
+    }
+
+    struct DrainedMicroBatch {
+        feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
+        wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
+    }
+
+    impl Drop for DrainedMicroBatch {
+        fn drop(&mut self) {
+            for (_, reqs) in self.feat_buckets.drain(..) {
+                for req in reqs {
+                    req.slot
+                        .resolve(Err("CUDA micro-batch leader aborted unexpectedly".to_string()));
+                }
+            }
+            for (_, reqs) in self.wav_buckets.drain(..) {
+                for req in reqs {
+                    req.slot
+                        .resolve(Err("CUDA micro-batch leader aborted unexpectedly".to_string()));
+                }
+            }
         }
     }
 
@@ -1859,6 +2177,12 @@ mod win_backend {
         sm_minor: i32,
         multiprocessor_count: i32,
         inner: Mutex<CudaEngineInner>,
+        mb_state: Mutex<MicroBatchState>,
+        mb_leader_cv: Condvar,
+        epoch_start: Instant,
+        last_concurrent_ms: AtomicU64,
+        mb_launches: AtomicU64,
+        mb_total_jobs: AtomicU64,
     }
 
     impl CudaResidEngine {
@@ -1983,8 +2307,15 @@ mod win_backend {
                 let fn_render_dry = get_fn(b"resid_fp_render_dry_batch\0");
                 let fn_apply_filter_batch = get_fn(b"resid_fp_apply_filter_batch\0");
                 let fn_apply_filter_8580 = get_fn(b"resid_fp_apply_filter_8580\0");
+                let fn_apply_filter_6581 = get_fn(b"resid_fp_apply_filter_6581\0");
                 let fn_transpose_f32 = get_fn(b"resid_fp_transpose_f32\0");
                 let fn_extract_features = get_fn(b"resid_fp_extract_features_batch\0");
+
+                // Request 100% shared memory carveout (100 KB on SM 8.9) for resid_fp_extract_features_batch
+                // so 2 blocks x 40 KB = 80 KB fit concurrently per SM (2x occupancy: 16.7% -> 33.3%).
+                if let (Some(fn_feat), Some(set_attr)) = (fn_extract_features, api.cu_func_set_attribute) {
+                    let _ = set_attr(fn_feat, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
+                }
 
                 let (
                     Some(fn_fused_batch),
@@ -2060,6 +2391,7 @@ mod win_backend {
                         fn_render_dry,
                         fn_apply_filter_batch,
                         fn_apply_filter_8580,
+                        fn_apply_filter_6581,
                         fn_transpose_f32,
                         fn_extract_features,
                         d_tables_8580,
@@ -2070,6 +2402,12 @@ mod win_backend {
                         dev_scratch: DeviceScratch::new(),
                         host_scratch: HostScratch::default(),
                     }),
+                    mb_state: Mutex::new(MicroBatchState::default()),
+                    mb_leader_cv: Condvar::new(),
+                    epoch_start: Instant::now(),
+                    last_concurrent_ms: AtomicU64::new(0),
+                    mb_launches: AtomicU64::new(0),
+                    mb_total_jobs: AtomicU64::new(0),
                 })
             }
         }
@@ -2095,6 +2433,297 @@ mod win_backend {
                 .lock()
                 .map(|g| g.fn_extract_features.is_some())
                 .unwrap_or(false)
+        }
+
+        pub fn has_concurrent_callers(&self) -> bool {
+            let last = self.last_concurrent_ms.load(Ordering::Relaxed);
+            if last == 0 {
+                return false;
+            }
+            let now = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            now.saturating_sub(last) < 2000
+        }
+
+        pub fn microbatch_stats(&self) -> (u64, u64) {
+            (
+                self.mb_launches.load(Ordering::Relaxed),
+                self.mb_total_jobs.load(Ordering::Relaxed),
+            )
+        }
+
+        fn flush_drained_microbatch(&self, mut drained: DrainedMicroBatch) {
+            for (meta, mut reqs) in drained.feat_buckets.drain(..) {
+                while !reqs.is_empty() {
+                    let mut take_count = 0usize;
+                    let mut chunk_jobs_len = 0usize;
+                    while take_count < reqs.len() {
+                        let next_len = reqs[take_count].jobs.len();
+                        if take_count > 0 && chunk_jobs_len + next_len > MAX_MICROBATCH_CHUNK {
+                            break;
+                        }
+                        chunk_jobs_len += next_len;
+                        take_count += 1;
+                    }
+                    let chunk: Vec<PendingFeatReq> = reqs.drain(..take_count).collect();
+                    let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
+                    let mut all_pitches = Vec::with_capacity(chunk_jobs_len);
+                    let mut all_gates = Vec::with_capacity(chunk_jobs_len);
+                    let mut slots = Vec::with_capacity(chunk.len());
+                    for r in chunk {
+                        let len = r.jobs.len();
+                        all_jobs.extend(r.jobs);
+                        all_pitches.extend(r.midi_pitches);
+                        all_gates.extend(r.gate_secs);
+                        slots.push((r.slot, len));
+                    }
+
+                    self.mb_launches.fetch_add(1, Ordering::Relaxed);
+                    self.mb_total_jobs
+                        .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
+
+                    match self.render_fused_features_batch_ex(
+                        &all_jobs,
+                        &all_pitches,
+                        &all_gates,
+                        meta.n_frames,
+                        meta.samples_per_frame,
+                        meta.n_out_samples,
+                        meta.sample_rate,
+                        meta.is_6581,
+                        meta.aa_decimation,
+                        meta.peak_norm,
+                    ) {
+                        Ok(all_feats) => {
+                            let mut rest = all_feats.into_iter();
+                            for (slot, len) in slots {
+                                let part: Vec<AudioFeatures> = rest.by_ref().take(len).collect();
+                                slot.resolve(Ok(part));
+                            }
+                        }
+                        Err(e) => {
+                            for (slot, _) in slots {
+                                slot.resolve(Err(e.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (meta, mut reqs) in drained.wav_buckets.drain(..) {
+                while !reqs.is_empty() {
+                    let mut take_count = 0usize;
+                    let mut chunk_jobs_len = 0usize;
+                    while take_count < reqs.len() {
+                        let next_len = reqs[take_count].jobs.len();
+                        if take_count > 0 && chunk_jobs_len + next_len > MAX_MICROBATCH_CHUNK {
+                            break;
+                        }
+                        chunk_jobs_len += next_len;
+                        take_count += 1;
+                    }
+                    let chunk: Vec<PendingWavReq> = reqs.drain(..take_count).collect();
+                    let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
+                    let mut slots = Vec::with_capacity(chunk.len());
+                    for r in chunk {
+                        let len = r.jobs.len();
+                        all_jobs.extend(r.jobs);
+                        slots.push((r.slot, len));
+                    }
+
+                    self.mb_launches.fetch_add(1, Ordering::Relaxed);
+                    self.mb_total_jobs
+                        .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
+
+                    match self.render_fused_batch_ex(
+                        &all_jobs,
+                        meta.n_frames,
+                        meta.samples_per_frame,
+                        meta.n_out_samples,
+                        meta.sample_rate,
+                        meta.is_6581,
+                        meta.aa_decimation,
+                        meta.peak_norm,
+                    ) {
+                        Ok((all_wavs, all_eps)) => {
+                            let mut wav_it = all_wavs.into_iter();
+                            let mut ep_it = all_eps.into_iter();
+                            for (slot, len) in slots {
+                                let wav_part: Vec<Vec<f32>> = wav_it.by_ref().take(len).collect();
+                                let ep_part: Vec<f32> = ep_it.by_ref().take(len).collect();
+                                slot.resolve(Ok((wav_part, ep_part)));
+                            }
+                        }
+                        Err(e) => {
+                            for (slot, _) in slots {
+                                slot.resolve(Err(e.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn wait_leader_and_drain(&self) -> Option<DrainedMicroBatch> {
+            let wait_ms = gpu_batch_wait_ms();
+            let target_batch = gpu_target_batch();
+            let idle_gap = Duration::from_millis(wait_ms.min(2));
+            let mut guard = self.mb_state.lock().ok()?;
+            if wait_ms > 0 && guard.max_bucket_jobs() < target_batch {
+                let deadline = Instant::now() + Duration::from_millis(wait_ms);
+                let mut prev_total = guard.total_jobs;
+                loop {
+                    if guard.max_bucket_jobs() >= target_batch {
+                        break;
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let rem = deadline.saturating_duration_since(now).min(idle_gap);
+                    let (new_guard, wait_res) = self
+                        .mb_leader_cv
+                        .wait_timeout(guard, rem)
+                        .ok()?;
+                    guard = new_guard;
+                    if guard.total_jobs == prev_total && wait_res.timed_out() {
+                        // No new worker submitted within idle_gap -> flush immediately instead of idling!
+                        break;
+                    }
+                    prev_total = guard.total_jobs;
+                }
+            }
+            let feat_buckets = std::mem::take(&mut guard.feat_buckets);
+            let wav_buckets = std::mem::take(&mut guard.wav_buckets);
+            guard.total_jobs = 0;
+            guard.leader_collecting = false;
+            drop(guard);
+            Some(DrainedMicroBatch {
+                feat_buckets,
+                wav_buckets,
+            })
+        }
+
+        pub fn submit_fused_features_microbatch(
+            &self,
+            jobs: Vec<GpuNoteJob>,
+            midi_pitches: Vec<i32>,
+            gate_secs: Vec<Option<f64>>,
+            meta: MicroBatchMeta,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let n = jobs.len();
+            if n == 0 {
+                return Ok(Vec::new());
+            }
+            if meta.n_out_samples == 0
+                || midi_pitches.len() != n
+                || gate_secs.len() != n
+            {
+                return Err("Invalid metadata lengths for CUDA feature micro-batch".to_string());
+            }
+
+            let slot = MicroBatchSlot::new();
+            let req = PendingFeatReq {
+                jobs,
+                midi_pitches,
+                gate_secs,
+                slot: Arc::clone(&slot),
+            };
+
+            let target_batch = gpu_target_batch();
+            let is_leader = {
+                let mut guard = self
+                    .mb_state
+                    .lock()
+                    .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
+                guard.push_feat(meta, req);
+                if guard.leader_collecting {
+                    let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);
+                    if guard.max_bucket_jobs() >= target_batch {
+                        self.mb_leader_cv.notify_one();
+                    }
+                    false
+                } else {
+                    guard.leader_collecting = true;
+                    true
+                }
+            };
+
+            if is_leader {
+                if let Some(drained) = self.wait_leader_and_drain() {
+                    self.flush_drained_microbatch(drained);
+                }
+            }
+
+            let mut done_guard = slot
+                .done
+                .lock()
+                .map_err(|_| "CUDA micro-batch result slot poisoned".to_string())?;
+            while done_guard.is_none() {
+                done_guard = slot
+                    .cv
+                    .wait(done_guard)
+                    .map_err(|_| "CUDA micro-batch result wait poisoned".to_string())?;
+            }
+            done_guard.take().unwrap()
+        }
+
+        pub fn submit_fused_waveforms_microbatch(
+            &self,
+            jobs: Vec<GpuNoteJob>,
+            meta: MicroBatchMeta,
+        ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
+            let n = jobs.len();
+            if n == 0 {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            if meta.n_out_samples == 0 {
+                return Ok((vec![Vec::new(); n], vec![0.0f32; n]));
+            }
+
+            let slot = MicroBatchSlot::new();
+            let req = PendingWavReq {
+                jobs,
+                slot: Arc::clone(&slot),
+            };
+
+            let target_batch = gpu_target_batch();
+            let is_leader = {
+                let mut guard = self
+                    .mb_state
+                    .lock()
+                    .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
+                guard.push_wav(meta, req);
+                if guard.leader_collecting {
+                    let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);
+                    if guard.max_bucket_jobs() >= target_batch {
+                        self.mb_leader_cv.notify_one();
+                    }
+                    false
+                } else {
+                    guard.leader_collecting = true;
+                    true
+                }
+            };
+
+            if is_leader {
+                if let Some(drained) = self.wait_leader_and_drain() {
+                    self.flush_drained_microbatch(drained);
+                }
+            }
+
+            let mut done_guard = slot
+                .done
+                .lock()
+                .map_err(|_| "CUDA micro-batch result slot poisoned".to_string())?;
+            while done_guard.is_none() {
+                done_guard = slot
+                    .cv
+                    .wait(done_guard)
+                    .map_err(|_| "CUDA micro-batch result wait poisoned".to_string())?;
+            }
+            done_guard.take().unwrap()
         }
 
         pub fn render_fused_batch(
@@ -2212,6 +2841,96 @@ mod win_backend {
             }
             if n_out_samples == 0 || midi_pitches.is_empty() || gate_secs.is_empty() {
                 return Err("Invalid empty sample metadata for GPU feature extraction".to_string());
+            }
+
+            // When launching with block_dim >= 2, group jobs into warp-homogeneous buckets
+            // (noise, sync/ringmod, filter, trim_f0, n_frames) to eliminate intra-warp divergence.
+            let perm: Option<Vec<usize>> = if optimal_fused_block_dim(batch_size) >= 2 {
+                let mut keys: Vec<(u32, usize)> = Vec::with_capacity(batch_size);
+                let mut sorted = true;
+                let mut prev_k = 0u32;
+                for (i, job) in jobs.iter().enumerate() {
+                    let mut has_noise = false;
+                    let mut need_mod = false;
+                    for &c in &job.frame_ctrl {
+                        if (c & 0x80) != 0 {
+                            has_noise = true;
+                        }
+                        if (c & 0x06) != 0 {
+                            need_mod = true;
+                        }
+                    }
+                    let wf0 = job.frame_ctrl.first().copied().unwrap_or(0) >> 4;
+                    let ad0 = job.frame_ad.first().copied().unwrap_or(0) >> 4;
+                    let k = ((has_noise as u32) << 25)
+                        | ((need_mod as u32) << 24)
+                        | ((job.voice_is_filtered as u32) << 23)
+                        | ((wf0 as u32) << 19)
+                        | ((ad0 as u32) << 15)
+                        | ((job.trim_test_f0 as u32) << 14)
+                        | ((job.frame_ctrl.len() as u32) & 0x3FFF);
+                    if i > 0 && k < prev_k {
+                        sorted = false;
+                    }
+                    prev_k = k;
+                    keys.push((k, i));
+                }
+                if sorted {
+                    None
+                } else {
+                    keys.sort_unstable_by_key(|&(k, _)| k);
+                    Some(keys.into_iter().map(|(_, idx)| idx).collect())
+                }
+            } else {
+                None
+            };
+
+            if let Some(order) = perm {
+                let s_jobs: Vec<GpuNoteJob> = order.iter().map(|&idx| jobs[idx].clone()).collect();
+                let s_pitches: Vec<i32> = order
+                    .iter()
+                    .map(|&idx| midi_pitches.get(idx).copied().unwrap_or(midi_pitches[0]))
+                    .collect();
+                let s_gates: Vec<Option<f64>> = order
+                    .iter()
+                    .map(|&idx| gate_secs.get(idx).copied().unwrap_or(gate_secs[0]))
+                    .collect();
+
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
+                let inner = &mut *guard;
+                if inner.fn_extract_features.is_none() {
+                    return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
+                }
+                let (d_out, d_ep) = inner.run_fused_to_device(
+                    &s_jobs,
+                    n_frames,
+                    samples_per_frame,
+                    n_out_samples,
+                    sample_rate,
+                    is_6581,
+                    aa_decimation,
+                    peak_norm,
+                )?;
+                let sorted_feats = inner.extract_features_from_device(
+                    d_out,
+                    d_ep,
+                    0.0,
+                    &s_pitches,
+                    &s_gates,
+                    batch_size,
+                    n_out_samples,
+                    sample_rate,
+                )?;
+                drop(guard);
+
+                let mut out: Vec<Option<AudioFeatures>> = vec![None; batch_size];
+                for (sorted_pos, feat) in sorted_feats.into_iter().enumerate() {
+                    out[order[sorted_pos]] = Some(feat);
+                }
+                return Ok(out.into_iter().map(|o| o.unwrap()).collect());
             }
 
             let mut guard = self
@@ -2631,6 +3350,32 @@ mod stub_backend {
             _aa_decimation: bool,
             _peak_norm: bool,
         ) -> Result<Vec<AudioFeatures>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
+        }
+
+        pub fn has_concurrent_callers(&self) -> bool {
+            false
+        }
+
+        pub fn microbatch_stats(&self) -> (u64, u64) {
+            (0, 0)
+        }
+
+        pub fn submit_fused_features_microbatch(
+            &self,
+            _jobs: Vec<GpuNoteJob>,
+            _midi_pitches: Vec<i32>,
+            _gate_secs: Vec<Option<f64>>,
+            _meta: MicroBatchMeta,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
+        }
+
+        pub fn submit_fused_waveforms_microbatch(
+            &self,
+            _jobs: Vec<GpuNoteJob>,
+            _meta: MicroBatchMeta,
+        ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
             Err("CUDA backend is only available on Windows".to_string())
         }
     }
@@ -3549,6 +4294,134 @@ mod tests {
             ms_2b, 1704.0 / (ms_2b * 1e-3), ms_cpu / ms_2b, ms_2a / ms_2b,
             ms_2b_fg, 1704.0 / (ms_2b_fg * 1e-3), ms_cpu / ms_2b_fg, ms_2a / ms_2b_fg,
             max_loss_diff, max_fg_diff, corr, losses_cpu.len()
+        );
+    }
+
+    #[test]
+    fn test_microbatcher_multi_worker_gpu_throughput() {
+        use std::sync::Barrier;
+        use std::time::Instant;
+
+        let eng = global_cuda_engine().expect("CUDA GPU required for microbatcher test");
+        assert!(eng.has_gpu_feature_extraction());
+
+        let sr = 48_000u32;
+        let gate_sec = 0.70f64;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let spf = renderer.samples_per_frame;
+        let pitches = [48i32, 55, 60, 67];
+
+        let mut base_jobs = Vec::with_capacity(4);
+        let mut nf_common = 0usize;
+        for (idx, &p) in pitches.iter().enumerate() {
+            let wave = [0x41u8, 0x21, 0x61, 0x51][idx];
+            let (_, job, nf) = build_simple_genome_and_job(
+                wave, 0xFF, 0x18, 0xA6, 0x0580, p, gate_sec, 1.498, None, false, false,
+            );
+            nf_common = nf;
+            base_jobs.push(job);
+        }
+        let n_out = nf_common * spf;
+        let meta = MicroBatchMeta {
+            sample_rate: sr,
+            is_6581: false,
+            aa_decimation: true,
+            n_frames: nf_common,
+            samples_per_frame: spf,
+            n_out_samples: n_out,
+            peak_norm: true,
+        };
+
+        // Direct reference for the 4 templates
+        let ref_feats = eng
+            .render_fused_features_batch_ex(
+                &base_jobs,
+                &pitches,
+                &[Some(gate_sec); 4],
+                nf_common,
+                spf,
+                n_out,
+                sr,
+                false,
+                true,
+                true,
+            )
+            .unwrap();
+
+        let ref_rms: [f32; 4] = std::array::from_fn(|i| ref_feats[i].raw_rms);
+        let (launches_before, jobs_before) = eng.microbatch_stats();
+        let n_workers = 16usize;
+        let iters_per_worker = 10usize;
+        let jobs_per_iter = 32usize;
+        let total_submitted = n_workers * iters_per_worker * jobs_per_iter;
+        let barrier = std::sync::Arc::new(Barrier::new(n_workers));
+
+        let t0 = Instant::now();
+        let handles: Vec<_> = (0..n_workers)
+            .map(|w_id| {
+                let b = std::sync::Arc::clone(&barrier);
+                let tmpls = base_jobs.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    let mut checked = 0usize;
+                    for iter_i in 0..iters_per_worker {
+                        let mut batch_jobs = Vec::with_capacity(jobs_per_iter);
+                        let mut batch_pitches = Vec::with_capacity(jobs_per_iter);
+                        let mut batch_gates = Vec::with_capacity(jobs_per_iter);
+                        for j in 0..jobs_per_iter {
+                            let tpl_idx = (w_id + iter_i + j) & 3;
+                            batch_jobs.push(tmpls[tpl_idx].clone());
+                            batch_pitches.push(pitches[tpl_idx]);
+                            batch_gates.push(Some(gate_sec));
+                        }
+                        let out = eng
+                            .submit_fused_features_microbatch(
+                                batch_jobs,
+                                batch_pitches,
+                                batch_gates,
+                                meta,
+                            )
+                            .unwrap();
+                        assert_eq!(out.len(), jobs_per_iter);
+                        if iter_i == 0 {
+                            for j in 0..jobs_per_iter {
+                                let tpl_idx = (w_id + iter_i + j) & 3;
+                                let diff = (out[j].raw_rms - ref_rms[tpl_idx]).abs();
+                                assert!(
+                                    diff < 1e-6,
+                                    "worker {w_id} slot {j} raw_rms diff {diff} >= 1e-6"
+                                );
+                            }
+                        }
+                        checked += out.len();
+                    }
+                    checked
+                })
+            })
+            .collect();
+
+        let mut total_checked = 0usize;
+        for h in handles {
+            total_checked += h.join().unwrap();
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (launches_after, jobs_after) = eng.microbatch_stats();
+        let launches = launches_after.saturating_sub(launches_before).max(1);
+        let coalesced_jobs = jobs_after.saturating_sub(jobs_before);
+        let avg_batch = coalesced_jobs as f64 / launches as f64;
+        let notes_per_sec = total_submitted as f64 / (elapsed_ms * 1e-3);
+
+        assert_eq!(total_checked, total_submitted);
+        assert!(eng.has_concurrent_callers(), "16 workers must trigger concurrency detection");
+        assert!(
+            avg_batch > 64.0,
+            "Expected 16 workers x 32 jobs to coalesce (avg_batch={avg_batch:.1} <= 64.0)"
+        );
+
+        eprintln!(
+            "\n=== Stage 2c Micro-Batcher (16 workers x 10 x 32 = {} notes @ 48kHz 4xAA) ===\n\
+             Wall time: {:.1} ms ({:.0} notes/sec) | GPU launches: {} | Avg batch size: {:.1} notes",
+            total_submitted, elapsed_ms, notes_per_sec, launches, avg_batch
         );
     }
     }

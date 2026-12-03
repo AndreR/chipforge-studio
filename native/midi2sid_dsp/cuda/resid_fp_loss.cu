@@ -1,6 +1,7 @@
 #pragma once
 
 #include "resid_fp_types.h"
+#include "resid_fp_twiddles.cuh"
 #include <math.h>
 #include <stdint.h>
 
@@ -27,74 +28,214 @@ __device__ __forceinline__ float2 c_mul(float2 a, float2 b) {
     return c_make(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
 }
 
-__device__ __forceinline__ float block_reduce_sum(float val, float* __restrict__ s_red, int tid, int bdim) {
-    s_red[tid] = val;
-    __syncthreads();
-    for (int stride = bdim >> 1; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            s_red[tid] += s_red[tid + stride];
-        }
-        __syncthreads();
+__device__ __forceinline__ float warp_reduce_sum(float val) {
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        val += __shfl_down_sync(0xFFFFFFFFu, val, offset);
     }
-    return s_red[0];
+    return val;
+}
+
+__device__ __forceinline__ float warp_reduce_max(float val) {
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        val = fmaxf(val, __shfl_down_sync(0xFFFFFFFFu, val, offset));
+    }
+    return val;
+}
+
+__device__ __forceinline__ float block_reduce_sum(float val, float* __restrict__ s_red, int tid, int bdim) {
+    val = warp_reduce_sum(val);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int n_warps = bdim >> 5;
+    if (lane == 0) {
+        s_red[warp] = val;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        float v = (lane < n_warps) ? s_red[lane] : 0.0f;
+        v = warp_reduce_sum(v);
+        if (lane == 0) s_red[32] = v;
+    }
+    __syncthreads();
+    const float res = s_red[32];
+    __syncthreads();
+    return res;
 }
 
 __device__ __forceinline__ float block_reduce_max(float val, float* __restrict__ s_red, int tid, int bdim) {
-    s_red[tid] = val;
-    __syncthreads();
-    for (int stride = bdim >> 1; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            float o = s_red[tid + stride];
-            if (o > s_red[tid]) s_red[tid] = o;
-        }
-        __syncthreads();
+    val = warp_reduce_max(val);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int n_warps = bdim >> 5;
+    if (lane == 0) {
+        s_red[warp] = val;
     }
-    return s_red[0];
+    __syncthreads();
+    if (warp == 0) {
+        float v = (lane < n_warps) ? s_red[lane] : -3.402823466e+38f;
+        v = warp_reduce_max(v);
+        if (lane == 0) s_red[32] = v;
+    }
+    __syncthreads();
+    const float res = s_red[32];
+    __syncthreads();
+    return res;
 }
 
-// In-place radix-2 Cooley-Tukey FFT in shared memory.
-// dir = +1 for forward (exp(-i*2*pi*k*n/M)), -1 for inverse (exp(+i*2*pi*k*n/M) / M).
-__device__ void smem_fft_radix2(float2* __restrict__ buf, int M, int dir, int tid, int bdim) {
-    int log_m = 0;
-    for (int t = M; t > 1; t >>= 1) {
-        log_m++;
+// Batched 6-value block sum reduction: 2 __syncthreads() instead of 54!
+__device__ __forceinline__ void block_reduce_sum6(
+    float v0, float v1, float v2, float v3, float v4, float v5,
+    float* __restrict__ s_red, int tid, int bdim,
+    float* o0, float* o1, float* o2, float* o3, float* o4, float* o5
+) {
+    v0 = warp_reduce_sum(v0);
+    v1 = warp_reduce_sum(v1);
+    v2 = warp_reduce_sum(v2);
+    v3 = warp_reduce_sum(v3);
+    v4 = warp_reduce_sum(v4);
+    v5 = warp_reduce_sum(v5);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int n_warps = bdim >> 5; // 8 for bdim=256
+    if (lane == 0) {
+        s_red[0 * 8 + warp] = v0;
+        s_red[1 * 8 + warp] = v1;
+        s_red[2 * 8 + warp] = v2;
+        s_red[3 * 8 + warp] = v3;
+        s_red[4 * 8 + warp] = v4;
+        s_red[5 * 8 + warp] = v5;
     }
+    __syncthreads();
+    if (tid < 6) {
+        float s = 0.0f;
+        #pragma unroll
+        for (int w = 0; w < 8; ++w) {
+            if (w < n_warps) s += s_red[tid * 8 + w];
+        }
+        s_red[64 + tid] = s;
+    }
+    __syncthreads();
+    *o0 = s_red[64 + 0];
+    *o1 = s_red[64 + 1];
+    *o2 = s_red[64 + 2];
+    *o3 = s_red[64 + 3];
+    *o4 = s_red[64 + 4];
+    *o5 = s_red[64 + 5];
+}
+
+// In-place mixed Radix-4 / Radix-2 Cooley-Tukey FFT in shared memory using precomputed twiddle LUT.
+// Zero __sincosf() SFU calls, half the stages and __syncthreads() for power-of-4 sizes (4096, 1024, 256).
+// dir = +1 for forward (exp(-i*2*pi*k*n/M)), -1 for UNSCALED inverse (exp(+i*2*pi*k*n/M); caller folds 1/M).
+__device__ void smem_fft_radix2(float2* __restrict__ buf, int M, int dir, int tid, int bdim) {
+    const int log_m = __ffs(M) - 1;
     const int shift = 32 - log_m;
     for (int i = tid; i < M; i += bdim) {
-        int r = (int)(__brev((unsigned int)i) >> shift);
+        const int r = (int)(__brev((unsigned int)i) >> shift);
         if (i < r) {
-            float2 tmp = buf[i];
+            const float2 tmp = buf[i];
             buf[i] = buf[r];
             buf[r] = tmp;
         }
     }
     __syncthreads();
 
-    const float sign = (dir > 0) ? -2.0f * 3.14159265358979323846f : 2.0f * 3.14159265358979323846f;
-    const int half_m = M >> 1;
-    for (int half = 1; half < M; half <<= 1) {
-        const int step = half << 1;
-        const float angle_base = sign / (float)step;
+    int stage = 0;
+    int half = 1;
+
+    // If log_m is odd (e.g. 2048, 512), run 1 initial Radix-2 stage (trivial twiddle = 1+0i!)
+    if ((log_m & 1) != 0) {
+        const int half_m = M >> 1;
         for (int idx = tid; idx < half_m; idx += bdim) {
-            const int grp = idx / half;
-            const int j = idx - grp * half;
-            const int i0 = grp * step + j;
-            const int i1 = i0 + half;
-            float s, c;
-            __sincosf(angle_base * (float)j, &s, &c);
+            const int i0 = idx << 1;
+            const int i1 = i0 + 1;
             const float2 u = buf[i0];
-            const float2 v = c_mul(buf[i1], c_make(c, s));
+            const float2 v = buf[i1];
             buf[i0] = c_add(u, v);
             buf[i1] = c_sub(u, v);
         }
         __syncthreads();
+        stage = 1;
+        half = 2;
     }
 
-    if (dir < 0) {
-        const float inv_m = 1.0f / (float)M;
-        for (int i = tid; i < M; i += bdim) {
-            buf[i].x *= inv_m;
-            buf[i].y *= inv_m;
+    // Remaining stages are an even count -> fuse pairs into Radix-4 stages!
+    const int quarter_m = M >> 2;
+    const float dir_f = (dir > 0) ? 1.0f : -1.0f;
+
+    // Fast path for stage == 0 (half == 1): j is always 0 -> all twiddles are 1+0i (zero loads, zero muls!)
+    if (half == 1 && half < M) {
+        for (int idx = tid; idx < quarter_m; idx += bdim) {
+            const int i0 = idx << 2;
+            const float2 x0 = buf[i0];
+            const float2 x1 = buf[i0 + 1];
+            const float2 x2 = buf[i0 + 2];
+            const float2 x3 = buf[i0 + 3];
+            const float2 t0 = c_add(x0, x1);
+            const float2 t1 = c_sub(x0, x1);
+            const float2 t2 = c_add(x2, x3);
+            const float2 t3 = c_sub(x2, x3);
+            const float2 t3_rot = (dir > 0) ? c_make(t3.y, -t3.x) : c_make(-t3.y, t3.x);
+            buf[i0]     = c_add(t0, t2);
+            buf[i0 + 2] = c_sub(t0, t2);
+            buf[i0 + 1] = c_add(t1, t3_rot);
+            buf[i0 + 3] = c_sub(t1, t3_rot);
+        }
+        __syncthreads();
+        half = 4;
+        stage = 2;
+    }
+
+    for (; half < M; half <<= 2, stage += 2) {
+        const int step = half << 2;   // 4 * half
+        const int mask = half - 1;
+        // Twiddle step in 4096-point table for W_{4*half}^j = W_4096^(j * (4096 / (4*half)))
+        const int tw_stride = 1024 >> stage; // = 4096 / (4 * half)
+        for (int idx = tid; idx < quarter_m; idx += bdim) {
+            const int grp = idx >> stage;
+            const int j = idx & mask;
+            const int i0 = grp * step + j;
+            const int i1 = i0 + half;
+            const int i2 = i1 + half;
+            const int i3 = i2 + half;
+
+            float2 x0 = buf[i0];
+            float2 x1 = buf[i1];
+            float2 x2 = buf[i2];
+            float2 x3 = buf[i3];
+
+            if (j != 0) {
+                const int k1 = j * tw_stride;
+                const int k2 = k1 << 1;
+                const int k3 = k1 + k2;
+                const float2 w1_raw = __ldg(&d_fft_twiddle_4096[k1]);
+                const float2 w2_raw = __ldg(&d_fft_twiddle_4096[k2]);
+                float2 w3_raw;
+                if (k3 < 2048) {
+                    w3_raw = __ldg(&d_fft_twiddle_4096[k3]);
+                } else {
+                    const float2 t = __ldg(&d_fft_twiddle_4096[k3 - 2048]);
+                    w3_raw = c_make(-t.x, -t.y);
+                }
+                const float2 w1 = c_make(w1_raw.x, w1_raw.y * dir_f);
+                const float2 w2 = c_make(w2_raw.x, w2_raw.y * dir_f);
+                const float2 w3 = c_make(w3_raw.x, w3_raw.y * dir_f);
+                x1 = c_mul(x1, w2);
+                x2 = c_mul(x2, w1);
+                x3 = c_mul(x3, w3);
+            }
+
+            const float2 t0 = c_add(x0, x1);
+            const float2 t1 = c_sub(x0, x1);
+            const float2 t2 = c_add(x2, x3);
+            const float2 t3 = c_sub(x2, x3);
+            const float2 t3_rot = (dir > 0) ? c_make(t3.y, -t3.x) : c_make(-t3.y, t3.x);
+
+            buf[i0] = c_add(t0, t2);
+            buf[i2] = c_sub(t0, t2);
+            buf[i1] = c_add(t1, t3_rot);
+            buf[i3] = c_sub(t1, t3_rot);
         }
         __syncthreads();
     }
@@ -169,15 +310,16 @@ __device__ void dev_measure_vib_bands(
 
     const int n_bins = len / 2 + 1;
     if (tid < n_bins) {
-        const double angle_base = -2.0 * 3.14159265358979323846 * (double)tid / (double)len;
-        double re = 0.0, im = 0.0;
+        const float angle_base = -2.0f * 3.14159265358979323846f * (float)tid / (float)len;
+        float re = 0.0f, im = 0.0f;
         for (int i = 0; i < len; ++i) {
-            double ang = angle_base * (double)i;
-            float x = s_vwork[i];
-            re += (double)x * cos(ang);
-            im += (double)x * sin(ang);
+            float s, c;
+            __sincosf(angle_base * (float)i, &s, &c);
+            const float x = s_vwork[i];
+            re += x * c;
+            im += x * s;
         }
-        s_vp2[tid] = (float)(re * re + im * im);
+        s_vp2[tid] = re * re + im * im;
     }
     __syncthreads();
 
@@ -302,17 +444,23 @@ extern "C" __global__ void resid_fp_extract_features_batch(
     }
     __syncthreads();
 
-    for (int f = 0; f < n_frames; ++f) {
-        const int s0 = f * hop;
-        float f_sq = 0.0f;
-        for (int i = tid; i < win_len; i += bdim) {
-            const int idx = s0 + i;
-            const float v = (idx < wav_len) ? __ldg(&wav[idx]) : 0.0f;
-            f_sq += v * v;
-        }
-        const float sum_sq = block_reduce_sum(f_sq, s_red, tid, bdim);
-        if (tid == 0) {
-            s_rms_env[f] = sqrtf(sum_sq / (float)win_len + 1e-8f);
+    // 1 warp per frame: coalesced loads + warp-shuffle reduction, 1 __syncthreads() total!
+    {
+        const int warp = tid >> 5;
+        const int lane = tid & 31;
+        const int n_warps = bdim >> 5;
+        for (int f = warp; f < n_frames; f += n_warps) {
+            const int s0 = f * hop;
+            float f_sq = 0.0f;
+            for (int i = lane; i < win_len; i += 32) {
+                const int idx = s0 + i;
+                const float v = (idx < wav_len) ? __ldg(&wav[idx]) : 0.0f;
+                f_sq += v * v;
+            }
+            const float sum_sq = warp_reduce_sum(f_sq);
+            if (lane == 0) {
+                s_rms_env[f] = sqrtf(sum_sq / (float)win_len + 1e-8f);
+            }
         }
         __syncthreads();
     }
@@ -455,23 +603,22 @@ extern "C" __global__ void resid_fp_extract_features_batch(
 
         smem_fft_radix2(s_fft, m_main, -1, tid, bdim);
 
-        for (int k = tid; k < win_len; k += bdim) {
-            const Float2Gpu cw = m->main_chirp_w[k];
-            s_fft[k] = c_mul(s_fft[k], c_make(cw.x, cw.y));
-        }
-        __syncthreads();
-
-        // Unpack power spectra for both frames into upper half s_pow_dual
+        // Fuse 1/M inverse-FFT scaling + post-chirp multiply directly into dual-frame power unpacking!
+        // Saves 2 __syncthreads() and ~12,000 SMEM ops per frame-pair.
+        const float inv_m_main = 1.0f / (float)m_main;
         float* pow0 = s_pow_dual;
         float* pow1 = s_pow_dual + n_bins;
         for (int k = tid; k < n_bins; k += bdim) {
             if (k == 0) {
-                const float2 z0 = s_fft[0];
+                const Float2Gpu cw0 = m->main_chirp_w[0];
+                const float2 z0 = c_mul(s_fft[0], c_make(cw0.x * inv_m_main, cw0.y * inv_m_main));
                 pow0[0] = z0.x * z0.x;
                 pow1[0] = z0.y * z0.y;
             } else {
-                const float2 a = s_fft[k];
-                const float2 b = s_fft[win_len - k];
+                const Float2Gpu cwa = m->main_chirp_w[k];
+                const Float2Gpu cwb = m->main_chirp_w[win_len - k];
+                const float2 a = c_mul(s_fft[k], c_make(cwa.x * inv_m_main, cwa.y * inv_m_main));
+                const float2 b = c_mul(s_fft[win_len - k], c_make(cwb.x * inv_m_main, cwb.y * inv_m_main));
                 const float x0_re = 0.5f * (a.x + b.x);
                 const float x0_im = 0.5f * (a.y - b.y);
                 const float x1_re = 0.5f * (a.y + b.y);
@@ -487,52 +634,53 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             const int f = f_pair + half_f;
             const float* __restrict__ p_row = (half_f == 0) ? pow0 : pow1;
 
-            // 1. Harmonics H1..H16 (threads 0..15)
-            float h_val = 0.0f;
-            if (tid < 16) {
-                const int b0 = m->harm_b0[tid];
-                const int b1 = m->harm_b1[tid];
-                if (b0 >= 0) {
-                    float mx = 0.0f;
-                    for (int b = b0; b <= b1; ++b) {
-                        const float mag = sqrtf(p_row[b]);
-                        if (mag > mx) mx = mag;
+            // 1 & 2. Harmonics H1..H16 (Warp 0, lanes 0..15) AND 24-Band ERB (Warp 1, lanes 0..23)
+            // Execute simultaneously on disjoint warps using warp shuffles -> ZERO __syncthreads()!
+            if (tid < 32) {
+                float h_val = 0.0f;
+                if (tid < 16) {
+                    const int b0 = m->harm_b0[tid];
+                    const int b1 = m->harm_b1[tid];
+                    if (b0 >= 0) {
+                        float mx = 0.0f;
+                        for (int b = b0; b <= b1; ++b) {
+                            const float mag = sqrtf(p_row[b]);
+                            if (mag > mx) mx = mag;
+                        }
+                        h_val = mx;
                     }
-                    h_val = mx;
                 }
-                s_red[tid] = h_val * h_val;
-            }
-            __syncthreads();
-            if (tid < 16) {
-                float sq_sum = 0.0f;
-                for (int k = 0; k < 16; ++k) sq_sum += s_red[k];
-                const float h_ref = fmaxf(sqrtf(sq_sum), 1e-4f);
-                g_norm_harm[f * 16 + tid] = log1pf((h_val / h_ref) * 6.0f) * m->harm_weights[tid];
-            }
-
-            // 2. 24-Band ERB (threads 32..55)
-            float erb_s = 0.0f;
-            if (tid >= 32 && tid < 56) {
+                float sq_sum = h_val * h_val;
+                #pragma unroll
+                for (int off = 8; off > 0; off >>= 1) {
+                    sq_sum += __shfl_xor_sync(0xFFFFFFFFu, sq_sum, off);
+                }
+                if (tid < 16) {
+                    const float h_ref = fmaxf(sqrtf(sq_sum), 1e-4f);
+                    g_norm_harm[f * 16 + tid] = log1pf((h_val / h_ref) * 6.0f) * m->harm_weights[tid];
+                }
+            } else if (tid < 64) {
                 const int bi = tid - 32;
-                const int b0 = m->erb_b0[bi];
-                const int b1 = m->erb_b1[bi];
-                for (int b = b0; b < b1; ++b) {
-                    erb_s += p_row[b];
+                float erb_s = 0.0f;
+                if (bi < 24) {
+                    const int b0 = m->erb_b0[bi];
+                    const int b1 = m->erb_b1[bi];
+                    for (int b = b0; b < b1; ++b) {
+                        erb_s += p_row[b];
+                    }
                 }
-                s_red[32 + bi] = erb_s;
-            }
-            __syncthreads();
-            if (tid >= 32 && tid < 56) {
-                const int bi = tid - 32;
-                float max_p = 1e-8f;
-                for (int k = 0; k < 24; ++k) {
-                    if (s_red[32 + k] > max_p) max_p = s_red[32 + k];
+                float max_p = fmaxf(erb_s, 1e-8f);
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) {
+                    max_p = fmaxf(max_p, __shfl_xor_sync(0xFFFFFFFFu, max_p, off));
                 }
-                const float ratio = fmaxf(erb_s / max_p, 1e-6f);
-                float db = 10.0f * log10f(ratio);
-                if (db < -60.0f) db = -60.0f;
-                if (db > 0.0f) db = 0.0f;
-                g_norm_erb[f * 24 + bi] = db / 60.0f + 1.0f;
+                if (bi < 24) {
+                    const float ratio = fmaxf(erb_s / max_p, 1e-6f);
+                    float db = 10.0f * log10f(ratio);
+                    if (db < -60.0f) db = -60.0f;
+                    if (db > 0.0f) db = 0.0f;
+                    g_norm_erb[f * 24 + bi] = db / 60.0f + 1.0f;
+                }
             }
 
             // 3. Sub-rumble, interharmonic, DC ratio, spectral centroid, sustain mean_pow
@@ -556,12 +704,12 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     g_mean_pow[b] += p;
                 }
             }
-            const float tot_p = block_reduce_sum(l_tot, s_red, tid, bdim);
-            const float sub_p = block_reduce_sum(l_sub, s_red, tid, bdim);
-            const float int_p = block_reduce_sum(l_int, s_red, tid, bdim);
-            const float dc_p  = block_reduce_sum(l_dc,  s_red, tid, bdim);
-            const float fe_p  = block_reduce_sum(l_fe,  s_red, tid, bdim);
-            const float wf_p  = block_reduce_sum(l_wf,  s_red, tid, bdim);
+            float tot_p, sub_p, int_p, dc_p, fe_p, wf_p;
+            block_reduce_sum6(
+                l_tot, l_sub, l_int, l_dc, l_fe, l_wf,
+                s_red, tid, bdim,
+                &tot_p, &sub_p, &int_p, &dc_p, &fe_p, &wf_p
+            );
 
             if (tid == 0) {
                 const float tot8 = tot_p + 1e-8f;
@@ -676,7 +824,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         if (spec_f1 > spec_f0 + 1) {
             for (int f = spec_f0 + 1; f < spec_f1; ++f) {
                 if (s_norm_rms[f - 1] >= 0.05f && s_norm_rms[f] >= 0.05f) {
-                    float diffs[24];
+                    float* diffs = (float*)s_fft;
                     float l1 = 0.0f;
                     for (int b = 0; b < 24; ++b) {
                         const float d = fabsf(g_norm_erb[f * 24 + b] - g_norm_erb[(f - 1) * 24 + b]);
@@ -810,18 +958,24 @@ extern "C" __global__ void resid_fp_extract_features_batch(
     __syncthreads();
 
     // ------------------------------------------------------------------------
-    // Stage B2: Chroma Vector & Comb Pitch (from g_mean_pow)
+    // Stage B2: Chroma Vector & Comb Pitch (from g_mean_pow cached in s_fft)
     // ------------------------------------------------------------------------
     {
+        float* s_mp = (float*)s_fft; // 1,025 floats (4.1 KB) cached in SMEM
         float l_tot_p = 0.0f;
-        for (int b = tid; b < n_bins; b += bdim) l_tot_p += g_mean_pow[b];
+        for (int b = tid; b < n_bins; b += bdim) {
+            const float mp = g_mean_pow[b];
+            s_mp[b] = mp;
+            l_tot_p += mp;
+        }
         const float tot_p = block_reduce_sum(l_tot_p, s_red, tid, bdim);
         const int active_cnt = s_i[10];
 
         if (active_cnt > 0 && f0_f32 >= 40.0f) {
-            // 12-bin chroma (each thread 0..11 handles pitch class cls? No, parallel over bins + reduce)
-            double c_loc[12];
-            for (int k = 0; k < 12; ++k) c_loc[k] = 0.0;
+            // 12-bin chroma via shared memory atomicAdd -> zero stack spill, 1 barrier instead of 108!
+            if (tid < 12) s_red[tid] = 0.0f;
+            __syncthreads();
+
             const double df_hz = (double)sr / (double)win_len;
             const double nyq_hz = (double)sr * 0.45;
             const double f0_d = (double)f0_f32;
@@ -837,25 +991,23 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                         int cls = ((int)nearest) % 12;
                         if (cls < 0) cls += 12;
                         const double w_sal = 1.0 / (1.0 + 0.35 * fmax(st / 12.0, 0.0));
-                        c_loc[cls] += sqrt((double)fmaxf(g_mean_pow[b], 0.0f)) * w_sal;
+                        atomicAdd(&s_red[cls], (float)(sqrt((double)fmaxf(s_mp[b], 0.0f)) * w_sal));
                     }
                 }
             }
-            for (int cls = 0; cls < 12; ++cls) {
-                const float c_sum = block_reduce_sum((float)c_loc[cls], s_red, tid, bdim);
-                if (tid == 0) s_f[10 + cls] = c_sum;
-                __syncthreads();
-            }
+            __syncthreads();
+
             if (tid == 0) {
                 double n2 = 0.0;
-                for (int cls = 0; cls < 12; ++cls) n2 += (double)s_f[10 + cls] * (double)s_f[10 + cls];
+                for (int cls = 0; cls < 12; ++cls) n2 += (double)s_red[cls] * (double)s_red[cls];
                 const double cn = sqrt(n2);
                 for (int cls = 0; cls < 12; ++cls) {
-                    dst->chroma_vec[cls] = (cn > 1e-9) ? (float)((double)s_f[10 + cls] / cn) : 0.0f;
+                    dst->chroma_vec[cls] = (cn > 1e-9) ? (float)((double)s_red[cls] / cn) : 0.0f;
                 }
             }
+            __syncthreads();
 
-            // Comb pitch across 125 candidates q = -20..=104
+            // Comb pitch across 125 candidates q = -20..=104 (reads s_mp from SMEM!)
             if (tot_p > 1e-10f) {
                 float score = 0.0f;
                 float st_val = 0.0f;
@@ -874,7 +1026,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                             if (b1 > n_bins - 1) b1 = n_bins - 1;
                             float pk = 0.0f;
                             for (int b = b0; b <= b1; ++b) {
-                                const float mp = g_mean_pow[b];
+                                const float mp = s_mp[b];
                                 if (mp > pk) pk = mp;
                             }
                             return pk;
@@ -940,18 +1092,25 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         if (n_rframes > 1024) n_rframes = 1024;
 
         const int take_r = (wav_len < r_len) ? wav_len : r_len;
+        const int warp = tid >> 5;
+        const int lane = tid & 31;
+        const int n_warps = bdim >> 5;
+        const float inv_ewin = 1.0f / (float)e_win;
         float l_emax = 0.0f;
-        for (int i = tid; i < n_rframes; i += bdim) {
+        for (int i = warp; i < n_rframes; i += n_warps) {
             const int s0 = i * e_hop;
             float sq = 0.0f;
-            for (int j = 0; j < e_win; ++j) {
+            for (int j = lane; j < e_win; j += 32) {
                 const int idx = s0 + j;
                 const float v = (idx < take_r) ? __ldg(&wav[idx]) : 0.0f;
                 sq += v * v;
             }
-            const float r = sqrtf(sq / (float)e_win + 1e-9f);
-            s_erms[i] = r;
-            if (r > l_emax) l_emax = r;
+            const float sum_sq = warp_reduce_sum(sq);
+            if (lane == 0) {
+                const float r = sqrtf(sum_sq * inv_ewin + 1e-9f);
+                s_erms[i] = r;
+                if (r > l_emax) l_emax = r;
+            }
         }
         const float e_rms_max = block_reduce_max(l_emax, s_red, tid, bdim);
 
@@ -1055,22 +1214,20 @@ extern "C" __global__ void resid_fp_extract_features_batch(
 
             smem_fft_radix2(s_fft, m_short, -1, tid, bdim);
 
-            for (int k = tid; k < s_win; k += bdim) {
-                const Float2Gpu cw = m->short_chirp_w[k];
-                s_fft[k] = c_mul(s_fft[k], c_make(cw.x, cw.y));
-            }
-            __syncthreads();
-
+            const float inv_m_short = 1.0f / (float)m_short;
             float* sp0 = s_pow_sdual;
             float* sp1 = s_pow_sdual + s_nbins;
             for (int k = tid; k < s_nbins; k += bdim) {
                 if (k == 0) {
-                    const float2 z0 = s_fft[0];
+                    const Float2Gpu cw0 = m->short_chirp_w[0];
+                    const float2 z0 = c_mul(s_fft[0], c_make(cw0.x * inv_m_short, cw0.y * inv_m_short));
                     sp0[0] = z0.x * z0.x;
                     sp1[0] = z0.y * z0.y;
                 } else {
-                    const float2 a = s_fft[k];
-                    const float2 b = s_fft[s_win - k];
+                    const Float2Gpu cwa = m->short_chirp_w[k];
+                    const Float2Gpu cwb = m->short_chirp_w[s_win - k];
+                    const float2 a = c_mul(s_fft[k], c_make(cwa.x * inv_m_short, cwa.y * inv_m_short));
+                    const float2 b = c_mul(s_fft[s_win - k], c_make(cwb.x * inv_m_short, cwb.y * inv_m_short));
                     const float x0_re = 0.5f * (a.x + b.x);
                     const float x0_im = 0.5f * (a.y - b.y);
                     const float x1_re = 0.5f * (a.y + b.y);
@@ -1100,31 +1257,37 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         }
 
         const float s_glob_ref = block_reduce_max(s_glob_ref_local, s_red, tid, bdim);
+        const float inv_s_glob_ref = 1.0f / s_glob_ref;
+
+        // Parallelize per-frame dB normalization across threads 0..n_sframes-1
+        float l_max_fmx = 0.0f;
+        if (tid < n_sframes) {
+            const int f = tid;
+            float f_mx = 0.0f;
+            #pragma unroll
+            for (int bi = 0; bi < 9; ++bi) {
+                const float v = g_rs_bpow[f * 9 + bi];
+                if (v > f_mx) f_mx = v;
+                float db = 10.0f * log10f(fmaxf(v * inv_s_glob_ref, 1e-6f));
+                if (db < -50.0f) db = -50.0f;
+                if (db > 0.0f) db = 0.0f;
+                dst->onset_spec_fine[f * 9 + bi] = db * 0.02f + 1.0f;
+            }
+            l_max_fmx = f_mx;
+            g_s_fmax[f] = f_mx;
+            const float inv_denom = 1.0f / fmaxf(f_mx, 1e-8f);
+            #pragma unroll
+            for (int bi = 0; bi < 9; ++bi) {
+                float db = 10.0f * log10f(fmaxf(g_rs_bpow[f * 9 + bi] * inv_denom, 1e-6f));
+                if (db < -50.0f) db = -50.0f;
+                if (db > 0.0f) db = 0.0f;
+                g_s_shape[f * 9 + bi] = db * 0.02f + 1.0f;
+            }
+        }
+        const float max_s_frame_max = block_reduce_max(l_max_fmx, s_red, tid, bdim);
 
         if (tid == 0) {
             dst->n_sframes = n_sframes;
-            float max_s_frame_max = 0.0f;
-            for (int f = 0; f < n_sframes; ++f) {
-                float f_mx = 0.0f;
-                for (int bi = 0; bi < 9; ++bi) {
-                    const float v = g_rs_bpow[f * 9 + bi];
-                    if (v > f_mx) f_mx = v;
-                    float db = 10.0f * log10f(fmaxf(v / s_glob_ref, 1e-6f));
-                    if (db < -50.0f) db = -50.0f;
-                    if (db > 0.0f) db = 0.0f;
-                    dst->onset_spec_fine[f * 9 + bi] = db / 50.0f + 1.0f;
-                }
-                if (f_mx > max_s_frame_max) max_s_frame_max = f_mx;
-                g_s_fmax[f] = f_mx;
-                const float denom = fmaxf(f_mx, 1e-8f);
-                for (int bi = 0; bi < 9; ++bi) {
-                    float db = 10.0f * log10f(fmaxf(g_rs_bpow[f * 9 + bi] / denom, 1e-6f));
-                    if (db < -50.0f) db = -50.0f;
-                    if (db > 0.0f) db = 0.0f;
-                    g_s_shape[f * 9 + bi] = db / 50.0f + 1.0f;
-                }
-            }
-
             const float s_thresh = max_s_frame_max * 0.02f;
             float active_sq = 0.0f, post_peak = 0.0f;
             int active_cnt = 0;
@@ -1168,16 +1331,23 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         int i1_20 = (int)llround(fmax(gate_s - 0.04, 0.06) * (double)sr);
         if (i1_20 > wav_len) i1_20 = wav_len;
 
+        const int warp = tid >> 5;
+        const int lane = tid & 31;
+        const int n_warps = bdim >> 5;
         const int n_20 = (i1_20 > i0_20) ? ((i1_20 - i0_20) / hop_20) : 0;
         const int n_20_cap = (n_20 > 512) ? 512 : n_20;
-        for (int k = tid; k < n_20_cap; k += bdim) {
+        const float inv_hop20 = 1.0f / (float)hop_20;
+        for (int k = warp; k < n_20_cap; k += n_warps) {
             const int a = i0_20 + k * hop_20;
             float sq = 0.0f;
-            for (int j = 0; j < hop_20; ++j) {
+            for (int j = lane; j < hop_20; j += 32) {
                 const float v = __ldg(&wav[a + j]);
                 sq += v * v;
             }
-            s_env20[k] = sqrtf(sq / (float)hop_20 + 1e-10f);
+            const float sum_sq = warp_reduce_sum(sq);
+            if (lane == 0) {
+                s_env20[k] = sqrtf(sum_sq * inv_hop20 + 1e-10f);
+            }
         }
 
         const int hop_10 = (sr >= 400u) ? (int)(sr / 100u) : 4;
@@ -1185,24 +1355,30 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const int d2_s = (d2_step > 1) ? d2_step : 1;
         const int n_10 = (i1_20 > i0_20 + hop_10 * 3) ? ((i1_20 - i0_20) / hop_10) : 0;
         const int n_10_cap = (n_10 > 512) ? 512 : n_10;
-        for (int k = tid; k < n_10_cap; k += bdim) {
+        for (int k = warp; k < n_10_cap; k += n_warps) {
             int a = i0_20 + k * hop_10;
             if (a < 2 * d2_s) a = 2 * d2_s;
             int b_end = a + hop_10;
             if (b_end > wav_len) b_end = wav_len;
             if (b_end <= a) {
-                s_d2_env[k] = 0.0f;
-                s_d2_pk[k] = 0.0f;
+                if (lane == 0) {
+                    s_d2_env[k] = 0.0f;
+                    s_d2_pk[k] = 0.0f;
+                }
             } else {
                 float sq = 0.0f, pk = 0.0f;
-                for (int i = a; i < b_end; ++i) {
+                for (int i = a + lane; i < b_end; i += 32) {
                     const float d2 = __ldg(&wav[i]) - 2.0f * __ldg(&wav[i - d2_s]) + __ldg(&wav[i - 2 * d2_s]);
                     sq += d2 * d2;
                     const float ad = fabsf(d2);
                     if (ad > pk) pk = ad;
                 }
-                s_d2_env[k] = sqrtf(sq / (float)(b_end - a) + 1e-11f);
-                s_d2_pk[k] = pk;
+                const float sum_sq = warp_reduce_sum(sq);
+                const float max_pk = warp_reduce_max(pk);
+                if (lane == 0) {
+                    s_d2_env[k] = sqrtf(sum_sq / (float)(b_end - a) + 1e-11f);
+                    s_d2_pk[k] = max_pk;
+                }
             }
         }
         __syncthreads();
@@ -1302,15 +1478,16 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             if (tid < n_abins) {
                 const float af = (float)tid * a_df;
                 if (af >= 8.0f && af <= 25.0f) {
-                    const double ang_base = -2.0 * 3.14159265358979323846 * (double)tid / (double)n_am;
-                    double re = 0.0, im = 0.0;
+                    const float ang_base = -2.0f * 3.14159265358979323846f * (float)tid / (float)n_am;
+                    float re = 0.0f, im = 0.0f;
                     for (int i = 0; i < n_am; ++i) {
-                        const double ang = ang_base * (double)i;
+                        float s, c;
+                        __sincosf(ang_base * (float)i, &s, &c);
                         const float x = s_vwork[i];
-                        re += (double)x * cos(ang);
-                        im += (double)x * sin(ang);
+                        re += x * c;
+                        im += x * s;
                     }
-                    l_a2 = (float)(re * re + im * im);
+                    l_a2 = re * re + im * im;
                 }
             }
             const float sum_a2 = block_reduce_sum(l_a2, s_red, tid, bdim);
@@ -1357,21 +1534,19 @@ extern "C" __global__ void resid_fp_extract_features_batch(
 
                 for (int kb = tid; kb < k_bins; kb += bdim) {
                     const int b = b_start + kb;
-                    const double w = -2.0 * 3.14159265358979323846 * (double)b / (double)v_fft_len;
-                    const double dc = cos(w);
-                    const double ds = sin(w);
-                    double c = 1.0, s = 0.0;
-                    double re = 0.0, im = 0.0;
+                    const float w = 2.0f * 3.14159265358979323846f * (float)b / (float)v_fft_len;
+                    float sw, cw;
+                    __sincosf(w, &sw, &cw);
+                    const float coeff = 2.0f * cw;
+                    float s1 = 0.0f, s2 = 0.0f;
                     for (int j = 0; j < v_win; ++j) {
-                        const double x = (double)s_vbuf[j];
-                        re += x * c;
-                        im += x * s;
-                        const double nc = c * dc - s * ds;
-                        const double ns = s * dc + c * ds;
-                        c = nc;
-                        s = ns;
+                        const float s0 = s_vbuf[j] + coeff * s1 - s2;
+                        s2 = s1;
+                        s1 = s0;
                     }
-                    s_vmag[kb] = sqrtf((float)(re * re + im * im));
+                    const float re = s1 - s2 * cw;
+                    const float im = s2 * sw;
+                    s_vmag[kb] = sqrtf(re * re + im * im);
                 }
                 __syncthreads();
 
@@ -1464,22 +1639,42 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                         const int win_w = (12 < vib_len) ? 12 : vib_len;
                         max_win_vib_cents = sust_vib_cents;
                         if (vib_len >= win_w) {
-                            for (int pos = 0; pos + win_w <= vib_len; pos += 2) {
-                                float wv, df, dr;
-                                dev_measure_vib_bands(
-                                    s_cents + vib_off + pos, win_w, s_vwork, s_vp2, s_red, tid, bdim,
-                                    &wv, &df, &dr
-                                );
-                                if (wv > max_win_vib_cents) max_win_vib_cents = wv;
+                            // Evaluate all sliding windows in parallel (1 thread per window position, 0 loop barriers!)
+                            const int n_steps = (vib_len - win_w) / 2 + 1;
+                            const bool has_tail = (vib_len > win_w && ((vib_len - win_w) & 1) != 0);
+                            const int n_wins = n_steps + (has_tail ? 1 : 0);
+                            float l_max_wv = 0.0f;
+                            if (tid < n_wins && win_w >= 6) {
+                                const int pos = (tid < n_steps) ? (tid * 2) : (vib_len - win_w);
+                                const float* c_sl = s_cents + vib_off + pos;
+                                float sum_c = 0.0f;
+                                for (int i = 0; i < win_w; ++i) sum_c += c_sl[i];
+                                const float mean_c = sum_c / (float)win_w;
+                                const float denom = (float)(win_w - 1);
+                                const float c_df = (float)RESID_PAL_FPS / (float)win_w;
+                                const int wb_n = win_w / 2 + 1;
+                                float sum_slow2 = 0.0f;
+                                for (int b = 1; b < wb_n; ++b) {
+                                    const float cf = (float)b * c_df;
+                                    if (cf >= 1.8f && cf <= 9.0f) {
+                                        const float ang_base = -2.0f * 3.14159265358979323846f * (float)b / (float)win_w;
+                                        float re = 0.0f, im = 0.0f;
+                                        for (int i = 0; i < win_w; ++i) {
+                                            const float w = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979323846f * (float)i / denom);
+                                            const float x = (c_sl[i] - mean_c) * w;
+                                            float s, c;
+                                            __sincosf(ang_base * (float)i, &s, &c);
+                                            re += x * c;
+                                            im += x * s;
+                                        }
+                                        sum_slow2 += re * re + im * im;
+                                    }
+                                }
+                                const float norm_d = fmaxf((float)win_w * 0.612f, 1.0f);
+                                l_max_wv = fminf(sqrtf(sum_slow2 * 2.0f) / norm_d, 60.0f);
                             }
-                            if (vib_len > win_w && ((vib_len - win_w) & 1) != 0) {
-                                float wv, df, dr;
-                                dev_measure_vib_bands(
-                                    s_cents + vib_off + (vib_len - win_w), win_w, s_vwork, s_vp2, s_red, tid, bdim,
-                                    &wv, &df, &dr
-                                );
-                                if (wv > max_win_vib_cents) max_win_vib_cents = wv;
-                            }
+                            const float win_max = block_reduce_max(l_max_wv, s_red, tid, bdim);
+                            if (win_max > max_win_vib_cents) max_win_vib_cents = win_max;
                         }
                     }
                 }
