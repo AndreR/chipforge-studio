@@ -1216,6 +1216,111 @@ public sealed class SidFontTests : IDisposable
         Assert.False(diff, $"Expected bright/fast-decay waveform to differ, got dERB={diffErbDiff}, r={diffEnvCorr}");
     }
 
+    [Fact]
+    public void SelectCrossCellSeed_PriorityOrder_Works()
+    {
+        static SidFontCell MakeCell(
+            string reg,
+            string dur,
+            string vel,
+            byte adMarker,
+            bool filteredBest1v = false,
+            string articulation = "retrigger")
+        {
+            var dryG = MakeSampleGenome(adMarker, 0x84, 0x0500, 0x11, 0x00, 0x00, 0x00);
+            var dryF = new NativeFilterSpec();
+            var dryLayer = SidFontLayer.FromNative(in dryG, in dryF, "8580");
+            var tiers = new List<SidFontTier>
+            {
+                new()
+                {
+                    Kind = SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    NeedsFilter = false,
+                    Loss = 0.45f,
+                    TableCost = dryLayer.ComputeTableCost(),
+                    Layers = [dryLayer],
+                },
+            };
+
+            if (filteredBest1v)
+            {
+                var filtG = MakeSampleGenome((byte)(adMarker + 1), 0x84, 0x0500, 0x21, 0x00, 0x00, 0x00);
+                var filtF = new NativeFilterSpec { FiltEnabled = 1, FiltMode = 1, FiltCutoff = 0x42, FiltRes = 0x30 };
+                var filtLayer = SidFontLayer.FromNative(in filtG, in filtF, "8580");
+                tiers.Add(new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Filtered1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    NeedsFilter = true,
+                    Loss = 0.30f,
+                    TableCost = filtLayer.ComputeTableCost(),
+                    Layers = [filtLayer],
+                });
+            }
+
+            // Add an even-lower-loss 2V tier that must NOT be chosen over best 1V
+            var g2v = MakeSampleGenome(0xFE, 0x84, 0x0500, 0x41, 0x00, 0x00, 0x00);
+            var f2v = new NativeFilterSpec();
+            var l2v = SidFontLayer.FromNative(in g2v, in f2v, "8580");
+            tiers.Add(new SidFontTier
+            {
+                Kind = SidFontTierKinds.SameChip2v,
+                Voices = 2,
+                Chips = ["8580", "8580"],
+                NeedsFilter = false,
+                Loss = 0.15f,
+                TableCost = l2v.ComputeTableCost(),
+                Layers = [l2v],
+            });
+
+            return new SidFontCell
+            {
+                Register = reg,
+                Duration = dur,
+                VelocityBand = vel,
+                Articulation = articulation,
+                Tiers = tiers,
+            };
+        }
+
+        // 0. Empty -> null
+        Assert.Null(SidFontBuilderService.SelectCrossCellSeed([], "mid", "short", "mid"));
+
+        // Different register or legato-only cells are ignored -> null
+        SidFontCell lowLongMid = MakeCell("low", "long", "mid", 0x10);
+        SidFontCell midShortMidLegato = MakeCell("mid", "short", "mid", 0x20, articulation: "legato");
+        Assert.Null(SidFontBuilderService.SelectCrossCellSeed([lowLongMid, midShortMidLegato], "mid", "short", "mid"));
+
+        // 1. Fallback to (reg, "long", "mid") when (reg, dur, "mid") is absent; picks best 1V (Filtered1v if better than Dry1v, never 2V)
+        SidFontCell midLongMid = MakeCell("mid", "long", "mid", 0x30, filteredBest1v: true);
+        var fromLongMid = SidFontBuilderService.SelectCrossCellSeed([lowLongMid, midLongMid], "mid", "short", "mid");
+        Assert.NotNull(fromLongMid);
+        Assert.Equal((byte)0x31, fromLongMid!.Value.Genome.Ad);
+        Assert.Equal((byte)1, fromLongMid.Value.Filter.FiltEnabled);
+        Assert.Equal((byte)0x42, fromLongMid.Value.Filter.FiltCutoff);
+
+        // Also falls back to (reg, "long", "mid") for velocity "soft" if (reg, "short", "mid") doesn't exist
+        var fallbackForSoft = SidFontBuilderService.SelectCrossCellSeed([midLongMid], "mid", "short", "soft");
+        Assert.NotNull(fallbackForSoft);
+        Assert.Equal((byte)0x31, fallbackForSoft!.Value.Genome.Ad);
+
+        // 2. (reg, dur, "mid") takes priority over (reg, "long", "mid") for velocity "soft"
+        SidFontCell midShortMid = MakeCell("mid", "short", "mid", 0x50, filteredBest1v: false);
+        var fromSameDurMid = SidFontBuilderService.SelectCrossCellSeed([midLongMid, midShortMid], "mid", "short", "soft");
+        Assert.NotNull(fromSameDurMid);
+        Assert.Equal((byte)0x50, fromSameDurMid!.Value.Genome.Ad);
+        Assert.Equal((byte)0, fromSameDurMid.Value.Filter.FiltEnabled);
+
+        // 3. Own existing cell (reg, dur, vel) takes top priority over both (reg, dur, "mid") and (reg, "long", "mid")
+        SidFontCell ownMidShortSoft = MakeCell("mid", "short", "soft", 0x70, filteredBest1v: false);
+        var fromOwn = SidFontBuilderService.SelectCrossCellSeed([midLongMid, midShortMid, ownMidShortSoft], "mid", "short", "soft");
+        Assert.NotNull(fromOwn);
+        Assert.Equal((byte)0x70, fromOwn!.Value.Genome.Ad);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);
