@@ -414,6 +414,10 @@ public sealed record SidFontEntry
     [JsonPropertyName("aliases")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, SidFontCellAlias>? Aliases { get; init; }
+
+    [JsonPropertyName("updated_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdatedUtc { get; init; }
 }
 
 public sealed record SidFontCell

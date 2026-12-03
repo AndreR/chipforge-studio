@@ -1102,6 +1102,74 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal("long", heuristicRes.Cell.Duration);
     }
 
+    [Fact]
+    public async Task EntryUpdatedUtc_AndBuilderServicePauseResumeSubProgress_Work()
+    {
+        // 1. SidFontEntry.UpdatedUtc roundtrip & null backwards-compat
+        var entryWithTs = new SidFontEntry
+        {
+            Id = "gm:001",
+            Name = "Bright Acoustic Piano",
+            Category = SidFontCategories.ForGmProgram(1),
+            GmProgram = 1,
+            UpdatedUtc = "2026-12-03T07:30:00.0000000Z",
+        };
+        var entryWithoutTs = new SidFontEntry
+        {
+            Id = "gm:002",
+            Name = "Electric Grand Piano",
+            Category = SidFontCategories.ForGmProgram(2),
+            GmProgram = 2,
+            UpdatedUtc = null,
+        };
+
+        string noTsJson = JsonSerializer.Serialize(entryWithoutTs, SidFontJson.Options);
+        Assert.DoesNotContain("\"updated_utc\"", noTsJson);
+        var noTsRt = JsonSerializer.Deserialize<SidFontEntry>(noTsJson, SidFontJson.Options);
+        Assert.Null(noTsRt!.UpdatedUtc);
+
+        string tsPath = Path.Combine(_tempDir, "entry_ts.sidfont");
+        SidFontArchive.Save(tsPath, new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "ts_test", Name = "TS Test" },
+            Bank = new SidFontBank { Entries = [entryWithTs, entryWithoutTs] },
+        });
+        SidFontFile tsLoaded = SidFontArchive.Load(tsPath);
+        Assert.Equal("2026-12-03T07:30:00.0000000Z", tsLoaded.Bank.Entries[0].UpdatedUtc);
+        Assert.Null(tsLoaded.Bank.Entries[1].UpdatedUtc);
+
+        // 2. SidFontBuilderService Pause/Resume & CancellationToken
+        var service = new SidFontBuilderService();
+        Assert.False(service.IsPaused);
+        service.Pause();
+        Assert.True(service.IsPaused);
+        service.Resume();
+        Assert.False(service.IsPaused);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.RunAsync(new SidFontBuildOptions { Sf2Path = "dummy.sf2", OutputPath = "out.sidfont" }, cts.Token));
+
+        // 3. DecodeWorkerSubProgress bit-unpacking
+        Assert.Null(SidFontBuilderService.DecodeWorkerSubProgress(0));
+        uint lossBits = BitConverter.SingleToUInt32Bits(0.245f);
+        ulong packed = (3UL << 56) | (16UL << 48) | (4UL << 40) | (75UL << 32) | lossBits;
+        SidFontWorkerSubProgress? decoded = SidFontBuilderService.DecodeWorkerSubProgress(packed);
+        Assert.NotNull(decoded);
+        Assert.Equal("FunnelS2", decoded!.Value.SubStage);
+        Assert.Equal(16, decoded.Value.FunnelTotal);
+        Assert.Equal(4, decoded.Value.FunnelActive);
+        Assert.Equal(75, decoded.Value.SubPercent);
+        Assert.Equal(0.245f, decoded.Value.BestLoss);
+
+        ulong packedNaN = (9UL << 56) | (0UL << 48) | (0UL << 40) | (50UL << 32) | BitConverter.SingleToUInt32Bits(float.NaN);
+        SidFontWorkerSubProgress? decodedNaN = SidFontBuilderService.DecodeWorkerSubProgress(packedNaN);
+        Assert.NotNull(decodedNaN);
+        Assert.Equal("Cross2v", decodedNaN!.Value.SubStage);
+        Assert.Null(decodedNaN.Value.BestLoss);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);
