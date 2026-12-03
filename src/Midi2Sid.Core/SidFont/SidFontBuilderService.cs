@@ -1911,8 +1911,9 @@ public sealed class SidFontBuilderService
                     parallelOpts,
                     item =>
                     {
-                        _pauseGate.Wait(ct);
-                        ct.ThrowIfCancellationRequested();
+                        if (ct.IsCancellationRequested) return;
+                        try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
+                        if (ct.IsCancellationRequested) return;
 
                         if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
                         {
@@ -1966,8 +1967,9 @@ public sealed class SidFontBuilderService
 
                             for (int pass = 0; pass < drumPasses; pass++)
                             {
-                                _pauseGate.Wait(ct);
-                                ct.ThrowIfCancellationRequested();
+                                if (ct.IsCancellationRequested) break;
+                                try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { break; }
+                                if (ct.IsCancellationRequested) break;
                                 OnWorkerPassChanged?.Invoke(
                                     workerId, pass + 1, drumPasses,
                                     float.IsFinite(currentBestDrumLoss) ? currentBestDrumLoss : null);
@@ -2146,6 +2148,9 @@ public sealed class SidFontBuilderService
 
                                 executedPasses++;
                             }
+
+                            if (executedPasses == 0)
+                                return;
 
                             var drumCandidates = new List<SidFontTier>(4);
                             if (bestDryTier is not null)
