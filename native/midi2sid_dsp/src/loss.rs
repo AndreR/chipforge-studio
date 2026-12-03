@@ -469,6 +469,13 @@ pub fn compute_audio_features(
         .max(max_rms * 0.25)
         .max(1e-6);
     let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (p95_rms + 1e-6)).collect();
+    let mut last_aud_f = 0usize;
+    for f in (0..n_frames).rev() {
+        if norm_rms[f] >= 0.04 {
+            last_aud_f = f + 1;
+            break;
+        }
+    }
 
     let rise_frame = norm_rms[..gate_f]
         .iter()
@@ -850,10 +857,10 @@ pub fn compute_audio_features(
         0.0
     };
 
-    // Fast AM-Tremolo / PWM-Flutter (8.0..=25.0 Hz) via linearly-detrended sustain envelope FFT
+    // Fast AM-Tremolo / PWM-Flutter (8.0..=25.0 Hz) via linearly-detrended sustain+release envelope FFT
     let mut am_mod_fast = 0.0f32;
-    if gate_f > sust_s0 + 10 {
-        let env_sl = &norm_rms[sust_s0..gate_f];
+    if last_aud_f >= sust_s0 + 8 {
+        let env_sl = &norm_rms[sust_s0..last_aud_f];
         let n_am = env_sl.len();
         let n_f = n_am as f64;
         let mean_t = 0.5 * (n_f - 1.0);
@@ -1367,11 +1374,21 @@ pub fn compute_audio_features(
         (0.0, 0.0)
     };
 
-    // 6. Mid-note Smoothness / Anti-Click Guard (starting at 15ms/frame-1 up to gate_s/gate_f: DC thump, sample peak, ERB flux)
+    // 6. Mid-note & Audible Release Smoothness / Anti-Click Guard (15ms .. last_audible: DC thump, sample peak, ERB flux)
     let hop_20 = (sr / 50).max(1) as usize;
     let gate_s = gate_sec.unwrap_or((gate_f as f64) / PAL_FPS);
     let i0_20 = ((0.015 * sr as f64).round() as usize).min(wav.len());
-    let i1_20 = (((gate_s - 0.005).max(0.06) * sr as f64).round() as usize).min(wav.len());
+    let i1_20 = if last_aud_f > 0 {
+        ((last_aud_f + 1) * hop).min(wav.len())
+    } else {
+        0
+    };
+    let gate_samp = (gate_s * sr as f64).round() as usize;
+    let gate_knee_bin = if gate_samp >= i0_20 {
+        Some((gate_samp - i0_20) / hop_20)
+    } else {
+        None
+    };
     let mut max_interior_spike = 0.0f32;
     let mut max_interior_step = 0.0f32;
     let mut mean_interior_step = 0.0f32;
@@ -1398,19 +1415,29 @@ pub fn compute_audio_features(
                 }
             }
             let mut step_sum = 0.0f32;
+            let mut step_cnt = 0usize;
             for i in 1..n_20 {
+                // Skip transitions touching the single 20ms boundary bin straddling gate_s (natural release knee)
+                if let Some(kb) = gate_knee_bin {
+                    if i == kb || i == kb + 1 {
+                        continue;
+                    }
+                }
                 let st = (env20[i] - env20[i - 1]).abs() / p90_20;
                 if st > max_interior_step {
                     max_interior_step = st;
                 }
                 step_sum += st;
+                step_cnt += 1;
             }
-            mean_interior_step = step_sum / (n_20 - 1) as f32;
+            if step_cnt > 0 {
+                mean_interior_step = step_sum / step_cnt as f32;
+            }
         }
     }
 
     let spec_f0 = 1usize.min(gate_f);
-    let spec_f1 = gate_f.min(n_frames);
+    let spec_f1 = n_frames;
     let mut max_interior_spec_jump = 0.0f32;
     let mut max_interior_hf_erb_burst = 0.0f32;
     let mut max_interior_full_erb_burst = 0.0f32;
@@ -1436,19 +1463,21 @@ pub fn compute_audio_features(
 
         for f in (spec_f0 + 1)..spec_f1 {
             if norm_rms[f - 1] >= 0.05 && norm_rms[f] >= 0.05 {
-                let mut diffs = [0.0f32; 24];
-                let mut l1 = 0.0f32;
-                for b in 0..24 {
-                    let d = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
-                    diffs[b] = d;
-                    l1 += d;
-                }
-                let avg_l1 = l1 / 24.0;
-                diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let top6_l1 = diffs[18..24].iter().sum::<f32>() / 6.0;
-                let spec_jump = 0.4 * avg_l1 + 0.6 * top6_l1;
-                if spec_jump > max_interior_spec_jump {
-                    max_interior_spec_jump = spec_jump;
+                if f != gate_f {
+                    let mut diffs = [0.0f32; 24];
+                    let mut l1 = 0.0f32;
+                    for b in 0..24 {
+                        let d = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
+                        diffs[b] = d;
+                        l1 += d;
+                    }
+                    let avg_l1 = l1 / 24.0;
+                    diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let top6_l1 = diffs[18..24].iter().sum::<f32>() / 6.0;
+                    let spec_jump = 0.4 * avg_l1 + 0.6 * top6_l1;
+                    if spec_jump > max_interior_spec_jump {
+                        max_interior_spec_jump = spec_jump;
+                    }
                 }
 
                 // Upward mid/high ERB surge over bands 6..24 (485 Hz .. 10.8 kHz, 1- and 2-frame rise)

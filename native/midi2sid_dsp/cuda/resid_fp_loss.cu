@@ -616,9 +616,17 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         if (att_slice_len > n_frames) att_slice_len = n_frames;
         if (att_slice_len > RESID_FEAT_MAX_ATT_SLICE) att_slice_len = RESID_FEAT_MAX_ATT_SLICE;
 
+        int last_aud_f = 0;
+        for (int f = n_frames - 1; f >= 0; --f) {
+            if (s_norm_rms[f] >= 0.04f) {
+                last_aud_f = f + 1;
+                break;
+            }
+        }
+
         const float gs_val = (gs >= 0.0f) ? gs : 0.220f;
         const double gate_s = (gs >= 0.0f) ? (double)gs : ((double)gate_f / RESID_PAL_FPS);
-        int spec_f1 = (gate_f < n_frames) ? gate_f : n_frames;
+        int spec_f1 = n_frames;
 
         int pitch_s0_init = (int)llround(0.06 * RESID_PAL_FPS);
         if (pitch_s0_init < 2) pitch_s0_init = 2;
@@ -639,6 +647,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         s_i[11] = 0; // active_early_cnt for flatness/crest
         s_i[12] = 0; // active_sust_cnt for flatness/crest
         s_i[13] = pitch_s0_init;
+        s_i[14] = last_aud_f;
         s_f[3] = max_rms;
         s_f[4] = gs_val;
         s_f[5] = (float)gate_s;
@@ -659,6 +668,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
     const int rel_end = s_i[7];
     const int att_slice_len = s_i[8];
     const int spec_f1 = s_i[9];
+    const int last_aud_f = s_i[14];
     const int sust_s0 = (gate_f > sust_start) ? sust_start : 0;
     const int sust_s1 = gate_f;
 
@@ -975,23 +985,25 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         if (spec_f1 > spec_f0 + 1) {
             for (int f = spec_f0 + 1; f < spec_f1; ++f) {
                 if (s_norm_rms[f - 1] >= 0.05f && s_norm_rms[f] >= 0.05f) {
-                    float* diffs = (float*)s_fft;
-                    float l1 = 0.0f;
-                    for (int b = 0; b < 24; ++b) {
-                        const float d = fabsf(g_norm_erb[f * 24 + b] - g_norm_erb[(f - 1) * 24 + b]);
-                        diffs[b] = d;
-                        l1 += d;
+                    if (f != gate_f) {
+                        float* diffs = (float*)s_fft;
+                        float l1 = 0.0f;
+                        for (int b = 0; b < 24; ++b) {
+                            const float d = fabsf(g_norm_erb[f * 24 + b] - g_norm_erb[(f - 1) * 24 + b]);
+                            diffs[b] = d;
+                            l1 += d;
+                        }
+                        for (int i = 1; i < 24; ++i) {
+                            float k = diffs[i];
+                            int j = i - 1;
+                            while (j >= 0 && diffs[j] > k) { diffs[j + 1] = diffs[j]; --j; }
+                            diffs[j + 1] = k;
+                        }
+                        float top6 = 0.0f;
+                        for (int b = 18; b < 24; ++b) top6 += diffs[b];
+                        const float sj = 0.4f * (l1 / 24.0f) + 0.6f * (top6 / 6.0f);
+                        if (sj > max_spec_jump) max_spec_jump = sj;
                     }
-                    for (int i = 1; i < 24; ++i) {
-                        float k = diffs[i];
-                        int j = i - 1;
-                        while (j >= 0 && diffs[j] > k) { diffs[j + 1] = diffs[j]; --j; }
-                        diffs[j + 1] = k;
-                    }
-                    float top6 = 0.0f;
-                    for (int b = 18; b < 24; ++b) top6 += diffs[b];
-                    const float sj = 0.4f * (l1 / 24.0f) + 0.6f * (top6 / 6.0f);
-                    if (sj > max_spec_jump) max_spec_jump = sj;
 
                     const bool has_f2 = (f >= spec_f0 + 2 && s_norm_rms[f - 2] >= 0.05f);
                     float* up_diffs = (float*)s_fft;
@@ -1525,8 +1537,10 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const int hop_20 = (sr >= 50u) ? (int)(sr / 50u) : 1;
         int i0_20 = (int)llround(0.015 * (double)sr);
         if (i0_20 > wav_len) i0_20 = wav_len;
-        int i1_20 = (int)llround(fmax(gate_s - 0.005, 0.06) * (double)sr);
+        int i1_20 = (last_aud_f > 0) ? ((last_aud_f + 1) * hop) : 0;
         if (i1_20 > wav_len) i1_20 = wav_len;
+        const int gate_samp = (int)llround(gate_s * (double)sr);
+        const int gate_knee_bin = (gate_samp >= i0_20) ? ((gate_samp - i0_20) / hop_20) : -10;
 
         const int warp = tid >> 5;
         const int lane = tid & 31;
@@ -1592,12 +1606,15 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     if (sp > max_spike) max_spike = sp;
                 }
                 float step_sum = 0.0f;
+                int step_cnt = 0;
                 for (int i = 1; i < n_20_cap; ++i) {
+                    if (gate_knee_bin >= 0 && (i == gate_knee_bin || i == gate_knee_bin + 1)) continue;
                     const float st = fabsf(s_env20[i] - s_env20[i - 1]) / p90;
                     if (st > max_step) max_step = st;
                     step_sum += st;
+                    step_cnt += 1;
                 }
-                mean_step = step_sum / (float)(n_20_cap - 1);
+                if (step_cnt > 0) mean_step = step_sum / (float)step_cnt;
             }
 
             float max_hf_burst = 0.0f, max_sample_click = 0.0f;
@@ -1642,10 +1659,10 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         float* s_vwork = s_cents + 256;
         float* s_vp2 = s_vwork + 256;
 
-        // F1: AM-Flutter (linearly-detrended sustain envelope DFT)
+        // F1: AM-Flutter (linearly-detrended sustain+release envelope DFT)
         float am_mod_fast = 0.0f;
-        if (gate_f > sust_s0 + 10) {
-            const int n_am = gate_f - sust_s0;
+        if (last_aud_f >= sust_s0 + 8) {
+            const int n_am = last_aud_f - sust_s0;
             if (tid == 0) {
                 const double n_f = (double)n_am;
                 const double mean_t = 0.5 * (n_f - 1.0);

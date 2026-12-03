@@ -1839,9 +1839,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f7da5e5,
-                0x3efb35f7,
-                "0a5982ff000000040401ff0011000000000000000000000000000000000000000000000000000000000000000d0608100000000077bebf3f000080bfffffffff",
+                0x3f809a23,
+                0x3efd3f26,
+                "0a6a82ff000000020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1851,9 +1851,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x401135d3,
-                0x3f0079e0,
-                "3ef982ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000800508101c0a000077bebf3f000080bfffffffff",
+                0x400dd6e6,
+                0x3f2a1edd,
+                "3bdc02ff000000040603ff001105110000000000000000000000000000800000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1865,7 +1865,7 @@ mod tests {
                 140,
                 0x3ff12c38,
                 0x3f00ae4e,
-                "4eda84ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000800510083805000077bebf3f000080bfffffffff",
+                "4e9a84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000d8031a041c05000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -3230,6 +3230,61 @@ mod tests {
         assert!(
             loss_burst > loss_tri + 0.50,
             "mid-note Tri->Pulse burst loss ({loss_burst:.4}) must strongly exceed smooth ({loss_tri:.4})"
+        );
+    }
+
+    #[test]
+    fn test_short_note_release_tail_wavetable_switch_rejected() {
+        let sr = 48000u32;
+        let gate = 0.18f32;
+        let midi_pitch = 43i32; // G2 (matches Harpsichord [low/short])
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_smooth = SidGenome::default();
+        g_smooth.ad = 0x2e;
+        g_smooth.sr = 0xd6; // audible release tail past 180ms gate
+        g_smooth.gatetimer = 0x42;
+        g_smooth.pt_init = 0x0318;
+        g_smooth.wt_len = 1;
+        g_smooth.wt_wave[0] = 0x61;
+
+        let mut g_rel_kink = g_smooth;
+        g_rel_kink.wt_len = 3;
+        // 00: Pulse+Saw (0x61), 01: Delay 13 frames (~260 ms, mid-release!), 02: Saw+Tri (0x31)
+        g_rel_kink.wt_wave[0] = 0x61;
+        g_rel_kink.wt_note[0] = 0x00;
+        g_rel_kink.wt_wave[1] = 0x0d;
+        g_rel_kink.wt_note[1] = 0x80;
+        g_rel_kink.wt_wave[2] = 0x31;
+        g_rel_kink.wt_note[2] = 0x00;
+
+        let (w_smooth, ep_smooth) = renderer.synthesize_genome_ex(&g_smooth, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_smooth = compute_audio_features(&w_smooth, sr, midi_pitch, Some(gate as f64), ep_smooth);
+        let (w_kink, ep_kink) = renderer.synthesize_genome_ex(&g_rel_kink, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_kink = compute_audio_features(&w_kink, sr, midi_pitch, Some(gate as f64), ep_kink);
+
+        let disc_kink = f_kink.max_interior_spec_jump
+            + f_kink.max_interior_up_erb_jump
+            + f_kink.max_interior_full_erb_burst
+            + f_kink.max_interior_step
+            + f_kink.max_interior_hf_burst;
+        let disc_smooth = f_smooth.max_interior_spec_jump
+            + f_smooth.max_interior_up_erb_jump
+            + f_smooth.max_interior_full_erb_burst
+            + f_smooth.max_interior_step
+            + f_smooth.max_interior_hf_burst;
+        assert!(
+            disc_kink > disc_smooth + 0.15,
+            "t=260ms release-tail 0x61->0x31 kink on short note must trigger discontinuity guard (kink={disc_kink:.3} vs smooth={disc_smooth:.3}, spec_jump={:.3}/{:.3}, step={:.3}/{:.3}, hf_burst={:.3}/{:.3})",
+            f_kink.max_interior_spec_jump, f_smooth.max_interior_spec_jump,
+            f_kink.max_interior_step, f_smooth.max_interior_step,
+            f_kink.max_interior_hf_burst, f_smooth.max_interior_hf_burst
+        );
+        let loss_smooth = compute_patch_loss(&[f_smooth.clone()], &[f_smooth.clone()], &g_smooth, &[0.8], 0.0);
+        let loss_kink = compute_patch_loss(&[f_smooth], &[f_kink], &g_rel_kink, &[0.8], 0.0);
+        assert!(
+            loss_kink > loss_smooth + 0.20,
+            "release-tail kink loss ({loss_kink:.4}) must clearly exceed smooth ({loss_smooth:.4})"
         );
     }
 
