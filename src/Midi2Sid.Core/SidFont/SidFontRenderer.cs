@@ -39,7 +39,8 @@ public static class SidFontRenderer
         }
 
         byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
-        int totalSamples = (int)((gateSec + 0.55f) * sampleRate);
+        // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail) for exact 1:1 spectrogram/RMS alignment
+        int totalSamples = (int)((gateSec + 0.25f) * sampleRate);
         var outBuf = new float[Math.Max(2048, totalSamples)];
 
         nuint written;

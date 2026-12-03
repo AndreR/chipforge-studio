@@ -223,29 +223,29 @@ public sealed class SidFontSpectrogramControl : WidgetBase
             canvas.DrawRoundRect(new SKRect(sr.Left + 0.5f, sr.Top + 0.5f, sr.Right - 0.5f, sr.Bottom - 0.5f), 5, 5, stroke);
         }
 
+        private static readonly SKSamplingOptions BilinearSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
+
         private static void DrawErbHeatmap(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[] erb, bool drawGrid)
         {
-            const int frames = SidFontVisualRecord.ErbTimeFrames;
-            const int bands = SidFontVisualRecord.ErbBands;
-            if (erb.Length < frames * bands) return;
+            int frames = SidFontVisualRecord.ErbTimeFrames;
+            int bands = SidFontVisualRecord.ErbBands;
+            if (erb.Length < frames * bands || frames <= 0 || bands <= 0) return;
 
-            float cw = (float)body.Width / frames;
-            float ch = (float)body.Height / bands;
-            fill.IsAntialias = false;
-
+            using var bmp = new SKBitmap(frames, bands, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            var pixels = bmp.Pixels;
             for (int t = 0; t < frames; t++)
             {
-                float x = (float)body.X + t * cw;
                 int rowBase = t * bands;
                 for (int b = 0; b < bands; b++)
                 {
-                    byte v = erb[rowBase + b];
-                    float y = (float)body.Bottom - (b + 1) * ch;
-                    fill.Color = MagmaColor(v / 255f);
-                    canvas.DrawRect(new SKRect(x, y, x + cw + 0.5f, y + ch + 0.5f), fill);
+                    int yRow = (bands - 1) - b; // Low frequency (b=0) at bottom, high frequency at top
+                    pixels[yRow * frames + t] = MagmaColor(erb[rowBase + b] / 255f);
                 }
             }
-            fill.IsAntialias = true;
+            bmp.Pixels = pixels;
+
+            using var img = SKImage.FromBitmap(bmp);
+            canvas.DrawImage(img, Sk(body), BilinearSampling);
 
             if (drawGrid)
                 DrawSubtleGrid(canvas, stroke, body, 4, 4);
@@ -253,27 +253,26 @@ public sealed class SidFontSpectrogramControl : WidgetBase
 
         private static void DrawRdBuDiffHeatmap(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[] refErb, byte[] sidErb, bool drawGrid)
         {
-            const int frames = SidFontVisualRecord.ErbTimeFrames;
-            const int bands = SidFontVisualRecord.ErbBands;
-            if (refErb.Length < frames * bands || sidErb.Length < frames * bands) return;
+            int frames = SidFontVisualRecord.ErbTimeFrames;
+            int bands = SidFontVisualRecord.ErbBands;
+            if (refErb.Length < frames * bands || sidErb.Length < frames * bands || frames <= 0 || bands <= 0) return;
 
-            float cw = (float)body.Width / frames;
-            float ch = (float)body.Height / bands;
-            fill.IsAntialias = false;
-
+            using var bmp = new SKBitmap(frames, bands, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            var pixels = bmp.Pixels;
             for (int t = 0; t < frames; t++)
             {
-                float x = (float)body.X + t * cw;
                 int rowBase = t * bands;
                 for (int b = 0; b < bands; b++)
                 {
                     float diff = (sidErb[rowBase + b] - refErb[rowBase + b]) / 128f;
-                    float y = (float)body.Bottom - (b + 1) * ch;
-                    fill.Color = RdBuColor(Math.Clamp(diff, -1f, 1f));
-                    canvas.DrawRect(new SKRect(x, y, x + cw + 0.5f, y + ch + 0.5f), fill);
+                    int yRow = (bands - 1) - b;
+                    pixels[yRow * frames + t] = RdBuColor(Math.Clamp(diff, -1f, 1f));
                 }
             }
-            fill.IsAntialias = true;
+            bmp.Pixels = pixels;
+
+            using var img = SKImage.FromBitmap(bmp);
+            canvas.DrawImage(img, Sk(body), BilinearSampling);
 
             if (drawGrid)
                 DrawSubtleGrid(canvas, stroke, body, 4, 4);
@@ -282,30 +281,46 @@ public sealed class SidFontSpectrogramControl : WidgetBase
         private static void DrawBandProfile(SKCanvas canvas, SKPaint fill, SKPaint stroke, Rect body, byte[]? refErb, byte[]? sidErb)
         {
             DrawSubtleGrid(canvas, stroke, body, 4, 4);
-            const int frames = SidFontVisualRecord.ErbTimeFrames;
-            const int bands = SidFontVisualRecord.ErbBands;
-            float slotW = (float)body.Width / bands;
+            int frames = SidFontVisualRecord.ErbTimeFrames;
+            int bands = SidFontVisualRecord.ErbBands;
+            if (frames <= 0 || bands <= 0) return;
+
+            const int displayGroups = 24;
+            int count = Math.Min(displayGroups, bands);
+            float slotW = (float)body.Width / count;
             float barW = Math.Max(2f, slotW * 0.40f);
             float bottom = (float)body.Bottom;
             float h = (float)body.Height;
 
-            for (int b = 0; b < bands; b++)
+            for (int g = 0; g < count; g++)
             {
-                float xCenter = (float)body.X + (b + 0.5f) * slotW;
-                if (refErb is { Length: >= frames * bands })
+                int b0 = g * bands / count;
+                int b1 = Math.Max(b0 + 1, (g + 1) * bands / count);
+                int bSpan = b1 - b0;
+                float xCenter = (float)body.X + (g + 0.5f) * slotW;
+
+                if (refErb is not null && refErb.Length >= frames * bands)
                 {
                     float sum = 0;
-                    for (int t = 0; t < frames; t++) sum += refErb[t * bands + b];
-                    float avg = (sum / frames) / 255f;
+                    for (int t = 0; t < frames; t++)
+                    {
+                        int rowBase = t * bands;
+                        for (int b = b0; b < b1; b++) sum += refErb[rowBase + b];
+                    }
+                    float avg = (sum / (frames * bSpan)) / 255f;
                     float bh = avg * h;
                     fill.Color = new SKColor(61, 214, 198, 200);
                     canvas.DrawRoundRect(new SKRect(xCenter - barW - 0.5f, bottom - bh, xCenter - 0.5f, bottom), 1.5f, 1.5f, fill);
                 }
-                if (sidErb is { Length: >= frames * bands })
+                if (sidErb is not null && sidErb.Length >= frames * bands)
                 {
                     float sum = 0;
-                    for (int t = 0; t < frames; t++) sum += sidErb[t * bands + b];
-                    float avg = (sum / frames) / 255f;
+                    for (int t = 0; t < frames; t++)
+                    {
+                        int rowBase = t * bands;
+                        for (int b = b0; b < b1; b++) sum += sidErb[rowBase + b];
+                    }
+                    float avg = (sum / (frames * bSpan)) / 255f;
                     float bh = avg * h;
                     fill.Color = new SKColor(255, 178, 87, 215);
                     canvas.DrawRoundRect(new SKRect(xCenter + 0.5f, bottom - bh, xCenter + barW + 0.5f, bottom), 1.5f, 1.5f, fill);
