@@ -144,7 +144,7 @@
 
           <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,10,2" VerticalAlignment="Center">
             <TextBlock Classes="muted" FontSize="10.5" Text="{l:T TimelineClipOct}" VerticalAlignment="Center" />
-            <ComboBox Classes="dense" Width="88"
+            <ComboBox Classes="dense" Width="98"
                       ItemsSource="{Binding Timeline.ClipOctaveItems}"
                       SelectedIndex="{Binding Timeline.ClipOctaveIndex}" />
           </StackPanel>

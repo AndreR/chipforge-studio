@@ -137,7 +137,7 @@ public sealed class TrackerGridControl : Control
             {
                 int visVoices = Math.Max(1, GetVisibleChannelRange(snap).VisVoices);
                 double fit = (ViewportWidth - GutterWidth - 18) / visVoices;
-                return Math.Clamp(fit, CompactColWidth, 168.0);
+                return Math.Clamp(fit, CompactColWidth, 210.0);
             }
             return CompactColWidth;
         }
