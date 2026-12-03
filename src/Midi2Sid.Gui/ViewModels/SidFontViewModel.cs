@@ -797,7 +797,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.UsesFilter = effective?.Layers.Any(l => l.Filter is { Enabled: > 0 }) ?? spec.Filter;
             card.FallbackLabel = isStored
                 ? ""
-                : (effective is not null ? $"→ nutzt {effective.Kind} (geprunt)" : "nicht verfügbar");
+                : (effective is not null ? $"Fallback → {effective.Kind}" : "nicht verfügbar");
             card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
             card.DeltaLossText = isStored && dLoss > 0.0005f
                 ? (baselineLoss > 0.001f ? $"−{dLoss:F3} (−{dLoss / baselineLoss * 100f:F0} % vs. Basis)" : $"−{dLoss:F3} vs. Basis")
