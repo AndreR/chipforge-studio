@@ -1508,6 +1508,85 @@ fn try_render_note_jobs_cuda(
     Some((out_wavs, out_eps))
 }
 
+fn try_render_note_features_cuda(
+    jobs_with_idx: &[(usize, crate::cuda_backend::GpuNoteJob)],
+    job_pitches: &[i32],
+    job_gates: &[Option<f64>],
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> Option<Vec<AudioFeatures>> {
+    let cuda = crate::cuda_backend::global_cuda_engine()?;
+    if !cuda.has_gpu_feature_extraction() {
+        return None;
+    }
+    let total = jobs_with_idx.len();
+    if total == 0 {
+        return Some(Vec::new());
+    }
+
+    let first_nf = jobs_with_idx[0].1.frame_ctrl.len().max(1);
+    let all_same_nf = jobs_with_idx
+        .iter()
+        .all(|(_, j)| j.frame_ctrl.len().max(1) == first_nf);
+
+    if all_same_nf {
+        let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
+            jobs_with_idx.iter().map(|(_, j)| j.clone()).collect();
+        let n_out = first_nf * renderer.samples_per_frame;
+        return cuda
+            .render_fused_features_batch_ex(
+                &jobs,
+                job_pitches,
+                job_gates,
+                first_nf,
+                renderer.samples_per_frame,
+                n_out,
+                renderer.sr,
+                renderer.is_6581,
+                aa_decim,
+                true,
+            )
+            .ok();
+    }
+
+    let mut buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (pos, (_, job)) in jobs_with_idx.iter().enumerate() {
+        let nf = job.frame_ctrl.len().max(1);
+        buckets.entry(nf).or_default().push(pos);
+    }
+
+    let mut out_feats: Vec<Option<AudioFeatures>> = vec![None; total];
+    for (nf, positions) in buckets {
+        let n_out = nf * renderer.samples_per_frame;
+        let mut b_jobs = Vec::with_capacity(positions.len());
+        let mut b_pitches = Vec::with_capacity(positions.len());
+        let mut b_gates = Vec::with_capacity(positions.len());
+        for &pos in &positions {
+            b_jobs.push(jobs_with_idx[pos].1.clone());
+            b_pitches.push(job_pitches[pos]);
+            b_gates.push(job_gates[pos]);
+        }
+        let feats = cuda
+            .render_fused_features_batch_ex(
+                &b_jobs,
+                &b_pitches,
+                &b_gates,
+                nf,
+                renderer.samples_per_frame,
+                n_out,
+                renderer.sr,
+                renderer.is_6581,
+                aa_decim,
+                true,
+            )
+            .ok()?;
+        for (&pos, feat) in positions.iter().zip(feats) {
+            out_feats[jobs_with_idx[pos].0] = Some(feat);
+        }
+    }
+    out_feats.into_iter().collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_population_cached(
     cands: &[SidGenome],
@@ -1591,30 +1670,63 @@ fn eval_population_cached(
                 v
             };
 
-            try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decimation).map(|(wavs, eps)| {
-                let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+            let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+            let job_pitches: Vec<i32> = (0..total_note_jobs)
+                .map(|job_i| samples[job_i % n_s].midi_pitch)
+                .collect();
+            let job_gates: Vec<Option<f64>> = (0..total_note_jobs)
+                .map(|job_i| Some(samples[job_i % n_s].gate_sec as f64))
+                .collect();
+
+            if let Some(all_feats) = try_render_note_features_cuda(
+                &jobs_with_idx,
+                &job_pitches,
+                &job_gates,
+                renderer,
+                aa_decimation,
+            ) {
                 let score_one = |g_idx: usize| -> (GenomeCacheKey, f32) {
                     let (ref ck, ref g) = uncached[g_idx];
                     let base = g_idx * n_s;
-                    let mut cand_feats = Vec::with_capacity(n_s);
-                    for (s_idx, s) in samples.iter().enumerate() {
-                        cand_feats.push(compute_audio_features(
-                            &wavs[base + s_idx],
-                            renderer.sr,
-                            s.midi_pitch,
-                            Some(s.gate_sec as f64),
-                            eps[base + s_idx],
-                        ));
-                    }
-                    let loss = compute_patch_loss(ref_feats, &cand_feats, g, &dyns, brightness);
+                    let loss = compute_patch_loss(
+                        ref_feats,
+                        &all_feats[base..base + n_s],
+                        g,
+                        &dyns,
+                        brightness,
+                    );
                     (ck.clone(), loss)
                 };
-                if use_par {
+                Some(if use_par {
                     (0..uncached.len()).into_par_iter().map(score_one).collect()
                 } else {
                     (0..uncached.len()).map(score_one).collect()
-                }
-            })
+                })
+            } else {
+                try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decimation).map(|(wavs, eps)| {
+                    let score_one = |g_idx: usize| -> (GenomeCacheKey, f32) {
+                        let (ref ck, ref g) = uncached[g_idx];
+                        let base = g_idx * n_s;
+                        let mut cand_feats = Vec::with_capacity(n_s);
+                        for (s_idx, s) in samples.iter().enumerate() {
+                            cand_feats.push(compute_audio_features(
+                                &wavs[base + s_idx],
+                                renderer.sr,
+                                s.midi_pitch,
+                                Some(s.gate_sec as f64),
+                                eps[base + s_idx],
+                            ));
+                        }
+                        let loss = compute_patch_loss(ref_feats, &cand_feats, g, &dyns, brightness);
+                        (ck.clone(), loss)
+                    };
+                    if use_par {
+                        (0..uncached.len()).into_par_iter().map(score_one).collect()
+                    } else {
+                        (0..uncached.len()).map(score_one).collect()
+                    }
+                })
+            }
         } else {
             None
         };
@@ -2775,9 +2887,119 @@ pub fn eval_filter_grid_ex(
     {
         if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
             let os = if aa_decimation { 4usize } else { 1usize };
+            let use_stage2b = cuda.has_gpu_feature_extraction();
+
+            if use_stage2b && samples.len() > 1 {
+                let mut nf_buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for (s_idx, dc) in dry_cache.iter().enumerate() {
+                    nf_buckets.entry(dc.1.max(1)).or_default().push(s_idx);
+                }
+                let n_f = filters.len();
+                let mut per_sample_feats: Vec<Option<Vec<AudioFeatures>>> = vec![None; samples.len()];
+                let mut fg_ok = true;
+                for (nf, s_indices) in nf_buckets {
+                    let m_dry = s_indices.len();
+                    let mut local_dry_refs: Vec<&[f32]> = Vec::with_capacity(m_dry);
+                    let mut n_out_common = 0usize;
+                    for &s_idx in &s_indices {
+                        local_dry_refs.push(dry_cache[s_idx].0.as_slice());
+                        n_out_common = dry_cache[s_idx].0.len() / os;
+                    }
+                    let same_out_len = s_indices
+                        .iter()
+                        .all(|&s_idx| dry_cache[s_idx].0.len() / os == n_out_common);
+                    if !same_out_len || n_out_common == 0 {
+                        fg_ok = false;
+                        break;
+                    }
+
+                    let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = filters
+                        .iter()
+                        .map(|fspec| {
+                            if fspec.filt_enabled != 0 {
+                                let (cut, res, fmode) =
+                                    renderer.compute_filter_frames_raw(Some(fspec), nf);
+                                (cut, res, fmode, true)
+                            } else {
+                                (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
+                            }
+                        })
+                        .collect();
+
+                    let bucket_jobs = m_dry * n_f;
+                    let mut b_frames = Vec::with_capacity(bucket_jobs);
+                    let mut b_dry_idx = Vec::with_capacity(bucket_jobs);
+                    let mut b_ep = Vec::with_capacity(bucket_jobs);
+                    let mut b_trim = Vec::with_capacity(bucket_jobs);
+                    let mut b_pitches = Vec::with_capacity(bucket_jobs);
+                    let mut b_gates = Vec::with_capacity(bucket_jobs);
+
+                    for (local_d, &s_idx) in s_indices.iter().enumerate() {
+                        let (_, _, has_t0, env_peak, g) = dry_cache[s_idx];
+                        let voice_bit = 1u8 << (g.role_ch & 0x07);
+                        let s = &samples[s_idx];
+                        for f_idx in 0..n_f {
+                            let mut ff = filter_frame_cache[f_idx].clone();
+                            ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
+                            b_frames.push(ff);
+                            b_dry_idx.push(local_d as i32);
+                            b_ep.push(env_peak);
+                            b_trim.push(has_t0);
+                            b_pitches.push(s.midi_pitch);
+                            b_gates.push(Some(s.gate_sec as f64));
+                        }
+                    }
+
+                    match cuda.apply_multi_dry_filter_grid_features_batch_ex(
+                        &local_dry_refs,
+                        &b_dry_idx,
+                        &b_ep,
+                        &b_trim,
+                        &b_pitches,
+                        &b_gates,
+                        nf,
+                        renderer.samples_per_frame,
+                        &b_frames,
+                        n_out_common,
+                        renderer.sr,
+                        renderer.is_6581,
+                        aa_decimation,
+                        true,
+                    ) {
+                        Ok(feats) => {
+                            for (local_d, &s_idx) in s_indices.iter().enumerate() {
+                                let start = local_d * n_f;
+                                per_sample_feats[s_idx] = Some(feats[start..start + n_f].to_vec());
+                            }
+                        }
+                        Err(_) => {
+                            fg_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if fg_ok {
+                    if let Some(psf) = per_sample_feats.into_iter().collect::<Option<Vec<_>>>() {
+                        let score_filter = |f_idx: usize| -> f32 {
+                            let mut cand_feats = Vec::with_capacity(samples.len());
+                            for i in 0..samples.len() {
+                                cand_feats.push(psf[i][f_idx].clone());
+                            }
+                            compute_patch_loss(ref_feats, &cand_feats, dry_cache[0].4, &dyns, brightness)
+                        };
+                        return if use_par {
+                            (0..filters.len()).into_par_iter().map(score_filter).collect()
+                        } else {
+                            (0..filters.len()).map(score_filter).collect()
+                        };
+                    }
+                }
+            }
+
+            let mut per_sample_feats: Vec<Vec<AudioFeatures>> = Vec::with_capacity(samples.len());
             let mut per_sample_wavs: Vec<Vec<Vec<f32>>> = Vec::with_capacity(samples.len());
             let mut cuda_ok = true;
-            for (ref dry, n_frames, has_t0, _env_peak, g) in &dry_cache {
+            for (s_idx, (ref dry, n_frames, has_t0, env_peak, g)) in dry_cache.iter().enumerate() {
                 let voice_bit = 1u8 << (g.role_ch & 0x07);
                 let filter_frames: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = filters
                     .iter()
@@ -2799,6 +3021,31 @@ pub fn eval_filter_grid_ex(
                     })
                     .collect();
                 let n_out_samples = dry.len() / os;
+                if use_stage2b {
+                    match cuda.apply_filter_grid_features_batch_ex(
+                        dry,
+                        *n_frames,
+                        renderer.samples_per_frame,
+                        &filter_frames,
+                        n_out_samples,
+                        renderer.sr,
+                        samples[s_idx].midi_pitch,
+                        Some(samples[s_idx].gate_sec as f64),
+                        *env_peak,
+                        renderer.is_6581,
+                        aa_decimation,
+                        *has_t0,
+                        true,
+                    ) {
+                        Ok(feats) => {
+                            per_sample_feats.push(feats);
+                            continue;
+                        }
+                        Err(_) => {
+                            // Fall back cleanly to Stage 2a waveform D2H if feature bounds exceeded
+                        }
+                    }
+                }
                 match cuda.apply_filter_grid_batch_ex(
                     dry,
                     *n_frames,
@@ -2817,6 +3064,20 @@ pub fn eval_filter_grid_ex(
                         break;
                     }
                 }
+            }
+            if cuda_ok && per_sample_feats.len() == samples.len() {
+                let score_filter = |f_idx: usize| -> f32 {
+                    let mut cand_feats = Vec::with_capacity(samples.len());
+                    for i in 0..samples.len() {
+                        cand_feats.push(per_sample_feats[i][f_idx].clone());
+                    }
+                    compute_patch_loss(ref_feats, &cand_feats, dry_cache[0].4, &dyns, brightness)
+                };
+                return if use_par {
+                    (0..filters.len()).into_par_iter().map(score_filter).collect()
+                } else {
+                    (0..filters.len()).map(score_filter).collect()
+                };
             }
             if cuda_ok && per_sample_wavs.len() == samples.len() {
                 let score_filter = |f_idx: usize| -> f32 {
@@ -2893,7 +3154,7 @@ pub struct InstrumentVariantsResult {
     pub v3_loss: f32,
 }
 
-fn build_preferred_filter_grid() -> Vec<FilterSpec> {
+pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
     let mut grid = Vec::with_capacity(144);
     // 1. Static LP across cutoffs (starting low at 0x10, 0x18) and 4-bit resonances
     for &cut in &[0x10u8, 0x18, 0x24, 0x38, 0x50, 0x6C, 0x8C, 0xB4] {
@@ -3053,10 +3314,168 @@ fn eval_multi_genome_filter_grid_ex(
     let total_pairs = n_b.saturating_mul(n_f);
     let total_note_jobs = total_pairs.saturating_mul(n_s);
 
-    if total_note_jobs >= crate::cuda_backend::cuda_batch_threshold()
-        && crate::cuda_backend::global_cuda_engine().is_some()
-    {
-        let build_vf = |bg: &SidGenome| -> Vec<crate::sid_model::VoiceFrameSequence> {
+    if total_note_jobs >= crate::cuda_backend::cuda_batch_threshold() {
+        if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
+            if n_f >= 4 && cuda.has_gpu_feature_extraction() {
+                let dry_caches: Vec<(Vec<f32>, usize, bool, f32)> = if use_par {
+                    (0..(n_b * n_s))
+                        .into_par_iter()
+                        .map(|idx| {
+                            let b_idx = idx / n_s;
+                            let s_idx = idx % n_s;
+                            let s = &samples[s_idx];
+                            renderer.synthesize_prefilter_dry_ex(
+                                &filter_bases[b_idx],
+                                s.midi_pitch,
+                                s.gate_sec as f64,
+                                s.velocity_dyn as f64,
+                                1,
+                                true,
+                                aa_decim,
+                            )
+                        })
+                        .collect()
+                } else {
+                    (0..(n_b * n_s))
+                        .map(|idx| {
+                            let b_idx = idx / n_s;
+                            let s_idx = idx % n_s;
+                            let s = &samples[s_idx];
+                            renderer.synthesize_prefilter_dry_ex(
+                                &filter_bases[b_idx],
+                                s.midi_pitch,
+                                s.gate_sec as f64,
+                                s.velocity_dyn as f64,
+                                1,
+                                true,
+                                aa_decim,
+                            )
+                        })
+                        .collect()
+                };
+
+                let os = if aa_decim { 4usize } else { 1usize };
+                let mut nf_buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for (d_idx, dc) in dry_caches.iter().enumerate() {
+                    nf_buckets.entry(dc.1.max(1)).or_default().push(d_idx);
+                }
+
+                let mut all_feats: Vec<Option<AudioFeatures>> = vec![None; total_note_jobs];
+                let mut fg_ok = true;
+                for (nf, dry_indices_in_bucket) in nf_buckets {
+                    let m_dry = dry_indices_in_bucket.len();
+                    let mut local_dry_refs: Vec<&[f32]> = Vec::with_capacity(m_dry);
+                    let mut n_out_common = 0usize;
+                    for &d_idx in &dry_indices_in_bucket {
+                        local_dry_refs.push(dry_caches[d_idx].0.as_slice());
+                        n_out_common = dry_caches[d_idx].0.len() / os;
+                    }
+                    let same_out_len = dry_indices_in_bucket
+                        .iter()
+                        .all(|&d_idx| dry_caches[d_idx].0.len() / os == n_out_common);
+                    if !same_out_len || n_out_common == 0 {
+                        fg_ok = false;
+                        break;
+                    }
+
+                    let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = filters
+                        .iter()
+                        .map(|fs| {
+                            let is_filt = fs.filt_enabled != 0;
+                            if is_filt {
+                                let (cut, res, fmode) =
+                                    renderer.compute_filter_frames_raw(Some(fs), nf);
+                                (cut, res, fmode, true)
+                            } else {
+                                (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
+                            }
+                        })
+                        .collect();
+
+                    let bucket_jobs = m_dry * n_f;
+                    let mut b_frames = Vec::with_capacity(bucket_jobs);
+                    let mut b_dry_idx = Vec::with_capacity(bucket_jobs);
+                    let mut b_ep = Vec::with_capacity(bucket_jobs);
+                    let mut b_trim = Vec::with_capacity(bucket_jobs);
+                    let mut b_pitches = Vec::with_capacity(bucket_jobs);
+                    let mut b_gates = Vec::with_capacity(bucket_jobs);
+                    let mut b_job_orig = Vec::with_capacity(bucket_jobs);
+
+                    for (local_d, &d_idx) in dry_indices_in_bucket.iter().enumerate() {
+                        let b_idx = d_idx / n_s;
+                        let s_idx = d_idx % n_s;
+                        let voice_bit = 1u8 << (filter_bases[b_idx].role_ch & 0x07);
+                        let ep = dry_caches[d_idx].3;
+                        let ht0 = dry_caches[d_idx].2;
+                        let s = &samples[s_idx];
+
+                        for f_idx in 0..n_f {
+                            let orig_job_i = (b_idx * n_f + f_idx) * n_s + s_idx;
+                            let mut ff = filter_frame_cache[f_idx].clone();
+                            ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
+                            b_frames.push(ff);
+                            b_dry_idx.push(local_d as i32);
+                            b_ep.push(ep);
+                            b_trim.push(ht0);
+                            b_pitches.push(s.midi_pitch);
+                            b_gates.push(Some(s.gate_sec as f64));
+                            b_job_orig.push(orig_job_i);
+                        }
+                    }
+
+                    match cuda.apply_multi_dry_filter_grid_features_batch_ex(
+                        &local_dry_refs,
+                        &b_dry_idx,
+                        &b_ep,
+                        &b_trim,
+                        &b_pitches,
+                        &b_gates,
+                        nf,
+                        renderer.samples_per_frame,
+                        &b_frames,
+                        n_out_common,
+                        renderer.sr,
+                        renderer.is_6581,
+                        aa_decim,
+                        true,
+                    ) {
+                        Ok(feats) => {
+                            for (orig_i, feat) in b_job_orig.into_iter().zip(feats) {
+                                all_feats[orig_i] = Some(feat);
+                            }
+                        }
+                        Err(_) => {
+                            fg_ok = false;
+                            break;
+                        }
+                    }
+                }
+
+                if fg_ok {
+                    if let Some(feats_vec) = all_feats.into_iter().collect::<Option<Vec<_>>>() {
+                        let score_pair = |pair_idx: usize| -> (usize, usize, f32) {
+                            let b_idx = pair_idx / n_f;
+                            let f_idx = pair_idx % n_f;
+                            let base = pair_idx * n_s;
+                            let loss = compute_patch_loss(
+                                ref_feats,
+                                &feats_vec[base..base + n_s],
+                                &filter_bases[b_idx],
+                                &dyns,
+                                brightness,
+                            );
+                            (b_idx, f_idx, loss)
+                        };
+                        return if use_par {
+                            (0..total_pairs).into_par_iter().map(score_pair).collect()
+                        } else {
+                            (0..total_pairs).map(score_pair).collect()
+                        };
+                    }
+                }
+            }
+
+            let build_vf = |bg: &SidGenome| -> Vec<crate::sid_model::VoiceFrameSequence> {
             samples
                 .iter()
                 .map(|s| {
@@ -3131,6 +3550,40 @@ fn eval_multi_genome_filter_grid_ex(
             v
         };
 
+        let job_pitches: Vec<i32> = (0..total_note_jobs)
+            .map(|job_i| samples[job_i % n_s].midi_pitch)
+            .collect();
+        let job_gates: Vec<Option<f64>> = (0..total_note_jobs)
+            .map(|job_i| Some(samples[job_i % n_s].gate_sec as f64))
+            .collect();
+
+        if let Some(all_feats) = try_render_note_features_cuda(
+            &jobs_with_idx,
+            &job_pitches,
+            &job_gates,
+            renderer,
+            aa_decim,
+        ) {
+            let score_pair = |pair_idx: usize| -> (usize, usize, f32) {
+                let b_idx = pair_idx / n_f;
+                let f_idx = pair_idx % n_f;
+                let base = pair_idx * n_s;
+                let loss = compute_patch_loss(
+                    ref_feats,
+                    &all_feats[base..base + n_s],
+                    &filter_bases[b_idx],
+                    &dyns,
+                    brightness,
+                );
+                (b_idx, f_idx, loss)
+            };
+            return if use_par {
+                (0..total_pairs).into_par_iter().map(score_pair).collect()
+            } else {
+                (0..total_pairs).map(score_pair).collect()
+            };
+        }
+
         if let Some((wavs, eps)) = try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decim) {
             let score_pair = |pair_idx: usize| -> (usize, usize, f32) {
                 let b_idx = pair_idx / n_f;
@@ -3160,6 +3613,7 @@ fn eval_multi_genome_filter_grid_ex(
             } else {
                 (0..total_pairs).map(score_pair).collect()
             };
+        }
         }
     }
 

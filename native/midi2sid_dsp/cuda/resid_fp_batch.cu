@@ -1368,3 +1368,5 @@ extern "C" __global__ void resid_fp_transpose_f32(
         dst[(size_t)ty * (size_t)rows + (size_t)tx] = tile[threadIdx.x][threadIdx.y];
     }
 }
+
+#include "resid_fp_loss.cu"

@@ -4,14 +4,564 @@
 //! with zero external crate dependencies and clean CPU fallback (`try_init() -> None`) on
 //! non-Windows targets, systems without an NVIDIA driver, or GPUs older than SM 7.0.
 
+use crate::loss::AudioFeatures;
 use crate::resid_fp::{chip_tables, ChipTables};
-use crate::sid_model::PAL_FPS;
+use crate::sid_model::{
+    midi_pitch_to_hz, ERB_BAND_EDGES, PAL_FPS, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
+    SHORT_BAND_EDGES,
+};
 use once_cell::sync::Lazy;
 
 pub const RESID_FLAG_VOICE_FILTERED: u8 = 0x01;
 pub const RESID_FLAG_IS_6581: u8 = 0x02;
 pub const RESID_FLAG_TRIM_TEST_F0: u8 = 0x04;
 pub const RESID_FLAG_PEAK_NORM: u8 = 0x08;
+
+pub const RESID_FEAT_MAX_FRAMES: usize = 256;
+pub const RESID_FEAT_MAX_WIN_LEN: usize = 2048;
+pub const RESID_FEAT_MAX_BINS: usize = 1025;
+pub const RESID_FEAT_MAX_M_MAIN: usize = 4096;
+pub const RESID_FEAT_MAX_S_WIN: usize = 1536;
+pub const RESID_FEAT_MAX_M_SHORT: usize = 4096;
+pub const RESID_FEAT_MAX_V_WIN: usize = 1024;
+pub const RESID_FEAT_MAX_EFRAMES: usize = 192;
+pub const RESID_FEAT_MAX_SFRAMES: usize = 96;
+pub const RESID_FEAT_MAX_ATT_SLICE: usize = 64;
+pub const RESID_FEAT_SCRATCH_FLOATS: usize = 16384;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Float2Gpu {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct FeatureMasksGpu {
+    pub sr: u32,
+    pub hop: i32,
+    pub win_len: i32,
+    pub n_bins: i32,
+    pub m_main: i32,
+    pub s_win: i32,
+    pub s_hop: i32,
+    pub s_nbins: i32,
+    pub m_short: i32,
+    pub e_win: i32,
+    pub e_hop: i32,
+    pub v_win: i32,
+    pub v_fft_len: i32,
+    pub v_lo_b: i32,
+    pub v_hi_b: i32,
+    pub vib_valid: i32,
+    pub has_sub: i32,
+    pub has_inter: i32,
+    pub f0: f32,
+    pub dc_max_hz: f32,
+    pub harm_b0: [i32; 16],
+    pub harm_b1: [i32; 16],
+    pub harm_weights: [f32; 16],
+    pub erb_b0: [i32; 24],
+    pub erb_b1: [i32; 24],
+    pub s_band_b0: [i32; 9],
+    pub s_band_b1: [i32; 9],
+    pub erb_error_weights: [f32; 24],
+    pub short_weights: [f32; 9],
+    pub window: [f32; RESID_FEAT_MAX_WIN_LEN],
+    pub s_window: [f32; RESID_FEAT_MAX_S_WIN],
+    pub v_hann: [f32; RESID_FEAT_MAX_V_WIN],
+    pub main_chirp_w: [Float2Gpu; RESID_FEAT_MAX_WIN_LEN],
+    pub main_chirp_b_fft: [Float2Gpu; RESID_FEAT_MAX_M_MAIN],
+    pub short_chirp_w: [Float2Gpu; RESID_FEAT_MAX_S_WIN],
+    pub short_chirp_b_fft: [Float2Gpu; RESID_FEAT_MAX_M_SHORT],
+    pub freqs: [f32; RESID_FEAT_MAX_BINS],
+    pub sub_mask: [u8; RESID_FEAT_MAX_BINS],
+    pub interharm_mask: [u8; RESID_FEAT_MAX_BINS],
+    pub valid_f_mask: [u8; RESID_FEAT_MAX_BINS],
+    pub _pad: [u8; 1],
+}
+
+const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 120_484);
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct GpuAudioFeatures {
+    pub rms: [f32; RESID_FEAT_MAX_FRAMES],
+    pub onset_rms_fine: [f32; RESID_FEAT_MAX_EFRAMES],
+    pub onset_spec_fine: [f32; RESID_FEAT_MAX_SFRAMES * 9],
+    pub onset_flux_seq: [f32; RESID_FEAT_MAX_SFRAMES],
+    pub att_erb_seq: [f32; RESID_FEAT_MAX_ATT_SLICE * 24],
+    pub att_harm: [f32; 16],
+    pub early_harm: [f32; 16],
+    pub sust_harm_early: [f32; 16],
+    pub sust_harm_late: [f32; 16],
+    pub sust_harm_flicker: [f32; 16],
+    pub rel_harm: [f32; 16],
+    pub att_erb: [f32; 24],
+    pub sust_erb: [f32; 24],
+    pub sust_erb_early: [f32; 24],
+    pub sust_erb_late: [f32; 24],
+    pub rel_erb: [f32; 24],
+    pub early_decay_curve: [f32; 15],
+    pub chroma_vec: [f32; 12],
+    pub raw_rms: f32,
+    pub raw_peak: f32,
+    pub env_peak: f32,
+    pub onset_rise_ms: f32,
+    pub onset_post_flux_rms: f32,
+    pub onset_post_flux_peak: f32,
+    pub sust_early_rms: f32,
+    pub sust_late_rms: f32,
+    pub rel_rms: f32,
+    pub rel_late_rms: f32,
+    pub spec_roughness: f32,
+    pub amp_roughness: f32,
+    pub am_mod_fast: f32,
+    pub sust_vib_cents: f32,
+    pub max_win_vib_cents: f32,
+    pub late_vib_cents: f32,
+    pub fast_vib_cents: f32,
+    pub vib_rate_hz: f32,
+    pub p95_pitch_dev_cents: f32,
+    pub sub_rumble: f32,
+    pub interharm_ratio: f32,
+    pub att_centroid: f32,
+    pub early_centroid: f32,
+    pub sust_centroid: f32,
+    pub centroid_drop: f32,
+    pub max_interior_spike: f32,
+    pub max_interior_step: f32,
+    pub mean_interior_step: f32,
+    pub max_interior_spec_jump: f32,
+    pub max_interior_hf_erb_burst: f32,
+    pub max_interior_full_erb_burst: f32,
+    pub max_interior_hf_burst: f32,
+    pub max_interior_sample_click: f32,
+    pub max_interior_dc_thump: f32,
+    pub tonal_pitch_st: f32,
+    pub tonal_strength: f32,
+    pub rise_frame: i32,
+    pub n_sframes: i32,
+    pub att_slice_len: i32,
+    pub early_decay_len: i32,
+    pub gate_frames: i32,
+    pub n_frames: i32,
+    pub n_eframes: i32,
+    pub _pad: i32,
+}
+
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_924);
+
+impl Default for GpuAudioFeatures {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+impl GpuAudioFeatures {
+    pub fn to_audio_features(&self) -> AudioFeatures {
+        let nf = (self.n_frames as usize).clamp(1, RESID_FEAT_MAX_FRAMES);
+        let rms = self.rms[..nf].to_vec();
+        let rms_db = rms
+            .iter()
+            .map(|&r| (((20.0 * r.max(1e-4).log10()).clamp(-42.0, 3.0)) + 42.0) / 45.0)
+            .collect();
+        let ne = (self.n_eframes as usize).min(RESID_FEAT_MAX_EFRAMES);
+        let ns = (self.n_sframes as usize).min(RESID_FEAT_MAX_SFRAMES);
+        let att_sl = (self.att_slice_len as usize).min(RESID_FEAT_MAX_ATT_SLICE);
+        let ed_len = (self.early_decay_len as usize).min(15);
+        let mut early_decay_curve = [0.0f32; 15];
+        early_decay_curve[..ed_len].copy_from_slice(&self.early_decay_curve[..ed_len]);
+
+        AudioFeatures {
+            rms,
+            rms_db,
+            raw_rms: self.raw_rms,
+            raw_peak: self.raw_peak,
+            env_peak: self.env_peak,
+            rise_frame: self.rise_frame.max(0) as usize,
+            onset_rms_fine: self.onset_rms_fine[..ne].to_vec(),
+            onset_rise_ms: self.onset_rise_ms,
+            onset_spec_fine: self.onset_spec_fine[..ns * 9].to_vec(),
+            n_sframes: ns,
+            onset_flux_seq: self.onset_flux_seq[..ns.saturating_sub(1)].to_vec(),
+            onset_post_flux_rms: self.onset_post_flux_rms,
+            onset_post_flux_peak: self.onset_post_flux_peak,
+            sust_early_rms: self.sust_early_rms,
+            sust_late_rms: self.sust_late_rms,
+            rel_rms: self.rel_rms,
+            rel_late_rms: self.rel_late_rms,
+            att_erb_seq: self.att_erb_seq[..att_sl * 24].to_vec(),
+            att_slice_len: att_sl,
+            att_harm: self.att_harm,
+            early_harm: self.early_harm,
+            sust_harm_early: self.sust_harm_early,
+            sust_harm_late: self.sust_harm_late,
+            sust_harm_flicker: self.sust_harm_flicker,
+            rel_harm: self.rel_harm,
+            att_erb: self.att_erb,
+            sust_erb: self.sust_erb,
+            sust_erb_early: self.sust_erb_early,
+            sust_erb_late: self.sust_erb_late,
+            rel_erb: self.rel_erb,
+            spec_roughness: self.spec_roughness,
+            amp_roughness: self.amp_roughness,
+            am_mod_fast: self.am_mod_fast,
+            sust_vib_cents: self.sust_vib_cents,
+            max_win_vib_cents: self.max_win_vib_cents,
+            late_vib_cents: self.late_vib_cents,
+            fast_vib_cents: self.fast_vib_cents,
+            vib_rate_hz: self.vib_rate_hz,
+            p95_pitch_dev_cents: self.p95_pitch_dev_cents,
+            sub_rumble: self.sub_rumble,
+            interharm_ratio: self.interharm_ratio,
+            att_centroid: self.att_centroid,
+            early_centroid: self.early_centroid,
+            sust_centroid: self.sust_centroid,
+            centroid_drop: self.centroid_drop,
+            early_decay_curve,
+            early_decay_len: ed_len,
+            max_interior_spike: self.max_interior_spike,
+            max_interior_step: self.max_interior_step,
+            mean_interior_step: self.mean_interior_step,
+            max_interior_spec_jump: self.max_interior_spec_jump,
+            max_interior_hf_erb_burst: self.max_interior_hf_erb_burst,
+            max_interior_full_erb_burst: self.max_interior_full_erb_burst,
+            max_interior_hf_burst: self.max_interior_hf_burst,
+            max_interior_sample_click: self.max_interior_sample_click,
+            max_interior_dc_thump: self.max_interior_dc_thump,
+            chroma_vec: self.chroma_vec,
+            tonal_pitch_st: self.tonal_pitch_st,
+            tonal_strength: self.tonal_strength,
+            gate_frames: self.gate_frames.max(0) as usize,
+            n_frames: nf,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn next_5_smooth_even_host(n: usize) -> usize {
+    let mut val = n.max(2);
+    if val % 2 == 1 {
+        val += 1;
+    }
+    loop {
+        let mut x = val;
+        for &p in &[2usize, 3, 5] {
+            while x % p == 0 {
+                x /= p;
+            }
+        }
+        if x == 1 {
+            return val;
+        }
+        val += 2;
+    }
+}
+
+#[cfg(windows)]
+fn fill_hanning_window(dst: &mut [f32], n: usize) {
+    if n <= 1 {
+        if n == 1 {
+            dst[0] = 1.0;
+        }
+        return;
+    }
+    let denom = (n - 1) as f32;
+    for i in 0..n {
+        dst[i] = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * (i as f32) / denom).cos();
+    }
+}
+
+#[cfg(windows)]
+fn host_fft_radix2(buf: &mut [Float2Gpu]) {
+    let m = buf.len();
+    debug_assert!(m.is_power_of_two());
+    let mut j = 0usize;
+    for i in 1..m {
+        let mut bit = m >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            buf.swap(i, j);
+        }
+    }
+    let mut half = 1usize;
+    while half < m {
+        let step = half << 1;
+        let angle_base = -2.0 * std::f64::consts::PI / (step as f64);
+        for grp in (0..m).step_by(step) {
+            for k in 0..half {
+                let ang = angle_base * (k as f64);
+                let wr = ang.cos() as f32;
+                let wi = ang.sin() as f32;
+                let u = buf[grp + k];
+                let t = buf[grp + k + half];
+                let vr = t.x * wr - t.y * wi;
+                let vi = t.x * wi + t.y * wr;
+                buf[grp + k] = Float2Gpu {
+                    x: u.x + vr,
+                    y: u.y + vi,
+                };
+                buf[grp + k + half] = Float2Gpu {
+                    x: u.x - vr,
+                    y: u.y - vi,
+                };
+            }
+        }
+        half = step;
+    }
+}
+
+#[cfg(windows)]
+fn build_bluestein_tables(n: usize, m: usize, chirp_w: &mut [Float2Gpu], b_fft: &mut [Float2Gpu]) {
+    for k in 0..m {
+        b_fft[k] = Float2Gpu { x: 0.0, y: 0.0 };
+    }
+    for i in 0..n {
+        let ii = (i as f64) * (i as f64);
+        let ang = -std::f64::consts::PI * ii / (n as f64);
+        let cw = Float2Gpu {
+            x: ang.cos() as f32,
+            y: ang.sin() as f32,
+        };
+        chirp_w[i] = cw;
+        let conj_cw = Float2Gpu {
+            x: cw.x,
+            y: -cw.y,
+        };
+        b_fft[i] = conj_cw;
+        if i > 0 {
+            b_fft[m - i] = conj_cw;
+        }
+    }
+    host_fft_radix2(&mut b_fft[..m]);
+}
+
+#[cfg(windows)]
+fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksGpu>, String> {
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let win_len = hop * 2;
+    let n_bins = win_len / 2 + 1;
+    let m_main = (2 * win_len - 1).next_power_of_two();
+    if win_len > RESID_FEAT_MAX_WIN_LEN || m_main > RESID_FEAT_MAX_M_MAIN || n_bins > RESID_FEAT_MAX_BINS {
+        return Err(format!(
+            "Sample rate {sr} exceeds CUDA feature extraction win_len={win_len} / m_main={m_main}"
+        ));
+    }
+
+    let sr_scale = (sr as f64 / 22050.0).max(0.25);
+    let s_min = (128.0 * sr_scale).round() as usize;
+    let s_max = next_5_smooth_even_host((640.0 * sr_scale).round() as usize);
+    let f0 = midi_pitch_to_hz(midi_pitch);
+    let s_win_raw = ((2.5 * sr as f64 / f0.max(65.0)).round() as usize).max(s_min);
+    let s_win = next_5_smooth_even_host(s_win_raw).min(s_max);
+    let s_hop = ((64.0 * sr_scale).round() as usize).max(16);
+    let s_nbins = s_win / 2 + 1;
+    let m_short = (2 * s_win - 1).next_power_of_two();
+    if s_win > RESID_FEAT_MAX_S_WIN || m_short > RESID_FEAT_MAX_M_SHORT {
+        return Err(format!(
+            "Short window s_win={s_win} / m_short={m_short} exceeds CUDA limits"
+        ));
+    }
+
+    let e_min = (64.0 * sr_scale).round() as usize;
+    let e_max = (320.0 * sr_scale).round() as usize;
+    let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(e_min, e_max);
+    let e_hop = ((32.0 * sr_scale).round() as usize).max(8);
+
+    let v_win = hop;
+    if v_win > RESID_FEAT_MAX_V_WIN {
+        return Err(format!("Vibrato window v_win={v_win} exceeds CUDA limit"));
+    }
+    let v_fft_len = next_5_smooth_even_host((v_win * 4).max(1024));
+    let df_v = sr as f64 / v_fft_len as f64;
+    let mut v_target_h = 1usize;
+    for h_cand in 1..=4 {
+        let fh = (h_cand as f64) * f0;
+        if (320.0..=3600.0).contains(&fh) {
+            v_target_h = h_cand;
+            break;
+        }
+    }
+    let v_center_hz = (v_target_h as f64) * f0;
+    let n_vbins = v_fft_len / 2 + 1;
+    let v_lo_b = (((v_center_hz * 0.86) / df_v).floor() as usize).max(1);
+    let v_hi_b = (((v_center_hz * 1.15) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+
+    let df = sr as f64 / win_len as f64;
+    let mut masks: Box<FeatureMasksGpu> = unsafe { Box::new(std::mem::zeroed()) };
+    masks.sr = sr;
+    masks.hop = hop as i32;
+    masks.win_len = win_len as i32;
+    masks.n_bins = n_bins as i32;
+    masks.m_main = m_main as i32;
+    masks.s_win = s_win as i32;
+    masks.s_hop = s_hop as i32;
+    masks.s_nbins = s_nbins as i32;
+    masks.m_short = m_short as i32;
+    masks.e_win = e_win as i32;
+    masks.e_hop = e_hop as i32;
+    masks.v_win = v_win as i32;
+    masks.v_fft_len = v_fft_len as i32;
+    masks.v_lo_b = v_lo_b as i32;
+    masks.v_hi_b = v_hi_b as i32;
+
+    // vib_valid matches loss.rs:216-233 (masks.vib_hi_bin > masks.vib_lo_bin + 1)
+    let vib_valid = if f0 >= 55.0 {
+        let mut vib_h = 1usize;
+        for &h_cand in &[3usize, 2, 4, 5, 6, 7, 8, 1] {
+            let fh = (h_cand as f64) * f0;
+            if (350.0..=4500.0).contains(&fh) {
+                vib_h = h_cand;
+                break;
+            }
+        }
+        let vib_f_target = (vib_h as f64) * f0;
+        let half_bw = (vib_f_target * 0.055).min(f0 * 0.42);
+        let lo = (((vib_f_target - half_bw) * (win_len as f64) / (sr as f64)).floor() as usize).max(1);
+        let hi = (((vib_f_target + half_bw) * (win_len as f64) / (sr as f64)).ceil() as usize)
+            .min(n_bins.saturating_sub(2));
+        hi > lo + 1
+    } else {
+        false
+    };
+    masks.vib_valid = if vib_valid { 1 } else { 0 };
+    masks.f0 = f0 as f32;
+    let df_hz_sp = sr as f32 / win_len as f32;
+    masks.dc_max_hz = (0.65 * (f0 as f32)).min(160.0).max(df_hz_sp * 1.5);
+
+    for b in 0..n_bins {
+        masks.freqs[b] = (b as f64 * df) as f32;
+    }
+
+    let mut in_harmonic_bins = vec![false; n_bins];
+    let max_h_nyq = ((sr as f64 * 0.46) / f0.max(20.0)).floor() as usize;
+    let max_h = max_h_nyq.min(64);
+    let bw_floor = (f0 * 0.42).min((1.5 * df).max(38.0));
+    for i in 0..16 {
+        masks.harm_b0[i] = -1;
+        masks.harm_b1[i] = -1;
+    }
+    for h in 1..=max_h {
+        let fh = (h as f64) * f0;
+        let bw = bw_floor.max(fh * 0.045);
+        let lo = fh - bw;
+        let hi = fh + bw;
+        let mut first = None;
+        let mut last = 0usize;
+        for b in 0..n_bins {
+            let f64_fr = masks.freqs[b] as f64;
+            if f64_fr >= lo && f64_fr <= hi {
+                in_harmonic_bins[b] = true;
+                if first.is_none() {
+                    first = Some(b);
+                }
+                last = b;
+            }
+        }
+        if h <= 16 {
+            if let Some(fb) = first {
+                masks.harm_b0[h - 1] = fb as i32;
+                masks.harm_b1[h - 1] = last as i32;
+            }
+        }
+    }
+
+    let mut sum_hw = 0.0f32;
+    for i in 0..16 {
+        let w = 1.0 / ((i + 1) as f32).sqrt();
+        masks.harm_weights[i] = w;
+        sum_hw += w;
+    }
+    let mean_hw = sum_hw / 16.0;
+    for i in 0..16 {
+        masks.harm_weights[i] /= mean_hw;
+    }
+
+    for b_i in 0..24 {
+        let f_lo = ERB_BAND_EDGES[b_i];
+        let f_hi = ERB_BAND_EDGES[b_i + 1];
+        let mut start = n_bins;
+        let mut end = 0usize;
+        for b in 0..n_bins {
+            let fr = masks.freqs[b] as f64;
+            if fr >= f_lo && fr < f_hi {
+                if b < start {
+                    start = b;
+                }
+                end = b + 1;
+            }
+        }
+        if start < end {
+            masks.erb_b0[b_i] = start as i32;
+            masks.erb_b1[b_i] = end as i32;
+        }
+    }
+
+    let s_df = sr as f64 / s_win as f64;
+    for b_i in 0..9 {
+        let f_lo = SHORT_BAND_EDGES[b_i];
+        let f_hi = SHORT_BAND_EDGES[b_i + 1];
+        let mut start = s_nbins;
+        let mut end = 0usize;
+        for b in 0..s_nbins {
+            let fr = (b as f64) * s_df;
+            if fr >= f_lo && fr < f_hi {
+                if b < start {
+                    start = b;
+                }
+                end = b + 1;
+            }
+        }
+        if start < end {
+            masks.s_band_b0[b_i] = start as i32;
+            masks.s_band_b1[b_i] = end as i32;
+        }
+    }
+
+    let sum_e: f32 = RAW_ERB_EAR_WEIGHTS.iter().sum();
+    for i in 0..24 {
+        masks.erb_error_weights[i] = RAW_ERB_EAR_WEIGHTS[i] / sum_e;
+    }
+    let sum_s: f32 = RAW_SHORT_BAND_WEIGHTS.iter().sum();
+    for i in 0..9 {
+        masks.short_weights[i] = RAW_SHORT_BAND_WEIGHTS[i] / sum_s;
+    }
+
+    let mut has_sub = false;
+    let mut has_inter = false;
+    let hi_f_cap = ((sr as f64) * 0.45).min(22050.0 * 0.45);
+    let lo_inter = (f0 * 0.72).max(220.0);
+    for b in 0..n_bins {
+        let fr = masks.freqs[b] as f64;
+        if f0 >= 140.0 && fr >= 25.0 && fr < f0 * 0.65 {
+            masks.sub_mask[b] = 1;
+            has_sub = true;
+        }
+        if f0 >= 3.5 * df && fr >= lo_inter && fr <= hi_f_cap && !in_harmonic_bins[b] {
+            masks.interharm_mask[b] = 1;
+            has_inter = true;
+        }
+        if fr >= f0 * 0.75 && fr <= hi_f_cap {
+            masks.valid_f_mask[b] = 1;
+        }
+    }
+    masks.has_sub = if has_sub { 1 } else { 0 };
+    masks.has_inter = if has_inter { 1 } else { 0 };
+
+    fill_hanning_window(&mut masks.window, win_len);
+    fill_hanning_window(&mut masks.s_window, s_win);
+    fill_hanning_window(&mut masks.v_hann, v_win);
+    build_bluestein_tables(win_len, m_main, &mut masks.main_chirp_w, &mut masks.main_chirp_b_fft);
+    build_bluestein_tables(s_win, m_short, &mut masks.short_chirp_w, &mut masks.short_chirp_b_fft);
+
+    Ok(masks)
+}
 
 /// Byte-for-byte mirror of `struct ChipTablesGpu` in `cuda/resid_fp_types.h`.
 #[repr(C)]
@@ -84,7 +634,7 @@ pub fn default_samples_per_frame(sample_rate: u32) -> usize {
 #[cfg(windows)]
 #[inline]
 fn optimal_fused_block_dim(batch_size: usize) -> u32 {
-    if batch_size < 2048 {
+    if batch_size < 1536 {
         1
     } else {
         32
@@ -383,6 +933,9 @@ mod win_backend {
         dry_pad: Vec<f32>,
         out_flat: Vec<f32>,
         ep: Vec<f32>,
+        mask_indices: Vec<i32>,
+        gate_sec: Vec<f32>,
+        out_feats: Vec<GpuAudioFeatures>,
     }
 
     struct DeviceScratch {
@@ -400,6 +953,12 @@ mod win_backend {
         dry: GpuBuffer,
         out: GpuBuffer,
         ep: GpuBuffer,
+        masks: GpuBuffer,
+        mask_indices: GpuBuffer,
+        dry_indices: GpuBuffer,
+        gate_sec: GpuBuffer,
+        feat_scratch: GpuBuffer,
+        out_feats: GpuBuffer,
     }
 
     impl DeviceScratch {
@@ -419,6 +978,12 @@ mod win_backend {
                 dry: GpuBuffer::empty(),
                 out: GpuBuffer::empty(),
                 ep: GpuBuffer::empty(),
+                masks: GpuBuffer::empty(),
+                mask_indices: GpuBuffer::empty(),
+                dry_indices: GpuBuffer::empty(),
+                gate_sec: GpuBuffer::empty(),
+                feat_scratch: GpuBuffer::empty(),
+                out_feats: GpuBuffer::empty(),
             }
         }
 
@@ -437,6 +1002,12 @@ mod win_backend {
             self.dry.free(api);
             self.out.free(api);
             self.ep.free(api);
+            self.masks.free(api);
+            self.mask_indices.free(api);
+            self.dry_indices.free(api);
+            self.gate_sec.free(api);
+            self.feat_scratch.free(api);
+            self.out_feats.free(api);
         }
     }
 
@@ -453,8 +1024,12 @@ mod win_backend {
         fn_apply_filter_8580: CUfunction,
         #[allow(dead_code)]
         fn_transpose_f32: Option<CUfunction>,
+        fn_extract_features: Option<CUfunction>,
         d_tables_8580: CUdeviceptr,
         d_tables_6581: CUdeviceptr,
+        mask_map: std::collections::HashMap<(u32, i32), usize>,
+        h_masks: Vec<FeatureMasksGpu>,
+        d_masks_uploaded_len: usize,
         dev_scratch: DeviceScratch,
         host_scratch: HostScratch,
     }
@@ -614,6 +1189,670 @@ mod win_backend {
         }
     }
 
+    impl CudaEngineInner {
+        fn ensure_mask_index(&mut self, sr: u32, midi_pitch: i32) -> Result<usize, String> {
+            let key = (sr, midi_pitch);
+            if let Some(&idx) = self.mask_map.get(&key) {
+                return Ok(idx);
+            }
+            let boxed = build_feature_masks_gpu(sr, midi_pitch)?;
+            let idx = self.h_masks.len();
+            self.h_masks.push(*boxed);
+            self.mask_map.insert(key, idx);
+            Ok(idx)
+        }
+
+        fn upload_masks_if_needed(&mut self) -> Result<CUdeviceptr, String> {
+            let bytes = self.h_masks.len() * std::mem::size_of::<FeatureMasksGpu>();
+            let d_masks = self.dev_scratch.masks.ensure(&self.api, bytes)?;
+            if self.d_masks_uploaded_len != self.h_masks.len() && !self.h_masks.is_empty() {
+                unsafe {
+                    self.api.check(
+                        "cuMemcpyHtoD_v2(masks)",
+                        (self.api.cu_memcpy_htod)(
+                            d_masks,
+                            self.h_masks.as_ptr() as *const c_void,
+                            bytes,
+                        ),
+                    )?;
+                }
+                self.d_masks_uploaded_len = self.h_masks.len();
+            }
+            Ok(d_masks)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn run_fused_to_device(
+            &mut self,
+            jobs: &[GpuNoteJob],
+            n_frames: usize,
+            samples_per_frame: usize,
+            n_out_samples: usize,
+            sample_rate: u32,
+            is_6581: bool,
+            aa_decimation: bool,
+            peak_norm: bool,
+        ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
+            let batch_size = jobs.len();
+            let max_frames = n_frames.max(1);
+            let spf = samples_per_frame.max(1);
+            let sr = sample_rate.max(8000);
+
+            unsafe {
+                self.api
+                    .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
+            }
+
+            let total_frames = batch_size
+                .checked_mul(max_frames)
+                .ok_or_else(|| "CUDA batch frame count overflow".to_string())?;
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
+
+            {
+                let hs = &mut self.host_scratch;
+                hs.ctrl.resize(total_frames, 0);
+                hs.freq.resize(total_frames, 0);
+                hs.pw.resize(total_frames, 0x0800);
+                hs.ad.resize(total_frames, 0);
+                hs.sr.resize(total_frames, 0);
+                hs.cut.resize(total_frames, 0xFF);
+                hs.res.resize(total_frames, 0);
+                hs.fmode.resize(total_frames, 0x90);
+                hs.flags.resize(batch_size, 0);
+                hs.rm.resize(batch_size, 1.0);
+                hs.n_frames.resize(batch_size, max_frames as i32);
+
+                for (i, job) in jobs.iter().enumerate() {
+                    let base = i * max_frames;
+                    let end = base + max_frames;
+                    pack_slice_padded(&mut hs.ctrl[base..end], &job.frame_ctrl, 0);
+                    pack_slice_padded(&mut hs.freq[base..end], &job.frame_freq, 0);
+                    pack_slice_padded(&mut hs.pw[base..end], &job.frame_pw, 0x0800);
+                    pack_slice_padded(&mut hs.ad[base..end], &job.frame_ad, 0);
+                    pack_slice_padded(&mut hs.sr[base..end], &job.frame_sr, 0);
+                    pack_slice_padded(&mut hs.cut[base..end], &job.frame_cut, 0xFF);
+                    pack_slice_padded(&mut hs.res[base..end], &job.frame_res, 0);
+                    pack_slice_padded(&mut hs.fmode[base..end], &job.frame_fmode, 0x90);
+
+                    let mut fl = 0u8;
+                    if job.voice_is_filtered {
+                        fl |= RESID_FLAG_VOICE_FILTERED;
+                    }
+                    if is_6581 {
+                        fl |= RESID_FLAG_IS_6581;
+                    }
+                    if job.trim_test_f0 {
+                        fl |= RESID_FLAG_TRIM_TEST_F0;
+                    }
+                    if peak_norm {
+                        fl |= RESID_FLAG_PEAK_NORM;
+                    }
+                    hs.flags[i] = fl;
+                    hs.rm[i] = job.ring_mod_ratio;
+
+                    let job_nf = job
+                        .frame_ctrl
+                        .len()
+                        .min(job.frame_freq.len())
+                        .min(job.frame_pw.len())
+                        .min(job.frame_ad.len())
+                        .min(job.frame_sr.len())
+                        .clamp(1, max_frames);
+                    hs.n_frames[i] = job_nf as i32;
+                }
+            }
+
+            let d_ctrl = self.dev_scratch.ctrl.ensure(&self.api, total_frames)?;
+            let d_freq = self
+                .dev_scratch
+                .freq
+                .ensure(&self.api, total_frames * std::mem::size_of::<u16>())?;
+            let d_pw = self
+                .dev_scratch
+                .pw
+                .ensure(&self.api, total_frames * std::mem::size_of::<u16>())?;
+            let d_ad = self.dev_scratch.ad.ensure(&self.api, total_frames)?;
+            let d_sr = self.dev_scratch.sr.ensure(&self.api, total_frames)?;
+            let d_cut = self.dev_scratch.cut.ensure(&self.api, total_frames)?;
+            let d_res = self.dev_scratch.res.ensure(&self.api, total_frames)?;
+            let d_fmode = self.dev_scratch.fmode.ensure(&self.api, total_frames)?;
+            let d_flags = self.dev_scratch.flags.ensure(&self.api, batch_size)?;
+            let d_rm = self
+                .dev_scratch
+                .rm
+                .ensure(&self.api, batch_size * std::mem::size_of::<f32>())?;
+            let d_n_frames = self
+                .dev_scratch
+                .n_frames
+                .ensure(&self.api, batch_size * std::mem::size_of::<i32>())?;
+            let d_out = self
+                .dev_scratch
+                .out
+                .ensure(&self.api, total_out * std::mem::size_of::<f32>())?;
+            let d_ep = self
+                .dev_scratch
+                .ep
+                .ensure(&self.api, batch_size * std::mem::size_of::<f32>())?;
+
+            unsafe {
+                let api = &self.api;
+                let hs = &self.host_scratch;
+                api.check(
+                    "cuMemcpyHtoD_v2(ctrl)",
+                    (api.cu_memcpy_htod)(d_ctrl, hs.ctrl.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(freq)",
+                    (api.cu_memcpy_htod)(
+                        d_freq,
+                        hs.freq.as_ptr() as *const c_void,
+                        total_frames * std::mem::size_of::<u16>(),
+                    ),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(pw)",
+                    (api.cu_memcpy_htod)(
+                        d_pw,
+                        hs.pw.as_ptr() as *const c_void,
+                        total_frames * std::mem::size_of::<u16>(),
+                    ),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(ad)",
+                    (api.cu_memcpy_htod)(d_ad, hs.ad.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(sr)",
+                    (api.cu_memcpy_htod)(d_sr, hs.sr.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(cut)",
+                    (api.cu_memcpy_htod)(d_cut, hs.cut.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(res)",
+                    (api.cu_memcpy_htod)(d_res, hs.res.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(fmode)",
+                    (api.cu_memcpy_htod)(d_fmode, hs.fmode.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(flags)",
+                    (api.cu_memcpy_htod)(d_flags, hs.flags.as_ptr() as *const c_void, batch_size),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(rm)",
+                    (api.cu_memcpy_htod)(
+                        d_rm,
+                        hs.rm.as_ptr() as *const c_void,
+                        batch_size * std::mem::size_of::<f32>(),
+                    ),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(n_frames)",
+                    (api.cu_memcpy_htod)(
+                        d_n_frames,
+                        hs.n_frames.as_ptr() as *const c_void,
+                        batch_size * std::mem::size_of::<i32>(),
+                    ),
+                )?;
+
+                let kernel_fn = if aa_decimation {
+                    if is_6581 {
+                        self.fn_fused_6581_aa
+                    } else {
+                        self.fn_fused_8580_aa
+                    }
+                } else {
+                    self.fn_fused_batch
+                };
+
+                let mut arg_t8580 = self.d_tables_8580;
+                let mut arg_t6581 = self.d_tables_6581;
+                let mut arg_ctrl = d_ctrl;
+                let mut arg_freq = d_freq;
+                let mut arg_pw = d_pw;
+                let mut arg_ad = d_ad;
+                let mut arg_sr = d_sr;
+                let mut arg_cut = d_cut;
+                let mut arg_res = d_res;
+                let mut arg_fmode = d_fmode;
+                let mut arg_flags = d_flags;
+                let mut arg_rm = d_rm;
+                let mut arg_n_frames = d_n_frames;
+                let mut arg_out = d_out;
+                let mut arg_ep = d_ep;
+                let mut arg_batch = batch_size as i32;
+                let mut arg_max_frames = max_frames as i32;
+                let mut arg_spf = spf as i32;
+                let mut arg_n_out = n_out_samples as i32;
+                let mut arg_sr_hz = sr;
+                let mut arg_aa = if aa_decimation { 1i32 } else { 0i32 };
+                let mut arg_out_note_stride = n_out_samples as i32;
+                let mut arg_out_sample_stride = 1i32;
+
+                let mut params: [*mut c_void; 23] = [
+                    (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_ctrl) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_freq) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_pw) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_ad) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_sr) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_cut) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_rm) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_n_frames) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_batch) as *mut i32 as *mut c_void,
+                    (&mut arg_max_frames) as *mut i32 as *mut c_void,
+                    (&mut arg_spf) as *mut i32 as *mut c_void,
+                    (&mut arg_n_out) as *mut i32 as *mut c_void,
+                    (&mut arg_sr_hz) as *mut u32 as *mut c_void,
+                    (&mut arg_aa) as *mut i32 as *mut c_void,
+                    (&mut arg_out_note_stride) as *mut i32 as *mut c_void,
+                    (&mut arg_out_sample_stride) as *mut i32 as *mut c_void,
+                ];
+
+                let block_dim = optimal_fused_block_dim(batch_size);
+                let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+
+                api.check(
+                    "cuLaunchKernel(resid_fp_render_fused)",
+                    (api.cu_launch_kernel)(
+                        kernel_fn,
+                        grid_dim,
+                        1,
+                        1,
+                        block_dim,
+                        1,
+                        1,
+                        0,
+                        std::ptr::null_mut(),
+                        params.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                    ),
+                )?;
+            }
+            Ok((d_out, d_ep))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn run_filter_grid_to_device(
+            &mut self,
+            dry_wavs: &[&[f32]],
+            dry_indices: Option<&[i32]>,
+            trim_f0_per_job: Option<&[bool]>,
+            n_frames: usize,
+            samples_per_frame: usize,
+            filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+            n_out_samples: usize,
+            sample_rate: u32,
+            is_6581: bool,
+            aa_decimation: bool,
+            trim_test_f0_default: bool,
+            peak_norm: bool,
+        ) -> Result<CUdeviceptr, String> {
+            let batch_size = filter_frames.len();
+            let n_dry_bufs = dry_wavs.len().max(1);
+            let max_frames = n_frames.max(1);
+            let spf = samples_per_frame.max(1);
+            let sr = sample_rate.max(8000);
+            let os = if aa_decimation { 4usize } else { 1usize };
+            let expected_dry = n_out_samples
+                .checked_mul(os)
+                .ok_or_else(|| "CUDA dry sample count overflow".to_string())?;
+
+            unsafe {
+                self.api
+                    .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
+            }
+
+            let total_frames = batch_size
+                .checked_mul(max_frames)
+                .ok_or_else(|| "CUDA filter grid frame count overflow".to_string())?;
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA filter grid output count overflow".to_string())?;
+            let total_dry = n_dry_bufs
+                .checked_mul(expected_dry)
+                .ok_or_else(|| "CUDA dry buffer total count overflow".to_string())?;
+
+            {
+                let hs = &mut self.host_scratch;
+                hs.cut.resize(total_frames, 0xFF);
+                hs.res.resize(total_frames, 0);
+                hs.fmode.resize(total_frames, 0x90);
+                hs.flags.resize(batch_size, 0);
+
+                for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
+                    let base = i * max_frames;
+                    let end = base + max_frames;
+                    pack_slice_padded(&mut hs.cut[base..end], cut, 0xFF);
+                    pack_slice_padded(&mut hs.res[base..end], res, 0);
+                    pack_slice_padded(&mut hs.fmode[base..end], fmode, 0x90);
+
+                    let trim_f0 = trim_f0_per_job
+                        .and_then(|s| s.get(i).copied())
+                        .unwrap_or(trim_test_f0_default);
+                    let mut fl = 0u8;
+                    if *voice_filtered {
+                        fl |= RESID_FLAG_VOICE_FILTERED;
+                    }
+                    if is_6581 {
+                        fl |= RESID_FLAG_IS_6581;
+                    }
+                    if trim_f0 {
+                        fl |= RESID_FLAG_TRIM_TEST_F0;
+                    }
+                    if peak_norm {
+                        fl |= RESID_FLAG_PEAK_NORM;
+                    }
+                    hs.flags[i] = fl;
+                }
+            }
+
+            let d_dry = self
+                .dev_scratch
+                .dry
+                .ensure(&self.api, total_dry * std::mem::size_of::<f32>())?;
+            let d_dry_indices = if dry_indices.is_some() {
+                self.dev_scratch
+                    .dry_indices
+                    .ensure(&self.api, batch_size * std::mem::size_of::<i32>())?
+            } else {
+                0
+            };
+            let d_cut = self.dev_scratch.cut.ensure(&self.api, total_frames)?;
+            let d_res = self.dev_scratch.res.ensure(&self.api, total_frames)?;
+            let d_fmode = self.dev_scratch.fmode.ensure(&self.api, total_frames)?;
+            let d_flags = self.dev_scratch.flags.ensure(&self.api, batch_size)?;
+            let d_out = self
+                .dev_scratch
+                .out
+                .ensure(&self.api, total_out * std::mem::size_of::<f32>())?;
+
+            let dry_src_ptr = if dry_wavs.len() == 1 && dry_wavs[0].len() >= expected_dry {
+                dry_wavs[0].as_ptr()
+            } else {
+                let dp = &mut self.host_scratch.dry_pad;
+                dp.clear();
+                dp.resize(total_dry, 0.0);
+                for (bi, dw) in dry_wavs.iter().enumerate() {
+                    let off = bi * expected_dry;
+                    let copy_n = dw.len().min(expected_dry);
+                    dp[off..off + copy_n].copy_from_slice(&dw[..copy_n]);
+                }
+                dp.as_ptr()
+            };
+
+            unsafe {
+                let api = &self.api;
+                let hs = &self.host_scratch;
+                api.check(
+                    "cuMemcpyHtoD_v2(dry)",
+                    (api.cu_memcpy_htod)(
+                        d_dry,
+                        dry_src_ptr as *const c_void,
+                        total_dry * std::mem::size_of::<f32>(),
+                    ),
+                )?;
+                if let Some(d_idx) = dry_indices {
+                    api.check(
+                        "cuMemcpyHtoD_v2(dry_indices)",
+                        (api.cu_memcpy_htod)(
+                            d_dry_indices,
+                            d_idx.as_ptr() as *const c_void,
+                            batch_size * std::mem::size_of::<i32>(),
+                        ),
+                    )?;
+                }
+                api.check(
+                    "cuMemcpyHtoD_v2(cut)",
+                    (api.cu_memcpy_htod)(d_cut, hs.cut.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(res)",
+                    (api.cu_memcpy_htod)(d_res, hs.res.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(fmode)",
+                    (api.cu_memcpy_htod)(d_fmode, hs.fmode.as_ptr() as *const c_void, total_frames),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(flags)",
+                    (api.cu_memcpy_htod)(d_flags, hs.flags.as_ptr() as *const c_void, batch_size),
+                )?;
+
+                let kernel_fn = if is_6581 {
+                    self.fn_apply_filter_batch
+                } else {
+                    self.fn_apply_filter_8580
+                };
+
+                let mut arg_t8580 = self.d_tables_8580;
+                let mut arg_t6581 = self.d_tables_6581;
+                let mut arg_dry = d_dry;
+                let mut arg_dry_indices: CUdeviceptr = d_dry_indices;
+                let mut arg_cut = d_cut;
+                let mut arg_res = d_res;
+                let mut arg_fmode = d_fmode;
+                let mut arg_flags = d_flags;
+                let mut arg_note_n_frames: CUdeviceptr = 0;
+                let mut arg_out = d_out;
+                let mut arg_batch = batch_size as i32;
+                let mut arg_max_frames = max_frames as i32;
+                let mut arg_spf = spf as i32;
+                let mut arg_n_out = n_out_samples as i32;
+                let mut arg_sr_hz = sr;
+                let mut arg_aa = if aa_decimation { 1i32 } else { 0i32 };
+                let mut arg_dry_note_stride = if dry_indices.is_some() {
+                    expected_dry as i32
+                } else {
+                    0i32
+                };
+                let mut arg_dry_sample_stride = 1i32;
+                let mut arg_out_note_stride = n_out_samples as i32;
+                let mut arg_out_sample_stride = 1i32;
+
+                let mut params: [*mut c_void; 20] = [
+                    (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_dry_indices) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_cut) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_note_n_frames) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_batch) as *mut i32 as *mut c_void,
+                    (&mut arg_max_frames) as *mut i32 as *mut c_void,
+                    (&mut arg_spf) as *mut i32 as *mut c_void,
+                    (&mut arg_n_out) as *mut i32 as *mut c_void,
+                    (&mut arg_sr_hz) as *mut u32 as *mut c_void,
+                    (&mut arg_aa) as *mut i32 as *mut c_void,
+                    (&mut arg_dry_note_stride) as *mut i32 as *mut c_void,
+                    (&mut arg_dry_sample_stride) as *mut i32 as *mut c_void,
+                    (&mut arg_out_note_stride) as *mut i32 as *mut c_void,
+                    (&mut arg_out_sample_stride) as *mut i32 as *mut c_void,
+                ];
+
+                let block_dim = optimal_filter_block_dim(batch_size);
+                let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+
+                api.check(
+                    "cuLaunchKernel(resid_fp_apply_filter)",
+                    (api.cu_launch_kernel)(
+                        kernel_fn,
+                        grid_dim,
+                        1,
+                        1,
+                        block_dim,
+                        1,
+                        1,
+                        0,
+                        std::ptr::null_mut(),
+                        params.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                    ),
+                )?;
+            }
+            Ok(d_out)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn extract_features_from_device(
+            &mut self,
+            d_samples: CUdeviceptr,
+            d_ep: CUdeviceptr,
+            env_peak_scalar: f32,
+            midi_pitches: &[i32],
+            gate_secs: &[Option<f64>],
+            batch_size: usize,
+            n_out_samples: usize,
+            sample_rate: u32,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let fn_feat = self
+                .fn_extract_features
+                .ok_or_else(|| "CUDA PTX lacks resid_fp_extract_features_batch".to_string())?;
+            let sr = sample_rate.max(8000);
+            let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+            let win_len = hop * 2;
+            let n_frames_est = if n_out_samples >= win_len {
+                (n_out_samples - win_len) / hop + 1
+            } else {
+                1
+            };
+            if n_frames_est > RESID_FEAT_MAX_FRAMES {
+                return Err(format!(
+                    "n_frames {n_frames_est} exceeds CUDA feature limit {RESID_FEAT_MAX_FRAMES}"
+                ));
+            }
+
+            {
+                let mut m_indices = Vec::with_capacity(batch_size);
+                for i in 0..batch_size {
+                    let pitch = midi_pitches.get(i).copied().unwrap_or(midi_pitches[0]);
+                    m_indices.push(self.ensure_mask_index(sr, pitch)? as i32);
+                }
+                let hs = &mut self.host_scratch;
+                hs.mask_indices = m_indices;
+                hs.gate_sec.resize(batch_size, -1.0f32);
+                for i in 0..batch_size {
+                    let gs = gate_secs.get(i).copied().unwrap_or(gate_secs[0]);
+                    hs.gate_sec[i] = match gs {
+                        Some(v) => v as f32,
+                        None => -1.0f32,
+                    };
+                }
+                hs.out_feats.resize_with(batch_size, GpuAudioFeatures::default);
+            }
+
+            let d_masks = self.upload_masks_if_needed()?;
+            let d_mask_indices = self
+                .dev_scratch
+                .mask_indices
+                .ensure(&self.api, batch_size * std::mem::size_of::<i32>())?;
+            let d_gate_sec = self
+                .dev_scratch
+                .gate_sec
+                .ensure(&self.api, batch_size * std::mem::size_of::<f32>())?;
+            let scratch_bytes = batch_size
+                .checked_mul(RESID_FEAT_SCRATCH_FLOATS * std::mem::size_of::<f32>())
+                .ok_or_else(|| "CUDA feature scratch overflow".to_string())?;
+            let d_feat_scratch = self.dev_scratch.feat_scratch.ensure(&self.api, scratch_bytes)?;
+            let feats_bytes = batch_size
+                .checked_mul(std::mem::size_of::<GpuAudioFeatures>())
+                .ok_or_else(|| "CUDA GpuAudioFeatures size overflow".to_string())?;
+            let d_out_feats = self.dev_scratch.out_feats.ensure(&self.api, feats_bytes)?;
+
+            unsafe {
+                let api = &self.api;
+                let hs = &self.host_scratch;
+                api.check(
+                    "cuMemcpyHtoD_v2(mask_indices)",
+                    (api.cu_memcpy_htod)(
+                        d_mask_indices,
+                        hs.mask_indices.as_ptr() as *const c_void,
+                        batch_size * std::mem::size_of::<i32>(),
+                    ),
+                )?;
+                api.check(
+                    "cuMemcpyHtoD_v2(gate_sec)",
+                    (api.cu_memcpy_htod)(
+                        d_gate_sec,
+                        hs.gate_sec.as_ptr() as *const c_void,
+                        batch_size * std::mem::size_of::<f32>(),
+                    ),
+                )?;
+
+                let mut arg_samples = d_samples;
+                let mut arg_ep = d_ep;
+                let mut arg_gate = d_gate_sec;
+                let mut arg_masks = d_masks;
+                let mut arg_mask_idx = d_mask_indices;
+                let mut arg_scratch = d_feat_scratch;
+                let mut arg_out_feats = d_out_feats;
+                let mut arg_batch = batch_size as i32;
+                let mut arg_n_out = n_out_samples as i32;
+                let mut arg_stride = n_out_samples as i32;
+                let mut arg_ep_scalar = env_peak_scalar;
+
+                let mut params: [*mut c_void; 11] = [
+                    (&mut arg_samples) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_gate) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_masks) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_mask_idx) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_scratch) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_out_feats) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_batch) as *mut i32 as *mut c_void,
+                    (&mut arg_n_out) as *mut i32 as *mut c_void,
+                    (&mut arg_stride) as *mut i32 as *mut c_void,
+                    (&mut arg_ep_scalar) as *mut f32 as *mut c_void,
+                ];
+
+                api.check(
+                    "cuLaunchKernel(resid_fp_extract_features_batch)",
+                    (api.cu_launch_kernel)(
+                        fn_feat,
+                        batch_size as u32,
+                        1,
+                        1,
+                        256,
+                        1,
+                        1,
+                        0,
+                        std::ptr::null_mut(),
+                        params.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                    ),
+                )?;
+                api.check("cuCtxSynchronize", (api.cu_ctx_synchronize)())?;
+                api.check(
+                    "cuMemcpyDtoH_v2(out_feats)",
+                    (api.cu_memcpy_dtoh)(
+                        self.host_scratch.out_feats.as_mut_ptr() as *mut c_void,
+                        d_out_feats,
+                        feats_bytes,
+                    ),
+                )?;
+            }
+
+            Ok(self.host_scratch.out_feats[..batch_size]
+                .iter()
+                .map(|gf| gf.to_audio_features())
+                .collect())
+        }
+    }
+
     pub struct CudaResidEngine {
         device_name: String,
         sm_major: i32,
@@ -745,6 +1984,7 @@ mod win_backend {
                 let fn_apply_filter_batch = get_fn(b"resid_fp_apply_filter_batch\0");
                 let fn_apply_filter_8580 = get_fn(b"resid_fp_apply_filter_8580\0");
                 let fn_transpose_f32 = get_fn(b"resid_fp_transpose_f32\0");
+                let fn_extract_features = get_fn(b"resid_fp_extract_features_batch\0");
 
                 let (
                     Some(fn_fused_batch),
@@ -821,8 +2061,12 @@ mod win_backend {
                         fn_apply_filter_batch,
                         fn_apply_filter_8580,
                         fn_transpose_f32,
+                        fn_extract_features,
                         d_tables_8580,
                         d_tables_6581,
+                        mask_map: std::collections::HashMap::new(),
+                        h_masks: Vec::new(),
+                        d_masks_uploaded_len: 0,
                         dev_scratch: DeviceScratch::new(),
                         host_scratch: HostScratch::default(),
                     }),
@@ -844,6 +2088,13 @@ mod win_backend {
 
         pub fn multiprocessor_count(&self) -> i32 {
             self.multiprocessor_count
+        }
+
+        pub fn has_gpu_feature_extraction(&self) -> bool {
+            self.inner
+                .lock()
+                .map(|g| g.fn_extract_features.is_some())
+                .unwrap_or(false)
         }
 
         pub fn render_fused_batch(
@@ -888,260 +2139,30 @@ mod win_backend {
             if n_out_samples == 0 {
                 return Ok((vec![Vec::new(); batch_size], vec![0.0f32; batch_size]));
             }
-            let max_frames = n_frames.max(1);
-            let spf = samples_per_frame.max(1);
-            let sr = sample_rate.max(8000);
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
 
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
             let inner = &mut *guard;
+            let (d_out, d_ep) = inner.run_fused_to_device(
+                jobs,
+                n_frames,
+                samples_per_frame,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                peak_norm,
+            )?;
 
-            unsafe {
-                inner
-                    .api
-                    .check("cuCtxSetCurrent", (inner.api.cu_ctx_set_current)(inner.ctx))?;
-            }
-
-            let total_frames = batch_size
-                .checked_mul(max_frames)
-                .ok_or_else(|| "CUDA batch frame count overflow".to_string())?;
-            let total_out = batch_size
-                .checked_mul(n_out_samples)
-                .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
-
-            {
-                let hs = &mut inner.host_scratch;
-                hs.ctrl.resize(total_frames, 0);
-                hs.freq.resize(total_frames, 0);
-                hs.pw.resize(total_frames, 0x0800);
-                hs.ad.resize(total_frames, 0);
-                hs.sr.resize(total_frames, 0);
-                hs.cut.resize(total_frames, 0xFF);
-                hs.res.resize(total_frames, 0);
-                hs.fmode.resize(total_frames, 0x90);
-                hs.flags.resize(batch_size, 0);
-                hs.rm.resize(batch_size, 1.0);
-                hs.n_frames.resize(batch_size, max_frames as i32);
-                hs.out_flat.resize(total_out, 0.0);
-                hs.ep.resize(batch_size, 0.0);
-
-                for (i, job) in jobs.iter().enumerate() {
-                    let base = i * max_frames;
-                    let end = base + max_frames;
-                    pack_slice_padded(&mut hs.ctrl[base..end], &job.frame_ctrl, 0);
-                    pack_slice_padded(&mut hs.freq[base..end], &job.frame_freq, 0);
-                    pack_slice_padded(&mut hs.pw[base..end], &job.frame_pw, 0x0800);
-                    pack_slice_padded(&mut hs.ad[base..end], &job.frame_ad, 0);
-                    pack_slice_padded(&mut hs.sr[base..end], &job.frame_sr, 0);
-                    pack_slice_padded(&mut hs.cut[base..end], &job.frame_cut, 0xFF);
-                    pack_slice_padded(&mut hs.res[base..end], &job.frame_res, 0);
-                    pack_slice_padded(&mut hs.fmode[base..end], &job.frame_fmode, 0x90);
-
-                    let mut fl = 0u8;
-                    if job.voice_is_filtered {
-                        fl |= RESID_FLAG_VOICE_FILTERED;
-                    }
-                    if is_6581 {
-                        fl |= RESID_FLAG_IS_6581;
-                    }
-                    if job.trim_test_f0 {
-                        fl |= RESID_FLAG_TRIM_TEST_F0;
-                    }
-                    if peak_norm {
-                        fl |= RESID_FLAG_PEAK_NORM;
-                    }
-                    hs.flags[i] = fl;
-                    hs.rm[i] = job.ring_mod_ratio;
-
-                    let job_nf = job
-                        .frame_ctrl
-                        .len()
-                        .min(job.frame_freq.len())
-                        .min(job.frame_pw.len())
-                        .min(job.frame_ad.len())
-                        .min(job.frame_sr.len())
-                        .clamp(1, max_frames);
-                    hs.n_frames[i] = job_nf as i32;
-                }
-            }
-
-            let d_ctrl = inner.dev_scratch.ctrl.ensure(&inner.api, total_frames)?;
-            let d_freq = inner
-                .dev_scratch
-                .freq
-                .ensure(&inner.api, total_frames * std::mem::size_of::<u16>())?;
-            let d_pw = inner
-                .dev_scratch
-                .pw
-                .ensure(&inner.api, total_frames * std::mem::size_of::<u16>())?;
-            let d_ad = inner.dev_scratch.ad.ensure(&inner.api, total_frames)?;
-            let d_sr = inner.dev_scratch.sr.ensure(&inner.api, total_frames)?;
-            let d_cut = inner.dev_scratch.cut.ensure(&inner.api, total_frames)?;
-            let d_res = inner.dev_scratch.res.ensure(&inner.api, total_frames)?;
-            let d_fmode = inner.dev_scratch.fmode.ensure(&inner.api, total_frames)?;
-            let d_flags = inner.dev_scratch.flags.ensure(&inner.api, batch_size)?;
-            let d_rm = inner
-                .dev_scratch
-                .rm
-                .ensure(&inner.api, batch_size * std::mem::size_of::<f32>())?;
-            let d_n_frames = inner
-                .dev_scratch
-                .n_frames
-                .ensure(&inner.api, batch_size * std::mem::size_of::<i32>())?;
-            let d_out = inner
-                .dev_scratch
-                .out
-                .ensure(&inner.api, total_out * std::mem::size_of::<f32>())?;
-            let d_ep = inner
-                .dev_scratch
-                .ep
-                .ensure(&inner.api, batch_size * std::mem::size_of::<f32>())?;
-
+            inner.host_scratch.out_flat.resize(total_out, 0.0);
+            inner.host_scratch.ep.resize(batch_size, 0.0);
             unsafe {
                 let api = &inner.api;
-                let hs = &inner.host_scratch;
-                api.check(
-                    "cuMemcpyHtoD_v2(ctrl)",
-                    (api.cu_memcpy_htod)(d_ctrl, hs.ctrl.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(freq)",
-                    (api.cu_memcpy_htod)(
-                        d_freq,
-                        hs.freq.as_ptr() as *const c_void,
-                        total_frames * std::mem::size_of::<u16>(),
-                    ),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(pw)",
-                    (api.cu_memcpy_htod)(
-                        d_pw,
-                        hs.pw.as_ptr() as *const c_void,
-                        total_frames * std::mem::size_of::<u16>(),
-                    ),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(ad)",
-                    (api.cu_memcpy_htod)(d_ad, hs.ad.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(sr)",
-                    (api.cu_memcpy_htod)(d_sr, hs.sr.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(cut)",
-                    (api.cu_memcpy_htod)(d_cut, hs.cut.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(res)",
-                    (api.cu_memcpy_htod)(d_res, hs.res.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(fmode)",
-                    (api.cu_memcpy_htod)(d_fmode, hs.fmode.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(flags)",
-                    (api.cu_memcpy_htod)(d_flags, hs.flags.as_ptr() as *const c_void, batch_size),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(rm)",
-                    (api.cu_memcpy_htod)(
-                        d_rm,
-                        hs.rm.as_ptr() as *const c_void,
-                        batch_size * std::mem::size_of::<f32>(),
-                    ),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(n_frames)",
-                    (api.cu_memcpy_htod)(
-                        d_n_frames,
-                        hs.n_frames.as_ptr() as *const c_void,
-                        batch_size * std::mem::size_of::<i32>(),
-                    ),
-                )?;
-
-                let kernel_fn = if aa_decimation {
-                    if is_6581 {
-                        inner.fn_fused_6581_aa
-                    } else {
-                        inner.fn_fused_8580_aa
-                    }
-                } else {
-                    inner.fn_fused_batch
-                };
-
-                let mut arg_t8580 = inner.d_tables_8580;
-                let mut arg_t6581 = inner.d_tables_6581;
-                let mut arg_ctrl = d_ctrl;
-                let mut arg_freq = d_freq;
-                let mut arg_pw = d_pw;
-                let mut arg_ad = d_ad;
-                let mut arg_sr = d_sr;
-                let mut arg_cut = d_cut;
-                let mut arg_res = d_res;
-                let mut arg_fmode = d_fmode;
-                let mut arg_flags = d_flags;
-                let mut arg_rm = d_rm;
-                let mut arg_n_frames = d_n_frames;
-                let mut arg_out = d_out;
-                let mut arg_ep = d_ep;
-                let mut arg_batch = batch_size as i32;
-                let mut arg_max_frames = max_frames as i32;
-                let mut arg_spf = spf as i32;
-                let mut arg_n_out = n_out_samples as i32;
-                let mut arg_sr_hz = sr;
-                let mut arg_aa = if aa_decimation { 1i32 } else { 0i32 };
-                let mut arg_out_note_stride = n_out_samples as i32;
-                let mut arg_out_sample_stride = 1i32;
-
-                let mut params: [*mut c_void; 23] = [
-                    (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_ctrl) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_freq) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_pw) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_ad) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_sr) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_cut) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_rm) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_n_frames) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_batch) as *mut i32 as *mut c_void,
-                    (&mut arg_max_frames) as *mut i32 as *mut c_void,
-                    (&mut arg_spf) as *mut i32 as *mut c_void,
-                    (&mut arg_n_out) as *mut i32 as *mut c_void,
-                    (&mut arg_sr_hz) as *mut u32 as *mut c_void,
-                    (&mut arg_aa) as *mut i32 as *mut c_void,
-                    (&mut arg_out_note_stride) as *mut i32 as *mut c_void,
-                    (&mut arg_out_sample_stride) as *mut i32 as *mut c_void,
-                ];
-
-                let block_dim = optimal_fused_block_dim(batch_size);
-                let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
-
-                api.check(
-                    "cuLaunchKernel(resid_fp_render_fused)",
-                    (api.cu_launch_kernel)(
-                        kernel_fn,
-                        grid_dim,
-                        1,
-                        1,
-                        block_dim,
-                        1,
-                        1,
-                        0,
-                        std::ptr::null_mut(),
-                        params.as_mut_ptr(),
-                        std::ptr::null_mut(),
-                    ),
-                )?;
                 api.check("cuCtxSynchronize", (api.cu_ctx_synchronize)())?;
                 api.check(
                     "cuMemcpyDtoH_v2(out)",
@@ -1169,6 +2190,58 @@ mod win_backend {
             }
             let eps = inner.host_scratch.ep[..batch_size].to_vec();
             Ok((wavs, eps))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn render_fused_features_batch_ex(
+            &self,
+            jobs: &[GpuNoteJob],
+            midi_pitches: &[i32],
+            gate_secs: &[Option<f64>],
+            n_frames: usize,
+            samples_per_frame: usize,
+            n_out_samples: usize,
+            sample_rate: u32,
+            is_6581: bool,
+            aa_decimation: bool,
+            peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let batch_size = jobs.len();
+            if batch_size == 0 {
+                return Ok(Vec::new());
+            }
+            if n_out_samples == 0 || midi_pitches.is_empty() || gate_secs.is_empty() {
+                return Err("Invalid empty sample metadata for GPU feature extraction".to_string());
+            }
+
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
+            let inner = &mut *guard;
+            if inner.fn_extract_features.is_none() {
+                return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
+            }
+            let (d_out, d_ep) = inner.run_fused_to_device(
+                jobs,
+                n_frames,
+                samples_per_frame,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                peak_norm,
+            )?;
+            inner.extract_features_from_device(
+                d_out,
+                d_ep,
+                0.0,
+                midi_pitches,
+                gate_secs,
+                batch_size,
+                n_out_samples,
+                sample_rate,
+            )
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -1218,186 +2291,33 @@ mod win_backend {
             if n_out_samples == 0 || dry_wav.is_empty() {
                 return Ok(vec![vec![0.0f32; n_out_samples]; batch_size]);
             }
-
-            let max_frames = n_frames.max(1);
-            let spf = samples_per_frame.max(1);
-            let sr = sample_rate.max(8000);
-            let os = if aa_decimation { 4usize } else { 1usize };
-            let expected_dry = n_out_samples
-                .checked_mul(os)
-                .ok_or_else(|| "CUDA dry sample count overflow".to_string())?;
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA filter grid output count overflow".to_string())?;
 
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
             let inner = &mut *guard;
+            let d_out = inner.run_filter_grid_to_device(
+                &[dry_wav],
+                None,
+                None,
+                n_frames,
+                samples_per_frame,
+                filter_frames,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                trim_test_f0,
+                peak_norm,
+            )?;
 
-            unsafe {
-                inner
-                    .api
-                    .check("cuCtxSetCurrent", (inner.api.cu_ctx_set_current)(inner.ctx))?;
-            }
-
-            let total_frames = batch_size
-                .checked_mul(max_frames)
-                .ok_or_else(|| "CUDA filter grid frame count overflow".to_string())?;
-            let total_out = batch_size
-                .checked_mul(n_out_samples)
-                .ok_or_else(|| "CUDA filter grid output count overflow".to_string())?;
-
-            {
-                let hs = &mut inner.host_scratch;
-                hs.cut.resize(total_frames, 0xFF);
-                hs.res.resize(total_frames, 0);
-                hs.fmode.resize(total_frames, 0x90);
-                hs.flags.resize(batch_size, 0);
-                hs.out_flat.resize(total_out, 0.0);
-
-                for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
-                    let base = i * max_frames;
-                    let end = base + max_frames;
-                    pack_slice_padded(&mut hs.cut[base..end], cut, 0xFF);
-                    pack_slice_padded(&mut hs.res[base..end], res, 0);
-                    pack_slice_padded(&mut hs.fmode[base..end], fmode, 0x90);
-
-                    let mut fl = 0u8;
-                    if *voice_filtered {
-                        fl |= RESID_FLAG_VOICE_FILTERED;
-                    }
-                    if is_6581 {
-                        fl |= RESID_FLAG_IS_6581;
-                    }
-                    if trim_test_f0 {
-                        fl |= RESID_FLAG_TRIM_TEST_F0;
-                    }
-                    if peak_norm {
-                        fl |= RESID_FLAG_PEAK_NORM;
-                    }
-                    hs.flags[i] = fl;
-                }
-            }
-
-            let d_dry = inner
-                .dev_scratch
-                .dry
-                .ensure(&inner.api, expected_dry * std::mem::size_of::<f32>())?;
-            let d_cut = inner.dev_scratch.cut.ensure(&inner.api, total_frames)?;
-            let d_res = inner.dev_scratch.res.ensure(&inner.api, total_frames)?;
-            let d_fmode = inner.dev_scratch.fmode.ensure(&inner.api, total_frames)?;
-            let d_flags = inner.dev_scratch.flags.ensure(&inner.api, batch_size)?;
-            let d_out = inner
-                .dev_scratch
-                .out
-                .ensure(&inner.api, total_out * std::mem::size_of::<f32>())?;
-
-            let dry_src_ptr = if dry_wav.len() >= expected_dry {
-                dry_wav.as_ptr()
-            } else {
-                let dp = &mut inner.host_scratch.dry_pad;
-                dp.clear();
-                dp.resize(expected_dry, 0.0);
-                dp[..dry_wav.len()].copy_from_slice(dry_wav);
-                dp.as_ptr()
-            };
-
+            inner.host_scratch.out_flat.resize(total_out, 0.0);
             unsafe {
                 let api = &inner.api;
-                let hs = &inner.host_scratch;
-                api.check(
-                    "cuMemcpyHtoD_v2(dry)",
-                    (api.cu_memcpy_htod)(
-                        d_dry,
-                        dry_src_ptr as *const c_void,
-                        expected_dry * std::mem::size_of::<f32>(),
-                    ),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(cut)",
-                    (api.cu_memcpy_htod)(d_cut, hs.cut.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(res)",
-                    (api.cu_memcpy_htod)(d_res, hs.res.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(fmode)",
-                    (api.cu_memcpy_htod)(d_fmode, hs.fmode.as_ptr() as *const c_void, total_frames),
-                )?;
-                api.check(
-                    "cuMemcpyHtoD_v2(flags)",
-                    (api.cu_memcpy_htod)(d_flags, hs.flags.as_ptr() as *const c_void, batch_size),
-                )?;
-
-                let kernel_fn = if is_6581 {
-                    inner.fn_apply_filter_batch
-                } else {
-                    inner.fn_apply_filter_8580
-                };
-
-                let mut arg_t8580 = inner.d_tables_8580;
-                let mut arg_t6581 = inner.d_tables_6581;
-                let mut arg_dry = d_dry;
-                let mut arg_dry_indices: CUdeviceptr = 0;
-                let mut arg_cut = d_cut;
-                let mut arg_res = d_res;
-                let mut arg_fmode = d_fmode;
-                let mut arg_flags = d_flags;
-                let mut arg_note_n_frames: CUdeviceptr = 0;
-                let mut arg_out = d_out;
-                let mut arg_batch = batch_size as i32;
-                let mut arg_max_frames = max_frames as i32;
-                let mut arg_spf = spf as i32;
-                let mut arg_n_out = n_out_samples as i32;
-                let mut arg_sr_hz = sr;
-                let mut arg_aa = if aa_decimation { 1i32 } else { 0i32 };
-                let mut arg_dry_note_stride = 0i32; // 1 dry -> N filters fan-out
-                let mut arg_dry_sample_stride = 1i32;
-                let mut arg_out_note_stride = n_out_samples as i32;
-                let mut arg_out_sample_stride = 1i32;
-
-                let mut params: [*mut c_void; 20] = [
-                    (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_dry_indices) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_cut) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_note_n_frames) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
-                    (&mut arg_batch) as *mut i32 as *mut c_void,
-                    (&mut arg_max_frames) as *mut i32 as *mut c_void,
-                    (&mut arg_spf) as *mut i32 as *mut c_void,
-                    (&mut arg_n_out) as *mut i32 as *mut c_void,
-                    (&mut arg_sr_hz) as *mut u32 as *mut c_void,
-                    (&mut arg_aa) as *mut i32 as *mut c_void,
-                    (&mut arg_dry_note_stride) as *mut i32 as *mut c_void,
-                    (&mut arg_dry_sample_stride) as *mut i32 as *mut c_void,
-                    (&mut arg_out_note_stride) as *mut i32 as *mut c_void,
-                    (&mut arg_out_sample_stride) as *mut i32 as *mut c_void,
-                ];
-
-                let block_dim = optimal_filter_block_dim(batch_size);
-                let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
-
-                api.check(
-                    "cuLaunchKernel(resid_fp_apply_filter)",
-                    (api.cu_launch_kernel)(
-                        kernel_fn,
-                        grid_dim,
-                        1,
-                        1,
-                        block_dim,
-                        1,
-                        1,
-                        0,
-                        std::ptr::null_mut(),
-                        params.as_mut_ptr(),
-                        std::ptr::null_mut(),
-                    ),
-                )?;
                 api.check("cuCtxSynchronize", (api.cu_ctx_synchronize)())?;
                 api.check(
                     "cuMemcpyDtoH_v2(out)",
@@ -1416,6 +2336,146 @@ mod win_backend {
                 wavs.push(out_flat[start..start + n_out_samples].to_vec());
             }
             Ok(wavs)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn apply_filter_grid_features_batch_ex(
+            &self,
+            dry_wav: &[f32],
+            n_frames: usize,
+            samples_per_frame: usize,
+            filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+            n_out_samples: usize,
+            sample_rate: u32,
+            midi_pitch: i32,
+            gate_sec: Option<f64>,
+            env_peak: f32,
+            is_6581: bool,
+            aa_decimation: bool,
+            trim_test_f0: bool,
+            peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let batch_size = filter_frames.len();
+            if batch_size == 0 {
+                return Ok(Vec::new());
+            }
+            if n_out_samples == 0 || dry_wav.is_empty() {
+                return Err("Invalid empty buffer for CUDA filter-grid features".to_string());
+            }
+
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
+            let inner = &mut *guard;
+            if inner.fn_extract_features.is_none() {
+                return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
+            }
+            let d_out = inner.run_filter_grid_to_device(
+                &[dry_wav],
+                None,
+                None,
+                n_frames,
+                samples_per_frame,
+                filter_frames,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                trim_test_f0,
+                peak_norm,
+            )?;
+            inner.extract_features_from_device(
+                d_out,
+                0,
+                env_peak,
+                &[midi_pitch],
+                &[gate_sec],
+                batch_size,
+                n_out_samples,
+                sample_rate,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn apply_multi_dry_filter_grid_features_batch_ex(
+            &self,
+            dry_wavs: &[&[f32]],
+            dry_indices: &[i32],
+            env_peaks: &[f32],
+            trim_f0_per_job: &[bool],
+            midi_pitches: &[i32],
+            gate_secs: &[Option<f64>],
+            n_frames: usize,
+            samples_per_frame: usize,
+            filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+            n_out_samples: usize,
+            sample_rate: u32,
+            is_6581: bool,
+            aa_decimation: bool,
+            peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            let batch_size = filter_frames.len();
+            if batch_size == 0 {
+                return Ok(Vec::new());
+            }
+            if dry_wavs.is_empty()
+                || dry_indices.len() != batch_size
+                || env_peaks.len() != batch_size
+                || n_out_samples == 0
+            {
+                return Err("Invalid arguments for multi-dry CUDA filter-grid features".to_string());
+            }
+
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "CUDA engine mutex poisoned".to_string())?;
+            let inner = &mut *guard;
+            if inner.fn_extract_features.is_none() {
+                return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
+            }
+
+            let d_out = inner.run_filter_grid_to_device(
+                dry_wavs,
+                Some(dry_indices),
+                Some(trim_f0_per_job),
+                n_frames,
+                samples_per_frame,
+                filter_frames,
+                n_out_samples,
+                sample_rate,
+                is_6581,
+                aa_decimation,
+                false,
+                peak_norm,
+            )?;
+
+            let d_ep = inner
+                .dev_scratch
+                .ep
+                .ensure(&inner.api, batch_size * std::mem::size_of::<f32>())?;
+            unsafe {
+                inner.api.check(
+                    "cuMemcpyHtoD_v2(ep)",
+                    (inner.api.cu_memcpy_htod)(
+                        d_ep,
+                        env_peaks.as_ptr() as *const c_void,
+                        batch_size * std::mem::size_of::<f32>(),
+                    ),
+                )?;
+            }
+
+            inner.extract_features_from_device(
+                d_out,
+                d_ep,
+                0.0,
+                midi_pitches,
+                gate_secs,
+                batch_size,
+                n_out_samples,
+                sample_rate,
+            )
         }
     }
 }
@@ -1452,6 +2512,10 @@ mod stub_backend {
 
         pub fn multiprocessor_count(&self) -> i32 {
             0
+        }
+
+        pub fn has_gpu_feature_extraction(&self) -> bool {
+            false
         }
 
         pub fn render_fused_batch(
@@ -1509,6 +2573,64 @@ mod stub_backend {
             _trim_test_f0: bool,
             _peak_norm: bool,
         ) -> Result<Vec<Vec<f32>>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn render_fused_features_batch_ex(
+            &self,
+            _jobs: &[GpuNoteJob],
+            _midi_pitches: &[i32],
+            _gate_secs: &[Option<f64>],
+            _n_frames: usize,
+            _samples_per_frame: usize,
+            _n_out_samples: usize,
+            _sample_rate: u32,
+            _is_6581: bool,
+            _aa_decimation: bool,
+            _peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn apply_filter_grid_features_batch_ex(
+            &self,
+            _dry_wav: &[f32],
+            _n_frames: usize,
+            _samples_per_frame: usize,
+            _filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+            _n_out_samples: usize,
+            _sample_rate: u32,
+            _midi_pitch: i32,
+            _gate_sec: Option<f64>,
+            _env_peak: f32,
+            _is_6581: bool,
+            _aa_decimation: bool,
+            _trim_test_f0: bool,
+            _peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
+            Err("CUDA backend is only available on Windows".to_string())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn apply_multi_dry_filter_grid_features_batch_ex(
+            &self,
+            _dry_wavs: &[&[f32]],
+            _dry_indices: &[i32],
+            _env_peaks: &[f32],
+            _trim_f0_per_job: &[bool],
+            _midi_pitches: &[i32],
+            _gate_secs: &[Option<f64>],
+            _n_frames: usize,
+            _samples_per_frame: usize,
+            _filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+            _n_out_samples: usize,
+            _sample_rate: u32,
+            _is_6581: bool,
+            _aa_decimation: bool,
+            _peak_norm: bool,
+        ) -> Result<Vec<AudioFeatures>, String> {
             Err("CUDA backend is only available on Windows".to_string())
         }
     }
@@ -2035,6 +3157,399 @@ mod tests {
                 });
             }
         });
+    }
+
+    fn pearson_corr(a: &[f32], b: &[f32]) -> f64 {
+        let n = a.len().min(b.len()) as f64;
+        if n < 2.0 {
+            return 1.0;
+        }
+        let ma = a.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let mb = b.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let mut num = 0.0;
+        let mut da2 = 0.0;
+        let mut db2 = 0.0;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            let dx = x as f64 - ma;
+            let dy = y as f64 - mb;
+            num += dx * dy;
+            da2 += dx * dx;
+            db2 += dy * dy;
+        }
+        if da2 <= 1e-18 || db2 <= 1e-18 {
+            return 1.0;
+        }
+        num / (da2.sqrt() * db2.sqrt())
+    }
+
+    #[test]
+    fn test_stage2b_gpu_features_and_loss_parity() {
+        use crate::loss::{compute_audio_features, compute_patch_loss};
+        let eng = global_cuda_engine().expect("CUDA GPU required for Stage 2b parity test");
+        assert!(eng.has_gpu_feature_extraction(), "PTX must include resid_fp_extract_features_batch");
+
+        let sr = 48_000u32;
+        let gate_sec = 0.75;
+        let f_lp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x58,
+            filt_res: 7,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let f_bp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xB0,
+            filt_cutoff: 0x70,
+            filt_res: 11,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let cases_8580 = [
+            ("8580 Pulse unfiltered", 0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 60, 1.498f32, None, false),
+            ("8580 Saw LP", 0x21, 0xFF, 0x18, 0xA6, 0x0800, 55, 1.498, Some(f_lp), false),
+            ("8580 Sync+Ringmod BP+LP", 0x57, 0xFF, 0x0A, 0x48, 0x0480, 64, 1.498, Some(f_bp), false),
+            ("8580 Test-bit trim_f0", 0x61, 0x09, 0x18, 0xA6, 0x0600, 62, 1.498, Some(f_lp), true),
+        ];
+
+        let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+        let spf = cpu_8580.samples_per_frame;
+        let mut jobs = Vec::new();
+        let mut genomes = Vec::new();
+        let mut pitches = Vec::new();
+        let mut gates = Vec::new();
+        let mut cpu_feats = Vec::new();
+        let mut nf_common = 0usize;
+
+        for &(_lbl, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_8580 {
+            let (g, job, nf) = build_simple_genome_and_job(
+                wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
+            );
+            nf_common = nf;
+            let (cpu_w, cpu_ep) = cpu_8580.synthesize_genome_ex(
+                &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true,
+            );
+            cpu_feats.push(compute_audio_features(&cpu_w, sr, pitch, Some(gate_sec), cpu_ep));
+            jobs.push(job);
+            genomes.push(g);
+            pitches.push(pitch);
+            gates.push(Some(gate_sec));
+        }
+
+        let n_out = nf_common * spf;
+        let gpu_feats = eng
+            .render_fused_features_batch_ex(
+                &jobs, &pitches, &gates, nf_common, spf, n_out, sr, false, true, true,
+            )
+            .expect("render_fused_features_batch_ex failed");
+
+        let ref_f = cpu_feats[1].clone();
+        let mut cpu_losses = Vec::new();
+        let mut gpu_losses = Vec::new();
+        for i in 0..cases_8580.len() {
+            let cl = compute_patch_loss(
+                std::slice::from_ref(&ref_f),
+                std::slice::from_ref(&cpu_feats[i]),
+                &genomes[i],
+                &[1.0],
+                0.0,
+            );
+            let gl = compute_patch_loss(
+                std::slice::from_ref(&ref_f),
+                std::slice::from_ref(&gpu_feats[i]),
+                &genomes[i],
+                &[1.0],
+                0.0,
+            );
+            let diff = (gl - cl).abs();
+            eprintln!(
+                "Stage2b parity {}: cpu_loss={:.6}, gpu_loss={:.6}, diff={:.2e}",
+                cases_8580[i].0, cl, gl, diff
+            );
+            assert!(diff <= 0.005, "Loss parity mismatch for {}: |{gl} - {cl}| = {diff}", cases_8580[i].0);
+            cpu_losses.push(cl);
+            gpu_losses.push(gl);
+        }
+
+        // Also verify 6581 & filter-grid 32-spec correlation + loss parity
+        let (dry_w, nf_d, _, ep_d) = cpu_8580.synthesize_prefilter_dry_ex(&genomes[2], 64, gate_sec, 1.0, 1, false, true);
+        let specs: Vec<FilterSpec> = (0..32)
+            .map(|i| FilterSpec {
+                filt_enabled: 1,
+                filt_mode: [0x90u8, 0xA0, 0xB0, 0xC0][i % 4],
+                filt_cutoff: (0x18 + (i / 2) * 12).min(0xE8) as u8,
+                filt_res: (i % 15) as u8,
+                filt_voice_mask: 0x01,
+                ..FilterSpec::default()
+            })
+            .collect();
+        let ff: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs
+            .iter()
+            .map(|fs| build_static_filter_frames(Some(fs), false, nf_d))
+            .collect();
+        let gpu_gf = eng
+            .apply_filter_grid_features_batch_ex(
+                &dry_w, nf_d, spf, &ff, dry_w.len() / 4, sr, 64, Some(gate_sec), ep_d, false, true, false, true,
+            )
+            .expect("apply_filter_grid_features_batch_ex failed");
+        let mut grid_cpu = Vec::with_capacity(32);
+        let mut grid_gpu = Vec::with_capacity(32);
+        for (i, fs) in specs.iter().enumerate() {
+            let cw = cpu_8580.apply_filter_to_dry_ex(&dry_w, nf_d, false, Some(fs), 0, false, true);
+            let cf = compute_audio_features(&cw, sr, 64, Some(gate_sec), ep_d);
+            let cl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[cf], &genomes[2], &[1.0], 0.0);
+            let gl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[gpu_gf[i].clone()], &genomes[2], &[1.0], 0.0);
+            assert!((gl - cl).abs() <= 0.005, "Filter grid loss diff at #{i}: gl={gl} vs cl={cl}");
+            grid_cpu.push(cl);
+            grid_gpu.push(gl);
+        }
+        let corr = pearson_corr(&grid_cpu, &grid_gpu);
+        eprintln!("Stage2b 32-spec filter-grid loss corr={:.6}", corr);
+        assert!(corr > 0.999, "Expected rank/pearson correlation > 0.999, got {corr}");
+
+        // 6581 parity
+        let cpu_6581 = FastGt2SidRenderer::new(sr, true, 1);
+        let (g6, job6, nf6) = build_simple_genome_and_job(
+            0x41, 0xFF, 0x07, 0x96, 0x0400, 58, gate_sec, 1.498, Some(&f_lp), true, false,
+        );
+        let (cw6, ep6) = cpu_6581.synthesize_genome_ex(&g6, 58, gate_sec, 1.0, 1, Some(&f_lp), false, true);
+        let cf6 = compute_audio_features(&cw6, sr, 58, Some(gate_sec), ep6);
+        let gf6 = eng
+            .render_fused_features_batch_ex(
+                &[job6], &[58], &[Some(gate_sec)], nf6, cpu_6581.samples_per_frame, nf6 * cpu_6581.samples_per_frame, sr, true, true, true,
+            )
+            .expect("6581 GPU features failed");
+        let cl6 = compute_patch_loss(std::slice::from_ref(&ref_f), &[cf6], &g6, &[1.0], 0.0);
+        let gl6 = compute_patch_loss(std::slice::from_ref(&ref_f), &[gf6[0].clone()], &g6, &[1.0], 0.0);
+        assert!((gl6 - cl6).abs() <= 0.005, "6581 loss diff: gl={gl6} vs cl={cl6}");
+    }
+
+    #[test]
+    fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
+        use crate::autotune::{build_preferred_filter_grid, NoteSample};
+        use crate::loss::{compute_audio_features, compute_patch_loss};
+        use rayon::prelude::*;
+        use std::time::Instant;
+
+        let eng = global_cuda_engine().expect("CUDA GPU required for benchmark");
+        let sr = 48_000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let grid = build_preferred_filter_grid(); // 142 filters
+        let samples = [
+            NoteSample { midi_pitch: 52, gate_sec: 0.70, velocity_dyn: 0.9 },
+            NoteSample { midi_pitch: 60, gate_sec: 0.70, velocity_dyn: 1.0 },
+            NoteSample { midi_pitch: 67, gate_sec: 0.70, velocity_dyn: 0.85 },
+        ];
+        let mut bases = Vec::with_capacity(4);
+        for &w in &[0x11u8, 0x21, 0x41, 0x57] {
+            let mut g = SidGenome::default();
+            g.wt_len = 1;
+            g.wt_wave[0] = w;
+            g.ad = 0x09;
+            g.sr = 0x88;
+            bases.push(g);
+        }
+
+        let n_b = bases.len();
+        let n_f = grid.len();
+        let n_s = samples.len();
+        let total_jobs = n_b * n_f * n_s; // 4 * 142 * 3 = 1704
+        assert_eq!(total_jobs, 1704);
+
+        let ref_feats: Vec<AudioFeatures> = samples
+            .iter()
+            .map(|s| {
+                let (w, ep) = renderer.synthesize_genome_ex(
+                    &bases[1], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, Some(&grid[10]), true, true,
+                );
+                compute_audio_features(&w, sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
+            })
+            .collect();
+        let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+
+        let mut jobs = Vec::with_capacity(total_jobs);
+        let mut pitches = Vec::with_capacity(total_jobs);
+        let mut gates = Vec::with_capacity(total_jobs);
+        let mut nf_common = 0usize;
+        for g in &bases {
+            for fs in &grid {
+                for s in &samples {
+                    let vf = renderer.build_voice_frames(
+                        g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, None, 0.0,
+                    );
+                    nf_common = vf.n_frames;
+                    let (cut, res, fmode) = if fs.filt_enabled != 0 {
+                        renderer.compute_filter_frames_raw(Some(fs), vf.n_frames)
+                    } else {
+                        (vec![0xFF; vf.n_frames], vec![0; vf.n_frames], vec![0x90; vf.n_frames])
+                    };
+                    jobs.push(GpuNoteJob {
+                        frame_ctrl: vf.frame_ctrl,
+                        frame_freq: vf.frame_freq,
+                        frame_pw: vf.frame_pw,
+                        frame_ad: vf.frame_ad,
+                        frame_sr: vf.frame_sr,
+                        frame_cut: cut,
+                        frame_res: res,
+                        frame_fmode: fmode,
+                        voice_is_filtered: fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0,
+                        trim_test_f0: vf.has_test_f0,
+                        ring_mod_ratio: g.ring_mod_ratio,
+                    });
+                    pitches.push(s.midi_pitch);
+                    gates.push(Some(s.gate_sec as f64));
+                }
+            }
+        }
+        let n_out = nf_common * renderer.samples_per_frame;
+
+        // Warmup GPU & mask cache
+        let _ = eng.render_fused_features_batch_ex(
+            &jobs[..16], &pitches[..16], &gates[..16], nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+        ).unwrap();
+
+        // Stage 2b Fused benchmark (with sub-step breakdown)
+        let t2b = Instant::now();
+        let feats_2b = eng.render_fused_features_batch_ex(
+            &jobs, &pitches, &gates, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+        ).unwrap();
+        let ms_2b_gpu = t2b.elapsed().as_secs_f64() * 1000.0;
+        let t2b_loss = Instant::now();
+        let losses_2b: Vec<f32> = (0..(n_b * n_f))
+            .into_par_iter()
+            .map(|p| {
+                let b_idx = p / n_f;
+                let base = p * n_s;
+                compute_patch_loss(&ref_feats, &feats_2b[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+            })
+            .collect();
+        let ms_2b = t2b.elapsed().as_secs_f64() * 1000.0;
+        let ms_2b_loss = t2b_loss.elapsed().as_secs_f64() * 1000.0;
+
+        // Stage 2b Multi-Dry Batched Filter-Grid + GPU Features (12 drys -> 1,704 filter-grid fan-out in 1 batch)
+        let t2b_fg = Instant::now();
+        let dry_2b: Vec<(Vec<f32>, usize, bool, f32)> = (0..(n_b * n_s))
+            .into_par_iter()
+            .map(|idx| {
+                let bi = idx / n_s;
+                let si = idx % n_s;
+                let s = &samples[si];
+                renderer.synthesize_prefilter_dry_ex(
+                    &bases[bi], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true,
+                )
+            })
+            .collect();
+        let ms_2b_fg_dry = t2b_fg.elapsed().as_secs_f64() * 1000.0;
+        let dry_refs: Vec<&[f32]> = dry_2b.iter().map(|d| d.0.as_slice()).collect();
+        let mut fg_frames = Vec::with_capacity(total_jobs);
+        let mut fg_dry_idx = Vec::with_capacity(total_jobs);
+        let mut fg_ep = Vec::with_capacity(total_jobs);
+        let mut fg_trim = Vec::with_capacity(total_jobs);
+        let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = grid
+            .iter()
+            .map(|fs| {
+                let is_filt = fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0;
+                if is_filt {
+                    let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common);
+                    (cut, res, fmode, true)
+                } else {
+                    (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common], false)
+                }
+            })
+            .collect();
+        for bi in 0..n_b {
+            for f_idx in 0..n_f {
+                for si in 0..n_s {
+                    let d_idx = bi * n_s + si;
+                    fg_frames.push(filter_frame_cache[f_idx].clone());
+                    fg_dry_idx.push(d_idx as i32);
+                    fg_ep.push(dry_2b[d_idx].3);
+                    fg_trim.push(dry_2b[d_idx].2);
+                }
+            }
+        }
+        let feats_fg = eng.apply_multi_dry_filter_grid_features_batch_ex(
+            &dry_refs, &fg_dry_idx, &fg_ep, &fg_trim, &pitches, &gates,
+            nf_common, renderer.samples_per_frame, &fg_frames, n_out, sr, false, true, true,
+        ).unwrap();
+        let losses_fg: Vec<f32> = (0..(n_b * n_f))
+            .into_par_iter()
+            .map(|p| {
+                let b_idx = p / n_f;
+                let base = p * n_s;
+                compute_patch_loss(&ref_feats, &feats_fg[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+            })
+            .collect();
+        let ms_2b_fg = t2b_fg.elapsed().as_secs_f64() * 1000.0;
+
+        // Stage 2a benchmark (breakdown: GPU render+D2H vs CPU features+loss)
+        let t2a = Instant::now();
+        let (wavs_2a, eps_2a) = eng.render_fused_batch_ex(
+            &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+        ).unwrap();
+        let ms_2a_gpu = t2a.elapsed().as_secs_f64() * 1000.0;
+        let losses_2a: Vec<f32> = (0..(n_b * n_f))
+            .into_par_iter()
+            .map(|p| {
+                let b_idx = p / n_f;
+                let base = p * n_s;
+                let cf: Vec<AudioFeatures> = (0..n_s)
+                    .map(|si| compute_audio_features(&wavs_2a[base + si], sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), eps_2a[base + si]))
+                    .collect();
+                compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
+            })
+            .collect();
+        let ms_2a = t2a.elapsed().as_secs_f64() * 1000.0;
+
+        // CPU 32-thread benchmark (dry-cached filter grid)
+        let t_cpu = Instant::now();
+        let dry_caches: Vec<Vec<(Vec<f32>, usize, bool, f32)>> = bases
+            .par_iter()
+            .map(|g| {
+                samples.iter().map(|s| renderer.synthesize_prefilter_dry_ex(g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true)).collect()
+            })
+            .collect();
+        let losses_cpu: Vec<f32> = (0..(n_b * n_f))
+            .into_par_iter()
+            .map(|p| {
+                let b_idx = p / n_f;
+                let f_idx = p % n_f;
+                let cf: Vec<AudioFeatures> = (0..n_s)
+                    .map(|si| {
+                        let (ref dry, nf, ht0, ep) = dry_caches[b_idx][si];
+                        let w = renderer.apply_filter_to_dry_ex(dry, nf, ht0, Some(&grid[f_idx]), 0, true, true);
+                        compute_audio_features(&w, sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), ep)
+                    })
+                    .collect();
+                compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
+            })
+            .collect();
+        let ms_cpu = t_cpu.elapsed().as_secs_f64() * 1000.0;
+
+        let max_loss_diff = losses_2b.iter().zip(losses_2a.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let max_fg_diff = losses_fg.iter().zip(losses_cpu.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let corr = pearson_corr(&losses_2a, &losses_2b);
+        assert!(max_loss_diff <= 0.005, "1704-job Stage 2b vs 2a max diff {max_loss_diff} > 0.005");
+        assert!(max_fg_diff <= 0.005, "1704-job Stage 2b Multi-Dry FG diff {max_fg_diff} > 0.005");
+        assert!(corr > 0.9999, "1704-job corr {corr} <= 0.9999");
+
+        eprintln!(
+            "\n=== 1,704-Job Filter Grid (4x142x3 @ 48kHz 4xAA, {} samples/note) ===\n\
+             Sub-timings: Stage2a_GPU={:.1}ms, Stage2a_CPU_feats={:.1}ms | Stage2b_Fused_GPU={:.1}ms, Stage2b_loss={:.1}ms | Stage2b_MultiDryFG_dry={:.1}ms\n\
+             CPU 32-thread (dry-cached): {:.1} ms ({:.0} jobs/s)\n\
+             CUDA Stage 2a (D2H wav + CPU feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU)\n\
+             CUDA Stage 2b Fused (VRAM feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU, {:.2}x vs Stage 2a)\n\
+             CUDA Stage 2b Multi-Dry Filter-Grid (VRAM feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU, {:.2}x vs Stage 2a)\n\
+             Parity: max_loss_diff={:.2e}, max_fg_diff={:.2e}, pearson_r={:.6}, n_pairs={}",
+            n_out,
+            ms_2a_gpu, ms_2a - ms_2a_gpu, ms_2b_gpu, ms_2b_loss, ms_2b_fg_dry,
+            ms_cpu, 1704.0 / (ms_cpu * 1e-3),
+            ms_2a, 1704.0 / (ms_2a * 1e-3), ms_cpu / ms_2a,
+            ms_2b, 1704.0 / (ms_2b * 1e-3), ms_cpu / ms_2b, ms_2a / ms_2b,
+            ms_2b_fg, 1704.0 / (ms_2b_fg * 1e-3), ms_cpu / ms_2b_fg, ms_2a / ms_2b_fg,
+            max_loss_diff, max_fg_diff, corr, losses_cpu.len()
+        );
     }
     }
 }
