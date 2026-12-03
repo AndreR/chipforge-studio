@@ -567,7 +567,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         TotalCount = _tiles.Count;
         CompletedCount = done;
         ProgressPercent = TotalCount > 0 ? done * 100.0 / TotalCount : 0;
-        SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F0} %)";
+        SummaryText = $"{CompletedCount} / {TotalCount} Zellen";
         TilesReplaced?.Invoke(_tiles);
         UpdateStatusBarText();
     }
@@ -694,7 +694,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         double effective = Math.Min(TotalCount, CompletedCount + inFlight);
         ProgressPercent = Math.Clamp(effective * 100.0 / TotalCount, 0.0, 100.0);
         if (IsRunning)
-            SummaryText = $"{CompletedCount} / {TotalCount} Zellen ({ProgressPercent:F1} %)";
+            SummaryText = $"{CompletedCount} / {TotalCount} Zellen";
     }
 
     private static (int StageIndex, double StageFill) MapSubStageToSegment(string subStage, int subPct)

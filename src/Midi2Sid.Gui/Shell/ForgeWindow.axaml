@@ -48,7 +48,7 @@
         </StackPanel>
 
         <TextBlock Grid.Column="2" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
-                   VerticalAlignment="Center" Text="{Binding ProgressPercent, StringFormat={}{0:F0} %}" />
+                   VerticalAlignment="Center" Text="{Binding ProgressPercent, StringFormat={}{0:F1} %}" />
       </Grid>
     </Border>
 
