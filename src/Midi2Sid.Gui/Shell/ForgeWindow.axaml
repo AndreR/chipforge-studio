@@ -268,12 +268,12 @@
                   <StackPanel Spacing="3">
                     <TextBlock Classes="muted" FontSize="9" Text="QUALITÄTS-VERTEILUNG" />
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                      <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#84CC16" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Sehr nah"><Border Width="7" Height="7" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Gut"><Border Width="7" Height="7" CornerRadius="1.5" Background="#84CC16" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Kompromiss"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Schwach"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
                     </StackPanel>
-                    <TextBlock Classes="mono muted" FontSize="8.5" Text="Sehr nah · Gut · Kompr. · Schw." TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="muted" FontSize="9" Text="Top · Gut · Kompr. · Schw." />
                   </StackPanel>
                 </Border>
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5">
