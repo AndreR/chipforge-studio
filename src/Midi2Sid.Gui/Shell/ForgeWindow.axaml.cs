@@ -83,6 +83,13 @@ public partial class ForgeWindow : Window
     }
     private void OnPauseClick(object? sender, RoutedEventArgs e) => _vm?.TogglePause();
     private void OnCancelClick(object? sender, RoutedEventArgs e) => _vm?.Cancel();
+    private void OnOpenSummaryInTesterClick(object? sender, RoutedEventArgs e) => _vm?.OpenSummaryInTester();
+    private void OnDismissSummaryClick(object? sender, RoutedEventArgs e) => _vm?.DismissRunSummary();
+    private void OnSummaryCellClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ForgeSummaryCellItem item })
+            _vm?.InspectSummaryCell(item);
+    }
 
     private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
     {

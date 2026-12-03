@@ -32,6 +32,27 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
 }
 
+public sealed record ForgeSummaryCellItem(string EntryId, string CellKey, string Label, string LossText);
+
+public sealed record ForgeRunSummaryVm(
+    string StatusBadge,
+    bool IsCancelled,
+    string DurationText,
+    string AvgPerCellText,
+    string FileSizeText,
+    string CellsPrimaryText,
+    string CellsDetailText,
+    string MedianLossText,
+    string AvgLossText,
+    int VeryCloseCount,
+    int GoodCount,
+    int CompromiseCount,
+    int WeakCount,
+    int AliasedCount,
+    string HardwareText,
+    IReadOnlyList<ForgeSummaryCellItem> BestCells,
+    IReadOnlyList<ForgeSummaryCellItem> WorstCells);
+
 /// <summary>
 /// ViewModel for the background Win95/98-Defrag-inspired SidFont Forge engine.
 /// Drives <see cref="SidFontBuilderService"/> in-process with pause/resume, auto-pause on audio playback,
@@ -51,6 +72,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private bool _isWindowOpen;
     private bool _disposed;
     private string _lastAutoOutputPath = "";
+    private int _runSampleCount;
+    private double _runGpuUtilSum;
+    private double _runCpuUtilSum;
+    private double _runPeakGpuTemp;
+    private double _runPeakGpuWatts;
+    private bool _runHadGpu;
     private readonly List<ForgeClusterTile> _tiles = [];
     private readonly Dictionary<int, int> _workerToSlot = [];
 
@@ -127,6 +154,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _summaryText = "Bereit";
     [ObservableProperty] private string _telemetrySummaryText = "";
     [ObservableProperty] private string _lastLogLine = "";
+    [ObservableProperty] private ForgeRunSummaryVm? _lastRunSummary;
+    [ObservableProperty] private bool _showRunSummary;
+
+    public bool HasRunSummary => LastRunSummary is not null;
+    public bool ShowWorkerPanel => !ShowRunSummary;
+
+    partial void OnLastRunSummaryChanged(ForgeRunSummaryVm? value) => OnPropertyChanged(nameof(HasRunSummary));
+    partial void OnShowRunSummaryChanged(bool value) => OnPropertyChanged(nameof(ShowWorkerPanel));
 
     public bool CanStart => !IsRunning;
     public bool CanEditMelodicDims => CanStart && IncludeMelodic;
@@ -271,6 +306,20 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             InspectTileRequested?.Invoke(OutputPath, Sf2Path, tile.EntryId, tile.CellKey);
     }
 
+    public void InspectSummaryCell(ForgeSummaryCellItem item) =>
+        InspectTileRequested?.Invoke(OutputPath, Sf2Path, item.EntryId, item.CellKey);
+
+    public void OpenSummaryInTester()
+    {
+        var first = LastRunSummary?.BestCells.FirstOrDefault();
+        if (first is not null)
+            InspectTileRequested?.Invoke(OutputPath, Sf2Path, first.EntryId, first.CellKey);
+        else if (_tiles.FirstOrDefault(t => t.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased) is { } any)
+            InspectTileRequested?.Invoke(OutputPath, Sf2Path, any.EntryId, any.CellKey);
+    }
+
+    public void DismissRunSummary() => ShowRunSummary = false;
+
     public async Task StartAsync()
     {
         if (IsRunning) return;
@@ -354,6 +403,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _builder = builder;
         _pausedByPlayback = false;
         _workerToSlot.Clear();
+        _runSampleCount = 0;
+        _runGpuUtilSum = 0;
+        _runCpuUtilSum = 0;
+        _runPeakGpuTemp = 0;
+        _runPeakGpuWatts = 0;
+        _runHadGpu = false;
+        ShowRunSummary = false;
         CompletedCount = 0;
         TotalCount = 0;
         ProgressPercent = 0;
@@ -380,6 +436,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             SummaryText = summary.Cancelled
                 ? $"Abgebrochen nach {summary.ComputedCells} Zellen ({summary.ElapsedSec:F0} s)."
                 : $"Fertig: {summary.ComputedCells} berechnet, {summary.SkippedCells} übersprungen ({summary.ElapsedSec:F0} s).";
+            LastRunSummary = BuildRunSummary(summary);
+            ShowRunSummary = true;
         }
         catch (OperationCanceledException)
         {
@@ -576,10 +634,97 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private void SampleTelemetryOnce()
     {
         var sample = _telemetry.Sample();
+        if (IsRunning)
+        {
+            _runSampleCount++;
+            _runCpuUtilSum += sample.CpuPercent;
+            if (sample.HasGpu)
+            {
+                _runHadGpu = true;
+                _runGpuUtilSum += sample.GpuPercent;
+                _runPeakGpuTemp = Math.Max(_runPeakGpuTemp, sample.GpuTempC);
+                _runPeakGpuWatts = Math.Max(_runPeakGpuWatts, sample.GpuPowerWatts);
+            }
+        }
         TelemetrySummaryText = sample.HasGpu && sample.VramTotalMb > 0
             ? $"{sample.GpuName} · VRAM {sample.VramUsedMb / 1024.0:F1} / {sample.VramTotalMb / 1024.0:F1} GB"
             : sample.HasGpu ? sample.GpuName : $"CPU {sample.CpuPercent:F0}%";
         TelemetrySampled?.Invoke(sample);
+    }
+
+    private ForgeRunSummaryVm BuildRunSummary(SidFontBuildSummary s)
+    {
+        int veryClose = 0, good = 0, compromise = 0, weak = 0, aliased = 0, improved = 0, failed = 0;
+        var scoredTiles = new List<ForgeClusterTile>();
+        foreach (var t in _tiles)
+        {
+            if (t.State == ForgeTileVisualState.Aliased) { aliased++; continue; }
+            if (t.State == ForgeTileVisualState.Failed) { failed++; continue; }
+            if (t.State == ForgeTileVisualState.Improved) improved++;
+            if (t.State is not (ForgeTileVisualState.Done or ForgeTileVisualState.Improved) || t.BestLoss is not { } l)
+                continue;
+            scoredTiles.Add(t);
+            float vcMax = t.IsDrum ? 1.00f : 0.15f;
+            float gMax = t.IsDrum ? 1.50f : 0.28f;
+            float cMax = t.IsDrum ? 2.20f : 0.48f;
+            if (l <= vcMax) veryClose++;
+            else if (l <= gMax) good++;
+            else if (l <= cMax) compromise++;
+            else weak++;
+        }
+
+        string medianTxt = "—";
+        string avgTxt = "—";
+        if (scoredTiles.Count > 0)
+        {
+            var sorted = scoredTiles.Select(x => x.BestLoss!.Value).OrderBy(x => x).ToList();
+            float med = sorted.Count % 2 == 1
+                ? sorted[sorted.Count / 2]
+                : 0.5f * (sorted[sorted.Count / 2 - 1] + sorted[sorted.Count / 2]);
+            float avg = sorted.Average();
+            medianTxt = $"Median {med:F3}";
+            avgTxt = improved > 0 ? $"Ø {avg:F3} · {improved} verbessert" : $"Ø {avg:F3}";
+        }
+
+        var best = scoredTiles
+            .OrderBy(t => t.BestLoss!.Value)
+            .Take(3)
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, $"{t.EntryName} · {t.CellKey}", $"{t.BestLoss:F3}"))
+            .ToList();
+        var worst = scoredTiles
+            .OrderByDescending(t => t.BestLoss!.Value)
+            .Take(3)
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, $"{t.EntryName} · {t.CellKey}", $"{t.BestLoss:F3}"))
+            .ToList();
+
+        var ts = TimeSpan.FromSeconds(Math.Max(0, s.ElapsedSec));
+        string durTxt = ts.TotalHours >= 1
+            ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
+            : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
+        string avgPerCell = s.ComputedCells > 0 ? $"Ø {s.ElapsedSec / s.ComputedCells:F1} s/Zelle" : "—";
+
+        string fileSizeTxt = "";
+        if (!string.IsNullOrWhiteSpace(s.OutputPath) && File.Exists(s.OutputPath))
+        {
+            long bytes = new FileInfo(s.OutputPath).Length;
+            fileSizeTxt = bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024.0):F2} MB" : $"{bytes / 1024.0:F0} KB";
+        }
+
+        string cellsDetail = $"{aliased} Alias ↪ · {s.SkippedCells} überspr.{(failed > 0 ? $" · {failed} Fehler" : "")}";
+        string hwTxt = _runSampleCount > 0 && _runHadGpu
+            ? $"Ø GPU {_runGpuUtilSum / _runSampleCount:F0}% · Max {_runPeakGpuTemp:F0}°C · {_runPeakGpuWatts:F0}W"
+            : _runSampleCount > 0
+                ? $"Ø CPU {_runCpuUtilSum / _runSampleCount:F0}%"
+                : "—";
+
+        string badge = s.Cancelled ? "Abgebrochen" : s.StoppedByTimeLimit ? "Zeitlimit erreicht" : "Abgeschlossen";
+        return new ForgeRunSummaryVm(
+            badge, s.Cancelled, durTxt, avgPerCell, fileSizeTxt,
+            $"{s.ComputedCells} berechnet ({s.TotalEntries} Inst.)",
+            cellsDetail,
+            medianTxt, avgTxt,
+            veryClose, good, compromise, weak, aliased,
+            hwTxt, best, worst);
     }
 
     private void OnPreviewPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
