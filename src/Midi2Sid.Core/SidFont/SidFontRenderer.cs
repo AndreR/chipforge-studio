@@ -1,10 +1,20 @@
 using System;
+using System.Collections.Generic;
 
 namespace Midi2Sid.Core.SidFont;
 
+public readonly record struct SidSequenceNoteInput(
+    float StartSec,
+    float GateSec,
+    int MidiPitch,
+    float VelocityDyn = 0.85f,
+    int Channel = -1,
+    int TierIndex = 0);
+
 /// <summary>
-/// Safe managed wrappers around <see cref="NativeDsp.midi2sid_render_cross_sid_note"/> and
-/// <see cref="NativeDsp.midi2sid_render_cross_sid_note_stereo"/> for <see cref="SidFontTier"/> auditioning
+/// Safe managed wrappers around <see cref="NativeDsp.midi2sid_render_cross_sid_note"/>,
+/// <see cref="NativeDsp.midi2sid_render_cross_sid_note_stereo"/>, and
+/// <see cref="NativeDsp.midi2sid_render_sidfont_sequence_stereo"/> for <see cref="SidFontTier"/> auditioning
 /// and live <see cref="SidFontVisualRecord"/> extraction.
 /// </summary>
 public static class SidFontRenderer
@@ -111,6 +121,123 @@ public static class SidFontRenderer
                 sampleRate, is6581, Math.Max(1, multispeed),
                 aaDecimation ? (byte)1 : (byte)0,
                 pOut, (nuint)outBuf.Length);
+        }
+
+        int floats = Math.Min(outBuf.Length, (int)writtenFrames * 2);
+        return floats <= 0 ? [] : (floats == outBuf.Length ? outBuf : outBuf[..floats]);
+    }
+
+    /// <summary>
+    /// Stateful persistent-SID sequence renderer supporting polyphonic chords (<c>Channel = -1</c> LRU voice stealing)
+    /// and strict tracker channel retriggering (<c>Channel = 0..2</c>) across 1-SID and 2/3-SID tiers.
+    /// </summary>
+    public static float[] RenderTierStereoSequence(
+        SidFontTier tier,
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        float totalSec,
+        int multispeed = 1,
+        int sampleRate = (int)DefaultSampleRate,
+        bool aaDecimation = true) =>
+        RenderMultiTierStereoSequence([tier], notes, totalSec, multispeed, sampleRate, aaDecimation);
+
+    /// <summary>
+    /// Multi-tier variant of <see cref="RenderTierStereoSequence"/> allowing individual notes
+    /// to select distinct <see cref="SidFontTier"/> entries via <see cref="SidSequenceNoteInput.TierIndex"/>.
+    /// </summary>
+    public static unsafe float[] RenderMultiTierStereoSequence(
+        IReadOnlyList<SidFontTier> tiers,
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        float totalSec,
+        int multispeed = 1,
+        int sampleRate = (int)DefaultSampleRate,
+        bool aaDecimation = true)
+    {
+        if (tiers.Count == 0 || notes.Count == 0 || totalSec <= 0f || !NativeDsp.IsAvailable())
+            return [];
+
+        var nativeTiers = new NativeSidSequenceTier[tiers.Count];
+        var genomeList = new List<NativeSidGenome>(tiers.Count * 2);
+        var filterList = new List<NativeFilterSpec>(tiers.Count * 2);
+        var detuneList = new List<float>(tiers.Count * 2);
+        var volList = new List<byte>(tiers.Count * 2);
+        byte is6581 = 0;
+
+        for (int ti = 0; ti < tiers.Count; ti++)
+        {
+            var t = tiers[ti];
+            if (t.Layers.Count == 0)
+                return [];
+            if (ti == 0 && string.Equals(t.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase))
+                is6581 = 1;
+
+            int lc = Math.Clamp(t.Layers.Count, 1, 3);
+            byte vp = lc == 1 ? (byte)Math.Clamp(t.Voices, 1, 3) : (byte)1;
+            nativeTiers[ti] = new NativeSidSequenceTier
+            {
+                LayerOffset = (uint)genomeList.Count,
+                LayerCount = (uint)lc,
+                VoicesPerChip = vp,
+            };
+            for (int li = 0; li < lc; li++)
+            {
+                var layer = t.Layers[li];
+                genomeList.Add(layer.ResolveGenome());
+                filterList.Add(layer.ResolveFilter());
+                detuneList.Add(layer.DetuneCents);
+                volList.Add(Math.Clamp(layer.LayerVol, (byte)1, (byte)15));
+            }
+        }
+
+        var nativeNotes = new NativeSidSequenceNote[notes.Count];
+        for (int i = 0; i < notes.Count; i++)
+        {
+            var n = notes[i];
+            nativeNotes[i] = new NativeSidSequenceNote
+            {
+                StartSec = n.StartSec,
+                GateSec = n.GateSec,
+                MidiPitch = n.MidiPitch,
+                VelocityDyn = n.VelocityDyn,
+                Channel = n.Channel,
+                TierIndex = n.TierIndex,
+            };
+        }
+
+        uint sr = (uint)Math.Max(8000, sampleRate);
+        int reqFrames = Math.Max(1, (int)Math.Round(Math.Max(0.05f, totalSec) * sr));
+        var outBuf = new float[reqFrames * 2];
+
+        var genomesArr = genomeList.ToArray();
+        var filtersArr = filterList.ToArray();
+        var detunesArr = detuneList.ToArray();
+        var volsArr = volList.ToArray();
+
+        nuint writtenFrames;
+        fixed (NativeSidSequenceTier* pTiers = nativeTiers)
+        fixed (NativeSidGenome* pGenomes = genomesArr)
+        fixed (NativeFilterSpec* pFilters = filtersArr)
+        fixed (float* pDetunes = detunesArr)
+        fixed (byte* pVols = volsArr)
+        fixed (NativeSidSequenceNote* pNotes = nativeNotes)
+        fixed (float* pOut = outBuf)
+        {
+            writtenFrames = NativeDsp.midi2sid_render_sidfont_sequence_stereo(
+                pTiers,
+                (nuint)nativeTiers.Length,
+                pGenomes,
+                pFilters,
+                pDetunes,
+                pVols,
+                (nuint)genomesArr.Length,
+                pNotes,
+                (nuint)nativeNotes.Length,
+                totalSec,
+                is6581,
+                Math.Max(1, multispeed),
+                aaDecimation ? (byte)1 : (byte)0,
+                sr,
+                pOut,
+                (nuint)reqFrames);
         }
 
         int floats = Math.Min(outBuf.Length, (int)writtenFrames * 2);

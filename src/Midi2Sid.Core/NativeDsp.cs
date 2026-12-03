@@ -68,6 +68,26 @@ public struct NativeMidiPreviewNote
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeSidSequenceNote
+{
+    public float StartSec;
+    public float GateSec;
+    public int MidiPitch;
+    public float VelocityDyn;
+    public int Channel;
+    public int TierIndex;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeSidSequenceTier
+{
+    public uint LayerOffset;
+    public uint LayerCount;
+    public byte VoicesPerChip;
+    public fixed byte Pad[3];
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct NativeSidPreviewNote
 {
     public float StartSec;
@@ -488,6 +508,25 @@ public static unsafe partial class NativeDsp
         byte enableAaDecimation,
         float* outBuf,
         nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint midi2sid_render_sidfont_sequence_stereo(
+        NativeSidSequenceTier* tiers,
+        nuint nTiers,
+        NativeSidGenome* layerGenomes,
+        NativeFilterSpec* layerFilters,
+        float* layerDetuneCents,
+        byte* layerVols,
+        nuint nLayers,
+        NativeSidSequenceNote* notes,
+        nuint nNotes,
+        float totalSec,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        uint sampleRate,
+        float* outInterleavedStereo,
+        nuint outFrames);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_drum(

@@ -1,4 +1,8 @@
-use crate::resid_fp::{chip_tables, ButterworthLp4, ExternalFilterFp, FilterFp, SidFpSingleVoice, PAL_CLOCK_HZ};
+use crate::resid_fp::{
+    chip_tables, ButterworthLp4, EnvelopeGeneratorFp, ExternalFilterFp, FilterFp,
+    SidFpSingleVoice, WaveformGeneratorFp, PAL_CLOCK_HZ,
+};
+use crate::shared_opt::layer_vol_to_gain;
 
 pub static RESID_WAVETABLES: &[u8] = include_bytes!("../assets/resid_wavetables.bin");
 
@@ -1617,4 +1621,706 @@ impl FastGt2SidRenderer {
         );
         (out, env_peak)
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SidSequenceNote {
+    pub start_sec: f32,
+    pub gate_sec: f32,
+    pub midi_pitch: i32,
+    pub velocity_dyn: f32,
+    pub channel: i32,
+    pub tier_index: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SidSequenceTier {
+    pub layer_offset: u32,
+    pub layer_count: u32,
+    pub voices_per_chip: u8,
+    pub _pad: [u8; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SequenceLayerSpec {
+    pub genome: SidGenome,
+    pub filter: FilterSpec,
+    pub detune_cents: f32,
+    pub vol: u8,
+}
+
+struct StatefulVoiceSlot {
+    wave: WaveformGeneratorFp,
+    env: EnvelopeGeneratorFp,
+    mod_wave: WaveformGeneratorFp,
+    use_mod: bool,
+    mix_gain: f32,
+}
+
+impl StatefulVoiceSlot {
+    fn new(is_6581: bool) -> Self {
+        Self {
+            wave: WaveformGeneratorFp::new(is_6581),
+            env: EnvelopeGeneratorFp::new(is_6581),
+            mod_wave: WaveformGeneratorFp::new(is_6581),
+            use_mod: false,
+            mix_gain: 1.0,
+        }
+    }
+}
+
+pub struct StatefulSidChip {
+    is_6581: bool,
+    voice_dc: f32,
+    voices: [StatefulVoiceSlot; 3],
+    filter: FilterFp,
+    extfilt: ExternalFilterFp,
+    last_voice: [f32; 3],
+    filter_cycle_gate: u8,
+    cycle_accum: f64,
+    cycles_per_sample: f64,
+    cycles_per_sample_4x: f64,
+    aa_decimation: bool,
+    aa_filter: ButterworthLp4,
+}
+
+impl StatefulSidChip {
+    pub fn new(is_6581: bool, sample_rate: u32, aa_decimation: bool) -> Self {
+        let sr_u32 = sample_rate.max(8000);
+        let sr = sr_u32 as f64;
+        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+        let voice_dc = chip_tables(is_6581).voice_dc;
+        let mut filter = FilterFp::new(is_6581, fclk);
+        filter.write_res_filt(0x00);
+        filter.write_mode_vol(0x0F);
+        let dc_out = filter.settle_dc(3.0 * voice_dc);
+        let mut extfilt = ExternalFilterFp::new(fclk);
+        extfilt.reset_with_dc(dc_out);
+
+        Self {
+            is_6581,
+            voice_dc,
+            voices: [
+                StatefulVoiceSlot::new(is_6581),
+                StatefulVoiceSlot::new(is_6581),
+                StatefulVoiceSlot::new(is_6581),
+            ],
+            filter,
+            extfilt,
+            last_voice: [voice_dc; 3],
+            filter_cycle_gate: 0,
+            cycle_accum: 0.0,
+            cycles_per_sample: PAL_CLOCK_HZ / sr,
+            cycles_per_sample_4x: PAL_CLOCK_HZ / (4.0 * sr),
+            aa_decimation,
+            aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
+        }
+    }
+
+    #[inline]
+    fn write_voice_frame(
+        &mut self,
+        v_idx: usize,
+        ctrl: u8,
+        freq: u16,
+        mod_freq: u16,
+        pw: u16,
+        ad: u8,
+        sr: u8,
+        use_mod: bool,
+        mix_gain: f32,
+    ) {
+        let v = &mut self.voices[v_idx];
+        v.env.write_attack_decay(ad);
+        v.env.write_sustain_release(sr);
+        v.wave.write_pw(pw & 0x0FFE);
+        v.wave.write_freq(freq);
+        if use_mod {
+            v.mod_wave.write_freq(mod_freq);
+        }
+        v.use_mod = use_mod;
+        v.mix_gain = mix_gain;
+        v.wave.write_control_reg(v.mod_wave.accumulator, ctrl);
+        v.env.write_control_reg(ctrl);
+    }
+
+    #[inline]
+    fn write_filter(&mut self, filt_mask: u8, cut: u8, res: u8, fmode: u8) {
+        if filt_mask == 0 {
+            self.filter.write_res_filt(0x00);
+            self.filter.write_mode_vol(0x0F);
+        } else {
+            self.filter.write_fc_lo(0x00);
+            self.filter.write_fc_hi(cut);
+            self.filter.write_res_filt(((res & 0x0F) << 4) | (filt_mask & 0x07));
+            self.filter.write_mode_vol((fmode & 0x70) | 0x0F);
+        }
+    }
+
+    #[inline]
+    fn clock_boxcar_step(&mut self, cycles_step: f64) -> f32 {
+        self.cycle_accum += cycles_step;
+        let n_cycles = self.cycle_accum as u32;
+        self.cycle_accum -= n_cycles as f64;
+
+        let mut acc_out = 0.0f32;
+        let mut out_count = 0u32;
+        let vdc = self.voice_dc;
+
+        for _ in 0..n_cycles {
+            let mut cur_v = [vdc; 3];
+            for vi in 0..3 {
+                let v = &mut self.voices[vi];
+                v.env.clock();
+                v.wave.clock();
+                if v.use_mod {
+                    v.mod_wave.clock();
+                    if v.mod_wave.msb_rising && v.wave.sync {
+                        v.wave.accumulator = 0;
+                    }
+                }
+                let raw = v.wave.output(v.mod_wave.accumulator) * v.env.output() * v.mix_gain;
+                cur_v[vi] = raw + vdc;
+            }
+
+            let gate = self.filter_cycle_gate;
+            self.filter_cycle_gate = gate.wrapping_add(1);
+            if (gate & 1) != 0 {
+                let avg0 = (self.last_voice[0] + cur_v[0]) * 0.5;
+                let avg1 = (self.last_voice[1] + cur_v[1]) * 0.5;
+                let avg2 = (self.last_voice[2] + cur_v[2]) * 0.5;
+                let f_out = self.filter.clock(avg0, avg1, avg2, 0.0);
+                self.extfilt.clock(f_out);
+                acc_out += self.extfilt.output();
+                out_count += 1;
+            }
+            self.last_voice = cur_v;
+        }
+
+        if out_count > 0 {
+            (acc_out / (out_count as f32)) * (1.0 / (2047.0 * 255.0))
+        } else {
+            self.extfilt.output() * (1.0 / (2047.0 * 255.0))
+        }
+    }
+
+    #[inline]
+    fn render_sample(&mut self) -> f32 {
+        let _ = self.is_6581;
+        if !self.aa_decimation {
+            return self.clock_boxcar_step(self.cycles_per_sample);
+        }
+        let mut out = 0.0f32;
+        for _ in 0..4 {
+            let s = self.clock_boxcar_step(self.cycles_per_sample_4x);
+            out = self.aa_filter.process(s);
+        }
+        out
+    }
+}
+
+#[inline]
+fn genome_uses_mod_flag(g: &SidGenome) -> bool {
+    if g.firstwave < 0xFE && (g.firstwave & 0x06) != 0 {
+        return true;
+    }
+    let wl = (g.wt_len as usize).min(16);
+    for i in 0..wl {
+        let w = g.wt_wave[i];
+        if (0x10..0xE0).contains(&w) && (w & 0x06) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Renders a polyphonic/multi-channel SID note sequence across up to 3 stateful persistent
+/// reSID-fp SID chips into interleaved stereo `f32` (`L0, R0, L1, R1, ...`).
+pub fn render_sidfont_sequence_stereo(
+    tiers: &[SidSequenceTier],
+    layers: &[SequenceLayerSpec],
+    notes: &[SidSequenceNote],
+    total_sec: f32,
+    is_6581: bool,
+    multispeed: i32,
+    aa_decimation: bool,
+    sample_rate: u32,
+) -> Vec<f32> {
+    let sr = sample_rate.max(8000);
+    let out_frames = ((total_sec.max(0.05) as f64) * (sr as f64)).round().max(1.0) as usize;
+    if tiers.is_empty() || layers.is_empty() || notes.is_empty() {
+        return vec![0.0f32; out_frames * 2];
+    }
+
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+    let spf = renderer.samples_per_frame;
+    let n_ticks = ((out_frames as f64) / (spf as f64)).ceil().max(1.0) as usize;
+    let eff_fps = renderer.eff_fps;
+
+    // Determine chip count across all referenced tiers (1..=3)
+    let mut num_chips = 1usize;
+    let mut valid_notes: Vec<(usize, usize, usize, &SidSequenceNote)> = Vec::new();
+    for (orig_idx, n) in notes.iter().enumerate() {
+        if n.tier_index < 0 || !n.start_sec.is_finite() || !n.gate_sec.is_finite() || n.gate_sec <= 0.0 {
+            continue;
+        }
+        let t_idx = n.tier_index as usize;
+        if t_idx >= tiers.len() {
+            continue;
+        }
+        let tier = &tiers[t_idx];
+        let lo = tier.layer_offset as usize;
+        let lc = (tier.layer_count as usize).clamp(1, 3);
+        if lo + lc > layers.len() {
+            continue;
+        }
+        if lc > num_chips {
+            num_chips = lc;
+        }
+        let start_f = ((n.start_sec.max(0.0) as f64) * eff_fps).round() as isize;
+        if start_f < 0 || (start_f as usize) >= n_ticks {
+            continue;
+        }
+        valid_notes.push((start_f as usize, orig_idx, t_idx, n));
+    }
+
+    if valid_notes.is_empty() {
+        return vec![0.0f32; out_frames * 2];
+    }
+    valid_notes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    // Voice slot allocation with channel affinity & LRU stealing
+    struct AssignedNote {
+        start_f: usize,
+        seq_id: usize,
+        tier_idx: usize,
+        layer_count: usize,
+        voices_per_chip: usize,
+        primary_voice: usize,
+        steal_end_f: [usize; 3], // per logical voice slot end (normally next note's start_f)
+        next_hr_len: [usize; 3], // HR frames needed before next note on that slot
+        next_hr_wipe: [bool; 3],
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+    }
+
+    let hr_cap = ((0.034 * PAL_FPS * renderer.ms_scale).ceil() as usize).max(1);
+    let mut slot_last_note: [Option<usize>; 3] = [None, None, None];
+    let mut slot_gate_off_f: [usize; 3] = [0, 0, 0];
+    let mut slot_last_seq: [usize; 3] = [0, 0, 0];
+    let mut seq_counter = 1usize;
+
+    let mut assigned: Vec<AssignedNote> = Vec::with_capacity(valid_notes.len());
+    for &(start_f, _, t_idx, n) in &valid_notes {
+        let tier = &tiers[t_idx];
+        let lc = (tier.layer_count as usize).clamp(1, 3);
+        let vp = if lc == 1 {
+            (tier.voices_per_chip as usize).clamp(1, 3)
+        } else {
+            1
+        };
+
+        let primary_v = if vp >= 2 {
+            0
+        } else if (0..=2).contains(&n.channel) {
+            n.channel as usize
+        } else {
+            // LRU voice selection: prefer released/idle slots first, else oldest active slot
+            let mut best_v = 0usize;
+            let mut best_released = false;
+            let mut best_go = usize::MAX;
+            let mut best_seq = usize::MAX;
+            for v in 0..3 {
+                let is_rel = slot_gate_off_f[v] <= start_f;
+                let cmp_better = if slot_last_note[v].is_none() {
+                    !best_released || best_go > 0 || v < best_v
+                } else if is_rel != best_released {
+                    is_rel
+                } else {
+                    (slot_last_seq[v], slot_gate_off_f[v]) < (best_seq, best_go)
+                };
+                if v == 0 || cmp_better {
+                    best_v = v;
+                    best_released = is_rel;
+                    best_go = slot_gate_off_f[v];
+                    best_seq = slot_last_seq[v];
+                }
+            }
+            best_v
+        };
+
+        let first_layer = &layers[tier.layer_offset as usize];
+        let next_gt = first_layer.genome.gatetimer;
+        let need_hr = (next_gt & 0xC0) == 0;
+        let hr_len = if need_hr { hr_cap } else { 0 };
+
+        let cur_idx = assigned.len();
+        let alloc_slots: Vec<usize> = if vp >= 2 {
+            (0..vp).collect()
+        } else {
+            vec![primary_v]
+        };
+
+        let raw_gt = first_layer.genome.gatetimer;
+        let raw_gate_f = (((n.gate_sec as f64) * eff_fps).round() as usize).max(3);
+        let eff_gate_f = if (raw_gt & 0x40) != 0 {
+            raw_gate_f
+        } else {
+            raw_gate_f.saturating_sub((raw_gt & 0x3F) as usize).max(2)
+        };
+        let gate_off_est = start_f + eff_gate_f;
+
+        for &sv in &alloc_slots {
+            if let Some(prev_idx) = slot_last_note[sv] {
+                let prev = &mut assigned[prev_idx];
+                if start_f < prev.steal_end_f[sv] {
+                    prev.steal_end_f[sv] = start_f;
+                    prev.next_hr_len[sv] = hr_len;
+                    prev.next_hr_wipe[sv] = need_hr;
+                }
+            }
+            slot_last_note[sv] = Some(cur_idx);
+            slot_gate_off_f[sv] = gate_off_est;
+            slot_last_seq[sv] = seq_counter;
+        }
+        seq_counter += 1;
+
+        assigned.push(AssignedNote {
+            start_f,
+            seq_id: seq_counter - 1,
+            tier_idx: t_idx,
+            layer_count: lc,
+            voices_per_chip: vp,
+            primary_voice: primary_v,
+            steal_end_f: [n_ticks, n_ticks, n_ticks],
+            next_hr_len: [0, 0, 0],
+            next_hr_wipe: [false, false, false],
+            midi_pitch: n.midi_pitch,
+            gate_sec: n.gate_sec as f64,
+            velocity_dyn: (n.velocity_dyn as f64).clamp(0.05, 1.5),
+        });
+    }
+
+    // Build precomputed VoiceFrameSequence + FilterFrame per (assigned note, layer k)
+    struct NoteLayerFrames {
+        vf: VoiceFrameSequence,
+        has_filter: bool,
+        f_cut: Vec<u8>,
+        f_res: Vec<u8>,
+        f_mode: Vec<u8>,
+        uses_mod: bool,
+        rm_ratio: f64,
+        vol: u8,
+    }
+
+    let mut note_layers: Vec<Vec<NoteLayerFrames>> = Vec::with_capacity(assigned.len());
+    for an in &assigned {
+        let tier = &tiers[an.tier_idx];
+        let lo = tier.layer_offset as usize;
+        let max_end_f = if an.voices_per_chip >= 2 {
+            an.steal_end_f[0..an.voices_per_chip].iter().copied().max().unwrap_or(n_ticks)
+        } else {
+            an.steal_end_f[an.primary_voice]
+        };
+        let span_f = max_end_f.saturating_sub(an.start_f).max(1);
+        let min_sec = (span_f as f64) / eff_fps + 0.05;
+
+        let mut per_chip = Vec::with_capacity(an.layer_count);
+        for k in 0..an.layer_count {
+            let lspec = &layers[lo + k];
+            let vf = renderer.build_voice_frames(
+                &lspec.genome,
+                an.midi_pitch,
+                an.gate_sec,
+                an.velocity_dyn,
+                an.voices_per_chip as i32,
+                false,
+                Some(min_sec),
+                lspec.detune_cents,
+            );
+            let voice_bit = 1u8 << (lspec.genome.role_ch & 0x07);
+            let has_filter = lspec.filter.filt_enabled != 0 && (lspec.filter.filt_voice_mask & voice_bit) != 0;
+            let (f_cut, f_res, f_mode) = if has_filter {
+                renderer.compute_filter_frames_raw(Some(&lspec.filter), span_f.max(vf.n_frames))
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
+            let rm_ratio = if lspec.genome.ring_mod_ratio > 0.01 {
+                lspec.genome.ring_mod_ratio as f64
+            } else {
+                1.0
+            };
+            per_chip.push(NoteLayerFrames {
+                vf,
+                has_filter,
+                f_cut,
+                f_res,
+                f_mode,
+                uses_mod: genome_uses_mod_flag(&lspec.genome),
+                rm_ratio,
+                vol: lspec.vol.clamp(1, 15),
+            });
+        }
+        note_layers.push(per_chip);
+    }
+
+    // Active pointer tracking per tick across chips
+    let mut chips: Vec<StatefulSidChip> = (0..num_chips)
+        .map(|_| StatefulSidChip::new(is_6581, sr, aa_decimation))
+        .collect();
+    let mut chip_bufs: Vec<Vec<f32>> = vec![vec![0.0f32; out_frames]; num_chips];
+    let mut chip_vols: Vec<u8> = vec![15; num_chips];
+    // Initialize chip_vols from the first note's layers so idle levels match
+    if let Some(first_an) = assigned.first() {
+        let lo = tiers[first_an.tier_idx].layer_offset as usize;
+        for k in 0..first_an.layer_count.min(num_chips) {
+            chip_vols[k] = layers[lo + k].vol.clamp(1, 15);
+        }
+    }
+
+    // Per-chip active note indices on each physical voice slot (0..3)
+    #[derive(Clone, Copy)]
+    struct ActiveSlotRef {
+        note_idx: usize,
+        layer_idx: usize,
+        unison_role: u8, // 0 = main/1V, 1 = 2V/3V subvoice 1, 2 = 3V subvoice 2, 3 = silenced spare
+    }
+    let mut chip_slots: Vec<[Option<ActiveSlotRef>; 3]> = vec![[None, None, None]; num_chips];
+    let mut next_note_cursor = 0usize;
+    let mut out_sample_idx = 0usize;
+
+    for tick in 0..n_ticks {
+        while next_note_cursor < assigned.len() && assigned[next_note_cursor].start_f <= tick {
+            let n_idx = next_note_cursor;
+            next_note_cursor += 1;
+            let an = &assigned[n_idx];
+            if an.start_f != tick {
+                continue;
+            }
+            for k in 0..an.layer_count {
+                let uses_mod = note_layers[n_idx][k].uses_mod;
+                chip_vols[k] = note_layers[n_idx][k].vol;
+                if an.voices_per_chip >= 2 && k == 0 {
+                    if uses_mod {
+                        chip_slots[0][0] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 0 });
+                        for sv in 1..an.voices_per_chip.min(3) {
+                            chip_slots[0][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 3 });
+                        }
+                    } else {
+                        for sv in 0..an.voices_per_chip.min(3) {
+                            chip_slots[0][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: sv as u8 });
+                        }
+                    }
+                } else {
+                    chip_slots[k][an.primary_voice] = Some(ActiveSlotRef {
+                        note_idx: n_idx,
+                        layer_idx: k,
+                        unison_role: 0,
+                    });
+                }
+            }
+        }
+
+        // Update all chips' voices and shared filter for this tick
+        for c_idx in 0..num_chips {
+            let mut filt_mask = 0u8;
+            let mut best_filt: Option<(usize, u8, u8, u8)> = None; // (seq_id, cut, res, mode)
+
+            for sv in 0..3usize {
+                if let Some(aref) = chip_slots[c_idx][sv] {
+                    let an = &assigned[aref.note_idx];
+                    let end_sv = an.steal_end_f[sv];
+                    if tick >= end_sv {
+                        chip_slots[c_idx][sv] = None;
+                        chips[c_idx].write_voice_frame(sv, 0x00, 0, 0, 0x0800, 0x00, 0x00, false, 0.0);
+                        continue;
+                    }
+                    if aref.unison_role == 3 {
+                        chips[c_idx].write_voice_frame(sv, 0x00, 0, 0, 0x0800, 0x00, 0x00, false, 0.0);
+                        continue;
+                    }
+                    let nl = &note_layers[aref.note_idx][aref.layer_idx];
+                    let rel_f = tick - an.start_f;
+                    let f_clamped = rel_f.min(nl.vf.n_frames.saturating_sub(1));
+
+                    let mut ctrl = nl.vf.frame_ctrl[f_clamped];
+                    let base_freq = nl.vf.frame_freq[f_clamped];
+                    let base_pw = nl.vf.frame_pw[f_clamped];
+                    let mut ad = nl.vf.frame_ad[f_clamped];
+                    let mut sr_v = nl.vf.frame_sr[f_clamped];
+
+                    // Apply Hard-Restart window if stolen on this slot soon
+                    let hr_start = end_sv.saturating_sub(an.next_hr_len[sv]);
+                    if an.next_hr_len[sv] > 0 && tick >= hr_start && tick < end_sv {
+                        ctrl &= 0xFE;
+                        if an.next_hr_wipe[sv] {
+                            ad = 0x00;
+                            sr_v = 0x00;
+                        }
+                    }
+
+                    let (v_ctrl, v_freq, v_mod_freq, v_pw, v_use_mod, v_gain) = if aref.unison_role == 1 {
+                        let f1 = ((base_freq as f64) * 1.0028).round().clamp(1.0, 65535.0) as u16;
+                        let pw1 = (4096u16.saturating_sub(base_pw)).clamp(0x180, 0xE80);
+                        let g1 = if an.voices_per_chip == 2 { 0.30 } else { 0.25 };
+                        ((ctrl & 0x0F) | 0x40, f1, 0, pw1, false, g1)
+                    } else if aref.unison_role == 2 {
+                        let f2 = ((base_freq as f64) * 0.9975).round().clamp(1.0, 65535.0) as u16;
+                        ((ctrl & 0x0F) | 0x10, f2, 0, base_pw, false, 0.15)
+                    } else {
+                        let g0 = if an.voices_per_chip >= 2 && !nl.uses_mod {
+                            if an.voices_per_chip == 2 { 0.70 } else { 0.60 }
+                        } else {
+                            1.0
+                        };
+                        let need_m = nl.uses_mod && (ctrl & 0x06) != 0;
+                        let has_sync = (ctrl & 0x02) != 0;
+                        if has_sync {
+                            let c_f = ((base_freq as f64) * nl.rm_ratio).round().clamp(1.0, 65535.0) as u16;
+                            (ctrl, c_f, base_freq, base_pw, need_m, g0)
+                        } else if need_m {
+                            let m_f = ((base_freq as f64) * nl.rm_ratio).round().clamp(1.0, 65535.0) as u16;
+                            (ctrl, base_freq, m_f, base_pw, true, g0)
+                        } else {
+                            (ctrl, base_freq, 0, base_pw, false, g0)
+                        }
+                    };
+
+                    chips[c_idx].write_voice_frame(sv, v_ctrl, v_freq, v_mod_freq, v_pw, ad, sr_v, v_use_mod, v_gain);
+
+                    if nl.has_filter {
+                        filt_mask |= 1u8 << sv;
+                        let ff_idx = rel_f.min(nl.f_cut.len().saturating_sub(1));
+                        let replace = best_filt.map_or(true, |bf| an.seq_id >= bf.0);
+                        if replace {
+                            best_filt = Some((
+                                an.seq_id,
+                                nl.f_cut[ff_idx],
+                                nl.f_res[ff_idx],
+                                nl.f_mode[ff_idx],
+                            ));
+                        }
+                    }
+                }
+            }
+
+            if let Some((_, cut, res, fmode)) = best_filt {
+                chips[c_idx].write_filter(filt_mask, cut, res, fmode);
+            } else {
+                chips[c_idx].write_filter(0, 0xFF, 0, 0x90);
+            }
+
+            let samp_end = (out_sample_idx + spf).min(out_frames);
+            for si in out_sample_idx..samp_end {
+                chip_bufs[c_idx][si] = chips[c_idx].render_sample();
+            }
+        }
+        out_sample_idx = (out_sample_idx + spf).min(out_frames);
+        if out_sample_idx >= out_frames {
+            break;
+        }
+    }
+
+    // Sustain-aware stereo panning matching render_cross_sid_mix_stereo
+    let sust_start = ((0.15f64 * sr as f64).round() as usize).min(out_frames.saturating_mul(3) / 4);
+    let mut sust_ratios = vec![0.0f32; num_chips];
+    for k in 0..num_chips {
+        let y = &chip_bufs[k];
+        let tot_rms = (y.iter().map(|&v| v * v).sum::<f32>() / (y.len().max(1) as f32)).sqrt();
+        let sust_rms = if y.len() > sust_start {
+            (y[sust_start..].iter().map(|&v| v * v).sum::<f32>() / ((y.len() - sust_start) as f32)).sqrt()
+        } else {
+            0.0
+        };
+        sust_ratios[k] = if tot_rms > 1e-6 { sust_rms / tot_rms } else { 0.0 };
+    }
+    let is_accent = |idx: usize| -> bool { chip_vols[idx] <= 5 || sust_ratios[idx] < 0.25 };
+    let mut pans = vec![0.0f32; num_chips];
+    match num_chips {
+        1 => pans[0] = 0.0,
+        2 => {
+            let (a0, a1) = (is_accent(0), is_accent(1));
+            if !a0 && a1 {
+                pans[0] = -0.15;
+                pans[1] = 0.35;
+            } else if a0 && !a1 {
+                pans[0] = 0.35;
+                pans[1] = -0.15;
+            } else if a0 && a1 {
+                pans[0] = -0.25;
+                pans[1] = 0.25;
+            } else {
+                pans[0] = -0.65;
+                pans[1] = 0.65;
+            }
+        }
+        3 => {
+            let acc = [is_accent(0), is_accent(1), is_accent(2)];
+            let n_acc = acc.iter().filter(|&&x| x).count();
+            if n_acc == 1 {
+                let c_idx = acc.iter().position(|&x| x).unwrap_or(1);
+                pans[c_idx] = 0.0;
+                let mut side = -0.70f32;
+                for (i, p) in pans.iter_mut().enumerate() {
+                    if i != c_idx {
+                        *p = side;
+                        side = 0.70;
+                    }
+                }
+            } else if n_acc == 2 {
+                let m_idx = acc.iter().position(|&x| !x).unwrap_or(0);
+                pans[m_idx] = 0.0;
+                let mut side = -0.45f32;
+                for (i, p) in pans.iter_mut().enumerate() {
+                    if i != m_idx {
+                        *p = side;
+                        side = 0.45;
+                    }
+                }
+            } else {
+                pans[0] = -0.70;
+                pans[1] = 0.0;
+                pans[2] = 0.70;
+            }
+        }
+        _ => {}
+    }
+
+    let total_gain: f32 = chip_vols
+        .iter()
+        .map(|&v| layer_vol_to_gain(v))
+        .sum::<f32>()
+        .max(1e-6);
+    let inv_gain = 1.0f32 / total_gain;
+    let mut stereo = vec![0.0f32; out_frames * 2];
+    for (k, y) in chip_bufs.into_iter().enumerate() {
+        let pan = pans[k].clamp(-1.0, 1.0);
+        let theta = (pan + 1.0) * (std::f32::consts::PI * 0.25);
+        let layer_scale = layer_vol_to_gain(chip_vols[k]) * inv_gain;
+        let gain_l = theta.cos() * layer_scale;
+        let gain_r = theta.sin() * layer_scale;
+        for i in 0..out_frames {
+            let s = y[i];
+            stereo[i * 2] += s * gain_l;
+            stereo[i * 2 + 1] += s * gain_r;
+        }
+    }
+
+    let mut peak = 0.0f32;
+    for &v in &stereo {
+        let av = v.abs();
+        if av > peak {
+            peak = av;
+        }
+    }
+    if peak > 1.0 {
+        let inv_p = 1.0 / peak;
+        for v in &mut stereo {
+            *v *= inv_p;
+        }
+    }
+    stereo
 }

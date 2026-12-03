@@ -1321,6 +1321,45 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal((byte)0x70, fromOwn!.Value.Genome.Ad);
     }
 
+    [Fact]
+    public void RenderTierStereoSequence_RendersChordAndChannelSteal()
+    {
+        var g = MakeSampleGenome(0x09, 0xF5, 0x0580, 0x41, 0x00, 0x41, 0x00);
+        g.WtLen = 1;
+        g.FirstWave = 0xFF;
+        var f = MakeSampleFilter(0x90, 0x52, 4, 0x07);
+        var tier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.CrossSid2v,
+            Voices = 2,
+            Chips = ["8580", "8580"],
+            NeedsFilter = true,
+            Layers =
+            [
+                SidFontLayer.FromNative(in g, in f, "8580", 0f, 15),
+                SidFontLayer.FromNative(in g, in f, "8580", 6f, 15),
+            ],
+        };
+
+        SidSequenceNoteInput[] chord =
+        [
+            new(0.0f, 0.35f, 60, 0.9f, Channel: -1),
+            new(0.0f, 0.35f, 64, 0.9f, Channel: -1),
+            new(0.0f, 0.35f, 67, 0.9f, Channel: -1),
+            new(0.38f, 0.25f, 72, 0.9f, Channel: 0),
+        ];
+
+        float[] pcm = SidFontRenderer.RenderTierStereoSequence(tier, chord, 0.80f, multispeed: 1, sampleRate: 48000);
+        Assert.Equal((int)Math.Round(0.80f * 48000) * 2, pcm.Length);
+        float maxAbs = 0f;
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            Assert.True(float.IsFinite(pcm[i]));
+            maxAbs = Math.Max(maxAbs, Math.Abs(pcm[i]));
+        }
+        Assert.InRange(maxAbs, 0.02f, 1.0001f);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);

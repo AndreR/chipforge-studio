@@ -7634,10 +7634,14 @@ fn screen_and_polish_cross_sid_layer(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    subprog: Option<(u8, u8, u8)>,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
     let aa_decim = opts.enable_aa_decimation != 0;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    if let Some((st, p_lo, _)) = subprog {
+        report_subprogress(st, p_lo, 1, 1, f32::INFINITY);
+    }
 
     let mut tasks: Vec<(usize, FilterSpec)> = Vec::new();
     for (g_idx, grp) in library.iter().enumerate() {
@@ -7861,6 +7865,10 @@ fn screen_and_polish_cross_sid_layer(
         }
     };
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((st, p_lo, p_hi)) = subprog {
+        let mid_p = p_lo + (p_hi.saturating_sub(p_lo)) / 2;
+        report_subprogress(st, mid_p, 1, 1, ranked.first().map(|r| r.0).unwrap_or(f32::INFINITY));
+    }
 
     // Diversity selection across complementary roles (Role A1 S=0, Role B overtone/formant, Role C detuned, Role A2 breath, Role D blue-island)
     let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(6);
@@ -7913,7 +7921,13 @@ fn screen_and_polish_cross_sid_layer(
     let mut best_f = FilterSpec::default();
     let mut best_det = 0.0f32;
     let mut best_vol = 15u8;
-    for (init_l, init_g, init_f, init_det, init_vol) in top_seeds {
+    let n_top_seeds = top_seeds.len().max(1);
+    for (seed_i, (init_l, init_g, init_f, init_det, init_vol)) in top_seeds.into_iter().enumerate() {
+        if let Some((st, p_lo, p_hi)) = subprog {
+            let mid_p = p_lo + (p_hi.saturating_sub(p_lo)) / 2;
+            let pct = mid_p + (((seed_i + 1) * (p_hi.saturating_sub(mid_p) as usize)) / n_top_seeds) as u8;
+            report_subprogress(st, pct, 1, 1, best_l);
+        }
         let (pl, pg, pf, pdet, pvol) = polish_cross_sid_layer(
             init_g,
             init_f,
@@ -8897,7 +8911,7 @@ fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
     let mut step = 0usize;
     while step < n_steps {
         let j_stage = if K == 2 { SUBSTAGE_CROSS_2V } else { SUBSTAGE_CROSS_3V };
-        let j_pct = ((step * 100) / n_steps.max(1)).min(99) as u8;
+        let j_pct = (20 + ((step * 78) / n_steps.max(1))).min(99) as u8;
         let j_best = states.iter().map(|s| s.best_loss).fold(f32::INFINITY, f32::min);
         report_subprogress(j_stage, j_pct, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
         let frac = (step as f32) / denom;
@@ -9808,7 +9822,9 @@ pub fn refine_cross_sid_variants_ex(
             brightness,
             renderer,
             opts,
+            Some((SUBSTAGE_CROSS_2V, 6, 13)),
         );
+    report_subprogress(SUBSTAGE_CROSS_2V, 15, 1, 1, _loss_a.min(base_1v_loss));
 
     // --- Stage B: Alternating Block-Coordinate Polish for Greedy 2-SID Seed ---
     let (y2_stage_a, ep2_stage_a) =
@@ -9897,6 +9913,7 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         aa_decim,
     );
+    report_subprogress(SUBSTAGE_CROSS_2V, 18, 1, 1, greedy_2v_loss.min(_spec_2v_loss));
 
     // --- Cross-SID v3: Joint 2-Chip SA from both Greedy & Analytical 2-Band seeds ---
     let sa2_seed_g = cross_sid_seed_hash(base_g1, samples, 0x2A01);
@@ -10025,7 +10042,7 @@ pub fn refine_cross_sid_variants_ex(
     let mut lib_3v = library.clone();
     lib_3v.extend(blue_3v_seeds.iter().cloned());
 
-    let build_greedy_3v_seed = |base_2v: [CrossSidLayerSpec; 2]| -> (f32, [CrossSidLayerSpec; 3]) {
+    let build_greedy_3v_seed = |base_2v: [CrossSidLayerSpec; 2], sub_range: (u8, u8)| -> (f32, [CrossSidLayerSpec; 3]) {
         let [l1_2, l2_2] = base_2v;
         let (y1_2, ep1_2) =
             render_layer_wavs(&l1_2.genome, &l1_2.filter, l1_2.detune_cents, samples, renderer, aa_decim);
@@ -10047,6 +10064,7 @@ pub fn refine_cross_sid_variants_ex(
                 brightness,
                 renderer,
                 opts,
+                Some((SUBSTAGE_CROSS_3V, sub_range.0, sub_range.1)),
             );
 
         let (y3_c, ep3_c) =
@@ -10171,7 +10189,7 @@ pub fn refine_cross_sid_variants_ex(
         || (greedy_2v[1].detune_cents - final_2v[1].detune_cents).abs() > 1e-3
         || greedy_2v[1].vol != final_2v[1].vol;
 
-    let (greedy_post_loss, greedy_post_3v) = build_greedy_3v_seed(final_2v);
+    let (greedy_post_loss, greedy_post_3v) = build_greedy_3v_seed(final_2v, (6, 11));
     let mut greedy_best_loss = greedy_post_loss;
     let mut greedy_best_3v = greedy_post_3v;
 
@@ -10179,13 +10197,14 @@ pub fn refine_cross_sid_variants_ex(
         (greedy_post_3v, cross_sid_seed_hash(base_g1, samples, 0x3A01)),
     ];
     if two_v_differs {
-        let (greedy_pre_loss, greedy_pre_3v) = build_greedy_3v_seed(greedy_2v);
+        let (greedy_pre_loss, greedy_pre_3v) = build_greedy_3v_seed(greedy_2v, (12, 15));
         if greedy_pre_loss < greedy_best_loss {
             greedy_best_loss = greedy_pre_loss;
             greedy_best_3v = greedy_pre_3v;
         }
         stage_c_seeds.push((greedy_pre_3v, cross_sid_seed_hash(base_g1, samples, 0x3C03)));
     }
+    report_subprogress(SUBSTAGE_CROSS_3V, 16, 1, 1, greedy_best_loss);
     let (_spec_3v_loss, spec_3v) = build_analytical_3band_seed(
         base_g1,
         base_f1,
@@ -10196,6 +10215,7 @@ pub fn refine_cross_sid_variants_ex(
         renderer,
         aa_decim,
     );
+    report_subprogress(SUBSTAGE_CROSS_3V, 18, 1, 1, greedy_best_loss.min(_spec_3v_loss));
     stage_c_seeds.push((spec_3v, cross_sid_seed_hash(base_g1, samples, 0x3B02)));
     if let Some(blue_grp) = blue_3v_seeds.first() {
         let blue_f = blue_grp

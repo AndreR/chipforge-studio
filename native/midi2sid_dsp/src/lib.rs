@@ -28,7 +28,10 @@ use loss::{compute_audio_features, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{render_fallback_probe, render_sf2_probe_with_vel};
-use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
+pub use sid_model::{
+    FastGt2SidRenderer, FilterSpec, SequenceLayerSpec, SidGenome, SidSequenceNote, SidSequenceTier,
+    render_sidfont_sequence_stereo,
+};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::slice;
@@ -948,6 +951,89 @@ pub unsafe extern "C" fn midi2sid_render_cross_sid_note_stereo(
     let dst = slice::from_raw_parts_mut(out_buf, copy_n);
     dst.copy_from_slice(&wav[..copy_n]);
     copy_n
+}
+
+/// Renders a stateful polyphonic / multi-channel sequence across up to 3 persistent reSID-fp
+/// SID chips into interleaved stereo `f32` (`L0, R0, L1, R1, ...`), returning frames written
+/// (or required stereo frame count if `out_interleaved_stereo` is null or `out_frames == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_sidfont_sequence_stereo(
+    tiers: *const SidSequenceTier,
+    n_tiers: usize,
+    layer_genomes: *const SidGenome,
+    layer_filters: *const FilterSpec,
+    layer_detune_cents: *const f32,
+    layer_vols: *const u8,
+    n_layers: usize,
+    notes: *const SidSequenceNote,
+    n_notes: usize,
+    total_sec: f32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    sample_rate: u32,
+    out_interleaved_stereo: *mut f32,
+    out_frames: usize,
+) -> usize {
+    if tiers.is_null() || n_tiers == 0 || layer_genomes.is_null() || n_layers == 0 {
+        return 0;
+    }
+    let sr = sample_rate.max(8000);
+    let req_frames = ((total_sec.max(0.05) as f64) * (sr as f64)).round().max(1.0) as usize;
+    if out_interleaved_stereo.is_null() || out_frames == 0 {
+        return req_frames;
+    }
+
+    let t_slice = slice::from_raw_parts(tiers, n_tiers);
+    let g_slice = slice::from_raw_parts(layer_genomes, n_layers);
+    let f_slice = if layer_filters.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(layer_filters, n_layers))
+    };
+    let d_slice = if layer_detune_cents.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(layer_detune_cents, n_layers))
+    };
+    let v_slice = if layer_vols.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(layer_vols, n_layers))
+    };
+    let mut layer_specs = Vec::with_capacity(n_layers);
+    for k in 0..n_layers {
+        layer_specs.push(SequenceLayerSpec {
+            genome: g_slice[k],
+            filter: f_slice.map_or_else(FilterSpec::default, |fs| fs[k]),
+            detune_cents: d_slice.map_or(0.0, |ds| ds[k]),
+            vol: v_slice.map_or(15, |vs| vs[k]),
+        });
+    }
+    let n_slice: &[SidSequenceNote] = if notes.is_null() || n_notes == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(notes, n_notes)
+    };
+
+    let wav = render_sidfont_sequence_stereo(
+        t_slice,
+        &layer_specs,
+        n_slice,
+        total_sec,
+        is_6581 != 0,
+        multispeed,
+        enable_aa_decimation != 0,
+        sr,
+    );
+    let frames_avail = wav.len() / 2;
+    let copy_frames = frames_avail.min(out_frames);
+    let copy_floats = copy_frames * 2;
+    if copy_floats > 0 {
+        let dst = slice::from_raw_parts_mut(out_interleaved_stereo, copy_floats);
+        dst.copy_from_slice(&wav[..copy_floats]);
+    }
+    copy_frames
 }
 
 /// Extended version of `midi2sid_optimize_instrument` accepting `SearchOptions` (null => defaults).
@@ -3530,6 +3616,178 @@ mod tests {
         assert!(out_res.cross_2v_loss.is_finite());
         assert!(out_res.cross_3v_loss.is_finite());
         let _cuda_flag = midi2sid_cuda_available();
+    }
+
+    #[test]
+    fn test_stateful_sidfont_sequence_stereo_stealing_chord_and_multichip() {
+        let sr = 48000u32;
+
+        // 1-SID sustained pulse genome + filter
+        let mut g_solo = SidGenome::default();
+        g_solo.ad = 0x00;
+        g_solo.sr = 0xF8; // full sustain, medium release
+        g_solo.gatetimer = 0x02;
+        g_solo.firstwave = 0xFF;
+        g_solo.wt_len = 1;
+        g_solo.wt_wave[0] = 0x41;
+        g_solo.pt_init = 0x0480;
+
+        let mut f_lp = FilterSpec::default();
+        f_lp.filt_enabled = 1;
+        f_lp.filt_mode = 0x90;
+        f_lp.filt_cutoff = 0x48;
+        f_lp.filt_res = 4;
+        f_lp.filt_voice_mask = 0x07;
+
+        let tier_1v = [SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            _pad: [0; 3],
+        }];
+
+        // (a) Channel 0 voice stealing / hard-restart cut-off test:
+        // Compare sustained C3 (0..1.1s) vs C3 (0..1.1s) stolen at t=0.20s by short E5 (0.20..0.38s) on channel=0.
+        let solo_note = [SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 1.05,
+            midi_pitch: 48,
+            velocity_dyn: 0.9,
+            channel: 0,
+            tier_index: 0,
+        }];
+        let stolen_notes = [
+            SidSequenceNote {
+                start_sec: 0.0,
+                gate_sec: 1.05,
+                midi_pitch: 48,
+                velocity_dyn: 0.9,
+                channel: 0,
+                tier_index: 0,
+            },
+            SidSequenceNote {
+                start_sec: 0.20,
+                gate_sec: 0.18,
+                midi_pitch: 76,
+                velocity_dyn: 0.9,
+                channel: 0,
+                tier_index: 0,
+            },
+        ];
+        let mut g_fast_rel = g_solo;
+        g_fast_rel.sr = 0xF2; // fast release (~48ms) so note 2 ends well before 0.80s
+        let req_frames = unsafe {
+            midi2sid_render_sidfont_sequence_stereo(
+                tier_1v.as_ptr(),
+                1,
+                &g_fast_rel,
+                &f_lp,
+                &0.0,
+                &15,
+                1,
+                stolen_notes.as_ptr(),
+                stolen_notes.len(),
+                1.10,
+                0,
+                1,
+                1,
+                sr,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(req_frames, (1.10 * sr as f64).round() as usize);
+
+        let mut buf_solo = vec![0.0f32; req_frames * 2];
+        let mut buf_stolen = vec![0.0f32; req_frames * 2];
+        unsafe {
+            let w0 = midi2sid_render_sidfont_sequence_stereo(
+                tier_1v.as_ptr(), 1, &g_fast_rel, &f_lp, &0.0, &15, 1,
+                solo_note.as_ptr(), 1, 1.10, 0, 1, 1, sr, buf_solo.as_mut_ptr(), req_frames,
+            );
+            let w1 = midi2sid_render_sidfont_sequence_stereo(
+                tier_1v.as_ptr(), 1, &g_fast_rel, &f_lp, &0.0, &15, 1,
+                stolen_notes.as_ptr(), 2, 1.10, 0, 1, 1, sr, buf_stolen.as_mut_ptr(), req_frames,
+            );
+            assert_eq!(w0, req_frames);
+            assert_eq!(w1, req_frames);
+        }
+        assert!(buf_stolen.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
+        let rms_window = |buf: &[f32], t0: f64, t1: f64| -> f32 {
+            let i0 = (t0 * sr as f64).round() as usize;
+            let i1 = ((t1 * sr as f64).round() as usize).min(buf.len() / 2);
+            let sq: f64 = (i0..i1).map(|i| (buf[i * 2] as f64).powi(2)).sum();
+            (sq / (i1 - i0).max(1) as f64).sqrt() as f32
+        };
+        let solo_late = rms_window(&buf_solo, 0.80, 1.00);
+        let stolen_late = rms_window(&buf_stolen, 0.80, 1.00);
+        assert!(
+            solo_late > 0.05 && stolen_late < 0.015,
+            "Channel-0 steal must cut off Note 1 (solo_late={solo_late:.4}, stolen_late={stolen_late:.4})"
+        );
+
+        // (b) 3-note chord with channel = -1 plays simultaneously on voices 0/1/2
+        let chord_notes = [
+            SidSequenceNote { start_sec: 0.0, gate_sec: 0.45, midi_pitch: 60, velocity_dyn: 0.9, channel: -1, tier_index: 0 },
+            SidSequenceNote { start_sec: 0.0, gate_sec: 0.45, midi_pitch: 64, velocity_dyn: 0.9, channel: -1, tier_index: 0 },
+            SidSequenceNote { start_sec: 0.0, gate_sec: 0.45, midi_pitch: 67, velocity_dyn: 0.9, channel: -1, tier_index: 0 },
+        ];
+        let mut g_tri = g_solo;
+        g_tri.sr = 0xF5;
+        g_tri.wt_wave[0] = 0x11; // pure Triangle for razor-sharp fundamental peaks
+        let layers_tri = [SequenceLayerSpec {
+            genome: g_tri,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        let chord_wav = render_sidfont_sequence_stereo(&tier_1v, &layers_tri, &chord_notes, 0.50, false, 1, true, sr);
+        let mono: Vec<f32> = chord_wav.chunks_exact(2).map(|lr| lr[0]).collect();
+        let goertzel_mag = |freq_hz: f64| -> f32 {
+            let s0 = (0.08 * sr as f64) as usize;
+            let len = (0.30 * sr as f64) as usize;
+            let w = 2.0 * std::f64::consts::PI * freq_hz / sr as f64;
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (k, &x) in mono[s0..s0 + len].iter().enumerate() {
+                re += (x as f64) * (w * k as f64).cos();
+                im -= (x as f64) * (w * k as f64).sin();
+            }
+            ((re * re + im * im).sqrt() / len as f64) as f32
+        };
+        let mag_c4 = goertzel_mag(261.6256);
+        let mag_e4 = goertzel_mag(329.6276);
+        let mag_g4 = goertzel_mag(391.9954);
+        let min_triad = mag_c4.min(mag_e4).min(mag_g4);
+        let max_triad = mag_c4.max(mag_e4).max(mag_g4);
+        assert!(
+            min_triad > 0.01 && min_triad > 0.30 * max_triad,
+            "3-note LRU chord must sound all 3 voices simultaneously (C4={mag_c4:.4}, E4={mag_e4:.4}, G4={mag_g4:.4})"
+        );
+
+        // (c) 2-SID & 3-SID stateful stereo output is non-silent, finite, and wide
+        for n_chips in [2usize, 3usize] {
+            let tier_cs = [SidSequenceTier {
+                layer_offset: 0,
+                layer_count: n_chips as u32,
+                voices_per_chip: 1,
+                _pad: [0; 3],
+            }];
+            let mut lspecs = Vec::with_capacity(n_chips);
+            for k in 0..n_chips {
+                lspecs.push(SequenceLayerSpec {
+                    genome: g_solo,
+                    filter: f_lp,
+                    detune_cents: (k as f32) * 7.0 - 4.0,
+                    vol: 15,
+                });
+            }
+            let seq_wav = render_sidfont_sequence_stereo(&tier_cs, &lspecs, &chord_notes[..2], 0.55, false, 1, true, sr);
+            assert!(seq_wav.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
+            let rms_l = (seq_wav.chunks_exact(2).map(|lr| lr[0] * lr[0]).sum::<f32>() / (seq_wav.len() / 2) as f32).sqrt();
+            let diff_lr: f32 = seq_wav.chunks_exact(2).map(|lr| (lr[0] - lr[1]).abs()).sum();
+            assert!(rms_l > 0.02, "{n_chips}-SID sequence must be non-silent (rms={rms_l:.4})");
+            assert!(diff_lr > 1.0, "{n_chips}-SID sequence must have stereo spread (diff_lr={diff_lr:.3})");
+        }
     }
 
     #[test]
