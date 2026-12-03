@@ -489,19 +489,28 @@
                 <ItemsControl ItemsSource="{Binding SidFont.LayerDetails}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
-                      <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,6">
-                        <StackPanel Spacing="3">
-                          <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
-                            <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="{DynamicResource OkBrush}"
-                                       Text="{Binding DetuneVolText}" HorizontalAlignment="Right" />
-                          </DockPanel>
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
-                        </StackPanel>
-                      </Border>
+                      <StackPanel Spacing="4" Margin="0,0,0,6">
+                        <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,6">
+                          <StackPanel Spacing="3">
+                            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="2">
+                              <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
+                              <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource OkBrush}" Text="{Binding DetuneVolText}" />
+                            </FlexPanel>
+                            <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                          </StackPanel>
+                        </Border>
+                        <Border IsVisible="{Binding HasSecondaryVoice}"
+                                Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="8,4" Margin="10,0,0,0" Opacity="0.88">
+                          <StackPanel Spacing="1">
+                            <TextBlock FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding SecondaryVoiceTitle}" TextWrapping="Wrap" />
+                            <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding SecondaryVoiceDetail}" TextWrapping="Wrap" />
+                          </StackPanel>
+                        </Border>
+                      </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -579,29 +588,38 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:SidFontLayerInspectorItem">
-                  <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,9" Margin="0,0,8,0">
-                    <StackPanel Spacing="5">
-                      <DockPanel>
-                        <TextBlock DockPanel.Dock="Left" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}"
-                                   Text="{Binding DetuneVolText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                      </DockPanel>
-                      <Border Height="1" Background="{DynamicResource LineSubtleBrush}" Margin="0,1" />
-                      <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
-                        <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="HÜLLKURVE" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
+                  <StackPanel Spacing="5" Margin="0,0,8,0">
+                    <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,9">
+                      <StackPanel Spacing="5">
+                        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="2">
+                          <TextBlock FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Title}" />
+                          <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}" Text="{Binding DetuneVolText}" />
+                        </FlexPanel>
+                        <Border Height="1" Background="{DynamicResource LineSubtleBrush}" Margin="0,1" />
+                        <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                          <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="HÜLLKURVE" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="PULS / PWM" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
+                          <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="PULS / PWM" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="SID-FILTER" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
+                          <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="SID-FILTER" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
 
-                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
-                        <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
-                      </Grid>
-                    </StackPanel>
-                  </Border>
+                          <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
+                          <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
+                        </Grid>
+                      </StackPanel>
+                    </Border>
+                    <Border IsVisible="{Binding HasSecondaryVoice}"
+                            Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                            BorderThickness="1" CornerRadius="5" Padding="10,6" Margin="12,0,0,0" Opacity="0.88">
+                      <StackPanel Spacing="2">
+                        <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding SecondaryVoiceTitle}" TextWrapping="Wrap" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding SecondaryVoiceDetail}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>

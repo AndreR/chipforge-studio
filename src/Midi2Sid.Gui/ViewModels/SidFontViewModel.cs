@@ -103,7 +103,12 @@ public sealed record SidFontLayerInspectorItem(
     string FilterText,
     string DetuneVolText,
     string WavetableText,
-    SidFontLayer Layer);
+    SidFontLayer Layer,
+    string SecondaryVoiceTitle = "",
+    string SecondaryVoiceDetail = "")
+{
+    public bool HasSecondaryVoice => !string.IsNullOrWhiteSpace(SecondaryVoiceTitle);
+}
 
 public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex, int durationIndex, int articulationIndex) : ObservableObject
 {
@@ -872,10 +877,35 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string wtStr = g is not null && g.WtRows.Count > 0
                     ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
                     : "Keine Wavetable-Schritte";
-                if (hasModVoice && g is { RingModRatio: > 0.01f })
-                    wtStr += $"  |  Stimme 2 (Modulator): Ratio {g.RingModRatio:F3}×";
 
-                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l));
+                string secTitle = "";
+                string secDetail = "";
+                if (t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v && i == 0)
+                {
+                    if (hasModVoice)
+                    {
+                        string ratioPart = g is { RingModRatio: > 0.01f } ? $" · Frequenz-Ratio {g.RingModRatio:F2}× Grundton" : "";
+                        if (t.Voices >= 3)
+                        {
+                            secTitle = $"Stimme 2 · Modulator (stumm) + Stimme 3 · Layer (SID {i + 1})";
+                            secDetail = $"{modLabel}{ratioPart} · Stimme 3 doppelt den Patch auf demselben Chip";
+                        }
+                        else
+                        {
+                            secTitle = $"Stimme 2 · Modulator (stumm, SID {i + 1})";
+                            secDetail = $"{modLabel}{ratioPart}";
+                        }
+                    }
+                    else
+                    {
+                        secTitle = t.Voices >= 3
+                            ? $"Stimmen 2–3 · Unison/Chorus (SID {i + 1})"
+                            : $"Stimme 2 · Unison/Chorus (SID {i + 1})";
+                        secDetail = "Teilt Patch & Filter mit Stimme 1 (Detune-Layering auf demselben Chip)";
+                    }
+                }
+
+                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l, secTitle, secDetail));
             }
 
             _ = RenderLiveVisualAsync(t);
