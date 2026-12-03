@@ -123,6 +123,8 @@ public partial class VoiceScopeStrip : WidgetBase
     private readonly float[] _scopeBuf = new float[128];
     private readonly float[] _binBuf = new float[32];
     private readonly float[] _smooth = new float[32];
+    private readonly float[] _specPeakHold = new float[32];
+    private float[] _specPeaks = new float[32];
     private IReadOnlyList<PreviewNoteEvent>? _rangeFor;
     private int _rangeCount, _pitchLo = 36, _pitchHi = 84;
     private float _masterRms, _masterPeakHold;
@@ -203,13 +205,19 @@ public partial class VoiceScopeStrip : WidgetBase
         var master = new float[_scopeBuf.Length];
         Array.Copy(_scopeBuf, master, master.Length);
         var bins = new float[_smooth.Length];
+        var peaks = new float[_smooth.Length];
         for (int i = 0; i < _smooth.Length; i++)
         {
             _smooth[i] = _smooth[i] * 0.55f + _binBuf[i] * 0.45f;
             bins[i] = _smooth[i];
+            _specPeakHold[i] = _smooth[i] >= _specPeakHold[i]
+                ? _smooth[i]
+                : MathF.Max(0f, _specPeakHold[i] - 0.014f);
+            peaks[i] = _specPeakHold[i];
         }
         _master = master;
         _bins = bins;
+        _specPeaks = peaks;
 
         // Compute Master RMS + decaying Peak-Hold for studio VU meter
         double sumSq = 0;
@@ -490,6 +498,7 @@ public partial class VoiceScopeStrip : WidgetBase
             PlayheadX = playX,
             SpecRect = specRect,
             Bins = showSpec ? _bins : null,
+            SpecPeaks = showSpec ? _specPeaks : null,
             SpecLow = TraceColor(5),
             SpecHigh = TraceColor(1),
         };
@@ -573,7 +582,7 @@ public partial class VoiceScopeStrip : WidgetBase
         const double pad = 12, gap = 8, colGap = 12;
         double fs = Math.Clamp(h * 0.020, 11.5, 14.5);
         double headerH = Math.Round(fs + 11);
-        double groupH = _sid ? 32 : 0;
+        double groupH = _sid ? 38 : 0;
 
         int n = Math.Max(1, _voices);
         int cols = _sid ? Math.Clamp((n + 2) / 3, 1, 3) : (n <= 3 ? 1 : n <= 6 ? 2 : 3);
@@ -717,6 +726,7 @@ public partial class VoiceScopeStrip : WidgetBase
             PlayheadX = playX,
             SpecRect = specRect,
             Bins = showSpec ? _bins : null,
+            SpecPeaks = showSpec ? _specPeaks : null,
             SpecLow = TraceColor(5),
             SpecHigh = TraceColor(1),
             StageMode = true,
@@ -738,8 +748,8 @@ public partial class VoiceScopeStrip : WidgetBase
                 context.DrawText(titleFt, new Point(ch.Rect.X + 10, hty));
 
                 // Filter mode + Cutoff + Resonance readout beside title if space permits
-                double fltX = ch.Rect.X + 10 + titleFt.Width + 12;
-                double reservedRight = ch.Rect.Width >= 250 ? 154 : (ch.Rect.Width >= 200 ? 116 : 50);
+                double fltX = ch.Rect.X + 10 + titleFt.Width + 14;
+                double reservedRight = ch.Rect.Width >= 300 ? 278 : (ch.Rect.Width >= 240 ? 186 : 74);
                 double maxFltW = ch.Rect.Right - reservedRight - fltX;
                 if (maxFltW > 46)
                 {
@@ -820,6 +830,18 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 7));
             context.DrawText(GetText("SPECTRUM", label, fs * 0.92, mono: true, bold: true), new Point(specRect.X + 10, bty));
+            if (specRect.Width >= 180)
+            {
+                string[] freqLabels = ["120Hz", "500Hz", "2kHz", "8kHz"];
+                double plotW = specRect.Width - 8;
+                double fy = specRect.Bottom - 13.5;
+                for (int fi = 0; fi < freqLabels.Length; fi++)
+                {
+                    double fx = specRect.X + 4 + plotW * ((fi + 1) / 5.0);
+                    var fft = GetText(freqLabels[fi], label, 9.0, mono: true);
+                    context.DrawText(fft, new Point(fx - fft.Width * 0.5, fy));
+                }
+            }
         }
     }
 
