@@ -33,7 +33,7 @@ public static class SidFontBuildCommand
         var swTotal = Stopwatch.StartNew();
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "resume", "cross-sid", "compact"
+            "resume", "cross-sid", "compact", "improve"
         });
 
         string? outPath = ap.GetString("out");
@@ -107,7 +107,11 @@ public static class SidFontBuildCommand
             }
         }
 
-        bool resume = ap.HasFlag("resume");
+        bool improve = ap.HasFlag("improve") || ap.GetString("improve-above") is not null;
+        double improveAbove = ap.GetString("improve-above") is not null
+            ? Math.Max(0.0, ap.GetDouble("improve-above", 0.0))
+            : 0.0;
+        bool resume = ap.HasFlag("resume") || improve;
         bool crossSid = ap.HasFlag("cross-sid");
         bool compact = ap.HasFlag("compact");
         double limitMinutes = ap.GetDouble("limit-minutes", 0.0);
@@ -243,18 +247,37 @@ public static class SidFontBuildCommand
                 var (regOrder, pitches) = RegisterSpecs[reg];
                 foreach (string dur in durs)
                 {
-                    if (resume && existingEntry is not null && existingEntry.Cells.Any(c =>
-                            string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
-                            && c.Tiers.Count > 0))
+                    SidFontCell? existingCell = existingEntry?.Cells.FirstOrDefault(c =>
+                        string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                        && c.Tiers.Count > 0);
+
+                    if (existingCell is not null)
                     {
-                        skipped++;
-                        continue;
+                        if (!improve)
+                        {
+                            if (resume)
+                            {
+                                skipped++;
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            float oldBest = existingCell.Tiers.Min(t => t.Loss);
+                            if (oldBest <= improveAbove)
+                            {
+                                skipped++;
+                                continue;
+                            }
+                        }
                     }
 
                     var (durOrder, gateSec) = DurationSpecs[dur];
                     ulong baseSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + durOrder);
-                    melodicWork.Add(new MelodicWorkItem(prog, entryId, reg, dur, pitches, gateSec, baseSeed, seedCandidates));
+                    if (improve && existingCell is not null)
+                        baseSeed ^= 0x9E37_79B9_7F4A_7C15UL;
+                    melodicWork.Add(new MelodicWorkItem(prog, entryId, reg, dur, pitches, gateSec, baseSeed, seedCandidates, existingCell));
                 }
             }
         }
@@ -263,10 +286,30 @@ public static class SidFontBuildCommand
         foreach (int note in drumNotes)
         {
             string entryId = $"perc:{note:D2}";
-            if (entryMap.TryGetValue(entryId, out var existingDrum) && (existingDrum.UserLocked || (resume && existingDrum.Cells.Any(c => c.Tiers.Count > 0))))
+            if (entryMap.TryGetValue(entryId, out var existingDrum))
             {
-                skipped++;
-                continue;
+                if (existingDrum.UserLocked)
+                {
+                    skipped++;
+                    continue;
+                }
+                SidFontCell? existingDrumCell = existingDrum.Cells.FirstOrDefault(c => c.Tiers.Count > 0);
+                if (existingDrumCell is not null)
+                {
+                    if (!improve)
+                    {
+                        if (resume)
+                        {
+                            skipped++;
+                            continue;
+                        }
+                    }
+                    else if (existingDrumCell.Tiers.Min(t => t.Loss) <= improveAbove)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                }
             }
             drumWork.Add(new DrumWorkItem(note, entryId));
         }
@@ -594,14 +637,36 @@ public static class SidFontBuildCommand
                             }
                         }
 
+                        if (improve && item.ExistingCell is not null)
+                        {
+                            candidates.AddRange(item.ExistingCell.Tiers);
+                        }
+
                         List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates);
                         float prunedBestLoss = pruned.Min(t => t.Loss);
                         string tierKinds = string.Join(",", pruned.Select(t => t.Kind));
+                        string improveNote = "";
+                        if (improve && item.ExistingCell is not null)
+                        {
+                            float oldBest = item.ExistingCell.Tiers.Min(t => t.Loss);
+                            improveNote = prunedBestLoss < oldBest - 1e-4f
+                                ? $" [improved {oldBest:F4}->{prunedBestLoss:F4}]"
+                                : $" [kept {oldBest:F4}]";
+                        }
 
                         lock (sync)
                         {
-                            int visualId = visuals.Count;
-                            visuals.Add(visualRec);
+                            int visualId;
+                            if (item.ExistingCell?.VisualId is int exVis && exVis >= 0 && exVis < visuals.Count)
+                            {
+                                visualId = exVis;
+                                visuals[visualId] = visualRec;
+                            }
+                            else
+                            {
+                                visualId = visuals.Count;
+                                visuals.Add(visualRec);
+                            }
 
                             var newCell = new SidFontCell
                             {
@@ -642,7 +707,7 @@ public static class SidFontBuildCommand
 
                             var snap = tracker.MarkCompleted(workerId, label, prunedBestLoss);
                             WriteProgressJson(snap);
-                            PrintCompletedLine(snap, $"{label} ({entry.Name})", prunedBestLoss, tierKinds);
+                            PrintCompletedLine(snap, $"{label} ({entry.Name}){improveNote}", prunedBestLoss, tierKinds);
                         }
                     }
                     finally
@@ -1036,7 +1101,8 @@ public static class SidFontBuildCommand
         int[] Pitches,
         float GateSec,
         ulong BaseSeed,
-        List<SeedCandidate> SeedCandidates);
+        List<SeedCandidate> SeedCandidates,
+        SidFontCell? ExistingCell = null);
 
     private sealed record DrumWorkItem(int Note, string EntryId);
 }
