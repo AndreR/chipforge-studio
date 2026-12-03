@@ -29,23 +29,59 @@ public sealed class TrackerOrderMatrixControl : Control
     private static readonly Typeface UiFont = new("Inter, Segoe UI, sans-serif");
     private static readonly Typeface UiBoldFont = new(UiFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
 
-    private static readonly IBrush BgBrush = new ImmutableSolidColorBrush(Color.Parse("#0F131B"));
-    private static readonly IBrush HeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#141924"));
-    private static readonly IBrush RowAltBrush = new ImmutableSolidColorBrush(Color.Parse("#121722"));
-    private static readonly IBrush PlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(44, 240, 180, 90));
-    private static readonly IBrush SelectedRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(40, 90, 165, 255));
-    private static readonly IBrush HoverPatBrush = new ImmutableSolidColorBrush(Color.FromArgb(88, 240, 180, 90));
-    private static readonly IBrush MutedTextBrush = new ImmutableSolidColorBrush(Color.Parse("#6F7C94"));
-    private static readonly IBrush BrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#E6EDF7"));
-    private static readonly IBrush AmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
-    private static readonly IBrush TransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
-    private static readonly IPen GridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1D2433")), 1);
-    private static readonly IPen ChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#2D374D")), 1);
-    private static readonly IPen StropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 240, 180, 90)), 1);
-    private static readonly IPen HoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.2);
+    private bool IsLight => ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
 
-    private static readonly IBrush[] VoiceChipBgBrushes = CreateVoiceAlphaBrushes(30);
-    private static readonly IBrush[] VoiceTextBrushes = CreateVoiceAlphaBrushes(230);
+    private static readonly IBrush DkBgBrush = new ImmutableSolidColorBrush(Color.Parse("#0F131B"));
+    private static readonly IBrush DkHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#141924"));
+    private static readonly IBrush DkRowAltBrush = new ImmutableSolidColorBrush(Color.Parse("#121722"));
+    private static readonly IBrush DkPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(44, 240, 180, 90));
+    private static readonly IBrush DkSelectedRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(40, 90, 165, 255));
+    private static readonly IBrush DkHoverPatBrush = new ImmutableSolidColorBrush(Color.FromArgb(88, 240, 180, 90));
+    private static readonly IBrush DkMutedTextBrush = new ImmutableSolidColorBrush(Color.Parse("#6F7C94"));
+    private static readonly IBrush DkBrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#E6EDF7"));
+    private static readonly IBrush DkAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
+    private static readonly IBrush DkTransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
+    private static readonly IPen DkGridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1D2433")), 1);
+    private static readonly IPen DkChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#2D374D")), 1);
+    private static readonly IPen DkStropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 240, 180, 90)), 1);
+    private static readonly IPen DkHoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.2);
+
+    private static readonly IBrush LtBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IBrush LtHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
+    private static readonly IBrush LtRowAltBrush = new ImmutableSolidColorBrush(Color.Parse("#F6F8FB"));
+    private static readonly IBrush LtPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(52, 217, 119, 6));
+    private static readonly IBrush LtSelectedRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(40, 31, 122, 224));
+    private static readonly IBrush LtHoverPatBrush = new ImmutableSolidColorBrush(Color.FromArgb(64, 217, 119, 6));
+    private static readonly IBrush LtMutedTextBrush = new ImmutableSolidColorBrush(Color.Parse("#647084"));
+    private static readonly IBrush LtBrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#181C23"));
+    private static readonly IBrush LtAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#C97406"));
+    private static readonly IBrush LtTransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#7C3AED"));
+    private static readonly IPen LtGridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#E4E9F1")), 1);
+    private static readonly IPen LtChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#C5CEDC")), 1);
+    private static readonly IPen LtStropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(165, 217, 119, 6)), 1);
+    private static readonly IPen LtHoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#D97706")), 1.2);
+
+    private IBrush BgBrush => IsLight ? LtBgBrush : DkBgBrush;
+    private IBrush HeaderBgBrush => IsLight ? LtHeaderBgBrush : DkHeaderBgBrush;
+    private IBrush RowAltBrush => IsLight ? LtRowAltBrush : DkRowAltBrush;
+    private IBrush PlayRowBrush => IsLight ? LtPlayRowBrush : DkPlayRowBrush;
+    private IBrush SelectedRowBrush => IsLight ? LtSelectedRowBrush : DkSelectedRowBrush;
+    private IBrush HoverPatBrush => IsLight ? LtHoverPatBrush : DkHoverPatBrush;
+    private IBrush MutedTextBrush => IsLight ? LtMutedTextBrush : DkMutedTextBrush;
+    private IBrush BrightTextBrush => IsLight ? LtBrightTextBrush : DkBrightTextBrush;
+    private IBrush AmberBrush => IsLight ? LtAmberBrush : DkAmberBrush;
+    private IBrush TransposeBadgeBrush => IsLight ? LtTransposeBadgeBrush : DkTransposeBadgeBrush;
+    private IPen GridLinePen => IsLight ? LtGridLinePen : DkGridLinePen;
+    private IPen ChipSepPen => IsLight ? LtChipSepPen : DkChipSepPen;
+    private IPen StropheSepPen => IsLight ? LtStropheSepPen : DkStropheSepPen;
+    private IPen HoverBorderPen => IsLight ? LtHoverBorderPen : DkHoverBorderPen;
+
+    private static readonly IBrush[] DkVoiceChipBgBrushes = CreateVoiceAlphaBrushes(30);
+    private static readonly IBrush[] DkVoiceTextBrushes = CreateVoiceAlphaBrushes(230);
+    private static readonly IBrush[] LtVoiceChipBgBrushes = CreateVoiceAlphaBrushes(42, darken: true);
+    private static readonly IBrush[] LtVoiceTextBrushes = CreateVoiceAlphaBrushes(255, darken: true);
+    private IBrush[] VoiceChipBgBrushes => IsLight ? LtVoiceChipBgBrushes : DkVoiceChipBgBrushes;
+    private IBrush[] VoiceTextBrushes => IsLight ? LtVoiceTextBrushes : DkVoiceTextBrushes;
     private static readonly string[] Hex2Labels = CreateHex2Labels();
     private static readonly string[] VoiceLabels = ["V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
     private static readonly string[] SidLabels = ["SID 1", "SID 2", "SID 3"];
@@ -53,13 +89,21 @@ public sealed class TrackerOrderMatrixControl : Control
     private readonly Dictionary<(string Text, IBrush Brush, bool Bold, int SizeKey, bool Mono), FormattedText> _textCache = [];
     private readonly List<int> _positionRows = [];
 
-    private static IBrush[] CreateVoiceAlphaBrushes(byte alpha)
+    public TrackerOrderMatrixControl()
+    {
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+    }
+
+    private static IBrush[] CreateVoiceAlphaBrushes(byte alpha, bool darken = false)
     {
         var arr = new IBrush[9];
         for (int i = 0; i < arr.Length; i++)
         {
             var c = Catalog.TraceColor(i);
-            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+            byte r = darken ? (byte)(c.R * 0.65) : c.R;
+            byte g = darken ? (byte)(c.G * 0.65) : c.G;
+            byte b = darken ? (byte)(c.B * 0.65) : c.B;
+            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, r, g, b));
         }
         return arr;
     }
@@ -255,7 +299,7 @@ public sealed class TrackerOrderMatrixControl : Control
         {
             double x = BarGutterWidth + ch * CellWidth;
             string vLbl = ch < VoiceLabels.Length ? VoiceLabels[ch] : $"V{ch + 1}";
-            var vFt = GetCachedText(vLbl, 10, mono: true, Catalog.TraceBrush(ch), bold: true);
+            var vFt = GetCachedText(vLbl, 10, mono: true, IsLight ? VoiceTextBrushes[VoiceColorIdx(ch)] : Catalog.TraceBrush(ch), bold: true);
             ctx.DrawText(vFt, new Point(x + (CellWidth - vFt.Width) * 0.5, hy + 19));
         }
     }

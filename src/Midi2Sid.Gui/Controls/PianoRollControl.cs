@@ -40,6 +40,21 @@ public sealed class PianoRollControl : WidgetBase
     private static readonly IImmutableSolidColorBrush CanvasTextFg = new ImmutableSolidColorBrush(Color.Parse("#E6E9EF"));
     private static readonly IImmutableSolidColorBrush CanvasLabelFg = new ImmutableSolidColorBrush(Color.Parse("#9AA6BA"));
 
+    // Studio Light palette
+    private static readonly IImmutableSolidColorBrush LtBgDark = new ImmutableSolidColorBrush(Color.Parse("#F5F7FA"));
+    private static readonly IImmutableSolidColorBrush LtRowWhiteKey = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IImmutableSolidColorBrush LtRowBlackKey = new ImmutableSolidColorBrush(Color.Parse("#F0F3F8"));
+    private static readonly IImmutableSolidColorBrush LtKeyWhite = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IImmutableSolidColorBrush LtKeyBlack = new ImmutableSolidColorBrush(Color.Parse("#2E3543"));
+    private static readonly IImmutableSolidColorBrush LtGridWeak = new ImmutableSolidColorBrush(Color.Parse("#E4E9F1"));
+    private static readonly IImmutableSolidColorBrush LtGridOctave = new ImmutableSolidColorBrush(Color.Parse("#C5CEDC"));
+    private static readonly IImmutableSolidColorBrush LtGridStrophe = new ImmutableSolidColorBrush(Color.Parse("#94A3B8"));
+    private static readonly IImmutableSolidColorBrush LtRulerBg = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
+    private static readonly IImmutableSolidColorBrush LtLegendBg = new ImmutableSolidColorBrush(Color.Parse("#F3F5F9"));
+    private static readonly IImmutableSolidColorBrush LtTextFg = new ImmutableSolidColorBrush(Color.Parse("#181C23"));
+    private static readonly IImmutableSolidColorBrush LtLabelFg = new ImmutableSolidColorBrush(Color.Parse("#475062"));
+    private static readonly IImmutableSolidColorBrush LtNoteText = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+
     private static readonly IImmutableSolidColorBrush[] VoiceGhostBrushes = CreateVoiceBrushes(48);
     private static readonly IImmutableSolidColorBrush[] VoiceNormalBrushes = CreateVoiceBrushes(215);
     private static readonly IImmutableSolidColorBrush[] VoiceSoundingBrushes = CreateVoiceBrushes(255);
@@ -47,6 +62,10 @@ public sealed class PianoRollControl : WidgetBase
     private static readonly IImmutableSolidColorBrush[] VoiceLegendDimBrushes = CreateVoiceBrushes(75);
     private static readonly IImmutableSolidColorBrush[] VoiceLegendActiveBrushes = CreateVoiceBrushes(230);
     private static readonly IImmutableSolidColorBrush[] VoiceLegendFocusBgBrushes = CreateVoiceBrushes(40);
+    private static readonly IImmutableSolidColorBrush[] LtVoiceGhostBrushes = CreateVoiceBrushes(64, darken: true);
+    private static readonly IImmutableSolidColorBrush[] LtVoiceNormalBrushes = CreateVoiceBrushes(230, darken: true);
+    private static readonly IImmutableSolidColorBrush[] LtVoiceSoundingBrushes = CreateVoiceBrushes(255, darken: true);
+    private static readonly IImmutableSolidColorBrush[] LtVoiceLegendActiveBrushes = CreateVoiceBrushes(240, darken: true);
 
     private static readonly string[] NoteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     private static readonly string[] MidiNoteLabels = CreateMidiNoteLabels();
@@ -55,13 +74,16 @@ public sealed class PianoRollControl : WidgetBase
     private static readonly string[] LegendVoiceHiddenLabels = CreateLegendLabels(hidden: true);
     private static readonly string[] FocusVoiceTags = ["PIANO ROLL · V1", "PIANO ROLL · V2", "PIANO ROLL · V3", "PIANO ROLL · V4", "PIANO ROLL · V5", "PIANO ROLL · V6", "PIANO ROLL · V7", "PIANO ROLL · V8", "PIANO ROLL · V9"];
 
-    private static IImmutableSolidColorBrush[] CreateVoiceBrushes(byte alpha)
+    private static IImmutableSolidColorBrush[] CreateVoiceBrushes(byte alpha, bool darken = false)
     {
         var arr = new IImmutableSolidColorBrush[9];
         for (int i = 0; i < arr.Length; i++)
         {
             var c = Catalog.TraceColor(i);
-            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+            byte r = darken ? (byte)(c.R * 0.72) : c.R;
+            byte g = darken ? (byte)(c.G * 0.72) : c.G;
+            byte b = darken ? (byte)(c.B * 0.72) : c.B;
+            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, r, g, b));
         }
         return arr;
     }
@@ -245,7 +267,26 @@ public sealed class PianoRollControl : WidgetBase
         double height = Bounds.Height;
         if (width <= 0 || height <= 0) return;
 
-        ctx.FillRectangle(BgDark, new Rect(0, 0, width, height));
+        bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+        var bgDark = isLight ? LtBgDark : BgDark;
+        var rowWhiteKey = isLight ? LtRowWhiteKey : RowWhiteKey;
+        var rowBlackKey = isLight ? LtRowBlackKey : RowBlackKey;
+        var keyWhite = isLight ? LtKeyWhite : KeyWhite;
+        var keyBlack = isLight ? LtKeyBlack : KeyBlack;
+        var gridWeak = isLight ? LtGridWeak : GridWeak;
+        var gridOctave = isLight ? LtGridOctave : GridOctave;
+        var gridStrophe = isLight ? LtGridStrophe : GridStrophe;
+        var rulerBg = isLight ? LtRulerBg : RulerBg;
+        var legendBg = isLight ? LtLegendBg : LegendBg;
+        var textFg = isLight ? LtTextFg : CanvasTextFg;
+        var labelFg = isLight ? LtLabelFg : CanvasLabelFg;
+        var noteTextBrush = isLight ? LtNoteText : NoteTextDark;
+        var ghostBrushes = isLight ? LtVoiceGhostBrushes : VoiceGhostBrushes;
+        var normalBrushes = isLight ? LtVoiceNormalBrushes : VoiceNormalBrushes;
+        var soundingBrushes = isLight ? LtVoiceSoundingBrushes : VoiceSoundingBrushes;
+        var legendActiveBrushes = isLight ? LtVoiceLegendActiveBrushes : VoiceLegendActiveBrushes;
+
+        ctx.FillRectangle(bgDark, new Rect(0, 0, width, height));
 
         int totalBars = TotalBars;
         double gridW = totalBars * _barWidth;
@@ -261,11 +302,11 @@ public sealed class PianoRollControl : WidgetBase
             if (y > height) break;
             bool black = IsBlackKey(p);
             if (gridVisW > 0)
-                ctx.FillRectangle(black ? RowBlackKey : RowWhiteKey, new Rect(LeftGutterWidth, y, gridVisW, _noteHeight));
+                ctx.FillRectangle(black ? rowBlackKey : rowWhiteKey, new Rect(LeftGutterWidth, y, gridVisW, _noteHeight));
             if (p % 12 == 0)
-                ctx.DrawLine(Pen(GridOctave, 1), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
+                ctx.DrawLine(Pen(gridOctave, 1), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
             else
-                ctx.DrawLine(Pen(GridWeak, 0.5), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
+                ctx.DrawLine(Pen(gridWeak, 0.5), new Point(LeftGutterWidth, y + _noteHeight), new Point(width, y + _noteHeight));
         }
 
         // 2. Vertical bar grid lines
@@ -279,7 +320,7 @@ public sealed class PianoRollControl : WidgetBase
             bool isStropheStart = b == 0 && s > 0;
 
             ctx.DrawLine(
-                Pen(isStropheStart ? GridStrophe : GridWeak, isStropheStart ? 1.5 : 1.0),
+                Pen(isStropheStart ? gridStrophe : gridWeak, isStropheStart ? 1.5 : 1.0),
                 new Point(bx, RulerHeight),
                 new Point(bx, height));
 
@@ -288,7 +329,7 @@ public sealed class PianoRollControl : WidgetBase
                 int divs = _barWidth >= 140 ? 8 : 4;
                 double sub = _barWidth / divs;
                 for (int q = 1; q < divs; q++)
-                    ctx.DrawLine(Pen(GridWeak, 0.5), new Point(bx + q * sub, RulerHeight), new Point(bx + q * sub, height));
+                    ctx.DrawLine(Pen(gridWeak, 0.5), new Point(bx + q * sub, RulerHeight), new Point(bx + q * sub, height));
             }
         }
 
@@ -322,18 +363,18 @@ public sealed class PianoRollControl : WidgetBase
 
                     if (!isFocused)
                     {
-                        ctx.FillRectangle(VoiceGhostBrushes[vci], rect, 2);
+                        ctx.FillRectangle(ghostBrushes[vci], rect, 2);
                     }
                     else
                     {
-                        ctx.FillRectangle(isSoundingNow ? VoiceSoundingBrushes[vci] : VoiceNormalBrushes[vci], rect, 2);
+                        ctx.FillRectangle(isSoundingNow ? soundingBrushes[vci] : normalBrushes[vci], rect, 2);
                         if (isSoundingNow)
-                            ctx.DrawRectangle(Pen(CanvasTextFg, 1.2), rect, 2);
+                            ctx.DrawRectangle(Pen(textFg, 1.2), rect, 2);
 
                         if (nw >= 26 && _noteHeight >= 10)
                         {
                             string nName = MidiNoteLabels[Math.Clamp(n.Pitch, 0, 127)];
-                            var nft = GetText(nName, NoteTextDark, Math.Min(9, _noteHeight - 2), mono: true, bold: true);
+                            var nft = GetText(nName, noteTextBrush, Math.Min(9, _noteHeight - 2), mono: true, bold: true);
                             if (nft.Width + 4 <= nw)
                                 ctx.DrawText(nft, new Point(rect.X + 3, rect.Y + (rect.Height - nft.Height) * 0.5));
                         }
@@ -343,7 +384,7 @@ public sealed class PianoRollControl : WidgetBase
         }
 
         // 4. Sticky Top Bar Ruler (pinned at syPin)
-        ctx.FillRectangle(RulerBg, new Rect(0, syPin, width, RulerHeight));
+        ctx.FillRectangle(rulerBg, new Rect(0, syPin, width, RulerHeight));
         for (int g = 0; g < totalBars; g++)
         {
             double bx = LeftGutterWidth + g * _barWidth;
@@ -352,11 +393,11 @@ public sealed class PianoRollControl : WidgetBase
             int s = g / _barsPerStrophe;
             int b = g % _barsPerStrophe;
             bool isStropheStart = b == 0 && s > 0;
-            ctx.DrawLine(Pen(isStropheStart ? GridStrophe : GridWeak, isStropheStart ? 1.5 : 1.0), new Point(bx, syPin), new Point(bx, syPin + RulerHeight));
+            ctx.DrawLine(Pen(isStropheStart ? gridStrophe : gridWeak, isStropheStart ? 1.5 : 1.0), new Point(bx, syPin), new Point(bx, syPin + RulerHeight));
             if (b == 0 || _barWidth >= 30 || b % 2 == 0)
             {
                 string txt = b == 0 ? $"S{s + 1}·{b + 1}" : $"{b + 1}";
-                var ft = GetText(txt, b == 0 ? CanvasTextFg : CanvasLabelFg, 9.5, mono: true, bold: b == 0);
+                var ft = GetText(txt, b == 0 ? textFg : labelFg, 9.5, mono: true, bold: b == 0);
                 ctx.DrawText(ft, new Point(bx + 4, syPin + (RulerHeight - ft.Height) * 0.5));
             }
         }
@@ -379,8 +420,8 @@ public sealed class PianoRollControl : WidgetBase
 
         // 5. Sticky Left Gutter (SID-STIMMEN Legend + Piano Keyboard, pinned horizontally at sxPin)
         double gutterBodyH = Math.Max(0, height - RulerHeight);
-        ctx.FillRectangle(LegendBg, new Rect(sxPin, RulerHeight, Math.Max(0, KeyStartX), gutterBodyH));
-        ctx.FillRectangle(BgDark, new Rect(sxPin + KeyStartX, RulerHeight, KeyColWidth, gutterBodyH));
+        ctx.FillRectangle(legendBg, new Rect(sxPin, RulerHeight, Math.Max(0, KeyStartX), gutterBodyH));
+        ctx.FillRectangle(isLight ? gridOctave : bgDark, new Rect(sxPin + KeyStartX, RulerHeight, KeyColWidth, gutterBodyH));
 
         double keyH = Math.Max(0.5, _noteHeight - 0.5);
         for (int p = MaxPitch; p >= MinPitch; p--)
@@ -389,21 +430,21 @@ public sealed class PianoRollControl : WidgetBase
             double y = RulerHeight + idx * _noteHeight;
             if (y > height) break;
             bool black = IsBlackKey(p);
-            ctx.FillRectangle(black ? KeyBlack : KeyWhite, new Rect(sxPin + KeyStartX + 1, y, Math.Max(0, KeyColWidth - 2), keyH));
+            ctx.FillRectangle(black ? keyBlack : keyWhite, new Rect(sxPin + KeyStartX + 1, y, Math.Max(0, KeyColWidth - 2), keyH));
             if (p % 12 == 0)
             {
                 int octIdx = Math.Clamp(p / 12, 0, OctaveLabels.Length - 1);
-                var lbl = GetText(OctaveLabels[octIdx], CanvasTextFg, Math.Min(9.5, _noteHeight - 1), mono: true, bold: true);
+                var lbl = GetText(OctaveLabels[octIdx], textFg, Math.Min(9.5, _noteHeight - 1), mono: true, bold: true);
                 ctx.DrawText(lbl, new Point(sxPin + LeftGutterWidth - lbl.Width - 6, y + (_noteHeight - lbl.Height) * 0.5));
-                ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin + KeyStartX, y + _noteHeight), new Point(sxPin + LeftGutterWidth, y + _noteHeight));
+                ctx.DrawLine(Pen(gridOctave, 1), new Point(sxPin + KeyStartX, y + _noteHeight), new Point(sxPin + LeftGutterWidth, y + _noteHeight));
             }
         }
 
         // Clickable SID-STIMMEN legend pinned at (sxPin, syPin + RulerHeight)
         double legY = syPin + RulerHeight + 10;
-        var legHdr = GetText("SID-STIMMEN", CanvasLabelFg, 9, mono: true, bold: true);
+        var legHdr = GetText("SID-STIMMEN", labelFg, 9, mono: true, bold: true);
         ctx.DrawText(legHdr, new Point(sxPin + 10, legY));
-        var legSub = GetText("L=Fokus · R=Aus", CanvasLabelFg, 8, mono: true);
+        var legSub = GetText("L=Fokus · R=Aus", labelFg, 8, mono: true);
         ctx.DrawText(legSub, new Point(sxPin + 10, legY + 12));
         legY += 26;
         for (int v = 0; v < 9 && legY + 14 < height; v++)
@@ -412,26 +453,26 @@ public sealed class PianoRollControl : WidgetBase
             bool activeV = !hidden && (_focusedVoice < 0 || _focusedVoice == v);
             var dotBrush = hidden
                 ? VoiceLegendHiddenBrushes[v]
-                : (activeV ? VoiceLegendActiveBrushes[v] : VoiceLegendDimBrushes[v]);
+                : (activeV ? legendActiveBrushes[v] : VoiceLegendDimBrushes[v]);
             if (_focusedVoice == v)
                 ctx.FillRectangle(VoiceLegendFocusBgBrushes[v], new Rect(sxPin + 6, legY - 1, Math.Max(0, KeyStartX - 12), 16), 3);
             ctx.FillRectangle(dotBrush, new Rect(sxPin + 10, legY + 3, 8, 8), 2);
             string label = hidden ? LegendVoiceHiddenLabels[v] : LegendVoiceLabels[v];
-            var vTxt = GetText(label, hidden ? GridStrophe : (activeV ? CanvasTextFg : CanvasLabelFg), 9.5, mono: true, bold: _focusedVoice == v);
+            var vTxt = GetText(label, hidden ? gridStrophe : (activeV ? textFg : labelFg), 9.5, mono: true, bold: _focusedVoice == v);
             ctx.DrawText(vTxt, new Point(sxPin + 24, legY));
             legY += 17;
         }
 
         // Sticky top-left corner box
-        ctx.FillRectangle(RulerBg, new Rect(sxPin, syPin, LeftGutterWidth, RulerHeight));
+        ctx.FillRectangle(rulerBg, new Rect(sxPin, syPin, LeftGutterWidth, RulerHeight));
         string focusTag = _focusedVoice >= 0 && _focusedVoice < FocusVoiceTags.Length
             ? FocusVoiceTags[_focusedVoice]
             : (_focusedVoice >= 0 ? $"PIANO ROLL · V{_focusedVoice + 1}" : "PIANO ROLL · ALLE");
-        var prLbl = GetText(focusTag, CanvasLabelFg, 9.5, mono: true, bold: true);
+        var prLbl = GetText(focusTag, labelFg, 9.5, mono: true, bold: true);
         ctx.DrawText(prLbl, new Point(sxPin + 10, syPin + (RulerHeight - prLbl.Height) * 0.5));
-        ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin + KeyStartX, syPin + RulerHeight), new Point(sxPin + KeyStartX, height));
-        ctx.DrawLine(Pen(GridStrophe, 1), new Point(sxPin + LeftGutterWidth, syPin), new Point(sxPin + LeftGutterWidth, height));
-        ctx.DrawLine(Pen(GridOctave, 1), new Point(sxPin, syPin + RulerHeight), new Point(width, syPin + RulerHeight));
+        ctx.DrawLine(Pen(gridOctave, 1), new Point(sxPin + KeyStartX, syPin + RulerHeight), new Point(sxPin + KeyStartX, height));
+        ctx.DrawLine(Pen(gridStrophe, 1), new Point(sxPin + LeftGutterWidth, syPin), new Point(sxPin + LeftGutterWidth, height));
+        ctx.DrawLine(Pen(gridOctave, 1), new Point(sxPin, syPin + RulerHeight), new Point(width, syPin + RulerHeight));
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

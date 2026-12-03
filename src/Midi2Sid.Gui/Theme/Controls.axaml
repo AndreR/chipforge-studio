@@ -35,6 +35,19 @@
       <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="{DynamicResource TextMutedColor}" />
       <Thickness x:Key="ButtonBorderThemeThickness">1</Thickness>
 
+      <SolidColorBrush x:Key="AccentButtonBackground" Color="{DynamicResource AccentColor}" />
+      <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{DynamicResource AccentHoverColor}" />
+      <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{DynamicResource AccentPressedColor}" />
+      <SolidColorBrush x:Key="AccentButtonBackgroundDisabled" Color="{DynamicResource BgActiveColor}" />
+      <SolidColorBrush x:Key="AccentButtonBorderBrush" Color="{DynamicResource AccentColor}" />
+      <SolidColorBrush x:Key="AccentButtonBorderBrushPointerOver" Color="{DynamicResource AccentHoverColor}" />
+      <SolidColorBrush x:Key="AccentButtonBorderBrushPressed" Color="{DynamicResource AccentPressedColor}" />
+      <SolidColorBrush x:Key="AccentButtonBorderBrushDisabled" Color="{DynamicResource LineSubtleColor}" />
+      <SolidColorBrush x:Key="AccentButtonForeground" Color="{DynamicResource TextOnAccentColor}" />
+      <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="{DynamicResource TextOnAccentColor}" />
+      <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="{DynamicResource TextOnAccentColor}" />
+      <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="{DynamicResource TextMutedColor}" />
+
       <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{DynamicResource AccentColor}" />
       <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="{DynamicResource BgHoverColor}" />
 

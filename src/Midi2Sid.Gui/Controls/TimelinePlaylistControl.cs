@@ -50,6 +50,7 @@ public sealed class TimelinePlaylistControl : WidgetBase
 
     private static readonly IImmutableSolidColorBrush BgDark = new ImmutableSolidColorBrush(Color.Parse("#0F131A"));
     private static readonly IImmutableSolidColorBrush BgHeader = new ImmutableSolidColorBrush(Color.Parse("#161B24"));
+    private static readonly IImmutableSolidColorBrush BgHeaderSel = new ImmutableSolidColorBrush(Color.Parse("#1F2634"));
     private static readonly IImmutableSolidColorBrush BgCellEven = new ImmutableSolidColorBrush(Color.Parse("#121720"));
     private static readonly IImmutableSolidColorBrush BgCellOdd = new ImmutableSolidColorBrush(Color.Parse("#151B26"));
     private static readonly IImmutableSolidColorBrush BgCellMuted = new ImmutableSolidColorBrush(Color.Parse("#0D1016"));
@@ -62,6 +63,20 @@ public sealed class TimelinePlaylistControl : WidgetBase
     private static readonly IImmutableSolidColorBrush PlayheadBrush = new ImmutableSolidColorBrush(Color.Parse("#FF9F2E"));
     private static readonly IImmutableSolidColorBrush CanvasTextFg = new ImmutableSolidColorBrush(Color.Parse("#E6E9EF"));
     private static readonly IImmutableSolidColorBrush CanvasLabelFg = new ImmutableSolidColorBrush(Color.Parse("#9AA6BA"));
+
+    // Studio Light palette
+    private static readonly IImmutableSolidColorBrush LtBgDark = new ImmutableSolidColorBrush(Color.Parse("#F5F7FA"));
+    private static readonly IImmutableSolidColorBrush LtBgHeader = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
+    private static readonly IImmutableSolidColorBrush LtBgHeaderSel = new ImmutableSolidColorBrush(Color.Parse("#DCE4F0"));
+    private static readonly IImmutableSolidColorBrush LtBgCellEven = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IImmutableSolidColorBrush LtBgCellOdd = new ImmutableSolidColorBrush(Color.Parse("#F7F9FC"));
+    private static readonly IImmutableSolidColorBrush LtBgCellMuted = new ImmutableSolidColorBrush(Color.Parse("#ECEFF4"));
+    private static readonly IImmutableSolidColorBrush LtGridLine = new ImmutableSolidColorBrush(Color.Parse("#D8DFE9"));
+    private static readonly IImmutableSolidColorBrush LtStropheLine = new ImmutableSolidColorBrush(Color.Parse("#94A3B8"));
+    private static readonly IImmutableSolidColorBrush LtBadgeBg = new ImmutableSolidColorBrush(Color.FromArgb(230, 0xFF, 0xFF, 0xFF));
+    private static readonly IImmutableSolidColorBrush LtLoopBorder = new ImmutableSolidColorBrush(Color.Parse("#D97706"));
+    private static readonly IImmutableSolidColorBrush LtTextFg = new ImmutableSolidColorBrush(Color.Parse("#181C23"));
+    private static readonly IImmutableSolidColorBrush LtLabelFg = new ImmutableSolidColorBrush(Color.Parse("#475062"));
 
     private IReadOnlyList<PlaylistLaneInfo> _lanes = [];
     private Func<int, int, int, PlaylistCellState>? _cellStateProvider;
@@ -177,7 +192,21 @@ public sealed class TimelinePlaylistControl : WidgetBase
         double height = Bounds.Height;
         if (width <= 0 || height <= 0) return;
 
-        ctx.FillRectangle(BgDark, new Rect(0, 0, width, height));
+        bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+        var bgDark = isLight ? LtBgDark : BgDark;
+        var bgHeader = isLight ? LtBgHeader : BgHeader;
+        var bgHeaderSel = isLight ? LtBgHeaderSel : BgHeaderSel;
+        var bgCellEven = isLight ? LtBgCellEven : BgCellEven;
+        var bgCellOdd = isLight ? LtBgCellOdd : BgCellOdd;
+        var bgCellMuted = isLight ? LtBgCellMuted : BgCellMuted;
+        var gridLine = isLight ? LtGridLine : GridLine;
+        var stropheLine = isLight ? LtStropheLine : StropheLine;
+        var badgeBg = isLight ? LtBadgeBg : BadgeBg;
+        var loopBorder = isLight ? LtLoopBorder : LoopBorder;
+        var textFg = isLight ? LtTextFg : CanvasTextFg;
+        var labelFg = isLight ? LtLabelFg : CanvasLabelFg;
+
+        ctx.FillRectangle(bgDark, new Rect(0, 0, width, height));
 
         int totalBars = TotalBars;
         double gridWidth = totalBars * _barWidth;
@@ -194,7 +223,7 @@ public sealed class TimelinePlaylistControl : WidgetBase
                 if (bx > width) break;
                 bool isStropheBoundary = b == 0 && s > 0;
                 ctx.DrawLine(
-                    Pen(isStropheBoundary ? StropheLine : GridLine, isStropheBoundary ? 1.5 : 1.0),
+                    Pen(isStropheBoundary ? stropheLine : gridLine, isStropheBoundary ? 1.5 : 1.0),
                     new Point(bx, HeaderHeight),
                     new Point(bx, height));
             }
@@ -206,11 +235,15 @@ public sealed class TimelinePlaylistControl : WidgetBase
             double ry = HeaderHeight + li * RowHeight;
             if (ry > height) break;
 
-            ctx.DrawLine(Pen(GridLine, 1), new Point(TrackHeaderWidth, ry + RowHeight), new Point(width, ry + RowHeight));
+            ctx.DrawLine(Pen(gridLine, 1), new Point(TrackHeaderWidth, ry + RowHeight), new Point(width, ry + RowHeight));
 
-            var clipFill = new ImmutableSolidColorBrush(Color.FromArgb(62, lane.AccentColor.R, lane.AccentColor.G, lane.AccentColor.B));
-            var clipBorder = new ImmutableSolidColorBrush(Color.FromArgb(145, lane.AccentColor.R, lane.AccentColor.G, lane.AccentColor.B));
-            var contourBrush = new ImmutableSolidColorBrush(Color.FromArgb(190, lane.AccentColor.R, lane.AccentColor.G, lane.AccentColor.B));
+            byte r = isLight ? (byte)(lane.AccentColor.R * 0.72) : lane.AccentColor.R;
+            byte g = isLight ? (byte)(lane.AccentColor.G * 0.72) : lane.AccentColor.G;
+            byte bl = isLight ? (byte)(lane.AccentColor.B * 0.72) : lane.AccentColor.B;
+            var clipFill = new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)54 : (byte)62, r, g, bl));
+            var clipBorder = new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)175 : (byte)145, r, g, bl));
+            var contourBrush = new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)220 : (byte)190, r, g, bl));
+            var laneBarBrush = isLight ? new ImmutableSolidColorBrush(Color.FromRgb(r, g, bl)) : lane.ColorBrush;
 
             for (int s = 0; s < _stropheCount; s++)
             {
@@ -224,25 +257,25 @@ public sealed class TimelinePlaylistControl : WidgetBase
                     var cellRect = new Rect(bx + 1, ry + 1, _barWidth - 2, RowHeight - 2);
                     var state = _cellStateProvider?.Invoke(li, s, b + 1) ?? new PlaylistCellState(true, false, null);
 
-                    ctx.FillRectangle(state.IsActive ? (b % 2 == 0 ? BgCellEven : BgCellOdd) : BgCellMuted, cellRect);
+                    ctx.FillRectangle(state.IsActive ? (b % 2 == 0 ? bgCellEven : bgCellOdd) : bgCellMuted, cellRect);
 
                     if (state.IsActive)
                     {
                         var clipRect = new Rect(bx + 2, ry + 3, Math.Max(4, _barWidth - 4), RowHeight - 6);
                         ctx.FillRectangle(clipFill, clipRect, 3);
                         ctx.DrawRectangle(Pen(clipBorder, 1), clipRect, 3);
-                        ctx.FillRectangle(lane.ColorBrush, new Rect(clipRect.X, clipRect.Y, clipRect.Width, 2.5));
+                        ctx.FillRectangle(laneBarBrush, new Rect(clipRect.X, clipRect.Y, clipRect.Width, 2.5));
                         DrawMiniNoteContour(ctx, clipRect, globalBar, lane.VoiceHint, contourBrush);
                     }
 
                     if (state.HasOverride)
                     {
-                        ctx.FillRectangle(LoopBorder, new Rect(bx + _barWidth - 8, ry + 5, 4, 4), 2);
+                        ctx.FillRectangle(loopBorder, new Rect(bx + _barWidth - 8, ry + 5, 4, 4), 2);
                         if (!string.IsNullOrEmpty(state.OverrideTag) && _barWidth >= 42)
                         {
-                            var tagFt = GetText(state.OverrideTag, LoopBorder, 8.5, mono: true, bold: true);
+                            var tagFt = GetText(state.OverrideTag, loopBorder, 8.5, mono: true, bold: true);
                             var tagRect = new Rect(bx + 4, ry + RowHeight - tagFt.Height - 5, Math.Min(tagFt.Width + 6, _barWidth - 8), tagFt.Height + 2);
-                            ctx.FillRectangle(BadgeBg, tagRect, 2);
+                            ctx.FillRectangle(badgeBg, tagRect, 2);
                             ctx.DrawText(tagFt, new Point(tagRect.X + 3, tagRect.Y + 1));
                         }
                     }
@@ -254,23 +287,23 @@ public sealed class TimelinePlaylistControl : WidgetBase
                         && (b + 1) <= selCell.EndBar)
                     {
                         ctx.FillRectangle(SelectFill, cellRect, 2);
-                        ctx.DrawRectangle(Pen(LoopBorder, 1.5), cellRect, 2);
+                        ctx.DrawRectangle(Pen(loopBorder, 1.5), cellRect, 2);
                     }
                 }
             }
         }
 
         // 2. Sticky Top Header (Strophe bands + Bar ruler, pinned at syPin)
-        ctx.FillRectangle(BgHeader, new Rect(0, syPin, width, HeaderHeight));
+        ctx.FillRectangle(bgHeader, new Rect(0, syPin, width, HeaderHeight));
         for (int s = 0; s < _stropheCount; s++)
         {
             double sx = TrackHeaderWidth + s * _barsPerStrophe * _barWidth;
             double sw = _barsPerStrophe * _barWidth;
             var sBg = s % 2 == 0
-                ? new ImmutableSolidColorBrush(Color.FromArgb(40, 0x3B, 0x82, 0xF6))
-                : new ImmutableSolidColorBrush(Color.FromArgb(30, 0xFF, 0x9F, 0x2E));
+                ? new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)36 : (byte)40, 0x3B, 0x82, 0xF6))
+                : new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)32 : (byte)30, 0xFF, 0x9F, 0x2E));
             ctx.FillRectangle(sBg, new Rect(sx, syPin, sw, StropheBandHeight));
-            var sLabel = GetText($"Strophe {s + 1}", CanvasTextFg, 10, mono: false, bold: true);
+            var sLabel = GetText($"Strophe {s + 1}", textFg, 10, mono: false, bold: true);
             ctx.DrawText(sLabel, new Point(sx + 6, syPin + (StropheBandHeight - sLabel.Height) * 0.5));
 
             for (int b = 0; b < _barsPerStrophe; b++)
@@ -282,13 +315,13 @@ public sealed class TimelinePlaylistControl : WidgetBase
                 bool showLabel = _barWidth >= 30 || b % 2 == 0 || b == 0;
                 if (showLabel)
                 {
-                    var bTxt = GetText($"{b + 1}", b == 0 ? CanvasTextFg : CanvasLabelFg, 9.5, mono: true, bold: b == 0);
+                    var bTxt = GetText($"{b + 1}", b == 0 ? textFg : labelFg, 9.5, mono: true, bold: b == 0);
                     ctx.DrawText(bTxt, new Point(bx + 4, syPin + StropheBandHeight + (BarRulerHeight - bTxt.Height) * 0.5));
                 }
 
                 bool isStropheBoundary = b == 0 && s > 0;
                 ctx.DrawLine(
-                    Pen(isStropheBoundary ? StropheLine : GridLine, isStropheBoundary ? 1.5 : 1.0),
+                    Pen(isStropheBoundary ? stropheLine : gridLine, isStropheBoundary ? 1.5 : 1.0),
                     new Point(bx, syPin + (isStropheBoundary ? 0 : StropheBandHeight)),
                     new Point(bx, syPin + HeaderHeight));
             }
@@ -300,7 +333,7 @@ public sealed class TimelinePlaylistControl : WidgetBase
             double lx0 = TrackHeaderWidth + (_loopStartSec / _totalSec) * gridWidth;
             double lx1 = TrackHeaderWidth + (_loopEndSec / _totalSec) * gridWidth;
             ctx.FillRectangle(LoopFill, new Rect(lx0, syPin + StropheBandHeight, Math.Max(2, lx1 - lx0), BarRulerHeight));
-            ctx.DrawLine(Pen(LoopBorder, 2), new Point(lx0, syPin + StropheBandHeight + 1), new Point(lx1, syPin + StropheBandHeight + 1));
+            ctx.DrawLine(Pen(loopBorder, 2), new Point(lx0, syPin + StropheBandHeight + 1), new Point(lx1, syPin + StropheBandHeight + 1));
         }
 
         // Playhead (drawn over grid & ruler, under left sticky header)
@@ -323,32 +356,30 @@ public sealed class TimelinePlaylistControl : WidgetBase
         }
 
         // 3. Sticky Left Track Header Column (pinned at sxPin)
-        ctx.FillRectangle(BgHeader, new Rect(sxPin, HeaderHeight, TrackHeaderWidth, Math.Max(0, height - HeaderHeight)));
+        ctx.FillRectangle(bgHeader, new Rect(sxPin, HeaderHeight, TrackHeaderWidth, Math.Max(0, height - HeaderHeight)));
         for (int li = 0; li < _lanes.Count; li++)
         {
             var lane = _lanes[li];
             double ry = HeaderHeight + li * RowHeight;
             if (ry > height) break;
             bool isSelectedLane = _selection is { } sel && sel.LaneIndex == li;
-            var hdrBg = isSelectedLane
-                ? new ImmutableSolidColorBrush(Color.Parse("#1F2634"))
-                : BgHeader;
+            var hdrBg = isSelectedLane ? bgHeaderSel : bgHeader;
             ctx.FillRectangle(hdrBg, new Rect(sxPin, ry, TrackHeaderWidth, RowHeight));
             ctx.FillRectangle(lane.ColorBrush, new Rect(sxPin, ry + 3, 4, RowHeight - 6));
 
-            var titleFt = GetText(lane.Title, CanvasTextFg, 11, mono: false, bold: lane.IsLead || isSelectedLane);
+            var titleFt = GetText(lane.Title, textFg, 11, mono: false, bold: lane.IsLead || isSelectedLane);
             ctx.DrawText(titleFt, new Point(sxPin + 11, ry + 4));
-            var badgeFt = GetText(lane.RoleBadge, CanvasLabelFg, 9, mono: true);
+            var badgeFt = GetText(lane.RoleBadge, labelFg, 9, mono: true);
             ctx.DrawText(badgeFt, new Point(sxPin + 11, ry + 19));
-            ctx.DrawLine(Pen(GridLine, 1), new Point(sxPin, ry + RowHeight), new Point(sxPin + TrackHeaderWidth, ry + RowHeight));
+            ctx.DrawLine(Pen(gridLine, 1), new Point(sxPin, ry + RowHeight), new Point(sxPin + TrackHeaderWidth, ry + RowHeight));
         }
 
         // Sticky top-left corner box
-        ctx.FillRectangle(BgHeader, new Rect(sxPin, syPin, TrackHeaderWidth, HeaderHeight));
-        var cornerTxt = GetText("SPUREN / TAKTE", CanvasLabelFg, 9.5, mono: true, bold: true);
+        ctx.FillRectangle(bgHeader, new Rect(sxPin, syPin, TrackHeaderWidth, HeaderHeight));
+        var cornerTxt = GetText("SPUREN / TAKTE", labelFg, 9.5, mono: true, bold: true);
         ctx.DrawText(cornerTxt, new Point(sxPin + 10, syPin + (HeaderHeight - cornerTxt.Height) * 0.5));
-        ctx.DrawLine(Pen(GridLine, 1), new Point(sxPin, syPin + HeaderHeight), new Point(width, syPin + HeaderHeight));
-        ctx.DrawLine(Pen(StropheLine, 1), new Point(sxPin + TrackHeaderWidth, syPin), new Point(sxPin + TrackHeaderWidth, height));
+        ctx.DrawLine(Pen(gridLine, 1), new Point(sxPin, syPin + HeaderHeight), new Point(width, syPin + HeaderHeight));
+        ctx.DrawLine(Pen(stropheLine, 1), new Point(sxPin + TrackHeaderWidth, syPin), new Point(sxPin + TrackHeaderWidth, height));
     }
 
     private void DrawMiniNoteContour(DrawingContext ctx, Rect clipRect, int globalBar, int voiceHint, IBrush brush)

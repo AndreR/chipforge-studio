@@ -29,56 +29,120 @@ public sealed class TrackerGridControl : Control
     private static readonly Typeface UiFont = new("Inter, Segoe UI, sans-serif");
     private static readonly Typeface UiBoldFont = new(UiFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
 
-    private static readonly IBrush BgBrush = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
-    private static readonly IBrush HeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#131822"));
-    private static readonly IBrush GutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#10141D"));
-    private static readonly IBrush BeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#111723"));
-    private static readonly IBrush BarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#161D2C"));
-    private static readonly IBrush PlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(52, 240, 180, 90));
-    private static readonly IBrush SelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(62, 90, 165, 255));
-    private static readonly IBrush BlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 56, 189, 248));
-    private static readonly IBrush EditCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 240, 180, 90));
-    private static readonly IBrush EditSubColBrush = new ImmutableSolidColorBrush(Color.FromArgb(95, 240, 180, 90));
-    private static readonly IBrush HoveredPatBlockBrush = new ImmutableSolidColorBrush(Color.FromArgb(24, 240, 180, 90));
-    private static readonly IBrush MutedColBrush = new ImmutableSolidColorBrush(Color.FromArgb(120, 8, 10, 15));
-    private static readonly IBrush AmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
-    private static readonly IBrush PatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(185, 22, 29, 44));
-    private static readonly IBrush OutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(200, 248, 113, 113));
-    private static readonly IBrush MutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#444D5E"));
+    private bool IsLight => ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+
+    private static readonly IBrush DkBgBrush = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
+    private static readonly IBrush DkHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#131822"));
+    private static readonly IBrush DkGutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#10141D"));
+    private static readonly IBrush DkBeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#111723"));
+    private static readonly IBrush DkBarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#161D2C"));
+    private static readonly IBrush DkPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(52, 240, 180, 90));
+    private static readonly IBrush DkSelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(62, 90, 165, 255));
+    private static readonly IBrush DkBlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 56, 189, 248));
+    private static readonly IBrush DkEditCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 240, 180, 90));
+    private static readonly IBrush DkEditSubColBrush = new ImmutableSolidColorBrush(Color.FromArgb(95, 240, 180, 90));
+    private static readonly IBrush DkHoveredPatBlockBrush = new ImmutableSolidColorBrush(Color.FromArgb(24, 240, 180, 90));
+    private static readonly IBrush DkMutedColBrush = new ImmutableSolidColorBrush(Color.FromArgb(120, 8, 10, 15));
+    private static readonly IBrush DkAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
+    private static readonly IBrush DkPatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(185, 22, 29, 44));
+    private static readonly IBrush DkOutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(200, 248, 113, 113));
+    private static readonly IBrush DkMutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#444D5E"));
+
+    private static readonly IBrush LtBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IBrush LtHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
+    private static readonly IBrush LtGutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#F3F5F9"));
+    private static readonly IBrush LtBeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#F7F9FC"));
+    private static readonly IBrush LtBarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#EDF1F7"));
+    private static readonly IBrush LtPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 217, 119, 6));
+    private static readonly IBrush LtSelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(42, 31, 122, 224));
+    private static readonly IBrush LtBlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(38, 14, 165, 233));
+    private static readonly IBrush LtEditCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(44, 217, 119, 6));
+    private static readonly IBrush LtEditSubColBrush = new ImmutableSolidColorBrush(Color.FromArgb(88, 217, 119, 6));
+    private static readonly IBrush LtHoveredPatBlockBrush = new ImmutableSolidColorBrush(Color.FromArgb(30, 217, 119, 6));
+    private static readonly IBrush LtMutedColBrush = new ImmutableSolidColorBrush(Color.FromArgb(130, 236, 240, 246));
+    private static readonly IBrush LtAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#C97406"));
+    private static readonly IBrush LtPatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(220, 232, 237, 245));
+    private static readonly IBrush LtOutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(215, 220, 38, 38));
+    private static readonly IBrush LtMutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#B0BAC9"));
+
+    private IBrush BgBrush => IsLight ? LtBgBrush : DkBgBrush;
+    private IBrush HeaderBgBrush => IsLight ? LtHeaderBgBrush : DkHeaderBgBrush;
+    private IBrush GutterBgBrush => IsLight ? LtGutterBgBrush : DkGutterBgBrush;
+    private IBrush BeatRowBrush => IsLight ? LtBeatRowBrush : DkBeatRowBrush;
+    private IBrush BarRowBrush => IsLight ? LtBarRowBrush : DkBarRowBrush;
+    private IBrush PlayRowBrush => IsLight ? LtPlayRowBrush : DkPlayRowBrush;
+    private IBrush SelectedCellBrush => IsLight ? LtSelectedCellBrush : DkSelectedCellBrush;
+    private IBrush BlockSelBrush => IsLight ? LtBlockSelBrush : DkBlockSelBrush;
+    private IBrush EditCellBrush => IsLight ? LtEditCellBrush : DkEditCellBrush;
+    private IBrush EditSubColBrush => IsLight ? LtEditSubColBrush : DkEditSubColBrush;
+    private IBrush HoveredPatBlockBrush => IsLight ? LtHoveredPatBlockBrush : DkHoveredPatBlockBrush;
+    private IBrush MutedColBrush => IsLight ? LtMutedColBrush : DkMutedColBrush;
+    private IBrush AmberBrush => IsLight ? LtAmberBrush : DkAmberBrush;
+    private IBrush PatBadgeBgBrush => IsLight ? LtPatBadgeBgBrush : DkPatBadgeBgBrush;
+    private IBrush OutOfScaleBrush => IsLight ? LtOutOfScaleBrush : DkOutOfScaleBrush;
+    private IBrush MutedDotBrush => IsLight ? LtMutedDotBrush : DkMutedDotBrush;
     private static readonly IBrush[] ChipAccentBrushes = CreateVoiceAlphaBrushes(180);
 
-    private static readonly Color BookmarkColor = Color.Parse("#38BDF8");
-    private static readonly Color ChordColor = Color.Parse("#C084FC");
-    private static readonly Color PatTagColor = Color.Parse("#8FA4C7");
-    private static readonly Color NoteRestColor = Color.Parse("#2A3346");
-    private static readonly Color NoteKeyOffColor = Color.Parse("#E57373");
-    private static readonly Color NoteKeyOnColor = Color.Parse("#4ADE80");
-    private static readonly Color NoteDefaultColor = Color.Parse("#E6EDF7");
-    private static readonly Color EmptyCellColor = Color.Parse("#263042");
-    private static readonly Color FxSpecialColor = Color.Parse("#F0B45A");
-    private static readonly Color FxNormalColor = Color.Parse("#6CB6FF");
-    private static readonly Color GutterBarColor = Color.Parse("#C4D2E8");
-    private static readonly Color GutterDimColor = Color.Parse("#5F6D85");
-    private static readonly Color GutterBarTagColor = Color.Parse("#7F93B3");
-    private static readonly Color ChipLabelColor = Color.Parse("#B9C7DC");
-    private static readonly Color FilterOffColor = Color.Parse("#4B5870");
-    private static readonly Color ConflictRedColor = Color.Parse("#F87171");
-    private static readonly Color HeaderPatColor = Color.Parse("#8EA2C2");
-    private static readonly Color HeaderSubColColor = Color.Parse("#4A566B");
+    private Color BookmarkColor => IsLight ? Color.Parse("#0284C7") : Color.Parse("#38BDF8");
+    private Color ChordColor => IsLight ? Color.Parse("#7C3AED") : Color.Parse("#C084FC");
+    private Color PatTagColor => IsLight ? Color.Parse("#475569") : Color.Parse("#8FA4C7");
+    private Color NoteRestColor => IsLight ? Color.Parse("#CBD5E1") : Color.Parse("#2A3346");
+    private Color NoteKeyOffColor => IsLight ? Color.Parse("#DC2626") : Color.Parse("#E57373");
+    private Color NoteKeyOnColor => IsLight ? Color.Parse("#15803D") : Color.Parse("#4ADE80");
+    private Color NoteDefaultColor => IsLight ? Color.Parse("#181C23") : Color.Parse("#E6EDF7");
+    private Color EmptyCellColor => IsLight ? Color.Parse("#CBD5E1") : Color.Parse("#263042");
+    private Color FxSpecialColor => IsLight ? Color.Parse("#C26D06") : Color.Parse("#F0B45A");
+    private Color FxNormalColor => IsLight ? Color.Parse("#1D6FD8") : Color.Parse("#6CB6FF");
+    private Color GutterBarColor => IsLight ? Color.Parse("#1E293B") : Color.Parse("#C4D2E8");
+    private Color GutterDimColor => IsLight ? Color.Parse("#8A96A8") : Color.Parse("#5F6D85");
+    private Color GutterBarTagColor => IsLight ? Color.Parse("#475569") : Color.Parse("#7F93B3");
+    private Color ChipLabelColor => IsLight ? Color.Parse("#334155") : Color.Parse("#B9C7DC");
+    private Color FilterOffColor => IsLight ? Color.Parse("#94A3B8") : Color.Parse("#4B5870");
+    private Color ConflictRedColor => IsLight ? Color.Parse("#DC2626") : Color.Parse("#F87171");
+    private Color HeaderPatColor => IsLight ? Color.Parse("#475569") : Color.Parse("#8EA2C2");
+    private Color HeaderSubColColor => IsLight ? Color.Parse("#7B8798") : Color.Parse("#4A566B");
 
-    private static readonly IPen RowLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#141B27")), 1);
-    private static readonly IPen BarLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#273248")), 1);
-    private static readonly IPen ColLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1B2230")), 1);
-    private static readonly IPen ChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#323F58")), 1.2);
-    private static readonly IPen StropheLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
-    private static readonly IPen BookmarkLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
-    private static readonly IBrush BookmarkTagBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(215, 16, 42, 66));
-    private static readonly IBrush ChordPillBgBrush = new ImmutableSolidColorBrush(Color.Parse("#2A1F3D"));
-    private static readonly IPen ChordPillBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 192, 132, 252)), 1);
-    private static readonly IPen PlayBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
-    private static readonly IPen SelBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
-    private static readonly IPen EditBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.4);
-    private static readonly IPen PatStartPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(120, 140, 175, 230)), 1);
+    private static readonly IPen DkRowLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#141B27")), 1);
+    private static readonly IPen DkBarLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#273248")), 1);
+    private static readonly IPen DkColLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1B2230")), 1);
+    private static readonly IPen DkChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#323F58")), 1.2);
+    private static readonly IPen DkStropheLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(165, 240, 180, 90)), 1.4);
+    private static readonly IPen DkBookmarkLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(200, 56, 189, 248)), 1.6);
+    private static readonly IBrush DkBookmarkTagBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(215, 16, 42, 66));
+    private static readonly IBrush DkChordPillBgBrush = new ImmutableSolidColorBrush(Color.Parse("#2A1F3D"));
+    private static readonly IPen DkChordPillBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 192, 132, 252)), 1);
+    private static readonly IPen DkPlayBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(160, 240, 180, 90)), 1);
+    private static readonly IPen DkSelBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#5AA5FF")), 1.2);
+    private static readonly IPen DkEditBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.4);
+    private static readonly IPen DkPatStartPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(120, 140, 175, 230)), 1);
+
+    private static readonly IPen LtRowLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#EEF2F7")), 1);
+    private static readonly IPen LtBarLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#CBD5E1")), 1);
+    private static readonly IPen LtColLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#E2E8F0")), 1);
+    private static readonly IPen LtChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#B8C4D4")), 1.2);
+    private static readonly IPen LtStropheLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(180, 217, 119, 6)), 1.4);
+    private static readonly IPen LtBookmarkLinePen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(210, 2, 132, 199)), 1.6);
+    private static readonly IBrush LtBookmarkTagBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(225, 224, 242, 254));
+    private static readonly IBrush LtChordPillBgBrush = new ImmutableSolidColorBrush(Color.Parse("#F3E8FF"));
+    private static readonly IPen LtChordPillBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(160, 124, 58, 237)), 1);
+    private static readonly IPen LtPlayBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(180, 217, 119, 6)), 1);
+    private static readonly IPen LtSelBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1F7AE0")), 1.2);
+    private static readonly IPen LtEditBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#D97706")), 1.4);
+    private static readonly IPen LtPatStartPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(150, 100, 116, 139)), 1);
+
+    private IPen RowLinePen => IsLight ? LtRowLinePen : DkRowLinePen;
+    private IPen BarLinePen => IsLight ? LtBarLinePen : DkBarLinePen;
+    private IPen ColLinePen => IsLight ? LtColLinePen : DkColLinePen;
+    private IPen ChipSepPen => IsLight ? LtChipSepPen : DkChipSepPen;
+    private IPen StropheLinePen => IsLight ? LtStropheLinePen : DkStropheLinePen;
+    private IPen BookmarkLinePen => IsLight ? LtBookmarkLinePen : DkBookmarkLinePen;
+    private IBrush BookmarkTagBgBrush => IsLight ? LtBookmarkTagBgBrush : DkBookmarkTagBgBrush;
+    private IBrush ChordPillBgBrush => IsLight ? LtChordPillBgBrush : DkChordPillBgBrush;
+    private IPen ChordPillBorderPen => IsLight ? LtChordPillBorderPen : DkChordPillBorderPen;
+    private IPen PlayBorderPen => IsLight ? LtPlayBorderPen : DkPlayBorderPen;
+    private IPen SelBorderPen => IsLight ? LtSelBorderPen : DkSelBorderPen;
+    private IPen EditBorderPen => IsLight ? LtEditBorderPen : DkEditBorderPen;
+    private IPen PatStartPen => IsLight ? LtPatStartPen : DkPatStartPen;
 
     private readonly Dictionary<(string Text, uint Color, bool Bold, int SizeKey), FormattedText> _textCache = [];
     private readonly Dictionary<uint, IBrush> _colorBrushCache = [];
@@ -175,6 +239,7 @@ public sealed class TrackerGridControl : Control
     {
         Focusable = true;
         ClipToBounds = true;
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
     public void SetSnapshot(PreviewTrackerSnapshot? snapshot)
@@ -413,7 +478,11 @@ public sealed class TrackerGridControl : Control
                 }
 
                 // Inst (compact hex vs. wide human-readable short name)
-                Color instCol = row.Inst > 0 ? Color.FromArgb(235, voiceColor.R, voiceColor.G, voiceColor.B) : EmptyCellColor;
+                Color instCol = row.Inst > 0
+                    ? (IsLight
+                        ? Color.FromRgb((byte)(voiceColor.R * 0.62), (byte)(voiceColor.G * 0.62), (byte)(voiceColor.B * 0.62))
+                        : Color.FromArgb(235, voiceColor.R, voiceColor.G, voiceColor.B))
+                    : EmptyCellColor;
                 if (IsWideMode)
                 {
                     string instTxt = row.Inst > 0

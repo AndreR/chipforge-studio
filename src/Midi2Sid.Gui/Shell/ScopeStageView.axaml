@@ -74,6 +74,7 @@
             <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="True" Content="{l:T MonitorSpectrum}" />
             <Button Classes="ghost dense" MinHeight="22" Padding="9,0" FontSize="10.5"
+                    Foreground="#DCE5F3" Background="#161D2B" BorderBrush="#2A364F" BorderThickness="1"
                     Content="{l:T MonitorStageExit}"
                     ToolTip.Tip="{l:T MonitorStageExitTip}"
                     Click="OnExitStageClick" />
