@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Midi2Sid.Core;
+using Midi2Sid.Core.SidFont;
+using Midi2Sid.Gui.ViewModels;
+
+namespace Midi2Sid.Gui.Tests.Headless;
+
+public sealed class SidFontWorkflowTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public SidFontWorkflowTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"Midi2Sid_SidFontGuiTests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            // Ignore transient cleanup failures.
+        }
+    }
+
+    [AvaloniaFact]
+    public void LoadPack_PopulatesMatrixDeduplicatesTiersAndUpdatesInPlace()
+    {
+        using var _ = new SettingsBackupScope();
+        string sidFontPath = Path.Combine(_tempDir, "synthetic_test.sidfont");
+        SidFontArchive.Save(sidFontPath, BuildSyntheticPack());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.SidFont;
+            vm.SidFont.LoadPackFile(sidFontPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+
+            var sf = vm.SidFont;
+            Assert.True(sf.HasPacks);
+            Assert.Equal("", sf.ErrorMessage);
+            Assert.Equal(9, sf.SamplerMatrixCells.Count);
+            Assert.All(sf.SamplerMatrixCells, cell => Assert.Equal(6, cell.Quads.Count));
+            Assert.Equal(54, sf.SamplerMatrixCells.Sum(c => c.Quads.Count));
+
+            // Ensure Piano is initially selected
+            var allEntries = sf.CategoryGroups.SelectMany(g => g.Entries).ToList();
+            var pianoItem = Assert.Single(allEntries, e => e.Id == "gm:000");
+            var drumItem = Assert.Single(allEntries, e => e.Id == "perc:35");
+            sf.SelectEntry(pianoItem);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(pianoItem.IsSelected);
+            Assert.False(drumItem.IsSelected);
+
+            // Check exact, aliased, and unbuilt fallback cells in the 54-quad matrix
+            SidFontQuadCell FindQuad(string reg, string vel, string dur, string art)
+            {
+                int ri = Array.IndexOf(sf.RegisterOptions, reg);
+                int vi = Array.IndexOf(sf.VelocityOptions, vel);
+                int di = Array.IndexOf(sf.DurationOptions, dur);
+                int ai = Array.IndexOf(sf.ArticulationOptions, art);
+                return sf.SamplerMatrixCells
+                    .SelectMany(c => c.Quads)
+                    .Single(q => q.RegisterIndex == ri && q.VelocityIndex == vi && q.DurationIndex == di && q.ArticulationIndex == ai);
+            }
+
+            var qShort = FindQuad("mid", "mid", "short", "retrigger");
+            var qLong = FindQuad("mid", "mid", "long", "retrigger");
+            var qSust = FindQuad("mid", "mid", "sustained", "retrigger");
+            var qLegatoAlias = FindQuad("mid", "mid", "long", "legato");
+            var qUnbuilt = FindQuad("low", "soft", "short", "retrigger");
+
+            Assert.True(qShort.IsExact);
+            Assert.True(qLong.IsExact);
+            Assert.True(qSust.IsExact);
+
+            Assert.False(qLegatoAlias.IsExact);
+            Assert.StartsWith("↪", qLegatoAlias.MainText, StringComparison.Ordinal);
+
+            Assert.False(qUnbuilt.IsExact);
+            Assert.Equal("·", qUnbuilt.MainText);
+
+            // Verify tier card counts and duplicate dry_1v (8580 + 6581) deduplication
+            Assert.Equal(4, sf.SingleSid1vCards.Count);
+            Assert.Equal(2, sf.SingleSidMultiVCards.Count);
+            Assert.Equal(2, sf.MultiSidStereoCards.Count);
+            Assert.Equal(8, sf.TierCards.Count);
+
+            var dry1vCard = Assert.Single(sf.SingleSid1vCards, c => c.Kind == SidFontTierKinds.Dry1v);
+            Assert.True(dry1vCard.IsStored);
+            Assert.NotNull(dry1vCard.EffectiveTier);
+            Assert.Contains("8580", dry1vCard.EffectiveTier!.Chips);
+
+            // Capture object references to verify in-place updates on quadrant click
+            var matrixRefsBefore = sf.SamplerMatrixCells.ToList();
+            var quadRefsBefore = sf.SamplerMatrixCells.SelectMany(c => c.Quads).ToList();
+            var tierCardRefsBefore = sf.TierCards.ToList();
+
+            // Click mid/long/mid/legato (aliased quad)
+            sf.SelectSamplerQuad(registerIndex: 1, velocityIndex: 1, durationIndex: 1, articulationIndex: 1, audition: false);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(matrixRefsBefore.Count, sf.SamplerMatrixCells.Count);
+            for (int i = 0; i < matrixRefsBefore.Count; i++)
+                Assert.Same(matrixRefsBefore[i], sf.SamplerMatrixCells[i]);
+
+            var quadRefsAfter = sf.SamplerMatrixCells.SelectMany(c => c.Quads).ToList();
+            Assert.Equal(quadRefsBefore.Count, quadRefsAfter.Count);
+            for (int i = 0; i < quadRefsBefore.Count; i++)
+                Assert.Same(quadRefsBefore[i], quadRefsAfter[i]);
+
+            Assert.Equal(tierCardRefsBefore.Count, sf.TierCards.Count);
+            for (int i = 0; i < tierCardRefsBefore.Count; i++)
+                Assert.Same(tierCardRefsBefore[i], sf.TierCards[i]);
+
+            Assert.True(qLegatoAlias.IsSelected);
+            Assert.Contains("↪", sf.ActiveCellSummary);
+
+            // Switch SelectedEntry to Drum entry (Loss 1.10f -> Green for drums, would be Red for melodic)
+            sf.SelectEntry(drumItem);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(drumItem.IsSelected);
+            Assert.False(pianoItem.IsSelected);
+
+            var drumExactQuad = FindQuad("mid", "mid", "short", "retrigger");
+            Assert.True(drumExactQuad.IsExact);
+            var drumDryCard = Assert.Single(sf.SingleSid1vCards, c => c.Kind == SidFontTierKinds.Dry1v);
+            Assert.True(drumDryCard.IsStored);
+            Assert.Equal(GetBrushColor("OkBrush", "#16A36A"), ExtractBrushColor(drumDryCard.AccentBrush));
+            Assert.Equal(GetBrushColor("OkBrush", "#16A36A"), ExtractBrushColor(drumExactQuad.AccentBrush));
+
+            // Verify audition methods guard and execute safely without throwing
+            sf.AuditionSingleNote();
+            sf.AuditionTestMelody();
+            Dispatcher.UIThread.RunJobs();
+            sf.StopAudition();
+
+            // Also verify null-tier guard safety after ClearPacks
+            sf.ClearPacks();
+            sf.AuditionSingleNote();
+            sf.AuditionTestMelody();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.NotNull(win.CaptureRenderedFrame());
+        }
+        finally
+        {
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static Color GetBrushColor(string resourceKey, string fallbackHex)
+    {
+        if (Avalonia.Application.Current is { } app
+            && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, resourceKey, out var res)
+            && res is IBrush b)
+        {
+            return ExtractBrushColor(b);
+        }
+        return Color.Parse(fallbackHex);
+    }
+
+    private static Color ExtractBrushColor(IBrush brush) =>
+        brush is ISolidColorBrush solid ? solid.Color : default;
+
+    private static SidFontFile BuildSyntheticPack()
+    {
+        SidFontLayer MakeLayer(string chip, bool withFilter) => new()
+        {
+            Chip = chip,
+            LayerVol = 15,
+            Genome = new SidFontGenomeData
+            {
+                Ad = 0x19,
+                Sr = 0xA4,
+                PtInit = 0x0640,
+                WtRows = [new SidFontWtRow(0x41, 0x00), new SidFontWtRow(0x40, 0x0C)],
+            },
+            Filter = withFilter
+                ? new SidFontFilterData
+                {
+                    Enabled = 1,
+                    Mode = Gt2Constants.FilterLp,
+                    Cutoff = 0x78,
+                    Res = 6,
+                    VoiceMask = 0x01,
+                }
+                : null,
+        };
+
+        SidFontTier MakeTier(string kind, string chip, bool withFilter, float loss)
+        {
+            var layer = MakeLayer(chip, withFilter);
+            return new SidFontTier
+            {
+                Kind = kind,
+                Voices = 1,
+                Chips = [chip],
+                NeedsFilter = withFilter,
+                Loss = loss,
+                LossBreakdown = new SidFontLossBreakdown { Erb = loss * 0.5f, Env = loss * 0.3f, Vib = 0.01f, Chroma = loss * 0.1f, Click = 0.01f },
+                TableCost = new SidFontTableCost { WtRows = 2, PtRows = 1, FtRows = withFilter ? 1 : 0 },
+                Layers = [layer],
+            };
+        }
+
+        var pianoEntry = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Acoustic Grand Piano",
+            Category = SidFontCategories.ForGmProgram(0),
+            GmProgram = 0,
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "short",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -2.0f,
+                    Tiers =
+                    [
+                        MakeTier(SidFontTierKinds.Dry1v, "8580", withFilter: false, loss: 0.19f),
+                        MakeTier(SidFontTierKinds.Filtered1v, "8580", withFilter: true, loss: 0.14f),
+                    ],
+                },
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "long",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -1.5f,
+                    Tiers =
+                    [
+                        // Duplicate dry_1v (8580 + 6581) to verify deduplication prefers PrimaryChip 8580
+                        MakeTier(SidFontTierKinds.Dry1v, "6581", withFilter: false, loss: 0.12f),
+                        MakeTier(SidFontTierKinds.Dry1v, "8580", withFilter: false, loss: 0.18f),
+                        MakeTier(SidFontTierKinds.Filtered1v, "8580", withFilter: true, loss: 0.13f),
+                    ],
+                },
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "sustained",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -1.8f,
+                    Tiers =
+                    [
+                        MakeTier(SidFontTierKinds.Dry1v, "8580", withFilter: false, loss: 0.20f),
+                        MakeTier(SidFontTierKinds.Filtered1v, "8580", withFilter: true, loss: 0.16f),
+                    ],
+                },
+            ],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/long/mid/legato"] = new SidFontCellAlias
+                {
+                    Target = "mid/long/mid/retrigger",
+                    Reason = "legato_identical",
+                    EvalLoss = 0.18f,
+                },
+            },
+        };
+
+        var drumEntry = new SidFontEntry
+        {
+            Id = "perc:35",
+            Name = "Acoustic Bass Drum",
+            Category = SidFontCategories.Drums,
+            GmPercNote = 35,
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "short",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -0.5f,
+                    Tiers =
+                    [
+                        MakeTier(SidFontTierKinds.Dry1v, "8580", withFilter: false, loss: 1.10f),
+                    ],
+                },
+            ],
+        };
+
+        return new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "gui_test_pack",
+                Name = "GUI Test Pack",
+                Author = "GuiTest",
+                Version = "1.0.0",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+                SupportedChipProfiles = [["8580"]],
+            },
+            Bank = new SidFontBank
+            {
+                Entries = [pianoEntry, drumEntry],
+            },
+            Visuals = [],
+        };
+    }
+}
