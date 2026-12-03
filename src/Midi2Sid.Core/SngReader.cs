@@ -10,6 +10,8 @@ public sealed class ParsedSngSong
     public required string Author { get; init; }
     public required string Copyright { get; init; }
     public required int NumSids { get; init; }
+    public int SubtuneCount { get; init; } = 1;
+    public int SubtuneIndex { get; init; }
     public int DetectedMultispeed { get; init; } = 1;
     public int InitialTempoTicks { get; init; } = 6;
     public required List<InstrumentDef> Instruments { get; init; }
@@ -26,13 +28,13 @@ public sealed class ParsedSngSong
 /// <summary>Reads standard GoatTracker 2 (GTS5 1-SID) and GTUltra (2-SID / 3-SID) .sng files.</summary>
 public static class SngReader
 {
-    public static ParsedSngSong ReadFile(string path, int? multispeedOverride = null)
+    public static ParsedSngSong ReadFile(string path, int? multispeedOverride = null, int subtuneIndex = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return ReadBytes(File.ReadAllBytes(path), multispeedOverride);
+        return ReadBytes(File.ReadAllBytes(path), multispeedOverride, subtuneIndex);
     }
 
-    public static ParsedSngSong ReadBytes(byte[] data, int? multispeedOverride = null)
+    public static ParsedSngSong ReadBytes(byte[] data, int? multispeedOverride = null, int subtuneIndex = 0)
     {
         if (data.Length < 110)
             throw new InvalidDataException("File is too small to be a valid GoatTracker .sng file.");
@@ -56,23 +58,32 @@ public static class SngReader
         }
 
         int numSids;
+        int logicalSubtunes;
+        int activeSub;
         List<byte[]> activeOrders;
         if (body.ChannelsPerSubtune == 6 && numSubtunes >= 2 && IsPairedTripleSid(body.AllOrders, body.Patterns))
         {
             numSids = 3;
+            logicalSubtunes = Math.Max(1, numSubtunes / 2);
+            activeSub = Math.Clamp(subtuneIndex, 0, logicalSubtunes - 1);
+            int baseOrd = activeSub * 12;
             activeOrders = [];
-            for (int ch = 0; ch < 6; ch++) activeOrders.Add(body.AllOrders[ch]);
-            for (int ch = 6; ch < 9; ch++) activeOrders.Add(body.AllOrders[ch]);
+            for (int ch = 0; ch < 6; ch++) activeOrders.Add(body.AllOrders[baseOrd + ch]);
+            for (int ch = 6; ch < 9; ch++) activeOrders.Add(body.AllOrders[baseOrd + ch]);
         }
         else if (body.ChannelsPerSubtune == 6)
         {
             numSids = 2;
-            activeOrders = body.AllOrders.Take(6).ToList();
+            logicalSubtunes = numSubtunes;
+            activeSub = Math.Clamp(subtuneIndex, 0, logicalSubtunes - 1);
+            activeOrders = body.AllOrders.Skip(activeSub * 6).Take(6).ToList();
         }
         else
         {
             numSids = 1;
-            activeOrders = body.AllOrders.Take(3).ToList();
+            logicalSubtunes = numSubtunes;
+            activeSub = Math.Clamp(subtuneIndex, 0, logicalSubtunes - 1);
+            activeOrders = body.AllOrders.Skip(activeSub * 3).Take(3).ToList();
         }
 
         var patListRo = body.Patterns.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
@@ -143,7 +154,9 @@ public static class SngReader
                 }
             }
         }
-        int detectedMs = body.DetectedMultispeed;
+        int detectedMs = body.HasGtUltraFooter
+            ? body.DetectedMultispeed
+            : (tempoTicks >= 18 ? 4 : tempoTicks >= 9 ? 2 : 1);
         int effectiveMs = multispeedOverride ?? detectedMs;
         double tickHz = 50.0 * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
         double secPerRow = Math.Clamp(tempoTicks / tickHz, 0.02, 0.60);
@@ -156,6 +169,8 @@ public static class SngReader
             Author = author,
             Copyright = copyright,
             NumSids = numSids,
+            SubtuneCount = logicalSubtunes,
+            SubtuneIndex = activeSub,
             DetectedMultispeed = detectedMs,
             InitialTempoTicks = tempoTicks,
             Instruments = body.Instruments,
@@ -254,6 +269,7 @@ public static class SngReader
     private sealed record ParsedBody(
         int ChannelsPerSubtune,
         int DetectedMultispeed,
+        bool HasGtUltraFooter,
         List<byte[]> AllOrders,
         List<InstrumentDef> Instruments,
         SongTables Tables,
@@ -351,8 +367,10 @@ public static class SngReader
 
             // Remaining bytes may be 0 (standard GTS5) or GTUltra editor metadata (starts with 0x1F)
             int detectedMultispeed = 1;
+            bool hasGtUltraFooter = false;
             if (pos < data.Length && data[pos] == 0x1F && pos + 14 <= data.Length)
             {
+                hasGtUltraFooter = true;
                 uint ms = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 10, 4));
                 if (ms <= 16) detectedMultispeed = (int)ms;
             }
@@ -361,7 +379,7 @@ public static class SngReader
                 return false;
             }
 
-            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, allOrders, instruments, tables, patterns);
+            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, allOrders, instruments, tables, patterns);
             return true;
         }
         catch

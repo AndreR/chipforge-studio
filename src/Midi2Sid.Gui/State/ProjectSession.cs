@@ -517,7 +517,26 @@ public sealed partial class ProjectSession : ObservableObject
         TrackerOverrides = [];
         TrackerBookmarks = [];
         ChordTrack = [];
-        Subtunes = [new SubtuneEntry { Name = "00 Main" }];
+        Subtunes = [];
+        for (int si = 0; si < Math.Max(1, parsed.SubtuneCount); si++)
+        {
+            var subParsed = si == 0 ? parsed : SngReader.ReadFile(sngPath, parsed.DetectedMultispeed, si);
+            int subBars = Math.Max(1, (int)Math.Ceiling(subParsed.TotalRows / (double)Math.Max(1, subParsed.BarRows)));
+            Subtunes.Add(new SubtuneEntry
+            {
+                Name = si == 0 ? "00 Main" : $"{si:D2} Subtune {si + 1}",
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = Math.Round(subParsed.EstimatedBpm),
+                    Bars = subBars,
+                    TsNum = subParsed.BarRows == 12 ? 3 : 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    ImportedSngPath = sngPath,
+                    ImportedSngSubtuneIndex = si,
+                },
+            });
+        }
         ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 

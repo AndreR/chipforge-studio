@@ -497,7 +497,7 @@ public sealed class ConversionPipeline
 
         if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
         {
-            var sng = SngReader.ReadFile(spec.ImportedSngPath, multispeed);
+            var sng = SngReader.ReadFile(spec.ImportedSngPath, multispeed, spec.ImportedSngSubtuneIndex);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             numCh = numSids * 3;
             if (opts.Subtunes is { Count: > 1 } && numSids <= 2)

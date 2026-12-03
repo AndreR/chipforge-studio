@@ -578,7 +578,7 @@ public static unsafe class PreviewAudioService
         bool isImportedSng = !string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath);
         if (isImportedSng)
         {
-            var sng = SngReader.ReadFile(spec.ImportedSngPath!, ms);
+            var sng = SngReader.ReadFile(spec.ImportedSngPath!, ms, spec.ImportedSngSubtuneIndex);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             totalVoices = numSids * 3;
             instruments = sng.Instruments;
@@ -641,6 +641,19 @@ public static unsafe class PreviewAudioService
         var voiceIndices = new List<byte>();
         var timeline = new List<PreviewNoteEvent>();
 
+        // Precompute global Master Volume contour (CmdSetMasterVol = 0x0D, 0..15) per row
+        var masterVolByRow = new byte[Math.Max(1, totalRows)];
+        byte curMasterVol = 15;
+        for (int r = 0; r < totalRows; r++)
+        {
+            for (int c = 0; c < totalVoices; c++)
+            {
+                if (r < chRows[c].Length && chRows[c][r].Cmd == Gt2Constants.CmdSetMasterVol)
+                    curMasterVol = (byte)(chRows[c][r].Data & 0x0F);
+            }
+            masterVolByRow[r] = curMasterVol;
+        }
+
         for (int ch = 0; ch < totalVoices; ch++)
         {
             if (activeVoices is not null && !activeVoices.Contains(ch))
@@ -662,19 +675,26 @@ public static unsafe class PreviewAudioService
                     endR++;
                 int durRows = Math.Max(1, endR - r);
                 var genome = BuildGenomeFromInstrument(ins, tables, durRows);
+                // Honor per-note AD (0x05) and SR (0x06) dynamics commands from .sng
+                if (row.Cmd == Gt2Constants.CmdSetAd)
+                    genome.Ad = row.Data;
+                else if (row.Cmd == Gt2Constants.CmdSetSr)
+                    genome.Sr = row.Data;
+
                 var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
                 double startSec = rowTimes[r];
                 double endSec = rowTimes[Math.Min(endR, totalRows)];
                 double durSec = Math.Max(0.03, endSec - startSec);
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
                 byte waveMask = genome.WtWave[0];
+                float mVolScale = masterVolByRow[r] / 15.0f;
 
                 previewNotes.Add(new NativeSidPreviewNote
                 {
                     StartSec = (float)startSec,
                     DurSec = (float)durSec,
                     Pitch = clampedPitch,
-                    DynVal = 0.85f,
+                    DynVal = 0.85f * mVolScale,
                     Genome = genome,
                     Filter = hasFilt ? custFilt : default,
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
