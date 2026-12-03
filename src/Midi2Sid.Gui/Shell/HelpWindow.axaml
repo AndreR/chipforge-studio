@@ -31,15 +31,10 @@
 
   <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBaseBrush}">
 
-    <!-- Top Header & Live Search -->
+    <!-- Top Header & Live Search (left reserved for native OS title, right for caption buttons) -->
     <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
-            Padding="14,8,148,8" PointerPressed="OnTitleBarPointerPressed">
+            Padding="220,8,148,8" PointerPressed="OnTitleBarPointerPressed">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
-          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="20" Height="20" VerticalAlignment="Center" />
-          <TextBlock Text="{l:T HelpWindowTitle}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-        </StackPanel>
-
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
           <TextBox Name="SearchBox" Classes="dense" Width="260"
                    PlaceholderText="{l:T HelpSearchHint}"
