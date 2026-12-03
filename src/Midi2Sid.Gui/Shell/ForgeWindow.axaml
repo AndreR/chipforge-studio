@@ -182,6 +182,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Schwach" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="Alias ↪" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="Verbessert" /></StackPanel>
               </StackPanel>
             </FlexPanel>
 

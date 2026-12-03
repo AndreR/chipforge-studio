@@ -530,6 +530,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (slotIdx >= 0 && slotIdx < _tiles.Count)
         {
             var t = _tiles[slotIdx];
+            if (t.BestLoss is not null)
+                t.PreviousLoss = t.BestLoss;
             t.State = ForgeTileVisualState.Running;
             t.ActiveWorkerId = workerId;
             _workerToSlot[workerId] = slotIdx;

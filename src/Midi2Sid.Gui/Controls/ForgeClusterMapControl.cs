@@ -31,6 +31,7 @@ public sealed class ForgeClusterTile
     public string Category { get; init; } = "";
     public string CellKey { get; init; } = "";
     public ForgeTileVisualState State { get; set; }
+    public float? PreviousLoss { get; set; }
     public float? BestLoss { get; set; }
     public string? AliasReason { get; set; }
     public int TotalRestarts { get; set; }
@@ -150,13 +151,15 @@ public sealed class ForgeClusterMapControl : Control
             {
                 ForgeTileVisualState.Running => $"Läuft (Worker {t.ActiveWorkerId + 1})",
                 ForgeTileVisualState.Done => "Fertig",
-                ForgeTileVisualState.Improved => "Verbessert",
+                ForgeTileVisualState.Improved => "Verbessert ▲",
                 ForgeTileVisualState.Aliased => $"Alias ↪ ({t.AliasReason ?? "verifiziert"})",
                 ForgeTileVisualState.Skipped => "Übersprungen",
-                ForgeTileVisualState.Failed => "Fehler",
+                ForgeTileVisualState.Failed => "Fehler ×",
                 _ => "Warteschlange",
             };
-            string lossTxt = t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
+            string lossTxt = t.State == ForgeTileVisualState.Improved && t.PreviousLoss is { } prev && t.BestLoss is { } cur
+                ? $" · {prev:F3} → {cur:F3} ({cur - prev:+0.000;-0.000;0.000})"
+                : t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
             string rTxt = t.TotalRestarts > 0 ? $" · {t.TotalRestarts}R" : "";
             ToolTip.SetTip(this, $"{t.EntryName} ({t.EntryId})\n{t.CellKey}\n{stateTxt}{lossTxt}{rTxt}");
         }
@@ -231,7 +234,11 @@ public sealed class ForgeClusterMapControl : Control
 
             using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
             using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
+            using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xB8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f };
             using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
+            using var symbolFill = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xF0), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var symbolShadow = new SKPaint { Color = new SKColor(0x00, 0x00, 0x00, 0x70), Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, IsAntialias = true };
+            using var failStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f, IsAntialias = true };
 
             byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
 
@@ -247,6 +254,28 @@ public sealed class ForgeClusterMapControl : Control
                 tilePaint.Color = ResolveTileColor(t, isLight, pulseAlpha);
                 var rect = new SKRect(x, y, x + size, y + size);
                 canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
+
+                if (t.State == ForgeTileVisualState.Improved)
+                {
+                    // Crisp centered upward arrow ▲ so improved cells stand out immediately at any zoom level
+                    float cx = x + size * 0.5f;
+                    float cy = y + size * 0.5f;
+                    float rTri = MathF.Max(2.2f, size * 0.27f);
+                    using var tri = new SKPath();
+                    tri.MoveTo(cx, cy - rTri * 0.95f);
+                    tri.LineTo(cx + rTri, cy + rTri * 0.85f);
+                    tri.LineTo(cx - rTri, cy + rTri * 0.85f);
+                    tri.Close();
+                    canvas.DrawPath(tri, symbolShadow);
+                    canvas.DrawPath(tri, symbolFill);
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
+                }
+                else if (t.State == ForgeTileVisualState.Failed)
+                {
+                    float m = MathF.Max(2.0f, size * 0.24f);
+                    canvas.DrawLine(x + m, y + m, x + size - m, y + size - m, failStroke);
+                    canvas.DrawLine(x + size - m, y + m, x + m, y + size - m, failStroke);
+                }
 
                 if (t.State == ForgeTileVisualState.Running)
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, activeStroke);
