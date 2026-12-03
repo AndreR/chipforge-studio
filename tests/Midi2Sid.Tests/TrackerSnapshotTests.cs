@@ -338,4 +338,42 @@ public sealed class TrackerSnapshotTests
             if (File.Exists(sid)) File.Delete(sid);
         }
     }
+
+    [Fact]
+    public void SngReader_ComputeRowTimestamps_HonorsMidSongTempoAndFunkTempo()
+    {
+        var tables = new SongTables();
+        tables.StL.Add(4);
+        tables.StR.Add(2);
+        var rows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            rows[ch] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+
+        // Row 0: F03 on ch1 (0.06s/row @ 50Hz) -> rows 0, 1 = 0.06 + 0.06 = 0.12s
+        rows[1][0] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetTempo, Data = 3 };
+        // Row 2: F06 on ch0 (0.12s/row @ 50Hz) -> rows 2, 3 = 0.12 + 0.12 = 0.24s (cum 0.36s)
+        rows[0][2] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetTempo, Data = 6 };
+        // Row 4: E01 Funktempo (4, 2 ticks -> 0.08, 0.04) -> rows 4, 5 = 0.12s (cum 0.48s)
+        rows[2][4] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdFunkTempo, Data = 1 };
+        // Row 6: F03 back to 0.06s/row -> rows 6, 7 = 0.12s (cum 0.60s)
+        rows[0][6] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetTempo, Data = 3 };
+
+        double[] rt = SngReader.ComputeRowTimestamps(rows, tables, 8, tickHz: 50.0, initialTempoTicks: 6);
+        Assert.Equal(9, rt.Length);
+        Assert.Equal(0.00, rt[0], 4);
+        Assert.Equal(0.06, rt[1], 4);
+        Assert.Equal(0.12, rt[2], 4);
+        Assert.Equal(0.24, rt[3], 4);
+        Assert.Equal(0.36, rt[4], 4);
+        Assert.Equal(0.44, rt[5], 4);
+        Assert.Equal(0.48, rt[6], 4);
+        Assert.Equal(0.60, rt[8], 4);
+
+        var snap = PreviewTrackerSnapshot.Build(
+            rows, 8, 0.075, 4, 2, 8, 1, 4, 4, 1, [SidChipModel.Mos8580],
+            [new InstrumentDef { Id = 1, Name = "Test" }], tables, rowTimesSec: rt);
+        Assert.Equal(0.36, snap.TimeForRow(4), 4);
+        Assert.Equal(4, snap.RowForTime(0.40));
+        Assert.Equal(6, snap.RowForTime(0.50));
+    }
 }

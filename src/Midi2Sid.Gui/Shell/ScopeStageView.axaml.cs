@@ -77,9 +77,9 @@ public partial class ScopeStageView : UserControl
         string tv = s.VideoStandardIndex == 1 ? "NTSC" : "PAL";
         ClockReadout.Text = $"{tv} · {s.MultispeedLabel}";
 
-        if (snap is not null && snap.SecPerRow > 0)
+        if (snap is not null && snap.TotalRows > 0)
         {
-            int row = Math.Clamp((int)Math.Floor(p.PositionSec / snap.SecPerRow), 0, Math.Max(0, snap.TotalRows - 1));
+            int row = snap.RowForTime(p.PositionSec);
             int barRows = Math.Max(1, snap.BarRows);
             int beatRows = Math.Max(1, snap.BeatRows);
             int bar = row / barRows + 1;

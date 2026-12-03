@@ -493,6 +493,7 @@ public sealed partial class ProjectSession : ObservableObject
         OutputPath = "";
         IsBatch = false;
         NumSidsIndex = Math.Clamp(parsed.NumSids - 1, 0, 2);
+        Multispeed = Math.Clamp(parsed.DetectedMultispeed, 0, 16);
         SongTitle = parsed.Title;
         Author = parsed.Author;
         Copyright = parsed.Copyright;

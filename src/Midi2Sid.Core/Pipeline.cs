@@ -497,7 +497,7 @@ public sealed class ConversionPipeline
 
         if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
         {
-            var sng = SngReader.ReadFile(spec.ImportedSngPath);
+            var sng = SngReader.ReadFile(spec.ImportedSngPath, multispeed);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             numCh = numSids * 3;
             if (opts.Subtunes is { Count: > 1 } && numSids <= 2)
@@ -536,7 +536,13 @@ public sealed class ConversionPipeline
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
-        if (totRows > 0 && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
+        bool hasInitialTempoCmd = false;
+        for (int r = 0; r < Math.Min(16, totRows) && !hasInitialTempoCmd; r++)
+            for (int ch = 0; ch < numCh; ch++)
+                if (chRows[ch][r].Cmd is Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo)
+                    hasInitialTempoCmd = true;
+
+        if (totRows > 0 && !hasInitialTempoCmd && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
         {
             double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
             double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));

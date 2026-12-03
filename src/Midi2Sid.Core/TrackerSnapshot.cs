@@ -74,13 +74,31 @@ public sealed class PreviewTrackerSnapshot
     public int TotalVoices => NumSids * 3;
     public double TotalSec => TotalRows * SecPerRow;
 
+    public double[]? RowTimesSec { get; init; }
+
     public int RowForTime(double sec)
     {
-        if (TotalRows <= 0 || SecPerRow <= 0) return 0;
+        if (TotalRows <= 0) return 0;
+        if (RowTimesSec is { Length: > 1 } rt)
+        {
+            if (sec <= rt[0]) return 0;
+            int hi = Math.Min(TotalRows, rt.Length - 1);
+            if (sec >= rt[hi]) return TotalRows - 1;
+            int idx = Array.BinarySearch(rt, 0, hi + 1, sec);
+            if (idx < 0) idx = ~idx - 1;
+            return Math.Clamp(idx, 0, TotalRows - 1);
+        }
+        if (SecPerRow <= 0) return 0;
         return Math.Clamp((int)(sec / SecPerRow), 0, TotalRows - 1);
     }
 
-    public double TimeForRow(int row) => Math.Max(0, row) * SecPerRow;
+    public double TimeForRow(int row)
+    {
+        int r = Math.Max(0, row);
+        if (RowTimesSec is { Length: > 0 } rt)
+            return rt[Math.Min(r, rt.Length - 1)];
+        return r * SecPerRow;
+    }
 
     public int BarForRow(int row)
     {
@@ -447,7 +465,8 @@ public sealed class PreviewTrackerSnapshot
         IReadOnlyList<SidChipModel> chipModels,
         List<InstrumentDef> instruments,
         SongTables tables,
-        int? overridePatternLen = null)
+        int? overridePatternLen = null,
+        double[]? rowTimesSec = null)
     {
         int voices = Math.Clamp(numSids, 1, 3) * 3;
         var clonedRows = new TrackerRow[voices][];
@@ -501,6 +520,7 @@ public sealed class PreviewTrackerSnapshot
             ChipModels = chipModels.ToArray(),
             TotalRows = totalRows,
             SecPerRow = secPerRow,
+            RowTimesSec = rowTimesSec,
             BarRows = Math.Max(1, barRows),
             BeatRows = Math.Max(1, beatRows),
             StropheStrideRows = Math.Max(0, stropheStrideRows),

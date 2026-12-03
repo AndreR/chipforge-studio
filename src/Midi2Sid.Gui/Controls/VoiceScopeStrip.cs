@@ -593,9 +593,7 @@ public partial class VoiceScopeStrip : WidgetBase
         var states = _voiceStates;
 
         var snap = _stageSnapshot;
-        int curRow = snap is not null && snap.SecPerRow > 0
-            ? Math.Clamp((int)Math.Floor(_t / snap.SecPerRow), 0, Math.Max(0, snap.TotalRows - 1))
-            : 0;
+        int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(_t) : 0;
 
         if (_sid)
         {

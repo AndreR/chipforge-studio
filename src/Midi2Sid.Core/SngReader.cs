@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 
 namespace Midi2Sid.Core;
@@ -9,6 +10,8 @@ public sealed class ParsedSngSong
     public required string Author { get; init; }
     public required string Copyright { get; init; }
     public required int NumSids { get; init; }
+    public int DetectedMultispeed { get; init; } = 1;
+    public int InitialTempoTicks { get; init; } = 6;
     public required List<InstrumentDef> Instruments { get; init; }
     public required SongTables Tables { get; init; }
     public required List<List<TrackerRow>> Patterns { get; init; }
@@ -23,13 +26,13 @@ public sealed class ParsedSngSong
 /// <summary>Reads standard GoatTracker 2 (GTS5 1-SID) and GTUltra (2-SID / 3-SID) .sng files.</summary>
 public static class SngReader
 {
-    public static ParsedSngSong ReadFile(string path)
+    public static ParsedSngSong ReadFile(string path, int? multispeedOverride = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return ReadBytes(File.ReadAllBytes(path));
+        return ReadBytes(File.ReadAllBytes(path), multispeedOverride);
     }
 
-    public static ParsedSngSong ReadBytes(byte[] data, int multispeed = 1)
+    public static ParsedSngSong ReadBytes(byte[] data, int? multispeedOverride = null)
     {
         if (data.Length < 110)
             throw new InvalidDataException("File is too small to be a valid GoatTracker .sng file.");
@@ -106,7 +109,7 @@ public static class SngReader
             expanded[ch] = col;
         }
 
-        // Detect tempo from first CmdSetTempo (0x0F) on row 0..15, default 6 ticks/row @ 50Hz PAL
+        // Detect initial tempo from first CmdSetTempo (0x0F) or CmdFunkTempo (0x0E) on row 0..15, default 6 ticks/row @ 50Hz PAL
         int tempoTicks = 6;
         bool foundTempo = false;
         for (int r = 0; r < Math.Min(16, totalRows) && !foundTempo; r++)
@@ -114,16 +117,36 @@ public static class SngReader
             for (int ch = 0; ch < numCh; ch++)
             {
                 var cell = expanded[ch][r];
-                if (cell.Cmd == Gt2Constants.CmdSetTempo && cell.Data >= 3)
+                if (cell.Cmd == Gt2Constants.CmdSetTempo)
                 {
-                    tempoTicks = cell.Data;
-                    foundTempo = true;
-                    break;
+                    int t = cell.Data >= 0x80 ? (cell.Data & 0x7F) : cell.Data;
+                    if (t >= 2)
+                    {
+                        tempoTicks = t;
+                        foundTempo = true;
+                        break;
+                    }
+                }
+                else if (cell.Cmd == Gt2Constants.CmdFunkTempo && cell.Data > 0)
+                {
+                    int idx = cell.Data - 1;
+                    if (idx < body.Tables.StL.Count && idx < body.Tables.StR.Count)
+                    {
+                        int avg = (body.Tables.StL[idx] + body.Tables.StR[idx]) / 2;
+                        if (avg >= 2)
+                        {
+                            tempoTicks = avg;
+                            foundTempo = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        double tickHz = 50.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
-        double secPerRow = Math.Clamp(tempoTicks / tickHz, 0.04, 0.50);
+        int detectedMs = body.DetectedMultispeed;
+        int effectiveMs = multispeedOverride ?? detectedMs;
+        double tickHz = 50.0 * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
+        double secPerRow = Math.Clamp(tempoTicks / tickHz, 0.02, 0.60);
         double estBpm = Math.Clamp(60.0 / (secPerRow * 4.0), 40.0, 240.0);
         int barRows = body.Patterns.Count > 0 && body.Patterns[0].Count is 12 or 24 ? 12 : 16;
 
@@ -133,6 +156,8 @@ public static class SngReader
             Author = author,
             Copyright = copyright,
             NumSids = numSids,
+            DetectedMultispeed = detectedMs,
+            InitialTempoTicks = tempoTicks,
             Instruments = body.Instruments,
             Tables = body.Tables,
             Patterns = body.Patterns,
@@ -145,8 +170,90 @@ public static class SngReader
         };
     }
 
+    /// <summary>
+    /// Computes cumulative playback timestamps (seconds) for every row 0..totalRows,
+    /// accurately honoring all GoatTracker 2 tempo commands: global F02..F7F, channel-local F82..FFF,
+    /// and Funktempo (Exx / F00..F01 using SpeedTable left/right alternating ticks).
+    /// </summary>
+    public static double[] ComputeRowTimestamps(
+        TrackerRow[][] chRows,
+        SongTables tables,
+        int totalRows,
+        double tickHz,
+        int initialTempoTicks = 6)
+    {
+        var times = new double[Math.Max(1, totalRows) + 1];
+        if (totalRows <= 0 || chRows.Length == 0 || tickHz <= 0)
+            return times;
+
+        int numCh = chRows.Length;
+        int curTicks = Math.Clamp(initialTempoTicks, 2, 127);
+        int funkL = 0, funkR = 0;
+        bool funkActive = false;
+        int funkStep = 0;
+        double t = 0.0;
+
+        for (int r = 0; r < totalRows; r++)
+        {
+            times[r] = t;
+
+            // Scan channels on row r for GT2 tempo commands (0x0F SetTempo / 0x0E FunkTempo)
+            for (int ch = 0; ch < numCh; ch++)
+            {
+                if (r >= chRows[ch].Length) continue;
+                var cell = chRows[ch][r];
+                if (cell.Cmd == Gt2Constants.CmdFunkTempo && cell.Data > 0)
+                {
+                    int idx = cell.Data - 1;
+                    if (idx < tables.StL.Count && idx < tables.StR.Count && tables.StL[idx] >= 2 && tables.StR[idx] >= 2)
+                    {
+                        funkL = tables.StL[idx];
+                        funkR = tables.StR[idx];
+                        funkActive = true;
+                        funkStep = 0;
+                    }
+                }
+                else if (cell.Cmd == Gt2Constants.CmdSetTempo)
+                {
+                    byte d = cell.Data;
+                    if (d < 0x80)
+                    {
+                        if (d >= 2)
+                        {
+                            curTicks = d;
+                            funkActive = false;
+                        }
+                        else if (tables.StL.Count > 0 && tables.StR.Count > 0 && tables.StL[0] >= 2 && tables.StR[0] >= 2)
+                        {
+                            funkL = tables.StL[0];
+                            funkR = tables.StR[0];
+                            funkActive = true;
+                            funkStep = 0;
+                        }
+                    }
+                    else
+                    {
+                        // Channel-local tempo (F82..FFF): only use as global fallback when no global tempo was set
+                        int localT = d & 0x7F;
+                        if (localT >= 2 && ch == 0)
+                        {
+                            curTicks = localT;
+                            funkActive = false;
+                        }
+                    }
+                }
+            }
+
+            int rowTicks = funkActive ? ((funkStep++ & 1) == 0 ? funkL : funkR) : curTicks;
+            t += Math.Max(2, rowTicks) / tickHz;
+        }
+        times[totalRows] = t;
+        return times;
+    }
+
     private sealed record ParsedBody(
         int ChannelsPerSubtune,
+        int DetectedMultispeed,
         List<byte[]> AllOrders,
         List<InstrumentDef> Instruments,
         SongTables Tables,
@@ -243,10 +350,18 @@ public static class SngReader
             }
 
             // Remaining bytes may be 0 (standard GTS5) or GTUltra editor metadata (starts with 0x1F)
-            if (pos < data.Length && data[pos] != 0x1F && (data.Length - pos) > 64)
+            int detectedMultispeed = 1;
+            if (pos < data.Length && data[pos] == 0x1F && pos + 14 <= data.Length)
+            {
+                uint ms = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 10, 4));
+                if (ms <= 16) detectedMultispeed = (int)ms;
+            }
+            else if (pos < data.Length && data[pos] != 0x1F && (data.Length - pos) > 64)
+            {
                 return false;
+            }
 
-            body = new ParsedBody(channelsPerSubtune, allOrders, instruments, tables, patterns);
+            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, allOrders, instruments, tables, patterns);
             return true;
         }
         catch

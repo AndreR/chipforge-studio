@@ -574,9 +574,11 @@ public static unsafe class PreviewAudioService
         int beatRows = Math.Clamp(spec.RowsPerBeat, 2, 8);
         TrackerRow[][] chRows;
 
-        if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
+        int initialTempoTicks = 6;
+        bool isImportedSng = !string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath);
+        if (isImportedSng)
         {
-            var sng = SngReader.ReadFile(spec.ImportedSngPath);
+            var sng = SngReader.ReadFile(spec.ImportedSngPath!, ms);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             totalVoices = numSids * 3;
             instruments = sng.Instruments;
@@ -584,6 +586,7 @@ public static unsafe class PreviewAudioService
             totalRows = Math.Max(sng.TotalRows, spec.TotalRows);
             secPerRow = sng.SecPerRow;
             barRows = sng.BarRows;
+            initialTempoTicks = sng.InitialTempoTicks;
             chRows = new TrackerRow[totalVoices][];
             for (int ch = 0; ch < totalVoices; ch++)
             {
@@ -615,16 +618,24 @@ public static unsafe class PreviewAudioService
 
         LastSidInstruments = instruments;
         _lastTables = tables;
-        double barDurSec = barRows * secPerRow;
+        double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+        double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
+        int fallbackTicks = isImportedSng
+            ? initialTempoTicks
+            : Math.Clamp((int)Math.Round(secPerRow * tickHz), 2, 127);
+        double[] rowTimes = SngReader.ComputeRowTimestamps(chRows, tables, totalRows, tickHz, fallbackTicks);
+        double totalDurSec = rowTimes.Length > totalRows ? rowTimes[totalRows] : totalRows * secPerRow;
+        double avgSecPerRow = totalRows > 0 && totalDurSec > 0 ? totalDurSec / totalRows : secPerRow;
+        double barDurSec = barRows * avgSecPerRow;
         LastTimelineMeta = new PreviewTimelineMeta(
-            spec.Bars, 1, spec.Bars, totalRows * secPerRow, barDurSec, spec.TsNum, spec.TsDen);
+            spec.Bars, 1, spec.Bars, totalDurSec, barDurSec, spec.TsNum, spec.TsDen);
 
         var chipModelEnums = chipModels
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
         LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
-            chRows, totalRows, secPerRow, barRows, beatRows, totalRows, 1,
-            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, opts.PatternLen);
+            chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
+            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, opts.PatternLen, rowTimes);
 
         var previewNotes = new List<NativeSidPreviewNote>();
         var voiceIndices = new List<byte>();
@@ -652,8 +663,9 @@ public static unsafe class PreviewAudioService
                 int durRows = Math.Max(1, endR - r);
                 var genome = BuildGenomeFromInstrument(ins, tables, durRows);
                 var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-                double startSec = r * secPerRow;
-                double durSec = Math.Max(0.03, durRows * secPerRow);
+                double startSec = rowTimes[r];
+                double endSec = rowTimes[Math.Min(endR, totalRows)];
+                double durSec = Math.Max(0.03, endSec - startSec);
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
                 byte waveMask = genome.WtWave[0];
 
