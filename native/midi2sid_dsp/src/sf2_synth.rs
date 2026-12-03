@@ -42,7 +42,8 @@ pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::clone(entry))
 }
 
-/// Renders a single probe note (or layered programs) using `rustysynth`.
+/// Renders a single probe note (or layered programs) using `rustysynth` with default MIDI velocity
+/// (96 melodic / 100 percussion).
 pub fn render_sf2_probe(
     sf2_path: &str,
     progs: &[i32],
@@ -51,6 +52,31 @@ pub fn render_sf2_probe(
     total_sec: f32,
     sample_rate: u32,
     is_perc: bool,
+) -> Result<Vec<f32>, String> {
+    let default_vel = if is_perc { 100 } else { 96 };
+    render_sf2_probe_with_vel(
+        sf2_path,
+        progs,
+        midi_pitch,
+        gate_sec,
+        total_sec,
+        sample_rate,
+        is_perc,
+        default_vel,
+    )
+}
+
+/// Renders a single probe note (or layered programs) using `rustysynth` with explicit MIDI velocity (`1..=127`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_sf2_probe_with_vel(
+    sf2_path: &str,
+    progs: &[i32],
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: bool,
+    velocity: u8,
 ) -> Result<Vec<f32>, String> {
     let sf2 = load_soundfont_cached(sf2_path)?;
     let sr = sample_rate.max(8000);
@@ -65,14 +91,15 @@ pub fn render_sf2_probe(
     let tail_samples = total_samples.saturating_sub(gate_samples);
 
     let pitch = midi_pitch.clamp(0, 127);
+    let vel = velocity.clamp(1, 127) as i32;
     let mut active_channels: Vec<i32> = Vec::new();
 
     if is_perc {
-        synth.note_on(9, pitch, 100);
+        synth.note_on(9, pitch, vel);
         active_channels.push(9);
     } else if progs.is_empty() {
         synth.process_midi_message(0, 0xC0, 0, 0);
-        synth.note_on(0, pitch, 96);
+        synth.note_on(0, pitch, vel);
         active_channels.push(0);
     } else {
         for (idx, &prog) in progs.iter().enumerate() {
@@ -83,7 +110,7 @@ pub fn render_sf2_probe(
             let ch_i32 = ch as i32;
             let p_clamped = prog.clamp(0, 127);
             synth.process_midi_message(ch_i32, 0xC0, p_clamped, 0);
-            synth.note_on(ch_i32, pitch, 96);
+            synth.note_on(ch_i32, pitch, vel);
             active_channels.push(ch_i32);
         }
     }

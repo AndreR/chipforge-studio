@@ -260,11 +260,12 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
         .map(|&fr| (fr as f64) >= f0 * 0.75 && (fr as f64) <= hi_f_cap)
         .collect();
 
+    let flat_hi_hz = 10500.0f64.min((sr as f64) * 0.48);
     let mut flat_b0 = n_bins;
     let mut flat_b1 = 0usize;
     for (b, &fr) in freqs.iter().enumerate() {
         let f64_fr = fr as f64;
-        if (200.0..=6000.0).contains(&f64_fr) {
+        if f64_fr >= 200.0 && f64_fr <= flat_hi_hz {
             if b < flat_b0 {
                 flat_b0 = b;
             }
@@ -486,12 +487,17 @@ pub fn compute_audio_features(
     let rel_mid = (gate_f + 9).min(n_frames);
     let rel_end = (gate_f + 12).min(n_frames);
 
-    // 1. Harmonic partials H1..H16
+    // 1. Harmonic partials H1..H16 (+ raw harmonic prominence for H1..H5 pitch tracking)
+    let pitch_s0 = ((0.06 * PAL_FPS).round() as usize)
+        .max(2)
+        .min(n_frames.saturating_sub(1));
+    let mut h_raw_sum = [0.0f64; 5];
     let mut norm_harm_mat = vec![[0.0f32; 16]; n_frames];
     for f in 0..n_frames {
         let row = &spec_mat[f * n_bins..(f + 1) * n_bins];
         let mut h_row = [0.0f32; 16];
         let mut sum_sq = 0.0f32;
+        let track_prom = f >= pitch_s0 && norm_rms[f] >= 0.04;
         for h_idx in 0..16 {
             if let Some((b0, b1)) = masks.harm_bin_ranges[h_idx] {
                 let mut mx = 0.0f32;
@@ -502,6 +508,9 @@ pub fn compute_audio_features(
                 }
                 h_row[h_idx] = mx;
                 sum_sq += mx * mx;
+                if track_prom && h_idx < 5 {
+                    h_raw_sum[h_idx] += mx as f64;
+                }
             }
         }
         let h_ref = sum_sq.sqrt().max(1e-4);
@@ -880,9 +889,8 @@ pub fn compute_audio_features(
         am_mod_fast = ((sum_a2 * 2.0).sqrt() / ((n_am as f32) * 0.612).max(1.0)).min(1.0);
     }
 
-    // 3b. Direct Sustain Vibrato Depth (1.8..=9.0 Hz), Fast-FM Gargle (9.0..=24.0 Hz), Rate & Pitch Stability
-    let pitch_s0 = ((0.15 * PAL_FPS).round() as usize).max(3).min(gate_f);
-    let vib_s0 = (att_end + 3).max(10).max(pitch_s0);
+    // 3b. Direct Vibrato Depth (1.8..=9.0 Hz), Fast-FM Gargle (9.0..=24.0 Hz), Rate & Pitch Stability (incl. release tails & short notes)
+    let vib_s0 = (att_end + 2).max(pitch_s0);
     let mut sust_vib_cents = 0.0f32;
     let mut max_win_vib_cents = 0.0f32;
     let mut late_vib_cents = 0.0f32;
@@ -935,24 +943,53 @@ pub fn compute_audio_features(
         (slow_c, fast_c, rate)
     };
 
-    if gate_f >= pitch_s0 + 6 && masks.vib_hi_bin > masks.vib_lo_bin + 1 {
-        // Use a single-tick (hop = 20 ms) Hann window padded to >= 4*hop so 10-25 Hz FM swings
-        // never blur across opposing +/- PAL ticks, while sub-bin interpolation stays < 1 cent.
-        let v_win = hop;
-        let v_fft_len = next_5_smooth_even((v_win * 4).max(1024));
+    if n_frames >= pitch_s0 + 6 && masks.vib_hi_bin > masks.vib_lo_bin + 1 {
+        // Use a 2-3 tick (40-60 ms) pitch-adaptive Hann window so adjacent low-pitch harmonics
+        // (e.g. C2 = 65 Hz) never smear across each other while 2-20 Hz FM/vibrato still resolves cleanly.
+        let v_win = ((3.2 * sr as f64 / masks.f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
+        let v_fft_len = next_5_smooth_even((v_win * 2).max(2048));
         let df_v = sr as f64 / v_fft_len as f64;
-        let mut v_target_h = 1usize;
-        for h_cand in 1..=4 {
+        // Select the lowest harmonic in 190..=3600 Hz with >= 25% of the strongest harmonic's
+        // energy (so missing fundamentals skip to H2/H3/H4 cleanly, while lower partials aren't
+        // abandoned for noisy/beating upper modes in bells/chimes).
+        let mut best_h_raw = 0.0f64;
+        for h_cand in 1usize..=5 {
             let fh = (h_cand as f64) * masks.f0;
-            if (320.0..=3600.0).contains(&fh) {
-                v_target_h = h_cand;
-                break;
+            if (190.0..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
+                let v = h_raw_sum[h_cand - 1];
+                if v > best_h_raw {
+                    best_h_raw = v;
+                }
+            }
+        }
+        let mut v_target_h = 0usize;
+        if best_h_raw > 0.0 {
+            let thresh = best_h_raw * 0.25;
+            for h_cand in 1usize..=5 {
+                let fh = (h_cand as f64) * masks.f0;
+                if (190.0..=3600.0).contains(&fh)
+                    && masks.harm_bin_ranges[h_cand - 1].is_some()
+                    && h_raw_sum[h_cand - 1] >= thresh
+                {
+                    v_target_h = h_cand;
+                    break;
+                }
+            }
+        }
+        if v_target_h == 0 {
+            v_target_h = 1;
+            for &h_cand in &[1usize, 3, 2, 5, 4] {
+                let fh = (h_cand as f64) * masks.f0;
+                if (190.0..=3600.0).contains(&fh) {
+                    v_target_h = h_cand;
+                    break;
+                }
             }
         }
         let v_center_hz = (v_target_h as f64) * masks.f0;
         let n_vbins = v_fft_len / 2 + 1;
-        let v_lo_b = (((v_center_hz * 0.86) / df_v).floor() as usize).max(1);
-        let v_hi_b = (((v_center_hz * 1.15) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+        let v_lo_b = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1);
+        let v_hi_b = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
         let v_hann = hanning_window(v_win);
         let mut v_planner = RealFftPlanner::<f32>::new();
         let fft_tick = v_planner.plan_fft_forward(v_fft_len);
@@ -960,22 +997,27 @@ pub fn compute_audio_features(
         let mut t_out = fft_tick.make_output_vec();
         let mut t_scr = fft_tick.make_scratch_vec();
 
-        let mut f_inst: Vec<f32> = Vec::with_capacity(gate_f - pitch_s0);
-        let mut frame_idxs: Vec<usize> = Vec::with_capacity(gate_f - pitch_s0);
+        let mut f_inst: Vec<f32> = Vec::with_capacity(n_frames - pitch_s0);
+        let mut frame_idxs: Vec<usize> = Vec::with_capacity(n_frames - pitch_s0);
+        let min_pk_scale = 0.12f32 * 0.353553f32 * (v_win as f32);
         if v_hi_b > v_lo_b + 1 {
-            for f in pitch_s0..gate_f {
+            for f in pitch_s0..n_frames {
                 // Skip near-silent tail frames so random spectral floor noise never creates fake vibrato.
                 if norm_rms[f] < 0.04 {
                     continue;
                 }
-                let s0 = f * hop;
+                let s0 = (f * hop).saturating_sub((v_win - hop) / 2);
                 if s0 + v_win > wav.len() {
                     break;
                 }
+                let mut lsq = 0.0f64;
                 t_in.fill(0.0);
                 for j in 0..v_win {
-                    t_in[j] = wav[s0 + j] * v_hann[j];
+                    let v = wav[s0 + j];
+                    lsq += (v as f64) * (v as f64);
+                    t_in[j] = v * v_hann[j];
                 }
+                let lrms = (lsq / (v_win as f64)).sqrt().max(1e-9) as f32;
                 let _ = fft_tick.process_with_scratch(&mut t_in, &mut t_out, &mut t_scr);
 
                 let mut pk_abs = v_lo_b;
@@ -991,9 +1033,18 @@ pub fn compute_audio_features(
                         pk_abs = b;
                     }
                 }
-                let y_m1 = mag_at(pk_abs.saturating_sub(1)).max(1e-7).ln();
+                // Require an interior sinusoidal peak (>= 12% local RMS amplitude, not wall-clamped)
+                // so beating nulls or unrelated boundary partials never synthesize fake pitch jumps.
+                let is_interior = pk_abs > v_lo_b
+                    && pk_abs < v_hi_b
+                    && pk_val > mag_at(pk_abs - 1)
+                    && pk_val > mag_at(pk_abs + 1);
+                if !is_interior || pk_val < min_pk_scale * lrms {
+                    continue;
+                }
+                let y_m1 = mag_at(pk_abs - 1).max(1e-7).ln();
                 let y_0 = pk_val.max(1e-7).ln();
-                let y_p1 = mag_at((pk_abs + 1).min(n_vbins - 1)).max(1e-7).ln();
+                let y_p1 = mag_at(pk_abs + 1).max(1e-7).ln();
                 let denom = y_m1 - 2.0 * y_0 + y_p1;
                 let delta = if denom.abs() > 1e-6 {
                     (0.5 * (y_m1 - y_p1) / denom).clamp(-0.5, 0.5)
@@ -1021,7 +1072,7 @@ pub fn compute_audio_features(
 
                 let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
                 let vib_sl = &cents[vib_off..];
-                if vib_sl.len() >= 10 {
+                if vib_sl.len() >= 8 {
                     let (sv, fv, rhz) = measure_vib_bands(vib_sl, &mut v_planner);
                     sust_vib_cents = sv;
                     fast_vib_cents = fv;
@@ -2033,12 +2084,19 @@ pub fn compute_patch_loss(
             + 2.5 * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
             + 0.45 * (early_acf_ex + sust_acf_ex);
 
-        let vib_loss = if ref_f.gate_frames >= 20 {
+        let vib_active = ref_f.sust_vib_cents > 0.0
+            || cand_f.sust_vib_cents > 0.0
+            || ref_f.max_win_vib_cents > 0.0
+            || cand_f.max_win_vib_cents > 0.0
+            || ref_f.p95_pitch_dev_cents > 0.0
+            || cand_f.p95_pitch_dev_cents > 0.0;
+        let vib_loss = if vib_active {
             let base_v = (((ref_f.sust_vib_cents - cand_f.sust_vib_cents) as f64) / 18.0).powi(2);
-            let win_ex = ((cand_f.max_win_vib_cents - ref_f.max_win_vib_cents - 4.0).max(0.0) as f64 / 10.0).powi(2);
+            let base_ex = ((cand_f.sust_vib_cents - ref_f.sust_vib_cents - 3.0).max(0.0) as f64 / 8.0).powi(2) * 1.5;
+            let win_ex = ((cand_f.max_win_vib_cents - ref_f.max_win_vib_cents - 3.5).max(0.0) as f64 / 8.0).powi(2) * 1.5;
             let win_diff = (((ref_f.max_win_vib_cents - cand_f.max_win_vib_cents) as f64) / 20.0).powi(2) * 0.5;
-            let late_ex = ((cand_f.late_vib_cents - ref_f.late_vib_cents - 3.0).max(0.0) as f64 / 10.0).powi(2);
-            let pdev_ex = ((cand_f.p95_pitch_dev_cents - ref_f.p95_pitch_dev_cents - 6.0).max(0.0) as f64 / 15.0).powi(2);
+            let late_ex = ((cand_f.late_vib_cents - ref_f.late_vib_cents - 3.0).max(0.0) as f64 / 8.0).powi(2) * 1.4;
+            let pdev_ex = ((cand_f.p95_pitch_dev_cents - ref_f.p95_pitch_dev_cents - 5.0).max(0.0) as f64 / 12.0).powi(2) * 1.4;
             let fast_ex = ((cand_f.fast_vib_cents - ref_f.fast_vib_cents - 2.0).max(0.0) as f64 / 6.0).powi(2) * 2.5;
             let fast_sym = (((ref_f.fast_vib_cents - cand_f.fast_vib_cents) as f64) / 15.0).powi(2) * 0.3;
             let rate_match = if ref_f.sust_vib_cents >= 6.0 && cand_f.sust_vib_cents >= 6.0 {
@@ -2046,7 +2104,7 @@ pub fn compute_patch_loss(
             } else {
                 0.0
             };
-            base_v + win_ex + win_diff + late_ex + pdev_ex + fast_ex + fast_sym + rate_match
+            base_v + base_ex + win_ex + win_diff + late_ex + pdev_ex + fast_ex + fast_sym + rate_match
         } else {
             0.0
         };
@@ -2128,7 +2186,7 @@ pub fn compute_patch_loss(
             + 0.04 * impurity_loss
             + 0.22 * inter_match
             + flatness_crest_loss
-            + 0.06 * vib_loss
+            + 0.14 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
             + 0.02 * c_drop_loss

@@ -29,7 +29,7 @@
 #define RESID_FEAT_MAX_M_MAIN      4096
 #define RESID_FEAT_MAX_S_WIN       1536
 #define RESID_FEAT_MAX_M_SHORT     4096
-#define RESID_FEAT_MAX_V_WIN       1024
+#define RESID_FEAT_MAX_V_WIN       3072
 #define RESID_FEAT_MAX_EFRAMES     192
 #define RESID_FEAT_MAX_SFRAMES     96
 #define RESID_FEAT_MAX_ATT_SLICE   64
@@ -76,8 +76,8 @@ struct FeatureMasksGpu {
     int32_t e_hop;
     int32_t v_win;
     int32_t v_fft_len;
-    int32_t v_lo_b;
-    int32_t v_hi_b;
+    int32_t v_lo_b[5];
+    int32_t v_hi_b[5];
     int32_t vib_valid;
     int32_t has_sub;
     int32_t has_inter;

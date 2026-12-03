@@ -4735,7 +4735,7 @@ fn polish_filtered_pair(
             clamp_cmd_setsr_invariant(&mut c);
             r_rm_pw.push(c);
         }
-        if (best_g.wt_wave[0] & 0x06) != 0 && best_g.wt_len == 1 {
+        if (best_g.wt_wave[0] & 0x06) != 0 {
             for &cstep in &[-4i32, -3, -2, -1, 1, 2, 3, 4] {
                 let mut c = best_g;
                 c.ring_mod_ratio = (c.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
@@ -4775,7 +4775,7 @@ fn polish_filtered_pair(
         }
         eval_g_cands(r_cands, &best_f, &mut best_g, &mut best_l);
 
-        if (best_g.wt_wave[0] & 0x06) != 0 && best_g.wt_len == 1 {
+        if (best_g.wt_wave[0] & 0x06) != 0 {
             let mut rm_cands = Vec::new();
             for &cstep in &[-4i32, -3, -2, -1, 1, 2, 3, 4] {
                 let mut c = best_g;
@@ -5037,7 +5037,7 @@ fn compass_guided_polish_1v(
                 f_dry.filt_enabled = 0;
                 cands.push((best_g, f_dry));
             }
-            if best_g.wt_len == 1 {
+            if best_g.wt_len == 1 && (best_g.wt_wave[0] & 0x06) == 0 {
                 for &w in &[0x21u8, 0x41, 0x61] {
                     if w != best_g.wt_wave[0] {
                         let mut g = best_g;
@@ -5285,9 +5285,9 @@ pub fn refine_instrument_variants_ex(
 
     // --- Phase 4b: 2-Voice Variants (Track A: Ringmod/Sync, Track B: Detuned Ensemble) ---
     // Track A: Metallic Ringmod / Hard-Sync (carrier + Voice-3 modulator -> voices_mode = 1 in sid_model)
-    // Screen clean 1-row carriers (no inherited dry WT cutoffs!) across 0x00 and +12 (0x0C) note offsets
-    // and both dry_winner's ADSR and clean bell/percussion decaying ADSR profiles.
-    let rm_ratios: [f32; 12] = [
+    // Screen steady 1-row carriers and 2-phase metallic-attack -> clean-body carriers across classic
+    // inharmonic bell/metal ratios, then evaluate top candidates across the 142-pt filter grid.
+    let rm_ratios: [f32; 14] = [
         2.0f32.powf(5.0 / 12.0),
         2.0f32.powf(6.0 / 12.0),
         2.0f32.powf(7.0 / 12.0),
@@ -5298,32 +5298,68 @@ pub fn refine_instrument_variants_ex(
         2.0f32.powf(17.0 / 12.0),
         2.0f32.powf(19.0 / 12.0),
         1.4142135,
+        1.5,
         1.5874011,
         2.756,
+        3.1415927,
     ];
     let dry_env = (dry_winner.ad, dry_winner.sr);
     let mut rm_envs: Vec<(u8, u8)> = vec![dry_env];
+    let filt_env = (res.filtered_1v_genome.ad, res.filtered_1v_genome.sr);
+    if res.has_filtered_1v != 0 && !rm_envs.contains(&filt_env) {
+        rm_envs.push(filt_env);
+    }
     for &env in &[(0x0Au8, 0x2Au8), (0x09u8, 0x09u8)] {
-        if env != dry_env {
+        if !rm_envs.contains(&env) {
             rm_envs.push(env);
         }
     }
-    let mut rm_screen: Vec<SidGenome> = Vec::with_capacity(rm_ratios.len() * 4 * rm_envs.len());
+    let body_w = if res.has_filtered_1v != 0
+        && (0x10..0x80).contains(&res.filtered_1v_genome.wt_wave[0])
+        && (res.filtered_1v_genome.wt_wave[0] & 0x06) == 0
+    {
+        res.filtered_1v_genome.wt_wave[0]
+    } else if (0x10..0x80).contains(&dry_winner.wt_wave[0]) && (dry_winner.wt_wave[0] & 0x06) == 0 {
+        dry_winner.wt_wave[0]
+    } else {
+        0x11u8
+    };
+    let mut atk_specs: Vec<Option<(u8, u8)>> = vec![None, Some((0x04, 0x11)), Some((0x08, 0x11))];
+    if body_w != 0x11 {
+        atk_specs.push(Some((0x04, body_w)));
+        atk_specs.push(Some((0x08, body_w)));
+    }
+    let rm_base_pt = if res.has_filtered_1v != 0 {
+        res.filtered_1v_genome.pt_init.clamp(0x0180, 0x08C0)
+    } else {
+        dry_winner.pt_init.clamp(0x0180, 0x08C0)
+    };
+    let mut rm_screen: Vec<SidGenome> =
+        Vec::with_capacity(rm_ratios.len() * 6 * rm_envs.len() * atk_specs.len());
     for &(ad_v, sr_v) in &rm_envs {
         for &w in &[0x15u8, 0x13u8, 0x17u8] {
             for &wt_n in &[0x00u8, 0x0Cu8] {
                 for &ratio in &rm_ratios {
-                    let mut g_rm = SidGenome::default();
-                    g_rm.ad = ad_v;
-                    g_rm.sr = sr_v;
-                    g_rm.gatetimer = dry_winner.gatetimer;
-                    g_rm.firstwave = 0xFF;
-                    g_rm.pt_init = dry_winner.pt_init.clamp(0x0180, 0x08C0);
-                    g_rm.ring_mod_ratio = ratio;
-                    set_wt_rows_with_loop(&mut g_rm, &[(w, wt_n)], -1);
-                    enforce_nohr_noise_invariant(&mut g_rm, ms);
-                    clamp_cmd_setsr_invariant(&mut g_rm);
-                    rm_screen.push(g_rm);
+                    for &atk in &atk_specs {
+                        let mut g_rm = SidGenome::default();
+                        g_rm.ad = ad_v;
+                        g_rm.sr = sr_v;
+                        g_rm.gatetimer = dry_winner.gatetimer;
+                        g_rm.firstwave = 0xFF;
+                        g_rm.pt_init = rm_base_pt;
+                        g_rm.ring_mod_ratio = ratio;
+                        match atk {
+                            None => set_wt_rows_with_loop(&mut g_rm, &[(w, wt_n)], -1),
+                            Some((d, bw)) => set_wt_rows_with_loop(
+                                &mut g_rm,
+                                &[(w, wt_n), (d, 0x80), (bw, 0x00)],
+                                -1,
+                            ),
+                        }
+                        enforce_nohr_noise_invariant(&mut g_rm, ms);
+                        clamp_cmd_setsr_invariant(&mut g_rm);
+                        rm_screen.push(g_rm);
+                    }
                 }
             }
         }
@@ -5344,13 +5380,46 @@ pub fn refine_instrument_variants_ex(
         use_par,
     );
     let mut ranked_rm: Vec<(f32, SidGenome)> = rm_screen
-        .into_iter()
-        .map(|g_c| {
+        .iter()
+        .map(|&g_c| {
             let l = rm_screen_cache[&genome_cache_key(&g_c, 1, multispeed)];
             (l, g_c)
         })
         .collect();
     ranked_rm.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Also screen under the active 1V filter (filtered_1v_filter or best_lp_ff) so filter-dependent RingMod tones rank fairly
+    let rm_screen_filt = if res.has_filtered_1v != 0 && res.filtered_1v_filter.filt_enabled != 0 {
+        res.filtered_1v_filter
+    } else {
+        best_lp_ff
+    };
+    let mut ranked_rm_filt: Vec<(f32, SidGenome)> = Vec::new();
+    if rm_screen_filt.filt_enabled != 0 {
+        let mut rm_filt_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+        let _ = eval_population_cached(
+            &rm_screen,
+            &mut rm_filt_cache,
+            None,
+            samples,
+            ref_feats,
+            Some(&rm_screen_filt),
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            use_par,
+        );
+        ranked_rm_filt = rm_screen
+            .iter()
+            .map(|&g_c| {
+                let l = rm_filt_cache[&genome_cache_key(&g_c, 1, multispeed)];
+                (l, g_c)
+            })
+            .collect();
+        ranked_rm_filt.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
     report_subprogress(
         SUBSTAGE_RINGMOD,
         35,
@@ -5359,14 +5428,73 @@ pub fn refine_instrument_variants_ex(
         ranked_rm.first().map(|r| r.0).unwrap_or(best_1v_loss),
     );
 
+    // Collect up to 6 diverse RingMod bases (steady + 2-phase attack + best prefiltered) and sweep the 142-pt filter grid
+    let mut rm_fg_bases: Vec<SidGenome> = Vec::with_capacity(6);
+    let mut rm_fg_seen: HashSet<GenomeCacheKey> = HashSet::new();
+    for g in ranked_rm.iter().filter(|(_, g)| g.wt_len == 1).take(2).map(|(_, g)| *g)
+        .chain(ranked_rm.iter().filter(|(_, g)| g.wt_len > 1).take(2).map(|(_, g)| *g))
+        .chain(ranked_rm_filt.iter().take(2).map(|(_, g)| *g))
+    {
+        if rm_fg_bases.len() < 6 && rm_fg_seen.insert(genome_cache_key(&g, 1, multispeed)) {
+            rm_fg_bases.push(g);
+        }
+    }
+
+    let mut rm_fg_best: Vec<(f32, SidGenome, FilterSpec)> = Vec::new();
+    if !rm_fg_bases.is_empty() {
+        let rm_grid_scores = eval_multi_genome_filter_grid_ex(
+            samples,
+            ref_feats,
+            &rm_fg_bases,
+            &grid,
+            brightness,
+            renderer,
+            aa_decim,
+            opts.max_inner_threads,
+        );
+        rm_fg_best = rm_grid_scores
+            .into_iter()
+            .map(|(b_idx, f_idx, fl)| (fl, rm_fg_bases[b_idx], grid[f_idx]))
+            .collect();
+        rm_fg_best.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
     let mut rm_refined_cands: Vec<(SidGenome, FilterSpec)> = Vec::new();
-    let opt_filt = if best_lp_ff.filt_enabled != 0 {
-        vec![FilterSpec::default(), best_lp_ff]
-    } else {
-        vec![FilterSpec::default()]
-    };
-    let expand_envs: [(u8, u8); 4] = [(dry_winner.ad, dry_winner.sr), (0x09, 0x09), (0x0A, 0x2A), (0x0B, 0x4B)];
-    for &(_, top_rm) in ranked_rm.iter().take(2) {
+    let mut opt_filt: Vec<FilterSpec> = vec![FilterSpec::default()];
+    for cand_fs in [res.filtered_1v_filter, best_lp_ff]
+        .into_iter()
+        .chain(rm_fg_best.iter().take(2).map(|x| x.2))
+    {
+        if cand_fs.filt_enabled != 0
+            && !opt_filt.iter().any(|x| {
+                x.filt_enabled == cand_fs.filt_enabled
+                    && x.filt_mode == cand_fs.filt_mode
+                    && x.filt_cutoff == cand_fs.filt_cutoff
+                    && x.filt_res == cand_fs.filt_res
+                    && x.filt_env_start == cand_fs.filt_env_start
+                    && x.filt_env_ticks == cand_fs.filt_env_ticks
+                    && x.filt_env_step == cand_fs.filt_env_step
+            })
+        {
+            opt_filt.push(cand_fs);
+        }
+    }
+
+    let mut rm_top_bases: Vec<SidGenome> = Vec::with_capacity(4);
+    let mut rm_top_seen: HashSet<GenomeCacheKey> = HashSet::new();
+    for g in rm_fg_best.iter().take(2).map(|x| x.1)
+        .chain(ranked_rm_filt.iter().take(1).map(|x| x.1))
+        .chain(ranked_rm.iter().take(2).map(|x| x.1))
+    {
+        if rm_top_bases.len() < 4 && rm_top_seen.insert(genome_cache_key(&g, 1, multispeed)) {
+            rm_top_bases.push(g);
+        }
+    }
+    let mut expand_envs: Vec<(u8, u8)> = vec![(dry_winner.ad, dry_winner.sr), (0x09, 0x09), (0x0A, 0x2A), (0x0B, 0x4B)];
+    if res.has_filtered_1v != 0 && !expand_envs.contains(&(res.filtered_1v_genome.ad, res.filtered_1v_genome.sr)) {
+        expand_envs.push((res.filtered_1v_genome.ad, res.filtered_1v_genome.sr));
+    }
+    for top_rm in rm_top_bases {
         for &w in &[0x15u8, 0x55u8, 0x13u8, 0x53u8, 0x17u8, 0x57u8] {
             for &(ad_e, sr_e) in &expand_envs {
                 for &fs in &opt_filt {
@@ -5405,9 +5533,12 @@ pub fn refine_instrument_variants_ex(
         let (pl, pg, pf) = polish_filtered_pair(
             best_rm_g, best_rm_f, best_rm_l, samples, ref_feats, 1, multispeed, brightness, renderer, opts,
         );
-        best_rm_l = pl;
-        best_rm_g = pg;
-        best_rm_f = pf;
+        let (cl, cg, cf) = compass_guided_polish_1v(
+            pg, pf, pl, samples, ref_feats, multispeed, brightness, renderer, opts,
+        );
+        best_rm_l = cl;
+        best_rm_g = cg;
+        best_rm_f = cf;
     }
 
     // Track B: 2-Voice Detuned Ensemble (`voices_mode = 2`)

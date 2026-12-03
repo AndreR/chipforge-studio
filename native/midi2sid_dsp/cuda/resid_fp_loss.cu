@@ -620,6 +620,11 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         const double gate_s = (gs >= 0.0f) ? (double)gs : ((double)gate_f / RESID_PAL_FPS);
         int spec_f1 = (gate_f < n_frames) ? gate_f : n_frames;
 
+        int pitch_s0_init = (int)llround(0.06 * RESID_PAL_FPS);
+        if (pitch_s0_init < 2) pitch_s0_init = 2;
+        const int nf_m1_init = (n_frames > 0) ? (n_frames - 1) : 0;
+        if (pitch_s0_init > nf_m1_init) pitch_s0_init = nf_m1_init;
+
         s_i[0] = gate_f;
         s_i[1] = rise_frame;
         s_i[2] = att_end;
@@ -633,6 +638,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         s_i[10] = 0; // active_sust_cnt for chroma
         s_i[11] = 0; // active_early_cnt for flatness/crest
         s_i[12] = 0; // active_sust_cnt for flatness/crest
+        s_i[13] = pitch_s0_init;
         s_f[3] = max_rms;
         s_f[4] = gs_val;
         s_f[5] = (float)gate_s;
@@ -640,6 +646,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         s_f[11] = 0.0f;
         s_f[12] = 0.0f;
         s_f[13] = 0.0f;
+        for (int k = 0; k < 5; ++k) s_f[14 + k] = 0.0f;
     }
     __syncthreads();
 
@@ -749,6 +756,9 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                 if (tid < 16) {
                     const float h_ref = fmaxf(sqrtf(sq_sum), 1e-4f);
                     g_norm_harm[f * 16 + tid] = log1pf((h_val / h_ref) * 6.0f) * m->harm_weights[tid];
+                    if (tid < 5 && f >= s_i[13] && s_norm_rms[f] >= 0.04f) {
+                        s_f[14 + tid] += h_val;
+                    }
                 }
             } else if (tid < 64) {
                 const int bi = tid - 32;
@@ -1685,38 +1695,74 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         if (tid == 0) dst->am_mod_fast = am_mod_fast;
         __syncthreads();
 
-        // F2: Single-Tick Vibrato
-        int pitch_s0 = (int)llround(0.15 * RESID_PAL_FPS);
-        if (pitch_s0 < 3) pitch_s0 = 3;
-        if (pitch_s0 > gate_f) pitch_s0 = gate_f;
-        int vib_s0 = att_end + 3;
-        if (vib_s0 < 10) vib_s0 = 10;
+        // F2: Single-Tick Vibrato (across all audible frames incl. release tail & short notes)
+        const int pitch_s0 = s_i[13];
+        int vib_s0 = att_end + 2;
         if (vib_s0 < pitch_s0) vib_s0 = pitch_s0;
 
         float sust_vib_cents = 0.0f, max_win_vib_cents = 0.0f, late_vib_cents = 0.0f;
         float fast_vib_cents = 0.0f, vib_rate_hz = 0.0f, p95_pitch_dev_cents = 0.0f;
 
-        if (m->vib_valid != 0 && gate_f >= pitch_s0 + 6 && m->v_hi_b > m->v_lo_b + 1) {
+        float best_h_raw = 0.0f;
+        for (int h_i = 0; h_i < 5; ++h_i) {
+            const float fh = (float)(h_i + 1) * f0_f32;
+            if (fh >= 190.0f && fh <= 3600.0f && m->harm_b0[h_i] >= 0) {
+                const float v = s_f[14 + h_i];
+                if (v > best_h_raw) best_h_raw = v;
+            }
+        }
+        int v_target_idx = -1;
+        if (best_h_raw > 0.0f) {
+            const float thresh = best_h_raw * 0.25f;
+            for (int h_i = 0; h_i < 5; ++h_i) {
+                const float fh = (float)(h_i + 1) * f0_f32;
+                if (fh >= 190.0f && fh <= 3600.0f && m->harm_b0[h_i] >= 0 && s_f[14 + h_i] >= thresh) {
+                    v_target_idx = h_i;
+                    break;
+                }
+            }
+        }
+        if (v_target_idx < 0) {
+            const int order[5] = {0, 2, 1, 4, 3};
+            v_target_idx = 0;
+            for (int oi = 0; oi < 5; ++oi) {
+                const int h_i = order[oi];
+                const float fh = (float)(h_i + 1) * f0_f32;
+                if (fh >= 190.0f && fh <= 3600.0f) {
+                    v_target_idx = h_i;
+                    break;
+                }
+            }
+        }
+        const int v_lo_b = m->v_lo_b[v_target_idx];
+        const int v_hi_b = m->v_hi_b[v_target_idx];
+
+        if (m->vib_valid != 0 && n_frames >= pitch_s0 + 6 && v_hi_b > v_lo_b + 1) {
             const int v_win = m->v_win;
             const int v_fft_len = m->v_fft_len;
-            const int v_lo_b = m->v_lo_b;
-            const int v_hi_b = m->v_hi_b;
             const int b_start = (v_lo_b > 0) ? (v_lo_b - 1) : 0;
             const int b_end = (v_hi_b + 1 <= v_fft_len / 2) ? (v_hi_b + 1) : (v_fft_len / 2);
             const int k_bins = b_end - b_start + 1;
             const double df_v = (double)sr / (double)v_fft_len;
+            const float min_pk_scale = 0.12f * 0.353553f * (float)v_win;
 
             if (tid == 0) s_i[20] = 0; // n_fi
             __syncthreads();
 
-            for (int f = pitch_s0; f < gate_f; ++f) {
+            for (int f = pitch_s0; f < n_frames; ++f) {
                 if (s_norm_rms[f] < 0.04f) continue;
-                const int s0 = f * hop;
+                int s0 = f * hop - ((v_win - hop) >> 1);
+                if (s0 < 0) s0 = 0;
                 if (s0 + v_win > wav_len) break;
 
+                float lsq_j = 0.0f;
                 for (int j = tid; j < v_win; j += bdim) {
-                    s_vbuf[j] = __ldg(&wav[s0 + j]) * __ldg(&m->v_hann[j]);
+                    const float v = __ldg(&wav[s0 + j]);
+                    lsq_j += v * v;
+                    s_vbuf[j] = v * __ldg(&m->v_hann[j]);
                 }
+                const float lsq_sum = block_reduce_sum(lsq_j, s_red, tid, bdim);
+                if (tid == 0) s_f[19] = fmaxf(sqrtf(lsq_sum / (float)v_win), 1e-9f);
                 __syncthreads();
 
                 for (int kb = tid; kb < k_bins; kb += bdim) {
@@ -1747,21 +1793,29 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                         }
                     }
                     const int pk_abs = b_start + pk_kb;
-                    const float ym1 = logf(fmaxf(s_vmag[(pk_kb > 0) ? (pk_kb - 1) : 0], 1e-7f));
-                    const float y0  = logf(fmaxf(pk_val, 1e-7f));
-                    const float yp1 = logf(fmaxf(s_vmag[(pk_kb + 1 < k_bins) ? (pk_kb + 1) : (k_bins - 1)], 1e-7f));
-                    const float denom = ym1 - 2.0f * y0 + yp1;
-                    float delta = 0.0f;
-                    if (fabsf(denom) > 1e-6f) {
-                        delta = 0.5f * (ym1 - yp1) / denom;
-                        if (delta < -0.5f) delta = -0.5f;
-                        if (delta > 0.5f) delta = 0.5f;
-                    }
-                    const int idx = s_i[20];
-                    if (idx < 256) {
-                        s_f_inst[idx] = (float)(((double)pk_abs + (double)delta) * df_v);
-                        s_f_idxs[idx] = f;
-                        s_i[20] = idx + 1;
+                    const bool is_interior = (pk_abs > v_lo_b)
+                        && (pk_abs < v_hi_b)
+                        && (pk_kb > 0)
+                        && (pk_kb + 1 < k_bins)
+                        && (pk_val > s_vmag[pk_kb - 1])
+                        && (pk_val > s_vmag[pk_kb + 1]);
+                    if (is_interior && pk_val >= min_pk_scale * s_f[19]) {
+                        const float ym1 = logf(fmaxf(s_vmag[pk_kb - 1], 1e-7f));
+                        const float y0  = logf(fmaxf(pk_val, 1e-7f));
+                        const float yp1 = logf(fmaxf(s_vmag[pk_kb + 1], 1e-7f));
+                        const float denom = ym1 - 2.0f * y0 + yp1;
+                        float delta = 0.0f;
+                        if (fabsf(denom) > 1e-6f) {
+                            delta = 0.5f * (ym1 - yp1) / denom;
+                            if (delta < -0.5f) delta = -0.5f;
+                            if (delta > 0.5f) delta = 0.5f;
+                        }
+                        const int idx = s_i[20];
+                        if (idx < 256) {
+                            s_f_inst[idx] = (float)(((double)pk_abs + (double)delta) * df_v);
+                            s_f_idxs[idx] = f;
+                            s_i[20] = idx + 1;
+                        }
                     }
                 }
                 __syncthreads();
@@ -1808,7 +1862,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     p95_pitch_dev_cents = s_f[25];
                     const int vib_off = s_i[21];
                     const int vib_len = n_fi - vib_off;
-                    if (vib_len >= 10) {
+                    if (vib_len >= 8) {
                         dev_measure_vib_bands(
                             s_cents + vib_off, vib_len, s_vwork, s_vp2, s_red, tid, bdim,
                             &sust_vib_cents, &fast_vib_cents, &vib_rate_hz

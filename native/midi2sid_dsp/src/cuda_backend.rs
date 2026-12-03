@@ -23,7 +23,7 @@ pub const RESID_FEAT_MAX_BINS: usize = 1025;
 pub const RESID_FEAT_MAX_M_MAIN: usize = 4096;
 pub const RESID_FEAT_MAX_S_WIN: usize = 1536;
 pub const RESID_FEAT_MAX_M_SHORT: usize = 4096;
-pub const RESID_FEAT_MAX_V_WIN: usize = 1024;
+pub const RESID_FEAT_MAX_V_WIN: usize = 3072;
 pub const RESID_FEAT_MAX_EFRAMES: usize = 192;
 pub const RESID_FEAT_MAX_SFRAMES: usize = 96;
 pub const RESID_FEAT_MAX_ATT_SLICE: usize = 64;
@@ -52,8 +52,8 @@ pub struct FeatureMasksGpu {
     pub e_hop: i32,
     pub v_win: i32,
     pub v_fft_len: i32,
-    pub v_lo_b: i32,
-    pub v_hi_b: i32,
+    pub v_lo_b: [i32; 5],
+    pub v_hi_b: [i32; 5],
     pub vib_valid: i32,
     pub has_sub: i32,
     pub has_inter: i32,
@@ -84,7 +84,7 @@ pub struct FeatureMasksGpu {
     pub _pad: [u8; 1],
 }
 
-const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 120_492);
+const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 128_716);
 
 #[repr(C)]
 #[derive(Clone)]
@@ -390,24 +390,20 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
     let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(e_min, e_max);
     let e_hop = ((32.0 * sr_scale).round() as usize).max(8);
 
-    let v_win = hop;
+    let v_win = ((3.2 * sr as f64 / f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
     if v_win > RESID_FEAT_MAX_V_WIN {
         return Err(format!("Vibrato window v_win={v_win} exceeds CUDA limit"));
     }
-    let v_fft_len = next_5_smooth_even_host((v_win * 4).max(1024));
+    let v_fft_len = next_5_smooth_even_host((v_win * 2).max(2048));
     let df_v = sr as f64 / v_fft_len as f64;
-    let mut v_target_h = 1usize;
-    for h_cand in 1..=4 {
-        let fh = (h_cand as f64) * f0;
-        if (320.0..=3600.0).contains(&fh) {
-            v_target_h = h_cand;
-            break;
-        }
-    }
-    let v_center_hz = (v_target_h as f64) * f0;
     let n_vbins = v_fft_len / 2 + 1;
-    let v_lo_b = (((v_center_hz * 0.86) / df_v).floor() as usize).max(1);
-    let v_hi_b = (((v_center_hz * 1.15) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+    let mut v_lo_b_arr = [0i32; 5];
+    let mut v_hi_b_arr = [0i32; 5];
+    for h_i in 0..5usize {
+        let v_center_hz = ((h_i + 1) as f64) * f0;
+        v_lo_b_arr[h_i] = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1) as i32;
+        v_hi_b_arr[h_i] = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2)) as i32;
+    }
 
     let df = sr as f64 / win_len as f64;
     let mut masks: Box<FeatureMasksGpu> = unsafe { Box::new(std::mem::zeroed()) };
@@ -424,8 +420,8 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
     masks.e_hop = e_hop as i32;
     masks.v_win = v_win as i32;
     masks.v_fft_len = v_fft_len as i32;
-    masks.v_lo_b = v_lo_b as i32;
-    masks.v_hi_b = v_hi_b as i32;
+    masks.v_lo_b = v_lo_b_arr;
+    masks.v_hi_b = v_hi_b_arr;
 
     // vib_valid matches loss.rs:216-233 (masks.vib_hi_bin > masks.vib_lo_bin + 1)
     let vib_valid = if f0 >= 55.0 {
@@ -553,11 +549,12 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
     let mut has_inter = false;
     let mut flat_b0 = n_bins;
     let mut flat_b1 = 0usize;
+    let flat_hi_hz = 10500.0f64.min((sr as f64) * 0.48);
     let hi_f_cap = ((sr as f64) * 0.45).min(22050.0 * 0.45);
     let lo_inter = (f0 * 0.72).max(220.0);
     for b in 0..n_bins {
         let fr = masks.freqs[b] as f64;
-        if (200.0..=6000.0).contains(&fr) {
+        if fr >= 200.0 && fr <= flat_hi_hz {
             if b < flat_b0 {
                 flat_b0 = b;
             }

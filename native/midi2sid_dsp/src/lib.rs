@@ -27,7 +27,7 @@ use drums::{optimize_drum_cross_sid_2v, optimize_drum_patch, optimize_drum_patch
 use loss::{compute_audio_features, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
-use sf2_synth::{render_fallback_probe, render_sf2_probe};
+use sf2_synth::{render_fallback_probe, render_sf2_probe_with_vel};
 use sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -1182,11 +1182,7 @@ pub unsafe extern "C" fn midi2sid_eval_filter_grid(
     0
 }
 
-/// Renders a probe note via `rustysynth` from `sf2_path`, or falls back to a deterministic
-/// synthetic probe if `sf2_path` is null/empty or fails to load.
-/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
-#[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_sf2_probe(
+unsafe fn render_sf2_probe_internal(
     sf2_path: *const c_char,
     progs: *const i32,
     num_progs: usize,
@@ -1195,6 +1191,7 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
     total_sec: f32,
     sample_rate: u32,
     is_perc: u8,
+    velocity: u8,
     out_buf: *mut f32,
     out_len: usize,
 ) -> usize {
@@ -1212,7 +1209,7 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
 
     let perc = is_perc != 0;
     let wav = if !sf2_str.trim().is_empty() {
-        match render_sf2_probe(
+        match render_sf2_probe_with_vel(
             sf2_str,
             progs_slice,
             midi_pitch,
@@ -1220,6 +1217,7 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
             total_sec,
             sample_rate,
             perc,
+            velocity,
         ) {
             Ok(w) => w,
             Err(_) => render_fallback_probe(
@@ -1249,6 +1247,48 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
     let dst = slice::from_raw_parts_mut(out_buf, copy_n);
     dst.copy_from_slice(&wav[..copy_n]);
     copy_n
+}
+
+/// Renders a probe note via `rustysynth` from `sf2_path`, or falls back to a deterministic
+/// synthetic probe if `sf2_path` is null/empty or fails to load (velocity 96 melodic / 100 perc).
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_sf2_probe(
+    sf2_path: *const c_char,
+    progs: *const i32,
+    num_progs: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    let vel = if is_perc != 0 { 100 } else { 96 };
+    render_sf2_probe_internal(
+        sf2_path, progs, num_progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, vel, out_buf, out_len,
+    )
+}
+
+/// Velocity-aware variant of `midi2sid_render_sf2_probe` taking an explicit MIDI velocity (`1..=127`).
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_render_sf2_probe_vel(
+    sf2_path: *const c_char,
+    progs: *const i32,
+    num_progs: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: u8,
+    velocity: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    render_sf2_probe_internal(
+        sf2_path, progs, num_progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, velocity, out_buf, out_len,
+    )
 }
 
 /// Optimizes a single unfiltered SID percussion patch against `ref_wav`.
@@ -1799,9 +1839,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f83750e,
-                0x3efb69f5,
-                "0a5982ff000000040603ff001108110000000000000000000000000000800000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f7da5e5,
+                0x3efb35f7,
+                "0a5982ff000000040401ff0011000000000000000000000000000000000000000000000000000000000000000d0608100000000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1811,9 +1851,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x40139a1b,
-                0x3f0089e0,
-                "3ef982ff000015020403ff001104110000000000000000000000000000800000000000000000000000000000b5050a151c08000077bebf3f000080bfffffffff",
+                0x401135d3,
+                0x3f0079e0,
+                "3ef982ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000800508101c0a000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1823,9 +1863,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3ff01483,
-                0x3efd183e,
-                "57fa84ff000012080701ff004100000000000000000000000000000000000000000000000000000000000000e00600000000000077bebf3f000080bfffffffff",
+                0x3ff12c38,
+                0x3f00ae4e,
+                "4eda84ff000000040601ff001100000000000000000000000000000000000000000000000000000000000000800510083805000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -3191,6 +3231,82 @@ mod tests {
             loss_burst > loss_tri + 0.50,
             "mid-note Tri->Pulse burst loss ({loss_burst:.4}) must strongly exceed smooth ({loss_tri:.4})"
         );
+    }
+
+    #[test]
+    fn test_short_note_release_vibrato_wobble_rejected() {
+        let sr = 48000u32;
+        let gate = 0.18f32;
+        let midi_pitch = 60i32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_steady = SidGenome::default();
+        g_steady.ad = 0x09;
+        g_steady.sr = 0x2A; // ringing percussive decay into release tail
+        g_steady.wt_len = 1;
+        g_steady.wt_wave[0] = 0x11;
+
+        let mut g_wobble = g_steady;
+        g_wobble.has_vib = 1;
+        g_wobble.vibdelay = 10; // kicks in at t = 0.20s (release tail past gate_f = 9!)
+        g_wobble.vib_cmp = 4;
+        g_wobble.vib_shift = 4;
+
+        let (w_steady, ep_s) = renderer.synthesize_genome_ex(&g_steady, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_steady = compute_audio_features(&w_steady, sr, midi_pitch, Some(gate as f64), ep_s);
+        let (w_wobble, ep_w) = renderer.synthesize_genome_ex(&g_wobble, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let f_wobble = compute_audio_features(&w_wobble, sr, midi_pitch, Some(gate as f64), ep_w);
+
+        assert!(
+            f_wobble.max_win_vib_cents > f_steady.max_win_vib_cents + 10.0,
+            "short-note release-tail VIB(del=10) wobble must be detected (wobble={:.1}c vs steady={:.1}c)",
+            f_wobble.max_win_vib_cents, f_steady.max_win_vib_cents
+        );
+        let loss_steady = compute_patch_loss(&[f_steady.clone()], &[f_steady.clone()], &g_steady, &[0.8], 0.0);
+        let loss_wobble = compute_patch_loss(&[f_steady], &[f_wobble], &g_wobble, &[0.8], 0.0);
+        assert!(
+            loss_wobble > loss_steady + 0.50,
+            "short-note release wobble loss ({loss_wobble:.4}) must strongly exceed steady ({loss_steady:.4})"
+        );
+    }
+
+    #[test]
+    fn test_ffi_render_sf2_probe_vel_compat_and_dynamics() {
+        let sr = 22050u32;
+        let progs = [0i32];
+        let n = (0.35f32 * sr as f32).round() as usize;
+        let mut buf_legacy = vec![0.0f32; n];
+        let mut buf_vel96 = vec![0.0f32; n];
+        let mut buf_vel32 = vec![0.0f32; n];
+        let mut buf_vel127 = vec![0.0f32; n];
+
+        let sf2 = std::ffi::CString::new(r"C:\C64\SoundFonts\FluidR3_GM.sf2").unwrap();
+        let path_ptr = if std::path::Path::new(r"C:\C64\SoundFonts\FluidR3_GM.sf2").exists() {
+            sf2.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+
+        let w1 = unsafe {
+            midi2sid_render_sf2_probe(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, buf_legacy.as_mut_ptr(), n)
+        };
+        let w2 = unsafe {
+            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, buf_vel96.as_mut_ptr(), n)
+        };
+        assert_eq!(w1, n);
+        assert_eq!(w2, n);
+        assert_eq!(buf_legacy, buf_vel96, "midi2sid_render_sf2_probe_vel(96) must match legacy probe bit-for-bit");
+
+        let w3 = unsafe {
+            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 32, buf_vel32.as_mut_ptr(), n)
+        };
+        let w4 = unsafe {
+            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 127, buf_vel127.as_mut_ptr(), n)
+        };
+        assert_eq!(w3, n);
+        assert_eq!(w4, n);
+        let rms = |xs: &[f32]| (xs.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / xs.len() as f64).sqrt();
+        assert!(rms(&buf_vel127) > rms(&buf_vel32), "vel=127 RMS must exceed vel=32 RMS");
     }
 
     #[test]
