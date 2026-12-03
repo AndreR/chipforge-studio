@@ -1,4 +1,7 @@
-use crate::autotune::{should_use_rayon, NoteSample};
+use crate::autotune::{
+    report_subprogress, should_use_rayon, NoteSample, SUBSTAGE_COARSE_SWEEP, SUBSTAGE_CROSS_2V,
+    SUBSTAGE_FILTER_GRID, SUBSTAGE_LOCAL_POLISH,
+};
 use crate::shared_opt::{
     active_filter_opt, hz_to_gt2_cutoff_byte, hz_to_gt2_note_and_cents, mix_fixed_and_layer_vol,
     sanitize_filter_spec as sanitize_drum_filter,
@@ -1887,6 +1890,7 @@ fn optimize_drum_patch_internal(
     sanitize_drum_genome(&mut sanitized_seed, eff_pitch, ms);
     coarse_cands.push(sanitized_seed);
 
+    report_subprogress(SUBSTAGE_COARSE_SWEEP, 10, 1, 1, init_loss);
     let coarse_losses = eval_drum_cands(
         &coarse_cands,
         None,
@@ -1916,9 +1920,11 @@ fn optimize_drum_patch_internal(
     let mut best_loss = scored[0].0;
     let mut best_g = scored[0].2;
     let is_broadband_noise_ref = ref_feat.flatness_body >= 0.20;
+    report_subprogress(SUBSTAGE_COARSE_SWEEP, 95, 1, 1, best_loss);
 
     // Stage 2: Local coordinate refinement on top-2 coarse winners
-    for &(seed_loss, _, seed_g) in scored.iter().take(2) {
+    for (seed_idx, &(seed_loss, _, seed_g)) in scored.iter().take(2).enumerate() {
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, (10 + seed_idx * 25) as u8, 1, 1, best_loss);
         let mut cur_loss = seed_loss;
         let mut cur_g = seed_g;
 
@@ -2220,6 +2226,7 @@ fn optimize_drum_patch_internal(
             best_loss = cur_loss;
             best_g = cur_g;
         }
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, (35 + seed_idx * 25) as u8, 1, 1, best_loss);
     }
 
     // Stage 3: Stochastic SmallRng polish if iterations > 0
@@ -2228,7 +2235,8 @@ fn optimize_drum_patch_internal(
         let mut no_improve = 0usize;
         let max_steps = (iterations as usize).min(120);
         let has_mod = genome_uses_mod(&best_g);
-        for _ in 0..max_steps {
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, 60, 1, 1, best_loss);
+        for step in 0..max_steps {
             let mut tg = best_g;
             let op = rng.random_range(0..if has_mod { 4 } else { 3 });
             if op == 0 {
@@ -2279,11 +2287,16 @@ fn optimize_drum_patch_internal(
                     break;
                 }
             }
+            if (step & 7) == 7 || step + 1 == max_steps {
+                let pct = (60 + ((step + 1) * 35) / max_steps.max(1)).min(95) as u8;
+                report_subprogress(SUBSTAGE_LOCAL_POLISH, pct, 1, 1, best_loss);
+            }
         }
     }
 
     sanitize_drum_genome(&mut best_g, eff_pitch, ms);
     let dry_best_loss = best_loss;
+    report_subprogress(SUBSTAGE_LOCAL_POLISH, 95, 1, 1, dry_best_loss);
 
     if !enable_filter_cotune {
         return (best_g, FilterSpec::default(), init_loss, dry_best_loss);
@@ -2368,6 +2381,7 @@ fn optimize_drum_patch_internal(
     }
 
     let filter_grid = build_drum_filter_grid();
+    report_subprogress(SUBSTAGE_FILTER_GRID, 10, 1, 1, dry_best_loss);
     let (mut best_fl, mut best_fg, mut best_ff) = screen_filter_grid_for_bases(
         &filter_bases,
         &filter_grid,
@@ -2382,6 +2396,7 @@ fn optimize_drum_patch_internal(
         &renderer,
         use_par,
     );
+    report_subprogress(SUBSTAGE_FILTER_GRID, 65, 1, 1, best_fl.min(dry_best_loss));
 
     if best_ff.filt_enabled != 0 {
         polish_drum_filtered_pair(
@@ -2406,9 +2421,11 @@ fn optimize_drum_patch_internal(
         } else {
             (best_g, FilterSpec::default(), dry_best_loss)
         };
+    report_subprogress(SUBSTAGE_FILTER_GRID, 95, 1, 1, cur_loss);
 
     // Stage 5 (v2.2): Adaptive Rescue Pass when best_loss > 1.8
     if cur_loss > 1.8 {
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, 10, 1, 1, cur_loss);
         let f_snap = (cur_f.filt_enabled != 0).then_some(cur_f);
 
         // R1. Full Release R=0..=15 sweep + (S, R) gated-sustain sweep
@@ -2478,6 +2495,7 @@ fn optimize_drum_patch_internal(
         }
 
         // R2. Simultaneous octave shift (±12, ±24 semitones) on all tonal WT rows + filter re-screen
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, 25, 1, 1, cur_loss);
         let c_note = (eff_pitch - 12).clamp(0, 95);
         let mut oct_cands: Vec<SidGenome> = Vec::new();
         for &shift in &[-24i32, -12, 12, 24] {
@@ -2551,6 +2569,7 @@ fn optimize_drum_patch_internal(
         }
 
         // R3. Soft Attack (A=1..=8, 8..100 ms) + Upward & Bidirectional Pitch-Arc (0xF1/0xF2) seeds
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, 40, 1, 1, cur_loss);
         let f_snap_r3 = (cur_f.filt_enabled != 0).then_some(cur_f);
         let a_cands: Vec<SidGenome> = (1..=8u8)
             .map(|a_try| {
@@ -2730,6 +2749,8 @@ fn optimize_drum_patch_internal(
         // R4. Up to 8 extra stochastic restarts (160 steps each) exploring wider (AD, SR, WT, filter+env)
         let filt_modes: [u8; 4] = [0x90, 0xA0, 0xC0, 0xE0];
         for restart_k in 1..=8u64 {
+            let r_pct = (50 + (restart_k * 5).min(38)) as u8;
+            report_subprogress(SUBSTAGE_LOCAL_POLISH, r_pct, (9 - restart_k) as u8, 8, cur_loss);
             let mut rng =
                 SmallRng::seed_from_u64(task_seed.wrapping_add(restart_k.wrapping_mul(0x9E37_79B9)));
             let mut rg = cur_g;
@@ -2895,6 +2916,7 @@ fn optimize_drum_patch_internal(
     }
 
     // Stage 6 (v2.3): Error-Driven 2D Difference-Spectrogram Compass Polish
+    report_subprogress(SUBSTAGE_LOCAL_POLISH, 90, 1, 1, cur_loss);
     compass_guided_polish_drum(
         ref_wav,
         &mut cur_g,
@@ -2909,6 +2931,7 @@ fn optimize_drum_patch_internal(
         &renderer,
         use_par,
     );
+    report_subprogress(SUBSTAGE_LOCAL_POLISH, 95, 1, 1, cur_loss);
 
     (cur_g, cur_f, init_loss, cur_loss)
 }
@@ -3864,6 +3887,7 @@ pub fn optimize_drum_cross_sid_2v(
         * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
         + DRUM_GATE_SHORT_W
             * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_short, sr), None);
+    report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, loss_1v_audio);
 
     let (gt_hr, _) = compute_physical_gatetimers(ms);
     let mut g2_pool: Vec<(SidGenome, f32, Vec<FilterSpec>)> = Vec::new();
@@ -4105,12 +4129,15 @@ pub fn optimize_drum_cross_sid_2v(
         (best_l, *g2, det2, best_f, best_v)
     };
 
+    report_subprogress(SUBSTAGE_CROSS_2V, 15, 1, 1, loss_1v_audio);
     let mut ranked_l2: Vec<(f32, SidGenome, f32, FilterSpec, u8)> = if use_par {
         g2_pool.par_iter().map(eval_g2_group).collect()
     } else {
         g2_pool.iter().map(eval_g2_group).collect()
     };
     ranked_l2.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let screen_best_2v = ranked_l2.first().map(|x| x.0).unwrap_or(loss_1v_audio).min(loss_1v_audio);
+    report_subprogress(SUBSTAGE_CROSS_2V, 50, 1, 1, screen_best_2v);
 
     let eval_pair_2v = |cand_g2: &SidGenome, det2: f32, cand_f2: &FilterSpec, vol2: u8| {
         let f2_opt = active_filter_opt(cand_f2);
@@ -4164,7 +4191,9 @@ pub fn optimize_drum_cross_sid_2v(
     let mut best_f2 = FilterSpec::default();
     let mut best_vol2 = 0u8;
 
-    for &(seed_l, seed_g2, seed_det2, seed_f2, seed_v2) in ranked_l2.iter().take(2) {
+    for (l2_idx, &(seed_l, seed_g2, seed_det2, seed_f2, seed_v2)) in ranked_l2.iter().take(2).enumerate() {
+        let base_p = 55 + l2_idx * 20;
+        report_subprogress(SUBSTAGE_CROSS_2V, base_p as u8, 1, 1, best_2v_loss.min(seed_l));
         let mut cg2 = seed_g2;
         let mut cdet2 = seed_det2.clamp(-50.0, 50.0);
         let mut cf2 = seed_f2;
@@ -4299,6 +4328,7 @@ pub fn optimize_drum_cross_sid_2v(
         }
 
         // 4. Polish ring_mod_ratio / PW if applicable
+        report_subprogress(SUBSTAGE_CROSS_2V, (base_p + 10) as u8, 1, 1, best_2v_loss.min(cl));
         if genome_uses_mod(&cg2) {
             let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
                 .iter()
@@ -4420,7 +4450,9 @@ pub fn optimize_drum_cross_sid_2v(
             best_f2 = cf2;
             best_vol2 = cv2;
         }
+        report_subprogress(SUBSTAGE_CROSS_2V, (base_p + 18) as u8, 1, 1, best_2v_loss);
     }
+    report_subprogress(SUBSTAGE_CROSS_2V, 95, 1, 1, best_2v_loss);
 
     if best_vol2 > 0 && best_2v_loss <= loss_1v_audio - 0.12 {
         Drum2SidResult {
