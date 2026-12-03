@@ -124,6 +124,45 @@ __device__ __forceinline__ void block_reduce_sum6(
     *o5 = s_red[64 + 5];
 }
 
+// Batched 2-sum + 1-max block reduction (requires bdim <= 256 / n_warps <= 8): 2 __syncthreads() instead of 6!
+__device__ __forceinline__ void block_reduce_sum2_max1(
+    float sum0, float sum1, float max0,
+    float* __restrict__ s_red, int tid, int bdim,
+    float* o_sum0, float* o_sum1, float* o_max0
+) {
+    sum0 = warp_reduce_sum(sum0);
+    sum1 = warp_reduce_sum(sum1);
+    max0 = warp_reduce_max(max0);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int n_warps = bdim >> 5; // <= 8 for bdim <= 256
+    if (lane == 0) {
+        s_red[0 * 8 + warp] = sum0;
+        s_red[1 * 8 + warp] = sum1;
+        s_red[2 * 8 + warp] = max0;
+    }
+    __syncthreads();
+    if (tid < 3) {
+        if (tid < 2) {
+            float s = 0.0f;
+            for (int w = 0; w < n_warps; ++w) {
+                s += s_red[tid * 8 + w];
+            }
+            s_red[64 + tid] = s;
+        } else {
+            float mx = -3.402823466e+38f;
+            for (int w = 0; w < n_warps; ++w) {
+                mx = fmaxf(mx, s_red[2 * 8 + w]);
+            }
+            s_red[64 + 2] = mx;
+        }
+    }
+    __syncthreads();
+    *o_sum0 = s_red[64 + 0];
+    *o_sum1 = s_red[64 + 1];
+    *o_max0 = s_red[64 + 2];
+}
+
 static_assert(
     RESID_FEAT_MAX_M_MAIN <= 4096 && RESID_FEAT_MAX_M_SHORT <= 4096,
     "d_fft_twiddle_4096 supports FFT sizes M <= 4096"
@@ -438,7 +477,9 @@ __device__ float dev_compute_acf_window(
         s_red[32] = best_acf;
     }
     __syncthreads();
-    return s_red[32];
+    const float res = s_red[32];
+    __syncthreads();
+    return res;
 }
 
 // ============================================================================
@@ -833,7 +874,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             }
             __syncthreads();
 
-            // 3b. 200..6000 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
+            // 3b. 50..10500 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
             const int early_flat_end = (gate_f < 7) ? gate_f : 7;
             const bool in_early_flat = (f < early_flat_end);
             const bool in_sust_flat = (f >= sust_s0 && f < sust_s1);
@@ -849,9 +890,12 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     l_sum_p += p;
                     if (mag > l_max_m) l_max_m = mag;
                 }
-                const float sum_m = block_reduce_sum(l_sum_m, s_red, tid, bdim);
-                const float sum_p = block_reduce_sum(l_sum_p, s_red, tid, bdim);
-                const float max_m = block_reduce_max(l_max_m, s_red, tid, bdim);
+                float sum_m, sum_p, max_m;
+                block_reduce_sum2_max1(
+                    l_sum_m, l_sum_p, l_max_m,
+                    s_red, tid, bdim,
+                    &sum_m, &sum_p, &max_m
+                );
                 const float inv_nf = 1.0f / (float)n_flat;
                 const float mean_m = sum_m * inv_nf;
                 const float rms_m = sqrtf(sum_p * inv_nf);
@@ -1050,17 +1094,31 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             }
         }
 
-        // Sub-rumble & interharm
+        // Sub-rumble & interharm across audible post-attack frames (fallback to sustain)
         float sub_rumble = 0.0f, interharm_ratio = 0.0f;
-        if (sust_s1 > sust_s0) {
+        if (has_sub || has_inter) {
             float ss = 0.0f, si = 0.0f;
-            for (int f = sust_s0; f < sust_s1; ++f) {
-                ss += s_sub_ratio[f];
-                si += s_inter_ratio[f];
+            int aud_cnt = 0;
+            const int aud_end = (last_aud_f < n_frames) ? last_aud_f : n_frames;
+            for (int f = att_end; f < aud_end; ++f) {
+                if (s_norm_rms[f] >= 0.04f) {
+                    ss += s_sub_ratio[f];
+                    si += s_inter_ratio[f];
+                    ++aud_cnt;
+                }
             }
-            const float cnt = (float)(sust_s1 - sust_s0);
-            if (has_sub) sub_rumble = ss / cnt;
-            if (has_inter) interharm_ratio = si / cnt;
+            if (aud_cnt == 0 && sust_s1 > sust_s0) {
+                for (int f = sust_s0; f < sust_s1; ++f) {
+                    ss += s_sub_ratio[f];
+                    si += s_inter_ratio[f];
+                    ++aud_cnt;
+                }
+            }
+            if (aud_cnt > 0) {
+                const float cnt = (float)aud_cnt;
+                if (has_sub) sub_rumble = ss / cnt;
+                if (has_inter) interharm_ratio = si / cnt;
+            }
         }
 
         // Centroid trajectory
@@ -1652,7 +1710,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
     // ------------------------------------------------------------------------
     {
         float* s_vbuf = (float*)s_fft;
-        float* s_vmag = s_vbuf + RESID_FEAT_MAX_V_WIN; // up to 1024 bins
+        float* s_vmag = s_vbuf + RESID_FEAT_MAX_V_WIN; // 512-float slice (up to 512 bins; k_bins <= 250)
         float* s_f_inst = s_vmag + 512;
         int* s_f_idxs = (int*)(s_f_inst + 256);
         float* s_cents = s_f_inst + 512;

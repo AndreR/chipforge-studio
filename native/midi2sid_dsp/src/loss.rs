@@ -265,7 +265,7 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
     let mut flat_b1 = 0usize;
     for (b, &fr) in freqs.iter().enumerate() {
         let f64_fr = fr as f64;
-        if f64_fr >= 200.0 && f64_fr <= flat_hi_hz {
+        if f64_fr >= 50.0 && f64_fr <= flat_hi_hz {
             if b < flat_b0 {
                 flat_b0 = b;
             }
@@ -1113,15 +1113,16 @@ pub fn compute_audio_features(
         }
     }
 
-    // 4. Sub-Fundamental Rumble & Interharmonic Sideband Ratio
+    // 4. Sub-Fundamental Rumble & Interharmonic Sideband Ratio (all audible post-attack frames; sustain fallback)
     let has_sub = masks.sub_mask.iter().any(|&v| v);
     let has_inter = masks.interharm_mask.iter().any(|&v| v);
     let mut sub_rumble = 0.0f32;
     let mut interharm_ratio = 0.0f32;
-    if sust_s1 > sust_s0 && (has_sub || has_inter) {
+    if (has_sub || has_inter) && n_frames > 0 {
         let mut sum_sub = 0.0f32;
         let mut sum_inter = 0.0f32;
-        for f in sust_s0..sust_s1 {
+        let mut aud_cnt = 0usize;
+        let frame_ratios = |f: usize| -> (f32, f32) {
             let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
             let mut tot = 1e-8f32;
             let mut s_sub = 0.0f32;
@@ -1136,19 +1137,37 @@ pub fn compute_audio_features(
                     s_int += p;
                 }
             }
-            sum_sub += s_sub / tot;
-            sum_inter += s_int / tot;
+            (s_sub / tot, s_int / tot)
+        };
+        let aud_end = last_aud_f.min(n_frames);
+        for f in att_end..aud_end {
+            if norm_rms[f] >= 0.04 {
+                let (sr_f, ir_f) = frame_ratios(f);
+                sum_sub += sr_f;
+                sum_inter += ir_f;
+                aud_cnt += 1;
+            }
         }
-        let cnt = (sust_s1 - sust_s0) as f32;
-        if has_sub {
-            sub_rumble = sum_sub / cnt;
+        if aud_cnt == 0 && sust_s1 > sust_s0 {
+            for f in sust_s0..sust_s1 {
+                let (sr_f, ir_f) = frame_ratios(f);
+                sum_sub += sr_f;
+                sum_inter += ir_f;
+                aud_cnt += 1;
+            }
         }
-        if has_inter {
-            interharm_ratio = sum_inter / cnt;
+        if aud_cnt > 0 {
+            let cnt = aud_cnt as f32;
+            if has_sub {
+                sub_rumble = sum_sub / cnt;
+            }
+            if has_inter {
+                interharm_ratio = sum_inter / cnt;
+            }
         }
     }
 
-    // 4b. 200..6000 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
+    // 4b. 50..10500 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
     let mut early_flatness = 0.0f32;
     let mut early_crest = 0.0f32;
     let mut sust_flatness = 0.0f32;
@@ -2096,10 +2115,13 @@ pub fn compute_patch_loss(
         let roughness_loss = 12.0 * spec_rough_diff * spec_rough_diff + 8.0 * amp_rough_diff * amp_rough_diff;
         let am_fast_loss = 1.8 * am_fast_ex * am_fast_ex;
 
-        let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.02).max(0.0);
-        let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.04).max(0.0);
+        let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.006).max(0.0);
+        let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.025).max(0.0);
         let inter_match = ((ref_f.interharm_ratio - cand_f.interharm_ratio) as f64).powi(2);
-        let impurity_loss = 10.0 * sub_excess * sub_excess + 5.0 * inter_excess * inter_excess;
+        let impurity_loss = 6.0 * sub_excess
+            + 40.0 * sub_excess * sub_excess
+            + 2.5 * inter_excess
+            + 12.0 * inter_excess * inter_excess;
 
         let early_flat_ex = ((cand_f.early_flatness - ref_f.early_flatness).abs() as f64 - 0.08).max(0.0);
         let sust_flat_ex = ((cand_f.sust_flatness - ref_f.sust_flatness).abs() as f64 - 0.08).max(0.0);

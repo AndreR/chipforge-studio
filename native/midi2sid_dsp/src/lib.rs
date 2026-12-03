@@ -1925,8 +1925,8 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f809a23,
-                0x3efd3f26,
+                0x3f76e1f6,
+                0x3efd38f4,
                 "0a6a82ff000000020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
@@ -1937,9 +1937,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x400dd6e6,
-                0x3f2a1edd,
-                "3bdc02ff000000040603ff001105110000000000000000000000000000800000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x400b554a,
+                0x3f1f18db,
+                "38f802ff000014020601ff004100000000000000000000000000000000000000000000000000000000000000f50610fe1c0e000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1949,8 +1949,8 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3ff12c38,
-                0x3f00ae4e,
+                0x3ff15529,
+                0x3f00ae50,
                 "4e9a84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000d8031a041c05000077bebf3f000080bfffffffff",
             ),
         ];
@@ -3258,18 +3258,23 @@ mod tests {
         let (w_cheat, ep_cheat) = renderer.synthesize_genome_ex(&g_noise_cheat, midi_pitch, gate as f64, 0.8, 1, None, true, true);
         let f_cheat = compute_audio_features(&w_cheat, sr, midi_pitch, Some(gate as f64), ep_cheat);
 
+        let loss_tonal = compute_patch_loss(&[f_tonal.clone()], &[f_tonal.clone()], &g_tonal, &[0.8], 0.0);
+        let loss_cheat = compute_patch_loss(&[f_tonal.clone()], &[f_cheat.clone()], &g_noise_cheat, &[0.8], 0.0);
         assert!(
             f_tonal.early_acf > f_cheat.early_acf + 0.50,
             "140ms white-noise cheat on C2 short note must collapse early_acf (tonal {:.3} vs cheat {:.3})",
             f_tonal.early_acf, f_cheat.early_acf
         );
         assert!(
-            f_tonal.early_crest > f_cheat.early_crest + 0.08,
-            "140ms white-noise cheat on C2 short note must reduce early_crest (tonal {:.3} vs cheat {:.3})",
-            f_tonal.early_crest, f_cheat.early_crest
+            f_cheat.early_flatness > f_tonal.early_flatness && f_cheat.sust_flatness > f_tonal.sust_flatness,
+            "140ms white-noise cheat on C2 short note must raise 50..10500Hz flatness (tonal {:.3}/{:.3} vs cheat {:.3}/{:.3})",
+            f_tonal.early_flatness, f_tonal.sust_flatness, f_cheat.early_flatness, f_cheat.sust_flatness
         );
-        let loss_tonal = compute_patch_loss(&[f_tonal.clone()], &[f_tonal.clone()], &g_tonal, &[0.8], 0.0);
-        let loss_cheat = compute_patch_loss(&[f_tonal], &[f_cheat], &g_noise_cheat, &[0.8], 0.0);
+        assert!(
+            f_tonal.sust_crest > f_cheat.sust_crest,
+            "140ms white-noise cheat on C2 short note must reduce sust_crest (tonal {:.3} vs cheat {:.3})",
+            f_tonal.sust_crest, f_cheat.sust_crest
+        );
         assert!(
             loss_cheat > loss_tonal + 0.50,
             "noise exploit loss ({loss_cheat:.4}) must strongly exceed tonal self-loss ({loss_tonal:.4})"
@@ -4006,6 +4011,84 @@ mod tests {
             "2-SID loss {} should beat 1v loss {} by >= 0.12",
             res.loss_2sid,
             res.loss_1v
+        );
+    }
+
+    #[test]
+    fn test_cross_3v_lowpass_noise_rumble_penalty() {
+        let sr = 48_000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Clean tonal mid/short piano-like reference (Saw + Triangle across C4..B4)
+        let mut g_tonal = SidGenome::default();
+        g_tonal.ad = 0x09;
+        g_tonal.sr = 0x76;
+        g_tonal.firstwave = 0x21;
+        g_tonal.wt_len = 2;
+        g_tonal.wt_wave = [0x21, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut g_tri = SidGenome::default();
+        g_tri.ad = 0x0A;
+        g_tri.sr = 0x86;
+        g_tri.firstwave = 0x11;
+        g_tri.wt_len = 1;
+        g_tri.wt_wave[0] = 0x11;
+
+        // Layer 3: quiet continuous LP $10 white noise hiss/rumble (vol=4/15, sustain 86% = 0xD)
+        let mut g_noise = SidGenome::default();
+        g_noise.ad = 0x08;
+        g_noise.sr = 0xD8;
+        g_noise.firstwave = 0x81;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        let f_lp10 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x10,
+            filt_res: 0,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
+
+        let samples = vec![
+            NoteSample { midi_pitch: 60, gate_sec: 0.18, velocity_dyn: 0.85 },
+            NoteSample { midi_pitch: 67, gate_sec: 0.18, velocity_dyn: 0.85 },
+            NoteSample { midi_pitch: 71, gate_sec: 0.18, velocity_dyn: 0.85 },
+        ];
+        let mut ref_feats = Vec::new();
+        let mut clean_feats = Vec::new();
+        let mut dirty_feats = Vec::new();
+
+        for s in &samples {
+            let (w1, ep1) = renderer.synthesize_genome_ex(&g_tonal, s.midi_pitch, s.gate_sec as f64, 1.0, 1, None, false, true);
+            let (w2, ep2) = renderer.synthesize_genome_ex(&g_tri, s.midi_pitch, s.gate_sec as f64, 1.0, 1, None, false, true);
+            let (wn, _) = renderer.synthesize_genome_ex(&g_noise, s.midi_pitch, s.gate_sec as f64, 1.0, 1, Some(&f_lp10), false, true);
+            let n = w1.len().min(w2.len()).min(wn.len());
+            let mut w_clean = Vec::with_capacity(n);
+            let mut w_dirty = Vec::with_capacity(n);
+            for i in 0..n {
+                let c = (15.0 * w1[i] + 10.0 * w2[i]) / 25.0;
+                w_clean.push(c);
+                w_dirty.push((15.0 * w1[i] + 10.0 * w2[i] + 4.0 * wn[i]) / 29.0);
+            }
+            let ep = ep1.max(ep2);
+            let rf = compute_audio_features(&w_clean, sr, s.midi_pitch, Some(s.gate_sec as f64), ep);
+            let cf = rf.clone();
+            let df = compute_audio_features(&w_dirty, sr, s.midi_pitch, Some(s.gate_sec as f64), ep);
+            assert!(
+                df.sub_rumble > rf.sub_rumble + 0.004,
+                "Expected LP $10 noise layer to raise sub_rumble (dirty={}, ref={})",
+                df.sub_rumble, rf.sub_rumble
+            );
+            ref_feats.push(rf);
+            clean_feats.push(cf);
+            dirty_feats.push(df);
+        }
+
+        let loss_clean = compute_patch_loss(&ref_feats, &clean_feats, &g_tonal, &[1.0, 1.0, 1.0], 0.0);
+        let loss_dirty = compute_patch_loss(&ref_feats, &dirty_feats, &g_tonal, &[1.0, 1.0, 1.0], 0.0);
+        assert!(
+            loss_dirty > loss_clean + 0.01,
+            "Expected continuous LP $10 noise layer on mid/short tonal patch to be penalized cleanly (dirty={loss_dirty:.5} vs clean={loss_clean:.5})"
         );
     }
 }

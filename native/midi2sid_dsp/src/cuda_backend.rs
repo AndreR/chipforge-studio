@@ -554,7 +554,7 @@ fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksG
     let lo_inter = (f0 * 0.72).max(220.0);
     for b in 0..n_bins {
         let fr = masks.freqs[b] as f64;
-        if fr >= 200.0 && fr <= flat_hi_hz {
+        if fr >= 50.0 && fr <= flat_hi_hz {
             if b < flat_b0 {
                 flat_b0 = b;
             }
@@ -4300,16 +4300,35 @@ mod tests {
         let mut cpu_losses = Vec::new();
         let mut gpu_losses = Vec::new();
         for i in 0..cases_8580.len() {
+            let cf = &cpu_feats[i];
+            let gf = &gpu_feats[i];
+            for (fname, cv, gv, tol) in [
+                ("early_flatness", cf.early_flatness, gf.early_flatness, 1e-3f32),
+                ("sust_flatness", cf.sust_flatness, gf.sust_flatness, 1e-3),
+                ("early_crest", cf.early_crest, gf.early_crest, 1e-3),
+                ("sust_crest", cf.sust_crest, gf.sust_crest, 1e-3),
+                ("early_acf", cf.early_acf, gf.early_acf, 1e-3),
+                ("sust_acf", cf.sust_acf, gf.sust_acf, 1e-3),
+                ("max_interior_up_erb_jump", cf.max_interior_up_erb_jump, gf.max_interior_up_erb_jump, 1e-3),
+                ("sub_rumble", cf.sub_rumble, gf.sub_rumble, 1e-4),
+                ("interharm_ratio", cf.interharm_ratio, gf.interharm_ratio, 5e-4),
+            ] {
+                assert!(
+                    (cv - gv).abs() <= tol,
+                    "Feature {fname} parity mismatch for {}: cpu={cv:.6}, gpu={gv:.6}",
+                    cases_8580[i].0
+                );
+            }
             let cl = compute_patch_loss(
                 std::slice::from_ref(&ref_f),
-                std::slice::from_ref(&cpu_feats[i]),
+                std::slice::from_ref(cf),
                 &genomes[i],
                 &[1.0],
                 0.0,
             );
             let gl = compute_patch_loss(
                 std::slice::from_ref(&ref_f),
-                std::slice::from_ref(&gpu_feats[i]),
+                std::slice::from_ref(gf),
                 &genomes[i],
                 &[1.0],
                 0.0,
@@ -4322,6 +4341,69 @@ mod tests {
             assert!(diff <= 0.005, "Loss parity mismatch for {}: |{gl} - {cl}| = {diff}", cases_8580[i].0);
             cpu_losses.push(cl);
             gpu_losses.push(gl);
+        }
+
+        // Short-note (0.18s) release-tail vibrato GPU parity check
+        {
+            let short_gate = 0.18f64;
+            let mut g_vib = SidGenome::default();
+            g_vib.ad = 0x08;
+            g_vib.sr = 0x6A;
+            g_vib.firstwave = 0xFF;
+            g_vib.wt_len = 1;
+            g_vib.wt_wave[0] = 0x21;
+            g_vib.pt_init = 0x0800;
+            g_vib.has_vib = 1;
+            g_vib.vibdelay = 2;
+            g_vib.vib_cmp = 6;
+            g_vib.vib_shift = 2;
+            let vf_v = cpu_8580.build_voice_frames(&g_vib, 64, short_gate, 1.0, 1, false, None, 0.0);
+            let nf_v = vf_v.n_frames;
+            let job_vib = GpuNoteJob {
+                frame_ctrl: vf_v.frame_ctrl.clone(),
+                frame_freq: vf_v.frame_freq.clone(),
+                frame_pw: vf_v.frame_pw.clone(),
+                frame_ad: vf_v.frame_ad.clone(),
+                frame_sr: vf_v.frame_sr.clone(),
+                frame_cut: vec![0xFF; nf_v],
+                frame_res: vec![0; nf_v],
+                frame_fmode: vec![0x90; nf_v],
+                voice_is_filtered: false,
+                trim_test_f0: false,
+                ring_mod_ratio: g_vib.ring_mod_ratio,
+            };
+            let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, 64, short_gate, 1.0, 1, None, false, true);
+            let cf_v = compute_audio_features(&cw_v, sr, 64, Some(short_gate), ep_v);
+            let gf_v = eng
+                .render_fused_features_batch_ex(
+                    &[job_vib],
+                    &[64],
+                    &[Some(short_gate)],
+                    nf_v,
+                    spf,
+                    nf_v * spf,
+                    sr,
+                    false,
+                    true,
+                    true,
+                )
+                .expect("Short-note release vibrato GPU features failed");
+            assert!(cf_v.sust_vib_cents > 2.0, "Expected release vibrato signal on short note, got {}", cf_v.sust_vib_cents);
+            for (fname, cv, gv, tol) in [
+                ("sust_vib_cents", cf_v.sust_vib_cents, gf_v[0].sust_vib_cents, 0.35f32),
+                ("max_win_vib_cents", cf_v.max_win_vib_cents, gf_v[0].max_win_vib_cents, 0.35),
+                ("late_vib_cents", cf_v.late_vib_cents, gf_v[0].late_vib_cents, 0.35),
+                ("p95_pitch_dev_cents", cf_v.p95_pitch_dev_cents, gf_v[0].p95_pitch_dev_cents, 0.45),
+                ("fast_vib_cents", cf_v.fast_vib_cents, gf_v[0].fast_vib_cents, 0.35),
+                ("sub_rumble", cf_v.sub_rumble, gf_v[0].sub_rumble, 1e-4),
+                ("early_flatness", cf_v.early_flatness, gf_v[0].early_flatness, 1e-3),
+                ("sust_flatness", cf_v.sust_flatness, gf_v[0].sust_flatness, 1e-3),
+            ] {
+                assert!(
+                    (cv - gv).abs() <= tol,
+                    "Short-note release-vibrato {fname} parity mismatch: cpu={cv:.4}, gpu={gv:.4}"
+                );
+            }
         }
 
         // Also verify 6581 & filter-grid 32-spec correlation + loss parity
