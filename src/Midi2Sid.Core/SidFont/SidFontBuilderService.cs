@@ -242,6 +242,125 @@ public sealed class SidFontBuilderService
         return (layer.ResolveGenome(), layer.ResolveFilter());
     }
 
+    /// <summary>
+    /// Resolves an alias target key (following up to <paramref name="maxHops"/> chained aliases
+    /// with cycle detection) to its concrete <see cref="SidFontCell"/> in <paramref name="entry"/>.
+    /// </summary>
+    public static SidFontCell? ResolveAliasTargetCell(SidFontEntry entry, string targetKey, int maxHops = 4)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (string.IsNullOrWhiteSpace(targetKey) || entry.Cells.Count == 0)
+            return null;
+
+        static SidFontCell? FindCell(IReadOnlyList<SidFontCell> cells, string reg, string dur, string vel, string art)
+        {
+            for (int i = 0; i < cells.Count; i++)
+            {
+                SidFontCell c = cells[i];
+                if (c.Tiers.Count > 0
+                    && string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Articulation, art, StringComparison.OrdinalIgnoreCase))
+                {
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        string currentKey = targetKey;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int hop = 0; hop <= Math.Max(0, maxHops); hop++)
+        {
+            if (!SidFontCellKey.TryParse(currentKey, out string tReg, out string tDur, out string tVel, out string tArt))
+                return null;
+
+            SidFontCell? cell = FindCell(entry.Cells, tReg, tDur, tVel, tArt);
+            if (cell is not null)
+                return cell;
+
+            if (hop == maxHops || entry.Aliases is null || entry.Aliases.Count == 0)
+                return null;
+
+            string normKey = SidFontCellKey.Format(tReg, tDur, tVel, tArt);
+            if (!visited.Add(normKey))
+                return null;
+
+            SidFontCellAlias? nextAlias = null;
+            if (!entry.Aliases.TryGetValue(normKey, out nextAlias))
+            {
+                foreach (var kv in entry.Aliases)
+                {
+                    if (string.Equals(kv.Key, normKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextAlias = kv.Value;
+                        break;
+                    }
+                }
+            }
+
+            if (nextAlias is null || string.IsNullOrWhiteSpace(nextAlias.Target))
+                return null;
+
+            currentKey = nextAlias.Target;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Ensures every <c>percussive_decay</c> alias on <c>(reg, "sustained", vel, "retrigger")</c>
+    /// has a companion <c>(reg, "sustained", vel, "legato") -&gt; (reg, "long", vel, "legato")</c> alias
+    /// when legato builds are enabled (unless a real cell already exists for that key).
+    /// </summary>
+    public static SidFontEntry EnsureCompanionPercussiveLegatoAliases(SidFontEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Aliases is not { Count: > 0 })
+            return entry;
+
+        Dictionary<string, SidFontCellAlias>? aliasMap = null;
+        foreach (var (key, alias) in entry.Aliases)
+        {
+            if (!string.Equals(alias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!SidFontCellKey.TryParse(key, out string reg, out string dur, out string vel, out string art))
+                continue;
+            if (!string.Equals(dur, "sustained", StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(art, "retrigger", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool realCellExists = entry.Cells.Any(c =>
+                c.Tiers.Count > 0
+                && string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.Duration, "sustained", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase));
+            if (realCellExists)
+                continue;
+
+            string sustLegatoKey = SidFontCellKey.Format(reg, "sustained", vel, "legato");
+            var currentAliases = aliasMap ?? entry.Aliases;
+            if (currentAliases.ContainsKey(sustLegatoKey)
+                || currentAliases.Keys.Any(k => string.Equals(k, sustLegatoKey, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            aliasMap ??= new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase);
+            aliasMap[sustLegatoKey] = new SidFontCellAlias
+            {
+                Target = SidFontCellKey.Format(reg, "long", vel, "legato"),
+                Reason = "percussive_decay",
+            };
+        }
+
+        if (aliasMap is null)
+            return entry;
+
+        return entry with { Aliases = aliasMap };
+    }
+
     private static float ComputeRmsCorrelation(byte[] a, byte[] b)
     {
         int n = Math.Min(a.Length, b.Length);
@@ -718,6 +837,146 @@ public sealed class SidFontBuilderService
         int stoppedByTimeLimit = 0;
         bool cancelled = false;
 
+        bool FinalizeEntryAliases(string entryId)
+        {
+            SidFontEntry? snap;
+            lock (sync)
+            {
+                entryMap.TryGetValue(entryId, out snap);
+            }
+            if (snap is null || snap.GmProgram is not int prog)
+                return false;
+
+            SidFontEntry working = options.Legato
+                ? EnsureCompanionPercussiveLegatoAliases(snap)
+                : snap;
+            bool changed = !ReferenceEquals(working, snap);
+
+            if (working.Aliases is { Count: > 0 })
+            {
+                Dictionary<string, SidFontCellAlias>? updatedAliases = null;
+                var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
+
+                foreach (var (aliasKey, alias) in working.Aliases)
+                {
+                    if (alias.EvalLoss.HasValue)
+                        continue;
+                    if (!SidFontCellKey.TryParse(aliasKey, out string aReg, out string aDur, out string aVel, out _))
+                        continue;
+                    if (!RegisterSpecs.TryGetValue(aReg, out var regSpec)
+                        || !SidFontDurationSpecs.Specs.TryGetValue(aDur, out var durSpec))
+                        continue;
+
+                    byte aliasMidiVel;
+                    float aliasVelDyn;
+                    try
+                    {
+                        aliasMidiVel = (byte)VelocityBandToMidi(aVel);
+                        aliasVelDyn = VelocityBandToDyn(aVel);
+                    }
+                    catch (ArgumentException)
+                    {
+                        continue;
+                    }
+
+                    SidFontCell? targetCell = ResolveAliasTargetCell(working, alias.Target, maxHops: 4);
+                    if (targetCell is null)
+                        continue;
+
+                    SidFontTier? targetTier = targetCell.Tiers
+                        .Where(t => t.Voices == 1 && t.Layers.Count > 0)
+                        .OrderBy(t => t.Loss)
+                        .FirstOrDefault()
+                        ?? targetCell.Tiers
+                            .Where(t => t.Layers.Count > 0)
+                            .OrderBy(t => t.Loss)
+                            .FirstOrDefault();
+                    if (targetTier is null)
+                        continue;
+
+                    int centerPitch = regSpec.Pitches[regSpec.Pitches.Length / 2];
+                    var cacheKey = (aReg.ToLowerInvariant(), aDur.ToLowerInvariant(), aVel.ToLowerInvariant());
+                    if (!probeCache.TryGetValue(cacheKey, out float[]? probe))
+                    {
+                        probe = RenderSf2Probe(
+                            sf2Path, [prog], centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
+                            sampleRate, isPerc: false, aliasMidiVel);
+                        probeCache[cacheKey] = probe;
+                    }
+
+                    var aliasSample = new NativeNoteSample
+                    {
+                        MidiPitch = centerPitch,
+                        GateSec = durSpec.GateSec,
+                        VelocityDyn = aliasVelDyn,
+                    };
+                    NativeSidGenome targetG = targetTier.Layers[0].ResolveGenome();
+                    NativeFilterSpec targetF = targetTier.Layers[0].ResolveFilter();
+                    float rawEval = EvalGenomeLoss(
+                        [probe], [aliasSample], in targetG, in targetF,
+                        sampleRate, is6581, multispeed, Math.Max(1, targetTier.Voices));
+                    if (float.IsFinite(rawEval))
+                    {
+                        float targetBestLoss = targetCell.Tiers.Min(t => t.Loss);
+                        updatedAliases ??= new Dictionary<string, SidFontCellAlias>(working.Aliases, StringComparer.OrdinalIgnoreCase);
+                        updatedAliases[aliasKey] = alias with
+                        {
+                            EvalLoss = rawEval,
+                            DeltaLoss = rawEval - targetBestLoss,
+                        };
+                    }
+                }
+
+                if (updatedAliases is not null)
+                {
+                    working = working with { Aliases = updatedAliases };
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+                return false;
+
+            lock (sync)
+            {
+                entryMap[entryId] = working with
+                {
+                    UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                };
+            }
+            return true;
+        }
+
+        void FinalizeAndSaveEntryIfDone(
+            string entryId,
+            ref string entryNameSnap,
+            ref float entryBestLossSnap,
+            ref int entryCellsCountSnap,
+            bool entryDone)
+        {
+            if (!entryDone)
+                return;
+
+            FinalizeEntryAliases(entryId);
+            lock (sync)
+            {
+                if (entryMap.TryGetValue(entryId, out var finalEntry))
+                {
+                    entryNameSnap = finalEntry.Name;
+                    entryCellsCountSnap = finalEntry.Cells.Count;
+                    if (finalEntry.Cells.Count > 0)
+                    {
+                        entryBestLossSnap = finalEntry.Cells
+                            .Where(c => c.Tiers.Count > 0)
+                            .Select(c => c.Tiers.Min(t => t.Loss))
+                            .DefaultIfEmpty(entryBestLossSnap)
+                            .Min();
+                    }
+                }
+                SidFontArchive.Save(outPath, BuildSnapshot());
+            }
+        }
+
         try
         {
             var parallelOpts = new ParallelOptions
@@ -782,12 +1041,7 @@ public sealed class SidFontBuilderService
                                 {
                                     if (entryMap.TryGetValue(item.EntryId, out var curEntry))
                                     {
-                                        longCell = curEntry.Cells.FirstOrDefault(c =>
-                                            string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
-                                            && string.Equals(c.Duration, "long", StringComparison.OrdinalIgnoreCase)
-                                            && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
-                                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                                            && c.Tiers.Count > 0);
+                                        longCell = ResolveAliasTargetCell(curEntry, longKey, maxHops: 4);
                                         if (curEntry.Aliases is not null && curEntry.Aliases.TryGetValue(sustKey, out var curAlias))
                                             prevAliasRestarts = curAlias.TotalRestarts;
                                     }
@@ -875,16 +1129,27 @@ public sealed class SidFontBuilderService
                                         };
                                     }
 
+                                    if (options.Legato)
+                                        existingEntry = EnsureCompanionPercussiveLegatoAliases(existingEntry);
+
                                     entryMap[item.EntryId] = existingEntry;
                                     sustEntryNameSnap = existingEntry.Name;
                                     sustEntryCellsCountSnap = existingEntry.Cells.Count;
                                     if (existingEntry.Cells.Count > 0)
                                         sustEntryBestLossSnap = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
 
-                                    SidFontArchive.Save(outPath, BuildSnapshot());
                                     Interlocked.Increment(ref skipped);
                                     sustEntryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                                    if (!sustEntryDone)
+                                        SidFontArchive.Save(outPath, BuildSnapshot());
                                 }
+
+                                FinalizeAndSaveEntryIfDone(
+                                    item.EntryId,
+                                    ref sustEntryNameSnap,
+                                    ref sustEntryBestLossSnap,
+                                    ref sustEntryCellsCountSnap,
+                                    sustEntryDone);
 
                                 string lossDesc = sustEvalLoss.HasValue
                                     ? string.Create(CultureInfo.InvariantCulture, $" eval={sustEvalLoss.Value:F4} d={sustDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
@@ -1023,10 +1288,18 @@ public sealed class SidFontBuilderService
                                     if (existingEntry.Cells.Count > 0)
                                         velEntryBestLossSnap = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
 
-                                    SidFontArchive.Save(outPath, BuildSnapshot());
                                     Interlocked.Increment(ref skipped);
                                     velEntryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                                    if (!velEntryDone)
+                                        SidFontArchive.Save(outPath, BuildSnapshot());
                                 }
+
+                                FinalizeAndSaveEntryIfDone(
+                                    item.EntryId,
+                                    ref velEntryNameSnap,
+                                    ref velEntryBestLossSnap,
+                                    ref velEntryCellsCountSnap,
+                                    velEntryDone);
 
                                 string velLossDesc = velEvalLoss.HasValue
                                     ? string.Create(CultureInfo.InvariantCulture, $" eval={velEvalLoss.Value:F4} d={velDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
@@ -1570,9 +1843,18 @@ public sealed class SidFontBuilderService
                             newlyComputed++;
                             entryCellsCountSnap = entry.Cells.Count;
                             entryBestLossSnap = entry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(prunedBestLoss).Min();
-                            SidFontArchive.Save(outPath, BuildSnapshot());
                             entryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                            if (!entryDone)
+                                SidFontArchive.Save(outPath, BuildSnapshot());
                         }
+
+                        string entryNameFinal = item.EntryName;
+                        FinalizeAndSaveEntryIfDone(
+                            item.EntryId,
+                            ref entryNameFinal,
+                            ref entryBestLossSnap,
+                            ref entryCellsCountSnap,
+                            entryDone);
 
                         var snap = tracker.MarkCompleted(workerId, label, prunedBestLoss);
                         EmitProgress(snap);
@@ -1584,7 +1866,7 @@ public sealed class SidFontBuilderService
                             item.SlotIndex, workerId, item.EntryId, item.CellKey,
                             doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
                         if (entryDone)
-                            OnInstrumentCompleted?.Invoke(item.EntryId, item.EntryName, entryBestLossSnap, entryCellsCountSnap, outPath);
+                            OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, outPath);
                     }
                     catch (OperationCanceledException)
                     {
@@ -1810,8 +2092,21 @@ public sealed class SidFontBuilderService
 
         EmitProgress(tracker.GetSnapshot());
 
-        if (!File.Exists(outPath))
+        if (!cancelled)
+        {
+            bool anyPostFixed = false;
+            foreach (string eid in entryMap.Keys.ToList())
+            {
+                if (FinalizeEntryAliases(eid))
+                    anyPostFixed = true;
+            }
+            if (anyPostFixed || !File.Exists(outPath))
+                SidFontArchive.Save(outPath, BuildSnapshot());
+        }
+        else if (!File.Exists(outPath))
+        {
             SidFontArchive.Save(outPath, BuildSnapshot());
+        }
 
         swTotal.Stop();
         OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,

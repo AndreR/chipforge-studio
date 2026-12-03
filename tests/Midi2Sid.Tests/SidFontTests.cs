@@ -1322,6 +1322,88 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public void PercussiveLegatoCompanionAndMultiHopAliasResolution_Work()
+    {
+        static SidFontCell MakeDummyCell(string reg, string dur, string vel, string art, float loss)
+        {
+            var g = MakeSampleGenome(0x11, 0x84, 0x0500, 0x11, 0x00, 0x00, 0x00);
+            var f = new NativeFilterSpec();
+            var layer = SidFontLayer.FromNative(in g, in f, "8580");
+            return new SidFontCell
+            {
+                Register = reg,
+                Duration = dur,
+                VelocityBand = vel,
+                Articulation = art,
+                Tiers =
+                [
+                    new SidFontTier
+                    {
+                        Kind = SidFontTierKinds.Dry1v,
+                        Voices = 1,
+                        Chips = ["8580"],
+                        Loss = loss,
+                        TableCost = layer.ComputeTableCost(),
+                        Layers = [layer],
+                    },
+                ],
+            };
+        }
+
+        SidFontCell longMidRetrig = MakeDummyCell("mid", "long", "mid", "retrigger", 0.31f);
+        SidFontCell longSoftLegato = MakeDummyCell("mid", "long", "soft", "legato", 0.34f);
+        SidFontCell sustHardLegatoReal = MakeDummyCell("mid", "sustained", "hard", "legato", 0.29f);
+
+        var entry = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Acoustic Grand Piano",
+            Category = "Piano",
+            GmProgram = 0,
+            Cells = [longMidRetrig, longSoftLegato, sustHardLegatoReal],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/sustained/mid/retrigger"] = new() { Target = "mid/long/mid/retrigger", Reason = "percussive_decay" },
+                ["mid/sustained/soft/retrigger"] = new() { Target = "mid/long/soft/retrigger", Reason = "percussive_decay" },
+                ["mid/sustained/hard/retrigger"] = new() { Target = "mid/long/hard/retrigger", Reason = "percussive_decay" },
+                ["mid/long/mid/legato"] = new() { Target = "mid/long/mid/retrigger", Reason = "legato_identical", EvalLoss = 0.31f, DeltaLoss = 0f },
+                // Cycle + 5-hop overflow test keys
+                ["low/sustained/soft/retrigger"] = new() { Target = "low/sustained/soft/legato", Reason = "velocity_invariant" },
+                ["low/sustained/soft/legato"] = new() { Target = "low/sustained/soft/retrigger", Reason = "percussive_decay" },
+            },
+        };
+
+        // 1. EnsureCompanionPercussiveLegatoAliases adds sustained/legato -> long/legato when missing, skips when real cell exists
+        SidFontEntry updated = SidFontBuilderService.EnsureCompanionPercussiveLegatoAliases(entry);
+        Assert.NotNull(updated.Aliases);
+
+        Assert.True(updated.Aliases!.TryGetValue("mid/sustained/mid/legato", out SidFontCellAlias? sustMidLeg));
+        Assert.Equal("mid/long/mid/legato", sustMidLeg!.Target);
+        Assert.Equal("percussive_decay", sustMidLeg.Reason);
+        Assert.Null(sustMidLeg.EvalLoss);
+
+        Assert.True(updated.Aliases.TryGetValue("mid/sustained/soft/legato", out SidFontCellAlias? sustSoftLeg));
+        Assert.Equal("mid/long/soft/legato", sustSoftLeg!.Target);
+        Assert.Equal("percussive_decay", sustSoftLeg.Reason);
+
+        // Real sustained/hard/legato cell exists -> companion alias MUST NOT be created
+        Assert.False(updated.Aliases.ContainsKey("mid/sustained/hard/legato"));
+
+        // Non-percussive_decay alias (velocity_invariant) does NOT generate a companion alias
+        Assert.False(updated.Aliases.ContainsKey("low/sustained/soft/legato") && updated.Aliases["low/sustained/soft/legato"].Target == "low/long/soft/legato");
+
+        // 2. Multi-hop target resolution:
+        // Direct target (0 hops)
+        Assert.Same(longSoftLegato, SidFontBuilderService.ResolveAliasTargetCell(updated, "mid/long/soft/legato"));
+        // 1 hop: sustained/soft/legato -> long/soft/legato
+        Assert.Same(longSoftLegato, SidFontBuilderService.ResolveAliasTargetCell(updated, "mid/sustained/soft/legato"));
+        // 2 hops: sustained/mid/legato -> long/mid/legato -> long/mid/retrigger
+        Assert.Same(longMidRetrig, SidFontBuilderService.ResolveAliasTargetCell(updated, "mid/sustained/mid/legato"));
+        // Cycle guard -> null (must not infinite loop)
+        Assert.Null(SidFontBuilderService.ResolveAliasTargetCell(updated, "low/sustained/soft/retrigger"));
+    }
+
+    [Fact]
     public void RenderTierStereoSequence_RendersChordAndChannelSteal()
     {
         var g = MakeSampleGenome(0x09, 0xF5, 0x0580, 0x41, 0x00, 0x41, 0x00);
