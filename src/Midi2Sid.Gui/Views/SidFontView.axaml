@@ -379,9 +379,19 @@
             <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
               <c:SidFontSpectrogramControl Grid.Row="0" Name="SpecControl" Height="270" />
 
-              <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4">
-                <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"
-                           Text="{Binding SidFont.LossBreakdownText}" TextTrimming="CharacterEllipsis" />
+              <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4"
+                      ToolTip.Tip="{l:T SidFontLossInfoTip}">
+                <DockPanel>
+                  <Border DockPanel.Dock="Right" Width="16" Height="16" CornerRadius="8" Margin="6,0,0,0"
+                          Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1"
+                          VerticalAlignment="Center" Cursor="Help"
+                          ToolTip.Tip="{l:T SidFontLossInfoTip}">
+                    <TextBlock Text="?" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Border>
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"
+                             Text="{Binding SidFont.LossBreakdownText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </DockPanel>
               </Border>
 
               <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
@@ -454,9 +464,18 @@
             <Border Grid.Row="2" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
-                           Text="{Binding SidFont.ActiveCellSummary}" />
-                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
-                           Text="{Binding SidFont.LossBreakdownText}" HorizontalAlignment="Right" />
+                           Text="{Binding SidFont.ActiveCellSummary}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            ToolTip.Tip="{l:T SidFontLossInfoTip}">
+                  <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
+                             Text="{Binding SidFont.LossBreakdownText}" VerticalAlignment="Center" />
+                  <Border Width="16" Height="16" CornerRadius="8"
+                          Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1"
+                          VerticalAlignment="Center" Cursor="Help">
+                    <TextBlock Text="?" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Border>
+                </StackPanel>
               </DockPanel>
             </Border>
 

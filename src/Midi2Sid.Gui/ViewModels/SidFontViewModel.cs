@@ -92,6 +92,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private static IBrush SelectedBorder => ResolveThemeBrush("AccentBrush", "#D97706");
     private static IBrush PrunedBrush => ResolveThemeBrush("TextMutedBrush", "#7B8494");
 
+    private static bool IsPercussionEntry(SidFontEntryItem entry) =>
+        entry.Entry.GmPercNote is not null || string.Equals(entry.Category, "Drums", StringComparison.OrdinalIgnoreCase);
+
+    private static IBrush GetLossBrush(float loss, bool isPerc) => isPerc
+        ? (loss <= 1.30f ? LossGreen : loss <= 2.20f ? LossAmber : LossRed)
+        : (loss <= 0.20f ? LossGreen : loss <= 0.45f ? LossAmber : LossRed);
+
     private static readonly (string Kind, string Name, int Voices, int Chips, bool Filter, int MaxWt, string Spec)[] AllTierSpecs =
     [
         (SidFontTierKinds.Minimal,    "Minimal",      1, 1, false, 4,   "1V · 1-SID · ≤4 WT"),
@@ -498,7 +505,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
-        RebuildSamplerMatrix(item.Entry.Cells);
+        RebuildSamplerMatrix(item.Entry.Cells, IsPercussionEntry(item));
 
         var cell = FindBestMatchingCell(item.Entry.Cells, reg, dur, vel, art);
         ActiveCell = cell;
@@ -524,7 +531,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshTierSelectionAndDetails();
     }
 
-    private void RebuildSamplerMatrix(List<SidFontCell> cells)
+    private void RebuildSamplerMatrix(List<SidFontCell> cells, bool isPerc)
     {
         SamplerMatrixCells.Clear();
         // Outer 3x3: Rows = Hard (2) -> Mid (1) -> Soft (0); Cols = Low (0) -> Mid (1) -> High (2)
@@ -568,7 +575,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     {
                         hasAnyExact = true;
                         float bestLoss = exact.Tiers.Count > 0 ? exact.Tiers.Min(t => t.Loss) : 0f;
-                        IBrush accent = bestLoss <= 0.16f ? LossGreen : bestLoss <= 0.28f ? LossAmber : LossRed;
+                        IBrush accent = GetLossBrush(bestLoss, isPerc);
                         string tip = $"{reg} / {dur} / {vel} / {art}  ·  {exact.Tiers.Count} Tiers  ·  Loss {bestLoss:F3} (Doppelklick: Anspielen)";
                         quads.Add(new SidFontQuadCell(
                             ri, vi, di, ai, true, isSel,
@@ -645,7 +652,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
             IBrush accent = !isStored
                 ? PrunedBrush
-                : loss <= 0.16f ? LossGreen : loss <= 0.28f ? LossAmber : LossRed;
+                : GetLossBrush(loss, IsPercussionEntry(entryItem));
             IBrush border = isSelected ? SelectedBorder : MutedBorder;
 
             TierCards.Add(new SidFontTierCardItem(
