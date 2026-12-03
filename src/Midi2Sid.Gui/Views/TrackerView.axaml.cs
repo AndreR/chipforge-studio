@@ -391,24 +391,8 @@ public partial class TrackerView : UserControl
     private async Task ImportSngInteractiveAsync()
     {
         if (_vm is null) return;
-        var top = TopLevel.GetTopLevel(this);
-        if (top is null) return;
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "GoatTracker .sng öffnen",
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("GoatTracker Song (.sng)") { Patterns = ["*.sng"] },
-                FilePickerFileTypes.All,
-            ],
-        });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            await _vm.Tracker.ImportSngFileAsync(path);
-            TrackerGrid.Focus();
-        }
+        await _vm.Actions.OpenSngAsync();
+        TrackerGrid.Focus();
     }
 
     private async void OnPlayFromCursorClick(object? sender, RoutedEventArgs e)

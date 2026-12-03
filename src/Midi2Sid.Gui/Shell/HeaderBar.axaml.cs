@@ -92,6 +92,7 @@ public partial class HeaderBar : UserControl
     // ── actions ──
     private async void OnOpenMidiClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenMidiAsync();
     private async void OnOpenBatchClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenBatchFolderAsync();
+    private async void OnOpenSngClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenSngAsync();
     private async void OnLoadProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.LoadProjectAsync();
     private async void OnSaveProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.SaveProjectAsync();
     private async void OnConvertClick(object? sender, RoutedEventArgs e) => await Vm.Conversion.ConvertAsync();

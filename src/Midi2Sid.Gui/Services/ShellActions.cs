@@ -100,6 +100,27 @@ public sealed class ShellActions
         }
     }
 
+    public async Task OpenSngAsync()
+    {
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["TrackerOpenSng"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "sng", Session.OutputPath),
+            FileTypeFilter =
+            [
+                new FilePickerFileType("GoatTracker2 Song (.sng)") { Patterns = ["*.sng"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        PickerFolderHelper.Remember("sng", path);
+        await _vm.Tracker.ImportSngFileAsync(path);
+        _vm.ActiveWorkspace = Workspace.Tracker;
+    }
+
     public async Task BrowseSoundFontAsync()
     {
         var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -282,6 +303,12 @@ public sealed class ShellActions
             Session.SetMidiInput(path);
             _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
         }
+        else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
+        {
+            PickerFolderHelper.Remember("sng", path);
+            _vm.Log.Append($"[Drop] GoatTracker2 Song: {Path.GetFileName(path)}");
+            _ = ImportDroppedSngAsync(path);
+        }
         else if (path.EndsWith(".m2s.json", StringComparison.OrdinalIgnoreCase))
         {
             try
@@ -293,6 +320,19 @@ public sealed class ShellActions
             {
                 _vm.Log.Append($"ERROR loading project: {ex.Message}");
             }
+        }
+    }
+
+    private async Task ImportDroppedSngAsync(string path)
+    {
+        try
+        {
+            await _vm.Tracker.ImportSngFileAsync(path);
+            _vm.ActiveWorkspace = Workspace.Tracker;
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
         }
     }
 }

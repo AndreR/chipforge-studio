@@ -54,6 +54,9 @@
               <MenuItem Header="{l:T BatchFolder}" Click="OnOpenBatchClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconFolder}" /></MenuItem.Icon>
               </MenuItem>
+              <MenuItem Header="{l:T TrackerOpenSng}" Click="OnOpenSngClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconTracker}" /></MenuItem.Icon>
+              </MenuItem>
               <Separator />
               <MenuItem Header="{l:T LoadProject}" InputGesture="Ctrl+Shift+O" Click="OnLoadProjectClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconImport}" /></MenuItem.Icon>
