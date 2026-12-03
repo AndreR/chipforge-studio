@@ -172,8 +172,13 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips832Bytes()
+    public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips12352Bytes()
     {
+        Assert.Equal(64, SidFontVisualRecord.RmsCount);
+        Assert.Equal(128, SidFontVisualRecord.ErbFrames);
+        Assert.Equal(96, SidFontVisualRecord.ErbBands);
+        Assert.Equal(12_352, SidFontVisualRecord.RecordSize);
+
         const int sr = 48000;
         int len = sr / 2; // 0.5 s
         var wav = new float[len];
@@ -192,9 +197,15 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(255, rec1.RefRmsCurve.Max());
         Assert.True(rec1.RefRmsCurve[0] > rec1.RefRmsCurve[20]); // Decaying envelope
         Assert.Equal(0, rec1.RefRmsCurve[63]); // Beyond 0.5 s -> silent tail
-        Assert.True(rec1.RefErbThumb.Max() == 255);
+        Assert.Equal(255, rec1.RefErbThumb.Max());
         Assert.All(recSilent.RefRmsCurve, b => Assert.Equal(0, b));
         Assert.All(recSilent.RefErbThumb, b => Assert.Equal(0, b));
+
+        float[] avg24 = SidFontVisuals.Compute24BandErbAverage(rec1);
+        Assert.Equal(24, avg24.Length);
+        Assert.All(avg24, v => Assert.InRange(v, 0f, 1f));
+        Assert.True(avg24.Max() > 0f);
+        Assert.All(SidFontVisuals.Compute24BandErbAverage(recSilent), v => Assert.Equal(0f, v));
 
         byte[] bin = SidFontVisuals.ToBytes([rec1, recSilent]);
         Assert.Equal(SidFontVisuals.HeaderSize + 2 * SidFontVisualRecord.RecordSize, bin.Length);
@@ -371,8 +382,8 @@ public sealed class SidFontTests : IDisposable
             },
             Visuals =
             [
-                new SidFontVisualRecord(Enumerable.Repeat((byte)11, 64).ToArray(), Enumerable.Repeat((byte)22, 768).ToArray()),
-                new SidFontVisualRecord(Enumerable.Repeat((byte)33, 64).ToArray(), Enumerable.Repeat((byte)44, 768).ToArray()),
+                new SidFontVisualRecord(Enumerable.Repeat((byte)11, SidFontVisualRecord.RmsLength).ToArray(), Enumerable.Repeat((byte)22, SidFontVisualRecord.ErbLength).ToArray()),
+                new SidFontVisualRecord(Enumerable.Repeat((byte)33, SidFontVisualRecord.RmsLength).ToArray(), Enumerable.Repeat((byte)44, SidFontVisualRecord.ErbLength).ToArray()),
             ],
         };
 
@@ -436,7 +447,7 @@ public sealed class SidFontTests : IDisposable
             },
             Visuals =
             [
-                new SidFontVisualRecord(Enumerable.Repeat((byte)77, 64).ToArray(), Enumerable.Repeat((byte)88, 768).ToArray()),
+                new SidFontVisualRecord(Enumerable.Repeat((byte)77, SidFontVisualRecord.RmsLength).ToArray(), Enumerable.Repeat((byte)88, SidFontVisualRecord.ErbLength).ToArray()),
             ],
         };
 

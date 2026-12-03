@@ -3,16 +3,18 @@ using System.Buffers.Binary;
 namespace Midi2Sid.Core.SidFont;
 
 /// <summary>
-/// Fixed-size 832-byte SF2 reference visual thumbnail record stored in <c>visuals.bin</c>:
-/// 64-point RMS envelope curve + 32x24 ERB-band spectrogram (-60..0 dB quantized to 0..255).
+/// Fixed-size 12,352-byte SF2 reference visual record stored in <c>visuals.bin</c>:
+/// 64-point RMS envelope curve + 128x96 log-frequency spectrogram (-60..0 dB quantized to 0..255).
 /// </summary>
 public sealed class SidFontVisualRecord
 {
     public const int RmsLength = 64;
-    public const int ErbTimeFrames = 32;
-    public const int ErbBands = 24;
-    public const int ErbLength = ErbTimeFrames * ErbBands; // 768
-    public const int RecordSize = RmsLength + ErbLength;  // 832
+    public const int RmsCount = RmsLength;
+    public const int ErbTimeFrames = 128;
+    public const int ErbFrames = ErbTimeFrames;
+    public const int ErbBands = 96;
+    public const int ErbLength = ErbTimeFrames * ErbBands; // 12,288
+    public const int RecordSize = RmsLength + ErbLength;  // 12,352
 
     public byte[] RefRmsCurve { get; }
     public byte[] RefErbThumb { get; }
@@ -48,15 +50,21 @@ public static class SidFontVisuals
     public static ReadOnlySpan<byte> Magic => "SDFV"u8;
     public const ushort FormatVersion = 1;
     public const int HeaderSize = 12; // 4 magic + 2 version + 2 recordSize + 4 count
+    public const int FftSize = 2048;
+    public const double MinFreqHz = 30.0;
+    public const double MaxFreqHz = 10800.0;
 
-    // Exact 24-band ERB frequency edges (Hz) matching native midi2sid_dsp loss.rs / sid_model.rs
-    private static readonly double[] ErbBandEdges =
-    [
-        30.0, 95.0, 150.0, 215.0, 290.0, 380.0,
-        485.0, 610.0, 755.0, 925.0, 1125.0, 1360.0,
-        1635.0, 1955.0, 2325.0, 2755.0, 3255.0, 3835.0,
-        4510.0, 5295.0, 6205.0, 7260.0, 8490.0, 9920.0, 10800.0,
-    ];
+    // 97 log-spaced frequency edges (96 bands, ~1 semitone per bin) from 30 Hz to 10800 Hz.
+    private static readonly double[] LogBandEdges = BuildLogBandEdges();
+
+    private static double[] BuildLogBandEdges()
+    {
+        var edges = new double[SidFontVisualRecord.ErbBands + 1];
+        double ratio = MaxFreqHz / MinFreqHz;
+        for (int i = 0; i <= SidFontVisualRecord.ErbBands; i++)
+            edges[i] = MinFreqHz * Math.Pow(ratio, (double)i / SidFontVisualRecord.ErbBands);
+        return edges;
+    }
 
     public static void WriteTo(Stream stream, IReadOnlyList<SidFontVisualRecord> records)
     {
@@ -118,7 +126,7 @@ public static class SidFontVisuals
             var rms = new byte[SidFontVisualRecord.RmsLength];
             var erb = new byte[SidFontVisualRecord.ErbLength];
             ReadExact(stream, rms, "visuals.bin RMS curve");
-            ReadExact(stream, erb, "visuals.bin ERB thumbnail");
+            ReadExact(stream, erb, "visuals.bin spectrogram");
             records.Add(new SidFontVisualRecord(rms, erb));
         }
         return records;
@@ -159,7 +167,8 @@ public static class SidFontVisuals
 
     /// <summary>
     /// Computes the 64-point RMS curve (20 ms ticks up to 1.28 s, or spanned if longer)
-    /// and 32x24 ERB spectrogram (-60..0 dB quantized to 0..255) from a mono reference WAV buffer.
+    /// and 128x96 log-frequency spectrogram (30..10800 Hz, 2048-pt Hann FFT, -60..0 dB quantized to 0..255)
+    /// from a mono reference WAV buffer.
     /// </summary>
     public static SidFontVisualRecord ComputeVisualRecord(ReadOnlySpan<float> refWav, int sampleRate)
     {
@@ -201,8 +210,8 @@ public static class SidFontVisuals
             }
         }
 
-        // 2. 32 x 24 ERB spectrogram (-60..0 dB quantized to 0..255)
-        int fftSize = NextPowerOfTwo(Math.Clamp(sampleRate / 20, 512, 4096));
+        // 2. 128 x 96 log-spaced spectrogram (-60..0 dB quantized to 0..255) using 2048-pt Hann FFT
+        const int fftSize = FftSize;
         int numBins = fftSize / 2 + 1;
         double df = (double)sampleRate / fftSize;
 
@@ -210,18 +219,9 @@ public static class SidFontVisuals
         for (int i = 0; i < fftSize; i++)
             hann[i] = 0.5 - 0.5 * Math.Cos(2.0 * Math.PI * i / (fftSize - 1));
 
-        var bandStart = new int[SidFontVisualRecord.ErbBands];
-        var bandEnd = new int[SidFontVisualRecord.ErbBands];
-        for (int b = 0; b < SidFontVisualRecord.ErbBands; b++)
-        {
-            int lo = Math.Clamp((int)Math.Floor(ErbBandEdges[b] / df), 1, numBins - 1);
-            int hi = Math.Clamp((int)Math.Ceiling(ErbBandEdges[b + 1] / df), lo, numBins - 1);
-            bandStart[b] = lo;
-            bandEnd[b] = hi;
-        }
-
         var re = new double[fftSize];
         var im = new double[fftSize];
+        var binPower = new double[numBins];
         var powerGrid = new double[SidFontVisualRecord.ErbTimeFrames * SidFontVisualRecord.ErbBands];
         double maxBandPower = 0.0;
 
@@ -241,21 +241,38 @@ public static class SidFontVisuals
 
             FftInPlace(re, im);
 
+            for (int bin = 0; bin < numBins; bin++)
+                binPower[bin] = re[bin] * re[bin] + im[bin] * im[bin];
+
             int rowOff = t * SidFontVisualRecord.ErbBands;
             for (int b = 0; b < SidFontVisualRecord.ErbBands; b++)
             {
-                int lo = bandStart[b];
-                int hi = bandEnd[b];
-                double sum = 0.0;
-                for (int bin = lo; bin <= hi; bin++)
+                double fLo = LogBandEdges[b];
+                double fHi = LogBandEdges[b + 1];
+                double bandEnergy;
+
+                if (fHi - fLo <= df)
                 {
-                    double p = re[bin] * re[bin] + im[bin] * im[bin];
-                    sum += p;
+                    double centerHz = Math.Sqrt(fLo * fHi);
+                    double binPos = centerHz / df;
+                    int b0 = Math.Clamp((int)Math.Floor(binPos), 0, numBins - 1);
+                    int b1 = Math.Clamp(b0 + 1, 0, numBins - 1);
+                    double frac = Math.Clamp(binPos - b0, 0.0, 1.0);
+                    bandEnergy = binPower[b0] * (1.0 - frac) + binPower[b1] * frac;
                 }
-                double meanPower = sum / Math.Max(1, hi - lo + 1);
-                powerGrid[rowOff + b] = meanPower;
-                if (meanPower > maxBandPower)
-                    maxBandPower = meanPower;
+                else
+                {
+                    int lo = Math.Clamp((int)Math.Ceiling(fLo / df), 1, numBins - 1);
+                    int hi = Math.Clamp((int)Math.Floor(fHi / df), lo, numBins - 1);
+                    double sum = 0.0;
+                    for (int bin = lo; bin <= hi; bin++)
+                        sum += binPower[bin];
+                    bandEnergy = sum / Math.Max(1, hi - lo + 1);
+                }
+
+                powerGrid[rowOff + b] = bandEnergy;
+                if (bandEnergy > maxBandPower)
+                    maxBandPower = bandEnergy;
             }
         }
 
@@ -282,6 +299,36 @@ public static class SidFontVisuals
         return new SidFontVisualRecord(rmsCurve, erbThumb);
     }
 
+    /// <summary>
+    /// Downsamples the 128x96 spectrogram (groups of 4 frequency bins) across all frames
+    /// into 24 normalized <c>[0..1]</c> band levels for compact EQ/bar displays.
+    /// </summary>
+    public static float[] Compute24BandErbAverage(SidFontVisualRecord rec)
+    {
+        ArgumentNullException.ThrowIfNull(rec);
+        const int outBands = 24;
+        const int binsPerGroup = SidFontVisualRecord.ErbBands / outBands; // 4
+        var result = new float[outBands];
+
+        if (rec.RefErbThumb.Length < SidFontVisualRecord.ErbLength)
+            return result;
+
+        for (int b24 = 0; b24 < outBands; b24++)
+        {
+            int binStart = b24 * binsPerGroup;
+            double sum = 0.0;
+            for (int t = 0; t < SidFontVisualRecord.ErbTimeFrames; t++)
+            {
+                int rowOff = t * SidFontVisualRecord.ErbBands + binStart;
+                for (int k = 0; k < binsPerGroup; k++)
+                    sum += rec.RefErbThumb[rowOff + k];
+            }
+            result[b24] = (float)(sum / (SidFontVisualRecord.ErbTimeFrames * binsPerGroup * 255.0));
+        }
+
+        return result;
+    }
+
     private static void ReadExact(Stream stream, Span<byte> dest, string context)
     {
         int total = 0;
@@ -292,14 +339,6 @@ public static class SidFontVisuals
                 throw new EndOfStreamException($"Unexpected end of stream while reading {context}.");
             total += n;
         }
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        int p = 1;
-        while (p < v)
-            p <<= 1;
-        return p;
     }
 
     private static void FftInPlace(double[] re, double[] im)
