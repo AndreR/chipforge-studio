@@ -62,8 +62,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         Sf2Path = ResolveInitialSf2Path();
         OutputPath = ResolveInitialOutputPath();
 
-        for (int i = 0; i < 4; i++)
-            ActiveWorkers.Add(new ForgeWorkerVm(i));
+        SyncWorkerRows(Workers);
 
         _preview.PropertyChanged += OnPreviewPropertyChanged;
 
@@ -135,6 +134,16 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
 
     partial void OnIsImproveModeChanged(bool value) => OnPropertyChanged(nameof(IsBuildMode));
+    partial void OnWorkersChanged(int value) => SyncWorkerRows(value);
+
+    private void SyncWorkerRows(int count)
+    {
+        int target = Math.Clamp(count, 1, 4);
+        while (ActiveWorkers.Count < target)
+            ActiveWorkers.Add(new ForgeWorkerVm(ActiveWorkers.Count));
+        while (ActiveWorkers.Count > target)
+            ActiveWorkers.RemoveAt(ActiveWorkers.Count - 1);
+    }
 
     partial void OnIsRunningChanged(bool value)
     {
