@@ -27,9 +27,58 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     [ObservableProperty] private int _stageIndex = -1;
     [ObservableProperty] private double _stageFill;
     [ObservableProperty] private string _lossText = "—";
+    [ObservableProperty] private string _lossTooltip = "";
+    [ObservableProperty] private bool _hasImprovedLive;
+
+    public float? BaselineLoss { get; set; }
+    public float? BestRunLoss { get; set; }
 
     public double RowOpacity => IsActive ? 1.0 : 0.42;
     partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
+
+    public void UpdateLiveLoss(float? candidateLoss)
+    {
+        if (candidateLoss is { } c && float.IsFinite(c))
+        {
+            if (BestRunLoss is not { } cur || c < cur)
+                BestRunLoss = c;
+        }
+
+        if (BaselineLoss is { } b && BestRunLoss is { } best)
+        {
+            float delta = best - b;
+            if (delta < -0.0005f)
+            {
+                HasImprovedLive = true;
+                LossText = $"▲ {best:F3} ({delta:+0.00;-0.00})";
+                LossTooltip = $"Neuer Bestwert gefunden! Vorher {b:F3} → jetzt {best:F3} ({delta:+0.000;-0.000})";
+            }
+            else
+            {
+                HasImprovedLive = false;
+                LossText = $"{best:F3} / {b:F3}";
+                LossTooltip = $"Bester Wert in diesem Lauf: {best:F3} · Ziel zum Unterbieten: < {b:F3}";
+            }
+        }
+        else if (BestRunLoss is { } bestOnly)
+        {
+            HasImprovedLive = false;
+            LossText = $"{bestOnly:F3}";
+            LossTooltip = $"Bester Wert bisher: {bestOnly:F3}";
+        }
+        else if (BaselineLoss is { } baseOnly)
+        {
+            HasImprovedLive = false;
+            LossText = $"Ziel < {baseOnly:F3}";
+            LossTooltip = $"Vorheriger Bestwert: {baseOnly:F3}";
+        }
+        else
+        {
+            HasImprovedLive = false;
+            LossText = "—";
+            LossTooltip = "";
+        }
+    }
 
     public int CurrentPass { get; set; } = 1;
     public int TotalPasses { get; set; } = 1;
@@ -465,8 +514,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => HandlePlanReady(slots));
         builder.OnCellStarted += (slotIdx, workerId, entryId, cellKey) =>
             Dispatcher.UIThread.Post(() => HandleCellStarted(slotIdx, workerId, entryId, cellKey));
-        builder.OnWorkerPassChanged += (workerId, pass, total) =>
-            Dispatcher.UIThread.Post(() => HandleWorkerPassChanged(workerId, pass, total));
+        builder.OnWorkerPassChanged += (workerId, pass, total, bestSoFar) =>
+            Dispatcher.UIThread.Post(() => HandleWorkerPassChanged(workerId, pass, total, bestSoFar));
         builder.OnCellCompleted += (slotIdx, workerId, entryId, cellKey, state, bestLoss, aliasReason, wasImproved, totalRestarts) =>
             Dispatcher.UIThread.Post(() => HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts));
         builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
@@ -589,19 +638,21 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.IsActive = true;
                 w.CurrentPass = 1;
                 w.TotalPasses = 1;
+                w.BaselineLoss = t.BestLoss;
+                w.BestRunLoss = null;
                 w.CellLabel = t.IsDrum ? t.EntryName : $"{t.EntryName} · {cellKey}";
                 w.StageText = "Starte…";
                 w.SubPercent = 0;
                 w.StageIndex = 0;
                 w.StageFill = 0.04;
-                w.LossText = t.BestLoss is { } bl ? $"{bl:F3}" : "—";
+                w.UpdateLiveLoss(null);
             }
             TilesUpdated?.Invoke();
             UpdateStatusBarText();
         }
     }
 
-    private void HandleWorkerPassChanged(int workerId, int pass, int totalPasses)
+    private void HandleWorkerPassChanged(int workerId, int pass, int totalPasses, float? bestSoFar)
     {
         if (workerId < 0 || workerId >= ActiveWorkers.Count) return;
         var w = ActiveWorkers[workerId];
@@ -611,6 +662,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         w.StageIndex = 0;
         w.StageFill = 0.04;
         w.StageText = w.TotalPasses > 1 ? $"R{w.CurrentPass}/{w.TotalPasses} · Sweep" : "Starte…";
+        w.UpdateLiveLoss(bestSoFar);
         RecomputeEffectiveProgress();
     }
 
@@ -670,7 +722,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     w.StageFill = Math.Max(w.StageFill, segFill);
                 }
                 if (sp.BestLoss is { } bl)
-                    w.LossText = $"{bl:F3}";
+                    w.UpdateLiveLoss(bl);
             }
         }
         RecomputeEffectiveProgress();

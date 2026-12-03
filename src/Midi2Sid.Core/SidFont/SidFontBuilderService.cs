@@ -110,7 +110,7 @@ public sealed class SidFontBuilderService
 
     public event Action<IReadOnlyList<SidFontClusterSlot>>? OnPlanReady;
     public event Action<int, int, string, string>? OnCellStarted;
-    public event Action<int, int, int>? OnWorkerPassChanged;
+    public event Action<int, int, int, float?>? OnWorkerPassChanged;
     public event Action<int, int, string, string, SidFontClusterState, float?, string?, bool, int>? OnCellCompleted;
     public event Action<string, string, float, int, string>? OnInstrumentCompleted;
     public event Action<SidFontProgressSnapshot>? OnProgress;
@@ -1968,7 +1968,9 @@ public sealed class SidFontBuilderService
                             {
                                 _pauseGate.Wait(ct);
                                 ct.ThrowIfCancellationRequested();
-                                OnWorkerPassChanged?.Invoke(workerId, pass + 1, drumPasses);
+                                OnWorkerPassChanged?.Invoke(
+                                    workerId, pass + 1, drumPasses,
+                                    float.IsFinite(currentBestDrumLoss) ? currentBestDrumLoss : null);
 
                                 ulong passSeed = SidFontSeedHelper.ComputeSeedForRestartPass(item.BaseSeed, prevRestarts + pass);
 
