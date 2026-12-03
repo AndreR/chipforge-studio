@@ -3833,6 +3833,377 @@ fn polish_filtered_pair(
     (best_l, best_g, best_f)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffPhase {
+    Attack,
+    Sustain,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DiffSpecCompass {
+    hf_bias_db: f32,
+    lf_bias_db: f32,
+    early_bias_db: f32,
+    late_bias_db: f32,
+    blue_island_hz: f64,
+    blue_island_cutoff: u8,
+    blue_island_phase: DiffPhase,
+    missing_harmonic_idx: usize,
+}
+
+fn compute_tonal_diff_compass(
+    ref_feats: &[AudioFeatures],
+    cand_feats: &[AudioFeatures],
+    is_6581: bool,
+) -> DiffSpecCompass {
+    let n = ref_feats.len().min(cand_feats.len());
+    if n == 0 {
+        return DiffSpecCompass {
+            hf_bias_db: 0.0,
+            lf_bias_db: 0.0,
+            early_bias_db: 0.0,
+            late_bias_db: 0.0,
+            blue_island_hz: 1500.0,
+            blue_island_cutoff: hz_to_gt2_cutoff_byte(1500.0, is_6581),
+            blue_island_phase: DiffPhase::Sustain,
+            missing_harmonic_idx: 1,
+        };
+    }
+
+    let inv_n = 1.0f32 / (n as f32);
+    let mut hf_sum = 0.0f32;
+    let mut lf_sum = 0.0f32;
+    let mut early_sum = 0.0f32;
+    let mut late_sum = 0.0f32;
+    let mut att_def = [0.0f32; 24];
+    let mut sust_def = [0.0f32; 24];
+    let mut rel_def = [0.0f32; 24];
+    let mut harm_def = [0.0f32; 8];
+
+    for (rf, cf) in ref_feats.iter().zip(cand_feats.iter()) {
+        for b in 13..24 {
+            hf_sum += (cf.sust_erb[b] - rf.sust_erb[b]) * 60.0;
+        }
+        for b in 0..4 {
+            lf_sum += (cf.sust_erb[b] - rf.sust_erb[b]) * 60.0;
+        }
+        for b in 0..24 {
+            let ew = crate::loss::ERB_CONSTS.error_weights[b];
+            early_sum += (cf.att_erb[b] - rf.att_erb[b]) * 60.0 * ew;
+            let c_late = 0.5 * (cf.sust_erb_late[b] + cf.rel_erb[b]);
+            let r_late = 0.5 * (rf.sust_erb_late[b] + rf.rel_erb[b]);
+            late_sum += (c_late - r_late) * 60.0 * ew;
+
+            att_def[b] += (rf.att_erb[b] - cf.att_erb[b]) * 60.0 * inv_n;
+            let r_sust = 0.5 * (rf.sust_erb_early[b] + rf.sust_erb_late[b]);
+            let c_sust = 0.5 * (cf.sust_erb_early[b] + cf.sust_erb_late[b]);
+            sust_def[b] += (r_sust - c_sust) * 60.0 * inv_n;
+            rel_def[b] += (rf.rel_erb[b] - cf.rel_erb[b]) * 60.0 * inv_n;
+        }
+        for h in 1..8 {
+            let r_h = 0.5 * (rf.sust_harm_early[h] + rf.sust_harm_late[h]);
+            let c_h = 0.5 * (cf.sust_harm_early[h] + cf.sust_harm_late[h]);
+            harm_def[h] += (r_h - c_h) * inv_n;
+        }
+    }
+
+    let hf_bias_db = hf_sum / ((n * 11) as f32);
+    let lf_bias_db = lf_sum / ((n * 4) as f32);
+    let early_bias_db = early_sum * inv_n;
+    let late_bias_db = late_sum * inv_n;
+
+    let mut blue_band = 10usize;
+    let mut best_score = f32::NEG_INFINITY;
+    for b in 0..24 {
+        let ew = crate::loss::ERB_CONSTS.error_weights[b];
+        let peak_def = att_def[b].max(sust_def[b]).max(0.75 * rel_def[b]);
+        let score = peak_def * ew;
+        if score > best_score {
+            best_score = score;
+            blue_band = b;
+        }
+    }
+
+    let blue_phase = if att_def[blue_band] > sust_def[blue_band] + 1.5
+        && att_def[blue_band] >= rel_def[blue_band]
+    {
+        DiffPhase::Attack
+    } else if rel_def[blue_band] > sust_def[blue_band] + 2.0
+        && rel_def[blue_band] > att_def[blue_band]
+    {
+        DiffPhase::Release
+    } else {
+        DiffPhase::Sustain
+    };
+
+    let blue_hz = 0.5
+        * (crate::sid_model::ERB_BAND_EDGES[blue_band]
+            + crate::sid_model::ERB_BAND_EDGES[blue_band + 1]);
+    let blue_cut = hz_to_gt2_cutoff_byte(blue_hz, is_6581);
+
+    let mut missing_h = 1usize;
+    let mut best_h_def = f32::NEG_INFINITY;
+    for h in 1..8 {
+        if harm_def[h] > best_h_def {
+            best_h_def = harm_def[h];
+            missing_h = h;
+        }
+    }
+
+    DiffSpecCompass {
+        hf_bias_db,
+        lf_bias_db,
+        early_bias_db,
+        late_bias_db,
+        blue_island_hz: blue_hz,
+        blue_island_cutoff: blue_cut,
+        blue_island_phase: blue_phase,
+        missing_harmonic_idx: missing_h,
+    }
+}
+
+#[inline]
+fn harmonic_idx_to_wt_note(h: usize) -> u8 {
+    match h {
+        1 => 0x0C, // +12 (H2)
+        2 => 0x13, // +19 (H3)
+        3 => 0x18, // +24 (H4)
+        4 => 0x1C, // +28 (H5)
+        5 => 0x1F, // +31 (H6)
+        _ => 0x0C,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compass_guided_polish_1v(
+    init_g: SidGenome,
+    init_f: FilterSpec,
+    init_l: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, SidGenome, FilterSpec) {
+    if samples.is_empty() || ref_feats.len() != samples.len() {
+        return (init_l, init_g, init_f);
+    }
+    let aa_decim = opts.enable_aa_decimation != 0;
+    let use_par = should_use_rayon(opts.max_inner_threads);
+    let ms = multispeed.max(0);
+    let mut best_g = init_g;
+    let mut best_f = init_f;
+    let mut best_l = init_l;
+
+    let render_1v_feats = |g: &SidGenome, f: &FilterSpec| -> Vec<AudioFeatures> {
+        let f_opt = active_filter_opt(f);
+        samples
+            .iter()
+            .map(|s| {
+                let (wav, ep) = renderer.synthesize_genome_ex(
+                    g,
+                    s.midi_pitch,
+                    s.gate_sec as f64,
+                    s.velocity_dyn as f64,
+                    1,
+                    f_opt,
+                    true,
+                    aa_decim,
+                );
+                compute_audio_features(
+                    &wav,
+                    renderer.sr,
+                    s.midi_pitch,
+                    Some(s.gate_sec as f64),
+                    ep,
+                )
+            })
+            .collect()
+    };
+
+    for _round in 0..2 {
+        let cand_feats = render_1v_feats(&best_g, &best_f);
+        let compass = compute_tonal_diff_compass(ref_feats, &cand_feats, renderer.is_6581);
+        let mut cands: Vec<(SidGenome, FilterSpec)> = Vec::with_capacity(28);
+
+        if compass.hf_bias_db > 3.0 {
+            if best_f.filt_enabled != 0 {
+                for &dc in &[-6i32, -12, -20] {
+                    for &dr in &[0i32, 2, 4] {
+                        let mut f = best_f;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
+                        f.filt_res = ((f.filt_res as i32) + dr).clamp(0, 15) as u8;
+                        if (f.filt_mode & 0x10) == 0 {
+                            f.filt_mode = 0x90;
+                        }
+                        cands.push((best_g, f));
+                    }
+                }
+            } else {
+                for &cut in &[0x20u8, 0x38, 0x58] {
+                    for &res in &[2u8, 5] {
+                        cands.push((best_g, make_cross_filter(0x90, cut, res)));
+                    }
+                }
+            }
+        } else if compass.hf_bias_db < -3.0 {
+            if best_f.filt_enabled != 0 {
+                for &dc in &[6i32, 12, 20] {
+                    let mut f = best_f;
+                    f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
+                    cands.push((best_g, f));
+                }
+                let mut f_dry = best_f;
+                f_dry.filt_enabled = 0;
+                cands.push((best_g, f_dry));
+            }
+            if best_g.wt_len == 1 {
+                for &w in &[0x21u8, 0x41, 0x61] {
+                    if w != best_g.wt_wave[0] {
+                        let mut g = best_g;
+                        g.wt_wave[0] = w;
+                        sanitize_pulsetable(&mut g);
+                        enforce_nohr_noise_invariant(&mut g, ms);
+                        clamp_cmd_setsr_invariant(&mut g);
+                        cands.push((g, best_f));
+                    }
+                }
+            }
+        }
+
+        if compass.lf_bias_db > 3.5 {
+            for &mode in &[0xA0u8, 0xE0] {
+                for &cut in &[compass.blue_island_cutoff, 0x38, 0x58] {
+                    for &res in &[3u8, 7] {
+                        cands.push((best_g, make_cross_filter(mode, cut, res)));
+                    }
+                }
+            }
+        }
+
+        if compass.early_bias_db < -3.0 {
+            let base_cut = if best_f.filt_enabled != 0 {
+                best_f.filt_cutoff
+            } else {
+                0x28
+            };
+            let base_mode = if best_f.filt_enabled != 0 {
+                best_f.filt_mode
+            } else {
+                0x90
+            };
+            for &delta in &[48i32, 76] {
+                for &step in &[-6i8, -10] {
+                    let mut f = best_f;
+                    f.filt_enabled = 1;
+                    f.filt_mode = base_mode;
+                    f.filt_cutoff = base_cut;
+                    f.filt_voice_mask = 0x07;
+                    f.filt_env_start = ((base_cut as i32) + delta).clamp(0x60, 0xF0) as u8;
+                    f.filt_env_ticks = 12;
+                    f.filt_env_step = step;
+                    cands.push((best_g, f));
+                }
+            }
+            let base_a = ((best_g.ad >> 4) & 0x0F) as i32;
+            if base_a > 0 {
+                let mut g = best_g;
+                g.ad = (((base_a - 1).clamp(0, 11) as u8) << 4) | (g.ad & 0x0F);
+                enforce_nohr_noise_invariant(&mut g, ms);
+                clamp_cmd_setsr_invariant(&mut g);
+                cands.push((g, best_f));
+            }
+        } else if compass.early_bias_db > 3.0 {
+            let base_a = ((best_g.ad >> 4) & 0x0F) as i32;
+            for &da in &[1i32, 2] {
+                let mut g = best_g;
+                g.ad = (((base_a + da).clamp(0, 11) as u8) << 4) | (g.ad & 0x0F);
+                enforce_nohr_noise_invariant(&mut g, ms);
+                clamp_cmd_setsr_invariant(&mut g);
+                cands.push((g, best_f));
+            }
+            let base_mode = if best_f.filt_enabled != 0 {
+                best_f.filt_mode
+            } else {
+                0x90
+            };
+            for &step in &[4i8, 7] {
+                let mut f = best_f;
+                f.filt_enabled = 1;
+                f.filt_mode = base_mode;
+                f.filt_voice_mask = 0x07;
+                f.filt_env_start = 0x1C;
+                f.filt_env_ticks = 16;
+                f.filt_env_step = step;
+                f.filt_cutoff = (0x1Ci32 + 16 * (step as i32)).clamp(0x28, 0xD8) as u8;
+                cands.push((best_g, f));
+            }
+        }
+
+        if compass.late_bias_db.abs() > 3.0 {
+            let base_d = (best_g.ad & 0x0F) as i32;
+            let base_s = ((best_g.sr >> 4) & 0x0F) as i32;
+            let base_r = (best_g.sr & 0x0F) as i32;
+            let s_deltas: &[i32] = if compass.late_bias_db < -3.0 {
+                &[2, 4]
+            } else {
+                &[-2, -4]
+            };
+            for &ds in s_deltas {
+                let mut g = best_g;
+                g.sr = (((base_s + ds).clamp(0, 15) as u8) << 4) | (base_r as u8);
+                enforce_nohr_noise_invariant(&mut g, ms);
+                clamp_cmd_setsr_invariant(&mut g);
+                cands.push((g, best_f));
+            }
+            let r_delta = if compass.late_bias_db < -3.0 { 3i32 } else { -2 };
+            let mut g_r = best_g;
+            g_r.sr = (best_g.sr & 0xF0) | ((base_r + r_delta).clamp(0, 15) as u8);
+            g_r.ad = (best_g.ad & 0xF0) | ((base_d + r_delta.clamp(-2, 2)).clamp(0, 15) as u8);
+            enforce_nohr_noise_invariant(&mut g_r, ms);
+            clamp_cmd_setsr_invariant(&mut g_r);
+            cands.push((g_r, best_f));
+        }
+
+        if cands.is_empty() {
+            break;
+        }
+        let eval_pair = |(cg, cf): &(SidGenome, FilterSpec)| -> f32 {
+            eval_single_genome_ex(
+                cg,
+                samples,
+                ref_feats,
+                active_filter_opt(cf),
+                1,
+                brightness,
+                renderer,
+                aa_decim,
+            )
+        };
+        let losses: Vec<f32> = if use_par {
+            cands.par_iter().map(eval_pair).collect()
+        } else {
+            cands.iter().map(eval_pair).collect()
+        };
+        let mut improved = false;
+        for (fl, (cg, cf)) in losses.into_iter().zip(cands.into_iter()) {
+            if fl < best_l {
+                best_l = fl;
+                best_g = cg;
+                best_f = cf;
+                improved = true;
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    (best_l, best_g, best_f)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refine_instrument_variants_ex(
     dry_winner: &SidGenome,
@@ -3919,6 +4290,14 @@ pub fn refine_instrument_variants_ex(
         best_fl = pl;
         best_fg = pg;
         best_ff = pf;
+    }
+    let (cl, cg, cf) = compass_guided_polish_1v(
+        best_fg, best_ff, best_fl, samples, ref_feats, multispeed, brightness, renderer, opts,
+    );
+    if cl < best_fl {
+        best_fl = cl;
+        best_fg = cg;
+        best_ff = cf;
     }
     if best_ff.filt_enabled != 0 && best_fl <= dry_1v_loss - 0.015 {
         res.has_filtered_1v = 1;
@@ -5989,9 +6368,9 @@ fn screen_and_polish_cross_sid_layer(
     };
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    // Diversity selection across complementary roles (Role A1 S=0, Role B overtone/formant, Role C detuned, Role A2 breath)
-    let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(5);
-    let mut seen_roles = [false; 4];
+    // Diversity selection across complementary roles (Role A1 S=0, Role B overtone/formant, Role C detuned, Role A2 breath, Role D blue-island)
+    let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(6);
+    let mut seen_roles = [false; 5];
     let mut seen_keys: Vec<(GenomeCacheKey, i32, u8)> = Vec::new();
     if let Some(&(l0, gi0, f0, v0)) = ranked.first() {
         let grp0 = &library[gi0];
@@ -6001,13 +6380,13 @@ fn screen_and_polish_cross_sid_layer(
             grp0.role,
         );
         top_seeds.push((l0, grp0.genome, f0, grp0.detune_cents, v0));
-        seen_roles[(grp0.role as usize).min(3)] = true;
+        seen_roles[(grp0.role as usize).min(4)] = true;
         seen_keys.push(k0);
 
         // Include best seed from each remaining complementary role
         for &(l, gi, f, v) in ranked.iter().skip(1) {
             let grp = &library[gi];
-            let r_idx = (grp.role as usize).min(3);
+            let r_idx = (grp.role as usize).min(4);
             if !seen_roles[r_idx] {
                 seen_roles[r_idx] = true;
                 let k = (
@@ -7112,6 +7491,136 @@ fn cross_sid_seed_hash(base_g1: &SidGenome, samples: &[NoteSample], tag: u64) ->
     h
 }
 
+fn render_mix_feats<const K: usize>(
+    layers: &[CrossSidLayerSpec; K],
+    samples: &[NoteSample],
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> Vec<AudioFeatures> {
+    samples
+        .iter()
+        .map(|s| {
+            let mut layer_refs: Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)> =
+                Vec::with_capacity(K);
+            for l in layers {
+                layer_refs.push((&l.genome, active_filter_opt(&l.filter), l.detune_cents, l.vol));
+            }
+            let (wav, ep) = render_cross_sid_mix(&layer_refs, s, renderer, aa_decim);
+            compute_audio_features(
+                &wav,
+                renderer.sr,
+                s.midi_pitch,
+                Some(s.gate_sec as f64),
+                ep,
+            )
+        })
+        .collect()
+}
+
+fn build_blue_island_layer_seeds(
+    compass: &DiffSpecCompass,
+    base_g1: &SidGenome,
+    multispeed: i32,
+) -> Vec<CrossSidCandGroup> {
+    let ms = multispeed.max(0);
+    let base_pt = if base_g1.pt_init != 0 {
+        base_g1.pt_init
+    } else {
+        0x0580
+    };
+    let target_cut = compass.blue_island_cutoff.clamp(0x14, 0xE8);
+    let harm_note = harmonic_idx_to_wt_note(compass.missing_harmonic_idx);
+
+    let mut blue_filters = Vec::with_capacity(18);
+    for &dc in &[-10i32, 0, 10] {
+        let c = ((target_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
+        for &res in &[4u8, 8, 12] {
+            blue_filters.push(make_cross_filter(0xA0, c, res));
+            blue_filters.push(make_cross_filter(0xB0, c, res));
+        }
+    }
+
+    let adsrs: Vec<(u8, u8)> = match compass.blue_island_phase {
+        DiffPhase::Attack => vec![(0x02, 0x02), (0x04, 0x05)],
+        DiffPhase::Release => {
+            let r_long = (base_g1.sr & 0x0F).max(8);
+            vec![(base_g1.ad, (base_g1.sr & 0xF0) | r_long), (0x39, 0xA9)]
+        }
+        DiffPhase::Sustain => {
+            if (base_g1.ad, base_g1.sr) == (0x39, 0xA8) {
+                vec![(0x39, 0xA8)]
+            } else {
+                vec![(base_g1.ad, base_g1.sr), (0x39, 0xA8)]
+            }
+        }
+    };
+
+    let mut note_opts = vec![harm_note];
+    if !note_opts.contains(&0x00) {
+        note_opts.push(0x00);
+    }
+    if !note_opts.contains(&0x0C) {
+        note_opts.push(0x0C);
+    }
+
+    let mut out = Vec::with_capacity(32);
+    for &(ad, sr) in &adsrs {
+        for &w in &[0x11u8, 0x21, 0x41, 0x61] {
+            for &wt_n in &note_opts {
+                out.push(CrossSidCandGroup {
+                    genome: make_clean_cross_genome(
+                        ad,
+                        sr,
+                        base_g1.gatetimer,
+                        base_pt,
+                        w,
+                        wt_n,
+                        ms,
+                    ),
+                    detune_cents: if wt_n == 0x00 { 5.0 } else { 0.0 },
+                    role: 4,
+                    filters: blue_filters.clone(),
+                    cand_vols: &[2, 4, 7, 11, 15],
+                });
+            }
+        }
+    }
+
+    if compass.blue_island_hz > 2500.0 {
+        let mut noise_filters = Vec::with_capacity(8);
+        for &c in &[target_cut, ((target_cut as i32) + 12).clamp(0x14, 0xE8) as u8] {
+            for &res in &[2u8, 6, 10] {
+                noise_filters.push(make_cross_filter(0xA0, c, res));
+            }
+        }
+        noise_filters.push(make_cross_filter(0xC0, target_cut, 3));
+        let (nad, nsr) = if compass.blue_island_phase == DiffPhase::Attack {
+            (0x02, 0x03)
+        } else {
+            (0x18, 0xB8)
+        };
+        for &wt_n in &[0x00u8, 0x80 | 48, 0x80 | 68] {
+            out.push(CrossSidCandGroup {
+                genome: make_clean_cross_genome(
+                    nad,
+                    nsr,
+                    base_g1.gatetimer,
+                    base_pt,
+                    0x81,
+                    wt_n,
+                    ms,
+                ),
+                detune_cents: 0.0,
+                role: 4,
+                filters: noise_filters.clone(),
+                cand_vols: &[2, 3, 5, 8],
+            });
+        }
+    }
+
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refine_cross_sid_variants_ex(
     base_g1: &SidGenome,
@@ -7161,10 +7670,27 @@ pub fn refine_cross_sid_variants_ex(
     let (fixed_1_base, peaks_1_base, gain_1_base) = scale_layer_wavs(&y1_base, &ep1_base, 15);
     let library = build_cross_sid_candidate_library(base_g1, multispeed);
 
+    // Compass-guided Blue-Island seeds targeting 1-SID's biggest spectral deficit
+    let feats_1v = render_mix_feats(
+        &[CrossSidLayerSpec {
+            genome: *base_g1,
+            filter: *base_f1,
+            detune_cents: 0.0,
+            vol: 15,
+        }],
+        samples,
+        renderer,
+        aa_decim,
+    );
+    let compass_1v = compute_tonal_diff_compass(ref_feats, &feats_1v, renderer.is_6581);
+    let blue_2v_seeds = build_blue_island_layer_seeds(&compass_1v, base_g1, multispeed);
+    let mut lib_2v = library.clone();
+    lib_2v.extend(blue_2v_seeds.iter().cloned());
+
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) ---
     let (_loss_a, g2_2v_a, f2_2v_a, d2_2v_a, v2_2v_a) =
         screen_and_polish_cross_sid_layer(
-            &library,
+            &lib_2v,
             &fixed_1_base,
             &peaks_1_base,
             gain_1_base,
@@ -7366,7 +7892,13 @@ pub fn refine_cross_sid_variants_ex(
         res.cross_2v_layer_vol = [v1_2v, v2_2v];
     }
 
-    // --- Stage C: Multi-Seed Layer 3 Screening + Joint 3-Chip SA ---
+    // --- Stage C: Multi-Seed Layer 3 Screening + Compass Blue-Island Targeting + Joint 3-Chip SA ---
+    let feats_2v_post = render_mix_feats(&final_2v, samples, renderer, aa_decim);
+    let compass_2v = compute_tonal_diff_compass(ref_feats, &feats_2v_post, renderer.is_6581);
+    let blue_3v_seeds = build_blue_island_layer_seeds(&compass_2v, &g1_2v, multispeed);
+    let mut lib_3v = library.clone();
+    lib_3v.extend(blue_3v_seeds.iter().cloned());
+
     let build_greedy_3v_seed = |base_2v: [CrossSidLayerSpec; 2]| -> (f32, [CrossSidLayerSpec; 3]) {
         let [l1_2, l2_2] = base_2v;
         let (y1_2, ep1_2) =
@@ -7378,7 +7910,7 @@ pub fn refine_cross_sid_variants_ex(
 
         let (_loss_c, g3_3v_g, f3_3v_g, d3_3v_g, v3_3v_g) =
             screen_and_polish_cross_sid_layer(
-                &library,
+                &lib_3v,
                 &fixed_12_init,
                 &peaks_12_init,
                 gain_12_init,
@@ -7539,6 +8071,23 @@ pub fn refine_cross_sid_variants_ex(
         aa_decim,
     );
     stage_c_seeds.push((spec_3v, cross_sid_seed_hash(base_g1, samples, 0x3B02)));
+    if let Some(blue_grp) = blue_3v_seeds.first() {
+        let blue_f = blue_grp
+            .filters
+            .first()
+            .copied()
+            .unwrap_or_else(|| make_cross_filter(0xA0, compass_2v.blue_island_cutoff, 6));
+        let blue_spec = CrossSidLayerSpec {
+            genome: blue_grp.genome,
+            filter: blue_f,
+            detune_cents: blue_grp.detune_cents,
+            vol: 6,
+        };
+        stage_c_seeds.push((
+            [final_2v[0], final_2v[1], blue_spec],
+            cross_sid_seed_hash(base_g1, samples, 0x3D04),
+        ));
+    }
 
     // --- Cross-SID v3: Joint 3-Chip SA across all Stage-C seeds ---
     let sa3_results: Vec<(f32, [CrossSidLayerSpec; 3])> = if use_par {
@@ -7925,5 +8474,61 @@ mod tests {
             check_pair.2,
             cpu_check
         );
+    }
+
+    #[test]
+    fn test_diff_spec_compass_and_blue_island_targeting() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_dark = SidGenome::default();
+        g_dark.ad = 0x09;
+        g_dark.sr = 0xB8;
+        set_wt_rows(&mut g_dark, &[(0x41, 0x00)]);
+        let f_dark = make_cross_filter(0x90, 0x16, 2);
+
+        let mut g_bright = SidGenome::default();
+        g_bright.ad = 0x09;
+        g_bright.sr = 0xB8;
+        set_wt_rows(&mut g_bright, &[(0x21, 0x13)]);
+        let f_bright = make_cross_filter(0xA0, 0x70, 6);
+
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.35,
+            velocity_dyn: 0.8,
+        };
+        let (ref_wav, _) = render_cross_sid_mix(
+            &[(&g_dark, Some(&f_dark), 0.0, 15), (&g_bright, Some(&f_bright), 0.0, 12)],
+            &sample,
+            &renderer,
+            false,
+        );
+        let (cand_wav, _) = render_cross_sid_mix(
+            &[(&g_dark, Some(&f_dark), 0.0, 15)],
+            &sample,
+            &renderer,
+            false,
+        );
+        let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(0.35), 1.0);
+        let cand_feat = compute_audio_features(&cand_wav, sr, 60, Some(0.35), 1.0);
+
+        let compass = compute_tonal_diff_compass(&[ref_feat], &[cand_feat], false);
+        assert!(
+            compass.hf_bias_db < -3.0,
+            "Expected negative HF bias when missing +19 BP overtone, got {}",
+            compass.hf_bias_db
+        );
+        assert!(
+            compass.blue_island_hz >= 1000.0,
+            "Expected blue_island_hz >= 1000 Hz, got {}",
+            compass.blue_island_hz
+        );
+        let seeds = build_blue_island_layer_seeds(&compass, &g_dark, 1);
+        assert!(!seeds.is_empty(), "Blue-Island seeds must be non-empty");
+        for grp in &seeds {
+            assert!(!has_ringmod_or_sync(&grp.genome));
+            assert_eq!(grp.role, 4);
+        }
     }
 }
