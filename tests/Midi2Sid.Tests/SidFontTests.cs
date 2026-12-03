@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using Midi2Sid.Core;
 using Midi2Sid.Core.SidFont;
 
@@ -678,6 +679,89 @@ public sealed class SidFontTests : IDisposable
             Assert.DoesNotContain("Perc ", name);
         }
         Assert.Equal(47, SidFontGmCatalog.MaxPercNote - SidFontGmCatalog.MinPercNote + 1);
+    }
+
+    [Fact]
+    public void ProgressTracker_ThreadSafetyEtaRateAndJsonRoundtrip_Works()
+    {
+        var sinkSnapshots = new List<SidFontProgressSnapshot>();
+        var sinkLock = new Lock();
+        var sink = new SynchronousProgress(snap =>
+        {
+            lock (sinkLock)
+                sinkSnapshots.Add(snap);
+        });
+
+        var tracker = new SidFontProgressTracker(totalItems: 20, workerCount: 4, sink: sink);
+        tracker.MarkSkipped(4);
+
+        var initialSnap = tracker.GetSnapshot();
+        Assert.Equal(0, initialSnap.CompletedItems);
+        Assert.Equal(4, initialSnap.SkippedItems);
+        Assert.Equal(20, initialSnap.TotalItems);
+        Assert.Null(initialSnap.EtaSec); // No completed items yet -> ETA unknown
+        Assert.Empty(initialSnap.ActiveWorkers);
+
+        // Simulate 4 concurrent workers updating stages and completing 8 items
+        Parallel.For(0, 4, workerId =>
+        {
+            for (int k = 0; k < 2; k++)
+            {
+                string label = $"GM{workerId * 2 + k:D3}[mid/long]";
+                tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
+                Thread.Sleep(10);
+                tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, 0.32f);
+                Thread.Sleep(10);
+                tracker.UpdateWorker(workerId, label, SidFontBuildStage.CrossSid, 0.24f);
+                tracker.MarkCompleted(workerId, label, 0.24f);
+            }
+        });
+
+        SidFontProgressSnapshot midSnap = tracker.GetSnapshot();
+        Assert.Equal(8, midSnap.CompletedItems);
+        Assert.Equal(4, midSnap.SkippedItems);
+        Assert.Equal(20, midSnap.TotalItems);
+        Assert.True(midSnap.ItemsPerMin > 0.0);
+        Assert.NotNull(midSnap.EtaSec);
+        Assert.True(midSnap.EtaSec!.Value > 0.0); // 8 remaining items
+        Assert.Equal(0.24f, midSnap.LastBestLoss);
+        Assert.False(string.IsNullOrWhiteSpace(midSnap.LastCompletedLabel));
+        Assert.Empty(midSnap.ActiveWorkers); // All workers marked Done
+
+        // Verify ActiveWorkers lists in-flight worker and JSON serialization roundtrip
+        tracker.UpdateWorker(2, "GM010[high/short]", SidFontBuildStage.FilterGrid, 0.19f);
+        SidFontProgressSnapshot activeSnap = tracker.GetSnapshot();
+        Assert.Single(activeSnap.ActiveWorkers);
+        Assert.Equal(2, activeSnap.ActiveWorkers[0].WorkerId);
+        Assert.Equal("GM010[high/short]", activeSnap.ActiveWorkers[0].ItemLabel);
+        Assert.Equal(SidFontBuildStage.FilterGrid, activeSnap.ActiveWorkers[0].Stage);
+        Assert.Equal(0.19f, activeSnap.ActiveWorkers[0].CurrentLoss);
+
+        string json = JsonSerializer.Serialize(activeSnap, SidFontJson.Options);
+        Assert.Contains("\"completed_items\": 8", json);
+        Assert.Contains("\"stage\": \"FilterGrid\"", json);
+
+        var roundtrip = JsonSerializer.Deserialize<SidFontProgressSnapshot>(json, SidFontJson.Options);
+        Assert.NotNull(roundtrip);
+        Assert.Equal(activeSnap.CompletedItems, roundtrip!.CompletedItems);
+        Assert.Equal(activeSnap.TotalItems, roundtrip.TotalItems);
+        Assert.Equal(activeSnap.SkippedItems, roundtrip.SkippedItems);
+        Assert.Single(roundtrip.ActiveWorkers);
+        Assert.Equal(SidFontBuildStage.FilterGrid, roundtrip.ActiveWorkers[0].Stage);
+
+        // Complete remaining 8 items -> ETA becomes 0.0
+        for (int i = 0; i < 8; i++)
+            tracker.MarkCompleted(i % 4, $"PERC{35 + i:D2}", 0.50f);
+
+        SidFontProgressSnapshot finalSnap = tracker.GetSnapshot();
+        Assert.Equal(16, finalSnap.CompletedItems);
+        Assert.Equal(0.0, finalSnap.EtaSec);
+        Assert.True(sinkSnapshots.Count >= 16);
+    }
+
+    private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
+    {
+        public void Report(SidFontProgressSnapshot value) => onReport(value);
     }
 
     private static unsafe NativeSidGenome MakeSampleGenome(
