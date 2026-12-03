@@ -36,7 +36,8 @@
       </Button>
 
       <!-- SidFont Forge Background Pill -->
-      <Button Grid.Column="2" Classes="ghost dense" MinHeight="20" Padding="7,0" Click="OnOpenForgeClick"
+      <Button Grid.Column="2" Classes="ghost dense" Height="20" MinHeight="20" Padding="7,0"
+              ClickMode="Press" Click="OnOpenForgeClick" VerticalAlignment="Center"
               ToolTip.Tip="SidFont Forge — Hintergrund-Optimierung &amp; Cluster-Map öffnen">
         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
           <Border Classes="led" Name="ForgeLed" />

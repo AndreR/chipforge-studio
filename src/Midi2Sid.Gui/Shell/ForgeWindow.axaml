@@ -42,34 +42,33 @@
       </Grid>
     </Border>
 
-    <!-- ═════════════ Main Split: Left Options (295px) | Right Defrag Cluster-Map + Telemetry + Workers ═════════════ -->
-    <Grid Grid.Row="1" ColumnDefinitions="295,*" ColumnSpacing="10">
+    <!-- ═════════════ Main Split: Left Options (308px) | Right Defrag Cluster-Map + Telemetry + Workers ═════════════ -->
+    <Grid Grid.Row="1" ColumnDefinitions="308,*" ColumnSpacing="10">
 
-      <!-- Left: Compact Job Configuration -->
-      <Border Grid.Column="0" Classes="card" Padding="10">
+      <!-- Left: Compact Studio Job Configuration -->
+      <Border Grid.Column="0" Classes="card" Padding="11,10">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="10">
+          <StackPanel Spacing="9" Margin="0,0,4,0">
             <TextBlock Classes="section" Text="QUELLE &amp; ZIEL" />
-            <StackPanel Spacing="4">
-              <TextBlock Classes="muted" FontSize="10" Text="SoundFont (.sf2)" />
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
-                <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="…" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
-              </Grid>
-            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto" RowSpacing="5">
+              <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding Sf2Path}"
+                       PlaceholderText="SoundFont (.sf2)" ToolTip.Tip="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
+              <Button Grid.Row="0" Grid.Column="1" Classes="dense" Padding="7,2" Content="SF2…" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
 
-            <StackPanel Spacing="4">
-              <TextBlock Classes="muted" FontSize="10" Text="Ziel-Archiv (.sidfont)" />
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
-                <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="…" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
-              </Grid>
-            </StackPanel>
+              <TextBox Grid.Row="1" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding OutputPath}"
+                       PlaceholderText="Ziel-Archiv (.sidfont)" ToolTip.Tip="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
+              <Button Grid.Row="1" Grid.Column="1" Classes="dense" Padding="7,2" Content="Ziel…" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
+            </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <TextBlock Classes="section" Text="MODUS &amp; UMFANG" />
 
-            <CheckBox Classes="switch" Content="Nachoptimieren (--improve)" IsChecked="{Binding IsImproveMode}" IsEnabled="{Binding CanStart}" />
+            <Border Classes="segGroup" HorizontalAlignment="Stretch" IsEnabled="{Binding CanStart}">
+              <UniformGrid Rows="1" Columns="2">
+                <RadioButton Classes="seg" GroupName="forgeMode" Content="Bauen / Resume" IsChecked="{Binding IsBuildMode}" />
+                <RadioButton Classes="seg" GroupName="forgeMode" Content="Nachoptimieren" IsChecked="{Binding IsImproveMode}" />
+              </UniformGrid>
+            </Border>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsImproveMode}">
               <StackPanel Grid.Column="0" Spacing="2">
@@ -78,83 +77,79 @@
               </StackPanel>
               <StackPanel Grid.Column="1" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="Max Restarts" />
-                <NumericUpDown Minimum="0" Maximum="128" Value="{Binding MaxRestarts}" FormatString="0" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding MaxRestarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
 
-            <StackPanel Spacing="4">
-              <TextBlock Classes="muted" FontSize="10" Text="GM-Programme (leer = alle, z. B. 0-15,40)" />
-              <TextBox Classes="dense mono" Text="{Binding ProgramFilterText}" PlaceholderText="0-127" IsEnabled="{Binding CanStart}" />
-              <StackPanel Orientation="Horizontal" Spacing="12">
-                <CheckBox Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Drums (47)" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
+                       PlaceholderText="GM 0–127 (z. B. 0-15,40)" IsEnabled="{Binding CanStart}" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <ToggleButton Classes="chip" Padding="7,0" Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="Drums" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-            </StackPanel>
+            </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <TextBlock Classes="section" Text="ZELLEN-DIMENSIONEN" />
 
-            <StackPanel Spacing="3">
-              <TextBlock Classes="muted" FontSize="10" Text="Tonlagen" />
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <CheckBox Content="Low" IsChecked="{Binding RegLow}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Mid" IsChecked="{Binding RegMid}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="High" IsChecked="{Binding RegHigh}" IsEnabled="{Binding CanStart}" />
+            <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+              <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="Tonlage" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                <ToggleButton Classes="chip" Padding="9,0" Content="Low" IsChecked="{Binding RegLow}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="9,0" Content="Mid" IsChecked="{Binding RegMid}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="9,0" Content="High" IsChecked="{Binding RegHigh}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-            </StackPanel>
 
-            <StackPanel Spacing="3">
-              <TextBlock Classes="muted" FontSize="10" Text="Dauern" />
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <CheckBox Content="Short" IsChecked="{Binding DurShort}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Long" IsChecked="{Binding DurLong}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Sust" IsChecked="{Binding DurSustained}" IsEnabled="{Binding CanStart}" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="Dauer" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                <ToggleButton Classes="chip" Padding="8,0" Content="Short" IsChecked="{Binding DurShort}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="8,0" Content="Long" IsChecked="{Binding DurLong}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="8,0" Content="Sust" IsChecked="{Binding DurSustained}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-            </StackPanel>
 
-            <StackPanel Spacing="3">
-              <TextBlock Classes="muted" FontSize="10" Text="Velocity &amp; Artikulation" />
-              <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="2">
-                <CheckBox Content="Soft" IsChecked="{Binding VelSoft}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Mid" IsChecked="{Binding VelMid}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Hard" IsChecked="{Binding VelHard}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanStart}" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="Anschlag" VerticalAlignment="Center" />
+              <WrapPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
+                <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="8,0" Content="Hard" IsChecked="{Binding VelHard}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanStart}" />
               </WrapPanel>
-            </StackPanel>
+            </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
-            <TextBlock Classes="section" Text="QUALITÄT &amp; LEISTUNG" />
+            <TextBlock Classes="section" Text="QUALITÄT &amp; HARDWARE" />
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
               <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="Effort" />
-                <ComboBox Classes="dense" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="Restarts" />
-                <NumericUpDown Minimum="1" Maximum="16" Value="{Binding Restarts}" FormatString="0" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding RestartChoices}" SelectedItem="{Binding Restarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="SID-Chip" />
-                <ComboBox Classes="dense" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="Multispeed" />
-                <ComboBox Classes="dense" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
-                <TextBlock Classes="muted" FontSize="10" Text="Worker (GPU/CPU)" />
-                <ComboBox Classes="dense" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
+                <TextBlock Classes="muted" FontSize="10" Text="Worker" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" VerticalAlignment="Bottom">
-                <CheckBox Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
-                <CheckBox Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
+              <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
+                <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
 
-            <CheckBox Classes="switch" Content="Bei Wiedergabe pausieren" IsChecked="{Binding AutoPauseOnPlayback}" />
+            <CheckBox Classes="switch" Content="Bei Audio-Wiedergabe pausieren" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
           </StackPanel>
         </ScrollViewer>
       </Border>

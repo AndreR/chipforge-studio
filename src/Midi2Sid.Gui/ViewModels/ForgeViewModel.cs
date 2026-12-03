@@ -73,6 +73,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string[] MultispeedOptions { get; } = ["1×", "2×", "3×", "4×"];
     public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
     public int[] WorkerChoices { get; } = [1, 2, 3, 4];
+    public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16];
+    public int[] MaxRestartChoices { get; } = [0, 12, 24, 36, 48];
     public ObservableCollection<ForgeWorkerVm> ActiveWorkers { get; } = [];
     public IReadOnlyList<ForgeClusterTile> ClusterTiles => _tiles;
 
@@ -123,7 +125,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _lastLogLine = "";
 
     public bool CanStart => !IsRunning;
+    public bool IsBuildMode
+    {
+        get => !IsImproveMode;
+        set { if (value) IsImproveMode = false; }
+    }
     public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
+
+    partial void OnIsImproveModeChanged(bool value) => OnPropertyChanged(nameof(IsBuildMode));
 
     partial void OnIsRunningChanged(bool value)
     {
@@ -145,7 +154,67 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _isWindowOpen = open;
         UpdateTimerState();
         if (open)
+        {
             SampleTelemetryOnce();
+            if (!IsRunning && _tiles.Count == 0)
+                PopulatePreviewFromLoadedSidFont();
+        }
+    }
+
+    private void PopulatePreviewFromLoadedSidFont()
+    {
+        if (_sidFont.CategoryGroups.Count == 0) return;
+        _tiles.Clear();
+        int idx = 0;
+        foreach (var grp in _sidFont.CategoryGroups)
+        {
+            foreach (var item in grp.Entries)
+            {
+                bool isDrum = item.Entry.GmPercNote is not null || string.Equals(item.Category, "Drums", StringComparison.OrdinalIgnoreCase);
+                foreach (var cell in item.Entry.Cells)
+                {
+                    float? bestLoss = cell.Tiers.Count > 0 ? cell.Tiers.Min(t => t.Loss) : null;
+                    _tiles.Add(new ForgeClusterTile
+                    {
+                        Index = idx++,
+                        EntryId = item.Id,
+                        EntryName = item.Name,
+                        IsDrum = isDrum,
+                        Category = item.Category,
+                        CellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation),
+                        State = ForgeTileVisualState.Done,
+                        BestLoss = bestLoss,
+                        TotalRestarts = cell.TotalRestarts,
+                    });
+                }
+                if (item.Entry.Aliases is { Count: > 0 })
+                {
+                    foreach (var kv in item.Entry.Aliases)
+                    {
+                        _tiles.Add(new ForgeClusterTile
+                        {
+                            Index = idx++,
+                            EntryId = item.Id,
+                            EntryName = item.Name,
+                            IsDrum = isDrum,
+                            Category = item.Category,
+                            CellKey = kv.Key,
+                            State = ForgeTileVisualState.Aliased,
+                            BestLoss = kv.Value.EvalLoss,
+                            AliasReason = kv.Value.Reason,
+                            TotalRestarts = kv.Value.TotalRestarts,
+                        });
+                    }
+                }
+            }
+        }
+        if (_tiles.Count > 0)
+        {
+            TotalCount = _tiles.Count;
+            CompletedCount = _tiles.Count;
+            SummaryText = $"Aktuelle Bank: {_tiles.Count} Zellen geladen (Klick zum Anhören)";
+            TilesReplaced?.Invoke(_tiles);
+        }
     }
 
     public void NotifyTileClicked(ForgeClusterTile tile)
@@ -420,9 +489,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private void SampleTelemetryOnce()
     {
         var sample = _telemetry.Sample();
-        TelemetrySummaryText = sample.HasGpu
-            ? $"{sample.GpuName}: {sample.GpuPercent:F0}% · {sample.GpuTempC}°C · {sample.GpuPowerWatts:F0}W   |   CPU {sample.CpuPercent:F0}%"
-            : $"CPU {sample.CpuPercent:F0}%";
+        TelemetrySummaryText = sample.HasGpu && sample.VramTotalMb > 0
+            ? $"{sample.GpuName} · VRAM {sample.VramUsedMb / 1024.0:F1} / {sample.VramTotalMb / 1024.0:F1} GB"
+            : sample.HasGpu ? sample.GpuName : $"CPU {sample.CpuPercent:F0}%";
         TelemetrySampled?.Invoke(sample);
     }
 
