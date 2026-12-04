@@ -425,6 +425,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             _session.SoundFontPath = value;
     }
 
+    internal void MarkOutputPathAuto(string path) => _lastAutoOutputPath = path;
+
     public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
 
     public void OpenForEntry(string? packPath, SidFontEntry entry)
