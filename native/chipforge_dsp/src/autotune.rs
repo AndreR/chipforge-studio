@@ -3550,6 +3550,11 @@ fn coordinate_descent_polish(
     }
 
     if best.vibdelay > 0 || best.has_vib != 0 {
+        let max_note_frames: i32 = samples
+            .iter()
+            .map(|s| (((s.gate_sec + 0.25) * 50.0) * (ms_scale.max(1.0) as f32)).ceil() as i32)
+            .max()
+            .unwrap_or(100);
         let cur_vd = best.vibdelay as i32;
         let mut vd_cands = Vec::with_capacity(7);
         {
@@ -3566,7 +3571,7 @@ fn coordinate_descent_polish(
         }
         eval_axis(vd_cands, &mut best, &mut best_loss);
 
-        if best.vibdelay > 0 || best.has_vib != 0 {
+        if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) < max_note_frames {
             if coalesce_cuda {
                 let mut vib_cands = Vec::with_capacity(10);
                 for sh in 2u8..=7u8 {
@@ -7348,6 +7353,20 @@ fn polish_cross_sid_layer(
                         cur_vol: u8,
                         cur_f: &mut FilterSpec,
                         cur_l: &mut f32| {
+        // Deduplicate inactive filter specs (filt_enabled == 0 or filt_voice_mask == 0)
+        let mut seen_inactive = false;
+        let f_cands: Vec<FilterSpec> = f_cands
+            .into_iter()
+            .filter(|f| {
+                if f.filt_enabled == 0 || (f.filt_voice_mask & 0x07) == 0 {
+                    if seen_inactive {
+                        return false;
+                    }
+                    seen_inactive = true;
+                }
+                true
+            })
+            .collect();
         if f_cands.is_empty() {
             return;
         }
