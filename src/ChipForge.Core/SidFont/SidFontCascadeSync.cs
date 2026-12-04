@@ -149,7 +149,8 @@ public static class SidFontCascadeSync
         SidFontFile sourceFont,
         SidFontFile targetFont,
         Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator = null,
-        bool forceReimport = false)
+        bool forceReimport = false,
+        Action<int, int, string>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -179,9 +180,13 @@ public static class SidFontCascadeSync
         int skippedLocked = 0;
 
         string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        int totalEntries = sourceFont.Bank.Entries.Count;
+        int doneEntries = 0;
 
         foreach (var srcEntry in sourceFont.Bank.Entries)
         {
+            doneEntries++;
+            onProgress?.Invoke(doneEntries, totalEntries, srcEntry.Name);
             string? srcUpdatedUtc = !string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
                 ? srcEntry.UpdatedUtc
                 : (!string.IsNullOrWhiteSpace(sourceFont.Manifest.UpdatedUtc) ? sourceFont.Manifest.UpdatedUtc : null);
@@ -203,6 +208,7 @@ public static class SidFontCascadeSync
 
                     newCells.Add(srcCell with
                     {
+                        TotalRestarts = 0,
                         Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
                     });
                 }
@@ -249,6 +255,7 @@ public static class SidFontCascadeSync
                         : srcCell with { VisualId = null };
                     dstCells.Add(cellToAdd with
                     {
+                        TotalRestarts = 0,
                         Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
                     });
                     entryChanged = true;

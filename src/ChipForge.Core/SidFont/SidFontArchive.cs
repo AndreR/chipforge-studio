@@ -411,6 +411,30 @@ public static class SidFontArchive
                         reclassified6v++;
                         cellChanged = true;
                     }
+                    else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid4v, StringComparison.OrdinalIgnoreCase)
+                        && !tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with
+                        {
+                            Kind = SidFontTierKinds.CrossSid2v,
+                            Voices = 2,
+                            Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
+                        });
+                        reclassified4v++;
+                        cellChanged = true;
+                    }
+                    else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid6v, StringComparison.OrdinalIgnoreCase)
+                        && !tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with
+                        {
+                            Kind = SidFontTierKinds.CrossSid3v,
+                            Voices = 3,
+                            Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
+                        });
+                        reclassified6v++;
+                        cellChanged = true;
+                    }
                     else if (tier.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
                         or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
                         && tier.Layers.Any(l => l.HasModBits()))

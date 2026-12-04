@@ -780,13 +780,11 @@ public sealed record SidFontLayer
     }
 
     /// <summary>
-    /// Returns true if this layer's wavetable or firstwave uses Ring-Mod (<c>0x04</c>) or Hard-Sync (<c>0x02</c>).
+    /// Returns true if this layer's wavetable uses Ring-Mod (<c>0x04</c>) or Hard-Sync (<c>0x02</c>).
     /// </summary>
     public bool HasModBits()
     {
         var g = ResolveGenome();
-        if (g.FirstWave < 0xF0 && (g.FirstWave & 0x06) != 0)
-            return true;
         int n = Math.Clamp((int)g.WtLen, 0, 16);
         unsafe
         {
