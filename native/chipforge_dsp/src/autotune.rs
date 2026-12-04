@@ -172,6 +172,7 @@ struct GenomeCacheKey {
     wt_note: [u8; 16],
     pt_key: Option<(u16, u8, i8, u8, u8)>,
     vib_key: (u8, u8, u8),
+    ring_mod_ratio_q: u32,
 }
 
 fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeCacheKey {
@@ -204,6 +205,12 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
     wt_wave[..n].copy_from_slice(&g.wt_wave[..n]);
     wt_note[..n].copy_from_slice(&g.wt_note[..n]);
     let ad_norm = if ((g.sr >> 4) & 0x0F) == 15 { g.ad & 0xF0 } else { g.ad };
+    let uses_rm = (0..n).any(|i| (0x10..0xF0).contains(&wt_wave[i]) && (wt_wave[i] & 0x06) != 0);
+    let ring_mod_ratio_q = if uses_rm && g.ring_mod_ratio.is_finite() {
+        (g.ring_mod_ratio.clamp(0.0, 32.0) * 1000.0).round() as u32
+    } else {
+        0
+    };
     GenomeCacheKey {
         ad: ad_norm,
         sr: g.sr,
@@ -215,6 +222,7 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
         wt_note,
         pt_key,
         vib_key,
+        ring_mod_ratio_q,
     }
 }
 

@@ -1355,7 +1355,7 @@ pub fn sanitize_drum_genome(g: &mut SidGenome, eff_pitch: i32, multispeed: i32) 
         g.vibdelay = 0;
     }
     g.ring_mod_ratio = if g.ring_mod_ratio.is_finite() {
-        g.ring_mod_ratio.clamp(0.35, 6.0)
+        g.ring_mod_ratio.clamp(0.35, 14.0)
     } else {
         1.498
     };
@@ -2434,6 +2434,66 @@ fn analyze_drum_reference_seeds(
         ));
     }
 
+    // 5b. High-ratio Hard-Sync (rm_ratio 7.5..12.8) & ultra-narrow Needle-Pulse (PW 0x0024..0x0048)
+    // for bright metallic Cymbals / Hi-Hats / Triangles / Tambourines (4-14 kHz energy on MOS 8580)
+    if f_hi_t > 2400.0 {
+        for &(base_n, rm_hi) in &[(0x9Eu8, 7.6f32), (0x98, 10.4), (0x92, 12.8)] {
+            seeds.push(make_drum_genome(
+                &[(0x57, base_n)],
+                0x0048,
+                -1,
+                (a_nib << 4) | d_nib,
+                r_nib,
+                gt_hr,
+                rm_hi,
+                eff_pitch,
+                ms,
+            ));
+        }
+        let hi_pn = peaks_t
+            .first()
+            .map_or(0xD2u8, |&(hz, _)| 0x80 | (hz_to_gt2_note_and_cents(hz as f32).0.clamp(36, 95) as u8));
+        for &pw_needle in &[0x0024u16, 0x0048] {
+            seeds.push(make_drum_genome(
+                &[(0x41, hi_pn)],
+                pw_needle,
+                -1,
+                (a_nib << 4) | d_nib,
+                r_nib,
+                gt_hr,
+                1.498,
+                eff_pitch,
+                ms,
+            ));
+        }
+    }
+
+    // 5c. Multi-Hit / Rattle Re-Gate WT seeds (Vibraslap, Tambourine, Cabasa, Guiro, Pedal HH)
+    let r_d = (d1 + 1).clamp(1, 6);
+    for &(w_r, n_r) in &[(0x81u8, 0xD6u8), (0x41, 0xCE)] {
+        let w_off = w_r & 0xFE;
+        seeds.push(make_drum_genome(
+            &[
+                (w_r, n_r),
+                (r_d, 0x80),
+                (w_off, 0x80),
+                (1, 0x80),
+                (0xF6, 0x55),
+                (w_r, n_r),
+                (r_d, 0x80),
+                (w_off, 0x80),
+            ],
+            0x0040,
+            -1,
+            0x04,
+            0x85,
+            gt_hr,
+            1.498,
+            eff_pitch,
+            ms,
+        ));
+    }
+
     // 6. Analytical FilterSpec seeds from spectral band edges (f_lo_t, f_hi_t, bimodal_t)
     let cut_lo = hz_to_gt2_cutoff_byte(f_lo_t as f32, is_6581);
     let cut_hi = hz_to_gt2_cutoff_byte(f_hi_t as f32, is_6581);
@@ -2867,7 +2927,7 @@ fn optimize_drum_patch_internal(
                 .map(|&cstep| {
                     let mut tg = cur_g;
                     tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
+                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
                     sanitize_drum_genome(&mut tg, eff_pitch, ms);
                     tg
                 })
@@ -3011,14 +3071,14 @@ fn optimize_drum_patch_internal(
                     tg.pt_att_delta = rng.random_range(-28..=28);
                 } else {
                     let pw_delta = rng.random_range(-128..=128);
-                    tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0080, 0x08C0) as u16;
+                    tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0018, 0x08C0) as u16;
                 }
             } else if op == 3 {
                 mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
             } else if genome_uses_mod_flag(&tg) {
                 let step = rng.random_range(-5i32..=5);
                 tg.ring_mod_ratio =
-                    (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 6.0);
+                    (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
             }
             sanitize_drum_genome(&mut tg, eff_pitch, ms);
             if tg == cur_sa_g {
@@ -3581,7 +3641,7 @@ fn optimize_drum_patch_internal(
                     }
                     if rf.filt_env_ticks > 0 {
                         rf.filt_env_start =
-                            ((rf.filt_env_start as i32) + rng.random_range(-24..=24)).clamp(0x0C, 0xF4) as u8;
+                            ((rf.filt_env_start as i32) + rng.random_range(-24..=24)).clamp(0x0C, 0xFF) as u8;
                         rf.filt_env_step =
                             ((rf.filt_env_step as i32) + rng.random_range(-4..=4)).clamp(-16, 16) as i8;
                         if rf.filt_env_step == 0 {
@@ -3589,7 +3649,7 @@ fn optimize_drum_patch_internal(
                         }
                     } else {
                         rf.filt_cutoff =
-                            ((rf.filt_cutoff as i32) + rng.random_range(-28..=28)).clamp(0x0C, 0xF4) as u8;
+                            ((rf.filt_cutoff as i32) + rng.random_range(-28..=28)).clamp(0x0C, 0xFF) as u8;
                     }
                     rf.filt_res = ((rf.filt_res as i32) + rng.random_range(-4..=4)).clamp(0, 15) as u8;
                     sanitize_drum_filter(&mut rf);
@@ -3684,10 +3744,10 @@ fn optimize_drum_patch_internal(
                         }
                         if tf.filt_stage2_delay > 0 {
                             tf.filt_stage2_cutoff =
-                                ((tf.filt_stage2_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                                ((tf.filt_stage2_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
                         } else if tf.filt_env_ticks > 0 {
                             tf.filt_env_start =
-                                ((tf.filt_env_start as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                                ((tf.filt_env_start as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
                             tf.filt_env_step =
                                 ((tf.filt_env_step as i32) + rng.random_range(-3..=3)).clamp(-16, 16) as i8;
                             if tf.filt_env_step == 0 {
@@ -3695,7 +3755,7 @@ fn optimize_drum_patch_internal(
                             }
                         } else {
                             tf.filt_cutoff =
-                                ((tf.filt_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                                ((tf.filt_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
                         }
                         tf.filt_res =
                             ((tf.filt_res as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8;
@@ -3709,12 +3769,12 @@ fn optimize_drum_patch_internal(
                         tg.pt_att_delta = rng.random_range(-30..=30);
                     } else {
                         tg.pt_init =
-                            (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0080, 0x08C0) as u16;
+                            (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
                     }
                 } else if op == 5 && genome_uses_mod_flag(&tg) {
                     let step = rng.random_range(-6i32..=6);
                     tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 6.0);
+                        (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                 } else {
                     mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
                 }
@@ -3853,7 +3913,7 @@ fn compass_guided_polish_drum(
                     push_pair(tg, *cur_f);
                     if cur_f.filt_enabled != 0 && cur_f.filt_env_ticks == 0 {
                         let mut sf = *cur_f;
-                        sf.filt_cutoff = ((sf.filt_cutoff as i32) + d * 3).clamp(cut_floor, 0xF4) as u8;
+                        sf.filt_cutoff = ((sf.filt_cutoff as i32) + d * 3).clamp(cut_floor, 0xFF) as u8;
                         push_pair(tg, sf);
                     }
                 }
@@ -3864,7 +3924,7 @@ fn compass_guided_polish_drum(
                     if st.abs() >= 0.3 {
                         let mut tg = *cur_g;
                         tg.ring_mod_ratio =
-                            (tg.ring_mod_ratio * 2.0f32.powf(st / 12.0)).clamp(0.35, 6.0);
+                            (tg.ring_mod_ratio * 2.0f32.powf(st / 12.0)).clamp(0.35, 14.0);
                         push_pair(tg, *cur_f);
                     }
                 }
@@ -3969,10 +4029,10 @@ fn compass_guided_polish_drum(
                     let mut tf = *cur_f;
                     if tf.filt_env_ticks > 0 {
                         tf.filt_env_start =
-                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     } else {
                         tf.filt_cutoff =
-                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     }
                     push_pair(*cur_g, tf);
                 }
@@ -4004,10 +4064,10 @@ fn compass_guided_polish_drum(
                     let mut tf = *cur_f;
                     if tf.filt_env_ticks > 0 {
                         tf.filt_env_start =
-                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     } else {
                         tf.filt_cutoff =
-                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     }
                     push_pair(*cur_g, tf);
                 }
@@ -4028,10 +4088,10 @@ fn compass_guided_polish_drum(
                     let mut tf = *cur_f;
                     if tf.filt_env_ticks > 0 {
                         tf.filt_env_start =
-                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_env_start as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     } else {
                         tf.filt_cutoff =
-                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xF4) as u8;
+                            ((tf.filt_cutoff as i32) + delta).clamp(cut_floor, 0xFF) as u8;
                     }
                     push_pair(*cur_g, tf);
                 }
@@ -4393,9 +4453,9 @@ fn polish_drum_filtered_pair(
                     let mut f = *best_ff;
                     if f.filt_env_ticks > 0 {
                         f.filt_env_start =
-                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                     } else {
-                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                     }
                     sanitize_drum_filter(&mut f);
                     f
@@ -4469,7 +4529,7 @@ fn polish_drum_filtered_pair(
                     .map(|&k| {
                         let mut f = *best_ff;
                         f.filt_env_start =
-                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                         sanitize_drum_filter(&mut f);
                         f
                     })
@@ -4667,7 +4727,7 @@ fn polish_drum_filtered_pair(
                 .iter()
                 .map(|&k| {
                     let mut tg = *best_fg;
-                    tg.pt_init = ((tg.pt_init as i32) + k * step).clamp(0x0080, 0x08C0) as u16;
+                    tg.pt_init = ((tg.pt_init as i32) + k * step).clamp(0x0018, 0x08C0) as u16;
                     sanitize_drum_genome(&mut tg, eff_pitch, ms);
                     tg
                 })
@@ -4769,7 +4829,7 @@ fn polish_drum_filtered_pair(
             .map(|&cstep| {
                 let mut tg = *best_fg;
                 tg.ring_mod_ratio =
-                    (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
+                    (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
                 sanitize_drum_genome(&mut tg, eff_pitch, ms);
                 tg
             })
@@ -5084,7 +5144,7 @@ pub fn optimize_drum_cross_sid_2v(
             FilterSpec {
                 filt_enabled: 1,
                 filt_mode: 0x90,
-                filt_cutoff: ((bi_cut as i32) + 12).clamp(cut_floor as i32, 0xF4) as u8,
+                filt_cutoff: ((bi_cut as i32) + 12).clamp(cut_floor as i32, 0xFF) as u8,
                 filt_res: 4,
                 filt_voice_mask: 0x07,
                 ..Default::default()
@@ -5092,7 +5152,7 @@ pub fn optimize_drum_cross_sid_2v(
             FilterSpec {
                 filt_enabled: 1,
                 filt_mode: 0xC0,
-                filt_cutoff: ((bi_cut as i32) - 12).clamp(cut_floor as i32, 0xF4) as u8,
+                filt_cutoff: ((bi_cut as i32) - 12).clamp(cut_floor as i32, 0xFF) as u8,
                 filt_res: 3,
                 filt_voice_mask: 0x07,
                 ..Default::default()
@@ -5446,7 +5506,7 @@ pub fn optimize_drum_cross_sid_2v(
                 .map(|&cstep| {
                     let mut tg = cg2;
                     tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
+                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
                     sanitize_drum_genome(&mut tg, eff_pitch, ms);
                     tg
                 })
@@ -5510,7 +5570,7 @@ pub fn optimize_drum_cross_sid_2v(
                     .iter()
                     .map(|&k| {
                         let mut f = cf2;
-                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                         f
                     })
                     .collect();
@@ -5775,7 +5835,7 @@ pub fn optimize_drum_cross_sid_2v(
                 for step in [16i32, 8, 4] {
                     for &k in &[-1i32, 1] {
                         let mut tf = p_f1;
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                         sanitize_drum_filter(&mut tf);
                         let lv = eval_f1_cached(&tf);
                         if lv < p_loss { p_loss = lv; p_f1 = tf; }
@@ -5850,21 +5910,30 @@ pub fn optimize_drum_cross_sid_2v(
                 for step in [16i32, 8, 4] {
                     for &k in &[-1i32, 1] {
                         let mut tf = p_f2;
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                         sanitize_drum_filter(&mut tf);
                         let lv = eval_f2_cached(&tf);
                         if lv < p_loss { p_loss = lv; p_f2 = tf; }
                     }
                 }
             }
-            // Re-polish vol2 against updated L1 & L2
+            // Re-polish vol balance against updated L1 & L2 (both L1=15/L2=v AND L2=15/L1=v via swap, Lever 3)
             let mut y2_l_new = render_drum_wav_for_gate_detuned(&p_g2, active_filter_opt(&p_f2), eff_pitch, gate_long, p_det2, n_target, &renderer);
             if y2_l_new.len() > n_target { y2_l_new.truncate(n_target); } else if y2_l_new.len() < n_target { y2_l_new.resize(n_target, 0.0); }
             let mut y2_s_new = render_drum_wav_for_gate_detuned(&p_g2, active_filter_opt(&p_f2), eff_pitch, gate_short, p_det2, n_target, &renderer);
             if y2_s_new.len() > n_target { y2_s_new.truncate(n_target); } else if y2_s_new.len() < n_target { y2_s_new.resize(n_target, 0.0); }
+            let mut best_swap_v: Option<u8> = None;
             for v in 1u8..=15u8 {
                 let lv = eval_2sid_layer2_loss(&y1_l_new, &y1_s_new, &y2_l_new, &y2_s_new, v, &p_g1, &p_g2, &ref_feat, sr);
-                if lv < p_loss { p_loss = lv; p_vol2 = v; }
+                if lv < p_loss { p_loss = lv; p_vol2 = v; best_swap_v = None; }
+                let lv_sw = eval_2sid_layer2_loss(&y2_l_new, &y2_s_new, &y1_l_new, &y1_s_new, v, &p_g2, &p_g1, &ref_feat, sr);
+                if lv_sw < p_loss { p_loss = lv_sw; p_vol2 = v; best_swap_v = Some(v); }
+            }
+            if let Some(sv) = best_swap_v {
+                std::mem::swap(&mut p_g1, &mut p_g2);
+                std::mem::swap(&mut p_f1, &mut p_f2);
+                p_det2 = -p_det2;
+                p_vol2 = sv;
             }
         }
 
@@ -5932,7 +6001,7 @@ pub fn optimize_drum_cross_sid_2v(
                                 }
                             }
                         }
-                        f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_j.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                        f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_j.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
                         f_mut.filt_res = ((f_mut.filt_res as i32) + rng_j.random_range(-3..=3)).clamp(0, 15) as u8;
                     }
                     sanitize_drum_filter(f_mut);
@@ -5941,11 +6010,11 @@ pub fn optimize_drum_cross_sid_2v(
                     nxt.5 = ((nxt.5 as i32) + rng_j.random_range(-3..=3)).clamp(1, 15) as u8;
                 }
                 4 if genome_uses_pulse(g_mut) => {
-                    g_mut.pt_init = ((g_mut.pt_init as i32) + rng_j.random_range(-128..=128)).clamp(0x0080, 0x08C0) as u16;
+                    g_mut.pt_init = ((g_mut.pt_init as i32) + rng_j.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
                 }
                 5 if genome_uses_mod_flag(g_mut) => {
                     let step = rng_j.random_range(-5i32..=5);
-                    g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 6.0);
+                    g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                 }
                 6 => {
                     let df = rng_j.random_range(1u8..=3u8);
@@ -6368,7 +6437,7 @@ pub fn optimize_drum_cross_sid_3v(
             for step in [16i32, 8, 4] {
                 for &k in &[-1i32, 1] {
                     let mut tf = bf3;
-                    tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xF4) as u8;
+                    tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
                     sanitize_drum_filter(&mut tf);
                     let lv = eval_f3_cached(&tf);
                     if lv < best_l { best_l = lv; bf3 = tf; }
@@ -6382,137 +6451,245 @@ pub fn optimize_drum_cross_sid_3v(
                 if lv < best_l { best_l = lv; bf3 = tf; }
             }
         }
-        // Joint-SA across all 3 layers (L1, L2, L3) with per-layer WAV caching (A1: 3x-4x faster!)
-        let mut rng_3 = SmallRng::seed_from_u64(0x3D3D_3D3D ^ (bg3.ad as u64));
-        let mut cur_3_l = best_l;
-        let mut cur_3 = (out.g1, out.f1, out.vol1, out.g2, out.f2, out.detune2_cents, out.vol2, bg3, bf3, bdet3, bv3);
-        let mut c3_l1_l = y1_l.clone();
-        let mut c3_l1_s = y1_s.clone();
-        let mut c3_l2_l = y2_l.clone();
-        let mut c3_l2_s = y2_s.clone();
-        let mut c3_l3_l = render_drum_wav_for_gate_detuned(&cur_3.7, active_filter_opt(&cur_3.8), eff_pitch, gate_long, cur_3.9, n_target, &renderer);
-        let mut c3_l3_s = render_drum_wav_for_gate_detuned(&cur_3.7, active_filter_opt(&cur_3.8), eff_pitch, gate_short, cur_3.9, n_target, &renderer);
-        let j3_steps = 64usize;
-        let j3_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
-        for s_idx in 0..j3_steps {
-            let mut nxt = cur_3;
-            let pick = rng_3.random_range(0..3);
-            let (g_mut, f_mut, v_mut) = match pick {
-                0 => (&mut nxt.0, &mut nxt.1, &mut nxt.2),
-                1 => (&mut nxt.3, &mut nxt.4, &mut nxt.6),
-                _ => (&mut nxt.7, &mut nxt.8, &mut nxt.10),
-            };
-            match rng_3.random_range(0..7) {
-                0 => {
-                    let a = ((g_mut.ad >> 4) as i32 + rng_3.random_range(-2..=2)).clamp(0, 8) as u8;
-                    let d = ((g_mut.ad & 0x0F) as i32 + rng_3.random_range(-2..=2)).clamp(0, 15) as u8;
-                    let s = (((g_mut.sr >> 4) & 0x0F) as i32 + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
-                    let r = ((g_mut.sr & 0x0F) as i32 + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
-                    g_mut.ad = (a << 4) | d;
-                    g_mut.sr = (s << 4) | r;
-                }
-                1 => mutate_drum_wt_structural(g_mut, &mut rng_3, eff_pitch, ms),
-                2 => {
-                    if f_mut.filt_enabled == 0 {
-                        *f_mut = FilterSpec {
-                            filt_enabled: 1,
-                            filt_mode: j3_modes[rng_3.random_range(0..j3_modes.len())],
-                            filt_cutoff: rng_3.random_range(0x20u8..=0xD8u8),
-                            filt_res: rng_3.random_range(1u8..=12u8),
-                            filt_voice_mask: 0x07,
-                            ..FilterSpec::default()
-                        };
-                    } else {
-                        if rng_3.random_range(0..4) == 0 {
-                            f_mut.filt_mode = j3_modes[rng_3.random_range(0..j3_modes.len())];
-                        }
-                        f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_3.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
-                        f_mut.filt_res = ((f_mut.filt_res as i32) + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
+        // Helper: 140-step Joint-SA across all 3 layers (L1, L2, L3) with per-layer WAV caching (A1),
+        // L1 ±50c microtuning (Lever 3), and filt_env / filt_stage2 transitions (Lever 5)
+        let run_3v_joint_sa = |init_state: (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8),
+                               init_loss: f32,
+                               n_steps: usize,
+                               seed: u64|
+         -> (f32, (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8)) {
+            let mut rng_3 = SmallRng::seed_from_u64(seed);
+            let mut cur_3_l = init_loss;
+            let mut best_3_l = init_loss;
+            let mut cur_3 = init_state;
+            let mut best_3 = init_state;
+            let mut c3_l1_l = render_drum_wav_for_gate_detuned(&cur_3.0, active_filter_opt(&cur_3.1), eff_pitch, gate_long, cur_3.2, n_target, &renderer);
+            let mut c3_l1_s = render_drum_wav_for_gate_detuned(&cur_3.0, active_filter_opt(&cur_3.1), eff_pitch, gate_short, cur_3.2, n_target, &renderer);
+            let mut c3_l2_l = render_drum_wav_for_gate_detuned(&cur_3.4, active_filter_opt(&cur_3.5), eff_pitch, gate_long, cur_3.6, n_target, &renderer);
+            let mut c3_l2_s = render_drum_wav_for_gate_detuned(&cur_3.4, active_filter_opt(&cur_3.5), eff_pitch, gate_short, cur_3.6, n_target, &renderer);
+            let mut c3_l3_l = render_drum_wav_for_gate_detuned(&cur_3.8, active_filter_opt(&cur_3.9), eff_pitch, gate_long, cur_3.10, n_target, &renderer);
+            let mut c3_l3_s = render_drum_wav_for_gate_detuned(&cur_3.8, active_filter_opt(&cur_3.9), eff_pitch, gate_short, cur_3.10, n_target, &renderer);
+            let j3_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+
+            for s_idx in 0..n_steps {
+                let mut nxt = cur_3;
+                let pick = rng_3.random_range(0..3);
+                let (g_mut, f_mut, d_mut, v_mut) = match pick {
+                    0 => (&mut nxt.0, &mut nxt.1, &mut nxt.2, &mut nxt.3),
+                    1 => (&mut nxt.4, &mut nxt.5, &mut nxt.6, &mut nxt.7),
+                    _ => (&mut nxt.8, &mut nxt.9, &mut nxt.10, &mut nxt.11),
+                };
+                match rng_3.random_range(0..8) {
+                    0 => {
+                        let a = ((g_mut.ad >> 4) as i32 + rng_3.random_range(-2..=2)).clamp(0, 8) as u8;
+                        let d = ((g_mut.ad & 0x0F) as i32 + rng_3.random_range(-2..=2)).clamp(0, 15) as u8;
+                        let s = (((g_mut.sr >> 4) & 0x0F) as i32 + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
+                        let r = ((g_mut.sr & 0x0F) as i32 + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
+                        g_mut.ad = (a << 4) | d;
+                        g_mut.sr = (s << 4) | r;
                     }
-                    sanitize_drum_filter(f_mut);
-                }
-                3 => {
-                    *v_mut = ((*v_mut as i32) + rng_3.random_range(-3..=3)).clamp(1, 15) as u8;
-                }
-                4 if genome_uses_pulse(g_mut) => {
-                    g_mut.pt_init = ((g_mut.pt_init as i32) + rng_3.random_range(-128..=128)).clamp(0x0080, 0x08C0) as u16;
-                }
-                5 if genome_uses_mod_flag(g_mut) => {
-                    let st = rng_3.random_range(-5i32..=5);
-                    g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((st as f32) / 60.0)).clamp(0.35, 6.0);
-                }
-                _ => {
-                    if pick == 1 {
-                        nxt.5 = (nxt.5 + rng_3.random_range(-12.0f32..=12.0f32)).clamp(-50.0, 50.0);
-                    } else if pick == 2 {
-                        nxt.9 = (nxt.9 + rng_3.random_range(-12.0f32..=12.0f32)).clamp(-50.0, 50.0);
-                    } else {
+                    1 => mutate_drum_wt_structural(g_mut, &mut rng_3, eff_pitch, ms),
+                    2 => {
+                        if f_mut.filt_enabled == 0 {
+                            *f_mut = FilterSpec {
+                                filt_enabled: 1,
+                                filt_mode: j3_modes[rng_3.random_range(0..j3_modes.len())],
+                                filt_cutoff: rng_3.random_range(0x20u8..=0xE8u8),
+                                filt_res: rng_3.random_range(1u8..=13u8),
+                                filt_voice_mask: 0x07,
+                                ..FilterSpec::default()
+                            };
+                        } else {
+                            if rng_3.random_range(0..4) == 0 {
+                                f_mut.filt_mode = j3_modes[rng_3.random_range(0..j3_modes.len())];
+                            }
+                            if rng_3.random_range(0..4) == 0 {
+                                match rng_3.random_range(0..3) {
+                                    0 => {
+                                        f_mut.filt_env_ticks = 0;
+                                        f_mut.filt_env_step = 0;
+                                        f_mut.filt_stage2_delay = 0;
+                                    }
+                                    1 => {
+                                        f_mut.filt_stage2_delay = 0;
+                                        f_mut.filt_env_ticks = rng_3.random_range(4..=12);
+                                        f_mut.filt_env_start = rng_3.random_range(0x20u8..=0xE8u8);
+                                        let st = rng_3.random_range(-16i8..=16i8);
+                                        f_mut.filt_env_step = if st == 0 { -10 } else { st };
+                                    }
+                                    _ => {
+                                        f_mut.filt_env_ticks = 0;
+                                        f_mut.filt_env_step = 0;
+                                        f_mut.filt_stage2_delay = rng_3.random_range(1u8..=3u8);
+                                        f_mut.filt_stage2_mode = j3_modes[rng_3.random_range(0..j3_modes.len())];
+                                        f_mut.filt_stage2_cutoff = rng_3.random_range(0x24u8..=0xE0u8);
+                                        f_mut.filt_stage2_res_mask = (rng_3.random_range(1u8..=12u8) << 4) | 0x07;
+                                        if rng_3.random_range(0..3) == 0 {
+                                            f_mut.filt_mode = 0x00; // DRY attack -> filtered body
+                                        }
+                                    }
+                                }
+                            }
+                            f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_3.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                            f_mut.filt_res = ((f_mut.filt_res as i32) + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
+                        }
+                        sanitize_drum_filter(f_mut);
+                    }
+                    3 => {
+                        *v_mut = ((*v_mut as i32) + rng_3.random_range(-3..=3)).clamp(1, 15) as u8;
+                    }
+                    4 if genome_uses_pulse(g_mut) => {
+                        g_mut.pt_init = ((g_mut.pt_init as i32) + rng_3.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
+                    }
+                    5 if genome_uses_mod_flag(g_mut) => {
+                        let st = rng_3.random_range(-7i32..=7);
+                        g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((st as f32) / 60.0)).clamp(0.35, 14.0);
+                    }
+                    6 => {
+                        // ±50c microtuning on ALL 3 layers (including L1!) for sharp modal drums
+                        *d_mut = (*d_mut + rng_3.random_range(-14.0f32..=14.0f32)).clamp(-50.0, 50.0);
+                    }
+                    _ => {
                         let n = (g_mut.wt_len as usize).min(16);
                         if n > 0 && (0x10..0xF0).contains(&g_mut.wt_wave[0]) && g_mut.wt_note[0] > 0x80 {
                             g_mut.wt_note[0] = 0x80 | (((g_mut.wt_note[0] & 0x7F) as i32 + rng_3.random_range(-4..=4)).clamp(6, 95) as u8);
                         }
                     }
                 }
+                sanitize_drum_genome(&mut nxt.0, eff_pitch, ms);
+                sanitize_drum_genome(&mut nxt.4, eff_pitch, ms);
+                sanitize_drum_genome(&mut nxt.8, eff_pitch, ms);
+                let ch1 = nxt.0 != cur_3.0 || nxt.1 != cur_3.1 || (nxt.2 - cur_3.2).abs() > 1e-4;
+                let ch2 = nxt.4 != cur_3.4 || nxt.5 != cur_3.5 || (nxt.6 - cur_3.6).abs() > 1e-4;
+                let ch3 = nxt.8 != cur_3.8 || nxt.9 != cur_3.9 || (nxt.10 - cur_3.10).abs() > 1e-4;
+                if !ch1 && !ch2 && !ch3 && nxt.3 == cur_3.3 && nxt.7 == cur_3.7 && nxt.11 == cur_3.11 {
+                    continue;
+                }
+                let new_l1 = if ch1 {
+                    Some((
+                        render_drum_wav_for_gate_detuned(&nxt.0, active_filter_opt(&nxt.1), eff_pitch, gate_long, nxt.2, n_target, &renderer),
+                        render_drum_wav_for_gate_detuned(&nxt.0, active_filter_opt(&nxt.1), eff_pitch, gate_short, nxt.2, n_target, &renderer),
+                    ))
+                } else {
+                    None
+                };
+                let new_l2 = if ch2 {
+                    Some((
+                        render_drum_wav_for_gate_detuned(&nxt.4, active_filter_opt(&nxt.5), eff_pitch, gate_long, nxt.6, n_target, &renderer),
+                        render_drum_wav_for_gate_detuned(&nxt.4, active_filter_opt(&nxt.5), eff_pitch, gate_short, nxt.6, n_target, &renderer),
+                    ))
+                } else {
+                    None
+                };
+                let new_l3 = if ch3 {
+                    Some((
+                        render_drum_wav_for_gate_detuned(&nxt.8, active_filter_opt(&nxt.9), eff_pitch, gate_long, nxt.10, n_target, &renderer),
+                        render_drum_wav_for_gate_detuned(&nxt.8, active_filter_opt(&nxt.9), eff_pitch, gate_short, nxt.10, n_target, &renderer),
+                    ))
+                } else {
+                    None
+                };
+                let (l1_l, l1_s) = match &new_l1 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l1_l.as_slice(), c3_l1_s.as_slice()) };
+                let (l2_l, l2_s) = match &new_l2 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l2_l.as_slice(), c3_l2_s.as_slice()) };
+                let (l3_l, l3_s) = match &new_l3 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l3_l.as_slice(), c3_l3_s.as_slice()) };
+                let mix12_l = mix_fixed_and_layer_vol(l1_l, layer_vol_to_gain(nxt.3), l2_l, nxt.7);
+                let mix12_s = mix_fixed_and_layer_vol(l1_s, layer_vol_to_gain(nxt.3), l2_s, nxt.7);
+                let v12 = layer_vol_to_gain(nxt.3) + layer_vol_to_gain(nxt.7);
+                let mix_l = mix_fixed_and_layer_vol(&mix12_l, v12, l3_l, nxt.11);
+                let mix_s = mix_fixed_and_layer_vol(&mix12_s, v12, l3_s, nxt.11);
+                let lv = DRUM_GATE_LONG_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None)
+                    + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None);
+                let temp = (0.14 * (1.0 - (s_idx as f32) / (n_steps.max(1) as f32))).max(0.01);
+                let delta = lv - cur_3_l;
+                if delta < -1e-4 || (delta > 0.0 && rng_3.random::<f32>() < (-delta / temp).exp()) {
+                    cur_3_l = lv;
+                    cur_3 = nxt;
+                    if let Some((l, s)) = new_l1 { c3_l1_l = l; c3_l1_s = s; }
+                    if let Some((l, s)) = new_l2 { c3_l2_l = l; c3_l2_s = s; }
+                    if let Some((l, s)) = new_l3 { c3_l3_l = l; c3_l3_s = s; }
+                    if lv < best_3_l {
+                        best_3_l = lv;
+                        best_3 = nxt;
+                    }
+                }
             }
-            sanitize_drum_genome(&mut nxt.0, eff_pitch, ms);
-            sanitize_drum_genome(&mut nxt.3, eff_pitch, ms);
-            sanitize_drum_genome(&mut nxt.7, eff_pitch, ms);
-            let ch1 = nxt.0 != cur_3.0 || nxt.1 != cur_3.1;
-            let ch2 = nxt.3 != cur_3.3 || nxt.4 != cur_3.4 || (nxt.5 - cur_3.5).abs() > 1e-4;
-            let ch3 = nxt.7 != cur_3.7 || nxt.8 != cur_3.8 || (nxt.9 - cur_3.9).abs() > 1e-4;
-            if !ch1 && !ch2 && !ch3 && nxt.2 == cur_3.2 && nxt.6 == cur_3.6 && nxt.10 == cur_3.10 {
-                continue;
+            (best_3_l, best_3)
+        };
+
+        // Path A: 140-step Joint-SA starting from (res2 + best L3)
+        let init_a = (out.g1, out.f1, out.detune1_cents, out.vol1, out.g2, out.f2, out.detune2_cents, out.vol2, bg3, bf3, bdet3, bv3);
+        let (mut fin_l, mut fin_s) = run_3v_joint_sa(init_a, best_l, 140, 0x3D3D_3D3D ^ (bg3.ad as u64));
+
+        // Path B (Lever 2): True 3-Mode Spectral Start Triple from top-3 log48 spectral peaks (Agogo, Triangle, Ride, Snare, Timbale, Woodblock)
+        let mut peaks48: Vec<(f32, f64)> = Vec::new();
+        for bi in 1..(FINE_SPEC_BINS - 1) {
+            let v = ref_feat.fine_spec_db[bi];
+            if v >= ref_feat.fine_spec_db[bi - 1] && v >= ref_feat.fine_spec_db[bi + 1] && v > -36.0 {
+                peaks48.push((v, log48_bin_bounds(bi).1));
             }
-            let new_l1 = if ch1 {
-                Some((
-                    render_drum_wav_for_gate_detuned(&nxt.0, active_filter_opt(&nxt.1), eff_pitch, gate_long, 0.0, n_target, &renderer),
-                    render_drum_wav_for_gate_detuned(&nxt.0, active_filter_opt(&nxt.1), eff_pitch, gate_short, 0.0, n_target, &renderer),
-                ))
-            } else {
-                None
-            };
-            let new_l2 = if ch2 {
-                Some((
-                    render_drum_wav_for_gate_detuned(&nxt.3, active_filter_opt(&nxt.4), eff_pitch, gate_long, nxt.5, n_target, &renderer),
-                    render_drum_wav_for_gate_detuned(&nxt.3, active_filter_opt(&nxt.4), eff_pitch, gate_short, nxt.5, n_target, &renderer),
-                ))
-            } else {
-                None
-            };
-            let new_l3 = if ch3 {
-                Some((
-                    render_drum_wav_for_gate_detuned(&nxt.7, active_filter_opt(&nxt.8), eff_pitch, gate_long, nxt.9, n_target, &renderer),
-                    render_drum_wav_for_gate_detuned(&nxt.7, active_filter_opt(&nxt.8), eff_pitch, gate_short, nxt.9, n_target, &renderer),
-                ))
-            } else {
-                None
-            };
-            let (l1_l, l1_s) = match &new_l1 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l1_l.as_slice(), c3_l1_s.as_slice()) };
-            let (l2_l, l2_s) = match &new_l2 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l2_l.as_slice(), c3_l2_s.as_slice()) };
-            let (l3_l, l3_s) = match &new_l3 { Some((l, s)) => (l.as_slice(), s.as_slice()), None => (c3_l3_l.as_slice(), c3_l3_s.as_slice()) };
-            let mix12_l = mix_fixed_and_layer_vol(l1_l, layer_vol_to_gain(nxt.2), l2_l, nxt.6);
-            let mix12_s = mix_fixed_and_layer_vol(l1_s, layer_vol_to_gain(nxt.2), l2_s, nxt.6);
-            let v12 = layer_vol_to_gain(nxt.2) + layer_vol_to_gain(nxt.6);
-            let mix_l = mix_fixed_and_layer_vol(&mix12_l, v12, l3_l, nxt.10);
-            let mix_s = mix_fixed_and_layer_vol(&mix12_s, v12, l3_s, nxt.10);
-            let lv = DRUM_GATE_LONG_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None)
-                + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None);
-            let temp = (0.10 * (1.0 - (s_idx as f32) / (j3_steps as f32))).max(0.01);
-            let delta = lv - cur_3_l;
-            if delta < -1e-4 || (delta > 0.0 && rng_3.random::<f32>() < (-delta / temp).exp()) {
-                cur_3_l = lv;
-                cur_3 = nxt;
-                if let Some((l, s)) = new_l1 { c3_l1_l = l; c3_l1_s = s; }
-                if let Some((l, s)) = new_l2 { c3_l2_l = l; c3_l2_s = s; }
-                if let Some((l, s)) = new_l3 { c3_l3_l = l; c3_l3_s = s; }
-                if lv < best_l {
-                    best_l = lv;
-                    out.g1 = nxt.0; out.f1 = nxt.1; out.vol1 = nxt.2;
-                    out.g2 = nxt.3; out.f2 = nxt.4; out.detune2_cents = nxt.5; out.vol2 = nxt.6;
-                    bg3 = nxt.7; bf3 = nxt.8; bdet3 = nxt.9; bv3 = nxt.10;
+        }
+        peaks48.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut sel_hz: Vec<f64> = Vec::with_capacity(3);
+        for &(_, hz) in &peaks48 {
+            if sel_hz.iter().all(|&p| (hz / p).max(p / hz) > 1.18) {
+                sel_hz.push(hz);
+                if sel_hz.len() == 3 {
+                    break;
                 }
             }
         }
+        if sel_hz.len() >= 2 {
+            let f1_hz = sel_hz[0];
+            let f2_hz = sel_hz[1];
+            let f3_hz = if sel_hz.len() >= 3 { sel_hz[2] } else { (f2_hz * 1.618).min(3800.0) };
+            let (n1, c1) = hz_to_gt2_note_and_cents(f1_hz as f32);
+            let (n2, c2) = hz_to_gt2_note_and_cents(f2_hz as f32);
+            let (n3, c3) = hz_to_gt2_note_and_cents(f3_hz as f32);
+            let m_g1 = make_drum_genome(&[(0x11, 0x80 | (n1 & 0x7F).clamp(6, 95))], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms);
+            let m_f1 = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(f1_hz as f32, is_6581), filt_res: 6, filt_voice_mask: 0x07, ..Default::default() };
+            let m_g2 = make_drum_genome(&[(0x57, 0x80 | (n2 & 0x7F).clamp(6, 95))], 0x0048, -1, 0x07, 0x07, gt_hr, 2.71, eff_pitch, ms);
+            let m_f2 = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(f2_hz as f32, is_6581), filt_res: 7, filt_voice_mask: 0x07, ..Default::default() };
+            let m_g3_tonal = make_drum_genome(&[(0x41, 0x80 | (n3 & 0x7F).clamp(6, 95))], 0x0024, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
+            let m_f3_tonal = FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: hz_to_gt2_cutoff_byte(f3_hz as f32, is_6581), filt_res: 6, filt_voice_mask: 0x07, ..Default::default() };
+            let m_g3_noise = make_drum_genome(&[(0x81, 0xD8)], 0x0400, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
+            let m_f3_noise = FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: 0x88, filt_res: 6, filt_voice_mask: 0x07, ..Default::default() };
+
+            let triple_cands = [
+                (m_g1, m_f1, c1, 15u8, m_g2, m_f2, c2, 11u8, m_g3_tonal, m_f3_tonal, c3, 9u8),
+                (m_g1, m_f1, c1, 15u8, m_g2, m_f2, c2, 10u8, m_g3_noise, m_f3_noise, 0.0f32, 11u8),
+            ];
+            let mut best_modal_init: Option<(f32, (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8))> = None;
+            for tc in triple_cands {
+                let l1_l = render_drum_wav_for_gate_detuned(&tc.0, active_filter_opt(&tc.1), eff_pitch, gate_long, tc.2, n_target, &renderer);
+                let l1_s = render_drum_wav_for_gate_detuned(&tc.0, active_filter_opt(&tc.1), eff_pitch, gate_short, tc.2, n_target, &renderer);
+                let l2_l = render_drum_wav_for_gate_detuned(&tc.4, active_filter_opt(&tc.5), eff_pitch, gate_long, tc.6, n_target, &renderer);
+                let l2_s = render_drum_wav_for_gate_detuned(&tc.4, active_filter_opt(&tc.5), eff_pitch, gate_short, tc.6, n_target, &renderer);
+                let l3_l = render_drum_wav_for_gate_detuned(&tc.8, active_filter_opt(&tc.9), eff_pitch, gate_long, tc.10, n_target, &renderer);
+                let l3_s = render_drum_wav_for_gate_detuned(&tc.8, active_filter_opt(&tc.9), eff_pitch, gate_short, tc.10, n_target, &renderer);
+                let m12_l = mix_fixed_and_layer_vol(&l1_l, layer_vol_to_gain(tc.3), &l2_l, tc.7);
+                let m12_s = mix_fixed_and_layer_vol(&l1_s, layer_vol_to_gain(tc.3), &l2_s, tc.7);
+                let v12 = layer_vol_to_gain(tc.3) + layer_vol_to_gain(tc.7);
+                let ml = mix_fixed_and_layer_vol(&m12_l, v12, &l3_l, tc.11);
+                let ms_w = mix_fixed_and_layer_vol(&m12_s, v12, &l3_s, tc.11);
+                let lv = DRUM_GATE_LONG_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&ml, sr), None)
+                    + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&ms_w, sr), None);
+                if best_modal_init.as_ref().map_or(true, |b| lv < b.0) {
+                    best_modal_init = Some((lv, tc));
+                }
+            }
+            if let Some((ml_init, ms_init)) = best_modal_init {
+                let (ml_fin, ms_fin) = run_3v_joint_sa(ms_init, ml_init, 100, 0x7A7A_3333 ^ (eff_pitch as u64));
+                if ml_fin < fin_l {
+                    fin_l = ml_fin;
+                    fin_s = ms_fin;
+                }
+            }
+        }
+
+        best_l = fin_l;
+        out.g1 = fin_s.0; out.f1 = fin_s.1; out.detune1_cents = fin_s.2; out.vol1 = fin_s.3;
+        out.g2 = fin_s.4; out.f2 = fin_s.5; out.detune2_cents = fin_s.6; out.vol2 = fin_s.7;
+        bg3 = fin_s.8; bf3 = fin_s.9; bdet3 = fin_s.10; bv3 = fin_s.11;
         if best_l <= out.loss_2sid - 0.010 {
             out.g3 = bg3;
             out.f3 = bf3;
@@ -6675,7 +6852,7 @@ pub fn optimize_drum_same_chip_2v(
             }
         }
         if genome_uses_pulse(&gd) {
-            let pw_cands: Vec<SidGenome> = [0x0100u16, 0x0200, 0x0380, 0x0500, 0x0700]
+            let pw_cands: Vec<SidGenome> = [0x0024u16, 0x0048, 0x0100, 0x0200, 0x0380, 0x0500, 0x0700]
                 .iter()
                 .map(|&pw| { let mut t = gd; t.pt_init = pw; sanitize_drum_genome(&mut t, eff_pitch, ms); t })
                 .collect();
@@ -6704,7 +6881,7 @@ pub fn optimize_drum_same_chip_2v(
                     }
                     1 => mutate_drum_wt_structural(&mut nxt.2, &mut rng_sc, eff_pitch, ms),
                     2 if genome_uses_pulse(&nxt.2) => {
-                        nxt.2.pt_init = ((nxt.2.pt_init as i32) + rng_sc.random_range(-128..=128)).clamp(0x0080, 0x08C0) as u16;
+                        nxt.2.pt_init = ((nxt.2.pt_init as i32) + rng_sc.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
                     }
                     3 => {
                         nxt.4 = ((nxt.4 as i32) + rng_sc.random_range(-3..=3)).clamp(1, 15) as u8;
@@ -6723,7 +6900,31 @@ pub fn optimize_drum_same_chip_2v(
                         if rng_sc.random_range(0..4) == 0 {
                             nxt.1.filt_mode = sc_modes[rng_sc.random_range(0..sc_modes.len())];
                         }
-                        nxt.1.filt_cutoff = ((nxt.1.filt_cutoff as i32) + rng_sc.random_range(-14..=14)).clamp(0x0C, 0xF4) as u8;
+                        if rng_sc.random_range(0..4) == 0 {
+                            match rng_sc.random_range(0..3) {
+                                0 => {
+                                    nxt.1.filt_env_ticks = 0;
+                                    nxt.1.filt_env_step = 0;
+                                    nxt.1.filt_stage2_delay = 0;
+                                }
+                                1 => {
+                                    nxt.1.filt_stage2_delay = 0;
+                                    nxt.1.filt_env_ticks = rng_sc.random_range(4..=12);
+                                    nxt.1.filt_env_start = rng_sc.random_range(0x20u8..=0xE8u8);
+                                    let st = rng_sc.random_range(-16i8..=16i8);
+                                    nxt.1.filt_env_step = if st == 0 { -10 } else { st };
+                                }
+                                _ => {
+                                    nxt.1.filt_env_ticks = 0;
+                                    nxt.1.filt_env_step = 0;
+                                    nxt.1.filt_stage2_delay = rng_sc.random_range(1u8..=3u8);
+                                    nxt.1.filt_stage2_mode = sc_modes[rng_sc.random_range(0..sc_modes.len())];
+                                    nxt.1.filt_stage2_cutoff = rng_sc.random_range(0x24u8..=0xE0u8);
+                                    nxt.1.filt_stage2_res_mask = (rng_sc.random_range(1u8..=12u8) << 4) | 0x07;
+                                }
+                            }
+                        }
+                        nxt.1.filt_cutoff = ((nxt.1.filt_cutoff as i32) + rng_sc.random_range(-14..=14)).clamp(0x0C, 0xFF) as u8;
                         nxt.1.filt_res = ((nxt.1.filt_res as i32) + rng_sc.random_range(-2..=2)).clamp(0, 15) as u8;
                         sanitize_drum_filter(&mut nxt.1);
                     }
