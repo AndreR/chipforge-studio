@@ -93,6 +93,28 @@ class NoteEvent:
     velocity_dyn: float
 
 
+def note_midi_vel(n: NoteEvent) -> int:
+    return int(np.clip(round(n.velocity_dyn * 115.0 + 12.0), 1, 127))
+
+
+def measure_max_polyphony(notes: List[NoteEvent]) -> int:
+    if not notes:
+        return 0
+    events: List[Tuple[float, int]] = []
+    for n in notes:
+        events.append((round(n.start_sec, 6), 1))
+        events.append((round(n.end_sec, 6), -1))
+    # Process note-offs before note-ons at the exact same timestamp
+    events.sort(key=lambda e: (e[0], e[1]))
+    cur = 0
+    peak = 0
+    for _t, delta in events:
+        cur += delta
+        if cur > peak:
+            peak = cur
+    return peak
+
+
 @dataclass
 class DrumHit:
     time_sec: float
@@ -839,6 +861,518 @@ def transcribe_drums(
     return all_hits, drum_audio_by_class
 
 
+def _deglue_and_prune_track(
+    notes: List[NoteEvent],
+    program: int,
+    min_dur_sec: float = 0.065,
+    merge_gap_sec: float = 0.045,
+) -> List[NoteEvent]:
+    if not notes:
+        return []
+
+    # 1. Merge chunk-split same-pitch notes separated by < 45 ms gap
+    by_pitch: Dict[int, List[NoteEvent]] = {}
+    for n in notes:
+        by_pitch.setdefault(n.pitch, []).append(
+            NoteEvent(n.start_sec, n.end_sec, n.pitch, n.confidence, n.velocity_dyn)
+        )
+
+    merged_all: List[NoteEvent] = []
+    for _pitch, plist in by_pitch.items():
+        plist.sort(key=lambda x: (x.start_sec, x.end_sec))
+        cur_list: List[NoteEvent] = []
+        for n in plist:
+            if cur_list and (n.start_sec - cur_list[-1].end_sec) < merge_gap_sec:
+                prev = cur_list[-1]
+                prev.end_sec = max(prev.end_sec, n.end_sec)
+                prev.confidence = max(prev.confidence, n.confidence)
+                prev.velocity_dyn = max(prev.velocity_dyn, n.velocity_dyn)
+            else:
+                cur_list.append(n)
+        merged_all.extend(cur_list)
+
+    # 2. Drop reverb-tail / bleed blips (< 65 ms or low-vel < 48 overlapping stronger note)
+    dur_filtered = [n for n in merged_all if (n.end_sec - n.start_sec) >= min_dur_sec]
+    dur_filtered.sort(key=lambda x: (x.start_sec, -x.velocity_dyn, x.pitch))
+
+    kept_vel: List[NoteEvent] = []
+    for n in dur_filtered:
+        if note_midi_vel(n) < 48:
+            overlaps_stronger = any(
+                (other is not n)
+                and other.start_sec < (n.end_sec - 0.01)
+                and other.end_sec > (n.start_sec + 0.01)
+                and other.velocity_dyn >= (n.velocity_dyn + 0.05)
+                and (other.end_sec - other.start_sec) >= min_dur_sec
+                for other in dur_filtered
+            )
+            if overlaps_stronger:
+                continue
+        kept_vel.append(n)
+
+    # 3. Prune simultaneous harmonic overtone ghosts (+12, +19, +24 within +-35 ms)
+    #    Skip for chromatic percussion / bell programs (GM 8..15)
+    if 8 <= program <= 15:
+        return kept_vel
+
+    is_overtone = [False] * len(kept_vel)
+    for i, hi in enumerate(kept_vel):
+        for j, lo in enumerate(kept_vel):
+            if i == j or is_overtone[j]:
+                continue
+            diff = hi.pitch - lo.pitch
+            if diff not in (12, 19, 24):
+                continue
+            if abs(hi.start_sec - lo.start_sec) <= 0.035 and hi.velocity_dyn <= lo.velocity_dyn + 0.02:
+                # Only prune when fundamental is in the same/mid register (avoid stripping genuine upper melody over bass)
+                if lo.pitch >= 45 or (hi.pitch - lo.pitch) == 12:
+                    is_overtone[i] = True
+                    break
+
+    return [n for idx, n in enumerate(kept_vel) if not is_overtone[idx]]
+
+
+def _enforce_monophonic_bass(
+    candidates: List[Tuple[NoteEvent, bool]],
+    grid: np.ndarray,
+    min_dur_sec: float = 0.065,
+) -> List[NoteEvent]:
+    """Build strictly monophonic bass line on the quantize grid, preferring lowest/strongest fundamental."""
+    if not candidates:
+        return []
+
+    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
+    ordered = sorted(
+        candidates,
+        key=lambda item: (quantize_time(item[0].start_sec, grid), 0 if item[1] else 1, item[0].pitch, -item[0].velocity_dyn),
+    )
+
+    selected: List[Tuple[NoteEvent, bool]] = []
+    for note, is_dedicated in ordered:
+        qs = quantize_time(note.start_sec, grid)
+        qe = quantize_time(note.end_sec, grid)
+        if qe <= qs:
+            qe = qs + max(min_step_sec, min_dur_sec)
+        n = NoteEvent(qs, qe, note.pitch, note.confidence, note.velocity_dyn)
+        if not selected:
+            selected.append((n, is_dedicated))
+            continue
+
+        prev, prev_ded = selected[-1]
+        if (n.start_sec - prev.start_sec) < 0.055:
+            replace = False
+            if is_dedicated and not prev_ded:
+                replace = True
+            elif is_dedicated == prev_ded:
+                if n.pitch < prev.pitch and n.velocity_dyn >= prev.velocity_dyn - 0.12:
+                    replace = True
+                elif n.pitch == prev.pitch and n.velocity_dyn > prev.velocity_dyn:
+                    replace = True
+            if replace:
+                selected[-1] = (n, is_dedicated)
+            continue
+
+        selected.append((n, is_dedicated))
+
+    mono: List[NoteEvent] = []
+    for n, _ded in selected:
+        if mono:
+            prev = mono[-1]
+            if prev.end_sec > n.start_sec:
+                prev.end_sec = n.start_sec
+            if (prev.end_sec - prev.start_sec) < min_dur_sec:
+                mono.pop()
+        mono.append(n)
+
+    if mono and (mono[-1].end_sec - mono[-1].start_sec) < min_dur_sec:
+        mono.pop()
+    return mono
+
+
+def _enforce_monophonic_skyline(
+    candidates: List[Tuple[NoteEvent, int]],
+    grid: np.ndarray,
+    min_dur_sec: float = 0.080,
+) -> Tuple[List[NoteEvent], List[int]]:
+    """Extract strictly monophonic top-line melody (58..92) on the quantize grid with continuity bias."""
+    if not candidates:
+        return [], []
+
+    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
+    ordered = sorted(candidates, key=lambda item: (item[0].start_sec, -item[0].pitch, -item[0].velocity_dyn))
+    groups: List[List[Tuple[NoteEvent, int]]] = []
+    for item in ordered:
+        if not groups or (item[0].start_sec - groups[-1][0][0].start_sec) > 0.045:
+            groups.append([item])
+        else:
+            groups[-1].append(item)
+
+    chosen: List[Tuple[NoteEvent, int]] = []
+    last_pitch: Optional[int] = None
+    for grp in groups:
+        best_item = None
+        best_score = -1e9
+        for n, prog in grp:
+            dur = n.end_sec - n.start_sec
+            if dur < min_dur_sec:
+                continue
+            contour_bonus = 0.0
+            if last_pitch is not None:
+                jump = abs(n.pitch - last_pitch)
+                contour_bonus = 6.0 if jump <= 7 else (-0.4 * max(0, jump - 12))
+            prog_bonus = 5.0 if prog in (52, 53, 54, 64, 72, 80) else (2.5 if prog in (0, 2, 48, 56) else 0.0)
+            score = 0.5 * n.pitch + 12.0 * n.velocity_dyn + min(4.0, dur * 4.0) + contour_bonus + prog_bonus
+            if score > best_score:
+                best_score = score
+                qs = quantize_time(n.start_sec, grid)
+                qe = quantize_time(n.end_sec, grid)
+                if qe <= qs:
+                    qe = qs + max(min_step_sec, min_dur_sec)
+                best_item = (NoteEvent(qs, qe, n.pitch, n.confidence, n.velocity_dyn), prog)
+        if best_item is not None:
+            chosen.append(best_item)
+            last_pitch = best_item[0].pitch
+
+    mono: List[NoteEvent] = []
+    mono_progs: List[int] = []
+    for n, prog in chosen:
+        if mono:
+            prev = mono[-1]
+            if (n.start_sec - prev.start_sec) < min_dur_sec:
+                if n.pitch > prev.pitch and n.velocity_dyn >= prev.velocity_dyn:
+                    mono[-1] = n
+                    mono_progs[-1] = prog
+                continue
+            if prev.end_sec > n.start_sec:
+                prev.end_sec = n.start_sec
+            if (prev.end_sec - prev.start_sec) < min_dur_sec:
+                mono.pop()
+                mono_progs.pop()
+        mono.append(n)
+        mono_progs.append(prog)
+
+    if mono and (mono[-1].end_sec - mono[-1].start_sec) < min_dur_sec:
+        mono.pop()
+        mono_progs.pop()
+
+    return mono, mono_progs
+
+
+def _build_thinned_chords(
+    candidates: List[Tuple[NoteEvent, int]],
+    bass_notes: List[NoteEvent],
+    lead_notes: List[NoteEvent],
+    grid: np.ndarray,
+    max_voices: int = 3,
+    min_dur_sec: float = 0.090,
+    min_reattack_sec: float = 0.120,
+) -> Tuple[List[NoteEvent], int]:
+    if not candidates:
+        return [], 0
+
+    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
+    quantized: List[Tuple[NoteEvent, int]] = []
+    prog_counts: Dict[int, int] = {}
+
+    for n, prog in candidates:
+        qs = quantize_time(n.start_sec, grid)
+        qe = quantize_time(n.end_sec, grid)
+        if qe - qs < min_dur_sec:
+            qe = max(qs + min_dur_sec, qs + min_step_sec)
+        if (qe - qs) < min_dur_sec:
+            continue
+        quantized.append((NoteEvent(qs, qe, n.pitch, n.confidence, n.velocity_dyn), prog))
+        prog_counts[prog] = prog_counts.get(prog, 0) + 1
+
+    if not quantized:
+        return [], 0
+
+    # Group by quantized onset slot
+    quantized.sort(key=lambda item: (item[0].start_sec, -item[0].velocity_dyn, item[0].pitch))
+    slices: List[Tuple[float, List[NoteEvent]]] = []
+    for n, _prog in quantized:
+        if not slices or abs(n.start_sec - slices[-1][0]) > 0.025:
+            slices.append((n.start_sec, [n]))
+        else:
+            slices[-1][1].append(n)
+
+    def _active_pitches_at(notes_list: List[NoteEvent], t: float) -> set[int]:
+        return {x.pitch % 12 for x in notes_list if x.start_sec <= t + 0.04 and x.end_sec >= t + 0.02}
+
+    active: List[NoteEvent] = []
+    result: List[NoteEvent] = []
+    last_slice_t = -1.0
+
+    for slot_t, slot_notes in slices:
+        # Prune finished active voices
+        active = [a for a in active if a.end_sec > slot_t + 1e-4]
+
+        # Avoid < 120 ms chord flutter
+        if last_slice_t >= 0.0 and (slot_t - last_slice_t) < min_reattack_sec:
+            continue
+
+        # Deduplicate pitch classes within slice and skip pitch classes already doubled in Bass/Lead
+        bass_pcs = _active_pitches_at(bass_notes, slot_t)
+        lead_pcs = _active_pitches_at(lead_notes, slot_t)
+
+        best_by_pc: Dict[int, NoteEvent] = {}
+        for n in slot_notes:
+            pc = n.pitch % 12
+            if pc in bass_pcs and n.pitch < 60:
+                continue
+            if pc in lead_pcs and any(
+                abs(l.pitch - n.pitch) <= 12 and l.start_sec <= slot_t + 0.04 and l.end_sec >= slot_t + 0.02
+                for l in lead_notes
+            ):
+                continue
+            prev_n = best_by_pc.get(pc)
+            # Prefer mid-register chord voicings (52..76) and higher velocity
+            score_n = n.velocity_dyn * 2.0 + (0.5 if 52 <= n.pitch <= 76 else 0.0)
+            if prev_n is None:
+                best_by_pc[pc] = n
+            else:
+                score_p = prev_n.velocity_dyn * 2.0 + (0.5 if 52 <= prev_n.pitch <= 76 else 0.0)
+                if score_n > score_p:
+                    best_by_pc[pc] = n
+
+        dedup_slot = list(best_by_pc.values())
+        if not dedup_slot:
+            continue
+
+        # Release older held chord voices cleanly when a new chord block arrives (>= 120 ms held)
+        still_held: List[NoteEvent] = []
+        for a in active:
+            if (slot_t - a.start_sec) >= min_reattack_sec:
+                a.end_sec = slot_t
+            else:
+                still_held.append(a)
+        active = still_held
+
+        # Filter out pitches already sounding in active
+        active_pcs = {a.pitch % 12 for a in active}
+        dedup_slot = [n for n in dedup_slot if (n.pitch % 12) not in active_pcs]
+        if not dedup_slot:
+            continue
+
+        slots_free = max(0, max_voices - len(active))
+        if slots_free == 0:
+            continue
+
+        dedup_slot.sort(
+            key=lambda n: (
+                n.velocity_dyn * 2.0 + min(1.0, n.end_sec - n.start_sec) + (0.4 if 48 <= n.pitch <= 76 else 0.0)
+            ),
+            reverse=True,
+        )
+        chosen_slot = dedup_slot[:slots_free]
+        for n in chosen_slot:
+            c = NoteEvent(n.start_sec, n.end_sec, n.pitch, n.confidence, n.velocity_dyn)
+            result.append(c)
+            active.append(c)
+        last_slice_t = slot_t
+
+    # Final hard safety sweep guaranteeing polyphony <= max_voices even after quantization
+    result.sort(key=lambda n: (n.start_sec, -n.velocity_dyn, n.pitch))
+    safe_result: List[NoteEvent] = []
+    active_safe: List[NoteEvent] = []
+    for n in result:
+        active_safe = [a for a in active_safe if a.end_sec > n.start_sec + 1e-4]
+        if len(active_safe) < max_voices:
+            safe_result.append(n)
+            active_safe.append(n)
+
+    dominant_prog = max(prog_counts.items(), key=lambda kv: kv[1])[0] if prog_counts else 0
+    return safe_result, dominant_prog
+
+
+def clean_drum_hits(drum_hits: List[DrumHit], min_refractory_sec: float = 0.060) -> List[DrumHit]:
+    if not drum_hits:
+        return []
+    by_note: Dict[int, List[DrumHit]] = {}
+    for h in drum_hits:
+        by_note.setdefault(h.midi_note, []).append(h)
+
+    cleaned: List[DrumHit] = []
+    for _note, hits in by_note.items():
+        hits.sort(key=lambda h: h.time_sec)
+        kept: List[DrumHit] = []
+        for h in hits:
+            if kept and (h.time_sec - kept[-1].time_sec) < min_refractory_sec:
+                if h.strength > kept[-1].strength or h.velocity_dyn > kept[-1].velocity_dyn:
+                    kept[-1] = h
+            else:
+                kept.append(h)
+        cleaned.extend(kept)
+
+    cleaned.sort(key=lambda h: (h.time_sec, h.midi_note))
+    return cleaned
+
+
+def clean_arrangement(
+    melodic_tracks: Dict[str, Tuple[int, List[NoteEvent]]],
+    drum_hits: List[DrumHit],
+    grid: np.ndarray,
+    resolved_mode: str,
+) -> Tuple[Dict[str, Tuple[int, List[NoteEvent]]], List[DrumHit]]:
+    """Transform raw AMT output into a clean 4-5 track SID-ready arrangement."""
+    raw_melodic_count = sum(len(notes) for _prog, notes in melodic_tracks.values())
+    log.info("Running clean SID arrangement pass on %d raw melodic notes across %d tracks...", raw_melodic_count, len(melodic_tracks))
+
+    # Step 1: De-glue & ghost-note prune each raw track
+    pruned_tracks: Dict[str, Tuple[int, List[NoteEvent]]] = {}
+    for name, (prog, notes) in melodic_tracks.items():
+        cleaned = _deglue_and_prune_track(notes, prog)
+        if cleaned:
+            pruned_tracks[name] = (prog, cleaned)
+
+    # Identify optional sparse Bell / Chromatic Percussion track (GM 8..15 with <= 120 notes)
+    bell_name: Optional[str] = None
+    bell_track: Optional[Tuple[int, List[NoteEvent]]] = None
+    if resolved_mode == "orchestral":
+        for name, (prog, notes) in pruned_tracks.items():
+            if 8 <= prog <= 15 and 4 <= len(notes) <= 120:
+                # Cap bell/arp polyphony to <= 2 voices cleanly
+                bell_notes, _ = _build_thinned_chords(
+                    [(n, prog) for n in notes],
+                    bass_notes=[],
+                    lead_notes=[],
+                    grid=grid,
+                    max_voices=2,
+                    min_dur_sec=0.070,
+                    min_reattack_sec=0.080,
+                )
+                if bell_notes:
+                    bell_name = name
+                    bell_track = (prog, bell_notes)
+                break
+
+    # Step 2: Monophonic Bass (GM 33)
+    dedicated_bass_notes: List[NoteEvent] = []
+    for name, (prog, notes) in pruned_tracks.items():
+        if prog == 33 or name.lower() == "bass":
+            dedicated_bass_notes.extend(notes)
+
+    bass_candidates: List[Tuple[NoteEvent, bool]] = [(n, True) for n in dedicated_bass_notes]
+    used_for_bass: set[int] = {id(n) for n in dedicated_bass_notes}
+
+    # If bass track is sparse (< 40 notes in orchestral or < 6 notes in band), harvest low-register fundamentals (<= 52)
+    sparse_threshold = 40 if resolved_mode == "orchestral" else 6
+    if len(dedicated_bass_notes) < sparse_threshold:
+        for name, (prog, notes) in pruned_tracks.items():
+            if prog == 33 or name.lower() == "bass" or name == bell_name:
+                continue
+            for n in notes:
+                if n.pitch <= 52:
+                    bass_candidates.append((n, False))
+                    used_for_bass.add(id(n))
+
+    bass_notes = _enforce_monophonic_bass(bass_candidates, grid=grid)
+
+    # Step 3: Monophonic Lead Melody
+    lead_candidates: List[Tuple[NoteEvent, int]] = []
+    used_for_lead: set[int] = set()
+
+    if resolved_mode == "band":
+        # Prefer vocals stem if active and substantial
+        vocal_entry = pruned_tracks.get("vocals")
+        if vocal_entry is not None and len(vocal_entry[1]) >= 8:
+            v_prog, v_notes = vocal_entry
+            for n in v_notes:
+                if id(n) not in used_for_bass and n.pitch >= 48:
+                    lead_candidates.append((n, v_prog))
+                    used_for_lead.add(id(n))
+        else:
+            for name, (prog, notes) in pruned_tracks.items():
+                if prog == 33 or name.lower() == "bass":
+                    continue
+                for n in notes:
+                    if id(n) not in used_for_bass and 58 <= n.pitch <= 92:
+                        lead_candidates.append((n, prog))
+                        used_for_lead.add(id(n))
+    else:
+        for name, (prog, notes) in pruned_tracks.items():
+            if prog == 33 or name.lower() == "bass" or name == bell_name:
+                continue
+            for n in notes:
+                if id(n) not in used_for_bass and 58 <= n.pitch <= 92:
+                    lead_candidates.append((n, prog))
+                    used_for_lead.add(id(n))
+
+    lead_notes, lead_progs = _enforce_monophonic_skyline(lead_candidates, grid=grid, min_dur_sec=0.080)
+    if lead_progs:
+        prog_freq: Dict[int, int] = {}
+        for p in lead_progs:
+            prog_freq[p] = prog_freq.get(p, 0) + 1
+        lead_prog = max(prog_freq.items(), key=lambda kv: kv[1])[0]
+    else:
+        lead_prog = 80
+
+    # Step 4: Thinned Chords / Accompaniment (max 3 simultaneous voices)
+    chord_candidates: List[Tuple[NoteEvent, int]] = []
+    # Also exclude notes whose exact (onset, pitch) match selected Lead/Bass notes
+    lead_sig = {(round(n.start_sec, 2), n.pitch) for n in lead_notes}
+    bass_sig = {(round(n.start_sec, 2), n.pitch) for n in bass_notes}
+
+    for name, (prog, notes) in pruned_tracks.items():
+        if prog == 33 or name.lower() == "bass" or name == bell_name:
+            continue
+        for n in notes:
+            if id(n) in used_for_bass:
+                continue
+            sig = (round(n.start_sec, 2), n.pitch)
+            if sig in lead_sig or sig in bass_sig:
+                continue
+            # Exclude notes strictly covered by an identical-pitch Lead note
+            if any(l.pitch == n.pitch and abs(l.start_sec - n.start_sec) <= 0.05 for l in lead_notes):
+                continue
+            chord_candidates.append((n, prog))
+
+    chord_notes, chord_prog = _build_thinned_chords(
+        chord_candidates,
+        bass_notes=bass_notes,
+        lead_notes=lead_notes,
+        grid=grid,
+        max_voices=3,
+        min_dur_sec=0.090,
+        min_reattack_sec=0.120,
+    )
+    if chord_prog == lead_prog and chord_notes:
+        # Keep distinct GM program for Chords when Lead already uses that GM (e.g. Piano 0 vs Strings 48)
+        chord_prog = 48 if lead_prog != 48 else 0
+
+    cleaned_tracks: Dict[str, Tuple[int, List[NoteEvent]]] = {}
+    if lead_notes:
+        cleaned_tracks["Lead"] = (lead_prog, lead_notes)
+    if bass_notes:
+        cleaned_tracks["Bass"] = (33, bass_notes)
+    if chord_notes:
+        cleaned_tracks["Chords"] = (chord_prog, chord_notes)
+    if bell_track is not None:
+        cleaned_tracks["Arp/Bell"] = bell_track
+
+    cleaned_drums = clean_drum_hits(drum_hits, min_refractory_sec=0.060)
+
+    total_clean_mel = sum(len(ns) for _p, ns in cleaned_tracks.values())
+    log.info(
+        "Clean arrangement summary: %d -> %d melodic notes across %d tracks; %d -> %d drum hits",
+        raw_melodic_count,
+        total_clean_mel,
+        len(cleaned_tracks),
+        len(drum_hits),
+        len(cleaned_drums),
+    )
+    for tname, (tprog, tnotes) in cleaned_tracks.items():
+        log.info(
+            "  Clean track %-10s (GM %3d): %4d notes, max_polyphony=%d",
+            tname,
+            tprog,
+            len(tnotes),
+            measure_max_polyphony(tnotes),
+        )
+
+    return cleaned_tracks, cleaned_drums
+
+
 def write_quantized_midi(
     out_midi: Path,
     tempo_bpm: float,
@@ -1218,6 +1752,8 @@ def run_pipeline(args: argparse.Namespace) -> Path:
 
     melodic_tracks: Dict[str, Tuple[int, List[NoteEvent]]] = {}
     melodic_refs: Dict[str, List[dict]] = {}
+    no_drums_mono: Optional[np.ndarray] = None
+    melodic_audio: Dict[str, np.ndarray] = {}
 
     if resolved_mode == "orchestral":
         assert no_drums_wav is not None
@@ -1234,7 +1770,37 @@ def run_pipeline(args: argparse.Namespace) -> Path:
                 notes = transcribe_melodic_stem_basic_pitch(no_drums_wav, no_drums_mono, bp_model, tempo_bpm, "other")
                 if notes:
                     melodic_tracks["Strings"] = (48, notes)
+    else:
+        bp_model = load_basic_pitch_model()
+        for stem_name, program in MELODIC_GM_PROGRAMS.items():
+            stem_wav = stem_paths.get(stem_name)
+            if stem_wav is None or not stem_wav.exists():
+                continue
+            audio_48k = load_mono_48k(stem_wav)
+            if is_stem_silent(audio_48k):
+                log.info("Skipping silent stem: %s", stem_name)
+                continue
+            melodic_audio[stem_name] = audio_48k
+            log.info("Transcribing melodic stem '%s' (GM %d)...", stem_name, program)
+            notes = transcribe_melodic_stem_basic_pitch(stem_wav, audio_48k, bp_model, tempo_bpm, stem_name)
+            log.info("  -> %d notes detected in '%s'", len(notes), stem_name)
+            if notes:
+                melodic_tracks[stem_name] = (program, notes)
 
+    # Optional Clean SID Arrangement Pass
+    if args.arrangement == "clean":
+        melodic_tracks, drum_hits = clean_arrangement(
+            melodic_tracks=melodic_tracks,
+            drum_hits=drum_hits,
+            grid=grid,
+            resolved_mode=resolved_mode,
+        )
+
+    # Clear any stale reference WAVs before writing refs for the final arrangement
+    for old_wav in refs_dir.glob("*.wav"):
+        old_wav.unlink(missing_ok=True)
+
+    if resolved_mode == "orchestral" and no_drums_mono is not None:
         all_notes_across_tracks = [n for (_prog, notes) in melodic_tracks.values() for n in notes]
         for track_name, (program, notes) in melodic_tracks.items():
             refs_list = extract_melodic_refs_orchestral(
@@ -1250,32 +1816,21 @@ def run_pipeline(args: argparse.Namespace) -> Path:
                 log.info("  Extracted %d clean solo snippet(s) for GM %d (%s)", len(refs_list), program, track_name)
             else:
                 log.info("  Omitted GM %d (%s) from audio_refs (dense polyphony -> .sidfont/SF2 fallback)", program, track_name)
-    else:
-        bp_model = load_basic_pitch_model()
-        melodic_audio: Dict[str, np.ndarray] = {}
-        for stem_name, program in MELODIC_GM_PROGRAMS.items():
-            stem_wav = stem_paths.get(stem_name)
-            if stem_wav is None or not stem_wav.exists():
-                continue
-            audio_48k = load_mono_48k(stem_wav)
-            if is_stem_silent(audio_48k):
-                log.info("Skipping silent stem: %s", stem_name)
-                continue
-            melodic_audio[stem_name] = audio_48k
-            log.info("Transcribing melodic stem '%s' (GM %d)...", stem_name, program)
-            notes = transcribe_melodic_stem_basic_pitch(stem_wav, audio_48k, bp_model, tempo_bpm, stem_name)
-            log.info("  -> %d notes detected in '%s'", len(notes), stem_name)
-            if notes:
-                melodic_tracks[stem_name] = (program, notes)
-                refs_list = extract_melodic_refs_band(
-                    program=program,
-                    notes=notes,
-                    audio_48k=audio_48k,
-                    refs_dir=refs_dir,
-                    max_refs=3,
-                )
-                if refs_list:
-                    melodic_refs[str(program)] = refs_list
+    elif melodic_audio:
+        prog_to_stem = {prog: sname for sname, prog in MELODIC_GM_PROGRAMS.items()}
+        fallback_stem_audio = next(iter(melodic_audio.values()))
+        for track_name, (program, notes) in melodic_tracks.items():
+            stem_key = track_name if track_name in melodic_audio else prog_to_stem.get(program)
+            stem_arr = melodic_audio.get(stem_key, fallback_stem_audio) if stem_key else fallback_stem_audio
+            refs_list = extract_melodic_refs_band(
+                program=program,
+                notes=notes,
+                audio_48k=stem_arr,
+                refs_dir=refs_dir,
+                max_refs=3,
+            )
+            if refs_list:
+                melodic_refs[str(program)] = refs_list
 
     out_midi = out_dir / "transcribed.mid"
     write_quantized_midi(out_midi, tempo_bpm, grid, melodic_tracks, drum_hits)
@@ -1284,6 +1839,7 @@ def run_pipeline(args: argparse.Namespace) -> Path:
     refs_payload = {
         "source_audio": str(input_path),
         "mode": resolved_mode,
+        "arrangement": args.arrangement,
         "tempo_bpm": float(tempo_bpm),
         "melodic": melodic_refs,
         "drums": drum_refs,
@@ -1303,6 +1859,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         choices=["auto", "band", "orchestral"],
         default="auto",
         help="Separation & transcription mode: auto, band, or orchestral (default: auto)",
+    )
+    parser.add_argument(
+        "--arrangement",
+        choices=["clean", "raw"],
+        default="clean",
+        help="MIDI arrangement pass: clean (SID-ready 4-5 tracks) or raw (all detected tracks) (default: clean)",
     )
     parser.add_argument(
         "--sep-model",
