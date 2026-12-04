@@ -3741,12 +3741,12 @@ public sealed class SidFontBuilderService : IDisposable
             }
         }
 
-        if (working.Cells.Count >= 2)
+        if (working.Cells.Count >= 1)
         {
-            var matrix = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache);
-            if (matrix is not null && matrix.Count > 0)
+            var matrixUpdated = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache);
+            if (matrixUpdated is not null)
             {
-                working = working with { CrossEvalMatrix = matrix };
+                working = matrixUpdated;
                 changed = true;
             }
         }
@@ -3760,7 +3760,7 @@ public sealed class SidFontBuilderService : IDisposable
         };
     }
 
-    private static Dictionary<string, Dictionary<string, float>>? ComputeCrossEvalMatrixCore(
+    private static SidFontEntry? ComputeCrossEvalMatrixCore(
         SidFontEntry entry,
         int prog,
         string sf2Path,
@@ -3769,88 +3769,129 @@ public sealed class SidFontBuilderService : IDisposable
         int multispeed,
         Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null)
     {
-        var cellsWithTiers = entry.Cells
-            .Select(c => (
-                Cell: c,
-                Key: SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                BestTier: c.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault()))
-            .Where(x => x.BestTier is not null)
-            .ToList();
-        if (cellsWithTiers.Count < 2)
+        if (entry.Cells.Count == 0)
             return null;
 
-        var refCache = new Dictionary<string, (NativeNoteSample[] Samples, float[][] Refs)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in cellsWithTiers)
+        // Render SF2 references for all 27 (register x duration x velocity) combinations
+        // so every tier gets a complete 54-cell CrossEvalMatrix (retrigger + legato share the same SF2 reference).
+        var baseTargets = new List<(string RetrigKey, string LegatoKey, NativeNoteSample[] Samples, float[][] Refs)>(27);
+        foreach (string reg in new[] { "low", "mid", "high" })
         {
-            if (!RegisterSpecs.TryGetValue(item.Cell.Register, out var regSpec)
-                || !SidFontDurationSpecs.Specs.TryGetValue(item.Cell.Duration, out var durSpec))
+            if (!RegisterSpecs.TryGetValue(reg, out var regSpec))
                 continue;
-            byte midiVel;
-            float velDyn;
-            try
+            foreach (string dur in new[] { "short", "long", "sustained" })
             {
-                midiVel = (byte)VelocityBandToMidi(item.Cell.VelocityBand);
-                velDyn = VelocityBandToDyn(item.Cell.VelocityBand);
+                if (!SidFontDurationSpecs.Specs.TryGetValue(dur, out var durSpec))
+                    continue;
+                foreach (string vel in new[] { "soft", "mid", "hard" })
+                {
+                    byte midiVel = (byte)VelocityBandToMidi(vel);
+                    float velDyn = VelocityBandToDyn(vel);
+                    var samples = new NativeNoteSample[regSpec.Pitches.Length];
+                    var refs = new float[regSpec.Pitches.Length][];
+                    int centerIdx = regSpec.Pitches.Length / 2;
+                    for (int k = 0; k < regSpec.Pitches.Length; k++)
+                    {
+                        samples[k] = new NativeNoteSample
+                        {
+                            MidiPitch = regSpec.Pitches[k],
+                            GateSec = durSpec.GateSec,
+                            VelocityDyn = velDyn,
+                        };
+                        var pk = (reg, dur, vel);
+                        if (k == centerIdx && sharedProbeCache is not null && sharedProbeCache.TryGetValue(pk, out float[]? cachedProbe))
+                        {
+                            refs[k] = cachedProbe;
+                        }
+                        else
+                        {
+                            refs[k] = RenderSf2Probe(
+                                sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                sampleRate, isPerc: false, midiVel);
+                            if (k == centerIdx && sharedProbeCache is not null)
+                                sharedProbeCache[pk] = refs[k];
+                        }
+                    }
+                    baseTargets.Add((
+                        SidFontCellKey.Format(reg, dur, vel, "retrigger"),
+                        SidFontCellKey.Format(reg, dur, vel, "legato"),
+                        samples,
+                        refs));
+                }
             }
-            catch (ArgumentException)
+        }
+
+        if (baseTargets.Count == 0)
+            return null;
+
+        var entryMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+        var updatedCells = new List<SidFontCell>(entry.Cells.Count);
+        foreach (var cell in entry.Cells)
+        {
+            string srcKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+            if (cell.Tiers.Count == 0)
             {
+                updatedCells.Add(cell);
                 continue;
             }
-            var samples = new NativeNoteSample[regSpec.Pitches.Length];
-            var refs = new float[regSpec.Pitches.Length][];
-            for (int k = 0; k < regSpec.Pitches.Length; k++)
+
+            var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
+            Dictionary<string, float>? bestRow = null;
+            float bestTierLoss = float.PositiveInfinity;
+
+            foreach (var tier in cell.Tiers)
             {
-                samples[k] = new NativeNoteSample
+                if (tier.Layers.Count == 0)
                 {
-                    MidiPitch = regSpec.Pitches[k],
-                    GateSec = durSpec.GateSec,
-                    VelocityDyn = velDyn,
-                };
-                int centerIdx = regSpec.Pitches.Length / 2;
-                var pk = (item.Cell.Register.ToLowerInvariant(), item.Cell.Duration.ToLowerInvariant(), item.Cell.VelocityBand.ToLowerInvariant());
-                if (k == centerIdx && sharedProbeCache is not null && sharedProbeCache.TryGetValue(pk, out float[]? cachedProbe))
+                    updatedTiers.Add(tier);
+                    continue;
+                }
+
+                var tierRow = new Dictionary<string, float>(54, StringComparer.OrdinalIgnoreCase);
+                int vMode = ResolveTierVoicesMode(tier.Kind);
+                foreach (var dst in baseTargets)
                 {
-                    refs[k] = cachedProbe;
+                    float crossLoss = EvalMelodicTierLossEx(
+                        dst.Refs, dst.Samples, tier, sampleRate, is6581, multispeed, vMode,
+                        enableAaDecimation: 1, enableOnsetAlign: 1);
+                    if (float.IsFinite(crossLoss) && crossLoss >= 0f)
+                    {
+                        tierRow[dst.RetrigKey] = crossLoss;
+                        tierRow[dst.LegatoKey] = crossLoss;
+                    }
+                }
+                // Keep exact stored loss on self-cell
+                tierRow[srcKey] = tier.Loss;
+
+                if (tierRow.Count > 0)
+                {
+                    updatedTiers.Add(tier with { CrossEvalMatrix = tierRow });
+                    if (tier.Loss < bestTierLoss)
+                    {
+                        bestTierLoss = tier.Loss;
+                        bestRow = tierRow;
+                    }
                 }
                 else
                 {
-                    refs[k] = RenderSf2Probe(
-                        sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
-                        sampleRate, isPerc: false, midiVel);
-                    if (k == centerIdx && sharedProbeCache is not null)
-                        sharedProbeCache[pk] = refs[k];
+                    updatedTiers.Add(tier);
                 }
             }
-            refCache[item.Key] = (samples, refs);
+
+            if (bestRow is not null)
+                entryMatrix[srcKey] = bestRow;
+
+            updatedCells.Add(cell with { Tiers = updatedTiers });
         }
 
-        if (refCache.Count < 2)
+        if (entryMatrix.Count == 0)
             return null;
 
-        var matrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var src in cellsWithTiers)
+        return entry with
         {
-            var row = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-            int vMode = ResolveTierVoicesMode(src.BestTier!.Kind);
-            foreach (var dst in cellsWithTiers)
-            {
-                if (string.Equals(src.Key, dst.Key, StringComparison.OrdinalIgnoreCase))
-                {
-                    row[dst.Key] = src.BestTier.Loss;
-                    continue;
-                }
-                if (!refCache.TryGetValue(dst.Key, out var dstRef))
-                    continue;
-                float crossLoss = EvalMelodicTierLossEx(
-                    dstRef.Refs, dstRef.Samples, src.BestTier, sampleRate, is6581, multispeed, vMode,
-                    enableAaDecimation: 1, enableOnsetAlign: 1);
-                if (float.IsFinite(crossLoss) && crossLoss >= 0f)
-                    row[dst.Key] = crossLoss;
-            }
-            if (row.Count > 0)
-                matrix[src.Key] = row;
-        }
-        return matrix.Count > 0 ? matrix : null;
+            Cells = updatedCells,
+            CrossEvalMatrix = entryMatrix,
+        };
     }
 
     private static int ResolveTierVoicesMode(string? tierKind) => tierKind switch

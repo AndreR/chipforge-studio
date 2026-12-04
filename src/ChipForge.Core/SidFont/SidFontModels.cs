@@ -473,6 +473,14 @@ public sealed record SidFontTier
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? LoudnessDb { get; init; }
 
+    /// <summary>
+    /// Optional per-tier cross-evaluation loss map (<c>targetRefCellKey -> loss</c>)
+    /// measuring how well this specific tier approximates the SF2 reference of each cell in the entry.
+    /// </summary>
+    [JsonPropertyName("cross_eval_matrix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, float>? CrossEvalMatrix { get; init; }
+
     public SidFontLossBreakdown? LossBreakdown { get; init; }
     public SidFontTableCost? TableCost { get; init; }
     public List<SidFontLayer> Layers { get; init; } = [];
