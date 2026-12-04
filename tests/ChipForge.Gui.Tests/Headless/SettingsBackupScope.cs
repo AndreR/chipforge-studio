@@ -13,7 +13,7 @@ internal sealed class SettingsBackupScope : IDisposable
     {
         _settingsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Midi2Sid",
+            "ChipForge",
             "settings.json");
 
         if (File.Exists(_settingsPath))
