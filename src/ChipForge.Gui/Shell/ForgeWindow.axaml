@@ -271,14 +271,15 @@
               <ItemsControl ItemsSource="{Binding ActiveWorkers}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:ForgeWorkerVm">
-                    <Grid ColumnDefinitions="32,165,148,*,118" ColumnSpacing="8" Margin="0,2" Opacity="{Binding RowOpacity}">
+                    <Grid ColumnDefinitions="30,*,164,132,38,112" ColumnSpacing="8" Margin="0,2" Opacity="{Binding RowOpacity}">
                       <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
                         <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding WorkerTag}" HorizontalAlignment="Center" />
                       </Border>
                       <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                       <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="4" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}"
+                      <TextBlock Grid.Column="4" Classes="mono muted" FontSize="9.5" Text="{Binding ElapsedText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="5" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}"
                                  ToolTip.Tip="{Binding LossTooltip}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                   </DataTemplate>

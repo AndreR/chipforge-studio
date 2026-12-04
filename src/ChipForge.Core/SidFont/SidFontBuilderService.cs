@@ -1286,11 +1286,17 @@ public sealed class SidFontBuilderService
                                 warmSeed = SelectCrossCellSeed([item.ExistingCell], item.Reg, item.Dur, item.Vel);
                         }
 
+                        int totalSeedSteps = item.SeedCandidates.Count
+                            + (warmSeed is { } wsCnt ? (wsCnt.Filter.FiltEnabled != 0 ? 2 : 1) : 0);
+                        int seedStep = 0;
+
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
                         foreach (var sc in item.SeedCandidates)
                         {
                             if (targetLoss > 0f && hasBest && bestLoss <= targetLoss)
                                 break;
+                            seedStep++;
+                            OnWorkerPassChanged?.Invoke(workerId, seedStep, totalSeedSteps, hasBest ? bestLoss : null);
                             var (candGenome, _, candLoss) = OptimizeInstrumentEx(
                                 refs, samples, sc.SeedGenome, sectionFilter,
                                 (uint)iters, item.BaseSeed, sampleRate, is6581,
@@ -1309,6 +1315,8 @@ public sealed class SidFontBuilderService
                         NativeFilterSpec warmFilteredFilter = default;
                         if (warmSeed is { } ws && !(targetLoss > 0f && hasBest && bestLoss <= targetLoss))
                         {
+                            seedStep++;
+                            OnWorkerPassChanged?.Invoke(workerId, seedStep, totalSeedSteps, hasBest ? bestLoss : null);
                             var (warmDryG, _, warmDryLoss) = OptimizeInstrumentEx(
                                 refs, samples, ws.Genome, sectionFilter,
                                 (uint)iters, item.BaseSeed ^ 0x5741524D_53454544UL, sampleRate, is6581,
@@ -1321,8 +1329,10 @@ public sealed class SidFontBuilderService
                                 tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
                             }
 
-                            if (ws.Filter.FiltEnabled != 0)
+                            if (ws.Filter.FiltEnabled != 0 && !(targetLoss > 0f && hasBest && bestLoss <= targetLoss))
                             {
+                                seedStep++;
+                                OnWorkerPassChanged?.Invoke(workerId, seedStep, totalSeedSteps, hasBest ? bestLoss : null);
                                 var (warmFiltG, _, warmFiltLoss) = OptimizeInstrumentEx(
                                     refs, samples, ws.Genome, ws.Filter,
                                     (uint)iters, item.BaseSeed ^ 0x46494C54_53454544UL, sampleRate, is6581,
@@ -1432,6 +1442,7 @@ public sealed class SidFontBuilderService
 
                         if (options.Effort is not AutotuneEffort.Fast && !(targetLoss > 0f && currentBest <= targetLoss))
                         {
+                            OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, currentBest);
                             var varRes = RefineInstrumentVariantsEx(
                                 refs, samples, bestGenome, sampleRate, is6581, in searchOpts,

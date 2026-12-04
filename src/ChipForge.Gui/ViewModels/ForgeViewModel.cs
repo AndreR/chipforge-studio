@@ -29,8 +29,10 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     [ObservableProperty] private double _stageFill;
     [ObservableProperty] private string _lossText = "—";
     [ObservableProperty] private string _lossTooltip = "";
+    [ObservableProperty] private string _elapsedText = "—";
     [ObservableProperty] private bool _hasImprovedLive;
 
+    public DateTime StartedUtc { get; set; }
     public float? BaselineLoss { get; set; }
     public float? BestRunLoss { get; set; }
 
@@ -829,7 +831,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.TotalPasses = 1;
                 w.BaselineLoss = t.BestLoss;
                 w.BestRunLoss = null;
-                w.CellLabel = t.IsDrum ? t.EntryName : $"{t.EntryName} · {cellKey}";
+                w.StartedUtc = DateTime.UtcNow;
+                w.ElapsedText = "0:00";
+                string rTag = t.TotalRestarts > 0 ? $" ({t.TotalRestarts}R)" : "";
+                w.CellLabel = t.IsDrum ? $"{t.EntryName}{rTag}" : $"{t.EntryName} · {cellKey}{rTag}";
                 w.StageText = "Starte…";
                 w.SubPercent = 0;
                 w.StageIndex = 0;
@@ -850,7 +855,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         w.TotalPasses = Math.Max(1, totalPasses);
         w.StageIndex = 0;
         w.StageFill = 0.04;
-        w.StageText = w.TotalPasses > 1 ? $"R{w.CurrentPass}/{w.TotalPasses} · Sweep" : "Starte…";
+        if (w.TotalPasses > 1)
+            w.StageText = $"Lauf {w.CurrentPass}/{w.TotalPasses} · Sweep";
         w.UpdateLiveLoss(bestSoFar);
         RecomputeEffectiveProgress();
     }
@@ -875,6 +881,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             w.SubPercent = 0;
             w.StageIndex = -1;
             w.StageFill = 0;
+            w.ElapsedText = "—";
         }
         _workerToSlot.Remove(workerId);
 
@@ -893,15 +900,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             var w = ActiveWorkers[i];
             if (!w.IsActive) continue;
+            var elapsed = DateTime.UtcNow - w.StartedUtc;
+            w.ElapsedText = elapsed.TotalMinutes >= 60
+                ? $"{(int)elapsed.TotalHours}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}"
+                : $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
             var sub = SidFontBuilderService.ReadWorkerSubProgress(i);
             if (sub is { } sp)
             {
-                string passPrefix = w.TotalPasses > 1 ? $"R{w.CurrentPass}/{w.TotalPasses} · " : "";
-                string funnel = sp.FunnelTotal > 0 ? $" ({sp.FunnelActive}/{sp.FunnelTotal})" : "";
-                w.StageText = $"{passPrefix}{sp.SubStage}{funnel}";
+                string passPrefix = w.TotalPasses > 1 ? $"L{w.CurrentPass}/{w.TotalPasses} · " : "";
+                string stageDesc = FormatSubStage(sp.SubStage, sp.FunnelActive, sp.FunnelTotal);
+                w.StageText = $"{passPrefix}{stageDesc}";
                 w.SubPercent = sp.SubPercent;
                 (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
-                if (segIdx > w.StageIndex)
+                if (segIdx > w.StageIndex || (segIdx == 0 && w.StageIndex >= 2))
                 {
                     w.StageIndex = segIdx;
                     w.StageFill = segFill;
@@ -936,6 +947,25 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         ProgressPercent = Math.Clamp(effective * 100.0 / TotalCount, 0.0, 100.0);
         if (IsRunning)
             SummaryText = $"{CompletedCount} / {TotalCount} Zellen";
+    }
+
+    private static string FormatSubStage(string subStage, int active, int total)
+    {
+        string count = total > 0 ? $" ({active}/{total})" : "";
+        return subStage switch
+        {
+            "CoarseSweep" => $"Sweep{count}",
+            "FunnelS1" => $"Funnel 1/3{count}",
+            "FunnelS2" => $"Funnel 2/3{count}",
+            "FunnelS3" => $"Funnel 3/3{count}",
+            "LocalPolish" => "Polish",
+            "CoordPolish" => "Fein-Polish",
+            "FilterGrid" => "Filter-Grid",
+            "RingMod" => "Ring-Mod",
+            "Cross2v" => "Cross-SID 2V",
+            "Cross3v" => "Cross-SID 3V",
+            _ => $"{subStage}{count}",
+        };
     }
 
     private static (int StageIndex, double StageFill) MapSubStageToSegment(string subStage, int subPct)
