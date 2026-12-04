@@ -5,6 +5,19 @@
              xmlns:c="using:ChipForge.Gui.Controls"
              x:Class="ChipForge.Gui.Views.SidFontView"
              x:DataType="vm:MainViewModel">
+  <UserControl.Styles>
+    <Style Selector="ToggleButton.sfCatToggle">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+    <Style Selector="ToggleButton.sfCatToggle:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.sfCatToggle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+    </Style>
+  </UserControl.Styles>
   <UserControl.Resources>
     <DataTemplate x:Key="TierCardTemplate" x:DataType="vm:SidFontTierCardItem">
       <Button Classes="tierCard" Classes.pruned="{Binding !IsStored}"
@@ -217,7 +230,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SidFontCategoryGroup">
                     <StackPanel Spacing="2" Margin="0,0,0,6">
-                      <ToggleButton Classes="ghost dense" IsChecked="{Binding IsExpanded, Mode=TwoWay}"
+                      <ToggleButton Classes="ghost dense sfCatToggle" IsChecked="{Binding IsExpanded, Mode=TwoWay}"
                                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                     Padding="4,2" MinHeight="22">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="5">
