@@ -239,10 +239,33 @@ public sealed class ForgeClusterMapControl : Control
             canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 6, 6), bgPaint);
 
             using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
+            using var groupFillEven = new SKPaint
+            {
+                Color = isLight ? new SKColor(0x00, 0x00, 0x00, 0x09) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B),
+                Style = SKPaintStyle.Fill,
+            };
+            using var groupFillOdd = new SKPaint
+            {
+                Color = isLight ? new SKColor(0x3B, 0x82, 0xF6, 0x10) : new SKColor(0x60, 0xA5, 0xFA, 0x12),
+                Style = SKPaintStyle.Fill,
+            };
+            using var groupStrokeEven = new SKPaint
+            {
+                Color = isLight ? new SKColor(0x00, 0x00, 0x00, 0x16) : new SKColor(0xFF, 0xFF, 0xFF, 0x1A),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 0.8f,
+            };
+            using var groupStrokeOdd = new SKPaint
+            {
+                Color = isLight ? new SKColor(0x3B, 0x82, 0xF6, 0x22) : new SKColor(0x60, 0xA5, 0xFA, 0x26),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 0.8f,
+            };
             using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
             using var filterMatchStroke = new SKPaint { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
             using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
             using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
+            using var siblingHoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E, 0x6E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f };
             using var symbolFillLight = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
             using var symbolOutlineDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14, 0xC8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f, IsAntialias = true };
             using var symbolFillDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -250,7 +273,48 @@ public sealed class ForgeClusterMapControl : Control
             using var failStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
 
             byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
+            string? hoveredEntryId = hoveredIdx >= 0 && hoveredIdx < tiles.Count ? tiles[hoveredIdx].EntryId : null;
 
+            // Pass 1: Subtle per-instrument horizontal run grouping behind tiles (keeps dense defrag grid intact)
+            int groupParity = 0;
+            string? prevGroupEntryId = null;
+            int idxRun = 0;
+            while (idxRun < tiles.Count)
+            {
+                int r = idxRun / cols;
+                float y = padY + r * pitch;
+                if (y > h) break;
+
+                string entryId = tiles[idxRun].EntryId;
+                if (!string.Equals(entryId, prevGroupEntryId, StringComparison.Ordinal))
+                {
+                    if (prevGroupEntryId is not null) groupParity ^= 1;
+                    prevGroupEntryId = entryId;
+                }
+
+                int runEnd = idxRun;
+                while (runEnd + 1 < tiles.Count
+                    && (runEnd + 1) / cols == r
+                    && string.Equals(tiles[runEnd + 1].EntryId, entryId, StringComparison.Ordinal))
+                {
+                    runEnd++;
+                }
+
+                if (runEnd > idxRun)
+                {
+                    float x0 = padX + (idxRun % cols) * pitch - 0.9f;
+                    float x1 = padX + (runEnd % cols) * pitch + size + 0.9f;
+                    float y0 = y - 0.9f;
+                    float y1 = y + size + 0.9f;
+                    var grpRect = new SKRect(x0, y0, x1, y1);
+                    canvas.DrawRoundRect(grpRect, 2.5f, 2.5f, groupParity == 0 ? groupFillEven : groupFillOdd);
+                    canvas.DrawRoundRect(grpRect, 2.5f, 2.5f, groupParity == 0 ? groupStrokeEven : groupStrokeOdd);
+                }
+
+                idxRun = runEnd + 1;
+            }
+
+            // Pass 2: Individual tiles
             for (int i = 0; i < tiles.Count; i++)
             {
                 var t = tiles[i];
@@ -295,6 +359,8 @@ public sealed class ForgeClusterMapControl : Control
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, activeStroke);
                 else if (i == hoveredIdx)
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, hoverStroke);
+                else if (hoveredEntryId is not null && string.Equals(t.EntryId, hoveredEntryId, StringComparison.Ordinal))
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, siblingHoverStroke);
                 else if (t.IsFilterMatched && t.IsFilterPreviewHighlighted)
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, filterMatchStroke);
             }
