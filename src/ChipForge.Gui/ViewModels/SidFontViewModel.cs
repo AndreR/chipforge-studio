@@ -1163,6 +1163,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             meta.Add(cell.Effort);
         if (cell.TotalRestarts > 0)
             meta.Add($"{cell.TotalRestarts}R");
+        if (activeTier is not null)
+            meta.Add($"{activeTier.EstimateSidMemoryBytes()} B");
         string updatedShort = FormatUtcShort(item.Entry.UpdatedUtc);
         if (updatedShort.Length > 0)
             meta.Add(updatedShort);
@@ -1484,7 +1486,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 ? (baselineLoss > 0.001f ? Loc.Format("SidFontDeltaPctVsBase", dLoss, dLoss / baselineLoss * 100f) : Loc.Format("SidFontDeltaVsBase", dLoss))
                 : (isStored ? Loc.Instance["SidFontBase1vRef"] : "");
             string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f ? $" · {tDb:+0.0;-0.0;0.0} dB" : "";
-            card.CostText = effective is not null ? $"WT {wt} · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
+            int memBytes = effective?.EstimateSidMemoryBytes() ?? 0;
+            card.CostText = effective is not null ? $"WT {wt} · {memBytes} B · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
             card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
                 {
@@ -1553,7 +1556,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string flt = l.Filter is { Enabled: > 0 } f
                     ? Loc.Format("SidFontFilterDetail", FormatFilterMode(f.Mode), f.Cutoff * 100 / 255, f.Cutoff, f.Res, f.EnvStart, f.EnvTicks)
                     : Loc.Instance["SidFontNoFilterDry"];
-                string dv = Loc.Format("SidFontDetuneVolDetail", l.Chip, l.DetuneCents, l.LayerVol, l.LayerVol);
+                int layerBytes = l.ComputeTableCost().SidMemoryBytes(1);
+                string dv = $"{Loc.Format("SidFontDetuneVolDetail", l.Chip, l.DetuneCents, l.LayerVol, l.LayerVol)} · {layerBytes} B";
                 string wtStr = g is not null && g.WtRows.Count > 0
                     ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
                     : Loc.Instance["SidFontNoWavetableSteps"];
