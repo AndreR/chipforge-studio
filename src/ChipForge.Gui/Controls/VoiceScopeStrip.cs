@@ -110,6 +110,9 @@ public partial class VoiceScopeStrip : WidgetBase
 
     private static readonly IImmutableSolidColorBrush FallbackMute = new ImmutableSolidColorBrush(Color.Parse("#E8C547"));
     private static readonly IImmutableSolidColorBrush OnBadge = new ImmutableSolidColorBrush(Color.Parse("#14100A"));
+    private static readonly Color ModulatorTraceColor = Color.Parse("#38BDF8");
+    private static readonly IImmutableSolidColorBrush ModulatorBadgeBg = new ImmutableSolidColorBrush(Color.FromArgb(44, 56, 189, 248));
+    private static readonly IImmutableSolidColorBrush ModulatorBadgeFg = new ImmutableSolidColorBrush(Color.Parse("#38BDF8"));
 
     // state from Update()
     private double _t;
@@ -164,7 +167,15 @@ public partial class VoiceScopeStrip : WidgetBase
         return s;
     }
 
-    private readonly record struct VoiceState(float[]? Samples, string Note, string Wave, float Led, bool Muted, bool Sounding);
+    private readonly record struct VoiceState(
+        float[]? Samples,
+        string Note,
+        string Wave,
+        float Led,
+        bool Muted,
+        bool Sounding,
+        int ModTargetVoice = -1,
+        byte ModFlags = 0);
 
     static VoiceScopeStrip()
     {
@@ -301,6 +312,37 @@ public partial class VoiceScopeStrip : WidgetBase
                 wtag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
             }
             states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), wtag, (float)amp, muted, isSounding);
+        }
+
+        // Annotate silent SID Ring-Mod / Hard-Sync modulator voices (V3->V1, V1->V2, V2->V3)
+        // so the oscillator signal is visible as a dashed reference and clearly marked as inaudible.
+        if (isSidMode)
+        {
+            for (int v = 0; v < _voices; v++)
+            {
+                var ev = best[v];
+                if (ev is null || (ev.WaveMask & 0x06) == 0) continue;
+                if (!states[v].Sounding && states[v].Samples is null) continue;
+
+                int chipBase = (v / 3) * 3;
+                int modV = chipBase + ((v % 3) + 2) % 3;
+                if (modV >= _voices || states[modV].Sounding || states[modV].Samples is not null) continue;
+
+                int modPitch = best[modV]?.Pitch ?? ev.Pitch;
+                double modCycles = Math.Clamp(1 + (modPitch - 36) * 7.0 / 48.0, 1, 8);
+                var modSamples = new float[SampleCount];
+                Synthesize(modSamples, 0x10, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
+                byte modFlags = (byte)(ev.WaveMask & 0x06);
+                string modKind = modFlags switch
+                {
+                    0x06 => "RM+S",
+                    0x04 => "RM",
+                    _ => "SYNC",
+                };
+                string modNote = best[modV] is { } mev ? FormatTrackerNote(mev.Pitch) : "---";
+                string modTag = $"{modKind}→V{(v % 3) + 1} · {Loc.Instance["ScopeModSilentSuffix"]}";
+                states[modV] = new VoiceState(modSamples, modNote, modTag, 0.28f, states[modV].Muted, false, v, modFlags);
+            }
         }
         _voiceStates = states;
         InvalidateVisual();
@@ -445,16 +487,18 @@ public partial class VoiceScopeStrip : WidgetBase
             }
             var fr = new Rect(x, top, cellW, cellH);
             var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
+            bool isModOnly = st.ModTargetVoice >= 0;
             cells.Add(new ScopeCell
             {
                 Frame = fr,
                 Body = new Rect(fr.X + 1, fr.Y + headerH, fr.Width - 2, Math.Max(4, fr.Height - headerH - 2)),
-                Color = TraceColor(v),
+                Color = isModOnly ? ModulatorTraceColor : TraceColor(v),
                 Samples = st.Samples,
                 Led = st.Sounding ? 1f : st.Led * 0.5f,
                 LedPos = new Point(fr.X + 8, fr.Y + headerH / 2 + 0.5),
                 Muted = st.Muted,
-                Highlight = st.Sounding,
+                Highlight = st.Sounding || isModOnly,
+                IsModulatorOnly = isModOnly,
             });
             x += cellW + gap;
         }
@@ -543,7 +587,8 @@ public partial class VoiceScopeStrip : WidgetBase
                 if (rawTag.Length > 0 && right > tagLeft + 14)
                 {
                     double maxW = right - tagLeft;
-                    var wft = GetText(rawTag, label, fs * 0.88, mono: true);
+                    IBrush tagBrush = st.ModTargetVoice >= 0 ? ModulatorBadgeFg : label;
+                    var wft = GetText(rawTag, tagBrush, fs * 0.88, mono: true, bold: st.ModTargetVoice >= 0);
                     if (wft.Width > maxW)
                     {
                         // Trim gracefully to fit narrow cells (e.g. "#05 Timp…" or "#05")
@@ -551,13 +596,24 @@ public partial class VoiceScopeStrip : WidgetBase
                         while (keep >= 3)
                         {
                             string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
-                            wft = GetText(cand, label, fs * 0.88, mono: true);
+                            wft = GetText(cand, tagBrush, fs * 0.88, mono: true, bold: st.ModTargetVoice >= 0);
                             if (wft.Width <= maxW) break;
                             keep--;
                         }
                     }
                     if (wft.Width <= maxW)
-                        context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                    {
+                        if (st.ModTargetVoice >= 0)
+                        {
+                            var br = new Rect(right - wft.Width - 6, ty + 0.5, wft.Width + 6, wft.Height);
+                            context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 2));
+                            context.DrawText(wft, new Point(br.X + 3, ty + 0.5));
+                        }
+                        else
+                        {
+                            context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                        }
+                    }
                 }
             }
         }
@@ -662,16 +718,18 @@ public partial class VoiceScopeStrip : WidgetBase
             double y = top + row * (cellH + gap);
             var fr = new Rect(x, y, cellW, cellH);
             var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
+            bool isModOnly = st.ModTargetVoice >= 0;
             cells.Add(new ScopeCell
             {
                 Frame = fr,
                 Body = new Rect(fr.X + 2, fr.Y + headerH, fr.Width - 4, Math.Max(8, fr.Height - headerH - 3)),
-                Color = TraceColor(v),
+                Color = isModOnly ? ModulatorTraceColor : TraceColor(v),
                 Samples = st.Samples,
                 Led = st.Sounding ? 1f : st.Led * 0.5f,
                 LedPos = new Point(fr.X + 13, fr.Y + headerH / 2 + 0.5),
                 Muted = st.Muted,
-                Highlight = st.Sounding,
+                Highlight = st.Sounding || isModOnly,
+                IsModulatorOnly = isModOnly,
             });
         }
 
@@ -801,20 +859,49 @@ public partial class VoiceScopeStrip : WidgetBase
                 if (rawTag.Length > 0 && right > tagLeft + 16)
                 {
                     double maxW = right - tagLeft;
-                    var wft = GetText(rawTag, label, fs * 0.9, mono: true);
+                    IBrush tagBrush = st.ModTargetVoice >= 0 ? ModulatorBadgeFg : label;
+                    var wft = GetText(rawTag, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
                     if (wft.Width > maxW)
                     {
                         int keep = rawTag.Length - 1;
                         while (keep >= 3)
                         {
                             string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
-                            wft = GetText(cand, label, fs * 0.9, mono: true);
+                            wft = GetText(cand, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
                             if (wft.Width <= maxW) break;
                             keep--;
                         }
                     }
                     if (wft.Width <= maxW)
-                        context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                    {
+                        if (st.ModTargetVoice >= 0)
+                        {
+                            var br = new Rect(right - wft.Width - 6, ty + 0.5, wft.Width + 6, wft.Height);
+                            context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 2));
+                            context.DrawText(wft, new Point(br.X + 3, ty + 0.5));
+                        }
+                        else
+                        {
+                            context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                        }
+                    }
+                }
+            }
+            if (st.ModTargetVoice >= 0 && c.Body.Height >= 34)
+            {
+                string modKind = st.ModFlags switch
+                {
+                    0x06 => "RM+SYNC",
+                    0x04 => "RING-MOD",
+                    _ => "HARD-SYNC",
+                };
+                string banner = Loc.Format("ScopeModInaudibleBanner", modKind, (st.ModTargetVoice % 3) + 1);
+                var bft = GetText(banner, ModulatorBadgeFg, fs * 0.76, mono: true, bold: true);
+                if (bft.Width + 12 <= c.Body.Width)
+                {
+                    var br = new Rect(c.Body.X + (c.Body.Width - bft.Width - 10) / 2, c.Body.Bottom - bft.Height - 5, bft.Width + 10, bft.Height + 2);
+                    context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 3));
+                    context.DrawText(bft, new Point(br.X + 5, br.Y + 1));
                 }
             }
         }
