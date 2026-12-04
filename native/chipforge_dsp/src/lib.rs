@@ -189,6 +189,20 @@ pub extern "C" fn chipforge_audio_release_audition() {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_load_stereo_pcm(
+    pcm: *const f32,
+    frames: usize,
+    sample_rate: u32,
+) -> usize {
+    if pcm.is_null() || frames == 0 {
+        stop_audio();
+        return 0;
+    }
+    let slice = std::slice::from_raw_parts(pcm, frames.saturating_mul(2));
+    audio_player::load_pcm_buffer(slice.to_vec(), sample_rate.max(8000))
+}
+
+#[no_mangle]
 pub extern "C" fn chipforge_audio_play() -> u8 {
     if play_audio() { 1 } else { 0 }
 }

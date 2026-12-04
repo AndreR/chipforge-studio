@@ -377,7 +377,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 monoOut[i] = m;
                 monoOut[i + 1] = m;
             }
-            _audition.PlayStereoPcm(monoOut);
+            PreviewAudioService.LoadStereoPcmAndPlay(monoOut, SidFontAuditionService.SampleRate, mode);
             return;
         }
         if (mode == 2)
@@ -390,10 +390,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 cross[i] = Math.Clamp(0.85f * l + 0.25f * r, -1f, 1f);
                 cross[i + 1] = Math.Clamp(0.85f * r + 0.25f * l, -1f, 1f);
             }
-            _audition.PlayStereoPcm(cross);
+            PreviewAudioService.LoadStereoPcmAndPlay(cross, SidFontAuditionService.SampleRate, mode);
             return;
         }
-        _audition.PlayStereoPcm(interleavedStereo);
+        PreviewAudioService.LoadStereoPcmAndPlay(interleavedStereo, SidFontAuditionService.SampleRate, mode);
     }
 
     public void AuditionSingleNote()
@@ -815,6 +815,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public void StopAudition()
     {
         ClearShowcaseHighlight();
+        PreviewAudioService.Stop();
         _audition.Stop();
     }
 

@@ -752,6 +752,22 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    /// <summary>Loads an interleaved stereo float PCM buffer into the native audio player and starts playback (feeding scopes &amp; spectrum).</summary>
+    public static unsafe void LoadStereoPcmAndPlay(float[] interleavedStereo, uint sampleRate, int viceStereoMode = 1)
+    {
+        if (interleavedStereo is null || interleavedStereo.Length < 2)
+        {
+            Stop();
+            return;
+        }
+        LastPreviewTimeline = [];
+        SetViceStereoMode((byte)Math.Clamp(viceStereoMode, 0, 2));
+        nuint frames = (nuint)(interleavedStereo.Length / 2);
+        fixed (float* pPcm = interleavedStereo)
+            _ = NativeDsp.chipforge_audio_load_stereo_pcm(pPcm, frames, Math.Max(8000u, sampleRate));
+        Play();
+    }
+
     public static bool TryGetVoiceScope(int voiceIdx, float[] outScope)
     {
         if (voiceIdx < 0 || outScope.Length == 0)

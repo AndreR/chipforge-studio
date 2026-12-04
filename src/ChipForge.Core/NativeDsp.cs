@@ -683,6 +683,12 @@ public static unsafe partial class NativeDsp
     public static extern void chipforge_audio_set_vice_stereo(byte mode);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern unsafe nuint chipforge_audio_load_stereo_pcm(
+        float* pcm,
+        nuint frames,
+        uint sampleRate);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_live_note_on(
         in NativeSidPreviewNote note,
         byte is6581,
