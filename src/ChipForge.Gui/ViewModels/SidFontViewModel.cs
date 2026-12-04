@@ -27,7 +27,32 @@ public sealed record SidFontPackItem(
     string MetaLine = "",
     string Tooltip = "");
 
-public sealed record SidFontCategoryGroup(string Category, int Count, IReadOnlyList<SidFontEntryItem> Entries);
+public sealed partial class SidFontCategoryGroup : ObservableObject
+{
+    private readonly Action<string, bool>? _onExpandedChanged;
+
+    public SidFontCategoryGroup(
+        string category,
+        int count,
+        IReadOnlyList<SidFontEntryItem> entries,
+        bool isExpanded = true,
+        Action<string, bool>? onExpandedChanged = null)
+    {
+        Category = category;
+        Count = count;
+        Entries = entries;
+        _isExpanded = isExpanded;
+        _onExpandedChanged = onExpandedChanged;
+    }
+
+    public string Category { get; }
+    public int Count { get; }
+    public IReadOnlyList<SidFontEntryItem> Entries { get; }
+
+    [ObservableProperty] private bool _isExpanded;
+
+    partial void OnIsExpandedChanged(bool value) => _onExpandedChanged?.Invoke(Category, value);
+}
 
 public sealed partial class SidFontEntryItem(
     string id,
@@ -189,6 +214,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private readonly SidFontAuditionService _audition = new();
     private SidFontStack _stack = new();
     private readonly List<string> _loadedPaths = [];
+    private readonly HashSet<string> _collapsedCategories = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _liveVisualCts;
 
     public ObservableCollection<SidFontPackItem> LoadedPacks { get; } = [];
@@ -952,7 +978,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 if (e.Id == prevId) toSelect = item;
             }
             if (items.Count > 0)
-                CategoryGroups.Add(new SidFontCategoryGroup(cat, items.Count, items));
+            {
+                bool expanded = !string.IsNullOrWhiteSpace(q) || !_collapsedCategories.Contains(cat);
+                CategoryGroups.Add(new SidFontCategoryGroup(cat, items.Count, items, expanded, (c, exp) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(SearchQuery)) return;
+                    if (exp) _collapsedCategories.Remove(c);
+                    else _collapsedCategories.Add(c);
+                }));
+            }
         }
 
         if (toSelect is not null)
