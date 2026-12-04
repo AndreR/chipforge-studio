@@ -124,6 +124,7 @@ public struct NativeSearchOptions
     public byte MaxInnerThreads;
     public byte Pad0;
     public byte Pad1;
+    public float TargetLoss;
 
     public static unsafe NativeSearchOptions CreateDefault() => new()
     {
@@ -148,6 +149,7 @@ public struct NativeSearchOptions
         MaxInnerThreads = 0,
         Pad0 = 0,
         Pad1 = 0,
+        TargetLoss = 0f,
     };
 }
 

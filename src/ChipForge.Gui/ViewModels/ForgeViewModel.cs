@@ -912,7 +912,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.StageText = $"{passPrefix}{stageDesc}";
                 w.SubPercent = sp.SubPercent;
                 (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
-                if (segIdx > w.StageIndex || (segIdx == 0 && w.StageIndex >= 2))
+                if (segIdx > w.StageIndex)
                 {
                     w.StageIndex = segIdx;
                     w.StageFill = segFill;

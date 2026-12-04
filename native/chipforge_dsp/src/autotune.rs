@@ -103,7 +103,7 @@ pub struct NoteSample {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SearchOptions {
     pub struct_size: u32,
     pub max_wt_rows: u8,
@@ -127,6 +127,8 @@ pub struct SearchOptions {
     pub max_inner_threads: u8,
     pub _pad0: u8,
     pub _pad1: u8,
+    /// Optional early-stop target loss (`<= 0.0` = disabled).
+    pub target_loss: f32,
 }
 
 impl Default for SearchOptions {
@@ -153,6 +155,7 @@ impl Default for SearchOptions {
             max_inner_threads: 0,
             _pad0: 0,
             _pad1: 0,
+            target_loss: 0.0,
         }
     }
 }
@@ -2361,6 +2364,9 @@ fn run_sa_restarts_lockstep_cuda(
             n_r.min(255) as u8,
             cur_best_l,
         );
+        if opts.target_loss > 0.0 && cur_best_l.is_finite() && cur_best_l <= opts.target_loss {
+            break;
+        }
         let (cands_per_r, step_advance) =
             cuda_sa_batch_params(n_active, pop, samples.len(), plateau_patience);
 
@@ -2861,6 +2867,9 @@ pub fn optimize_instrument_sa_top_k(
                 n_restarts.min(255) as u8,
                 global_best_loss,
             );
+            if opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss {
+                break;
+            }
         }
     }
 

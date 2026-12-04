@@ -1270,6 +1270,7 @@ public sealed class SidFontBuilderService
 
                         var searchOpts = preset.Options;
                         searchOpts.MaxInnerThreads = maxInnerThreads;
+                        searchOpts.TargetLoss = targetLoss;
                         if (restarts > 1)
                         {
                             searchOpts.Restarts = (byte)Math.Clamp(restarts, 1, 24);
