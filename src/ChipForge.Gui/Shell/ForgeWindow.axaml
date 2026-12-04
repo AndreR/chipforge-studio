@@ -220,6 +220,8 @@
                 <ToggleButton Classes="chip" Padding="7,0" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
                               ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicGhostBtn}" IsChecked="{Binding DetectMelodicGhostHits}" IsEnabled="{Binding CanStart}"
+                              ToolTip.Tip="{l:T ForgeMelodicGhostTip}" />
               </StackPanel>
             </Grid>
 

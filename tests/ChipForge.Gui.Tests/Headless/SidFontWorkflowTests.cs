@@ -102,8 +102,8 @@ public sealed class SidFontWorkflowTests : IDisposable
             // Verify tier card counts and duplicate dry_1v (8580 + 6581) deduplication
             Assert.Equal(4, sf.SingleSid1vCards.Count);
             Assert.Equal(2, sf.SingleSidMultiVCards.Count);
-            Assert.Equal(2, sf.MultiSidStereoCards.Count);
-            Assert.Equal(8, sf.TierCards.Count);
+            Assert.Equal(4, sf.MultiSidStereoCards.Count);
+            Assert.Equal(10, sf.TierCards.Count);
 
             var dry1vCard = Assert.Single(sf.SingleSid1vCards, c => c.Kind == SidFontTierKinds.Dry1v);
             Assert.True(dry1vCard.IsStored);

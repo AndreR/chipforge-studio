@@ -2151,6 +2151,36 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(t2, reloadedTier.SourceUpdatedUtc);
     }
 
+    [Fact]
+    public void DetectSecondaryGhostAttack_DetectsDelayedReattackAndIgnoresSmoothDecay()
+    {
+        const uint sr = 22050;
+        int len = (int)(0.30 * sr);
+
+        // 1. Smooth exponential decay -> no ghost attack
+        var smooth = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            double t = i / (double)sr;
+            smooth[i] = (float)(Math.Exp(-t * 18.0) * Math.Sin(2.0 * Math.PI * 220.0 * t));
+        }
+        Assert.Null(SidFontBuilderService.DetectSecondaryGhostAttack(smooth, sr));
+
+        // 2. Primary hit at 0 ms + secondary ghost hit at 110 ms -> detected around 110 ms
+        var twoHit = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            double t = i / (double)sr;
+            double env1 = Math.Exp(-t * 45.0);
+            double env2 = t >= 0.110 ? 0.55 * Math.Exp(-(t - 0.110) * 35.0) : 0.0;
+            twoHit[i] = (float)((env1 + env2) * Math.Sin(2.0 * Math.PI * 330.0 * t));
+        }
+        var detected = SidFontBuilderService.DetectSecondaryGhostAttack(twoHit, sr);
+        Assert.NotNull(detected);
+        Assert.InRange(detected!.Value.DelayMs, 100, 130);
+        Assert.InRange(detected.Value.Gain, 0.25f, 0.85f);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);
