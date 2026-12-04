@@ -7289,6 +7289,34 @@ fn polish_cross_sid_layer(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
+    polish_cross_sid_layer_capped(
+        init_g, init_f, init_detune, init_vol, init_l,
+        fixed_sum_wavs, fixed_peaks, fixed_gain_sum,
+        primary_g1_if_fixed, allow_ringmod_sync, allow_detune,
+        samples, ref_feats, multispeed, brightness, renderer, opts, None,
+    )
+}
+
+fn polish_cross_sid_layer_capped(
+    init_g: SidGenome,
+    init_f: FilterSpec,
+    init_detune: f32,
+    init_vol: u8,
+    init_l: f32,
+    fixed_sum_wavs: &[Vec<f32>],
+    fixed_peaks: &[f32],
+    fixed_gain_sum: f32,
+    primary_g1_if_fixed: Option<&SidGenome>,
+    allow_ringmod_sync: bool,
+    allow_detune: bool,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    abort_above: Option<f32>,
+) -> (f32, SidGenome, FilterSpec, f32, u8) {
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
     let aa_decim = false;
@@ -7649,6 +7677,12 @@ fn polish_cross_sid_layer(
 
     polish_filter_cutoff_res_env(&best_g, best_detune, best_vol, &mut best_f, &mut best_l, true);
     polish_vol(&best_g, &best_f, best_detune, &mut best_vol, &mut best_l);
+
+    if let Some(cap) = abort_above {
+        if best_l > cap {
+            return (best_l, best_g, best_f, best_detune, best_vol);
+        }
+    }
 
     // 2. ADSR A / D / S / R
     let mut ad_cands = Vec::new();
@@ -8180,7 +8214,8 @@ fn screen_and_polish_cross_sid_layer(
             let pct = mid_p + (((seed_i + 1) * (p_hi.saturating_sub(mid_p) as usize)) / n_top_seeds) as u8;
             report_subprogress(st, pct, 1, 1, best_l);
         }
-        let (pl, pg, pf, pdet, pvol) = polish_cross_sid_layer(
+        let cap_opt = if best_l.is_finite() { Some(best_l * 1.35 + 0.05) } else { None };
+        let (pl, pg, pf, pdet, pvol) = polish_cross_sid_layer_capped(
             init_g,
             init_f,
             init_det,
@@ -8198,6 +8233,7 @@ fn screen_and_polish_cross_sid_layer(
             brightness,
             renderer,
             opts,
+            cap_opt,
         );
         if pl < best_l {
             best_l = pl;
