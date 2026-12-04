@@ -31,7 +31,7 @@ jobs:
 
       - name: Test & Build Rust DSP (chipforge_dsp)
         run: |
-          cargo test --manifest-path native/chipforge_dsp/Cargo.toml
+          cargo test --manifest-path native/chipforge_dsp/Cargo.toml --release
           cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
       - name: Build .NET Solution
