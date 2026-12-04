@@ -88,7 +88,7 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
-    [ObservableProperty] private bool _isSidPreview;
+    [ObservableProperty] private bool _isSidPreview = true;
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isRendering;
     [ObservableProperty] private double _positionSec;
