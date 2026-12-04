@@ -212,12 +212,24 @@
               <ItemsControl ItemsSource="{Binding SidFont.CategoryGroups}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SidFontCategoryGroup">
-                    <StackPanel Spacing="2" Margin="0,0,0,8">
-                      <DockPanel Margin="4,0,4,2">
-                        <TextBlock DockPanel.Dock="Left" Classes="section" FontSize="9.5" Text="{Binding Category}" Foreground="{DynamicResource AccentBrush}" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding Count}" HorizontalAlignment="Right" />
-                      </DockPanel>
-                      <ItemsControl ItemsSource="{Binding Entries}">
+                    <StackPanel Spacing="2" Margin="0,0,0,6">
+                      <ToggleButton Classes="ghost dense" IsChecked="{Binding IsExpanded, Mode=TwoWay}"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="4,2" MinHeight="22">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="5">
+                          <Panel Grid.Column="0" VerticalAlignment="Center">
+                            <PathIcon Width="10" Height="10" Data="{StaticResource IconChevronDown}"
+                                      Foreground="{DynamicResource AccentBrush}" IsVisible="{Binding IsExpanded}" />
+                            <PathIcon Width="10" Height="10" Data="{StaticResource IconChevronRight}"
+                                      Foreground="{DynamicResource TextMutedBrush}" IsVisible="{Binding !IsExpanded}" />
+                          </Panel>
+                          <TextBlock Grid.Column="1" Classes="section" FontSize="9.5" Text="{Binding Category}"
+                                     Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}"
+                                     Text="{Binding Count}" VerticalAlignment="Center" />
+                        </Grid>
+                      </ToggleButton>
+                      <ItemsControl ItemsSource="{Binding Entries}" IsVisible="{Binding IsExpanded}">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:SidFontEntryItem">
                             <Button Classes="sfEntry" Classes.selected="{Binding IsSelected}" Tag="{Binding}" Click="OnSelectEntryClick">
