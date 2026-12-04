@@ -117,7 +117,7 @@ public static class Audio2SidCommand
             Console.WriteLine($"[audio2sid] Extracting MIDI + audio refs via '{Path.GetFileName(scriptPath)}'...");
             var (rc, output) = ExternalTools.RunProcess(
                 pythonExe,
-                [scriptPath, "--in", fullAudioPath, "--out-dir", workDir],
+                [scriptPath, "--input", fullAudioPath, "--out-dir", workDir],
                 Path.GetDirectoryName(scriptPath));
 
             if (!string.IsNullOrWhiteSpace(output))

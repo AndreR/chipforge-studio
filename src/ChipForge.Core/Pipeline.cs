@@ -50,8 +50,9 @@ public static class ExternalTools
             psi.ArgumentList.Add(a);
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{exe}'");
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
+        string stderr = stderrTask.GetAwaiter().GetResult();
         proc.WaitForExit();
         return (proc.ExitCode, (stdout + "\n" + stderr).Trim());
     }
