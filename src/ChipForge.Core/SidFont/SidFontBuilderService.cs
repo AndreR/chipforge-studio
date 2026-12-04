@@ -73,6 +73,8 @@ public enum SidFontClusterState
     Running,
     Done,
     Improved,
+    TierImproved,
+    Worsened,
     Aliased,
     Skipped,
     Failed,
@@ -133,15 +135,21 @@ public sealed class SidFontBuilderService : IDisposable
         }
     }
 
-    private void WaitForDynamicWorkerGate(int workerId, CancellationToken ct)
+    private void WaitForDynamicWorkerGate(int workerId, CancellationToken ct, Func<bool>? hasPendingWork = null)
     {
         if (workerId < Volatile.Read(ref _targetWorkerLimit))
+            return;
+        if (hasPendingWork is not null && !hasPendingWork())
             return;
 
         lock (_dynamicWorkerLock)
         {
-            while (workerId >= _targetWorkerLimit && !ct.IsCancellationRequested)
+            while (workerId >= _targetWorkerLimit
+                && !ct.IsCancellationRequested
+                && (hasPendingWork is null || hasPendingWork()))
+            {
                 Monitor.Wait(_dynamicWorkerLock, 250);
+            }
         }
     }
 
@@ -840,20 +848,6 @@ public sealed class SidFontBuilderService : IDisposable
         if (skipped > 0)
             tracker.MarkSkipped(skipped);
 
-        var workerSlots = new ConcurrentQueue<int>();
-        for (int w = 0; w < workers; w++)
-            workerSlots.Enqueue(w);
-        int fallbackWorkerId = workers;
-
-        int RentWorkerSlot() =>
-            workerSlots.TryDequeue(out int id) ? id : Interlocked.Increment(ref fallbackWorkerId) - 1;
-
-        void ReturnWorkerSlot(int id)
-        {
-            if (id < workers)
-                workerSlots.Enqueue(id);
-        }
-
         var progressFileSync = new Lock();
         void EmitProgress(SidFontProgressSnapshot snap)
         {
@@ -967,7 +961,7 @@ public sealed class SidFontBuilderService : IDisposable
             //    Priority 1: remaining "mid" durations once their (reg, "long", "mid") finished
             //    Priority 2: "soft" / "hard" velocities once their (reg, dur, "mid") (or long/mid) finished
             //    Priority 3: "short/mid" fallback if workers would otherwise sit idle (only uses long/mid as optional warm seed)
-            void ProcessMelodicItem(MelodicWorkItem item)
+            void ProcessMelodicItem(MelodicWorkItem item, int workerId)
             {
                     if (ct.IsCancellationRequested) return;
                     try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
@@ -979,7 +973,6 @@ public sealed class SidFontBuilderService : IDisposable
                         return;
                     }
 
-                    int workerId = RentWorkerSlot();
                     string label = string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase)
                         ? $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]"
                         : $"GM{item.Program:D3}[{item.Reg}/{item.Dur}/{item.Vel}]";
@@ -1581,6 +1574,31 @@ public sealed class SidFontBuilderService : IDisposable
                             }
                         }
 
+                        if (!hasBest)
+                        {
+                            var fallbackG = new NativeSidGenome
+                            {
+                                Ad = 0x09,
+                                Sr = 0xA0,
+                                GateTimer = Gt2Constants.DefaultGateTimer,
+                                FirstWave = Gt2Constants.FirstWaveTestGate,
+                                WtLen = 1,
+                                WtLoop = -1,
+                                PtInit = 0x0800,
+                                RingModRatio = 1.498f,
+                                MaxGateSec = -1f,
+                                DurRows = -1,
+                            };
+                            unsafe { fallbackG.WtWave[0] = 0x41; fallbackG.WtNote[0] = 0x00; }
+                            var (fbG, _, fbLoss) = OptimizeInstrumentEx(
+                                refs, samples, fallbackG, sectionFilter,
+                                (uint)iters, item.BaseSeed ^ 0x46414C4C_4241434BUL, sampleRate, is6581,
+                                in searchOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
+                            bestGenome = fbG;
+                            bestLoss = fbLoss;
+                            hasBest = true;
+                        }
+
                         var candidates = new List<SidFontTier>(7);
                         var dryLayer = SidFontLayer.FromNative(in bestGenome, in sectionFilter, modelNorm);
                         var dryCost = dryLayer.ComputeTableCost();
@@ -2087,14 +2105,16 @@ public sealed class SidFontBuilderService : IDisposable
                         }
 
                         bool wasImproved = false;
+                        bool wasTierImproved = false;
                         string improveNote = "";
                         if (improve && item.ExistingCell is not null)
                         {
                             float oldBest = item.ExistingCell.Tiers.Min(t => t.Loss);
                             wasImproved = prunedBestLoss < oldBest - 1e-4f;
+                            wasTierImproved = !wasImproved && AnyTierImproved(item.ExistingCell.Tiers, pruned);
                             improveNote = wasImproved
                                 ? $" [improved {oldBest:F4}->{prunedBestLoss:F4}]"
-                                : $" [kept {oldBest:F4}]";
+                                : (wasTierImproved ? $" [tier-improved, kept {oldBest:F4}]" : $" [kept {oldBest:F4}]");
                         }
 
                         float entryBestLossSnap;
@@ -2252,7 +2272,9 @@ public sealed class SidFontBuilderService : IDisposable
                         string legatoTag = legatoTier is not null ? "+legato" : "";
                         OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName}){improveNote}{legatoTag}", prunedBestLoss, tierKinds));
 
-                        SidFontClusterState doneState = wasImproved ? SidFontClusterState.Improved : SidFontClusterState.Done;
+                        SidFontClusterState doneState = wasImproved
+                            ? SidFontClusterState.Improved
+                            : (wasTierImproved ? SidFontClusterState.TierImproved : SidFontClusterState.Done);
                         OnCellCompleted?.Invoke(
                             item.SlotIndex, workerId, item.EntryId, item.CellKey,
                             doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
@@ -2274,7 +2296,6 @@ public sealed class SidFontBuilderService : IDisposable
                     finally
                     {
                         NativeDsp.chipforge_set_worker_slot(-1);
-                        ReturnWorkerSlot(workerId);
                     }
             }
 
@@ -2287,6 +2308,7 @@ public sealed class SidFontBuilderService : IDisposable
                     melodicWork.Select(KeyOf));
                 var schedLock = new object();
                 var remaining = new List<MelodicWorkItem>(melodicWork);
+                int melodicRemainingCount = melodicWork.Count;
                 var unfinishedKeys = new HashSet<(string EntryId, string Reg, string Dur, string Vel)>(allRunKeys);
 
                 int GetItemPriority(MelodicWorkItem m)
@@ -2326,8 +2348,15 @@ public sealed class SidFontBuilderService : IDisposable
                     {
                         while (true)
                         {
+                            if (Volatile.Read(ref melodicRemainingCount) <= 0)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
                             if (options.DynamicWorkers)
-                                WaitForDynamicWorkerGate(dynSlot, ct);
+                            {
+                                WaitForDynamicWorkerGate(dynSlot, ct, () => Volatile.Read(ref melodicRemainingCount) > 0);
+                            }
                             if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
                             {
                                 lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
@@ -2335,6 +2364,7 @@ public sealed class SidFontBuilderService : IDisposable
                             }
 
                             MelodicWorkItem? nextItem = null;
+                            bool queueDrained = false;
                             lock (schedLock)
                             {
                                 while (true)
@@ -2343,8 +2373,8 @@ public sealed class SidFontBuilderService : IDisposable
                                         return;
                                     if (remaining.Count == 0)
                                     {
-                                        lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
-                                        return;
+                                        queueDrained = true;
+                                        break;
                                     }
 
                                     int bestIdx = -1;
@@ -2364,16 +2394,22 @@ public sealed class SidFontBuilderService : IDisposable
                                     {
                                         nextItem = remaining[bestIdx];
                                         remaining.RemoveAt(bestIdx);
+                                        Interlocked.Decrement(ref melodicRemainingCount);
                                         break;
                                     }
 
                                     Monitor.Wait(schedLock);
                                 }
                             }
+                            if (queueDrained || nextItem is null)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
 
                             try
                             {
-                                ProcessMelodicItem(nextItem);
+                                ProcessMelodicItem(nextItem, dynSlot);
                             }
                             finally
                             {
@@ -2403,8 +2439,13 @@ public sealed class SidFontBuilderService : IDisposable
                     {
                         while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
                         {
+                            if (drumQueue.IsEmpty)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
                             if (options.DynamicWorkers)
-                                WaitForDynamicWorkerGate(workerId, ct);
+                                WaitForDynamicWorkerGate(workerId, ct, () => !drumQueue.IsEmpty);
                             if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
                                 return;
 
@@ -2793,8 +2834,12 @@ public sealed class SidFontBuilderService : IDisposable
                             float drumLoudnessDb = drumBestTier.LoudnessDb ?? 0f;
 
                             bool wasImproved = false;
+                            bool wasTierImproved = false;
                             if (improve && item.ExistingCell is not null)
+                            {
                                 wasImproved = drumPrunedBest < item.ExistingCell.Tiers.Min(t => t.Loss) - 1e-4f;
+                                wasTierImproved = !wasImproved && AnyTierImproved(item.ExistingCell.Tiers, drumPruned);
+                            }
 
                             int entryCellsCountSnap;
                             bool entryDone;
@@ -2857,7 +2902,9 @@ public sealed class SidFontBuilderService : IDisposable
                             string drumTierKinds = string.Join(",", drumPruned.Select(t => t.Kind));
                             OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName})", drumPrunedBest, drumTierKinds));
 
-                            SidFontClusterState doneState = wasImproved ? SidFontClusterState.Improved : SidFontClusterState.Done;
+                            SidFontClusterState doneState = wasImproved
+                            ? SidFontClusterState.Improved
+                            : (wasTierImproved ? SidFontClusterState.TierImproved : SidFontClusterState.Done);
                             OnCellCompleted?.Invoke(
                                 item.SlotIndex, workerId, item.EntryId, item.CellKey,
                                 doneState, drumPrunedBest, null, wasImproved, drumRestarts);
@@ -3649,19 +3696,6 @@ public sealed class SidFontBuilderService : IDisposable
         }
 
         var tracker = new SidFontProgressTracker(reevalWork.Count, workers);
-        var workerSlots = new ConcurrentQueue<int>();
-        for (int w = 0; w < workers; w++)
-            workerSlots.Enqueue(w);
-        int fallbackWorkerId = workers;
-
-        int RentWorkerSlot() =>
-            workerSlots.TryDequeue(out int id) ? id : Interlocked.Increment(ref fallbackWorkerId) - 1;
-
-        void ReturnWorkerSlot(int id)
-        {
-            if (id < workers)
-                workerSlots.Enqueue(id);
-        }
 
         var progressFileSync = new Lock();
         void EmitProgress(SidFontProgressSnapshot snap)
@@ -3708,32 +3742,48 @@ public sealed class SidFontBuilderService : IDisposable
 
         try
         {
-            var parallelOpts = new ParallelOptions
+            if (reevalWork.Count > 0)
             {
-                MaxDegreeOfParallelism = workers,
-                CancellationToken = ct,
-            };
-
-            Parallel.ForEach(
-                reevalWork,
-                parallelOpts,
-                item =>
+                var reevalQueue = new ConcurrentQueue<ReevalWorkItem>(reevalWork);
+                int reevalWorkerCount = Math.Min(workers, reevalWork.Count);
+                var reevalTasks = new Task[reevalWorkerCount];
+                for (int rw = 0; rw < reevalWorkerCount; rw++)
                 {
-                    _pauseGate.Wait(ct);
-                    ct.ThrowIfCancellationRequested();
-
-                    if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
+                    int workerId = rw;
+                    reevalTasks[rw] = Task.Run(() =>
                     {
-                        Interlocked.Exchange(ref stoppedByTimeLimit, 1);
-                        return;
-                    }
+                        while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
+                        {
+                            if (reevalQueue.IsEmpty)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+                            if (options.DynamicWorkers)
+                                WaitForDynamicWorkerGate(workerId, ct, () => !reevalQueue.IsEmpty);
+                            if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                                return;
 
-                    int workerId = RentWorkerSlot();
-                    string label = item.IsDrum
-                        ? $"PERC{item.ProgramOrNote:D2}"
-                        : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
-                    try
-                    {
+                            _pauseGate.Wait(ct);
+                            ct.ThrowIfCancellationRequested();
+
+                            if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
+                            {
+                                Interlocked.Exchange(ref stoppedByTimeLimit, 1);
+                                return;
+                            }
+
+                            if (!reevalQueue.TryDequeue(out var item))
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+
+                            string label = item.IsDrum
+                                ? $"PERC{item.ProgramOrNote:D2}"
+                                : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
+                            try
+                            {
                         NativeDsp.chipforge_set_worker_slot(workerId);
                         OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
@@ -3811,9 +3861,11 @@ public sealed class SidFontBuilderService : IDisposable
                         SidFontTier bestTier = prunedTiers.OrderBy(t => t.Loss).First();
                         float newBestLoss = bestTier.Loss;
                         float cellLoudnessDb = bestTier.LoudnessDb ?? item.Cell.LoudnessDb;
+                        bool lossWorsened = newBestLoss > oldBestLoss + 0.01f;
                         SidFontCell updatedCell = item.Cell with
                         {
                             LoudnessDb = cellLoudnessDb,
+                            TotalRestarts = lossWorsened ? 0 : item.Cell.TotalRestarts,
                             Tiers = prunedTiers,
                         };
 
@@ -3914,9 +3966,12 @@ public sealed class SidFontBuilderService : IDisposable
                         string deltaStr = string.Create(CultureInfo.InvariantCulture, $"{newBestLoss - oldBestLoss:+0.0000;-0.0000;0.0000}");
                         OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName}) [old={oldBestLoss:F4}, d={deltaStr}]", newBestLoss, tierKinds));
 
+                        SidFontClusterState reevalState = newBestLoss < oldBestLoss - 0.01f
+                            ? SidFontClusterState.Improved
+                            : (newBestLoss > oldBestLoss + 0.01f ? SidFontClusterState.Worsened : SidFontClusterState.Done);
                         OnCellCompleted?.Invoke(
                             item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                            SidFontClusterState.Done, newBestLoss, null, newBestLoss < oldBestLoss, item.Cell.TotalRestarts);
+                            reevalState, newBestLoss, null, reevalState == SidFontClusterState.Improved, item.Cell.TotalRestarts);
                         if (entryDone)
                             OnInstrumentCompleted?.Invoke(item.EntryId, entryNameSnap, entryBestLossSnap, entryCellsCountSnap, outPath);
                     }
@@ -3932,12 +3987,15 @@ public sealed class SidFontBuilderService : IDisposable
                             SidFontClusterState.Failed, null, ex.Message, false, item.Cell.TotalRestarts);
                         throw;
                     }
-                    finally
-                    {
-                        NativeDsp.chipforge_set_worker_slot(-1);
-                        ReturnWorkerSlot(workerId);
-                    }
-                });
+                            finally
+                            {
+                                NativeDsp.chipforge_set_worker_slot(-1);
+                            }
+                        }
+                    }, ct);
+                }
+                Task.WaitAll(reevalTasks, ct);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -4612,6 +4670,20 @@ public sealed class SidFontBuilderService : IDisposable
         int delayMs = bestFrame * 10;
         float gain = Math.Clamp(bestRatio, 0.25f, 0.85f);
         return (delayMs, gain);
+    }
+
+    private static bool AnyTierImproved(IReadOnlyList<SidFontTier> prevTiers, IReadOnlyList<SidFontTier> nextTiers)
+    {
+        var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in prevTiers)
+            prevByKind[t.Kind] = prevByKind.TryGetValue(t.Kind, out float cur) ? Math.Min(cur, t.Loss) : t.Loss;
+
+        foreach (var t in nextTiers)
+        {
+            if (!prevByKind.TryGetValue(t.Kind, out float oldLoss) || t.Loss < oldLoss - 1e-4f)
+                return true;
+        }
+        return false;
     }
 
     private sealed record ReevalWorkItem(
