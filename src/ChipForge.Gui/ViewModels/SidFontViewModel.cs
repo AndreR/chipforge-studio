@@ -1547,7 +1547,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     (false, true) => "Hard-Sync",
                     _ => "Multi-Voice",
                 };
-                int sidNum = t.Chips.Count <= 1 ? 1 : Math.Min(i + 1, t.Chips.Count);
+                bool isSameChip = t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+                    || t.Chips.Count <= 1;
+                int sidNum = isSameChip ? 1 : Math.Min(i + 1, t.Chips.Count);
                 string layerTitle = hasModVoice || (t.Voices >= 2 && t.Layers.Count == 1)
                     ? $"Layer {i + 1} · SID {sidNum} ({Math.Max(2, t.Voices)}V {modLabel})"
                     : $"Layer {i + 1} · SID {sidNum}";
