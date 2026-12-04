@@ -40,15 +40,52 @@ public sealed class ShellActions
             Title = Loc.Instance["DlgSelectMidi"],
             AllowMultiple = false,
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "midi", Session.InputPath),
-            FileTypeFilter = [new FilePickerFileType("MIDI") { Patterns = ["*.mid", "*.midi"] }, FilePickerFileTypes.All],
+            FileTypeFilter =
+            [
+                new FilePickerFileType("MIDI & Audio") { Patterns = ["*.mid", "*.midi", "*.mp3", "*.ogg", "*.flac", "*.wav"] },
+                new FilePickerFileType("MIDI") { Patterns = ["*.mid", "*.midi"] },
+                new FilePickerFileType("Audio (Audio2Sid)") { Patterns = ["*.mp3", "*.ogg", "*.flac", "*.wav"] },
+                FilePickerFileTypes.All
+            ],
         });
         var file = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(file)) return;
         PickerFolderHelper.Remember("midi", file);
+        if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(file))
+        {
+            await ImportAudioAsync(file);
+            return;
+        }
         Session.SetMidiInput(file);
         Session.ClearDirty();
         _vm.AddRecentFile(file);
         _vm.ShowToast($"MIDI: {Path.GetFileName(file)}");
+    }
+
+    public async Task ImportAudioAsync(string audioPath)
+    {
+        if (string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath)) return;
+        string name = Path.GetFileName(audioPath);
+        _vm.ShowToast($"Audio2Sid: {name} — Stems trennen (RTX 4090)...");
+        _vm.Log.Append($"[Audio2Sid] Import gestartet: {audioPath}");
+        try
+        {
+            var res = await ChipForge.Core.Audio2Sid.Audio2SidService.ExtractMidiAndRefsAsync(
+                audioPath,
+                onStatus: stage => Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.ShowToast($"Audio2Sid: {stage}")),
+                onLog: line => Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.Log.Append(line)));
+
+            Session.SetAudioExtractedInput(audioPath, res.TranscribedMidiPath, res.RefMap, res.AudioRefsPath);
+            Session.ClearDirty();
+            _vm.AddRecentFile(audioPath);
+            int refCount = (res.RefMap?.Melodic?.Count ?? 0) + (res.RefMap?.Drums?.Count ?? 0);
+            _vm.ShowToast($"Audio2Sid bereit: {name} ({refCount} Ref-Stems)");
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"[Audio2Sid] FEHLER: {ex.Message}");
+            _vm.ShowToast($"Audio2Sid Fehler: {ex.Message}");
+        }
     }
 
     public async Task OpenBatchFolderAsync()
@@ -141,6 +178,10 @@ public sealed class ShellActions
             Session.ClearDirty();
             _vm.AddRecentFile(path);
             _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
+        }
+        else if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(path))
+        {
+            await ImportAudioAsync(path);
         }
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
@@ -366,6 +407,12 @@ public sealed class ShellActions
             _vm.AddRecentFile(path);
             _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
             _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
+        }
+        else if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(path))
+        {
+            PickerFolderHelper.Remember("midi", path);
+            _vm.Log.Append($"[Drop] Audio (Audio2Sid): {Path.GetFileName(path)}");
+            _ = ImportAudioAsync(path);
         }
         else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
         {

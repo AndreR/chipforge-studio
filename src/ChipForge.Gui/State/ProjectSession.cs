@@ -144,6 +144,12 @@ public sealed partial class ProjectSession : ObservableObject
     public SidFontStack? ActiveSidFontStack { get; set; }
     /// <summary>Semicolon-separated paths of loaded <c>.sidfont</c> packs for CLI preview and fallback.</summary>
     public string? ActiveSidFontPaths { get; set; }
+    /// <summary>Original audio source path when imported via Audio2Sid.</summary>
+    public string? SourceAudioPath { get; private set; }
+    /// <summary>Isolated original-audio reference snippets extracted by Audio2Sid.</summary>
+    public ChipForge.Core.Audio2Sid.AudioRefMap? ActiveAudioRefMap { get; private set; }
+    /// <summary>Path to <c>audio_refs.json</c> for Audio2Sid conversion.</summary>
+    public string? ActiveAudioRefMapPath { get; private set; }
 
     // ───────────────────────────── External tools ─────────────────────────────
     [ObservableProperty] private string _gt2RelocPath = "";
@@ -431,8 +437,26 @@ public sealed partial class ProjectSession : ObservableObject
     /// <summary>Sets a single MIDI file as input and derives the .sng output path.</summary>
     public void SetMidiInput(string midiPath)
     {
+        SourceAudioPath = null;
+        ActiveAudioRefMap = null;
+        ActiveAudioRefMapPath = null;
         InputPath = midiPath;
         OutputPath = Path.ChangeExtension(midiPath, ".sng");
+    }
+
+    /// <summary>Sets an Audio2Sid-extracted MIDI + AudioRefMap as input, keeping the .sng output next to the source audio.</summary>
+    public void SetAudioExtractedInput(
+        string sourceAudioPath,
+        string transcribedMidiPath,
+        ChipForge.Core.Audio2Sid.AudioRefMap? refMap,
+        string? refMapPath)
+    {
+        SourceAudioPath = sourceAudioPath;
+        ActiveAudioRefMap = refMap;
+        ActiveAudioRefMapPath = refMapPath;
+        InputPath = transcribedMidiPath;
+        OutputPath = Path.ChangeExtension(sourceAudioPath, ".sng");
+        Autotune = true;
     }
 
     /// <summary>Sets a batch folder as input (output defaults to the same folder).</summary>
@@ -842,10 +866,12 @@ public sealed partial class ProjectSession : ObservableObject
             AudibilityMode = AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative,
             Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
             AccompanyStyle = AccompanyStyleId,
-            Autotune = Autotune,
+            Autotune = Autotune || ActiveAudioRefMap is not null,
             AutotuneAlways = AutotuneAlways,
             SidFontStack = UseSidFont && ActiveSidFontStack is { Packs.Count: > 0 } ? ActiveSidFontStack : null,
             SidFontPath = UseSidFont ? NullIfBlank(ActiveSidFontPaths) : null,
+            AudioRefMap = ActiveAudioRefMap,
+            AudioRefMapPath = ActiveAudioRefMapPath,
             SoundFontPath = NullIfBlank(SoundFontPath),
             Brightness = Math.Round(Brightness, 2),
             FilterRouting = (FilterRoutingMode)Math.Clamp(FilterRoutingIndex, 0, 2),
@@ -920,6 +946,8 @@ public sealed partial class ProjectSession : ObservableObject
         AutotuneAlways = src.AutotuneAlways,
         SidFontStack = src.SidFontStack,
         SidFontPath = src.SidFontPath,
+        AudioRefMap = src.AudioRefMap,
+        AudioRefMapPath = src.AudioRefMapPath,
         SoundFontPath = src.SoundFontPath,
         Brightness = src.Brightness,
         FilterRouting = src.FilterRouting,
