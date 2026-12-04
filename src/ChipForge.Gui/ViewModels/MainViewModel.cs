@@ -57,7 +57,10 @@ public sealed partial class MainViewModel : ObservableObject
                 ? string.Join(';', SidFont.LoadedPacks.Select(p => p.Path).Where(p => !string.IsNullOrWhiteSpace(p)))
                 : null;
             UpdateCliPreview();
+            ScheduleSave();
         };
+        SidFont.CollapsedCategoriesChanged += ScheduleSave;
+        Forge.PropertyChanged += (_, _) => ScheduleSave();
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
@@ -354,6 +357,21 @@ public sealed partial class MainViewModel : ObservableObject
                         if (!string.IsNullOrWhiteSpace(rf) && File.Exists(rf))
                             RecentFiles.Add(rf);
                 }
+                if (s.CollapsedSidFontCategories is not null)
+                    SidFont.SetCollapsedCategories(s.CollapsedSidFontCategories);
+                if (s.SidFontPaths is { Count: > 0 })
+                {
+                    bool first = true;
+                    foreach (var sp in s.SidFontPaths)
+                    {
+                        if (!string.IsNullOrWhiteSpace(sp) && File.Exists(sp))
+                        {
+                            SidFont.LoadPackFile(sp, append: !first);
+                            first = false;
+                        }
+                    }
+                }
+                SettingsStore.ApplyTo(s.Forge, Forge);
             }
             OnThemeModeChanged(ThemeMode);
             SyncPresetIndex();
@@ -386,6 +404,12 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.ConsoleHeight = Math.Round(ConsoleHeight);
         _settings.MonitorOpen = MonitorOpen;
         _settings.RecentFiles = RecentFiles.ToList();
+        _settings.SidFontPaths = SidFont.LoadedPacks
+            .Select(p => p.Path)
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .ToList();
+        _settings.CollapsedSidFontCategories = [.. SidFont.CollapsedCategories];
+        _settings.Forge = SettingsStore.CaptureFrom(Forge);
         SettingsStore.Save(_settings);
     }
 

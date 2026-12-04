@@ -265,6 +265,21 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public event Action? VisualsUpdated;
     public event Action? StackChanged;
     public event Action<string?, SidFontEntry>? OptimizeInForgeRequested;
+    public event Action? CollapsedCategoriesChanged;
+
+    public IReadOnlyCollection<string> CollapsedCategories => _collapsedCategories;
+
+    public void SetCollapsedCategories(IEnumerable<string>? categories)
+    {
+        _collapsedCategories.Clear();
+        if (categories is not null)
+        {
+            foreach (var c in categories)
+                if (!string.IsNullOrWhiteSpace(c))
+                    _collapsedCategories.Add(c);
+        }
+        RebuildCategoryBrowser();
+    }
 
     public SidFontStack ActiveStack => _stack;
     public string ActiveStackBadgeText => HasPacks ? $"✦ SidFont ({LoadedPacks.Sum(p => p.EntryCount)})" : "";
@@ -1003,8 +1018,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 CategoryGroups.Add(new SidFontCategoryGroup(cat, items.Count, items, expanded, (c, exp) =>
                 {
                     if (!string.IsNullOrWhiteSpace(SearchQuery)) return;
-                    if (exp) _collapsedCategories.Remove(c);
-                    else _collapsedCategories.Add(c);
+                    bool changed = exp ? _collapsedCategories.Remove(c) : _collapsedCategories.Add(c);
+                    if (changed) CollapsedCategoriesChanged?.Invoke();
                 }));
             }
         }

@@ -47,6 +47,41 @@ internal sealed class GuiToolSettings
     public double? WindowHeight { get; set; }
     public bool? WindowMaximized { get; set; }
     public List<string>? RecentFiles { get; set; }
+    public bool? UseSidFont { get; set; }
+    public List<string>? SidFontPaths { get; set; }
+    public List<string>? CollapsedSidFontCategories { get; set; }
+    public ForgeToolSettings? Forge { get; set; }
+}
+
+internal sealed class ForgeToolSettings
+{
+    public string? Sf2Path { get; set; }
+    public string? OutputPath { get; set; }
+    public int? EffortIndex { get; set; }
+    public int? Restarts { get; set; }
+    public int? MaxRestarts { get; set; }
+    public int? Workers { get; set; }
+    public int? ChipIndex { get; set; }
+    public int? MultispeedIndex { get; set; }
+    public bool? CrossSid { get; set; }
+    public bool? SameChipMultiVoice { get; set; }
+    public bool? Compact { get; set; }
+    public bool? AutoPauseOnPlayback { get; set; }
+    public bool? IncludeMelodic { get; set; }
+    public bool? IncludeDrums { get; set; }
+    public bool? RegLow { get; set; }
+    public bool? RegMid { get; set; }
+    public bool? RegHigh { get; set; }
+    public bool? DurShort { get; set; }
+    public bool? DurLong { get; set; }
+    public bool? DurSustained { get; set; }
+    public bool? VelSoft { get; set; }
+    public bool? VelMid { get; set; }
+    public bool? VelHard { get; set; }
+    public bool? IncludeLegato { get; set; }
+    public string? ImproveAboveText { get; set; }
+    public string? TargetLossText { get; set; }
+    public string? ProgramFilterText { get; set; }
 }
 
 /// <summary>Loads/saves <see cref="GuiToolSettings"/> and maps them onto a <see cref="ProjectSession"/>.</summary>
@@ -116,6 +151,7 @@ internal static class SettingsStore
             if (s.Layering is bool l) p.Layering = l;
             if (s.NoMasterVol is bool nmv) p.NoMasterVol = nmv;
             if (s.Score is bool sc) p.Score = sc;
+            if (s.UseSidFont is bool usf) p.UseSidFont = usf;
             p.ActivePresetKey = s.ActivePreset;
         });
     }
@@ -149,6 +185,74 @@ internal static class SettingsStore
         s.Layering = p.Layering;
         s.NoMasterVol = p.NoMasterVol;
         s.Score = p.Score;
+        s.UseSidFont = p.UseSidFont;
         s.ActivePreset = p.ActivePresetKey;
     }
+
+    public static void ApplyTo(ForgeToolSettings? f, ViewModels.ForgeViewModel vm)
+    {
+        if (f is null) return;
+        if (!string.IsNullOrWhiteSpace(f.Sf2Path) && File.Exists(f.Sf2Path)) vm.Sf2Path = f.Sf2Path;
+        if (!string.IsNullOrWhiteSpace(f.OutputPath))
+        {
+            vm.OutputPath = f.OutputPath;
+            vm.MarkOutputPathAuto(f.OutputPath);
+        }
+        if (f.EffortIndex is >= 0 and <= 3) vm.EffortIndex = f.EffortIndex.Value;
+        if (f.Restarts is int rpr and >= 1 and <= 128) vm.Restarts = rpr;
+        if (f.MaxRestarts is int mr and >= 0 and <= 256) vm.MaxRestarts = mr;
+        if (f.Workers is int w and >= 1 and <= 4) vm.Workers = w;
+        if (f.ChipIndex is >= 0 and <= 1) vm.ChipIndex = f.ChipIndex.Value;
+        if (f.MultispeedIndex is >= 0 and <= 3) vm.MultispeedIndex = f.MultispeedIndex.Value;
+        if (f.CrossSid is bool cs) vm.CrossSid = cs;
+        if (f.SameChipMultiVoice is bool tv) vm.SameChipMultiVoice = tv;
+        if (f.Compact is bool cmp) vm.Compact = cmp;
+        if (f.AutoPauseOnPlayback is bool poa) vm.AutoPauseOnPlayback = poa;
+        if (f.IncludeMelodic is bool im) vm.IncludeMelodic = im;
+        if (f.IncludeDrums is bool id) vm.IncludeDrums = id;
+        if (f.RegLow is bool rl) vm.RegLow = rl;
+        if (f.RegMid is bool rm) vm.RegMid = rm;
+        if (f.RegHigh is bool rh) vm.RegHigh = rh;
+        if (f.DurShort is bool ds) vm.DurShort = ds;
+        if (f.DurLong is bool dl) vm.DurLong = dl;
+        if (f.DurSustained is bool dsu) vm.DurSustained = dsu;
+        if (f.VelSoft is bool vs) vm.VelSoft = vs;
+        if (f.VelMid is bool vmi) vm.VelMid = vmi;
+        if (f.VelHard is bool vh) vm.VelHard = vh;
+        if (f.IncludeLegato is bool il) vm.IncludeLegato = il;
+        if (f.ImproveAboveText is not null) vm.ImproveAboveText = f.ImproveAboveText;
+        if (f.TargetLossText is not null) vm.TargetLossText = f.TargetLossText;
+        if (f.ProgramFilterText is not null) vm.ProgramFilterText = f.ProgramFilterText;
+    }
+
+    public static ForgeToolSettings CaptureFrom(ViewModels.ForgeViewModel vm) => new()
+    {
+        Sf2Path = ProjectSession.NullIfBlank(vm.Sf2Path),
+        OutputPath = ProjectSession.NullIfBlank(vm.OutputPath),
+        EffortIndex = vm.EffortIndex,
+        Restarts = vm.Restarts,
+        MaxRestarts = vm.MaxRestarts,
+        Workers = vm.Workers,
+        ChipIndex = vm.ChipIndex,
+        MultispeedIndex = vm.MultispeedIndex,
+        CrossSid = vm.CrossSid,
+        SameChipMultiVoice = vm.SameChipMultiVoice,
+        Compact = vm.Compact,
+        AutoPauseOnPlayback = vm.AutoPauseOnPlayback,
+        IncludeMelodic = vm.IncludeMelodic,
+        IncludeDrums = vm.IncludeDrums,
+        RegLow = vm.RegLow,
+        RegMid = vm.RegMid,
+        RegHigh = vm.RegHigh,
+        DurShort = vm.DurShort,
+        DurLong = vm.DurLong,
+        DurSustained = vm.DurSustained,
+        VelSoft = vm.VelSoft,
+        VelMid = vm.VelMid,
+        VelHard = vm.VelHard,
+        IncludeLegato = vm.IncludeLegato,
+        ImproveAboveText = vm.ImproveAboveText,
+        TargetLossText = vm.TargetLossText,
+        ProgramFilterText = vm.ProgramFilterText,
+    };
 }
