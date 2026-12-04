@@ -1542,9 +1542,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     (false, true) => "Hard-Sync",
                     _ => "Multi-Voice",
                 };
+                int sidNum = t.Chips.Count <= 1 ? 1 : Math.Min(i + 1, t.Chips.Count);
                 string layerTitle = hasModVoice || (t.Voices >= 2 && t.Layers.Count == 1)
-                    ? $"Layer {i + 1} · SID {i + 1} ({Math.Max(2, t.Voices)}V {modLabel})"
-                    : $"Layer {i + 1} · SID {i + 1}";
+                    ? $"Layer {i + 1} · SID {sidNum} ({Math.Max(2, t.Voices)}V {modLabel})"
+                    : $"Layer {i + 1} · SID {sidNum}";
                 string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
                 string pulse = g is not null
                     ? Loc.Format("SidFontPulseDetail", g.PtInit * 100.0 / 4095.0, g.PtInit, g.PtAttTicks, g.PtAttDelta, g.PtLfoTicks, g.PtLfoSpeed)
