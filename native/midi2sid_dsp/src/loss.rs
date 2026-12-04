@@ -105,6 +105,10 @@ pub struct FeatureMasks {
     pub vib_hi_bin: usize,
     pub fft_main: Arc<dyn RealToComplex<f32>>,
     pub fft_short: Arc<dyn RealToComplex<f32>>,
+    pub t_win: Vec<f32>,
+    pub t_k0: usize,
+    pub t_k1: usize,
+    pub fft_tick_flux: Arc<dyn RealToComplex<f32>>,
 }
 
 static FEAT_MASK_CACHE: Lazy<Mutex<HashMap<(u32, usize, i32), Arc<FeatureMasks>>>> =
@@ -281,6 +285,19 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
     let fft_main = planner.plan_fft_forward(win_len);
     let fft_short = planner.plan_fft_forward(s_win);
 
+    let t_hop = (win_len / 2).max(1);
+    let t_fft = if t_hop <= 2048 {
+        (t_hop * 2).max(1024).next_power_of_two().min(2048)
+    } else {
+        t_hop.next_power_of_two()
+    };
+    let t_win = hanning_window(t_hop);
+    let df_t = sr as f64 / t_fft as f64;
+    let max_half = (t_fft / 2).saturating_sub(1);
+    let t_k0 = ((50.0 / df_t).ceil() as usize).clamp(1, max_half);
+    let t_k1 = ((6000.0 / df_t).floor() as usize).clamp(t_k0, max_half);
+    let fft_tick_flux = planner.plan_fft_forward(t_fft);
+
     let val = Arc::new(FeatureMasks {
         window,
         freqs,
@@ -301,6 +318,10 @@ fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMas
         vib_hi_bin,
         fft_main,
         fft_short,
+        t_win,
+        t_k0,
+        t_k1,
+        fft_tick_flux,
     });
 
     let mut cache = FEAT_MASK_CACHE.lock().unwrap();
@@ -361,6 +382,7 @@ pub struct AudioFeatures {
     pub spec_roughness: f32,
     pub amp_roughness: f32,
     pub am_mod_fast: f32,
+    pub tick_spec_flux: f32,
     pub sust_vib_cents: f32,
     pub max_win_vib_cents: f32,
     pub late_vib_cents: f32,
@@ -1240,6 +1262,69 @@ pub fn compute_audio_features(
         }
     }
 
+    // 4b-bis. Non-overlapping 1-Tick (20 ms) Spectral Alternation (50..6000 Hz)
+    let mut tick_spec_flux = 0.0f32;
+    let k_cnt_t = masks.t_k1.saturating_sub(masks.t_k0) + 1;
+    if hop <= 2048 && k_cnt_t >= 2 && last_aud_f > att_end + 1 && masks.t_win.len() == hop {
+        let mut tf_in = masks.fft_tick_flux.make_input_vec();
+        let mut tf_out = masks.fft_tick_flux.make_output_vec();
+        let mut tf_scr = masks.fft_tick_flux.make_scratch_vec();
+        let mut prev_mag: Vec<f32> = Vec::new();
+        let mut cur_mag = vec![0.0f32; k_cnt_t];
+        let mut prev_f = usize::MAX;
+        let mut sum_d = 0.0f32;
+        let mut sum_d2 = 0.0f32;
+        let mut cnt_p = 0usize;
+        let aud_end = last_aud_f.min(n_frames);
+        for f in att_end..aud_end {
+            if f == gate_f || norm_rms[f] < 0.12 || f * hop + hop > wav.len() {
+                continue;
+            }
+            tf_in.fill(0.0);
+            let base = f * hop;
+            for i in 0..hop {
+                tf_in[i] = wav[base + i] * masks.t_win[i];
+            }
+            let _ = masks.fft_tick_flux.process_with_scratch(&mut tf_in, &mut tf_out, &mut tf_scr);
+            let mut l2_sq = 0.0f32;
+            for ki in 0..k_cnt_t {
+                let c = tf_out[masks.t_k0 + ki];
+                let m = (c.re * c.re + c.im * c.im).sqrt();
+                cur_mag[ki] = m;
+                l2_sq += m * m;
+            }
+            let l2 = l2_sq.sqrt();
+            if l2 > 1e-7 {
+                let inv = 1.0f32 / l2;
+                for m in cur_mag.iter_mut() {
+                    *m *= inv;
+                }
+                if prev_f != usize::MAX && f == prev_f + 1 {
+                    let mut d2 = 0.0f32;
+                    for ki in 0..k_cnt_t {
+                        let d = cur_mag[ki] - prev_mag[ki];
+                        d2 += d * d;
+                    }
+                    sum_d += d2.sqrt();
+                    sum_d2 += d2;
+                    cnt_p += 1;
+                }
+                if prev_mag.is_empty() {
+                    prev_mag = cur_mag.clone();
+                } else {
+                    prev_mag.copy_from_slice(&cur_mag);
+                }
+                prev_f = f;
+            } else {
+                prev_f = usize::MAX;
+            }
+        }
+        if cnt_p > 0 {
+            let c_f = cnt_p as f32;
+            tick_spec_flux = 0.4 * (sum_d / c_f) + 0.6 * (sum_d2 / c_f).sqrt();
+        }
+    }
+
     // 4c. Time-Domain Pitch Periodicity (Normalized Zero-Mean ACF at T0 = sr / f0)
     let compute_acf_window = |w0: usize, w1: usize| -> f32 {
         if masks.f0 < 40.0 || w1 <= w0 + 64 {
@@ -1733,6 +1818,7 @@ pub fn compute_audio_features(
         spec_roughness,
         amp_roughness,
         am_mod_fast,
+        tick_spec_flux,
         sust_vib_cents,
         max_win_vib_cents,
         late_vib_cents,
@@ -2108,12 +2194,17 @@ pub fn compute_patch_loss(
         let sust_hang_ex = (cand_f.sust_late_rms as f64 - ref_f.sust_late_rms as f64 - 0.08).max(0.0);
         let hang_loss = 0.65 * rel_hang_ex * rel_hang_ex + 0.45 * sust_hang_ex * sust_hang_ex;
 
-        // 5. Roughness, AM-Flutter, Sub-rumble, Interharmonics, Vibrato (slow + fast FM + rate), Chroma
-        let spec_rough_diff = (cand_f.spec_roughness as f64 - ref_f.spec_roughness as f64 * 1.12).max(0.0);
-        let amp_rough_diff = (cand_f.amp_roughness as f64 - ref_f.amp_roughness as f64 * 1.12).max(0.0);
+        // 5. Roughness, AM-Flutter, 1-Tick Spectral Alternation, Sub-rumble, Interharmonics, Vibrato, Chroma
+        let spec_rough_diff = (cand_f.spec_roughness as f64 - ref_f.spec_roughness as f64 * 1.12 - 0.012).max(0.0);
+        let amp_rough_diff = (cand_f.amp_roughness as f64 - ref_f.amp_roughness as f64 * 1.12 - 0.008).max(0.0);
         let am_fast_ex = (cand_f.am_mod_fast as f64 - ref_f.am_mod_fast as f64 * 1.15 - 0.015).max(0.0);
-        let roughness_loss = 12.0 * spec_rough_diff * spec_rough_diff + 8.0 * amp_rough_diff * amp_rough_diff;
-        let am_fast_loss = 1.8 * am_fast_ex * am_fast_ex;
+        let tick_flux_ex = (cand_f.tick_spec_flux as f64 - ref_f.tick_spec_flux as f64 * 1.15 - 0.04).max(0.0);
+        let roughness_loss = 1.5 * spec_rough_diff
+            + 16.0 * spec_rough_diff * spec_rough_diff
+            + 1.5 * amp_rough_diff
+            + 16.0 * amp_rough_diff * amp_rough_diff;
+        let am_fast_loss = 0.75 * am_fast_ex + 6.5 * am_fast_ex * am_fast_ex;
+        let tick_flux_loss = 1.8 * tick_flux_ex + 5.5 * tick_flux_ex * tick_flux_ex;
 
         let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.006).max(0.0);
         let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.025).max(0.0);
@@ -2232,8 +2323,9 @@ pub fn compute_patch_loss(
             + 0.06 * erb_max_dev_loss
             + 0.22 * presence_erb_loss
             + 0.40 * hf_harsh_loss
-            + 0.06 * roughness_loss
+            + roughness_loss
             + am_fast_loss
+            + tick_flux_loss
             + 0.04 * impurity_loss
             + 0.22 * inter_match
             + flatness_crest_loss

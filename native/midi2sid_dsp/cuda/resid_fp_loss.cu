@@ -2036,6 +2036,158 @@ extern "C" __global__ void resid_fp_extract_features_batch(
             dst->early_acf = early_acf;
             dst->sust_acf = sust_acf;
         }
+        __syncthreads();
+
+        // --------------------------------------------------------------------
+        // Stage H: Non-overlapping 1-Tick (20 ms) Spectral Alternation (50..6000 Hz)
+        // --------------------------------------------------------------------
+        float tick_spec_flux = 0.0f;
+        if (hop <= 2048 && last_aud_f > att_end + 1) {
+            int t_fft = 1024;
+            while (t_fft < hop * 2 && t_fft < 2048) t_fft <<= 1;
+            const double df_t = (double)sr / (double)t_fft;
+            int t_k0 = (int)ceil(50.0 / df_t);
+            if (t_k0 < 1) t_k0 = 1;
+            const int max_half = (t_fft >> 1) - 1;
+            if (t_k0 > max_half) t_k0 = max_half;
+            int t_k1 = (int)floor(6000.0 / df_t);
+            if (t_k1 < t_k0) t_k1 = t_k0;
+            if (t_k1 > max_half) t_k1 = max_half;
+            const int k_cnt = t_k1 - t_k0 + 1;
+
+            if (k_cnt >= 2 && k_cnt <= 512) {
+                float* s_upper = (float*)(&s_fft[2048]);
+                float* s_t_win = s_upper;                       // 2048 floats
+                float* s_prev  = s_upper + 2048;                // 512 floats
+                float* s_m0    = s_upper + 2048 + 512;          // 512 floats
+                float* s_m1    = s_upper + 2048 + 1024;         // 512 floats
+                int*   s_val_f = (int*)(s_upper + 2048 + 1536); // 256 ints
+
+                const float w_den = (hop > 1) ? (float)(hop - 1) : 1.0f;
+                for (int i = tid; i < hop; i += bdim) {
+                    s_t_win[i] = (hop > 1)
+                        ? (0.5f - 0.5f * cosf(2.0f * 3.14159265358979323846f * (float)i / w_den))
+                        : 1.0f;
+                }
+                if (tid == 0) {
+                    const int aud_end = (last_aud_f < n_frames) ? last_aud_f : n_frames;
+                    int nv = 0;
+                    for (int f = att_end; f < aud_end; ++f) {
+                        if (f != gate_f && s_norm_rms[f] >= 0.12f && f * hop + hop <= wav_len) {
+                            s_val_f[nv++] = f;
+                        }
+                    }
+                    s_i[22] = nv;
+                }
+                __syncthreads();
+
+                const int n_val = s_i[22];
+                if (n_val >= 2) {
+                    float sum_d = 0.0f;
+                    float sum_d2 = 0.0f;
+                    int cnt_p = 0;
+                    int prev_f = -10;
+                    bool prev_ok = false;
+
+                    for (int vi = 0; vi < n_val; vi += 2) {
+                        const int f0_i = s_val_f[vi];
+                        const bool has_f1 = (vi + 1 < n_val);
+                        const int f1_i = has_f1 ? s_val_f[vi + 1] : 0;
+                        const int base0 = f0_i * hop;
+                        const int base1 = f1_i * hop;
+
+                        for (int i = tid; i < t_fft; i += bdim) {
+                            if (i < hop) {
+                                const float w = s_t_win[i];
+                                const float x0 = __ldg(&wav[base0 + i]) * w;
+                                const float x1 = has_f1 ? (__ldg(&wav[base1 + i]) * w) : 0.0f;
+                                s_fft[i] = c_make(x0, x1);
+                            } else {
+                                s_fft[i] = c_make(0.0f, 0.0f);
+                            }
+                        }
+                        __syncthreads();
+
+                        smem_fft_radix2(s_fft, t_fft, +1, tid, bdim);
+
+                        float l_sq0 = 0.0f, l_sq1 = 0.0f;
+                        for (int ki = tid; ki < k_cnt; ki += bdim) {
+                            const int k = t_k0 + ki;
+                            const float2 a = s_fft[k];
+                            const float2 b = s_fft[t_fft - k];
+                            const float x0_re = 0.5f * (a.x + b.x);
+                            const float x0_im = 0.5f * (a.y - b.y);
+                            const float m0 = sqrtf(x0_re * x0_re + x0_im * x0_im);
+                            s_m0[ki] = m0;
+                            l_sq0 += m0 * m0;
+                            if (has_f1) {
+                                const float x1_re = 0.5f * (a.y + b.y);
+                                const float x1_im = 0.5f * (b.x - a.x);
+                                const float m1 = sqrtf(x1_re * x1_re + x1_im * x1_im);
+                                s_m1[ki] = m1;
+                                l_sq1 += m1 * m1;
+                            }
+                        }
+                        float sq0, sq1, dum_m;
+                        block_reduce_sum2_max1(l_sq0, l_sq1, 0.0f, s_red, tid, bdim, &sq0, &sq1, &dum_m);
+
+                        const float nrm0 = sqrtf(sq0);
+                        const float nrm1 = sqrtf(sq1);
+                        const bool ok0 = (nrm0 > 1e-7f);
+                        const bool ok1 = (has_f1 && nrm1 > 1e-7f);
+                        const float inv0 = ok0 ? (1.0f / nrm0) : 0.0f;
+                        const float inv1 = ok1 ? (1.0f / nrm1) : 0.0f;
+
+                        const bool pair_prev_0 = (vi > 0 && f0_i == prev_f + 1 && prev_ok && ok0);
+                        const bool pair_0_1    = (has_f1 && f1_i == f0_i + 1 && ok0 && ok1);
+
+                        float l_d2_prev0 = 0.0f, l_d2_01 = 0.0f;
+                        for (int ki = tid; ki < k_cnt; ki += bdim) {
+                            const float u0 = s_m0[ki] * inv0;
+                            if (pair_prev_0) {
+                                const float d = u0 - s_prev[ki];
+                                l_d2_prev0 += d * d;
+                            }
+                            if (has_f1) {
+                                const float u1 = s_m1[ki] * inv1;
+                                if (pair_0_1) {
+                                    const float d = u1 - u0;
+                                    l_d2_01 += d * d;
+                                }
+                                s_prev[ki] = u1;
+                            } else {
+                                s_prev[ki] = u0;
+                            }
+                        }
+                        if (pair_prev_0 || pair_0_1) {
+                            float d2_p0, d2_01;
+                            block_reduce_sum2_max1(l_d2_prev0, l_d2_01, 0.0f, s_red, tid, bdim, &d2_p0, &d2_01, &dum_m);
+                            if (pair_prev_0) {
+                                sum_d += sqrtf(d2_p0);
+                                sum_d2 += d2_p0;
+                                ++cnt_p;
+                            }
+                            if (pair_0_1) {
+                                sum_d += sqrtf(d2_01);
+                                sum_d2 += d2_01;
+                                ++cnt_p;
+                            }
+                        } else {
+                            __syncthreads();
+                        }
+                        prev_f = has_f1 ? f1_i : f0_i;
+                        prev_ok = has_f1 ? ok1 : ok0;
+                    }
+                    if (cnt_p > 0) {
+                        const float c_f = (float)cnt_p;
+                        tick_spec_flux = 0.4f * (sum_d / c_f) + 0.6f * sqrtf(sum_d2 / c_f);
+                    }
+                }
+            }
+        }
+        if (tid == 0) {
+            dst->tick_spec_flux = tick_spec_flux;
+        }
     }
 }
 

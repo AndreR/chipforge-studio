@@ -141,6 +141,7 @@ struct GpuAudioFeatures {
     float spec_roughness;
     float amp_roughness;
     float am_mod_fast;
+    float tick_spec_flux;
     float sust_vib_cents;
     float max_win_vib_cents;
     float late_vib_cents;
@@ -178,5 +179,5 @@ struct GpuAudioFeatures {
     int32_t gate_frames;
     int32_t n_frames;
     int32_t n_eframes;
-    int32_t _pad[3];
+    int32_t _pad[2];
 };

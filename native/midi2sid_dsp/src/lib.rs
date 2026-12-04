@@ -1882,9 +1882,9 @@ mod tests {
                 1,
                 1364,
                 140,
-                0x3f76e1f6,
-                0x3efd38f4,
-                "0a6a82ff000000020501ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
+                0x3f7d909b,
+                0x3efd3524,
+                "0a6a02ff000000020601ff001100000000000000000000000000000000000000000000000000000000000000400700002006000077bebf3f000080bfffffffff",
             ),
             (
                 24,
@@ -1894,9 +1894,9 @@ mod tests {
                 1,
                 1388,
                 140,
-                0x400b554a,
-                0x3f1f18db,
-                "38f802ff000014020601ff004100000000000000000000000000000000000000000000000000000000000000f50610fe1c0e000077bebf3f000080bfffffffff",
+                0x4015b563,
+                0x3f2fc9d7,
+                "2aeb82ff000000020601ff00410000000000000000000000000000000000000000000000000000000000000002070dff0000000077bebf3f000080bfffffffff",
             ),
             (
                 52,
@@ -1906,9 +1906,9 @@ mod tests {
                 2,
                 1416,
                 140,
-                0x3ff15529,
-                0x3f00ae50,
-                "4e9a84ff000000040701ff001100000000000000000000000000000000000000000000000000000000000000d8031a041c05000077bebf3f000080bfffffffff",
+                0x3ff15513,
+                0x3f028791,
+                "45fa84ff000000080601ff001100000000000000000000000000000000000000000000000000000000000000400700004003000077bebf3f000080bfffffffff",
             ),
         ];
         for (idx, &(prog, pitches, gate, is_6581, ms, task_seed, iters, exp_init_bits, exp_best_bits, exp_hex)) in cases.iter().enumerate() {
@@ -4047,6 +4047,106 @@ mod tests {
         assert!(
             loss_dirty > loss_clean + 0.01,
             "Expected continuous LP $10 noise layer on mid/short tonal patch to be penalized cleanly (dirty={loss_dirty:.5} vs clean={loss_clean:.5})"
+        );
+    }
+
+    #[test]
+    fn test_50hz_arpeggio_rejected_on_steady_organ() {
+        let sr = 48_000u32;
+        let gate_sec = 0.90f64;
+        let total_sec = 1.25f64;
+        let n_samp = (total_sec * sr as f64).round() as usize;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // 50 Hz 2-tick fifth arpeggio: wt=[11:00, 11:07], loop=0
+        let mut g_arp = SidGenome::default();
+        g_arp.ad = 0x09;
+        g_arp.sr = 0xE6;
+        g_arp.firstwave = 0xFF;
+        g_arp.wt_len = 2;
+        g_arp.wt_loop = 0;
+        g_arp.wt_wave[0] = 0x11;
+        g_arp.wt_note[0] = 0x00;
+        g_arp.wt_wave[1] = 0x11;
+        g_arp.wt_note[1] = 0x07;
+
+        // Steady non-arpeggiating Triangle Organ patch
+        let mut g_steady = g_arp;
+        g_steady.wt_len = 1;
+        g_steady.wt_loop = -1;
+        g_steady.wt_wave[1] = 0;
+        g_steady.wt_note[1] = 0;
+
+        let pitches = [36i32, 60, 72];
+        let mut ref_feats = Vec::new();
+        let mut steady_feats = Vec::new();
+        let mut arp_feats = Vec::new();
+
+        for &p in &pitches {
+            // Steady organ reference with H1 + H3 harmonic partials
+            let f0 = crate::sid_model::midi_pitch_to_hz(p);
+            let mut w_ref = vec![0.0f32; n_samp];
+            for (i, out) in w_ref.iter_mut().enumerate() {
+                let t = i as f64 / sr as f64;
+                let env = if t < 0.015 {
+                    t / 0.015
+                } else if t <= gate_sec {
+                    1.0
+                } else {
+                    (1.0 - (t - gate_sec) / 0.20).max(0.0)
+                };
+                *out = (env * (0.75 * (2.0 * std::f64::consts::PI * f0 * t).sin()
+                    + 0.45 * (2.0 * std::f64::consts::PI * 3.0 * f0 * t).sin())) as f32;
+            }
+            let rf = compute_audio_features(&w_ref, sr, p, Some(gate_sec), 1.0);
+            let (ws, eps) = renderer.synthesize_genome_ex(&g_steady, p, gate_sec, 0.85, 1, None, true, true);
+            let fs = compute_audio_features(&ws, sr, p, Some(gate_sec), eps);
+            let (wa, epa) = renderer.synthesize_genome_ex(&g_arp, p, gate_sec, 0.85, 1, None, true, true);
+            let fa = compute_audio_features(&wa, sr, p, Some(gate_sec), epa);
+            assert!(
+                fa.tick_spec_flux > rf.tick_spec_flux * 2.0 + 0.10,
+                "50Hz arpeggio must dramatically raise tick_spec_flux at pitch {p} (arp={}, ref={})",
+                fa.tick_spec_flux, rf.tick_spec_flux
+            );
+            assert!(
+                fa.tick_spec_flux > fs.tick_spec_flux * 2.0 + 0.10,
+                "50Hz arpeggio must exceed steady synth tick_spec_flux at pitch {p} (arp={}, steady={})",
+                fa.tick_spec_flux, fs.tick_spec_flux
+            );
+            ref_feats.push(rf);
+            steady_feats.push(fs);
+            arp_feats.push(fa);
+        }
+
+        let loss_steady = compute_patch_loss(&ref_feats, &steady_feats, &g_steady, &[0.85, 0.85, 0.85], 0.0);
+        let loss_arp = compute_patch_loss(&ref_feats, &arp_feats, &g_arp, &[0.85, 0.85, 0.85], 0.0);
+        assert!(
+            loss_arp > loss_steady + 1.0,
+            "Steady patch ({loss_steady:.4}) must cleanly beat 50Hz fifth arpeggio ({loss_arp:.4}) purely via audio metrics"
+        );
+
+        // Also verify slower 10 Hz / 5-tick held fifth arpeggio: wt=[11:00, 02:80, 11:07, 01:80], loop=0
+        let mut g_arp5 = g_steady;
+        g_arp5.wt_len = 4;
+        g_arp5.wt_loop = 0;
+        g_arp5.wt_wave = [0x11, 0x02, 0x11, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        g_arp5.wt_note = [0x00, 0x80, 0x07, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut arp5_feats = Vec::new();
+        for (i, &p) in pitches.iter().enumerate() {
+            let (wa5, epa5) = renderer.synthesize_genome_ex(&g_arp5, p, gate_sec, 0.85, 1, None, true, true);
+            let fa5 = compute_audio_features(&wa5, sr, p, Some(gate_sec), epa5);
+            assert!(
+                fa5.tick_spec_flux > ref_feats[i].tick_spec_flux * 1.15 + 0.04
+                    || fa5.spec_roughness > ref_feats[i].spec_roughness * 2.0 + 0.04,
+                "5-tick held fifth arpeggio must trigger tick_spec_flux or spec_roughness at pitch {p} (arp5 tflux={}, rough={} vs ref {}, {})",
+                fa5.tick_spec_flux, fa5.spec_roughness, ref_feats[i].tick_spec_flux, ref_feats[i].spec_roughness
+            );
+            arp5_feats.push(fa5);
+        }
+        let loss_arp5 = compute_patch_loss(&ref_feats, &arp5_feats, &g_arp5, &[0.85, 0.85, 0.85], 0.0);
+        assert!(
+            loss_arp5 > loss_steady + 1.0,
+            "Steady patch ({loss_steady:.4}) must cleanly beat 5-tick held fifth arpeggio ({loss_arp5:.4})"
         );
     }
 }

@@ -120,6 +120,7 @@ pub struct GpuAudioFeatures {
     pub spec_roughness: f32,
     pub amp_roughness: f32,
     pub am_mod_fast: f32,
+    pub tick_spec_flux: f32,
     pub sust_vib_cents: f32,
     pub max_win_vib_cents: f32,
     pub late_vib_cents: f32,
@@ -157,7 +158,7 @@ pub struct GpuAudioFeatures {
     pub gate_frames: i32,
     pub n_frames: i32,
     pub n_eframes: i32,
-    pub _pad: [i32; 3],
+    pub _pad: [i32; 2],
 }
 
 const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_960);
@@ -217,6 +218,7 @@ impl GpuAudioFeatures {
             spec_roughness: self.spec_roughness,
             amp_roughness: self.amp_roughness,
             am_mod_fast: self.am_mod_fast,
+            tick_spec_flux: self.tick_spec_flux,
             sust_vib_cents: self.sust_vib_cents,
             max_win_vib_cents: self.max_win_vib_cents,
             late_vib_cents: self.late_vib_cents,
@@ -4312,6 +4314,7 @@ mod tests {
                 ("max_interior_up_erb_jump", cf.max_interior_up_erb_jump, gf.max_interior_up_erb_jump, 1e-3),
                 ("sub_rumble", cf.sub_rumble, gf.sub_rumble, 1e-4),
                 ("interharm_ratio", cf.interharm_ratio, gf.interharm_ratio, 5e-4),
+                ("tick_spec_flux", cf.tick_spec_flux, gf.tick_spec_flux, 1e-3),
             ] {
                 assert!(
                     (cv - gv).abs() <= tol,
