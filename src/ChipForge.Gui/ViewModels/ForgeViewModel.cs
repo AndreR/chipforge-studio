@@ -419,12 +419,24 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         PopulatePreviewFromLoadedSidFont();
     }
 
+    partial void OnSf2PathChanged(string value)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && File.Exists(value) && string.IsNullOrWhiteSpace(_session.SoundFontPath))
+            _session.SoundFontPath = value;
+    }
+
     public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
 
     public void OpenForEntry(string? packPath, SidFontEntry entry)
     {
         if (!IsRunning)
         {
+            if (string.IsNullOrWhiteSpace(Sf2Path) || !File.Exists(Sf2Path))
+            {
+                string resolved = ResolveInitialSf2Path();
+                if (!string.IsNullOrWhiteSpace(resolved))
+                    Sf2Path = resolved;
+            }
             if (!string.IsNullOrWhiteSpace(packPath))
             {
                 OutputPath = packPath;
@@ -468,6 +480,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             SampleTelemetryOnce();
             if (!IsRunning)
             {
+                if (string.IsNullOrWhiteSpace(Sf2Path) || !File.Exists(Sf2Path))
+                {
+                    string resolved = ResolveInitialSf2Path();
+                    if (!string.IsNullOrWhiteSpace(resolved))
+                        Sf2Path = resolved;
+                }
                 SyncOutputPathFromLoadedSidFont();
                 if (_tiles.Count == 0)
                     PopulatePreviewFromLoadedSidFont();
@@ -1380,6 +1398,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (!string.IsNullOrWhiteSpace(_session.SoundFontPath) && File.Exists(_session.SoundFontPath))
             return _session.SoundFontPath;
+        if (!string.IsNullOrWhiteSpace(_sidFont.ActiveSf2Path) && File.Exists(_sidFont.ActiveSf2Path))
+            return _sidFont.ActiveSf2Path;
         string? envSf2 = Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2");
         return !string.IsNullOrWhiteSpace(envSf2) && File.Exists(envSf2) ? envSf2 : "";
     }
