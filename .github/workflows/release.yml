@@ -43,6 +43,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build Rust DSP
+        env:
+          RUSTFLAGS: ${{ matrix.rid == 'osx-arm64' && '-C target-cpu=apple-m1' || '' }}
         run: cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
       - name: Build Rust DSP (x86-64-v3 & x86-64-v4)
