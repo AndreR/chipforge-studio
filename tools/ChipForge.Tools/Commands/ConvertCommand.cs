@@ -38,6 +38,9 @@ public static class ConvertCommand
                 case "--sf2":
                     opts.SoundFontPath = Next();
                     break;
+                case "--audio-refs":
+                    opts.AudioRefMapPath = Next();
+                    break;
                 case "--autotune":
                     opts.Autotune = true;
                     if (i + 1 < args.Length && string.Equals(args[i + 1], "always", StringComparison.OrdinalIgnoreCase))
@@ -142,6 +145,7 @@ public static class ConvertCommand
               --autotune [always]    Enable live Rust autotuner fallback (or 'always' to re-tune with .sidfont seed)
               --autotune-effort E    fast|normal|thorough|exhaustive
               --sf2 <path>           SoundFont path for live autotuner
+              --audio-refs <path>    audio_refs.json path for direct-audio autotuning
               --sids 1|2|3           Number of SID chips (or --dual-sid / --triple-sid)
               --sid-model 8580|6581  Primary SID model (--sid-models 8580,6581,... for mixed chips)
               --multispeed 1|2|4     Player speed multiplier

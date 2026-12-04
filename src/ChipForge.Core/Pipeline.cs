@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using ChipForge.Core.Accompaniment;
+using ChipForge.Core.Audio2Sid;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
@@ -219,11 +220,15 @@ public sealed class ConversionPipeline
         double trueSecPerRow = Math.Clamp((grid / Math.Max(1, division)) * (domUs / 1_000_000.0), 0.04, 0.40);
 
         SidFontStack? sidFontStack = opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath);
-        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null;
+        AudioRefMap? audioRefMap = opts.AudioRefMap
+            ?? (string.IsNullOrWhiteSpace(opts.AudioRefMapPath) ? null : AudioRefMap.Load(opts.AudioRefMapPath));
+        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null || audioRefMap is not null;
 
         string modelsTag = chipModels.Distinct().Count() > 1 ? string.Join("+", chipModels) : sidModel;
         string sfTag = sidFontStack is not null ? $" | SidFont={sidFontStack.Packs.Count}pk" : "";
-        log($"MIDI2SID {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={(opts.Autotune ? (opts.AutotuneAlways ? "ALWAYS" : "ON") : "OFF")}{sfTag}]");
+        string arTag = audioRefMap is not null ? $" | AudioRefs={audioRefMap.Melodic.Count}m+{audioRefMap.Drums.Count}d" : "";
+        string atTag = opts.Autotune ? (opts.AutotuneAlways ? "ALWAYS" : "ON") : (audioRefMap is not null ? "AUDIO" : "OFF");
+        log($"MIDI2SID {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={atTag}{sfTag}{arTag}]");
         log($"  [1/3] MIDI-Analyse: {tracks.Count} Tracks, {bpm:F1} BPM, {meter.TsNum}/{meter.TsDen}, Grid={grid}, ~{origTotalRows} Rows");
 
         string resolvedStyle = "none";
@@ -280,26 +285,7 @@ public sealed class ConversionPipeline
             }
 
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
-            IAutotuneHook? effectiveAutotuneHook = _autotuneHook;
-            if (effectiveAutotuneHook is null)
-            {
-                if (sidFontStack is not null && opts.AutotuneAlways)
-                {
-                    effectiveAutotuneHook = new RustAutotuneHook(
-                        opts.SoundFontPath, effort: opts.AutotuneEffort, sidFontStack: sidFontStack);
-                }
-                else if (sidFontStack is not null)
-                {
-                    IAutotuneHook? rustFallback = opts.Autotune
-                        ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort)
-                        : null;
-                    effectiveAutotuneHook = new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log);
-                }
-                else if (opts.Autotune)
-                {
-                    effectiveAutotuneHook = new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort);
-                }
-            }
+            IAutotuneHook? effectiveAutotuneHook = _autotuneHook ?? CreateEffectiveAutotuneHook(opts, sidFontStack, audioRefMap, log);
 
             var alloc = ChannelAllocator.AllocateThreeChannels(
                 qEvs, totRows,
@@ -1138,6 +1124,55 @@ public sealed class ConversionPipeline
                 }
             }
         }
+    }
+
+    internal static IAutotuneHook? CreateEffectiveAutotuneHook(
+        ConversionOptions opts,
+        SidFontStack? sidFontStack,
+        AudioRefMap? audioRefMap,
+        Action<string>? log = null)
+    {
+        if (audioRefMap is not null)
+        {
+            return new RustAutotuneHook(
+                opts.SoundFontPath,
+                iterations: opts.AutotuneIterations,
+                seed: (ulong)opts.AutotuneSeed,
+                effort: opts.AutotuneEffort,
+                sidFontStack: sidFontStack,
+                audioRefMap: audioRefMap,
+                autotuneAlways: opts.AutotuneAlways);
+        }
+        if (sidFontStack is not null && opts.AutotuneAlways)
+        {
+            return new RustAutotuneHook(
+                opts.SoundFontPath,
+                iterations: opts.AutotuneIterations,
+                seed: (ulong)opts.AutotuneSeed,
+                effort: opts.AutotuneEffort,
+                sidFontStack: sidFontStack,
+                autotuneAlways: true);
+        }
+        if (sidFontStack is not null)
+        {
+            IAutotuneHook? rustFallback = opts.Autotune
+                ? new RustAutotuneHook(
+                    opts.SoundFontPath,
+                    iterations: opts.AutotuneIterations,
+                    seed: (ulong)opts.AutotuneSeed,
+                    effort: opts.AutotuneEffort)
+                : null;
+            return new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log);
+        }
+        if (opts.Autotune)
+        {
+            return new RustAutotuneHook(
+                opts.SoundFontPath,
+                iterations: opts.AutotuneIterations,
+                seed: (ulong)opts.AutotuneSeed,
+                effort: opts.AutotuneEffort);
+        }
+        return null;
     }
 
     private sealed record PipelineRunOutput(

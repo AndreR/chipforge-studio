@@ -28,6 +28,7 @@ public static class Program
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
                 "convert" => ConvertCommand.Run(rest),
+                "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
         }
@@ -77,7 +78,9 @@ public static class Program
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
                             Usage: sidfont-info <file.sidfont>
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
-                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> [--sids 1|2|3] [--autotune [always]]
+                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]]
+              audio2sid     Transcribe audio (MP3/OGG/FLAC/WAV) via Python prototype and convert with direct-audio autotuning
+                            Options: --in <audio> [--out <out.sng|sid>] [--sidfont <pack.sidfont>] [--sids 1|2|3] [--chip 8580|6581] [--effort fast|normal|thorough] [--python <exe>]
             """);
     }
 }

@@ -103,6 +103,8 @@ public static class Program
         SoundFontPath = src.SoundFontPath,
         SidFontStack = src.SidFontStack,
         SidFontPath = src.SidFontPath,
+        AudioRefMap = src.AudioRefMap,
+        AudioRefMapPath = src.AudioRefMapPath,
         SidModel = src.SidModel,
         SidModels = src.SidModels,
         NumSids = src.NumSids,
@@ -193,6 +195,9 @@ public static class Program
                     break;
                 case "--sf2":
                     opts.SoundFontPath = Next();
+                    break;
+                case "--audio-refs":
+                    opts.AudioRefMapPath = Next();
                     break;
                 case "--sidfont":
                 {
@@ -305,7 +310,7 @@ public static class Program
         Console.WriteLine("Usage: ChipForge.Cli [options] <input.mid>");
         Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
         Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
-        Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>, --sidfont <pack.sidfont>,");
+        Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>, --audio-refs <audio_refs.json>, --sidfont <pack.sidfont>,");
         Console.WriteLine("         --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
     }
 }

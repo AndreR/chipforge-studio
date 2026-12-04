@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using ChipForge.Core.Accompaniment;
+using ChipForge.Core.Audio2Sid;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
@@ -326,12 +327,10 @@ public static unsafe class PreviewAudioService
             opts.SidModels?.Select(m => m.ToCliString()));
         string sidModelStr = chipModels[0];
         SidFontStack? sidFontStack = opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath);
-        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null;
-        IAutotuneHook? autotuneHook = sidFontStack is not null && opts.AutotuneAlways
-            ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort, sidFontStack: sidFontStack)
-            : sidFontStack is not null
-                ? new SidFontAutotuneHook(sidFontStack, fallbackHook: opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null)
-                : (opts.Autotune ? new RustAutotuneHook(opts.SoundFontPath, effort: opts.AutotuneEffort) : null);
+        AudioRefMap? audioRefMap = opts.AudioRefMap
+            ?? (string.IsNullOrWhiteSpace(opts.AudioRefMapPath) ? null : AudioRefMap.Load(opts.AudioRefMapPath));
+        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null || audioRefMap is not null;
+        IAutotuneHook? autotuneHook = ConversionPipeline.CreateEffectiveAutotuneHook(opts, sidFontStack, audioRefMap);
         var alloc = ChannelAllocator.AllocateThreeChannels(
             qEvs, totRows,
             returnSounding: true,

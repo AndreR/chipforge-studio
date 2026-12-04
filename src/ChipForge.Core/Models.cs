@@ -1,3 +1,4 @@
+using ChipForge.Core.Audio2Sid;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
@@ -621,6 +622,8 @@ public sealed class ConversionOptions
     public string? SoundFontPath { get; set; }
     public SidFontStack? SidFontStack { get; set; }
     public string? SidFontPath { get; set; }
+    public AudioRefMap? AudioRefMap { get; set; }
+    public string? AudioRefMapPath { get; set; }
     public SidChipModel SidModel { get; set; } = SidChipModel.Mos8580;
     public SidChipModel[]? SidModels { get; set; }
     public int NumSids { get; set; } = 1;
