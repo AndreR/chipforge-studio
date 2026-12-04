@@ -48,11 +48,12 @@ public sealed class ForgeClusterTile
 public sealed class ForgeClusterMapControl : Control
 {
     private IReadOnlyList<ForgeClusterTile> _tiles = [];
+    private readonly List<SKPoint> _positions = [];
     private int _hoveredIndex = -1;
     private double _pulsePhase;
-    private int _cols = 1;
     private float _tilePitch = 10f;
     private float _tileSize = 8f;
+    private float _contentHeight = 80f;
     private float _padX = 8f;
     private float _padY = 8f;
 
@@ -85,8 +86,7 @@ public sealed class ForgeClusterMapControl : Control
         double w = double.IsInfinity(availableSize.Width) || availableSize.Width < 120 ? 640 : availableSize.Width;
         double vh = ResolveViewportHeight(availableSize.Height);
         ComputeLayout((float)w, (float)vh);
-        int rows = _tiles.Count == 0 ? 1 : (_tiles.Count + _cols - 1) / _cols;
-        double h = Math.Max(vh, _padY * 2 + rows * _tilePitch);
+        double h = Math.Max(vh, _contentHeight);
         return new Size(w, h);
     }
 
@@ -104,41 +104,132 @@ public sealed class ForgeClusterMapControl : Control
         int n = _tiles.Count;
         _padX = 8f;
         _padY = 8f;
+        _positions.Clear();
         float usableW = MathF.Max(40f, width - _padX * 2f);
         float usableH = MathF.Max(80f, viewportHeight - _padY * 2f);
 
         if (n <= 0)
         {
             _tilePitch = 15f;
-        }
-        else
-        {
-            // Auto-fit tile pitch to fill the visible viewport cleanly (between 8.5px min and 18px max)
-            float ideal = MathF.Sqrt((usableW * usableH) / n);
-            float pitch = Math.Clamp(MathF.Floor(ideal * 2f) * 0.5f, 8.5f, 18f);
-            while (pitch > 8.5f)
-            {
-                int c = Math.Max(1, (int)(usableW / pitch));
-                int r = (n + c - 1) / c;
-                if (r * pitch <= usableH + 1f)
-                    break;
-                pitch = MathF.Max(8.5f, pitch - 0.5f);
-            }
-            _tilePitch = pitch;
+            _tileSize = 12.5f;
+            _contentHeight = _padY * 2f + 15f;
+            return;
         }
 
+        // Build contiguous cluster blocks: 1 mini-cluster per melodic instrument, 1 unified block for drums
+        var blocks = new List<(int Start, int Count, bool IsDrum)>(64);
+        int idx = 0;
+        while (idx < n)
+        {
+            bool isDrum = _tiles[idx].IsDrum;
+            string entryId = _tiles[idx].EntryId;
+            int end = idx + 1;
+            if (isDrum)
+            {
+                while (end < n && _tiles[end].IsDrum)
+                    end++;
+            }
+            else
+            {
+                while (end < n && !_tiles[end].IsDrum && string.Equals(_tiles[end].EntryId, entryId, StringComparison.Ordinal))
+                    end++;
+            }
+            blocks.Add((idx, end - idx, isDrum));
+            idx = end;
+        }
+
+        static (int Cols, int Rows) ResolveBlockGrid(int count, bool isDrum, int maxCols)
+        {
+            if (isDrum)
+            {
+                int c = Math.Max(1, maxCols);
+                return (c, (count + c - 1) / c);
+            }
+            int cols = count switch
+            {
+                <= 3 => count,
+                4 => 2,
+                <= 6 => 3,
+                <= 9 => 3,
+                <= 12 => 4,
+                <= 18 => 6,
+                <= 36 => 9,
+                _ => (int)Math.Ceiling(Math.Sqrt(count)),
+            };
+            cols = Math.Clamp(cols, 1, Math.Max(1, maxCols));
+            int rows = (count + cols - 1) / cols;
+            return (cols, rows);
+        }
+
+        float LayoutForPitch(float pitch, bool recordPositions)
+        {
+            float gapX = MathF.Round(Math.Clamp(pitch * 0.65f, 5f, 11f));
+            float gapY = MathF.Round(Math.Clamp(pitch * 0.65f, 6f, 12f));
+            int maxCols = Math.Max(1, (int)(usableW / pitch));
+
+            float curX = _padX;
+            float curY = _padY;
+            float bandH = 0f;
+
+            foreach (var b in blocks)
+            {
+                var (bCols, bRows) = ResolveBlockGrid(b.Count, b.IsDrum, maxCols);
+                float bW = bCols * pitch;
+                float bH = bRows * pitch;
+
+                if (curX > _padX && (curX + bW > _padX + usableW + 0.5f || b.IsDrum))
+                {
+                    curX = _padX;
+                    curY += bandH + gapY;
+                    bandH = 0f;
+                }
+
+                if (recordPositions)
+                {
+                    for (int k = 0; k < b.Count; k++)
+                    {
+                        int bc = k % bCols;
+                        int br = k / bCols;
+                        _positions.Add(new SKPoint(curX + bc * pitch, curY + br * pitch));
+                    }
+                }
+
+                curX += bW + gapX;
+                bandH = MathF.Max(bandH, bH);
+            }
+
+            return curY + bandH + _padY;
+        }
+
+        float ideal = MathF.Sqrt((usableW * usableH) / (n * 1.18f));
+        float chosenPitch = Math.Clamp(MathF.Floor(ideal * 2f) * 0.5f, 7.5f, 18f);
+        while (chosenPitch > 7.5f)
+        {
+            if (LayoutForPitch(chosenPitch, recordPositions: false) <= viewportHeight + 1f)
+                break;
+            chosenPitch = MathF.Max(7.5f, chosenPitch - 0.5f);
+        }
+
+        _tilePitch = chosenPitch;
         _tileSize = MathF.Max(4f, _tilePitch - (_tilePitch >= 12f ? 2.5f : 2f));
-        _cols = Math.Max(1, (int)(usableW / _tilePitch));
+        _contentHeight = LayoutForPitch(_tilePitch, recordPositions: true);
     }
 
     private int HitTestIndex(Point p)
     {
-        if (_tiles.Count == 0) return -1;
-        int col = (int)((p.X - _padX) / _tilePitch);
-        int row = (int)((p.Y - _padY) / _tilePitch);
-        if (col < 0 || col >= _cols || row < 0) return -1;
-        int idx = row * _cols + col;
-        return idx >= 0 && idx < _tiles.Count ? idx : -1;
+        float x = (float)p.X;
+        float y = (float)p.Y;
+        float hitPad = MathF.Max(1f, (_tilePitch - _tileSize) * 0.5f);
+        for (int i = 0; i < _positions.Count && i < _tiles.Count; i++)
+        {
+            var pos = _positions[i];
+            if (x >= pos.X - hitPad && x <= pos.X + _tileSize + hitPad
+                && y >= pos.Y - hitPad && y <= pos.Y + _tileSize + hitPad)
+            {
+                return i;
+            }
+        }
+        return -1;
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -201,17 +292,14 @@ public sealed class ForgeClusterMapControl : Control
         if (bounds.Width <= 4 || bounds.Height <= 4) return;
         ComputeLayout((float)bounds.Width, (float)ResolveViewportHeight(bounds.Height));
         bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
-        context.Custom(new ClusterDrawOp(bounds, _tiles, _cols, _tilePitch, _tileSize, _padX, _padY, _hoveredIndex, (float)_pulsePhase, isLight));
+        context.Custom(new ClusterDrawOp(bounds, _tiles, [.. _positions], _tileSize, _hoveredIndex, (float)_pulsePhase, isLight));
     }
 
     private sealed class ClusterDrawOp(
         Rect bounds,
         IReadOnlyList<ForgeClusterTile> tiles,
-        int cols,
-        float pitch,
+        SKPoint[] positions,
         float size,
-        float padX,
-        float padY,
         int hoveredIdx,
         float pulsePhase,
         bool isLight) : ICustomDrawOperation
@@ -253,14 +341,12 @@ public sealed class ForgeClusterMapControl : Control
             byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
             string? hoveredEntryId = hoveredIdx >= 0 && hoveredIdx < tiles.Count ? tiles[hoveredIdx].EntryId : null;
 
-            for (int i = 0; i < tiles.Count; i++)
+            for (int i = 0; i < tiles.Count && i < positions.Length; i++)
             {
                 var t = tiles[i];
-                int r = i / cols;
-                int c = i % cols;
-                float x = padX + c * pitch;
-                float y = padY + r * pitch;
-                if (y > h) break;
+                float x = positions[i].X;
+                float y = positions[i].Y;
+                if (y > h) continue;
 
                 var fillColor = ResolveTileColor(t, isLight, pulseAlpha);
                 if (!t.IsFilterMatched)
