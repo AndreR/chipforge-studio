@@ -937,7 +937,8 @@ pub fn audio_status() -> (usize, usize, u32, bool) {
 /// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead
 /// (or from the live keyboard synth ring buffer when auditioning).
 pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
-    if !PLAYER.is_playing.load(Ordering::Relaxed) {
+    let is_playing = PLAYER.is_playing.load(Ordering::Relaxed);
+    if !is_playing {
         if let Ok(ring) = LIVE_RING.lock() {
             if ring.active {
                 let mut linear = [0.0_f32; LIVE_RING_LEN];
@@ -953,6 +954,14 @@ pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
         }
     }
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed);
+    if !is_playing {
+        let total = PLAYER.buffer.lock().map(|g| g.total_frames).unwrap_or(0);
+        if pos == 0 || pos >= total {
+            out_scope.fill(0.0);
+            out_bins.fill(0.0);
+            return;
+        }
+    }
     get_scope_and_spectrum_at(pos, out_scope, out_bins);
 }
 
@@ -978,6 +987,9 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
     }
 
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(buf.len());
+    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= total) {
+        return true;
+    }
     // 4x stride gives a ~11.6 ms window for 128 display points @ 44.1 kHz (~0.8 cycles at 65 Hz,
     // ~5 cycles at 440 Hz), centered on the nearest rising zero-crossing to `pos` so pitch changes
     // stay visually locked to the center of the scope (matching the MP4 video generator).
