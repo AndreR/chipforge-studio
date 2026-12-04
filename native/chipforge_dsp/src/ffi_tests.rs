@@ -650,7 +650,7 @@ mod tests {
         let seed_g = SidGenome { ad: 0x36, sr: 0x86, ..SidGenome::default() };
         let ptrs = [padded_loss_wav.as_ptr()];
         let lens = [padded_loss_wav.len()];
-        let opts_no = SearchOptions { polish_pct: 25, ..SearchOptions::default() };
+        let opts_no = SearchOptions { polish_pct: 25, sweep_counts_in_budget: 0, ..SearchOptions::default() };
         let opts_yes = SearchOptions { enable_onset_align: 1, ..opts_no };
         let mut out_no = SidGenome::default();
         let mut out_yes = SidGenome::default();

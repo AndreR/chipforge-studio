@@ -61,13 +61,13 @@ pub fn sanitize_filter_spec(f: &mut FilterSpec) {
         return;
     }
     f.filt_res = f.filt_res.min(15);
-    f.filt_cutoff = f.filt_cutoff.clamp(0x0C, 0xF4);
+    f.filt_cutoff = f.filt_cutoff.clamp(0x0C, 0xFF);
     if f.filt_env_ticks > 0 && f.filt_env_step != 0 {
         let ticks = (f.filt_env_ticks as i32).clamp(1, 32);
         f.filt_env_ticks = ticks as u8;
-        f.filt_env_start = f.filt_env_start.clamp(0x0C, 0xF4);
+        f.filt_env_start = f.filt_env_start.clamp(0x0C, 0xFF);
         f.filt_cutoff = ((f.filt_env_start as i32) + ticks * (f.filt_env_step as i32))
-            .clamp(0x0C, 0xF4) as u8;
+            .clamp(0x0C, 0xFF) as u8;
     } else {
         f.filt_env_ticks = 0;
         f.filt_env_step = 0;

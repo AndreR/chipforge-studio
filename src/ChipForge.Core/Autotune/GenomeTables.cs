@@ -143,7 +143,7 @@ public sealed class TableEmitter
             fMask = 0x03;
 
         byte cutFloor = is6581 ? (byte)0x34 : (byte)0x0C;
-        byte fCut = Math.Clamp(f.FiltCutoff, cutFloor, (byte)0xF4);
+        byte fCut = Math.Clamp(f.FiltCutoff, cutFloor, (byte)0xFF);
         byte resMask = (byte)((fRes << 4) | fMask);
 
         var rows = new List<(byte L, byte R)>(5);
@@ -159,7 +159,7 @@ public sealed class TableEmitter
             byte s2Mode = s2Bypass ? Gt2Constants.FilterLp : (byte)(0x80 | (f.FiltStage2Mode & 0x70));
             byte s2Res = (byte)((f.FiltStage2ResMask >> 4) & 0x0F);
             byte s2Mask = s2Bypass ? (byte)0x00 : fMask;
-            byte s2Cut = Math.Clamp(f.FiltStage2Cutoff, cutFloor, (byte)0xF4);
+            byte s2Cut = Math.Clamp(f.FiltStage2Cutoff, cutFloor, (byte)0xFF);
             rows.Add((s1Mode, (byte)((fRes << 4) | s1Mask)));
             rows.Add((0x00, fCut));
             rows.Add((s2Delay, 0x00));

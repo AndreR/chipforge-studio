@@ -249,9 +249,9 @@ pub fn sanitize_pulsetable(g: &mut SidGenome) {
             break;
         }
     }
-    let pw_init_lo: i32 = if has_comb_pulse { 0x0200 } else { 0x0080 };
+    let pw_init_lo: i32 = if has_comb_pulse { 0x0200 } else { 0x0018 };
     let pw_init_hi: i32 = if has_comb_pulse { 0x0760 } else { 0x08C0 };
-    let att_pw_lo: i32 = if has_comb_pulse { 0x01C0 } else { 0x0060 };
+    let att_pw_lo: i32 = if has_comb_pulse { 0x01C0 } else { 0x0018 };
     let att_pw_hi: i32 = if has_comb_pulse { 0x07A0 } else { 0x0A00 };
     let lfo_pw_hi: i32 = if has_comb_pulse { 0x07E0 } else { 0x0E40 };
 
@@ -490,7 +490,7 @@ impl FastGt2SidRenderer {
             f_mask = 0x03;
         }
         let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
-        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
+        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
 
         ft_l.push(f_mode);
         ft_r.push((f_res << 4) | f_mask);
@@ -506,7 +506,7 @@ impl FastGt2SidRenderer {
             let s2_mode = if s2_bypass { 0x90 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
             let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
             let s2_mask = if s2_bypass { 0x00 } else { f_mask };
-            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xF4);
+            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF);
             return (
                 vec![s1_mode, 0x00, s2_delay, s2_mode, 0x00, 0xFF],
                 vec![(f_res << 4) | s1_mask, f_cut, 0x00, (s2_res << 4) | s2_mask, s2_cut, 0x00],
@@ -576,7 +576,7 @@ impl FastGt2SidRenderer {
         }
         let f_res = fs.filt_res.min(15);
         let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x0C };
-        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
+        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
 
         if fs.filt_stage2_delay > 0 {
             let s1_bypass = (fs.filt_mode & 0x70) == 0;
@@ -584,7 +584,7 @@ impl FastGt2SidRenderer {
             let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
             let s2_fmode = if s2_bypass { 0x00 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
             let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
-            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xF4);
+            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF);
             let delay_f = (fs.filt_stage2_delay as usize).clamp(1, 32).min(n_frames);
             let mut frame_cut = vec![f_cut; n_frames];
             let mut frame_res = vec![f_res; n_frames];
