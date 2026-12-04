@@ -421,6 +421,44 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
 
+    public void OpenForEntry(string? packPath, SidFontEntry entry)
+    {
+        if (!IsRunning)
+        {
+            if (!string.IsNullOrWhiteSpace(packPath))
+            {
+                OutputPath = packPath;
+                _lastAutoOutputPath = packPath;
+            }
+
+            IsImproveMode = true;
+            ImproveAboveText = "0";
+
+            if (entry.GmPercNote is int drumNote)
+            {
+                IncludeMelodic = false;
+                IncludeDrums = true;
+                ProgramFilterText = drumNote.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (entry.GmProgram is int gmProgram)
+            {
+                IncludeMelodic = true;
+                IncludeDrums = false;
+                ProgramFilterText = gmProgram.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                IncludeMelodic = true;
+                IncludeDrums = true;
+                ProgramFilterText = "";
+            }
+
+            UpdateFilterPreview();
+        }
+
+        RequestOpenWindow();
+    }
+
     public void SetWindowOpen(bool open)
     {
         _isWindowOpen = open;
