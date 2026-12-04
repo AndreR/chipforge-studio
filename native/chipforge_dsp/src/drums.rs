@@ -1310,6 +1310,24 @@ pub fn compute_drum_patch_loss(
         }
     }
 
+    let ref_body_peak = ref_feat
+        .erb_body
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    let mut max_invented_band = 0.0f32;
+    for b in 0..24 {
+        let rl = ref_feat.erb_body[b];
+        let cl = cand_feat.erb_body[b];
+        if cl > rl {
+            let quiet_w = ((ref_body_peak - rl) / 6.0).clamp(0.0, 1.0);
+            let ex = ((cl - rl) / 16.0) * quiet_w;
+            if ex > max_invented_band {
+                max_invented_band = ex;
+            }
+        }
+    }
+
     let tonal_f0_w = ((0.22 - ref_flat_b) / 0.07).clamp(0.0, 1.0);
 
     1.25 * d_trans
@@ -1332,6 +1350,7 @@ pub fn compute_drum_patch_loss(
         + 0.65 * d_cent_traj
         + 0.85 * d_cent_slope
         + tonal_f0_w * (0.90 * d_f0_traj + 1.25 * d_f0_slope)
+        + 1.80 * max_invented_band
         + tonal_noise_pen
 }
 

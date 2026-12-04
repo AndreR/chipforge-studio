@@ -723,6 +723,41 @@ pub fn generate_analytical_seeds(
     } else {
         seeds.push(make_seed(&[(0x41, 0x00)], (a_est + 1).min(11), d_est, (s_est + 2).min(15), r_est, pw_best1, true));
     }
+
+    // 9. Universal octave-shift seeds when SF2 reference pitch or ERB centroid diverges strongly from played MIDI note
+    let avg_pitch_st = ref_feats.iter().map(|f| f.tonal_pitch_st).sum::<f32>() / n;
+    let mut erb_lo = 0.0f32;
+    let mut erb_hi = 0.0f32;
+    for f in ref_feats {
+        for b in 0..12 {
+            erb_lo += f.sust_erb[b].max(0.0);
+        }
+        for b in 16..24 {
+            erb_hi += f.sust_erb[b].max(0.0);
+        }
+    }
+    let hi_ratio = erb_hi / (erb_lo + erb_hi + 1e-6);
+    if (avg_pitch_st.is_finite() && avg_pitch_st >= 10.0) || hi_ratio >= 0.70 {
+        let mut shifts = [24u8, 36u8];
+        if avg_pitch_st.is_finite() && avg_pitch_st >= 10.0 {
+            let oct = (((avg_pitch_st / 12.0).round() as i32) * 12).clamp(12, 48) as u8;
+            shifts[0] = oct;
+        }
+        let base_count = seeds.len().min(3);
+        for &oct_shift in &shifts {
+            for i in 0..base_count {
+                let mut shifted = seeds[i];
+                let wl = (shifted.wt_len as usize).min(16);
+                for r in 0..wl {
+                    if shifted.wt_wave[r] < 0xF0 && shifted.wt_note[r] < 0x80 {
+                        shifted.wt_note[r] = shifted.wt_note[r].saturating_add(oct_shift).min(0x5F);
+                    }
+                }
+                seeds.push(shifted);
+            }
+        }
+    }
+
     seeds
 }
 
