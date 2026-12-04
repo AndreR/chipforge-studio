@@ -5,9 +5,13 @@
 //! non-Windows targets, systems without an NVIDIA driver, or GPUs older than SM 7.0.
 
 use crate::loss::AudioFeatures;
-use crate::resid_fp::{chip_tables, ChipTables};
+#[cfg(windows)]
+use crate::resid_fp::chip_tables;
+use crate::resid_fp::ChipTables;
+use crate::sid_model::PAL_FPS;
+#[cfg(windows)]
 use crate::sid_model::{
-    midi_pitch_to_hz, ERB_BAND_EDGES, PAL_FPS, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
+    midi_pitch_to_hz, ERB_BAND_EDGES, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
     SHORT_BAND_EDGES,
 };
 use once_cell::sync::Lazy;

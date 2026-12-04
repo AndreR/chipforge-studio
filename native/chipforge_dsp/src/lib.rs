@@ -1660,6 +1660,26 @@ unsafe fn render_sf2_probe_internal(
     };
 
     let perc = is_perc != 0;
+    let fallback_with_vel = || {
+        let mut w = render_fallback_probe(
+            progs_slice,
+            midi_pitch,
+            gate_sec,
+            total_sec,
+            sample_rate,
+            perc,
+        );
+        let ref_vel = if perc { 100u8 } else { 96u8 };
+        if velocity != ref_vel {
+            let gain = ((velocity.clamp(1, 127) as f32) / (ref_vel as f32))
+                .powi(2)
+                .clamp(0.05, 1.35);
+            for s in &mut w {
+                *s = (*s * gain).clamp(-1.0, 1.0);
+            }
+        }
+        w
+    };
     let wav = if !sf2_str.trim().is_empty() {
         match render_sf2_probe_with_vel(
             sf2_str,
@@ -1672,24 +1692,10 @@ unsafe fn render_sf2_probe_internal(
             velocity,
         ) {
             Ok(w) => w,
-            Err(_) => render_fallback_probe(
-                progs_slice,
-                midi_pitch,
-                gate_sec,
-                total_sec,
-                sample_rate,
-                perc,
-            ),
+            Err(_) => fallback_with_vel(),
         }
     } else {
-        render_fallback_probe(
-            progs_slice,
-            midi_pitch,
-            gate_sec,
-            total_sec,
-            sample_rate,
-            perc,
-        )
+        fallback_with_vel()
     };
 
     write_f32_out(&wav, out_buf, out_len)
