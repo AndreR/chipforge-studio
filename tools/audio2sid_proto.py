@@ -427,7 +427,110 @@ def separate_stems(
     return resolved_mode, stem_paths, drum_sub_paths, no_drums_wav
 
 
-def track_beats_and_tempo(decoded_wav: Path, model_dir: Path) -> Tuple[float, np.ndarray]:
+def _fit_clean_beat_grid(raw_beats: np.ndarray, duration_sec: Optional[float] = None) -> Tuple[float, np.ndarray]:
+    """Filter double-triggers/dropouts and fit a RANSAC beat regression grid."""
+    if raw_beats.size < 2:
+        return 120.0, raw_beats
+
+    # 1. Remove sub-beat double-triggers relative to coarse median IBI
+    raw_ibis = np.diff(raw_beats)
+    valid_ibis = raw_ibis[(raw_ibis >= 0.25) & (raw_ibis <= 1.5)]
+    coarse_beat = float(np.median(valid_ibis)) if valid_ibis.size > 0 else 0.5
+
+    dedup: List[float] = [float(raw_beats[0])]
+    for b in raw_beats[1:]:
+        if (float(b) - dedup[-1]) >= 0.45 * coarse_beat:
+            dedup.append(float(b))
+    clean_b = np.asarray(dedup, dtype=np.float64)
+    if clean_b.size < 4:
+        ibis = np.diff(clean_b)
+        ibis = ibis[(ibis >= 0.25) & (ibis <= 1.5)]
+        tempo = float(60.0 / np.median(ibis)) if ibis.size > 0 else 120.0
+        return round(tempo, 2), clean_b
+
+    # 2. RANSAC linear tempo fit: t(k) = t0 + k * beat_sec
+    ibis = np.diff(clean_b)
+    cand_ibis = ibis[(ibis >= 0.4 * coarse_beat) & (ibis <= 1.6 * coarse_beat)]
+    if cand_ibis.size == 0:
+        cand_ibis = np.array([coarse_beat])
+
+    best_inliers = np.zeros(clean_b.size, dtype=bool)
+    best_count = -1
+    best_rms = 1e9
+    best_t0 = float(clean_b[0])
+    best_period = float(np.median(cand_ibis))
+
+    # Sample candidate periods from percentiles of clean IBIs AND long-span beat pairs
+    # (single 20ms-quantized IBIs miss exact fractional BPMs like 110.00 BPM over 400+ beats)
+    seed_list = list(np.percentile(cand_ibis, [10, 25, 40, 50, 60, 75, 90]))
+    n_cb = clean_b.size
+    for span in (16, 32, 64, 128):
+        if n_cb > span:
+            for start_i in range(0, n_cb - span, max(1, (n_cb - span) // 6)):
+                dt = float(clean_b[start_i + span] - clean_b[start_i])
+                k_est = max(1, int(round(dt / coarse_beat)))
+                p_est = dt / k_est
+                if 0.25 <= p_est <= 1.5:
+                    seed_list.append(p_est)
+    period_seeds = np.unique(np.round(np.asarray(seed_list, dtype=np.float64), 5))
+    anchor_indices = np.linspace(0, n_cb - 1, min(16, n_cb), dtype=int)
+
+    for p_seed in period_seeds:
+        if p_seed <= 0.2:
+            continue
+        tol = 0.12 * p_seed
+        for idx0 in anchor_indices:
+            t0_seed = float(clean_b[idx0])
+            ks = np.round((clean_b - t0_seed) / p_seed)
+            res = np.abs(clean_b - (t0_seed + ks * p_seed))
+            inliers = res <= tol
+            cnt = int(np.sum(inliers))
+            if cnt < 3:
+                continue
+            # OLS refine on inliers
+            k_in = ks[inliers]
+            t_in = clean_b[inliers]
+            if np.ptp(k_in) < 1.0:
+                continue
+            slope, intercept = np.polyfit(k_in, t_in, 1)
+            res_fit = np.abs(clean_b - (intercept + np.round((clean_b - intercept) / slope) * slope))
+            inliers_fit = res_fit <= tol
+            cnt_fit = int(np.sum(inliers_fit))
+            rms_fit = float(np.sqrt(np.mean(res_fit[inliers_fit] ** 2))) if cnt_fit > 0 else 1e9
+            if cnt_fit > best_count or (cnt_fit == best_count and rms_fit < best_rms):
+                best_count = cnt_fit
+                best_rms = rms_fit
+                best_inliers = inliers_fit
+                best_t0 = float(intercept)
+                best_period = float(slope)
+
+    if best_count >= max(4, int(0.45 * clean_b.size)) and best_rms < 0.05 * best_period:
+        # Constant-tempo grid: reconstruct clean, gap-free beat array
+        end_t = duration_sec if duration_sec is not None else float(clean_b[-1]) + best_period
+        k_min = int(np.floor((0.0 - best_t0) / best_period))
+        while best_t0 + k_min * best_period < 0.0:
+            k_min += 1
+        k_max = int(np.ceil((end_t - best_t0) / best_period))
+        fitted_beats = best_t0 + np.arange(k_min, k_max + 1, dtype=np.float64) * best_period
+        fitted_beats = fitted_beats[(fitted_beats >= 0.0) & (fitted_beats <= end_t + 0.5 * best_period)]
+        tempo_val = round(60.0 / best_period, 2)
+        log.info(
+            "RANSAC beat regression: %.2f BPM (inliers=%d/%d, resid_rms=%.2f ms)",
+            tempo_val,
+            best_count,
+            int(clean_b.size),
+            best_rms * 1000.0,
+        )
+        return tempo_val, fitted_beats
+
+    # Rubato fallback: keep clean inliers and interpolate large gaps
+    ibis_clean = np.diff(clean_b)
+    ibis_clean = ibis_clean[(ibis_clean >= 0.25) & (ibis_clean <= 1.5)]
+    tempo_val = float(60.0 / np.median(ibis_clean)) if ibis_clean.size > 0 else 120.0
+    return round(tempo_val, 2), clean_b
+
+
+def track_beats_and_tempo(decoded_wav: Path, model_dir: Path, duration_sec: Optional[float] = None) -> Tuple[float, np.ndarray]:
     os.environ["TORCH_HOME"] = str(model_dir / "torch_hub")
     (model_dir / "torch_hub").mkdir(parents=True, exist_ok=True)
 
@@ -439,7 +542,11 @@ def track_beats_and_tempo(decoded_wav: Path, model_dir: Path) -> Tuple[float, np
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         log.info("Tracking beats & tempo via beat_this (device=%s)...", device)
-        tracker = File2Beats(checkpoint_path="final0", device=device, float16=False, dbn=False)
+        try:
+            tracker = File2Beats(checkpoint_path="final0", device=device, float16=False, dbn=True)
+        except Exception as dbn_exc:
+            log.info("beat_this dbn=True unavailable (%s); falling back to dbn=False + RANSAC.", dbn_exc)
+            tracker = File2Beats(checkpoint_path="final0", device=device, float16=False, dbn=False)
         raw_beats, _downbeats = tracker(str(decoded_wav))
         beats = np.asarray(raw_beats, dtype=np.float64)
         beats = beats[np.isfinite(beats)]
@@ -452,18 +559,13 @@ def track_beats_and_tempo(decoded_wav: Path, model_dir: Path) -> Tuple[float, np
         mono = load_mono_48k(decoded_wav)
         tempo, beat_frames = librosa.beat.beat_track(y=mono, sr=TARGET_SR, units="time")
         beats = np.asarray(beat_frames, dtype=np.float64)
-        tempo_val = float(np.atleast_1d(tempo)[0]) if tempo is not None else 0.0
+        tempo_val = float(np.atleast_1d(tempo)[0]) if tempo is not None else 120.0
         if beats.size >= 2:
-            ibis = np.diff(beats)
-            ibis = ibis[(ibis > 0.20) & (ibis < 2.0)]
-            if ibis.size > 0:
-                tempo_val = float(60.0 / np.median(ibis))
+            tempo_val, beats = _fit_clean_beat_grid(beats, duration_sec=duration_sec)
         if tempo_val <= 20.0 or not np.isfinite(tempo_val):
             tempo_val = 120.0
     else:
-        ibis = np.diff(beats)
-        ibis = ibis[(ibis > 0.20) & (ibis < 2.0)]
-        tempo_val = float(60.0 / np.median(ibis)) if ibis.size > 0 else 120.0
+        tempo_val, beats = _fit_clean_beat_grid(beats, duration_sec=duration_sec)
 
     while tempo_val < 50.0:
         tempo_val *= 2.0
@@ -471,7 +573,7 @@ def track_beats_and_tempo(decoded_wav: Path, model_dir: Path) -> Tuple[float, np
         tempo_val *= 0.5
 
     tempo_val = round(tempo_val, 2)
-    log.info("Estimated tempo: %.2f BPM (%d detected beats)", tempo_val, int(beats.size))
+    log.info("Estimated tempo: %.2f BPM (%d clean beats)", tempo_val, int(beats.size))
     return tempo_val, beats
 
 
@@ -510,15 +612,17 @@ def build_quantize_grid(duration_sec: float, tempo_bpm: float, beats: np.ndarray
     return np.arange(n_steps, dtype=np.float64) * step_sec
 
 
-def quantize_time(t_sec: float, grid: np.ndarray) -> float:
+def quantize_index(t_sec: float, grid: np.ndarray) -> int:
     idx = int(np.searchsorted(grid, t_sec))
     if idx <= 0:
-        return float(grid[0])
+        return 0
     if idx >= len(grid):
-        return float(grid[-1])
-    before = float(grid[idx - 1])
-    after = float(grid[idx])
-    return before if (t_sec - before) <= (after - t_sec) else after
+        return len(grid) - 1
+    return idx - 1 if (t_sec - float(grid[idx - 1])) <= (float(grid[idx]) - t_sec) else idx
+
+
+def quantize_time(t_sec: float, grid: np.ndarray) -> float:
+    return float(grid[quantize_index(t_sec, grid)])
 
 
 def load_basic_pitch_model():
@@ -558,6 +662,7 @@ def transcribe_melodic_stem_basic_pitch(
     bp_model,
     tempo_bpm: float,
     stem_name: str,
+    mix_ref_peak: Optional[float] = None,
 ) -> List[NoteEvent]:
     from basic_pitch.inference import predict
 
@@ -578,9 +683,22 @@ def transcribe_melodic_stem_basic_pitch(
     )
 
     stem_peak = float(np.max(np.abs(stem_audio_48k))) + 1e-8
+    ref_peak = max(stem_peak, float(mix_ref_peak) if mix_ref_peak is not None else 0.0)
+    gate_peak = max(0.004, ref_peak * 0.025)
     filtered: List[NoteEvent] = []
     for ev in raw_events:
         start_s, end_s, pitch_midi, amp = float(ev[0]), float(ev[1]), int(ev[2]), float(ev[3])
+        if len(ev) > 4 and ev[4] is not None and len(ev[4]) > 0:
+            bends = np.asarray(ev[4], dtype=np.float64)
+            if bends.size >= 3:
+                lo_i = max(0, bends.size // 5)
+                hi_i = max(lo_i + 1, bends.size - lo_i)
+                med_bend = float(np.median(bends[lo_i:hi_i]))
+            else:
+                med_bend = float(np.median(bends))
+            if abs(med_bend) >= 1.5:
+                pitch_midi = int(np.clip(pitch_midi + int(round(med_bend / 3.0)), 21, 108))
+
         if (end_s - start_s) < 0.040 or amp < 0.25 or pitch_midi < 21 or pitch_midi > 108:
             continue
 
@@ -588,10 +706,10 @@ def transcribe_melodic_stem_basic_pitch(
         i1 = min(len(stem_audio_48k), max(i0 + 1, int(end_s * TARGET_SR)))
         seg = stem_audio_48k[i0:i1]
         seg_peak = float(np.max(np.abs(seg)))
-        if seg_peak < 0.005:
+        if seg_peak < gate_peak:
             continue
 
-        vel_dyn = float(np.clip(0.6 * (seg_peak / stem_peak) + 0.4 * amp, 0.15, 1.0))
+        vel_dyn = float(np.clip(0.6 * (seg_peak / ref_peak) + 0.4 * amp, 0.12, 1.0))
         filtered.append(
             NoteEvent(
                 start_sec=start_s,
@@ -770,17 +888,34 @@ def detect_drum_hits_in_audio(
     source_stem: str,
     min_gap_sec: float = 0.06,
 ) -> List[DrumHit]:
-    if is_stem_silent(audio_48k, rms_thresh=0.0015, peak_thresh=0.01):
+    if is_stem_silent(audio_48k, rms_thresh=0.0010, peak_thresh=0.008):
         return []
 
     hop = 256
     pad_samples = int(0.05 * TARGET_SR)
     padded = np.concatenate([np.zeros(pad_samples, dtype=np.float32), audio_48k])
-    oenv = librosa.onset.onset_strength(y=padded, sr=TARGET_SR, hop_length=hop, aggregate=np.mean)
+    is_hf_cymbal = source_stem in ("hihat", "crash", "ride", "cymbals")
+    oenv_fmin = 3000.0 if is_hf_cymbal else 25.0
+    oenv = librosa.onset.onset_strength(
+        y=padded, sr=TARGET_SR, hop_length=hop, fmin=oenv_fmin, aggregate=np.mean
+    )
     if oenv.size == 0 or float(np.max(oenv)) <= 0.0:
         return []
 
-    oenv_norm = oenv / (float(np.max(oenv)) + 1e-8)
+    pos_oenv = oenv[oenv > 0.0]
+    if source_stem in ("crash", "ride", "cymbals"):
+        oenv_scale = float(np.percentile(pos_oenv, 98)) if pos_oenv.size > 10 else float(np.max(oenv))
+        oenv_norm = np.clip(oenv / (oenv_scale + 1e-8), 0.0, 1.5)
+        delta = 0.18
+        win_post = 0.120
+        min_abs_gate = 0.014
+        peak_ratio_gate = 0.10
+    else:
+        oenv_norm = oenv / (float(np.max(oenv)) + 1e-8)
+        delta = 0.25
+        win_post = 0.055
+        min_abs_gate = 0.025
+        peak_ratio_gate = 0.14
     wait_frames = max(1, int(round(min_gap_sec * TARGET_SR / hop)))
     peaks = librosa.util.peak_pick(
         oenv_norm,
@@ -788,29 +923,54 @@ def detect_drum_hits_in_audio(
         post_max=2,
         pre_avg=4,
         post_avg=4,
-        delta=0.25,
+        delta=delta,
         wait=wait_frames,
     )
 
     stem_peak = float(np.max(np.abs(audio_48k))) + 1e-8
     noise_floor = float(np.percentile(np.abs(audio_48k), 60))
-    hits: List[DrumHit] = []
+    raw_hits: List[Tuple[float, float, float]] = []
+
     for frame in peaks:
-        t_sec = max(0.0, float(frame * hop / TARGET_SR) - 0.05)
-        i0 = max(0, int((t_sec - 0.010) * TARGET_SR))
-        i1 = min(len(audio_48k), int((t_sec + 0.045) * TARGET_SR))
+        # Compensate onset_strength spectral-flux lookahead (~15 ms)
+        t_peak = max(0.0, float(frame * hop / TARGET_SR) - 0.05)
+        i0 = max(0, int((t_peak - 0.025) * TARGET_SR))
+        i1 = min(len(audio_48k), int((t_peak + win_post) * TARGET_SR))
         win = audio_48k[i0:i1]
         if win.size == 0:
             continue
         local_peak = float(np.max(np.abs(win)))
-        if local_peak < max(0.025, noise_floor * 3.5, stem_peak * 0.14):
+        if local_peak < max(min_abs_gate, noise_floor * 3.5, stem_peak * peak_ratio_gate):
             continue
-        vel_dyn = float(np.clip(local_peak / stem_peak, 0.20, 1.0))
+
+        # Spectral bleed check for snare vs kick leakage
+        if source_stem == "snare" and local_peak < 0.28 * stem_peak and win.size >= 512:
+            spec = np.abs(np.fft.rfft(win * np.hanning(win.size)))
+            freqs = np.fft.rfftfreq(win.size, 1.0 / TARGET_SR)
+            e_low = float(np.sum(spec[(freqs >= 25.0) & (freqs <= 150.0)] ** 2))
+            e_hi = float(np.sum(spec[(freqs >= 200.0) & (freqs <= 4000.0)] ** 2))
+            if e_low > 2.5 * max(e_hi, 1e-12):
+                continue
+
+        # Refine onset timestamp to first crossing of 25% of local_peak inside search window
+        onset_thresh = 0.25 * local_peak
+        above = np.flatnonzero(np.abs(win) >= onset_thresh)
+        t_onset = (i0 + int(above[0])) / float(TARGET_SR) if above.size > 0 else t_peak
+        raw_hits.append((t_onset, float(oenv_norm[frame]), local_peak))
+
+    if not raw_hits:
+        return []
+
+    hit_peaks = np.asarray([hp for _t, _s, hp in raw_hits], dtype=np.float64)
+    vel_ref = float(np.percentile(hit_peaks, 95)) + 1e-8
+    hits: List[DrumHit] = []
+    for t_onset, strength, local_peak in raw_hits:
+        vel_dyn = float(np.clip(local_peak / vel_ref, 0.20, 1.0))
         hits.append(
             DrumHit(
-                time_sec=t_sec,
+                time_sec=t_onset,
                 midi_note=midi_note,
-                strength=float(oenv_norm[frame]),
+                strength=strength,
                 velocity_dyn=vel_dyn,
                 source_stem=source_stem,
             )
@@ -827,6 +987,25 @@ def transcribe_drums(
 
     if drum_sub_paths:
         for dclass, paths in drum_sub_paths.items():
+            if dclass == "cymbals" and len(paths) > 1:
+                # Detect crash (49) and ride (51) separately so loud rides do not mask crashes
+                combined: Optional[np.ndarray] = None
+                for p in paths:
+                    arr = load_mono_48k(p)
+                    pname = p.name.lower()
+                    sub_name = "ride" if "ride" in pname else ("crash" if "crash" in pname else "cymbals")
+                    sub_midi = 51 if sub_name == "ride" else DRUM_CLASSES[dclass]
+                    if not is_stem_silent(arr, rms_thresh=0.0008, peak_thresh=0.008):
+                        all_hits.extend(detect_drum_hits_in_audio(arr, sub_midi, sub_name))
+                    if combined is None:
+                        combined = arr
+                    else:
+                        n = min(len(combined), len(arr))
+                        combined[:n] += arr[:n]
+                if combined is not None and not is_stem_silent(combined, rms_thresh=0.0008, peak_thresh=0.008):
+                    drum_audio_by_class[dclass] = combined
+                continue
+
             midi_note = DRUM_CLASSES[dclass]
             merged_audio: Optional[np.ndarray] = None
             for p in paths:
@@ -864,13 +1043,16 @@ def transcribe_drums(
 def _deglue_and_prune_track(
     notes: List[NoteEvent],
     program: int,
-    min_dur_sec: float = 0.065,
-    merge_gap_sec: float = 0.045,
+    step_sec: float = 0.125,
 ) -> List[NoteEvent]:
     if not notes:
         return []
 
-    # 1. Merge chunk-split same-pitch notes separated by < 45 ms gap
+    min_dur_sec = max(0.040, 0.35 * step_sec)
+    merge_gap_sec = max(0.030, 0.45 * step_sec)
+    overtone_win_sec = max(0.025, 0.45 * step_sec)
+
+    # 1. Merge chunk-split same-pitch notes separated by < merge_gap_sec
     by_pitch: Dict[int, List[NoteEvent]] = {}
     for n in notes:
         by_pitch.setdefault(n.pitch, []).append(
@@ -891,17 +1073,17 @@ def _deglue_and_prune_track(
                 cur_list.append(n)
         merged_all.extend(cur_list)
 
-    # 2. Drop reverb-tail / bleed blips (< 65 ms or low-vel < 48 overlapping stronger note)
+    # 2. Drop reverb-tail / bleed blips (< min_dur_sec or low-vel overlapping stronger note)
     dur_filtered = [n for n in merged_all if (n.end_sec - n.start_sec) >= min_dur_sec]
     dur_filtered.sort(key=lambda x: (x.start_sec, -x.velocity_dyn, x.pitch))
 
     kept_vel: List[NoteEvent] = []
     for n in dur_filtered:
-        if note_midi_vel(n) < 48:
+        if note_midi_vel(n) < 42:
             overlaps_stronger = any(
                 (other is not n)
-                and other.start_sec < (n.end_sec - 0.01)
-                and other.end_sec > (n.start_sec + 0.01)
+                and other.start_sec < (n.end_sec - 0.1 * step_sec)
+                and other.end_sec > (n.start_sec + 0.1 * step_sec)
                 and other.velocity_dyn >= (n.velocity_dyn + 0.05)
                 and (other.end_sec - other.start_sec) >= min_dur_sec
                 for other in dur_filtered
@@ -910,7 +1092,7 @@ def _deglue_and_prune_track(
                 continue
         kept_vel.append(n)
 
-    # 3. Prune simultaneous harmonic overtone ghosts (+12, +19, +24 within +-35 ms)
+    # 3. Prune simultaneous harmonic overtone ghosts (+12, +19, +24 within overtone_win_sec)
     #    Skip for chromatic percussion / bell programs (GM 8..15)
     if 8 <= program <= 15:
         return kept_vel
@@ -923,135 +1105,210 @@ def _deglue_and_prune_track(
             diff = hi.pitch - lo.pitch
             if diff not in (12, 19, 24):
                 continue
-            if abs(hi.start_sec - lo.start_sec) <= 0.035 and hi.velocity_dyn <= lo.velocity_dyn + 0.02:
-                # Only prune when fundamental is in the same/mid register (avoid stripping genuine upper melody over bass)
-                if lo.pitch >= 45 or (hi.pitch - lo.pitch) == 12:
-                    is_overtone[i] = True
-                    break
+            vel_tol = 0.15 if lo.pitch < 45 else 0.06
+            if abs(hi.start_sec - lo.start_sec) <= overtone_win_sec and hi.velocity_dyn <= lo.velocity_dyn + vel_tol:
+                is_overtone[i] = True
+                break
 
     return [n for idx, n in enumerate(kept_vel) if not is_overtone[idx]]
+
+
+def _viterbi_monophonic_path(
+    groups: List[List[Tuple[NoteEvent, int, float]]],
+    mu_reg: float,
+    step_sec: float,
+    reg_weight: float,
+    high_soft_limit: Optional[float] = None,
+    low_soft_limit: Optional[float] = None,
+) -> List[Tuple[NoteEvent, int]]:
+    """Global DP / Viterbi decoder over quantized onset groups to prevent octave jumps & flip-flops."""
+    if not groups:
+        return []
+
+    n_grp = len(groups)
+    dp_scores: List[List[float]] = []
+    back_ptrs: List[List[int]] = []
+
+    def _emit_score(n: NoteEvent, bonus: float) -> float:
+        dur_steps = max(1.0, (n.end_sec - n.start_sec) / max(step_sec, 1e-4))
+        dur_sc = min(2.5, dur_steps * 0.45)
+        reg_pen = reg_weight * abs(float(n.pitch) - mu_reg)
+        if high_soft_limit is not None and n.pitch > high_soft_limit:
+            reg_pen += 0.25 * ((float(n.pitch) - high_soft_limit) ** 1.5)
+        if low_soft_limit is not None and n.pitch < low_soft_limit:
+            reg_pen += 0.25 * ((low_soft_limit - float(n.pitch)) ** 1.5)
+        return 6.0 * n.velocity_dyn + 2.0 * n.confidence + dur_sc + bonus - reg_pen
+
+    def _trans_score(p_prev: int, p_cur: int) -> float:
+        jump = abs(p_cur - p_prev)
+        oct_pen = 5.0 if jump >= 12 else 0.0
+        leap_pen = 0.45 * max(0, jump - 7)
+        step_pen = 0.14 * jump
+        return -(step_pen + leap_pen + oct_pen)
+
+    first_scores = [_emit_score(n, bonus) for n, _prog, bonus in groups[0]]
+    dp_scores.append(first_scores)
+    back_ptrs.append([-1] * len(groups[0]))
+
+    for t in range(1, n_grp):
+        prev_grp = groups[t - 1]
+        cur_grp = groups[t]
+        cur_dp: List[float] = []
+        cur_bp: List[int] = []
+        for j, (cn, _cp, c_bonus) in enumerate(cur_grp):
+            em = _emit_score(cn, c_bonus)
+            best_val = -1e18
+            best_i = 0
+            for i, (pn, _pp, _pb) in enumerate(prev_grp):
+                val = dp_scores[t - 1][i] + _trans_score(pn.pitch, cn.pitch) + em
+                if val > best_val:
+                    best_val = val
+                    best_i = i
+            cur_dp.append(best_val)
+            cur_bp.append(best_i)
+        dp_scores.append(cur_dp)
+        back_ptrs.append(cur_bp)
+
+    chosen_idx = [0] * n_grp
+    chosen_idx[-1] = int(np.argmax(dp_scores[-1]))
+    for t in range(n_grp - 1, 0, -1):
+        chosen_idx[t - 1] = back_ptrs[t][chosen_idx[t]]
+
+    return [(groups[t][chosen_idx[t]][0], groups[t][chosen_idx[t]][1]) for t in range(n_grp)]
 
 
 def _enforce_monophonic_bass(
     candidates: List[Tuple[NoteEvent, bool]],
     grid: np.ndarray,
-    min_dur_sec: float = 0.065,
 ) -> List[NoteEvent]:
-    """Build strictly monophonic bass line on the quantize grid, preferring lowest/strongest fundamental."""
+    """Build strictly monophonic bass line on the quantize grid via Viterbi DP."""
     if not candidates:
         return []
 
-    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
-    ordered = sorted(
-        candidates,
-        key=lambda item: (quantize_time(item[0].start_sec, grid), 0 if item[1] else 1, item[0].pitch, -item[0].velocity_dyn),
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
+    # Estimate data-driven bass register center from low/confident candidates
+    low_pitches: List[float] = []
+    low_weights: List[float] = []
+    for n, is_ded in candidates:
+        if n.pitch <= 55:
+            w = n.velocity_dyn * max(0.05, n.end_sec - n.start_sec) * (2.0 if is_ded else 1.0)
+            low_pitches.append(float(n.pitch))
+            low_weights.append(w)
+    if low_pitches:
+        order_w = np.argsort(low_pitches)
+        sp = np.asarray(low_pitches)[order_w]
+        sw = np.cumsum(np.asarray(low_weights)[order_w])
+        mu_bass = float(sp[np.searchsorted(sw, 0.45 * sw[-1])])
+    else:
+        mu_bass = 38.0
+
+    # Group by quantized grid slot index
+    by_slot: Dict[int, List[Tuple[NoteEvent, int, float]]] = {}
+    for note, is_dedicated in candidates:
+        if (note.end_sec - note.start_sec) < 0.35 * step_sec:
+            continue
+        k0 = quantize_index(note.start_sec, grid)
+        k1 = quantize_index(note.end_sec, grid)
+        if k1 <= k0:
+            k1 = min(len(grid) - 1, k0 + 1)
+        qs = float(grid[k0])
+        qe = float(grid[k1]) if k1 > k0 else qs + step_sec
+        qn = NoteEvent(qs, qe, note.pitch, note.confidence, note.velocity_dyn)
+        bonus = (2.5 if is_dedicated else 0.0)
+        by_slot.setdefault(k0, []).append((qn, 33, bonus))
+
+    if not by_slot:
+        return []
+
+    groups = [by_slot[k] for k in sorted(by_slot.keys())]
+    path = _viterbi_monophonic_path(
+        groups,
+        mu_reg=mu_bass,
+        step_sec=step_sec,
+        reg_weight=0.10,
+        high_soft_limit=52.0,
     )
 
-    selected: List[Tuple[NoteEvent, bool]] = []
-    for note, is_dedicated in ordered:
-        qs = quantize_time(note.start_sec, grid)
-        qe = quantize_time(note.end_sec, grid)
-        if qe <= qs:
-            qe = qs + max(min_step_sec, min_dur_sec)
-        n = NoteEvent(qs, qe, note.pitch, note.confidence, note.velocity_dyn)
-        if not selected:
-            selected.append((n, is_dedicated))
-            continue
-
-        prev, prev_ded = selected[-1]
-        if (n.start_sec - prev.start_sec) < 0.055:
-            replace = False
-            if is_dedicated and not prev_ded:
-                replace = True
-            elif is_dedicated == prev_ded:
-                if n.pitch < prev.pitch and n.velocity_dyn >= prev.velocity_dyn - 0.12:
-                    replace = True
-                elif n.pitch == prev.pitch and n.velocity_dyn > prev.velocity_dyn:
-                    replace = True
-            if replace:
-                selected[-1] = (n, is_dedicated)
-            continue
-
-        selected.append((n, is_dedicated))
-
     mono: List[NoteEvent] = []
-    for n, _ded in selected:
+    for n, _prog in path:
         if mono:
             prev = mono[-1]
             if prev.end_sec > n.start_sec:
                 prev.end_sec = n.start_sec
-            if (prev.end_sec - prev.start_sec) < min_dur_sec:
+            if (prev.end_sec - prev.start_sec) < 0.5 * step_sec:
                 mono.pop()
         mono.append(n)
 
-    if mono and (mono[-1].end_sec - mono[-1].start_sec) < min_dur_sec:
+    if mono and (mono[-1].end_sec - mono[-1].start_sec) < 0.5 * step_sec:
         mono.pop()
     return mono
 
 
 def _enforce_monophonic_skyline(
-    candidates: List[Tuple[NoteEvent, int]],
+    candidates: List[Tuple[NoteEvent, int, float]],
     grid: np.ndarray,
-    min_dur_sec: float = 0.080,
 ) -> Tuple[List[NoteEvent], List[int]]:
-    """Extract strictly monophonic top-line melody (58..92) on the quantize grid with continuity bias."""
+    """Extract strictly monophonic lead melody on the quantize grid via Viterbi DP."""
     if not candidates:
         return [], []
 
-    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
-    ordered = sorted(candidates, key=lambda item: (item[0].start_sec, -item[0].pitch, -item[0].velocity_dyn))
-    groups: List[List[Tuple[NoteEvent, int]]] = []
-    for item in ordered:
-        if not groups or (item[0].start_sec - groups[-1][0][0].start_sec) > 0.045:
-            groups.append([item])
-        else:
-            groups[-1].append(item)
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
+    # Estimate data-driven lead register center (60th percentile of weighted candidates)
+    pitches_w: List[float] = []
+    weights_w: List[float] = []
+    for n, _prog, sal in candidates:
+        if (n.end_sec - n.start_sec) >= 0.35 * step_sec:
+            w = n.velocity_dyn * max(0.05, n.end_sec - n.start_sec) * (1.0 + max(0.0, sal))
+            pitches_w.append(float(n.pitch))
+            weights_w.append(w)
+    if pitches_w:
+        order_w = np.argsort(pitches_w)
+        sp = np.asarray(pitches_w)[order_w]
+        sw = np.cumsum(np.asarray(weights_w)[order_w])
+        mu_lead = float(sp[np.searchsorted(sw, 0.60 * sw[-1])])
+    else:
+        mu_lead = 68.0
 
-    chosen: List[Tuple[NoteEvent, int]] = []
-    last_pitch: Optional[int] = None
-    for grp in groups:
-        best_item = None
-        best_score = -1e9
-        for n, prog in grp:
-            dur = n.end_sec - n.start_sec
-            if dur < min_dur_sec:
-                continue
-            contour_bonus = 0.0
-            if last_pitch is not None:
-                jump = abs(n.pitch - last_pitch)
-                contour_bonus = 6.0 if jump <= 7 else (-0.4 * max(0, jump - 12))
-            prog_bonus = 5.0 if prog in (52, 53, 54, 64, 72, 80) else (2.5 if prog in (0, 2, 48, 56) else 0.0)
-            score = 0.5 * n.pitch + 12.0 * n.velocity_dyn + min(4.0, dur * 4.0) + contour_bonus + prog_bonus
-            if score > best_score:
-                best_score = score
-                qs = quantize_time(n.start_sec, grid)
-                qe = quantize_time(n.end_sec, grid)
-                if qe <= qs:
-                    qe = qs + max(min_step_sec, min_dur_sec)
-                best_item = (NoteEvent(qs, qe, n.pitch, n.confidence, n.velocity_dyn), prog)
-        if best_item is not None:
-            chosen.append(best_item)
-            last_pitch = best_item[0].pitch
+    by_slot: Dict[int, List[Tuple[NoteEvent, int, float]]] = {}
+    for n, prog, salience in candidates:
+        if (n.end_sec - n.start_sec) < 0.35 * step_sec:
+            continue
+        k0 = quantize_index(n.start_sec, grid)
+        k1 = quantize_index(n.end_sec, grid)
+        if k1 <= k0:
+            k1 = min(len(grid) - 1, k0 + 1)
+        qs = float(grid[k0])
+        qe = float(grid[k1]) if k1 > k0 else qs + step_sec
+        qn = NoteEvent(qs, qe, n.pitch, n.confidence, n.velocity_dyn)
+        prog_bonus = 1.5 if prog in (52, 53, 54, 64, 72, 80, 81) else (0.5 if prog in (0, 2, 48, 56) else 0.0)
+        by_slot.setdefault(k0, []).append((qn, prog, 4.0 * salience + prog_bonus))
+
+    if not by_slot:
+        return [], []
+
+    groups = [by_slot[k] for k in sorted(by_slot.keys())]
+    path = _viterbi_monophonic_path(
+        groups,
+        mu_reg=mu_lead,
+        step_sec=step_sec,
+        reg_weight=0.08,
+        low_soft_limit=52.0,
+    )
 
     mono: List[NoteEvent] = []
     mono_progs: List[int] = []
-    for n, prog in chosen:
+    for n, prog in path:
         if mono:
             prev = mono[-1]
-            if (n.start_sec - prev.start_sec) < min_dur_sec:
-                if n.pitch > prev.pitch and n.velocity_dyn >= prev.velocity_dyn:
-                    mono[-1] = n
-                    mono_progs[-1] = prog
-                continue
             if prev.end_sec > n.start_sec:
                 prev.end_sec = n.start_sec
-            if (prev.end_sec - prev.start_sec) < min_dur_sec:
+            if (prev.end_sec - prev.start_sec) < 0.5 * step_sec:
                 mono.pop()
                 mono_progs.pop()
         mono.append(n)
         mono_progs.append(prog)
 
-    if mono and (mono[-1].end_sec - mono[-1].start_sec) < min_dur_sec:
+    if mono and (mono[-1].end_sec - mono[-1].start_sec) < 0.5 * step_sec:
         mono.pop()
         mono_progs.pop()
 
@@ -1116,51 +1373,83 @@ def _build_thinned_chords(
     if not quantized:
         return [], 0
 
-    # Group by quantized onset slot
+    # Estimate global 7-note scale pitch classes (Krumhansl-Schmuckler style) from weighted Bass+Lead+Chords
+    pc_hist = np.zeros(12, dtype=np.float64)
+    for n in bass_notes:
+        pc_hist[n.pitch % 12] += 1.5 * n.velocity_dyn * max(step_sec, n.end_sec - n.start_sec)
+    for n in lead_notes:
+        pc_hist[n.pitch % 12] += 1.5 * n.velocity_dyn * max(step_sec, n.end_sec - n.start_sec)
+    for n, _p in quantized:
+        pc_hist[n.pitch % 12] += n.velocity_dyn * max(step_sec, n.end_sec - n.start_sec)
+
+    major_prof = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+    minor_prof = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+    best_corr = -1e9
+    scale_pcs: set[int] = set(range(12))
+    if float(np.sum(pc_hist)) > 0.0:
+        for root in range(12):
+            for prof, offsets in ((major_prof, (0, 2, 4, 5, 7, 9, 11)), (minor_prof, (0, 2, 3, 5, 7, 8, 10))):
+                rot = np.roll(prof, root)
+                corr = float(np.corrcoef(pc_hist, rot)[0, 1])
+                if np.isfinite(corr) and corr > best_corr:
+                    best_corr = corr
+                    scale_pcs = {(root + off) % 12 for off in offsets}
+
+    # Group slightly arpeggiated / offset chord tones into musical beat-subdivision windows
+    group_win = max(step_sec, min_reattack_sec)
     quantized.sort(key=lambda item: (item[0].start_sec, -item[0].velocity_dyn, item[0].pitch))
     slices: List[Tuple[float, List[NoteEvent]]] = []
     for n, _prog in quantized:
-        if not slices or abs(n.start_sec - slices[-1][0]) > 0.025:
+        if not slices or (n.start_sec - slices[-1][0]) >= group_win - 1e-4:
             slices.append((n.start_sec, [n]))
         else:
-            slices[-1][1].append(n)
+            slices[-1][1].append(NoteEvent(slices[-1][0], max(slices[-1][0] + min_dur_sec, n.end_sec), n.pitch, n.confidence, n.velocity_dyn))
 
     def _active_pitches_at(notes_list: List[NoteEvent], t: float) -> set[int]:
-        return {x.pitch % 12 for x in notes_list if x.start_sec <= t + 0.04 and x.end_sec >= t + 0.02}
+        return {x.pitch % 12 for x in notes_list if x.start_sec <= t + step_sec and x.end_sec >= t + 0.1 * step_sec}
 
     active: List[NoteEvent] = []
     result: List[NoteEvent] = []
     last_slice_t = -1.0
+    prev_centroid = 62.0
 
     for slot_t, slot_notes in slices:
         # Prune finished active voices
         active = [a for a in active if a.end_sec > slot_t + 1e-4]
 
-        # Avoid < 120 ms chord flutter
-        if last_slice_t >= 0.0 and (slot_t - last_slice_t) < min_reattack_sec:
+        if last_slice_t >= 0.0 and (slot_t - last_slice_t) < min_reattack_sec - 1e-4:
             continue
 
-        # Deduplicate pitch classes within slice and skip pitch classes already doubled in Bass/Lead
         bass_pcs = _active_pitches_at(bass_notes, slot_t)
-        lead_pcs = _active_pitches_at(lead_notes, slot_t)
+        active_leads = [l for l in lead_notes if l.start_sec <= slot_t + step_sec and l.end_sec >= slot_t + 0.1 * step_sec]
+        lead_pcs = {l.pitch % 12 for l in active_leads}
 
         best_by_pc: Dict[int, NoteEvent] = {}
         for n in slot_notes:
             pc = n.pitch % 12
-            if pc in bass_pcs and n.pitch < 60:
+            if pc in bass_pcs and n.pitch < 56:
                 continue
-            if pc in lead_pcs and any(
-                abs(l.pitch - n.pitch) <= 12 and l.start_sec <= slot_t + 0.04 and l.end_sec >= slot_t + 0.02
-                for l in lead_notes
-            ):
+            if any(abs(l.pitch - n.pitch) <= 12 and (l.pitch % 12) == pc for l in active_leads):
                 continue
+            # Avoid harsh m2/M7 clashes against simultaneous Lead
+            if any((abs(l.pitch - n.pitch) % 12) in (1, 11) for l in active_leads):
+                continue
+            # Drop weak out-of-scale ghost notes
+            if pc not in scale_pcs and n.velocity_dyn < 0.55:
+                continue
+
             prev_n = best_by_pc.get(pc)
-            # Prefer mid-register chord voicings (52..76) and higher velocity
-            score_n = n.velocity_dyn * 2.0 + (0.5 if 52 <= n.pitch <= 76 else 0.0)
+            vl_bonus = -0.05 * abs(float(n.pitch) - prev_centroid)
+            reg_bonus = 0.5 if 48 <= n.pitch <= 76 else -0.3
+            scale_bonus = 0.4 if pc in scale_pcs else -0.6
+            score_n = n.velocity_dyn * 2.0 + min(1.0, n.end_sec - n.start_sec) + vl_bonus + reg_bonus + scale_bonus
             if prev_n is None:
                 best_by_pc[pc] = n
             else:
-                score_p = prev_n.velocity_dyn * 2.0 + (0.5 if 52 <= prev_n.pitch <= 76 else 0.0)
+                vl_p = -0.05 * abs(float(prev_n.pitch) - prev_centroid)
+                reg_p = 0.5 if 48 <= prev_n.pitch <= 76 else -0.3
+                scale_p = 0.4 if (prev_n.pitch % 12) in scale_pcs else -0.6
+                score_p = prev_n.velocity_dyn * 2.0 + min(1.0, prev_n.end_sec - prev_n.start_sec) + vl_p + reg_p + scale_p
                 if score_n > score_p:
                     best_by_pc[pc] = n
 
@@ -1168,19 +1457,27 @@ def _build_thinned_chords(
         if not dedup_slot:
             continue
 
-        # Release older held chord voices cleanly when a new chord block arrives (>= 120 ms held)
+        # Common-tone retention: keep active voices whose PC is still in the new chord;
+        # only release voices that are NOT common tones when a substantive new chord arrives
+        slot_pcs = {n.pitch % 12 for n in dedup_slot}
         still_held: List[NoteEvent] = []
         for a in active:
-            if (slot_t - a.start_sec) >= min_reattack_sec:
+            if (a.pitch % 12) in slot_pcs:
+                # Extend common tone smoothly if the new slice sustains further
+                matching = best_by_pc.get(a.pitch % 12)
+                if matching is not None and matching.end_sec > a.end_sec:
+                    a.end_sec = matching.end_sec
+                still_held.append(a)
+            elif len(dedup_slot) >= 2 and (slot_t - a.start_sec) >= min_reattack_sec - 1e-4:
                 a.end_sec = slot_t
             else:
                 still_held.append(a)
         active = still_held
 
-        # Filter out pitches already sounding in active
         active_pcs = {a.pitch % 12 for a in active}
         dedup_slot = [n for n in dedup_slot if (n.pitch % 12) not in active_pcs]
         if not dedup_slot:
+            last_slice_t = slot_t
             continue
 
         slots_free = max(0, max_voices - len(active))
@@ -1189,7 +1486,10 @@ def _build_thinned_chords(
 
         dedup_slot.sort(
             key=lambda n: (
-                n.velocity_dyn * 2.0 + min(1.0, n.end_sec - n.start_sec) + (0.4 if 48 <= n.pitch <= 76 else 0.0)
+                n.velocity_dyn * 2.0
+                + min(1.0, n.end_sec - n.start_sec)
+                - 0.05 * abs(float(n.pitch) - prev_centroid)
+                + (0.5 if 48 <= n.pitch <= 76 else 0.0)
             ),
             reverse=True,
         )
@@ -1198,6 +1498,8 @@ def _build_thinned_chords(
             c = NoteEvent(n.start_sec, n.end_sec, n.pitch, n.confidence, n.velocity_dyn)
             result.append(c)
             active.append(c)
+        if active:
+            prev_centroid = float(np.mean([a.pitch for a in active]))
         last_slice_t = slot_t
 
     # Final hard safety sweep guaranteeing polyphony <= max_voices even after quantization
@@ -1242,15 +1544,17 @@ def clean_arrangement(
     drum_hits: List[DrumHit],
     grid: np.ndarray,
     resolved_mode: str,
+    melodic_audio: Optional[Dict[str, np.ndarray]] = None,
 ) -> Tuple[Dict[str, Tuple[int, List[NoteEvent]]], List[DrumHit]]:
     """Transform raw AMT output into a clean 4-5 track SID-ready arrangement."""
     raw_melodic_count = sum(len(notes) for _prog, notes in melodic_tracks.values())
     log.info("Running clean SID arrangement pass on %d raw melodic notes across %d tracks...", raw_melodic_count, len(melodic_tracks))
 
     # Step 1: De-glue & ghost-note prune each raw track
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
     pruned_tracks: Dict[str, Tuple[int, List[NoteEvent]]] = {}
     for name, (prog, notes) in melodic_tracks.items():
-        cleaned = _deglue_and_prune_track(notes, prog)
+        cleaned = _deglue_and_prune_track(notes, prog, step_sec=step_sec)
         if cleaned:
             pruned_tracks[name] = (prog, cleaned)
 
@@ -1297,37 +1601,79 @@ def clean_arrangement(
 
     bass_notes = _enforce_monophonic_bass(bass_candidates, grid=grid)
 
-    # Step 3: Monophonic Lead Melody
-    lead_candidates: List[Tuple[NoteEvent, int]] = []
+    # Step 3: Time-varying Bar-Salience Lead Melody (vocals vs other/piano per bar)
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
+    bar_sec = max(1.0, 16.0 * step_sec)
+    lead_candidates: List[Tuple[NoteEvent, int, float]] = []
     used_for_lead: set[int] = set()
 
-    if resolved_mode == "band":
-        # Prefer vocals stem if active and substantial
-        vocal_entry = pruned_tracks.get("vocals")
-        if vocal_entry is not None and len(vocal_entry[1]) >= 8:
-            v_prog, v_notes = vocal_entry
-            for n in v_notes:
-                if id(n) not in used_for_bass and n.pitch >= 48:
-                    lead_candidates.append((n, v_prog))
-                    used_for_lead.add(id(n))
-        else:
-            for name, (prog, notes) in pruned_tracks.items():
-                if prog == 33 or name.lower() == "bass":
+    eligible_lead_stems: List[str] = [
+        name
+        for name, (prog, _ns) in pruned_tracks.items()
+        if prog != 33 and name.lower() != "bass" and name != bell_name
+    ]
+
+    if resolved_mode == "band" and eligible_lead_stems:
+        max_t = max((n.end_sec for s in eligible_lead_stems for n in pruned_tracks[s][1]), default=0.0)
+        n_bars = max(1, int(np.ceil(max_t / bar_sec)))
+        # Pre-index notes per stem & bar
+        stem_bar_notes: Dict[str, List[List[NoteEvent]]] = {
+            s: [[] for _ in range(n_bars)] for s in eligible_lead_stems
+        }
+        for s in eligible_lead_stems:
+            for n in pruned_tracks[s][1]:
+                if id(n) in used_for_bass:
                     continue
-                for n in notes:
-                    if id(n) not in used_for_bass and 58 <= n.pitch <= 92:
-                        lead_candidates.append((n, prog))
-                        used_for_lead.add(id(n))
+                if s == "vocals" and n.pitch < 48:
+                    continue
+                if s != "vocals" and not (54 <= n.pitch <= 92):
+                    continue
+                b = min(n_bars - 1, max(0, int(n.start_sec / bar_sec)))
+                stem_bar_notes[s][b].append(n)
+
+        for b in range(n_bars):
+            t0 = b * bar_sec
+            t1 = (b + 1) * bar_sec
+            bar_rms: Dict[str, float] = {}
+            for s in eligible_lead_stems:
+                if melodic_audio and s in melodic_audio:
+                    arr = melodic_audio[s]
+                    i0 = max(0, int(t0 * TARGET_SR))
+                    i1 = min(len(arr), int(t1 * TARGET_SR))
+                    bar_rms[s] = float(np.sqrt(np.mean(arr[i0:i1] ** 2))) if i1 > i0 else 0.0
+                else:
+                    b_notes = stem_bar_notes[s][b]
+                    bar_rms[s] = float(sum(n.velocity_dyn for n in b_notes))
+            total_rms = sum(bar_rms.values()) + 1e-8
+
+            bar_scores: Dict[str, float] = {}
+            for s in eligible_lead_stems:
+                b_notes = stem_bar_notes[s][b]
+                if not b_notes:
+                    bar_scores[s] = -1e9
+                    continue
+                e_share = bar_rms[s] / total_rms
+                vocal_prior = 0.30 if (s == "vocals" and e_share >= 0.22) else 0.0
+                mean_vel = float(np.mean([n.velocity_dyn for n in b_notes]))
+                bar_scores[s] = e_share + vocal_prior + 0.25 * mean_vel
+
+            best_stem = max(eligible_lead_stems, key=lambda s: bar_scores[s])
+            if bar_scores[best_stem] > -1e8:
+                prog_b = pruned_tracks[best_stem][0]
+                sal = float(np.clip(bar_scores[best_stem], 0.0, 1.5))
+                for n in stem_bar_notes[best_stem][b]:
+                    lead_candidates.append((n, prog_b, sal))
+                    used_for_lead.add(id(n))
     else:
         for name, (prog, notes) in pruned_tracks.items():
             if prog == 33 or name.lower() == "bass" or name == bell_name:
                 continue
             for n in notes:
-                if id(n) not in used_for_bass and 58 <= n.pitch <= 92:
-                    lead_candidates.append((n, prog))
+                if id(n) not in used_for_bass and 54 <= n.pitch <= 92:
+                    lead_candidates.append((n, prog, 0.5))
                     used_for_lead.add(id(n))
 
-    lead_notes, lead_progs = _enforce_monophonic_skyline(lead_candidates, grid=grid, min_dur_sec=0.080)
+    lead_notes, lead_progs = _enforce_monophonic_skyline(lead_candidates, grid=grid)
     if lead_progs:
         prog_freq: Dict[int, int] = {}
         for p in lead_progs:
@@ -1409,8 +1755,11 @@ def write_quantized_midi(
     grid: np.ndarray,
     melodic_tracks: Dict[str, Tuple[int, List[NoteEvent]]],
     drum_hits: List[DrumHit],
+    quantize: int = 16,
 ) -> None:
     ticks_per_beat = 480
+    subdivs = max(1, quantize // 4)
+    tick_step = max(1, ticks_per_beat // subdivs)
     mid = mido.MidiFile(type=1, ticks_per_beat=ticks_per_beat)
 
     meta_track = mido.MidiTrack()
@@ -1430,10 +1779,6 @@ def write_quantized_midi(
     meta_track.append(mido.MetaMessage("end_of_track", time=0))
     mid.tracks.append(meta_track)
 
-    def sec_to_ticks(t_sec: float) -> int:
-        return max(0, int(round(t_sec * (tempo_bpm / 60.0) * ticks_per_beat)))
-
-    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else (60.0 / tempo_bpm / 4.0)
     avail_channels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
 
     # Sort tracks deterministically by GM program, capping channel count cleanly
@@ -1451,12 +1796,12 @@ def write_quantized_midi(
 
         events: List[Tuple[int, int, mido.Message]] = []
         for n in notes:
-            qs = quantize_time(n.start_sec, grid)
-            qe = quantize_time(n.end_sec, grid)
-            if qe <= qs:
-                qe = qs + min_step_sec
-            t0 = sec_to_ticks(qs)
-            t1 = max(t0 + 1, sec_to_ticks(qe))
+            k0 = quantize_index(n.start_sec, grid)
+            k1 = quantize_index(n.end_sec, grid)
+            if k1 <= k0:
+                k1 = k0 + 1
+            t0 = k0 * tick_step
+            t1 = k1 * tick_step
             vel = int(np.clip(round(n.velocity_dyn * 115.0 + 12.0), 1, 127))
             events.append((t0, 1, mido.Message("note_on", channel=channel, note=n.pitch, velocity=vel, time=0)))
             events.append((t1, 0, mido.Message("note_off", channel=channel, note=n.pitch, velocity=0, time=0)))
@@ -1475,14 +1820,15 @@ def write_quantized_midi(
         drum_track.append(mido.MetaMessage("track_name", name="drums", time=0))
         drum_events: List[Tuple[int, int, mido.Message]] = []
         seen_onsets = set()
+        drum_dur_ticks = max(1, tick_step // 2)
         for h in drum_hits:
-            qt = quantize_time(h.time_sec, grid)
-            t0 = sec_to_ticks(qt)
+            k0 = quantize_index(h.time_sec, grid)
+            t0 = k0 * tick_step
             key = (t0, h.midi_note)
             if key in seen_onsets:
                 continue
             seen_onsets.add(key)
-            t1 = max(t0 + 1, sec_to_ticks(qt + min(min_step_sec, 0.12)))
+            t1 = t0 + drum_dur_ticks
             vel = int(np.clip(round(h.velocity_dyn * 115.0 + 12.0), 1, 127))
             drum_events.append((t0, 1, mido.Message("note_on", channel=9, note=h.midi_note, velocity=vel, time=0)))
             drum_events.append((t1, 0, mido.Message("note_off", channel=9, note=h.midi_note, velocity=0, time=0)))
@@ -1574,6 +1920,29 @@ def _write_melodic_ref_candidates(
             continue
 
         snippet = _apply_edge_fades(_peak_normalize(snippet, 0.85))
+        # Verify true fundamental F0 via YIN to avoid 1-2 octave label mismatches
+        ref_pitch = int(n.pitch)
+        try:
+            f0 = librosa.yin(snippet, fmin=28.0, fmax=1500.0, sr=TARGET_SR, frame_length=4096, hop_length=512)
+            valid_f0 = f0[np.isfinite(f0) & (f0 > 28.0) & (f0 < 1500.0)]
+            if valid_f0.size >= 3:
+                midi_est = float(np.median(librosa.hz_to_midi(valid_f0)))
+                est_round = int(round(midi_est))
+                diff_oct = abs(est_round - ref_pitch)
+                if diff_oct in (11, 12, 13, 23, 24, 25):
+                    log.info(
+                        "  Ref F0 octave fix (GM %d): label %d -> %.1f (using %d)",
+                        program,
+                        ref_pitch,
+                        midi_est,
+                        est_round,
+                    )
+                    ref_pitch = int(np.clip(est_round, 21, 108))
+                elif diff_oct > 4:
+                    continue
+        except Exception:
+            pass
+
         wav_name = f"prog_{program}_{ref_idx}.wav"
         sf.write(str(refs_dir / wav_name), snippet, TARGET_SR, subtype="PCM_16")
 
@@ -1581,7 +1950,7 @@ def _write_melodic_ref_candidates(
         results.append(
             {
                 "wav_path": f"refs/{wav_name}",
-                "midi_pitch": int(n.pitch),
+                "midi_pitch": ref_pitch,
                 "gate_sec": gate_sec,
                 "velocity_dyn": round(float(n.velocity_dyn), 4),
             }
@@ -1773,7 +2142,7 @@ def run_pipeline(args: argparse.Namespace) -> Path:
     )
 
     # 3. Beat & Tempo tracking
-    tempo_bpm, beats = track_beats_and_tempo(decoded_wav, model_dir)
+    tempo_bpm, beats = track_beats_and_tempo(decoded_wav, model_dir, duration_sec=duration_sec)
     grid = build_quantize_grid(duration_sec, tempo_bpm, beats, args.quantize)
 
     # 4. Transcription
@@ -1802,6 +2171,8 @@ def run_pipeline(args: argparse.Namespace) -> Path:
                     melodic_tracks["Strings"] = (48, notes)
     else:
         bp_model = load_basic_pitch_model()
+        loaded_stems: List[Tuple[str, int, Path, np.ndarray]] = []
+        mix_ref_peak = 0.0
         for stem_name, program in MELODIC_GM_PROGRAMS.items():
             stem_wav = stem_paths.get(stem_name)
             if stem_wav is None or not stem_wav.exists():
@@ -1810,9 +2181,15 @@ def run_pipeline(args: argparse.Namespace) -> Path:
             if is_stem_silent(audio_48k):
                 log.info("Skipping silent stem: %s", stem_name)
                 continue
+            mix_ref_peak = max(mix_ref_peak, float(np.max(np.abs(audio_48k))))
+            loaded_stems.append((stem_name, program, stem_wav, audio_48k))
+
+        for stem_name, program, stem_wav, audio_48k in loaded_stems:
             melodic_audio[stem_name] = audio_48k
             log.info("Transcribing melodic stem '%s' (GM %d)...", stem_name, program)
-            notes = transcribe_melodic_stem_basic_pitch(stem_wav, audio_48k, bp_model, tempo_bpm, stem_name)
+            notes = transcribe_melodic_stem_basic_pitch(
+                stem_wav, audio_48k, bp_model, tempo_bpm, stem_name, mix_ref_peak=mix_ref_peak
+            )
             log.info("  -> %d notes detected in '%s'", len(notes), stem_name)
             if notes:
                 melodic_tracks[stem_name] = (program, notes)
@@ -1824,6 +2201,7 @@ def run_pipeline(args: argparse.Namespace) -> Path:
             drum_hits=drum_hits,
             grid=grid,
             resolved_mode=resolved_mode,
+            melodic_audio=melodic_audio,
         )
 
     # Clear any stale reference WAVs before writing refs for the final arrangement
@@ -1863,7 +2241,7 @@ def run_pipeline(args: argparse.Namespace) -> Path:
                 melodic_refs[str(program)] = refs_list
 
     out_midi = out_dir / "transcribed.mid"
-    write_quantized_midi(out_midi, tempo_bpm, grid, melodic_tracks, drum_hits)
+    write_quantized_midi(out_midi, tempo_bpm, grid, melodic_tracks, drum_hits, quantize=args.quantize)
 
     drum_refs = extract_drum_refs(drum_hits, drum_audio_by_class, refs_dir)
     refs_payload = {
