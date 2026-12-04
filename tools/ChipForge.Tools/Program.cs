@@ -27,6 +27,7 @@ public static class Program
                 "roundtrip" => RoundtripCommand.Run(rest),
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "hvsc-extract" => HvscExtractCommand.Run(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),
