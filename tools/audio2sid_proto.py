@@ -788,7 +788,7 @@ def detect_drum_hits_in_audio(
         post_max=2,
         pre_avg=4,
         post_avg=4,
-        delta=0.18,
+        delta=0.25,
         wait=wait_frames,
     )
 
@@ -803,7 +803,7 @@ def detect_drum_hits_in_audio(
         if win.size == 0:
             continue
         local_peak = float(np.max(np.abs(win)))
-        if local_peak < max(0.015, noise_floor * 3.0, stem_peak * 0.08):
+        if local_peak < max(0.025, noise_floor * 3.5, stem_peak * 0.14):
             continue
         vel_dyn = float(np.clip(local_peak / stem_peak, 0.20, 1.0))
         hits.append(
@@ -1064,8 +1064,8 @@ def _build_thinned_chords(
     lead_notes: List[NoteEvent],
     grid: np.ndarray,
     max_voices: int = 3,
-    min_dur_sec: float = 0.090,
-    min_reattack_sec: float = 0.120,
+    min_dur_sec: float = 0.220,
+    min_reattack_sec: float = 0.240,
 ) -> Tuple[List[NoteEvent], int]:
     if not candidates:
         return [], 0
@@ -1185,7 +1185,7 @@ def _build_thinned_chords(
     return safe_result, dominant_prog
 
 
-def clean_drum_hits(drum_hits: List[DrumHit], min_refractory_sec: float = 0.060) -> List[DrumHit]:
+def clean_drum_hits(drum_hits: List[DrumHit], min_refractory_sec: float = 0.085) -> List[DrumHit]:
     if not drum_hits:
         return []
     by_note: Dict[int, List[DrumHit]] = {}
