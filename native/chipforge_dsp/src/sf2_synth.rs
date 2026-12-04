@@ -9,6 +9,24 @@ use std::sync::{Arc, Mutex};
 static SF2_CACHE: Lazy<Mutex<HashMap<String, Arc<SoundFont>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+const MAX_PROBE_SEC: f32 = 600.0;
+
+fn sanitize_probe_durations(gate_sec: f32, total_sec: f32, sr: u32) -> (usize, usize) {
+    let safe_gate = if gate_sec.is_finite() {
+        gate_sec.clamp(0.01, MAX_PROBE_SEC)
+    } else {
+        0.01
+    };
+    let safe_total = if total_sec.is_finite() {
+        total_sec.clamp(0.05, MAX_PROBE_SEC).max(safe_gate)
+    } else {
+        safe_gate.max(0.05)
+    };
+    let total_samples = (safe_total * sr as f32).round() as usize;
+    let gate_samples = ((safe_gate * sr as f32).round() as usize).min(total_samples);
+    (total_samples, gate_samples)
+}
+
 /// Loads and caches a SoundFont2 file by canonical path so each `.sf2` is parsed only once.
 pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
     let trimmed = sf2_path.trim();
@@ -86,8 +104,7 @@ pub fn render_sf2_probe_with_vel(
     let mut synth = Synthesizer::new(&sf2, &settings)
         .map_err(|e| format!("Failed to create rustysynth Synthesizer: {}", e))?;
 
-    let total_samples = ((total_sec.max(gate_sec).max(0.05)) * sr as f32).round() as usize;
-    let gate_samples = ((gate_sec.max(0.01) * sr as f32).round() as usize).min(total_samples);
+    let (total_samples, gate_samples) = sanitize_probe_durations(gate_sec, total_sec, sr);
     let tail_samples = total_samples.saturating_sub(gate_samples);
 
     let pitch = midi_pitch.clamp(0, 127);
@@ -163,8 +180,7 @@ pub fn render_fallback_probe(
     is_perc: bool,
 ) -> Vec<f32> {
     let sr = sample_rate.max(8000);
-    let total_samples = ((total_sec.max(gate_sec).max(0.05)) * sr as f32).round() as usize;
-    let gate_samples = ((gate_sec.max(0.01) * sr as f32).round() as usize).min(total_samples);
+    let (total_samples, gate_samples) = sanitize_probe_durations(gate_sec, total_sec, sr);
     let mut out = vec![0.0f32; total_samples];
 
     let primary_prog = progs.first().copied().unwrap_or(0).clamp(0, 127);
