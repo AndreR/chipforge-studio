@@ -275,7 +275,7 @@
                       <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
                         <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding WorkerTag}" HorizontalAlignment="Center" />
                       </Border>
-                      <TextBlock Grid.Column="1" Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <c:MarqueeTextControl Grid.Column="1" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                       <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="4" Classes="mono muted" FontSize="9.5" Text="{Binding ElapsedText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
