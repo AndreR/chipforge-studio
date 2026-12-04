@@ -1,0 +1,13 @@
+--extra-index-url https://download.pytorch.org/whl/cu124
+
+torch==2.6.0+cu124
+torchaudio==2.6.0+cu124
+numpy<2
+setuptools<81
+audio-separator[gpu]
+basic-pitch[onnx]
+beat-this
+mido
+soundfile
+scipy
+librosa
