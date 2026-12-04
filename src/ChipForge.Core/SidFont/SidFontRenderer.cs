@@ -226,22 +226,31 @@ public static class SidFontRenderer
             for (int li = 0; li < lc; li++)
             {
                 var layer = tier.Layers[li];
+                bool allowMod = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v;
                 byte waveMask = 0x11;
                 if (layer.Genome is { } g)
                 {
                     if (g.WtRows.Count > 0)
                     {
-                        waveMask = g.WtRows[0].Wave;
-                        for (int w = 1; w < g.WtRows.Count; w++)
-                            waveMask |= (byte)(g.WtRows[w].Wave & 0x06);
+                        byte first = g.WtRows[0].Wave;
+                        waveMask = first is >= 0x10 and < 0xF0 ? first : (byte)0x11;
+                        if (allowMod)
+                        {
+                            for (int w = 1; w < g.WtRows.Count; w++)
+                            {
+                                byte rw = g.WtRows[w].Wave;
+                                if (rw is >= 0x10 and < 0xF0)
+                                    waveMask |= (byte)(rw & 0x06);
+                            }
+                        }
                     }
-                    if (g.RingModRatio > 0.01f)
-                        waveMask |= 0x04;
+                    if (!allowMod)
+                        waveMask &= 0xF9; // strip Ring-Mod/Sync bits on 1V / Cross-SID tiers
                 }
                 int voiceIdx = sameChipMultiLayer ? li : li * 3 + ch;
                 timeline.Add(new PreviewNoteEvent(
                     n.StartSec,
-                    n.StartSec + n.GateSec,
+                    n.StartSec + n.GateSec + 0.65f,
                     voiceIdx,
                     n.MidiPitch,
                     waveMask,
