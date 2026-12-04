@@ -1223,7 +1223,7 @@ mod tests {
 
     #[test]
     fn test_refine_instrument_variants_preferred_filter_and_ringmod() {
-        assert_eq!(std::mem::size_of::<InstrumentVariantsResult>(), 252);
+        assert_eq!(std::mem::size_of::<InstrumentVariantsResult>(), 264);
         let sr = 48000u32;
         let gate = 0.70f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
@@ -2367,7 +2367,7 @@ mod tests {
 
     #[test]
     fn test_chipforge_optimize_drum_2sid_and_rescue() {
-        assert_eq!(std::mem::size_of::<Drum2SidResult>(), 168);
+        assert_eq!(std::mem::size_of::<Drum2SidResult>(), 176);
 
         let sr = 48000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);

@@ -164,7 +164,10 @@ pub struct FilterSpec {
     pub filt_env_delta: i8,
     pub filt_lfo_ticks: u8,
     pub filt_lfo_speed: u8,
-    pub _pad: u8,
+    pub filt_stage2_delay: u8,
+    pub filt_stage2_mode: u8,
+    pub filt_stage2_cutoff: u8,
+    pub filt_stage2_res_mask: u8,
 }
 
 impl Default for FilterSpec {
@@ -181,7 +184,10 @@ impl Default for FilterSpec {
             filt_env_delta: 0,
             filt_lfo_ticks: 0,
             filt_lfo_speed: 0,
-            _pad: 0,
+            filt_stage2_delay: 0,
+            filt_stage2_mode: 0,
+            filt_stage2_cutoff: 0,
+            filt_stage2_res_mask: 0,
         }
     }
 }
@@ -243,17 +249,19 @@ pub fn sanitize_pulsetable(g: &mut SidGenome) {
             break;
         }
     }
+    let pw_init_lo: i32 = if has_comb_pulse { 0x0200 } else { 0x0080 };
     let pw_init_hi: i32 = if has_comb_pulse { 0x0760 } else { 0x08C0 };
+    let att_pw_lo: i32 = if has_comb_pulse { 0x01C0 } else { 0x0060 };
     let att_pw_hi: i32 = if has_comb_pulse { 0x07A0 } else { 0x0A00 };
     let lfo_pw_hi: i32 = if has_comb_pulse { 0x07E0 } else { 0x0E40 };
 
-    let pw = (g.pt_init as i32).clamp(0x0200, pw_init_hi);
+    let pw = (g.pt_init as i32).clamp(pw_init_lo, pw_init_hi);
     let mut att_t = (g.pt_att_ticks as i32).clamp(0, 127);
     let mut att_d = (g.pt_att_delta as i32).clamp(-32, 32);
     let base_lfo_pw = if att_t > 0 && att_d != 0 {
         let end_pw = pw + att_t * att_d;
-        if end_pw < 0x01C0 {
-            att_d = ((0x01C0 - pw) / att_t.max(1)).max(-32);
+        if end_pw < att_pw_lo {
+            att_d = ((att_pw_lo - pw) / att_t.max(1)).max(-32);
         } else if end_pw > att_pw_hi {
             att_d = ((att_pw_hi - pw) / att_t.max(1)).min(32);
         }
@@ -489,6 +497,22 @@ impl FastGt2SidRenderer {
         ft_l.push(0x00);
         ft_r.push(f_cut);
 
+        if fs.filt_stage2_delay > 0 {
+            let s1_bypass = (fs.filt_mode & 0x70) == 0;
+            let s1_mode = if s1_bypass { 0x90 } else { f_mode };
+            let s1_mask = if s1_bypass { 0x00 } else { f_mask };
+            let s2_delay = fs.filt_stage2_delay.clamp(1, 32);
+            let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
+            let s2_mode = if s2_bypass { 0x90 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
+            let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
+            let s2_mask = if s2_bypass { 0x00 } else { f_mask };
+            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xF4);
+            return (
+                vec![s1_mode, 0x00, s2_delay, s2_mode, 0x00, 0xFF],
+                vec![(f_res << 4) | s1_mask, f_cut, 0x00, (s2_res << 4) | s2_mask, s2_cut, 0x00],
+            );
+        }
+
         if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
             return (
                 vec![
@@ -553,6 +577,25 @@ impl FastGt2SidRenderer {
         let f_res = fs.filt_res.min(15);
         let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x0C };
         let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
+
+        if fs.filt_stage2_delay > 0 {
+            let s1_bypass = (fs.filt_mode & 0x70) == 0;
+            let s1_fmode = if s1_bypass { 0x00 } else { f_mode };
+            let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
+            let s2_fmode = if s2_bypass { 0x00 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
+            let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
+            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xF4);
+            let delay_f = (fs.filt_stage2_delay as usize).clamp(1, 32).min(n_frames);
+            let mut frame_cut = vec![f_cut; n_frames];
+            let mut frame_res = vec![f_res; n_frames];
+            let mut frame_fmode = vec![s1_fmode; n_frames];
+            for f in delay_f..n_frames {
+                frame_cut[f] = s2_cut;
+                frame_res[f] = s2_res;
+                frame_fmode[f] = s2_fmode;
+            }
+            return (frame_cut, frame_res, frame_fmode);
+        }
 
         if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
             let env_start = fs.filt_env_start as i32;
@@ -664,9 +707,10 @@ impl FastGt2SidRenderer {
             let dc_out = filter.settle_dc(voice_dc);
             extfilt.reset_with_dc(dc_out);
         } else {
+            let vmask0 = if (frame_fmode[0] & 0x80) != 0 { 0x01 } else { 0x00 };
             filter.write_fc_lo(0x00);
             filter.write_fc_hi(frame_cut[0]);
-            filter.write_res_filt((frame_res[0] << 4) | 0x01);
+            filter.write_res_filt((frame_res[0] << 4) | vmask0);
             filter.write_mode_vol((frame_fmode[0] & 0x70) | 0x0F);
             let dc_out = filter.settle_dc(voice_dc);
             extfilt.reset_with_dc(dc_out);
@@ -678,9 +722,10 @@ impl FastGt2SidRenderer {
                 let f = (i / spf).min(n_frames - 1);
                 if f != prev_f {
                     prev_f = f;
+                    let vmask = if (frame_fmode[f] & 0x80) != 0 { 0x01 } else { 0x00 };
                     filter.write_fc_lo(0x00);
                     filter.write_fc_hi(frame_cut[f]);
-                    filter.write_res_filt((frame_res[f] << 4) | 0x01);
+                    filter.write_res_filt((frame_res[f] << 4) | vmask);
                     filter.write_mode_vol((frame_fmode[f] & 0x70) | 0x0F);
                 }
             }
@@ -701,6 +746,134 @@ impl FastGt2SidRenderer {
                 let t = (c as f32) * inv_nc;
                 let v = x0 + (x1 - x0) * t;
                 let fout = filter.clock(v, 0.0, 0.0, 0.0);
+                extfilt.clock(fout);
+                sum += extfilt.output();
+            }
+            let sample = (sum * inv_nc) * INV_SCALE;
+            if let Some(ref mut lp) = aa_lp {
+                let y = lp.process(sample);
+                if (i & 3) == 3 {
+                    let out_idx = i >> 2;
+                    if out_idx < out.len() {
+                        out[out_idx] = y;
+                    }
+                }
+            } else {
+                out[i] = sample;
+            }
+        }
+        out
+    }
+
+    /// True MOS 8580 / 6581 single-SID 2/3-voice shared-filter mix:
+    /// Sums all voices whose `$D417` bit (`voice_filt_mask` bits 0..2) is set BEFORE the single
+    /// nonlinear `FilterFp` stage, while DRY voices (bit = 0) bypass directly into the SID mixer.
+    pub fn apply_shared_single_sid_filter_ex(
+        &self,
+        dry_voices: &[(&[f32], f32)],
+        n_frames: usize,
+        shared_filter: Option<&FilterSpec>,
+        voice_filt_mask: u8,
+        aa_decimation: bool,
+    ) -> Vec<f32> {
+        let k = dry_voices.len().min(3);
+        if k == 0 {
+            return Vec::new();
+        }
+        let n = dry_voices[..k].iter().map(|(b, _)| b.len()).min().unwrap_or(0);
+        if n == 0 {
+            return Vec::new();
+        }
+        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+        let mut filter = FilterFp::new(self.is_6581, fclk);
+        let mut extfilt = ExternalFilterFp::new(fclk);
+        let voice_dc = chip_tables(self.is_6581).voice_dc;
+        const FULL_SCALE: f32 = 2047.0 * 255.0;
+        const INV_SCALE: f32 = 1.0 / FULL_SCALE;
+
+        let gain_sum: f32 = dry_voices[..k].iter().map(|(_, g)| *g).sum::<f32>().max(1e-6);
+        let inv_gain_sum = 1.0 / gain_sum;
+        let gains: [f32; 3] = [
+            if k > 0 { dry_voices[0].1 * inv_gain_sum * FULL_SCALE } else { 0.0 },
+            if k > 1 { dry_voices[1].1 * inv_gain_sum * FULL_SCALE } else { 0.0 },
+            if k > 2 { dry_voices[2].1 * inv_gain_sum * FULL_SCALE } else { 0.0 },
+        ];
+        let v_mask_active = voice_filt_mask & ((1u8 << k) - 1);
+        let has_filter = shared_filter.map_or(false, |f| f.filt_enabled != 0) && v_mask_active != 0;
+
+        let (frame_cut, frame_res, frame_fmode) = if has_filter {
+            self.compute_filter_frames_raw(shared_filter, n_frames.max(1))
+        } else {
+            (vec![0u8; 1], vec![0u8; 1], vec![0x00u8; 1])
+        };
+
+        let os = if aa_decimation { 4usize } else { 1usize };
+        let spf = self.samples_per_frame.max(1) * os;
+        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64 * os as f64);
+        let mut cyc_acc = 0.0f64;
+        let n_out = if aa_decimation { n / 4 } else { n };
+        let mut out = vec![0.0f32; n_out];
+        let mut aa_lp = if aa_decimation {
+            Some(ButterworthLp4::for_decimation_4x(self.sr))
+        } else {
+            None
+        };
+        let mut prev_f = usize::MAX;
+        let n_fr = frame_cut.len().max(1);
+
+        if !has_filter {
+            filter.write_res_filt(0x00);
+            filter.write_mode_vol(0x0F);
+            let dc_out = filter.settle_dc(voice_dc);
+            extfilt.reset_with_dc(dc_out);
+        } else {
+            let vmask0 = if (frame_fmode[0] & 0x80) != 0 { v_mask_active } else { 0x00 };
+            filter.write_fc_lo(0x00);
+            filter.write_fc_hi(frame_cut[0]);
+            filter.write_res_filt((frame_res[0] << 4) | vmask0);
+            filter.write_mode_vol((frame_fmode[0] & 0x70) | 0x0F);
+            let dc_out = filter.settle_dc(voice_dc);
+            extfilt.reset_with_dc(dc_out);
+            prev_f = 0;
+        }
+
+        let b0 = dry_voices[0].0;
+        let b1 = if k > 1 { dry_voices[1].0 } else { b0 };
+        let b2 = if k > 2 { dry_voices[2].0 } else { b0 };
+
+        for i in 0..n {
+            if has_filter {
+                let f = (i / spf).min(n_fr - 1);
+                if f != prev_f {
+                    prev_f = f;
+                    let vmask = if (frame_fmode[f] & 0x80) != 0 { v_mask_active } else { 0x00 };
+                    filter.write_fc_lo(0x00);
+                    filter.write_fc_hi(frame_cut[f]);
+                    filter.write_res_filt((frame_res[f] << 4) | vmask);
+                    filter.write_mode_vol((frame_fmode[f] & 0x70) | 0x0F);
+                }
+            }
+
+            cyc_acc += filter_cycles_per_sample;
+            let n_cyc = (cyc_acc as u32).max(1);
+            cyc_acc -= n_cyc as f64;
+
+            let i1 = if i + 1 < n { i + 1 } else { i };
+            let x0_0 = b0[i] * gains[0] + voice_dc;
+            let x1_0 = b0[i1] * gains[0] + voice_dc;
+            let x0_1 = if k > 1 { b1[i] * gains[1] } else { 0.0 };
+            let x1_1 = if k > 1 { b1[i1] * gains[1] } else { 0.0 };
+            let x0_2 = if k > 2 { b2[i] * gains[2] } else { 0.0 };
+            let x1_2 = if k > 2 { b2[i1] * gains[2] } else { 0.0 };
+
+            let inv_nc = 1.0 / (n_cyc as f32);
+            let mut sum = 0.0f32;
+            for c in 0..n_cyc {
+                let t = (c as f32) * inv_nc;
+                let v1 = x0_0 + (x1_0 - x0_0) * t;
+                let v2 = x0_1 + (x1_1 - x0_1) * t;
+                let v3 = x0_2 + (x1_2 - x0_2) * t;
+                let fout = filter.clock(v1, v2, v3, 0.0);
                 extfilt.clock(fout);
                 sum += extfilt.output();
             }

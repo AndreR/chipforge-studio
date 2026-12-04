@@ -18,12 +18,14 @@ use audio_player::{
 use autotune::{
     eval_filter_grid_parallel, eval_single_genome_ex, focused_48k_coord_polish,
     optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_top_k,
-    refine_cross_sid_variants_ex, refine_instrument_variants_ex, refine_legato_retrigger,
-    render_cross_sid_mix, render_cross_sid_mix_stereo, trim_preroll_silence,
-    CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
+    optimize_melodic_same_chip_ex, refine_cross_sid_variants_ex, refine_instrument_variants_ex,
+    refine_legato_retrigger, render_cross_sid_mix, render_cross_sid_mix_stereo,
+    trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
+    SearchOptions,
 };
 use drums::{
-    eval_drum_cross_sid_loss, optimize_drum_cross_sid_2v, optimize_drum_patch_ex, Drum2SidResult,
+    eval_drum_cross_sid_loss, optimize_drum_cross_sid_2v, optimize_drum_cross_sid_3v,
+    optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult, Drum3SidResult,
 };
 use loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
 use rayon::prelude::*;
@@ -1095,6 +1097,65 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
 /// Optimizes Cross-SID 2-voice and 3-voice multi-filter layerings starting from the best 1v
 /// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
 /// Returns `0` on success, `-1` on invalid arguments.
+/// Optimizes independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
+/// with per-Voice `$D417` filter routing on top of a `CrossSidVariantsResult`.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
+    in_cross: *const CrossSidVariantsResult,
+    base_1v_loss: f32,
+    ref_wav_ptrs: *const *const f32,
+    ref_wav_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_res: *mut CrossSidVariantsResult,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if in_cross.is_null() || out_res.is_null() {
+                return -1;
+            }
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wav_ptrs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_wav_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+            let search_opts = decode_search_options(opts);
+            let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            *out_res = optimize_melodic_same_chip_ex(
+                &*in_cross,
+                base_1v_loss,
+                samp_slice,
+                &ref_feats,
+                multispeed,
+                brightness,
+                &renderer,
+                &search_opts,
+            );
+            0
+        }),
+    )
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
     base_g1: *const SidGenome,
@@ -1862,6 +1923,76 @@ pub unsafe extern "C" fn chipforge_optimize_drum_2sid_ex(
                 &*seed_genome,
                 iterations,
                 task_seed,
+                sample_rate,
+                is_6581 != 0,
+                multispeed,
+            );
+            0
+        }),
+    )
+}
+
+/// Optimizes a Single-SID `SameChip2v` drum with per-Voice `$D417` routing (both directions + DRY layer polish).
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_drum_same_chip_2v_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    in_res2: *const Drum2SidResult,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    out_result: *mut Drum2SidResult,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if sample.is_null() || in_res2.is_null() || out_result.is_null() {
+                return -1;
+            }
+            let Some(wav_slice) = slice_from_raw_checked(ref_wav, ref_len) else {
+                return -1;
+            };
+            *out_result = optimize_drum_same_chip_2v(
+                wav_slice,
+                &*sample,
+                &*in_res2,
+                sample_rate,
+                is_6581 != 0,
+                multispeed,
+            );
+            0
+        }),
+    )
+}
+
+/// Optimizes a 3rd Cross-SID drum layer on top of an existing `Drum2SidResult` (`in_res2`).
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_drum_3sid_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    in_res2: *const Drum2SidResult,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    out_result: *mut Drum3SidResult,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if sample.is_null() || in_res2.is_null() || out_result.is_null() {
+                return -1;
+            }
+            let Some(wav_slice) = slice_from_raw_checked(ref_wav, ref_len) else {
+                return -1;
+            };
+            *out_result = optimize_drum_cross_sid_3v(
+                wav_slice,
+                &*sample,
+                &*in_res2,
                 sample_rate,
                 is_6581 != 0,
                 multispeed,

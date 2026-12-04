@@ -4,9 +4,36 @@ use crate::sid_model::{
 };
 use once_cell::sync::Lazy;
 use realfft::{RealFftPlanner, RealToComplex};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
+
+thread_local! {
+    static TLS_REAL_FFT_CACHE: RefCell<(
+        RealFftPlanner<f32>,
+        HashMap<usize, Arc<dyn RealToComplex<f32>>>,
+        HashMap<usize, Vec<f32>>,
+    )> = RefCell::new((RealFftPlanner::<f32>::new(), HashMap::new(), HashMap::new()));
+}
+
+#[inline]
+fn get_tls_real_fft(len: usize) -> Arc<dyn RealToComplex<f32>> {
+    TLS_REAL_FFT_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (ref mut planner, ref mut plans, _) = *guard;
+        Arc::clone(plans.entry(len).or_insert_with(|| planner.plan_fft_forward(len)))
+    })
+}
+
+#[inline]
+fn get_tls_hanning(len: usize) -> Vec<f32> {
+    TLS_REAL_FFT_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (_, _, ref mut wins) = *guard;
+        wins.entry(len).or_insert_with(|| hanning_window(len)).clone()
+    })
+}
 
 pub static ERB_CONSTS: Lazy<ErbConsts> = Lazy::new(ErbConsts::new);
 
@@ -897,9 +924,8 @@ pub fn compute_audio_features(
         }
         let slope = if den > 1e-12 { num / den } else { 0.0 };
         let intercept = mean_y - slope * mean_t;
-        let am_win = hanning_window(n_am);
-        let mut am_planner = RealFftPlanner::<f32>::new();
-        let fft_am = am_planner.plan_fft_forward(n_am);
+        let am_win = get_tls_hanning(n_am);
+        let fft_am = get_tls_real_fft(n_am);
         let mut a_in = fft_am.make_input_vec();
         let mut a_out = fft_am.make_output_vec();
         let mut a_scr = fft_am.make_scratch_vec();
@@ -928,14 +954,14 @@ pub fn compute_audio_features(
     let mut vib_rate_hz = 0.0f32;
     let mut p95_pitch_dev_cents = 0.0f32;
 
-    let measure_vib_bands = |cents_sl: &[f32], planner: &mut RealFftPlanner<f32>| -> (f32, f32, f32) {
+    let measure_vib_bands = |cents_sl: &[f32]| -> (f32, f32, f32) {
         let len = cents_sl.len();
         if len < 6 {
             return (0.0, 0.0, 0.0);
         }
         let mean_c = cents_sl.iter().sum::<f32>() / len as f32;
-        let c_win = hanning_window(len);
-        let fft_v = planner.plan_fft_forward(len);
+        let c_win = get_tls_hanning(len);
+        let fft_v = get_tls_real_fft(len);
         let mut v_in = fft_v.make_input_vec();
         let mut v_out = fft_v.make_output_vec();
         let mut v_scr = fft_v.make_scratch_vec();
@@ -1020,9 +1046,8 @@ pub fn compute_audio_features(
         let n_vbins = v_fft_len / 2 + 1;
         let v_lo_b = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1);
         let v_hi_b = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
-        let v_hann = hanning_window(v_win);
-        let mut v_planner = RealFftPlanner::<f32>::new();
-        let fft_tick = v_planner.plan_fft_forward(v_fft_len);
+        let v_hann = get_tls_hanning(v_win);
+        let fft_tick = get_tls_real_fft(v_fft_len);
         let mut t_in = fft_tick.make_input_vec();
         let mut t_out = fft_tick.make_output_vec();
         let mut t_scr = fft_tick.make_scratch_vec();
@@ -1103,13 +1128,13 @@ pub fn compute_audio_features(
                 let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
                 let vib_sl = &cents[vib_off..];
                 if vib_sl.len() >= 8 {
-                    let (sv, fv, rhz) = measure_vib_bands(vib_sl, &mut v_planner);
+                    let (sv, fv, rhz) = measure_vib_bands(vib_sl);
                     sust_vib_cents = sv;
                     fast_vib_cents = fv;
                     vib_rate_hz = rhz;
                     let half_off = vib_sl.len() / 2;
                     if vib_sl.len() - half_off >= 6 {
-                        late_vib_cents = measure_vib_bands(&vib_sl[half_off..], &mut v_planner).0;
+                        late_vib_cents = measure_vib_bands(&vib_sl[half_off..]).0;
                     } else {
                         late_vib_cents = sust_vib_cents;
                     }
@@ -1118,14 +1143,14 @@ pub fn compute_audio_features(
                     if vib_sl.len() >= win_w {
                         let mut pos = 0usize;
                         while pos + win_w <= vib_sl.len() {
-                            let wv = measure_vib_bands(&vib_sl[pos..pos + win_w], &mut v_planner).0;
+                            let wv = measure_vib_bands(&vib_sl[pos..pos + win_w]).0;
                             if wv > max_win_vib_cents {
                                 max_win_vib_cents = wv;
                             }
                             pos += 2;
                         }
                         if vib_sl.len() > win_w && (vib_sl.len() - win_w) % 2 != 0 {
-                            let wv = measure_vib_bands(&vib_sl[vib_sl.len() - win_w..], &mut v_planner).0;
+                            let wv = measure_vib_bands(&vib_sl[vib_sl.len() - win_w..]).0;
                             if wv > max_win_vib_cents {
                                 max_win_vib_cents = wv;
                             }

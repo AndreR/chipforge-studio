@@ -149,7 +149,24 @@ public sealed class TableEmitter
         var rows = new List<(byte L, byte R)>(5);
         int? loopOffset = null;
 
-        if (f.FiltEnvTicks > 0 && f.FiltEnvStep != 0)
+        if (f.FiltStage2Delay > 0)
+        {
+            bool s1Bypass = (f.FiltMode & 0x70) == 0;
+            byte s1Mode = s1Bypass ? Gt2Constants.FilterLp : fMode;
+            byte s1Mask = s1Bypass ? (byte)0x00 : fMask;
+            byte s2Delay = Math.Clamp(f.FiltStage2Delay, (byte)1, (byte)32);
+            bool s2Bypass = (f.FiltStage2Mode & 0x70) == 0;
+            byte s2Mode = s2Bypass ? Gt2Constants.FilterLp : (byte)(0x80 | (f.FiltStage2Mode & 0x70));
+            byte s2Res = (byte)((f.FiltStage2ResMask >> 4) & 0x0F);
+            byte s2Mask = s2Bypass ? (byte)0x00 : fMask;
+            byte s2Cut = Math.Clamp(f.FiltStage2Cutoff, cutFloor, (byte)0xF4);
+            rows.Add((s1Mode, (byte)((fRes << 4) | s1Mask)));
+            rows.Add((0x00, fCut));
+            rows.Add((s2Delay, 0x00));
+            rows.Add((s2Mode, (byte)((s2Res << 4) | s2Mask)));
+            rows.Add((0x00, s2Cut));
+        }
+        else if (f.FiltEnvTicks > 0 && f.FiltEnvStep != 0)
         {
             rows.Add(((byte)(0x80 | (fMode & 0x70)), resMask));
             rows.Add((0x00, f.FiltEnvStart));

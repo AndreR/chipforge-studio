@@ -540,7 +540,7 @@ pub fn generate_analytical_seeds(
     let target_att_ms = (avg_rise_ms as f64) * 1.35;
     let mut a_est = 0u8;
     let mut best_att_diff = f64::INFINITY;
-    for a in 0u8..=11u8 {
+    for a in 0u8..=15u8 {
         let diff = (SID_ATT_MS_TBL[a as usize] - target_att_ms).abs();
         if diff < best_att_diff {
             best_att_diff = diff;
@@ -685,7 +685,24 @@ pub fn generate_analytical_seeds(
     // 6. Sawtooth (0x21)
     seeds.push(make_seed(&[(0x21, 0x00)], a_est, d_est, s_est, r_est, pw_best1, false));
     // 7. Saw+Pulse (0x61) at pw_best1
-    seeds.push(make_seed(&[(0x61, 0x00)], (a_est + 1).min(11), d_est, s_est.saturating_sub(2), r_est, pw_best1, true));
+    seeds.push(make_seed(&[(0x61, 0x00)], (a_est + 1).min(15), d_est, s_est.saturating_sub(2), r_est, pw_best1, true));
+    // 7b. Tri+Saw+Pulse (0x71)
+    seeds.push(make_seed(&[(0x71, 0x00)], a_est, d_est, s_est, r_est, pw_best1, true));
+    // 7c. Analytical Vibrato seed if reference has vibrato
+    let max_vib_cents = ref_feats.iter().map(|f| f.max_win_vib_cents).fold(0.0f32, f32::max);
+    if max_vib_cents > 12.0 {
+        let mut vib_g = make_seed(&[(0x41, 0x00)], a_est, d_est, s_est, r_est, pw_best1, true);
+        vib_g.vibdelay = ((3.0 * ms_scale).round() as i32).clamp(1, 12) as u8;
+        vib_g.vib_cmp = (((6.0 * ms_scale).round() as i32) & 0xFE).clamp(2, 16) as u8;
+        vib_g.vib_shift = if max_vib_cents > 45.0 { 4 } else { 5 };
+        seeds.push(vib_g);
+    }
+    // 7d. Analytical Onset-Noise/Chiff seed if reference has noisy attack
+    let avg_flux = ref_feats.iter().map(|f| f.onset_post_flux_rms).sum::<f32>() / n;
+    if avg_flux > 0.14 && a_est <= 2 {
+        let d1_row = ((1.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+        seeds.push(make_seed(&[(0x81, 0xD2), (d1_row, 0x80), (0x41, 0x00)], 0, d_est, s_est, r_est, pw_best1, false));
+    }
     // 8. Attack-transient or spectral-profile variant
     if avg_centroid_drop > 0.3 {
         if odd_even_ratio < 1.35 || spectral_slope < 1.5 {
@@ -729,7 +746,7 @@ pub fn generate_random_genome(
         true
     };
 
-    let a = rng.random_range(0u8..=11u8);
+    let a = rng.random_range(0u8..=if can_long_fx { 15u8 } else { 11u8 });
     let d = rng.random_range(0u8..=15u8);
     let s = rng.random_range(0u8..=15u8);
     let r = rng.random_range(0u8..=15u8);
@@ -742,7 +759,7 @@ pub fn generate_random_genome(
     g.gatetimer = onset.0;
     g.firstwave = onset.1;
 
-    let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+    let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
     let allow_noise = ms >= 2 || (opts.allow_noise_chiff_crisp != 0 && a <= 2);
     let allow_loop = (opts.allow_wt_loop != 0 || opts.enable_wave_alternation != 0) && can_long_fx;
 
@@ -891,6 +908,7 @@ pub fn mutate_genome_ex(
     let choice = allowed[rng.random_range(0..n_allowed)];
     let step_scale: i32 = if temperature >= 0.55 { 3 } else { 1 };
 
+    let max_a_nib: i32 = if can_long_fx { 15 } else { 11 };
     if choice == 0 {
         let mut a = ((g.ad >> 4) & 0x0F) as i32;
         let mut d = (g.ad & 0x0F) as i32;
@@ -903,7 +921,7 @@ pub fn mutate_genome_ex(
             let which = rng.random_range(0..5);
             let delta = if rng.random_bool(0.5) { 1 } else { -1 };
             match which {
-                0 => a = (a + delta).clamp(0, 11),
+                0 => a = (a + delta).clamp(0, max_a_nib),
                 1 if s < 15 => d = (d + delta).clamp(0, 15),
                 1 => s = (s - 1).clamp(0, 15),
                 2 => s = (s + delta).clamp(0, 15),
@@ -920,7 +938,7 @@ pub fn mutate_genome_ex(
                 }
             }
         } else {
-            a = (a + rng.random_range(-step_scale..=step_scale)).clamp(0, 11);
+            a = (a + rng.random_range(-step_scale..=step_scale)).clamp(0, max_a_nib);
             d = (d + rng.random_range(-2..=2)).clamp(0, 15);
             s = (s + rng.random_range(-2..=2)).clamp(0, 15);
             r = (r + rng.random_range(-2..=2)).clamp(0, 15);
@@ -940,7 +958,7 @@ pub fn mutate_genome_ex(
     } else if choice == 1 {
         let wt_len = (g.wt_len as usize).min(16);
         let mut wt: Vec<(u8, u8)> = (0..wt_len).map(|i| (g.wt_wave[i], g.wt_note[i])).collect();
-        let sust_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+        let sust_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
         let sust_w = sust_pool[rng.random_range(0..sust_pool.len())];
         let wave_rows: Vec<(u8, u8)> = wt.iter().copied().filter(|&(w, _)| (0x10..0xF0).contains(&w)).collect();
         let cur_off0 = if wave_rows.len() >= 2 && wave_rows[0].1 < 0x80 {
@@ -993,9 +1011,13 @@ pub fn mutate_genome_ex(
                 ops.push(10);
                 ops.push(11);
             }
-            if opts.enable_cmd_setad_setsr != 0 && can_long_fx {
+            if opts.enable_cmd_setad_setsr != 0 {
                 ops.push(12);
                 ops.push(12);
+            }
+            if max_wt_cap >= 3 {
+                ops.push(13); // Portamento 0xF1/0xF2 pitch-scoop / percussive drop
+                ops.push(14); // Mid-WT Gate-Off / Re-Gating (Bit 0 = 0)
             }
             ops[rng.random_range(0..ops.len())]
         };
@@ -1248,7 +1270,7 @@ pub fn mutate_genome_ex(
                 wt.push((w2, off2));
             }
             new_wt_loop = loop_start;
-        } else if sub_op == 12 && opts.enable_cmd_setad_setsr != 0 && can_long_fx {
+        } else if sub_op == 12 && opts.enable_cmd_setad_setsr != 0 {
             // Mid-note SETAD (0xF5) / SETSR (0xF6, sustain-lowering ONLY)
             let s_cur = (g.sr >> 4) & 0x0F;
             let r_cur = g.sr & 0x0F;
@@ -1295,6 +1317,28 @@ pub fn mutate_genome_ex(
                     };
                 }
             }
+        } else if sub_op == 13 && max_wt_cap >= 3 {
+            // Portamento 0xF1/0xF2 pitch-scoop or percussive drop + stop
+            let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
+            let cmd = if rng.random_bool(0.55) { 0xF2u8 } else { 0xF1u8 };
+            let spd = rng.random_range(6u8..=80u8);
+            let d_row = ((1.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            if max_wt_cap >= 4 {
+                wt = vec![(base_w, 0x00), (cmd, spd), (d_row, 0x80), (0xF1, 0x00)];
+            } else {
+                wt = vec![(base_w, 0x00), (cmd, spd), (0xF1, 0x00)];
+            }
+        } else if sub_op == 14 && max_wt_cap >= 3 {
+            // Mid-WT Gate-Off (Bit 0 = 0) or Re-Gating (1 -> 0 -> 1)
+            let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
+            let gate_off_w = base_w & 0xFE;
+            let d_row = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            if can_long_fx && max_wt_cap >= 5 && rng.random_bool(0.45) {
+                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00), (d_row, 0x80), (base_w, 0x00)];
+                new_wt_loop = 0;
+            } else {
+                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00)];
+            }
         } else if wave_rows.len() >= 2 {
             for r_i in (0..wt.len()).rev() {
                 if (0x10..0xF0).contains(&wt[r_i].0) {
@@ -1323,7 +1367,7 @@ pub fn mutate_genome_ex(
         } else {
             rng.random_range(-80..=80)
         };
-        g.pt_init = ((g.pt_init as i32) + pw_delta).clamp(0x0200, 0x08C0) as u16;
+        g.pt_init = ((g.pt_init as i32) + pw_delta).clamp(0x0080, 0x08C0) as u16;
         if rng.random::<f64>() < 0.65 {
             let raw_astep = rng.random_range(-3..=4);
             let astep = if raw_astep != 0 {
@@ -1375,23 +1419,16 @@ pub fn mutate_genome_ex(
     } else {
         let cur_vd = g.vibdelay as i32;
         let shift_add = (ms_scale.max(1.0).log2().round() as i32).max(0);
-        let c1 = (((2.0 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8;
-        let c2 = (((4.0 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8;
-        let cmp_pool: Vec<u8> = if c1 == c2 { vec![c1] } else { vec![c1.min(c2), c1.max(c2)] };
-        let wide_cmp = if cmp_pool.len() > 1 { cmp_pool[1] as i32 } else { -1 };
-        let s_narrow = [4 + shift_add, 5 + shift_add, 6 + shift_add];
-        let s_wide = [5 + shift_add, 6 + shift_add];
+        let cmp_pool: Vec<u8> = [2u8, 4, 6, 8, 10, 12]
+            .iter()
+            .map(|&base_c| (((base_c as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8)
+            .collect();
+        let s_opts = [3 + shift_add, 4 + shift_add, 5 + shift_add, 6 + shift_add];
 
         if cur_vd == 0 {
-            g.vibdelay = ((rng.random_range(10..20) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
-            let v_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
-            g.vib_cmp = v_cmp;
-            let sp = if v_cmp as i32 == wide_cmp {
-                s_wide[rng.random_range(0..s_wide.len())]
-            } else {
-                s_narrow[rng.random_range(0..s_narrow.len())]
-            };
-            g.vib_shift = sp.min(7) as u8;
+            g.vibdelay = ((rng.random_range(1..20) as f64 * ms_scale).round() as i32).clamp(1, 220) as u8;
+            g.vib_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
+            g.vib_shift = s_opts[rng.random_range(0..s_opts.len())].min(7) as u8;
         } else if rng.random::<f64>() < 0.30 {
             g.vibdelay = 0;
         } else {
@@ -1401,17 +1438,11 @@ pub fn mutate_genome_ex(
             } else {
                 0
             };
-            let min_vd = ((6.0 * ms_scale).round() as i32).clamp(2, 200);
+            let min_vd = ((1.0 * ms_scale).round() as i32).clamp(1, 200);
             let max_vd = ((28.0 * ms_scale).round() as i32).clamp(8, 220);
             g.vibdelay = (cur_vd + vstep).clamp(min_vd, max_vd) as u8;
-            let v_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
-            g.vib_cmp = v_cmp;
-            let sp = if v_cmp as i32 == wide_cmp {
-                s_wide[rng.random_range(0..s_wide.len())]
-            } else {
-                s_narrow[rng.random_range(0..s_narrow.len())]
-            };
-            g.vib_shift = sp.min(7) as u8;
+            g.vib_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
+            g.vib_shift = s_opts[rng.random_range(0..s_opts.len())].min(7) as u8;
         }
     }
     sanitize_pulsetable(&mut g);
@@ -3674,7 +3705,7 @@ pub fn focused_48k_coord_polish(
         (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
     };
     if let Some(bi) = base_idx {
-        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
         let w_cands: Vec<SidGenome> = wave_pool
             .iter()
             .map(|&w| {
@@ -4188,7 +4219,7 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
     for &start_cut in &[0x88u8, 0xB8, 0xE0] {
         for &ticks in &[8u8, 16] {
             for &step in &[-4i8, -8, -12] {
-                grid.push(FilterSpec {
+                let mut fs = FilterSpec {
                     filt_enabled: 1,
                     filt_mode: 0x90,
                     filt_cutoff: 0x20,
@@ -4198,7 +4229,9 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
                     filt_env_ticks: ticks,
                     filt_env_step: step,
                     ..FilterSpec::default()
-                });
+                };
+                crate::shared_opt::sanitize_filter_spec(&mut fs);
+                grid.push(fs);
             }
         }
     }
@@ -4238,7 +4271,7 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
     // 5. Dynamic BP closing & opening formant sweeps
     for &start_cut in &[0xA0u8, 0xD0] {
         for &step in &[-4i8, -8] {
-            grid.push(FilterSpec {
+            let mut fs = FilterSpec {
                 filt_enabled: 1,
                 filt_mode: 0xA0,
                 filt_cutoff: 0x48,
@@ -4248,7 +4281,9 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
                 filt_env_ticks: 14,
                 filt_env_step: step,
                 ..FilterSpec::default()
-            });
+            };
+            crate::shared_opt::sanitize_filter_spec(&mut fs);
+            grid.push(fs);
         }
     }
     for &start_cut in &[0x18u8, 0x30] {
@@ -4304,6 +4339,88 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
                 ..FilterSpec::default()
             });
         }
+    }
+    // 8. Notch (0xD0 LP+HP) & All-Sum (0xF0 LP+BP+HP)
+    for &cut in &[0x28u8, 0x48, 0x6C, 0x94] {
+        for &res in &[2u8, 6, 10] {
+            grid.push(FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xD0,
+                filt_cutoff: cut,
+                filt_res: res,
+                filt_voice_mask: 0x07,
+                ..FilterSpec::default()
+            });
+        }
+    }
+    for &cut in &[0x38u8, 0x60, 0x88] {
+        for &res in &[4u8, 9] {
+            grid.push(FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xF0,
+                filt_cutoff: cut,
+                filt_res: res,
+                filt_voice_mask: 0x07,
+                ..FilterSpec::default()
+            });
+        }
+    }
+    // 9. Dynamic envelopes for LP+BP (0xB0), HP (0xC0), HP+BP (0xE0), Notch (0xD0)
+    for &(mode, start_c, ticks, step) in &[
+        (0xB0u8, 0x98u8, 12u8, -6i8),
+        (0xB0, 0x20, 14, 5),
+        (0xC0, 0x90, 10, -7),
+        (0xE0, 0xA0, 10, -7),
+        (0xD0, 0xA8, 12, -6),
+    ] {
+        let mut fs = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: mode,
+            filt_res: 5,
+            filt_voice_mask: 0x07,
+            filt_env_start: start_c,
+            filt_env_ticks: ticks,
+            filt_env_step: step,
+            ..FilterSpec::default()
+        };
+        crate::shared_opt::sanitize_filter_spec(&mut fs);
+        grid.push(fs);
+    }
+    // 10. Filter-LFO presets (Pads, Choirs, Rotary Organs, FX)
+    for &(mode, cut, res, lt, ls) in &[
+        (0x90u8, 0x48u8, 5u8, 12u8, 3u8),
+        (0xA0, 0x60, 7, 10, 4),
+        (0xB0, 0x54, 6, 14, 3),
+    ] {
+        grid.push(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: mode,
+            filt_cutoff: cut,
+            filt_res: res,
+            filt_voice_mask: 0x07,
+            filt_lfo_ticks: lt,
+            filt_lfo_speed: ls,
+            ..FilterSpec::default()
+        });
+    }
+    // 11. 2-Stage GT2 Filter Tables (DRY attack bypass -> LP/BP body)
+    for &(delay, s2_mode, s2_cut, s2_res) in &[
+        (1u8, 0x90u8, 0x44u8, 4u8),
+        (2, 0x90, 0x54, 5),
+        (1, 0xA0, 0x68, 6),
+    ] {
+        grid.push(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x00,
+            filt_cutoff: 0x80,
+            filt_res: 0,
+            filt_voice_mask: 0x07,
+            filt_stage2_delay: delay,
+            filt_stage2_mode: s2_mode,
+            filt_stage2_cutoff: s2_cut,
+            filt_stage2_res_mask: (s2_res << 4) | 0x07,
+            ..FilterSpec::default()
+        });
     }
     grid
 }
@@ -5394,7 +5511,7 @@ pub fn refine_instrument_variants_ex(
     let mut filter_bases: Vec<SidGenome> = vec![*dry_winner];
     let mut seen_bases: HashSet<GenomeCacheKey> =
         HashSet::from([genome_cache_key(dry_winner, 1, multispeed)]);
-    for w in [0x21u8, 0x41, 0x61] {
+    for w in [0x21u8, 0x31, 0x41, 0x51, 0x61, 0x71] {
         let mut cg = *dry_winner;
         cg.role_ch = 0;
         cg.firstwave = 0xFF;
@@ -5425,13 +5542,31 @@ pub fn refine_instrument_variants_ex(
         aa_decim,
         opts.max_inner_threads,
     );
+    // Collect Top-2 diverse filter-grid winners (best overall + best with distinct filter mode/stage2)
+    let mut best_fl2 = f32::INFINITY;
+    let mut best_fg2 = best_fg;
+    let mut best_ff2 = FilterSpec::default();
     for (b_idx, f_idx, fl) in scored_grid {
         let bg = filter_bases[b_idx];
         let fspec = grid[f_idx];
         if fl < best_fl {
+            if best_ff.filt_enabled != 0
+                && (best_ff.filt_mode != fspec.filt_mode || best_ff.filt_stage2_delay != fspec.filt_stage2_delay)
+                && best_fl < best_fl2
+            {
+                best_fl2 = best_fl;
+                best_fg2 = best_fg;
+                best_ff2 = best_ff;
+            }
             best_fl = fl;
             best_fg = bg;
             best_ff = fspec;
+        } else if fl < best_fl2
+            && (fspec.filt_mode != best_ff.filt_mode || fspec.filt_stage2_delay != best_ff.filt_stage2_delay)
+        {
+            best_fl2 = fl;
+            best_fg2 = bg;
+            best_ff2 = fspec;
         }
         if fl < best_lp_fl {
             best_lp_fl = fl;
@@ -5456,6 +5591,93 @@ pub fn refine_instrument_variants_ex(
         best_fg = cg;
         best_ff = cf;
     }
+    // Short Joint-(Genome + Filter)-SA pass on Top-2 diverse Filtered 1V winners (mode/env/LFO/stage2)
+    let mut sa_starts: Vec<(f32, SidGenome, FilterSpec)> = Vec::with_capacity(2);
+    if best_ff.filt_enabled != 0 {
+        sa_starts.push((best_fl, best_fg, best_ff));
+    }
+    if best_ff2.filt_enabled != 0 && best_fl2.is_finite() {
+        sa_starts.push((best_fl2, best_fg2, best_ff2));
+    }
+    let f_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+    for (s_idx, (start_fl, start_fg, start_ff)) in sa_starts.into_iter().enumerate() {
+        let mut rng_f1 = SmallRng::seed_from_u64(
+            0x51A0_F117 ^ ((s_idx as u64).wrapping_mul(0x9E37_79B9)) ^ (start_fg.ad as u64) ^ ((start_ff.filt_cutoff as u64) << 8),
+        );
+        let mut cur_fg = start_fg;
+        let mut cur_ff = start_ff;
+        let mut cur_fl = start_fl;
+        let n_steps = if s_idx == 0 { 64usize } else { 40usize };
+        for step in 0..n_steps {
+            let mut tg = cur_fg;
+            let mut tf = cur_ff;
+            if rng_f1.random_bool(0.55) {
+                tg = mutate_genome_ex(&tg, &mut rng_f1, 0.40, ms, opts);
+            } else {
+                match rng_f1.random_range(0..6) {
+                    0 => tf.filt_mode = f_modes[rng_f1.random_range(0..f_modes.len())],
+                    1 => tf.filt_res = ((tf.filt_res as i32) + rng_f1.random_range(-3..=3)).clamp(0, 15) as u8,
+                    2 => {
+                        if tf.filt_lfo_speed > 0 {
+                            tf.filt_lfo_ticks = 0;
+                            tf.filt_lfo_speed = 0;
+                        } else {
+                            tf.filt_lfo_ticks = rng_f1.random_range(6..=16);
+                            tf.filt_lfo_speed = rng_f1.random_range(2..=6);
+                        }
+                    }
+                    3 => {
+                        if tf.filt_stage2_delay > 0 {
+                            if rng_f1.random_bool(0.25) {
+                                tf.filt_stage2_delay = 0;
+                            } else {
+                                tf.filt_stage2_cutoff = ((tf.filt_stage2_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                            }
+                        } else {
+                            tf.filt_env_ticks = 0;
+                            tf.filt_env_step = 0;
+                            tf.filt_stage2_delay = rng_f1.random_range(1u8..=3u8);
+                            tf.filt_stage2_mode = f_modes[rng_f1.random_range(0..f_modes.len())];
+                            tf.filt_stage2_cutoff = rng_f1.random_range(0x28u8..=0xC0u8);
+                            tf.filt_stage2_res_mask = (rng_f1.random_range(2u8..=10u8) << 4) | 0x07;
+                        }
+                    }
+                    4 => {
+                        if tf.filt_env_ticks > 0 && rng_f1.random_bool(0.25) {
+                            tf.filt_env_ticks = 0;
+                            tf.filt_env_step = 0;
+                        } else {
+                            tf.filt_stage2_delay = 0;
+                            tf.filt_env_start = rng_f1.random_range(0x20u8..=0xE0u8);
+                            tf.filt_env_ticks = rng_f1.random_range(6u8..=20u8);
+                            let st = rng_f1.random_range(-12i8..=10i8);
+                            tf.filt_env_step = if st == 0 { -6 } else { st };
+                        }
+                    }
+                    _ => {
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                    }
+                }
+                crate::shared_opt::sanitize_filter_spec(&mut tf);
+            }
+            if tg == cur_fg && tf == cur_ff {
+                continue;
+            }
+            let lv = eval_single_genome_ex(&tg, samples, ref_feats, Some(&tf), 1, brightness, renderer, aa_decim);
+            let temp = (0.09 * (1.0 - (step as f32) / (n_steps as f32))).max(0.01);
+            let delta = lv - cur_fl;
+            if delta < -1e-4 || (delta > 0.0 && rng_f1.random::<f32>() < (-delta / temp).exp()) {
+                cur_fl = lv;
+                cur_fg = tg;
+                cur_ff = tf;
+                if lv < best_fl {
+                    best_fl = lv;
+                    best_fg = tg;
+                    best_ff = tf;
+                }
+            }
+        }
+    }
     if best_ff.filt_enabled != 0 && best_fl <= dry_1v_loss - 0.015 {
         res.has_filtered_1v = 1;
         res.filtered_1v_genome = best_fg;
@@ -5473,7 +5695,11 @@ pub fn refine_instrument_variants_ex(
     // Track A: Metallic Ringmod / Hard-Sync (carrier + Voice-3 modulator -> voices_mode = 1 in sid_model)
     // Screen steady 1-row carriers and 2-phase metallic-attack -> clean-body carriers across classic
     // inharmonic bell/metal ratios, then evaluate top candidates across the 142-pt filter grid.
-    let rm_ratios: [f32; 14] = [
+    let rm_ratios: [f32; 18] = [
+        0.55,
+        0.667,
+        0.7071068,
+        0.85,
         2.0f32.powf(5.0 / 12.0),
         2.0f32.powf(6.0 / 12.0),
         2.0f32.powf(7.0 / 12.0),
@@ -6191,12 +6417,15 @@ pub fn refine_legato_retrigger(
                     }
                     let mut cand_g = *genome;
                     set_wt_rows(&mut cand_g, wt_v);
+                    if genome.wt_loop >= 0 && (genome.wt_loop as usize) < (cand_g.wt_len as usize) {
+                        cand_g.wt_loop = genome.wt_loop;
+                    }
                     cand_g.ad = (a_c << 4) | d_c;
                     cand_g.sr = (s_c << 4) | r_c;
                     cand_g.gatetimer = gt_c;
                     cand_g.firstwave = fw_c;
 
-                    let single_l = eval_single_genome(
+                    let single_l = eval_single_genome_ex(
                         &cand_g,
                         &sample_arr,
                         &ref_feat_arr,
@@ -6204,6 +6433,7 @@ pub fn refine_legato_retrigger(
                         1,
                         brightness,
                         &renderer,
+                        renderer.sr >= 44100,
                     );
 
                     let dry_3n = renderer.synthesize_channel_sequence_dry(
@@ -6215,13 +6445,14 @@ pub fn refine_legato_retrigger(
                         total_3n,
                     );
                     let n_fr_3n = (dry_3n.len() / renderer.samples_per_frame).max(6);
-                    let wav_3n = renderer.apply_filter_to_dry(
+                    let wav_3n = renderer.apply_filter_to_dry_ex(
                         &dry_3n,
                         n_fr_3n,
                         false,
                         filter,
                         cand_g.role_ch,
                         false,
+                        renderer.sr >= 44100,
                     );
                     let (c_dip, c_n2el, c_jump, c_hf, c_burst, c_dc, c_n2n1, c_n3n1) =
                         compute_2note_boundary_stats(&wav_3n, sr, dur_2n, Some(p2), Some(&dry_3n));
@@ -6280,7 +6511,7 @@ pub struct CrossSidVariantsResult {
     pub _pad_vol: [u8; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<CrossSidVariantsResult>() == 420);
+const _: () = assert!(std::mem::size_of::<CrossSidVariantsResult>() == 440);
 
 impl Default for CrossSidVariantsResult {
     fn default() -> Self {
@@ -7242,6 +7473,7 @@ fn build_cross_sid_candidate_library(
 }
 
 #[inline]
+#[allow(dead_code)]
 fn ref_has_secondary_attack_or_swell(ref_feats: &[AudioFeatures]) -> bool {
     for rf in ref_feats {
         if rf.rms.is_empty() {
@@ -7847,11 +8079,45 @@ fn polish_cross_sid_layer_capped(
     }
 
     // 4c. Signal-driven Layer Start Delay (delay_frames 1..=3) for Cross-SID Layer 2/3
-    if primary_g1_if_fixed.is_some() && ref_has_secondary_attack_or_swell(ref_feats) {
+    if primary_g1_if_fixed.is_some() {
+        let prev_l = best_l;
         let delay_cands: Vec<SidGenome> = (1u8..=3u8)
             .map(|d| with_silent_delay(&best_g, d))
             .collect();
         eval_g_cands(delay_cands, &best_f, best_detune, best_vol, &mut best_g, &mut best_l);
+        if best_l < prev_l {
+            // Re-polish ADSR & vol against delayed onset
+            let base_a = (best_g.ad >> 4) & 0x0F;
+            let base_d = best_g.ad & 0x0F;
+            let mut d_cands = Vec::with_capacity(6);
+            for dd in [-2i32, -1, 1, 2] {
+                let mut cg = best_g;
+                cg.ad = (base_a << 4) | (((base_d as i32) + dd).clamp(0, 15) as u8);
+                enforce_nohr_noise_invariant(&mut cg, ms);
+                clamp_cmd_setsr_invariant(&mut cg);
+                d_cands.push(cg);
+            }
+            eval_g_cands(d_cands, &best_f, best_detune, best_vol, &mut best_g, &mut best_l);
+            let (d_wavs, d_peaks) = render_layer_wavs(&best_g, &best_f, best_detune, samples, renderer, aa_decim);
+            let (vl, vv) = eval_rendered_layer_vols(
+                &d_wavs,
+                &d_peaks,
+                &[4u8, 6, 8, 10, 12, 14, 15],
+                fixed_sum_wavs,
+                fixed_peaks,
+                fixed_gain_sum,
+                primary_g1_if_fixed.unwrap(),
+                samples,
+                ref_feats,
+                &dyns,
+                brightness,
+                renderer.sr,
+            );
+            if vl < best_l {
+                best_l = vl;
+                best_vol = vv;
+            }
+        }
     }
 
     // 4d. 4-bit $D418 volume polish across 1..=15 (reusing single y_layer render!)
@@ -8726,6 +8992,23 @@ fn build_analytical_3band_seed(
             detune_cents: -6.0,
             vol: 6,
         },
+        // Variant B2b: Sub-Octave (-12 semitones) & Tierce (+28 semitones) for Organ/Bass/Piano sub-resonance
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome_synced(
+                0x19, 0xB8, base_g1.gatetimer, base_pt, 0x41, 0x00, multispeed, base_g1,
+            ),
+            filter: make_cross_filter(0x90, 0x38, 2),
+            detune_cents: -1200.0,
+            vol: 7,
+        },
+        CrossSidLayerSpec {
+            genome: make_clean_cross_genome_synced(
+                0x19, 0xA8, base_g1.gatetimer, base_pt, 0x11, 0x00, multispeed, base_g1,
+            ),
+            filter: make_cross_filter(0xA0, 0x70, 3),
+            detune_cents: 2800.0,
+            vol: 4,
+        },
         // Variant B2: Sustained low-volume breath noise
         CrossSidLayerSpec {
             genome: make_clean_cross_genome_synced(
@@ -8819,7 +9102,7 @@ fn propose_joint_layer_mutation<const K: usize>(
         match rng.random_range(0..5) {
             0 => {
                 let da = rng.random_range(-3..=3);
-                let na = (a + da).clamp(0, 11) as u8;
+                let na = (a + da).clamp(0, 15) as u8;
                 cand.genome.ad = (na << 4) | (d as u8);
             }
             1 => {
@@ -8856,7 +9139,7 @@ fn propose_joint_layer_mutation<const K: usize>(
         cand.filter.filt_voice_mask = 0x07;
         if cand.filter.filt_enabled == 0 {
             cand.filter.filt_enabled = 1;
-            let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xE0];
+            let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
             cand.filter.filt_mode = modes[rng.random_range(0..modes.len())];
             cand.filter.filt_cutoff = rng.random_range(0x10..=0xB8);
             cand.filter.filt_res = rng.random_range(1..=12);
@@ -8865,7 +9148,7 @@ fn propose_joint_layer_mutation<const K: usize>(
             if f_act < 8 {
                 cand.filter.filt_enabled = 0;
             } else if f_act < 24 {
-                let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xE0];
+                let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
                 cand.filter.filt_mode = modes[rng.random_range(0..modes.len())];
             } else if f_act < 56 {
                 let dc = rng.random_range(-24i32..=24);
@@ -8873,6 +9156,15 @@ fn propose_joint_layer_mutation<const K: usize>(
                     ((cand.filter.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
             } else if f_act < 72 {
                 cand.filter.filt_res = rng.random_range(0..=15);
+            } else if cand.filter.filt_lfo_speed == 0 && rng.random_bool(0.15) {
+                cand.filter.filt_lfo_ticks = rng.random_range(6..=16);
+                cand.filter.filt_lfo_speed = rng.random_range(2..=6);
+            } else if cand.filter.filt_stage2_delay == 0 && rng.random_bool(0.15) {
+                let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+                cand.filter.filt_stage2_delay = rng.random_range(1u8..=3u8);
+                cand.filter.filt_stage2_mode = modes[rng.random_range(0..modes.len())];
+                cand.filter.filt_stage2_cutoff = rng.random_range(0x28u8..=0xC0u8);
+                cand.filter.filt_stage2_res_mask = (rng.random_range(2u8..=10u8) << 4) | 0x07;
             } else if cand.filter.filt_env_ticks > 0 && rng.random_bool(0.20) {
                 cand.filter.filt_env_ticks = 0;
                 cand.filter.filt_env_start = 0;
@@ -8889,42 +9181,53 @@ fn propose_joint_layer_mutation<const K: usize>(
                     ((st_c as i32) + (ticks as i32) * (step as i32)).clamp(0x18, 0xE8) as u8;
             } else {
                 let starts = [0x90u8, 0xB0, 0xC8, 0xD8, 0xE8];
-                cand.filter.filt_env_start = starts[rng.random_range(0..starts.len())];
-                cand.filter.filt_env_ticks = rng.random_range(6..=24);
-                cand.filter.filt_env_step = rng.random_range(-13i8..=-3);
+                let st_c = starts[rng.random_range(0..starts.len())];
+                let ticks = rng.random_range(6..=24);
+                let step = rng.random_range(-13i8..=-3);
+                cand.filter.filt_env_start = st_c;
+                cand.filter.filt_env_ticks = ticks;
+                cand.filter.filt_env_step = step;
+                cand.filter.filt_cutoff =
+                    ((st_c as i32) + (ticks as i32) * (step as i32)).clamp(0x0C, 0xF4) as u8;
             }
         }
     } else if m_kind < 58 {
         if k == 0 {
             if cand.genome.wt_len == 1 {
-                let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+                let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
                 cand.genome.wt_wave[0] = waves[rng.random_range(0..waves.len())];
                 cand.genome.wt_note[0] = 0x00;
             } else {
                 let n = (cand.genome.wt_len as usize).min(16);
-                let tonal_rows: Vec<usize> = (0..n)
-                    .filter(|&i| {
-                        (0x10..0x80).contains(&cand.genome.wt_wave[i])
-                            && cand.genome.wt_note[i] == 0x00
-                    })
+                let wave_rows: Vec<usize> = (0..n)
+                    .filter(|&i| (0x10..0xF0).contains(&cand.genome.wt_wave[i]))
                     .collect();
-                if let Some(&idx) = tonal_rows.first() {
-                    let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61];
+                if !wave_rows.is_empty() {
+                    let idx = wave_rows[rng.random_range(0..wave_rows.len())];
+                    let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
                     cand.genome.wt_wave[idx] = waves[rng.random_range(0..waves.len())];
                 }
             }
         } else {
-            let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x81];
+            // Secondary Cross-SID layers allocate 1 voice on SID 2/3 (no dedicated Voice-3 modulator),
+            // so keep secondary waveforms RingMod/Sync-free to match final export invariants.
+            let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81];
             let w = waves[rng.random_range(0..waves.len())];
             let n_off = if w == 0x81 {
                 let n_opts = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68];
                 n_opts[rng.random_range(0..n_opts.len())]
             } else {
-                let n_opts = [0x00u8, 0x0C, 0x13, 0x18];
+                let n_opts = [0x00u8, 0x0C, 0x13, 0x18, 0x1C];
                 n_opts[rng.random_range(0..n_opts.len())]
             };
-            set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off)], -1);
-            strip_ringmod_sync_bits(&mut cand.genome);
+            if rng.random_bool(0.25) {
+                // Multi-row WT with 0xF6 decay knee on Layer 2/3
+                let s_low = rng.random_range(0u8..=6u8);
+                let r_k = cand.genome.sr & 0x0F;
+                set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off), (2, 0x80), (0xF6, (s_low << 4) | r_k)], -1);
+            } else {
+                set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off)], -1);
+            }
             if w == 0x81 {
                 clear_vibrato(&mut cand.genome);
             } else if cur_layers[0].genome.has_vib != 0
@@ -8937,8 +9240,13 @@ fn propose_joint_layer_mutation<const K: usize>(
         enforce_nohr_noise_invariant(&mut cand.genome, ms);
         clamp_cmd_setsr_invariant(&mut cand.genome);
     } else if m_kind < 70 {
-        let dp = rng.random_range(-160i32..=160);
-        cand.genome.pt_init = ((cand.genome.pt_init as i32) + dp).clamp(0x0180, 0x08C0) as u16;
+        if rng.random_bool(0.30) {
+            cand.genome.pt_att_ticks = rng.random_range(0u8..=10u8);
+            cand.genome.pt_att_delta = rng.random_range(-28i8..=28i8);
+        } else {
+            let dp = rng.random_range(-160i32..=160);
+            cand.genome.pt_init = ((cand.genome.pt_init as i32) + dp).clamp(0x0080, 0x08C0) as u16;
+        }
         if rng.random_bool(0.35) {
             let spds = [0u8, 2, 4, 6, 8, 12];
             let sp = spds[rng.random_range(0..spds.len())];
@@ -8949,12 +9257,14 @@ fn propose_joint_layer_mutation<const K: usize>(
         }
         sanitize_pulsetable(&mut cand.genome);
     } else if m_kind < 82 {
+        let base_semi = (cand.detune_cents / 100.0).round() * 100.0;
+        let micro = cand.detune_cents - base_semi;
         if rng.random_bool(0.5) {
             let grid = [-12.0f32, -8.0, -5.0, -3.0, 0.0, 3.0, 5.0, 8.0, 12.0];
-            cand.detune_cents = grid[rng.random_range(0..grid.len())];
+            cand.detune_cents = base_semi + grid[rng.random_range(0..grid.len())];
         } else {
             let dd = rng.random_range(-4.0f32..=4.0);
-            cand.detune_cents = (cand.detune_cents + dd).clamp(-12.0, 12.0);
+            cand.detune_cents = base_semi + (micro + dd).clamp(-12.0, 12.0);
         }
     } else if m_kind >= 94
         && k > 0
@@ -10618,6 +10928,362 @@ pub fn refine_cross_sid_variants_ex(
     res
 }
 
+/// Optimizes real independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
+/// with per-Voice `$D417` filter routing: on one SID chip, at most ONE shared filter is active
+/// and each independent voice (`g_k, detune_k, vol_k`) routes either through that shared filter
+/// or DRY (`FilterSpec::default()`).
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_melodic_same_chip_ex(
+    cross: &CrossSidVariantsResult,
+    base_1v_loss: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> CrossSidVariantsResult {
+    let mut out = CrossSidVariantsResult::default();
+    if samples.is_empty() || samples.len() != ref_feats.len() {
+        return out;
+    }
+    let ms = multispeed.max(1);
+    let aa_decim = renderer.sr >= 44100 && opts.enable_aa_decimation != 0;
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    let dry_f = FilterSpec::default();
+
+    // Pre-filter dry buffer per voice (per sample): `(dry_buf, n_frames, env_peak)`
+    let render_dry_voice = |g: &SidGenome, detune_cents: f32| -> Vec<(Vec<f32>, usize, f32)> {
+        samples
+            .iter()
+            .map(|s| {
+                let (dry, nf, _t0, ep) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+                    g,
+                    s.midi_pitch,
+                    s.gate_sec as f64,
+                    s.velocity_dyn as f64,
+                    1,
+                    false,
+                    detune_cents,
+                    aa_decim,
+                    None,
+                );
+                (dry, nf, ep)
+            })
+            .collect()
+    };
+
+    // True MOS 8580 / 6581 single-SID shared-filter mix (B2): filtered voices summed BEFORE
+    // the single nonlinear `FilterFp`, DRY voices bypass directly into the SID mixer, reusing
+    // cached pre-filter dry buffers per voice (A1).
+    let eval_k_dry_shared = |dry_cache: &[Vec<(Vec<f32>, usize, f32)>],
+                             layers: &[CrossSidLayerSpec],
+                             filt_mask: &[bool],
+                             shared_f: &FilterSpec|
+     -> f32 {
+        let k_len = layers.len().min(3);
+        let mut vmask = 0u8;
+        for i in 0..k_len {
+            if filt_mask[i] {
+                vmask |= 1u8 << i;
+            }
+        }
+        let sf_opt = if shared_f.filt_enabled != 0 && vmask != 0 {
+            Some(shared_f)
+        } else {
+            None
+        };
+        let mut cand_feats = Vec::with_capacity(samples.len());
+        for (si, s) in samples.iter().enumerate() {
+            let mut voice_refs: Vec<(&[f32], f32)> = Vec::with_capacity(k_len);
+            let mut max_nf = 1usize;
+            let mut peak = 0.0f32;
+            for i in 0..k_len {
+                let (ref buf, nf, ep) = dry_cache[i][si];
+                if nf > max_nf {
+                    max_nf = nf;
+                }
+                if ep > peak {
+                    peak = ep;
+                }
+                voice_refs.push((buf.as_slice(), layer_vol_to_gain(layers[i].vol.clamp(1, 15))));
+            }
+            let mixed = renderer.apply_shared_single_sid_filter_ex(
+                &voice_refs,
+                max_nf,
+                sf_opt,
+                vmask,
+                aa_decim,
+            );
+            if mixed.is_empty() {
+                return f32::INFINITY;
+            }
+            cand_feats.push(compute_audio_features(
+                &mixed,
+                renderer.sr,
+                s.midi_pitch,
+                Some(s.gate_sec as f64),
+                peak,
+            ));
+        }
+        compute_patch_loss(ref_feats, &cand_feats, &layers[0].genome, &dyns, brightness)
+    };
+
+    // Generic Single-SID Joint-SA preserving the $D417 shared-filter invariant (at most 1 shared filter)
+    // and caching pre-filter dry buffers per voice (only re-synthesizing the ONE mutated voice!).
+    let run_same_chip_sa = |mut layers: Vec<CrossSidLayerSpec>,
+                            filt_mask: Vec<bool>,
+                            shared_f: FilterSpec,
+                            mut best_l: f32,
+                            n_steps: usize,
+                            seed: u64|
+     -> (f32, Vec<CrossSidLayerSpec>) {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let mut cur_l = best_l;
+        let mut cur_layers = layers.clone();
+        let mut cur_mask = filt_mask;
+        let mut cur_sf = shared_f;
+        let mut cur_dry: Vec<Vec<(Vec<f32>, usize, f32)>> = cur_layers
+            .iter()
+            .map(|l| render_dry_voice(&l.genome, l.detune_cents))
+            .collect();
+        let k_len = layers.len();
+        let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+
+        for step in 0..n_steps {
+            let mut nxt_layers = cur_layers.clone();
+            let mut nxt_mask = cur_mask.clone();
+            let mut nxt_sf = cur_sf;
+            let pick = rng.random_range(0..k_len);
+            let act = rng.random_range(0..100);
+            if act < 20 {
+                // Mutate ADSR of voice `pick`
+                let g = &mut nxt_layers[pick].genome;
+                let a = ((g.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 15) as u8;
+                let d = ((g.ad & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let s = (((g.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let r = ((g.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                g.ad = (a << 4) | d;
+                g.sr = (s << 4) | r;
+                enforce_nohr_noise_invariant(g, ms);
+                clamp_cmd_setsr_invariant(g);
+            } else if act < 40 {
+                // Mutate shared SID filter (applied identically to all filtered voices!) or toggle $D417 voice bit
+                if rng.random_bool(0.25) {
+                    nxt_mask[pick] = !nxt_mask[pick];
+                } else if nxt_sf.filt_enabled == 0 {
+                    nxt_sf = FilterSpec {
+                        filt_enabled: 1,
+                        filt_mode: modes[rng.random_range(0..modes.len())],
+                        filt_cutoff: rng.random_range(0x18..=0xC8),
+                        filt_res: rng.random_range(1..=12),
+                        filt_voice_mask: 0x07,
+                        ..FilterSpec::default()
+                    };
+                    nxt_mask[pick] = true;
+                } else {
+                    match rng.random_range(0..4) {
+                        0 => nxt_sf.filt_mode = modes[rng.random_range(0..modes.len())],
+                        1 => nxt_sf.filt_res = ((nxt_sf.filt_res as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8,
+                        2 => {
+                            if nxt_sf.filt_env_ticks > 0 && rng.random_bool(0.30) {
+                                nxt_sf.filt_env_ticks = 0;
+                                nxt_sf.filt_env_step = 0;
+                            } else {
+                                nxt_sf.filt_stage2_delay = 0;
+                                nxt_sf.filt_env_start = rng.random_range(0x20..=0xD8);
+                                nxt_sf.filt_env_ticks = rng.random_range(6..=20);
+                                let st = rng.random_range(-12i8..=10i8);
+                                nxt_sf.filt_env_step = if st == 0 { -6 } else { st };
+                            }
+                        }
+                        _ => nxt_sf.filt_cutoff = ((nxt_sf.filt_cutoff as i32) + rng.random_range(-18..=18)).clamp(0x0C, 0xF4) as u8,
+                    }
+                    crate::shared_opt::sanitize_filter_spec(&mut nxt_sf);
+                }
+            } else if act < 60 && pick > 0 {
+                // Mutate secondary voice waveform / harmonic interval (0, +12, +19, +24, +28)
+                let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81];
+                let w = waves[rng.random_range(0..waves.len())];
+                let n_off = if w == 0x81 {
+                    [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68][rng.random_range(0..4)]
+                } else {
+                    [0x00u8, 0x0C, 0x13, 0x18, 0x1C][rng.random_range(0..5)]
+                };
+                set_wt_rows_with_loop(&mut nxt_layers[pick].genome, &[(w, n_off)], -1);
+                strip_ringmod_sync_bits(&mut nxt_layers[pick].genome);
+                sanitize_pulsetable(&mut nxt_layers[pick].genome);
+                enforce_nohr_noise_invariant(&mut nxt_layers[pick].genome, ms);
+            } else if act < 75 && genome_uses_pulse(&nxt_layers[pick].genome) {
+                let g = &mut nxt_layers[pick].genome;
+                g.pt_init = ((g.pt_init as i32) + rng.random_range(-160..=160)).clamp(0x0080, 0x08C0) as u16;
+                sanitize_pulsetable(g);
+            } else if act < 88 && pick > 0 {
+                let base_semi = (nxt_layers[pick].detune_cents / 100.0).round() * 100.0;
+                let micro = nxt_layers[pick].detune_cents - base_semi;
+                nxt_layers[pick].detune_cents = base_semi + (micro + rng.random_range(-4.0f32..=4.0)).clamp(-12.0, 12.0);
+            } else {
+                nxt_layers[pick].vol = ((nxt_layers[pick].vol as i32) + rng.random_range(-3..=3)).clamp(1, 15) as u8;
+            }
+
+            // Enforce $D417 single-SID shared filter invariant on every voice
+            for i in 0..k_len {
+                nxt_layers[i].filter = if nxt_mask[i] && nxt_sf.filt_enabled != 0 { nxt_sf } else { dry_f };
+                if i > 0 {
+                    strip_ringmod_sync_bits(&mut nxt_layers[i].genome);
+                } else {
+                    nxt_layers[i].detune_cents = 0.0;
+                }
+            }
+
+            let dry_changed = nxt_layers[pick].genome != cur_layers[pick].genome
+                || (nxt_layers[pick].detune_cents - cur_layers[pick].detune_cents).abs() > 1e-4;
+            let filt_changed = nxt_sf != cur_sf || nxt_mask != cur_mask || nxt_layers[pick].vol != cur_layers[pick].vol;
+            if !dry_changed && !filt_changed {
+                continue;
+            }
+
+            let saved_dry = if dry_changed {
+                let new_d = render_dry_voice(&nxt_layers[pick].genome, nxt_layers[pick].detune_cents);
+                Some(std::mem::replace(&mut cur_dry[pick], new_d))
+            } else {
+                None
+            };
+
+            let lv = eval_k_dry_shared(&cur_dry, &nxt_layers, &nxt_mask, &nxt_sf);
+            let temp = (0.06 * (1.0 - (step as f32) / (n_steps as f32))).max(0.008);
+            let delta = lv - cur_l;
+            if delta < -1e-4 || (delta > 0.0 && rng.random::<f32>() < (-delta / temp).exp()) {
+                cur_l = lv;
+                cur_layers = nxt_layers;
+                cur_mask = nxt_mask;
+                cur_sf = nxt_sf;
+                if lv < best_l {
+                    best_l = lv;
+                    layers = cur_layers.clone();
+                }
+            } else if let Some(old_d) = saved_dry {
+                cur_dry[pick] = old_d;
+            }
+        }
+        (best_l, layers)
+    };
+
+    // --- 1. Independent SameChip2v ---
+    let mut best_2v_loss = base_1v_loss;
+    if cross.has_cross_2v != 0 {
+        let base_l0 = CrossSidLayerSpec {
+            genome: cross.cross_2v_genomes[0],
+            filter: cross.cross_2v_filters[0],
+            detune_cents: 0.0,
+            vol: cross.cross_2v_layer_vol[0].clamp(1, 15),
+        };
+        let base_l1 = CrossSidLayerSpec {
+            genome: cross.cross_2v_genomes[1],
+            filter: cross.cross_2v_filters[1],
+            detune_cents: cross.cross_2v_detune_cents[1],
+            vol: cross.cross_2v_layer_vol[1].clamp(1, 15),
+        };
+        let dry2 = vec![
+            render_dry_voice(&base_l0.genome, 0.0),
+            render_dry_voice(&base_l1.genome, base_l1.detune_cents),
+        ];
+        let mut routings: Vec<(Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec)> = Vec::new();
+        if base_l0.filter.filt_enabled != 0 {
+            let mut l1_d = base_l1;
+            l1_d.filter = dry_f;
+            routings.push((vec![base_l0, l1_d], vec![true, false], base_l0.filter));
+            let mut l1_s = base_l1;
+            l1_s.filter = base_l0.filter;
+            routings.push((vec![base_l0, l1_s], vec![true, true], base_l0.filter));
+        }
+        if base_l1.filter.filt_enabled != 0 {
+            let mut l0_d = base_l0;
+            l0_d.filter = dry_f;
+            routings.push((vec![l0_d, base_l1], vec![false, true], base_l1.filter));
+        }
+        if routings.is_empty() {
+            let mut l0_d = base_l0; l0_d.filter = dry_f;
+            let mut l1_d = base_l1; l1_d.filter = dry_f;
+            routings.push((vec![l0_d, l1_d], vec![false, false], dry_f));
+        }
+
+        let mut best_init: Option<(f32, Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec)> = None;
+        for (rl, rm, sf) in routings {
+            let lv = eval_k_dry_shared(&dry2, &rl, &rm, &sf);
+            if best_init.as_ref().map_or(true, |b| lv < b.0) {
+                best_init = Some((lv, rl, rm, sf));
+            }
+        }
+        if let Some((init_l, init_layers, init_mask, init_sf)) = best_init {
+            let (fin_l, fin_layers) = run_same_chip_sa(init_layers, init_mask, init_sf, init_l, 36, 0x5C20_0001 ^ (base_l0.genome.ad as u64));
+            if fin_l <= base_1v_loss - 0.015 {
+                out.has_cross_2v = 1;
+                out.cross_2v_loss = fin_l;
+                out.cross_2v_genomes = [fin_layers[0].genome, fin_layers[1].genome];
+                out.cross_2v_filters = [fin_layers[0].filter, fin_layers[1].filter];
+                out.cross_2v_detune_cents = [fin_layers[0].detune_cents, fin_layers[1].detune_cents];
+                out.cross_2v_layer_vol = [fin_layers[0].vol, fin_layers[1].vol];
+                best_2v_loss = fin_l;
+            }
+        }
+    }
+
+    // --- 2. Independent SameChip3v ---
+    if cross.has_cross_3v != 0 {
+        let base3: [CrossSidLayerSpec; 3] = [
+            CrossSidLayerSpec { genome: cross.cross_3v_genomes[0], filter: cross.cross_3v_filters[0], detune_cents: 0.0, vol: cross.cross_3v_layer_vol[0].clamp(1, 15) },
+            CrossSidLayerSpec { genome: cross.cross_3v_genomes[1], filter: cross.cross_3v_filters[1], detune_cents: cross.cross_3v_detune_cents[1], vol: cross.cross_3v_layer_vol[1].clamp(1, 15) },
+            CrossSidLayerSpec { genome: cross.cross_3v_genomes[2], filter: cross.cross_3v_filters[2], detune_cents: cross.cross_3v_detune_cents[2], vol: cross.cross_3v_layer_vol[2].clamp(1, 15) },
+        ];
+        let dry3 = vec![
+            render_dry_voice(&base3[0].genome, 0.0),
+            render_dry_voice(&base3[1].genome, base3[1].detune_cents),
+            render_dry_voice(&base3[2].genome, base3[2].detune_cents),
+        ];
+        let mut shared_cands: Vec<FilterSpec> = Vec::new();
+        for l in &base3 {
+            if l.filter.filt_enabled != 0 && !shared_cands.contains(&l.filter) {
+                shared_cands.push(l.filter);
+            }
+        }
+        if shared_cands.is_empty() {
+            shared_cands.push(dry_f);
+        }
+        let mut best_init3: Option<(f32, Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec)> = None;
+        for sf in shared_cands {
+            let masks: [[bool; 3]; 3] = [
+                [base3[0].filter == sf && sf.filt_enabled != 0, base3[1].filter == sf && sf.filt_enabled != 0, base3[2].filter == sf && sf.filt_enabled != 0],
+                [sf.filt_enabled != 0, sf.filt_enabled != 0, sf.filt_enabled != 0],
+                [sf.filt_enabled != 0, false, false],
+            ];
+            for m in masks {
+                let mut rl = base3.to_vec();
+                for i in 0..3 {
+                    rl[i].filter = if m[i] { sf } else { dry_f };
+                }
+                let lv = eval_k_dry_shared(&dry3, &rl, &m, &sf);
+                if best_init3.as_ref().map_or(true, |b| lv < b.0) {
+                    best_init3 = Some((lv, rl, m.to_vec(), sf));
+                }
+            }
+        }
+        if let Some((init_l, init_layers, init_mask, init_sf)) = best_init3 {
+            let (fin_l, fin_layers) = run_same_chip_sa(init_layers, init_mask, init_sf, init_l, 36, 0x5C30_0002 ^ (base3[0].genome.ad as u64));
+            if fin_l <= best_2v_loss.min(base_1v_loss) - 0.015 {
+                out.has_cross_3v = 1;
+                out.cross_3v_loss = fin_l;
+                out.cross_3v_genomes = [fin_layers[0].genome, fin_layers[1].genome, fin_layers[2].genome];
+                out.cross_3v_filters = [fin_layers[0].filter, fin_layers[1].filter, fin_layers[2].filter];
+                out.cross_3v_detune_cents = [fin_layers[0].detune_cents, fin_layers[1].detune_cents, fin_layers[2].detune_cents];
+                out.cross_3v_layer_vol = [fin_layers[0].vol, fin_layers[1].vol, fin_layers[2].vol];
+            }
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10636,8 +11302,8 @@ mod tests {
     #[test]
     fn test_cross_sid_variants_layout_and_invariants() {
         assert_eq!(std::mem::size_of::<SidGenome>(), 64);
-        assert_eq!(std::mem::size_of::<FilterSpec>(), 12);
-        assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 420);
+        assert_eq!(std::mem::size_of::<FilterSpec>(), 15);
+        assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 440);
 
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
@@ -10854,7 +11520,7 @@ mod tests {
     #[test]
     fn test_preferred_filter_grid_140_cuda_batch_and_modes() {
         let grid = build_preferred_filter_grid();
-        assert_eq!(grid.len(), 142, "Expected 142-point preferred filter grid");
+        assert_eq!(grid.len(), 171, "Expected 171-point preferred filter grid");
         assert!(grid.iter().any(|f| f.filt_mode == 0xB0), "Must include LP+BP (0xB0)");
         assert!(grid.iter().any(|f| f.filt_mode == 0xE0), "Must include HP+BP (0xE0)");
         assert!(grid.iter().any(|f| f.filt_env_step > 0), "Must include opening filter sweeps");
