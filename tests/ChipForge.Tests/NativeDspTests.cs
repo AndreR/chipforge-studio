@@ -189,10 +189,10 @@ public class NativeDspTests
     [Fact]
     public unsafe void SearchOptions_LayoutAndEffortPresets_MatchPhase3Spec()
     {
-        Assert.Equal(24, sizeof(NativeSearchOptions));
+        Assert.Equal(28, sizeof(NativeSearchOptions));
 
         var fast = SearchOptionsPresets.Fast();
-        Assert.Equal((uint)24, fast.Options.StructSize);
+        Assert.Equal((uint)28, fast.Options.StructSize);
         Assert.Equal((uint)22050, fast.SampleRateHint);
         Assert.Equal((byte)0, fast.Options.EnableOnsetAlign);
         Assert.Equal((byte)0, fast.Options.EnableAnalyticalSeeds);
@@ -202,7 +202,7 @@ public class NativeDspTests
         Assert.Equal((byte)0, fast.Options.MaxInnerThreads);
 
         var normal = SearchOptionsPresets.Normal();
-        Assert.Equal((uint)24, normal.Options.StructSize);
+        Assert.Equal((uint)28, normal.Options.StructSize);
         Assert.Equal((uint)22050, normal.SampleRateHint);
         Assert.Equal((byte)1, normal.Options.EnableOnsetAlign);
         Assert.Equal((byte)1, normal.Options.EnableAnalyticalSeeds);
@@ -214,7 +214,7 @@ public class NativeDspTests
         foreach (var eff in new[] { AutotuneEffort.Thorough, AutotuneEffort.Exhaustive })
         {
             var cfg = SearchOptionsPresets.Get(eff);
-            Assert.Equal((uint)24, cfg.Options.StructSize);
+            Assert.Equal((uint)28, cfg.Options.StructSize);
             Assert.Equal((uint)48000, cfg.SampleRateHint);
             Assert.Equal((byte)1, cfg.Options.EnableOnsetAlign);
             Assert.Equal((byte)1, cfg.Options.EnableAnalyticalSeeds);

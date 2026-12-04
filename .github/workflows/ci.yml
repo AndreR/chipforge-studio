@@ -33,4 +33,8 @@ jobs:
         run: dotnet build ChipForge.sln --configuration Release
 
       - name: Run .NET xUnit Tests
-        run: dotnet test --project tests/ChipForge.Tests/ChipForge.Tests.csproj --configuration Release --no-build
+        run: dotnet run --project tests/ChipForge.Tests/ChipForge.Tests.csproj --configuration Release --no-build
+
+      - name: Run GUI Tests (Windows)
+        if: matrix.os == 'windows-latest'
+        run: dotnet run --project tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj --configuration Release --no-build
