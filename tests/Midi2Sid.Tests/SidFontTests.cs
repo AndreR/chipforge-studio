@@ -1721,6 +1721,182 @@ public sealed class SidFontTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Reevaluate_UpdatesTierLossesAndCoverage_WithoutIncrementingTotalRestarts()
+    {
+        var service = new SidFontBuilderService();
+        string sf2Path = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
+        if (!File.Exists(sf2Path))
+            return;
+
+        // 1. Missing output archive -> FileNotFoundException
+        string missingArchive = Path.Combine(_tempDir, "does_not_exist.sidfont");
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            service.RunAsync(
+                new SidFontBuildOptions
+                {
+                    Sf2Path = sf2Path,
+                    OutputPath = missingArchive,
+                    Reevaluate = true,
+                },
+                TestContext.Current.CancellationToken));
+
+        // 2. Build archive with stale high losses across melodic (Dry1v + SameChip2v + alias) and drum cells
+        var gPiano = MakeSampleGenome(ad: 0x19, sr: 0x94, ptInit: 0x0500, wtWave0: 0x11, wtNote0: 0x00, wtWave1: 0x10, wtNote1: 0x00);
+        var gPiano2v = MakeSampleGenome(ad: 0x29, sr: 0xA4, ptInit: 0x0500, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x40, wtNote1: 0x00);
+        var gDrum = MakeSampleGenome(ad: 0x06, sr: 0x42, ptInit: 0x0400, wtWave0: 0x81, wtNote0: 0xD0, wtWave1: 0x11, wtNote1: 0x00);
+        var fEmpty = new NativeFilterSpec();
+
+        string archivePath = Path.Combine(_tempDir, "reeval_unit.sidfont");
+        var staleFont = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "reeval_unit_8580",
+                Name = "Reeval Unit Test",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+                Engine = new SidFontEngineInfo { DspVersion = 1, LossVersion = "v8.2", Effort = "exhaustive", SampleRate = 22050, AaDecimation = true },
+            },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Acoustic Grand Piano",
+                        Category = SidFontCategories.ForGmProgram(0),
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                TotalRestarts = 7,
+                                Effort = "exhaustive",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        NeedsFilter = false,
+                                        Loss = 99.0f,
+                                        Layers = [SidFontLayer.FromNative(in gPiano, in fEmpty, "8580")],
+                                    },
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.SameChip2v,
+                                        Voices = 2,
+                                        Chips = ["8580"],
+                                        NeedsFilter = false,
+                                        Loss = 95.0f,
+                                        Layers = [SidFontLayer.FromNative(in gPiano2v, in fEmpty, "8580")],
+                                    },
+                                ],
+                            },
+                        ],
+                        Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["mid/long/soft/retrigger"] = new SidFontCellAlias
+                            {
+                                Target = "mid/long/mid/retrigger",
+                                Reason = "velocity_invariant",
+                                EvalLoss = 92.0f,
+                                DeltaLoss = 0.0f,
+                                TotalRestarts = 2,
+                            },
+                        },
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "perc:36",
+                        Name = "Bass Drum 1",
+                        Category = SidFontCategories.Drums,
+                        GmPercNote = 36,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                TotalRestarts = 5,
+                                Effort = "thorough",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        NeedsFilter = false,
+                                        Loss = 88.0f,
+                                        Layers = [SidFontLayer.FromNative(in gDrum, in fEmpty, "8580")],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+        SidFontArchive.Save(archivePath, staleFont);
+
+        IReadOnlyList<SidFontClusterSlot>? plannedSlots = null;
+        var instrumentEvents = new List<string>();
+        service.OnPlanReady += slots => plannedSlots = slots;
+        service.OnInstrumentCompleted += (eid, _, _, _, _) => instrumentEvents.Add(eid);
+
+        SidFontBuildSummary summary = await service.RunAsync(
+            new SidFontBuildOptions
+            {
+                Sf2Path = sf2Path,
+                OutputPath = archivePath,
+                Reevaluate = true,
+                Workers = 2,
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.False(summary.Cancelled);
+        Assert.Equal(2, summary.ComputedCells);
+        Assert.NotNull(plannedSlots);
+        Assert.Equal(2, plannedSlots!.Count);
+        Assert.Contains("gm:000", instrumentEvents);
+        Assert.Contains("perc:36", instrumentEvents);
+
+        SidFontFile updated = SidFontArchive.Load(archivePath);
+        Assert.Equal("reeval_unit_8580", updated.Manifest.Id);
+        Assert.Equal(SidFontBuilderService.CurrentLossVersion, updated.Manifest.Engine?.LossVersion);
+        Assert.Equal("exhaustive", updated.Manifest.Engine?.Effort);
+        Assert.NotNull(updated.Manifest.Coverage);
+        Assert.True(updated.Manifest.Coverage!.MedianLoss1v < 50.0f, $"Expected re-scored MedianLoss1v < 50, got {updated.Manifest.Coverage.MedianLoss1v}");
+        Assert.True(updated.Manifest.Coverage.MedianLossBest < 50.0f, $"Expected re-scored MedianLossBest < 50, got {updated.Manifest.Coverage.MedianLossBest}");
+
+        SidFontEntry piano = updated.Bank.Entries.Single(e => e.Id == "gm:000");
+        SidFontCell pianoCell = piano.Cells[0];
+        Assert.Equal(7, pianoCell.TotalRestarts);
+        Assert.Equal("exhaustive", pianoCell.Effort);
+        Assert.All(pianoCell.Tiers, t => Assert.True(t.Loss < 50.0f && t.LoudnessDb.HasValue, $"Tier {t.Kind} was not re-scored cleanly: loss={t.Loss}"));
+
+        SidFontCellAlias alias = piano.Aliases!["mid/long/soft/retrigger"];
+        Assert.Equal(2, alias.TotalRestarts);
+        Assert.True(alias.EvalLoss.HasValue && alias.EvalLoss.Value < 50.0f, $"Alias was not re-scored: eval={alias.EvalLoss}");
+        Assert.NotNull(alias.DeltaLoss);
+
+        SidFontEntry drum = updated.Bank.Entries.Single(e => e.Id == "perc:36");
+        SidFontCell drumCell = drum.Cells[0];
+        Assert.Equal(5, drumCell.TotalRestarts);
+        Assert.Equal("thorough", drumCell.Effort);
+        Assert.True(drumCell.Tiers[0].Loss < 50.0f && drumCell.Tiers[0].LoudnessDb.HasValue);
+    }
+
     private static void WriteMinimalPianoMidi(string path)
     {
         // Standard SMF Format 0, 1 track, division 480, 120 BPM, Program 0 + 4 quarter notes (C4, E4, G4, C5)

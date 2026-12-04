@@ -18,7 +18,7 @@ public static class SidFontBuildCommand
     {
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "resume", "cross-sid", "compact", "improve", "legato"
+            "resume", "cross-sid", "compact", "improve", "legato", "reevaluate"
         });
 
         string? outPath = ap.GetString("out");
@@ -58,11 +58,32 @@ public static class SidFontBuildCommand
         if (intraMode is not ("auto" or "0" or "1"))
             throw new ArgumentException($"Invalid --intra-threads '{intraMode}'. Expected auto|0|1.");
 
-        int[] programs = ParsePrograms(ap.GetString("programs", "all")!);
-        int[] drumNotes = ParseDrums(ap.GetString("drums", "all")!);
-        string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, AllowedRegisters, "regs");
-        string[] durs = SidFontDurationSpecs.Parse(ap.GetString("durs", "short,long")!);
-        string[] vels = ParseEnumList(ap.GetString("velocities", "mid")!, AllowedVelocities, "velocities");
+        bool reevaluate = ap.HasFlag("reevaluate");
+        string? progsArg = ap.GetString("programs");
+        string? drumsArg = ap.GetString("drums");
+        string? regsArg = ap.GetString("regs");
+        string? dursArg = ap.GetString("durs");
+        string? velsArg = ap.GetString("velocities");
+
+        int[]? programs = reevaluate
+            ? (progsArg is not null ? ParsePrograms(progsArg) : null)
+            : ParsePrograms(progsArg ?? "all");
+        int[]? drumNotes = reevaluate
+            ? (drumsArg is not null ? ParseDrums(drumsArg) : null)
+            : ParseDrums(drumsArg ?? "all");
+
+        bool includeMelodic = programs is not null ? programs.Length > 0 : (!reevaluate || drumsArg is null);
+        bool includeDrums = drumNotes is not null ? drumNotes.Length > 0 : (reevaluate && progsArg is null);
+
+        string[]? regs = (!reevaluate || regsArg is not null)
+            ? ParseEnumList(regsArg ?? "low,mid,high", AllowedRegisters, "regs")
+            : null;
+        string[]? durs = (!reevaluate || dursArg is not null)
+            ? SidFontDurationSpecs.Parse(dursArg ?? "short,long")
+            : null;
+        string[]? vels = (!reevaluate || velsArg is not null)
+            ? ParseEnumList(velsArg ?? "mid", AllowedVelocities, "velocities")
+            : null;
 
         string? explicitCoverage = ap.GetString("coverage");
         string seedModeArg = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
@@ -75,7 +96,7 @@ public static class SidFontBuildCommand
             ? (float)Math.Max(0.0, ap.GetDouble("improve-above", 0.0))
             : 0f;
         int maxRestarts = Math.Max(0, ap.GetInt("max-restarts", 0));
-        bool resume = ap.HasFlag("resume") || improve;
+        bool resume = ap.HasFlag("resume") || improve || reevaluate;
 
         var options = new SidFontBuildOptions
         {
@@ -84,13 +105,14 @@ public static class SidFontBuildCommand
             Chip = modelNorm,
             Multispeed = multispeed,
             Programs = programs,
-            IncludeMelodic = programs.Length > 0,
+            IncludeMelodic = includeMelodic,
             Drums = drumNotes,
-            IncludeDrums = drumNotes.Length > 0,
-            Registers = regs,
-            Durations = durs,
-            Velocities = vels,
+            IncludeDrums = includeDrums,
+            Registers = regs ?? SidFontBuildOptions.DefaultRegisters,
+            Durations = durs ?? SidFontBuildOptions.DefaultDurations,
+            Velocities = vels ?? SidFontBuildOptions.DefaultVelocities,
             Legato = ap.HasFlag("legato"),
+            Reevaluate = reevaluate,
             Effort = effort,
             IterationsOverride = itersOverride,
             SampleRateOverride = sampleRateOverride,
