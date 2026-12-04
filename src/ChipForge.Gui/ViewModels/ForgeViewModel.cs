@@ -267,6 +267,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public bool CanStart => !IsRunning;
     public bool CanEditMelodicDims => CanStart && IncludeMelodic;
+    public bool ShowOptimizationOptions => !IsReevaluateMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
     public string ProgramFilterPlaceholder => IncludeMelodic
         ? "GM 0–127 (z. B. 0-15,40)"
@@ -295,6 +296,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (value) IsImproveMode = false;
         OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowOptimizationOptions));
         UpdateFilterPreview();
     }
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();

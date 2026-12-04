@@ -139,21 +139,21 @@
             <TextBlock Classes="section" Text="QUALITÄT &amp; HARDWARE" />
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6">
-              <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
+              <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
                 <TextBlock Classes="muted" FontSize="10" Text="Effort" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2"
+              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
                           ToolTip.Tip="Anzahl neuer Optimierungs-Restarts pro Zelle in diesem Lauf (bis 64 für gezielte Einzelläufe).">
                 <TextBlock Classes="muted" FontSize="10" Text="Restarts / Lauf" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding RestartChoices}" SelectedItem="{Binding Restarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
-              <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2">
+              <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
                 <TextBlock Classes="muted" FontSize="10" Text="SID-Chip" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
+              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
                 <TextBlock Classes="muted" FontSize="10" Text="Multispeed" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
@@ -162,13 +162,13 @@
                 <TextBlock Classes="muted" FontSize="10" Text="Worker" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2"
+              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
                           ToolTip.Tip="Optionale Zielschwelle für Early-Stop pro Zelle (0 = aus, alle Restarts laufen durch).">
                 <TextBlock Classes="muted" FontSize="10" Text="Ziel-Loss (0 = aus)" />
                 <TextBox Classes="dense mono" Text="{Binding TargetLossText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
-              <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding ShowOptimizationOptions}">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
