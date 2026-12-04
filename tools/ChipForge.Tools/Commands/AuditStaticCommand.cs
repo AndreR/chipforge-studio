@@ -13,7 +13,7 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class AuditStaticCommand
 {
-    public const string DefaultSf2 = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
+    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
 
     public static unsafe int Run(string[] args)
     {
@@ -770,8 +770,8 @@ public static class AuditStaticCommand
                     NumSids = 1,
                 }, _ => { });
 
-                var sng = ChipForge.Tools.Common.SngReader.Read(res.SngPath);
-                var counts = ChipForge.Tools.Common.SngReader.CountInstrumentUses(sng);
+                var sng = ChipForge.Core.SngReader.ReadFile(res.SngPath);
+                var counts = CountInstrumentUses(sng);
 
                 var fileBaseIds = new HashSet<int>();
                 bool fileHasChord = false;
@@ -885,6 +885,31 @@ public static class AuditStaticCommand
         Csv.Write(path, headers, rows);
     }
 
+    private static Dictionary<int, int> CountInstrumentUses(ParsedSngSong sng)
+    {
+        var counts = new Dictionary<int, int>();
+        foreach (var chRows in sng.ExpandedRows)
+        {
+            int curInst = 0;
+            foreach (var row in chRows)
+            {
+                if (row.Inst > 0)
+                    curInst = row.Inst;
+
+                if (row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    int effInst = row.Inst > 0 ? row.Inst : (curInst > 0 ? curInst : 1);
+                    counts[effInst] = counts.GetValueOrDefault(effInst) + 1;
+                }
+                else if (row.Inst > 0)
+                {
+                    counts[row.Inst] = counts.GetValueOrDefault(row.Inst) + 1;
+                }
+            }
+        }
+        return counts;
+    }
+
     private static void WriteAuditReportMd(
         string path,
         string sf2Path,
@@ -910,7 +935,7 @@ public static class AuditStaticCommand
         List<(int Id, string Name, float Rms, float Peak)> spotChecks)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# Kontor 1364 / Midi2Sid – Audit-Bericht der 71 statischen Basisinstrumente");
+        sb.AppendLine("# ChipForge – Audit-Bericht der 71 statischen Basisinstrumente");
         sb.AppendLine();
         sb.AppendLine("## Lauf-Metadaten & Plausibilitätsprüfungen");
         sb.AppendLine();

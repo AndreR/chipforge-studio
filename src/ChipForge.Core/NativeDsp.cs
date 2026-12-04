@@ -231,7 +231,7 @@ public static unsafe partial class NativeDsp
 
     static NativeDsp()
     {
-        string? overridePath = Environment.GetEnvironmentVariable("MIDI2SID_DSP_PATH");
+        string? overridePath = Environment.GetEnvironmentVariable("CHIPFORGE_DSP_PATH");
         if (!string.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
         {
             ActiveSimdProfile = $"Override({Path.GetFileName(overridePath)})";
@@ -786,6 +786,70 @@ public static unsafe partial class NativeDsp
         catch (BadImageFormatException)
         {
             return false;
+        }
+    }
+
+    /// <summary>Pins a list of managed float[] waveforms for native FFI calls and frees all handles on Dispose.</summary>
+    internal sealed class PinnedWaveBatch : IDisposable
+    {
+        private readonly GCHandle[] _handles;
+        public float*[] Ptrs { get; }
+        public nuint[] Lens { get; }
+        public int Count => _handles.Length;
+
+        public PinnedWaveBatch(IReadOnlyList<float[]> wavs)
+        {
+            int n = wavs.Count;
+            _handles = new GCHandle[n];
+            Ptrs = new float*[n];
+            Lens = new nuint[n];
+            try
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    _handles[i] = GCHandle.Alloc(wavs[i], GCHandleType.Pinned);
+                    Ptrs[i] = (float*)_handles[i].AddrOfPinnedObject();
+                    Lens[i] = (nuint)wavs[i].Length;
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _handles.Length; i++)
+            {
+                if (_handles[i].IsAllocated)
+                    _handles[i].Free();
+            }
+        }
+    }
+
+    public static float EvalGenomeLoss(
+        IReadOnlyList<float[]> refWavs,
+        NativeNoteSample[] samples,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        int voicesMode = 1,
+        float brightness = 0f)
+    {
+        using var batch = new PinnedWaveBatch(refWavs);
+        fixed (float** ppWavs = batch.Ptrs)
+        fixed (nuint* pLens = batch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
+        {
+            return chipforge_eval_loss(
+                ppWavs, pLens, pSamples, (nuint)batch.Count,
+                in genome, in filter, sampleRate,
+                is6581 ? (byte)1 : (byte)0, multispeed,
+                voicesMode, brightness);
         }
     }
 }

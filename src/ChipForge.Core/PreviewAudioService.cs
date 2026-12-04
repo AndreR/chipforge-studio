@@ -52,6 +52,7 @@ public static unsafe class PreviewAudioService
     public static PreviewTimelineMeta? LastTimelineMeta { get; private set; }
     public static PreviewTrackerSnapshot? LastTrackerSnapshot { get; private set; }
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
+    private static readonly Lock _stateLock = new();
     private static SongTables? _lastTables;
     private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
     private static readonly Dictionary<int, NativeSidGenome> _customGenomes = [];
@@ -752,7 +753,10 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static void ClearPreviewTimeline() => LastPreviewTimeline = [];
+    public static void ClearPreviewTimeline()
+    {
+        lock (_stateLock) LastPreviewTimeline = [];
+    }
 
     /// <summary>Loads an interleaved stereo float PCM buffer into the native audio player and starts playback (feeding scopes &amp; spectrum).</summary>
     public static unsafe void LoadStereoPcmAndPlay(float[] interleavedStereo, uint sampleRate, int viceStereoMode = 1)
@@ -762,7 +766,7 @@ public static unsafe class PreviewAudioService
             Stop();
             return;
         }
-        LastPreviewTimeline = [];
+        lock (_stateLock) LastPreviewTimeline = [];
         SetViceStereoMode((byte)Math.Clamp(viceStereoMode, 0, 2));
         nuint frames = (nuint)(interleavedStereo.Length / 2);
         fixed (float* pPcm = interleavedStereo)
@@ -802,6 +806,8 @@ public static unsafe class PreviewAudioService
 
     public static void GetScopeAndSpectrum(float[] scopeBuf, float[] spectrumBins)
     {
+        if (scopeBuf is null || scopeBuf.Length == 0 || spectrumBins is null || spectrumBins.Length == 0)
+            return;
         fixed (float* pScope = scopeBuf)
         fixed (float* pBins = spectrumBins)
         {
@@ -813,6 +819,8 @@ public static unsafe class PreviewAudioService
 
     public static void GetScopeAndSpectrumAt(ulong framePos, float[] scopeBuf, float[] spectrumBins)
     {
+        if (scopeBuf is null || scopeBuf.Length == 0 || spectrumBins is null || spectrumBins.Length == 0)
+            return;
         fixed (float* pScope = scopeBuf)
         fixed (float* pBins = spectrumBins)
         {
@@ -825,9 +833,16 @@ public static unsafe class PreviewAudioService
 
     public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1, float gateSec = 0.0f)
     {
-        var tables = _lastTables ?? new SongTables();
-        var genome = BuildGenomeFromInstrument(ins, tables, 12);
-        var hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+        SongTables tables;
+        NativeSidGenome genome;
+        bool hasFilt;
+        NativeFilterSpec custFilt;
+        lock (_stateLock)
+        {
+            tables = _lastTables ?? new SongTables();
+            genome = BuildGenomeFromInstrument(ins, tables, 12);
+            hasFilt = _customFilters.TryGetValue(ins.Id, out custFilt) && custFilt.FiltEnabled != 0;
+        }
         var note = new NativeSidPreviewNote
         {
             StartSec = 0.0f,
@@ -849,73 +864,93 @@ public static unsafe class PreviewAudioService
 
     public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
     {
-        if (LastSidInstruments.Count > 0 && _lastTables is not null)
-            return;
-        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), is6581 ? "6581" : "8580", multispeed);
-        LastSidInstruments = built.Instruments;
-        _lastTables = built.Tables;
+        lock (_stateLock)
+        {
+            if (LastSidInstruments.Count > 0 && _lastTables is not null)
+                return;
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), is6581 ? "6581" : "8580", multispeed);
+            LastSidInstruments = built.Instruments;
+            _lastTables = built.Tables;
+        }
     }
 
     public static void SetInstrumentWavetableSteps(InstrumentDef ins, IReadOnlyList<(byte Wave, byte Note)> steps)
     {
-        _customWavetables[ins.Id] = [.. steps];
+        lock (_stateLock)
+            _customWavetables[ins.Id] = [.. steps];
     }
 
     public static List<(int Step, byte Wave, byte Note)> GetInstrumentWavetableSteps(InstrumentDef ins)
     {
-        if (_customWavetables.TryGetValue(ins.Id, out var custom))
+        SongTables? tables;
+        lock (_stateLock)
         {
-            return custom.Select((s, i) => (i + 1, s.Wave, s.Note)).ToList();
+            if (_customWavetables.TryGetValue(ins.Id, out var custom))
+            {
+                return custom.Select((s, i) => (i + 1, s.Wave, s.Note)).ToList();
+            }
+            tables = _lastTables;
         }
-        var steps = new List<(int, byte, byte)>();
-        var tables = _lastTables;
-        if (tables is null || ins.WtPtr <= 0)
+        lock (_stateLock)
+        {
+            var steps = new List<(int, byte, byte)>();
+            if (tables is null || ins.WtPtr <= 0)
+                return steps;
+            int idx = ins.WtPtr - 1;
+            int step = 1;
+            while (idx < tables.WtL.Count && step <= 32)
+            {
+                byte w = tables.WtL[idx];
+                byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
+                steps.Add((step, w, n));
+                if (w == 0xFF)
+                    break;
+                idx++;
+                step++;
+            }
             return steps;
-        int idx = ins.WtPtr - 1;
-        int step = 1;
-        while (idx < tables.WtL.Count && step <= 32)
-        {
-            byte w = tables.WtL[idx];
-            byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
-            steps.Add((step, w, n));
-            if (w == 0xFF)
-                break;
-            idx++;
-            step++;
         }
-        return steps;
     }
 
     public static InstrumentDef CreateCustomInstrument(string name = "Custom SID")
     {
-        int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
-        var ins = new InstrumentDef
+        lock (_stateLock)
         {
-            Id = nextId,
-            Name = name,
-            Ad = 0x1A,
-            Sr = 0xA6,
-            FirstWave = 0x09,
-            GateTimer = 0x02,
-            VibDelay = 0x14,
-            WtPtr = 1
-        };
-        _customWavetables[ins.Id] = [(0x41, 0x00), (0xFF, 0x01)];
-        var list = LastSidInstruments.ToList();
-        list.Add(ins);
-        LastSidInstruments = list;
-        return ins;
+            int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
+            var ins = new InstrumentDef
+            {
+                Id = nextId,
+                Name = name,
+                Ad = 0x1A,
+                Sr = 0xA6,
+                FirstWave = 0x09,
+                GateTimer = 0x02,
+                VibDelay = 0x14,
+                WtPtr = 1
+            };
+            _customWavetables[ins.Id] = [(0x41, 0x00), (0xFF, 0x01)];
+            var list = LastSidInstruments.ToList();
+            list.Add(ins);
+            LastSidInstruments = list;
+            return ins;
+        }
     }
 
-    public static string? GetInstrumentRegressionInfo(int instId) =>
-        _customRegressionInfo.TryGetValue(instId, out var info) ? info : null;
+    public static string? GetInstrumentRegressionInfo(int instId)
+    {
+        lock (_stateLock)
+            return _customRegressionInfo.TryGetValue(instId, out var info) ? info : null;
+    }
 
     public static NativeSidGenome GetInstrumentGenome(int instId, InstrumentDef? ins = null)
     {
-        if (_customGenomes.TryGetValue(instId, out var g))
-            return g;
-        if (ins is not null && _lastTables is not null)
-            return BuildGenomeFromInstrument(ins, _lastTables, 12);
+        lock (_stateLock)
+        {
+            if (_customGenomes.TryGetValue(instId, out var g))
+                return g;
+            if (ins is not null && _lastTables is not null)
+                return BuildGenomeFromInstrument(ins, _lastTables, 12);
+        }
         return new NativeSidGenome
         {
             Ad = ins?.Ad ?? 0x19,
@@ -931,16 +966,23 @@ public static unsafe class PreviewAudioService
         };
     }
 
-    public static void SetInstrumentGenome(int instId, NativeSidGenome genome) =>
-        _customGenomes[instId] = genome;
+    public static void SetInstrumentGenome(int instId, NativeSidGenome genome)
+    {
+        lock (_stateLock) _customGenomes[instId] = genome;
+    }
 
-    public static NativeFilterSpec GetInstrumentFilter(int instId) =>
-        _customFilters.TryGetValue(instId, out var f)
-            ? f
-            : new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 };
+    public static NativeFilterSpec GetInstrumentFilter(int instId)
+    {
+        lock (_stateLock)
+            return _customFilters.TryGetValue(instId, out var f)
+                ? f
+                : new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 };
+    }
 
-    public static void SetInstrumentFilter(int instId, NativeFilterSpec filter) =>
-        _customFilters[instId] = filter;
+    public static void SetInstrumentFilter(int instId, NativeFilterSpec filter)
+    {
+        lock (_stateLock) _customFilters[instId] = filter;
+    }
 
     public static InstrumentDef BuildInstrumentFromSf2Progs(
         string? sf2Path,
@@ -973,7 +1015,9 @@ public static unsafe class PreviewAudioService
                 var (p, gSec, tSec) = probeSpecs[i];
                 nuint needed = NativeDsp.chipforge_render_sf2_probe(
                     cleanSf2, pProgs, (nuint)progs.Length, p, gSec, tSec, sr, 0, null, 0);
-                float[] wav = new float[Math.Max(1, (int)needed)];
+                if (needed == 0)
+                    throw new InvalidOperationException($"SF2 probe returned 0 samples for pitch {p}.");
+                float[] wav = new float[(int)needed];
                 fixed (float* pWav = wav)
                 {
                     NativeDsp.chipforge_render_sf2_probe(
@@ -1017,52 +1061,23 @@ public static unsafe class PreviewAudioService
         }
 
         // 3. Build Filter Grid (Bypass + LP/BP/HP cutoffs & resonances + filter envelopes)
-        var filterGrid = new List<NativeFilterSpec> { default }; // Bypass
-        byte[] modes = [Gt2Constants.FilterLp, Gt2Constants.FilterBp, Gt2Constants.FilterHp];
-        byte[] cutoffs = [0x20, 0x38, 0x50, 0x68, 0x80, 0xA0, 0xC0];
-        byte[] resos = [1, 4, 8];
-        foreach (byte mode in modes)
-        {
-            foreach (byte cut in cutoffs)
-            {
-                foreach (byte res in resos)
-                {
-                    filterGrid.Add(new NativeFilterSpec
-                    {
-                        FiltEnabled = 1,
-                        FiltMode = mode,
-                        FiltCutoff = cut,
-                        FiltRes = res,
-                        FiltVoiceMask = 0x07,
-                    });
-                }
-            }
-        }
+        var gridArr = RustAutotuneHook.BuildFilterGrid(
+            cutoffs: [0x20, 0x38, 0x50, 0x68, 0x80, 0xA0, 0xC0],
+            resonances: [1, 4, 8]);
 
-        var handles = new GCHandle[refWavs.Count];
-        var ptrs = new float*[refWavs.Count];
-        var lens = new nuint[refWavs.Count];
         NativeSidGenome best = seed;
         NativeFilterSpec bestFilt = default;
         float initLoss = 0f;
         float bestLoss = 0f;
 
-        try
+        using (var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs))
         {
-            for (int i = 0; i < refWavs.Count; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-
-            fixed (float** ppWav = ptrs)
-            fixed (nuint* pLens = lens)
+            fixed (float** ppWav = waveBatch.Ptrs)
+            fixed (nuint* pLens = waveBatch.Lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
                 // Stage A: Initial filter grid evaluation
                 var seedGenomes = Enumerable.Repeat(seed, refWavs.Count).ToArray();
-                var gridArr = filterGrid.ToArray();
                 float[] gridLosses = new float[gridArr.Length];
                 fixed (NativeSidGenome* pSeedG = seedGenomes)
                 fixed (NativeFilterSpec* pGrid = gridArr)
@@ -1115,48 +1130,44 @@ public static unsafe class PreviewAudioService
                 }
             }
         }
-        finally
+
+        lock (_stateLock)
         {
-            foreach (var h in handles)
+            int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
+            var ins = new InstrumentDef
             {
-                if (h.IsAllocated) h.Free();
-            }
+                Id = nextId,
+                Name = name,
+                Ad = best.Ad,
+                Sr = best.Sr,
+                GateTimer = best.GateTimer,
+                FirstWave = best.FirstWave,
+                VibDelay = best.VibDelay,
+                WtPtr = 1,
+                PtPtr = best.PtInit > 0 ? 1 : 0,
+                FtPtr = bestFilt.FiltEnabled != 0 ? 1 : 0,
+            };
+
+            var wt = new List<(byte Wave, byte Note)>();
+            int wtLen = Math.Clamp((int)best.WtLen, 1, 16);
+            for (int i = 0; i < wtLen; i++)
+                wt.Add((best.WtWave[i], best.WtNote[i]));
+            byte loopTarget = best.WtLoop >= 0 && best.WtLoop < wtLen ? (byte)(best.WtLoop + 1) : (byte)0;
+            wt.Add((0xFF, loopTarget));
+            _customWavetables[ins.Id] = wt;
+            _customGenomes[ins.Id] = best;
+            _customFilters[ins.Id] = bestFilt;
+
+            string filtTxt = bestFilt.FiltEnabled != 0
+                ? $"Filt ${(bestFilt.FiltMode):X2} Cut ${bestFilt.FiltCutoff:X2} Res {bestFilt.FiltRes}"
+                : "Filt Bypass";
+            _customRegressionInfo[ins.Id] = $"Loss {initLoss:F3} -> {bestLoss:F3} | {filtTxt} | Pt ${best.PtInit:X3}";
+
+            var list = LastSidInstruments.ToList();
+            list.Add(ins);
+            LastSidInstruments = list;
+            return ins;
         }
-
-        int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
-        var ins = new InstrumentDef
-        {
-            Id = nextId,
-            Name = name,
-            Ad = best.Ad,
-            Sr = best.Sr,
-            GateTimer = best.GateTimer,
-            FirstWave = best.FirstWave,
-            VibDelay = best.VibDelay,
-            WtPtr = 1,
-            PtPtr = best.PtInit > 0 ? 1 : 0,
-            FtPtr = bestFilt.FiltEnabled != 0 ? 1 : 0,
-        };
-
-        var wt = new List<(byte Wave, byte Note)>();
-        int wtLen = Math.Clamp((int)best.WtLen, 1, 16);
-        for (int i = 0; i < wtLen; i++)
-            wt.Add((best.WtWave[i], best.WtNote[i]));
-        byte loopTarget = best.WtLoop >= 0 && best.WtLoop < wtLen ? (byte)(best.WtLoop + 1) : (byte)0;
-        wt.Add((0xFF, loopTarget));
-        _customWavetables[ins.Id] = wt;
-        _customGenomes[ins.Id] = best;
-        _customFilters[ins.Id] = bestFilt;
-
-        string filtTxt = bestFilt.FiltEnabled != 0
-            ? $"Filt ${(bestFilt.FiltMode):X2} Cut ${bestFilt.FiltCutoff:X2} Res {bestFilt.FiltRes}"
-            : "Filt Bypass";
-        _customRegressionInfo[ins.Id] = $"Loss {initLoss:F3} -> {bestLoss:F3} | {filtTxt} | Pt ${best.PtInit:X3}";
-
-        var list = LastSidInstruments.ToList();
-        list.Add(ins);
-        LastSidInstruments = list;
-        return ins;
     }
 
     public static bool ExportWav(string path) =>

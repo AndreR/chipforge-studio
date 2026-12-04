@@ -64,6 +64,9 @@ public static class Program
                             Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
                                      --programs 0,19,24,40,52,56,68,73 --iters 140,400,1200
                                      --seed-mode mapped|best|both --coverage <coverage_matrix.csv> --workers 1
+              bench-p2      Run Phase-2 search experiments, ablation, and CPU scaling benchmarks
+                            Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
+                                     --coverage <coverage_matrix.csv> --workers 1
               gm-bank       Generate resumable pre-tuned GM instrument bank (program x reg x dur)
                             Options: --out <dir> (required) --sf2 <path> --rate 22050 --model 8580|6581
                                      --effort fast|normal|thorough|exhaustive --iters 400 --restarts 1 --workers 1

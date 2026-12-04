@@ -14,8 +14,8 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class BenchP2Command
 {
-    public const string DefaultSf2 = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
-    public const string DefaultCoverageCsv = BenchInstrCommand.DefaultCoverageCsv;
+    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
+    public static string DefaultCoverageCsv => BenchInstrCommand.DefaultCoverageCsv;
     private static readonly int[] ProbePitches = [48, 60, 72];
     private static readonly int[] NormalPrograms = [0, 19, 24, 40, 52, 56, 68, 73];
     private static readonly int[] ExoticPrograms = [14, 47, 55, 80, 81, 88, 98, 112];

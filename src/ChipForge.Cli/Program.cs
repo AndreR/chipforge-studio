@@ -20,7 +20,16 @@ public static class Program
             return args.Length == 0 ? 1 : 0;
         }
 
-        var parsed = ParseArgs(args);
+        CliArgs? parsed;
+        try
+        {
+            parsed = ParseArgs(args);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
         if (parsed is null)
             return 1;
 
@@ -72,18 +81,26 @@ public static class Program
             return 1;
         }
 
-        var singleRes = pipeline.Convert(opts);
-        Console.WriteLine($"  -> SNG: {singleRes.SngPath}");
-        if (singleRes.SidPath is not null)
-            Console.WriteLine($"  -> SID: {singleRes.SidPath} ({singleRes.RelocatedBytes} B)");
-        if (singleRes.Zx02Path is not null)
-            Console.WriteLine($"  -> ZX02: {singleRes.Zx02Path} ({singleRes.Zx02Bytes} B)");
-        if (opts.Score && singleRes.ScoreReport is not null)
+        try
         {
-            var s = singleRes.ScoreReport;
-            Console.WriteLine($"  -> Score: {s.Total:F1}/100.0 [{s.Tier}] (Poly={s.Breakdown.Polyphony:F1}, Harm={s.Breakdown.Harmonic:F1}, Rhy={s.Breakdown.RhythmPerc:F1}, Dur={s.Breakdown.Duration:F1}, Foot={s.Breakdown.Footprint:F1})");
+            var singleRes = pipeline.Convert(opts);
+            Console.WriteLine($"  -> SNG: {singleRes.SngPath}");
+            if (singleRes.SidPath is not null)
+                Console.WriteLine($"  -> SID: {singleRes.SidPath} ({singleRes.RelocatedBytes} B)");
+            if (singleRes.Zx02Path is not null)
+                Console.WriteLine($"  -> ZX02: {singleRes.Zx02Path} ({singleRes.Zx02Bytes} B)");
+            if (opts.Score && singleRes.ScoreReport is not null)
+            {
+                var s = singleRes.ScoreReport;
+                Console.WriteLine($"  -> Score: {s.Total:F1}/100.0 [{s.Tier}] (Poly={s.Breakdown.Polyphony:F1}, Harm={s.Breakdown.Harmonic:F1}, Rhy={s.Breakdown.RhythmPerc:F1}, Dur={s.Breakdown.Duration:F1}, Foot={s.Breakdown.Footprint:F1})");
+            }
+            return 0;
         }
-        return 0;
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
     }
 
     private static ConversionOptions CloneOptionsForBatch(ConversionOptions src, string midPath) => new()
@@ -291,13 +308,12 @@ public static class Program
                     opts.Zx02Path = Next();
                     break;
                 default:
-                    if (!a.StartsWith('-'))
-                    {
-                        if (string.IsNullOrWhiteSpace(opts.MidiPath))
-                            opts.MidiPath = a;
-                        else if (string.IsNullOrWhiteSpace(opts.SngPath))
-                            opts.SngPath = a;
-                    }
+                    if (a.StartsWith('-'))
+                        throw new ArgumentException($"Unknown option: '{a}'");
+                    if (string.IsNullOrWhiteSpace(opts.MidiPath))
+                        opts.MidiPath = a;
+                    else if (string.IsNullOrWhiteSpace(opts.SngPath))
+                        opts.SngPath = a;
                     break;
             }
         }
@@ -308,9 +324,13 @@ public static class Program
     {
         Console.WriteLine("ChipForge.Cli - Standalone MIDI-to-SID / GoatTracker2 Converter (.NET 10 + Rust DSP)");
         Console.WriteLine("Usage: ChipForge.Cli [options] <input.mid>");
-        Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
-        Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
-        Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>, --audio-refs <audio_refs.json>, --sidfont <pack.sidfont>,");
-        Console.WriteLine("         --multispeed N, --strophes auto|1..8, --arrangement <file.m2s.json>, --score");
+        Console.WriteLine("Options: -o <out.sng>, -d|--dir <dir>, -r|--recursive, --sid-model 8580|6581, --num-sids 1|2|3,");
+        Console.WriteLine("         --sid2-addr <hex>, --stereo-stage <0..100>, --multispeed N, --tempo N, --pattern-len N,");
+        Console.WriteLine("         --max-ram-bytes N, --no-master-vol, --reverb|--no-reverb, --voice-alloc <mode>,");
+        Console.WriteLine("         --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
+        Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --brightness N,");
+        Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
+        Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge.json>,");
+        Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --score");
     }
 }

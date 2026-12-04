@@ -502,8 +502,9 @@ public sealed class PreviewTrackerSnapshot
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[TrackerSnapshot] Pattern optimization fallback: {ex.Message}");
             // Fallback: single linear pattern chunking if pattern optimizer hits a hard GT2 limit
             patternsOut = [];
             ordersOut = [];

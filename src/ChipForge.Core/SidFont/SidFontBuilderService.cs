@@ -2927,7 +2927,7 @@ public sealed class SidFontBuilderService : IDisposable
         }
     }
 
-    private static unsafe float EvalGenomeLoss(
+    private static float EvalGenomeLoss(
         IReadOnlyList<float[]> refs,
         NativeNoteSample[] samples,
         in NativeSidGenome genome,
@@ -2936,39 +2936,7 @@ public sealed class SidFontBuilderService : IDisposable
         bool is6581,
         int multispeed,
         int voicesMode = 1)
-    {
-        int n = refs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
-        {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                return NativeDsp.chipforge_eval_loss(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    in genome, in filter, sampleRate,
-                    is6581 ? (byte)1 : (byte)0, multispeed,
-                    voicesMode: voicesMode, brightness: 0f);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
-        }
-    }
+        => NativeDsp.EvalGenomeLoss(refs, samples, in genome, in filter, sampleRate, is6581, multispeed, voicesMode);
 
     private static unsafe float[] RenderTierMonoForLoudness(
         SidFontTier tier,

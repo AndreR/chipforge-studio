@@ -12,8 +12,8 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class BenchInstrCommand
 {
-    public const string DefaultSf2 = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
-    public const string DefaultCoverageCsv = @"C:\Users\Andre\.gemini\antigravity\brain\93520723-7ccb-40c8-8092-d019e77f2752\scratch\audit_fluidr3_full\coverage_matrix.csv";
+    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
+    public static string DefaultCoverageCsv => Environment.GetEnvironmentVariable("CHIPFORGE_COVERAGE_CSV") ?? "";
     private static readonly int[] ProbePitches = [48, 60, 72];
     private const float GateSec = 0.70f;
     private const float TotalSec = GateSec + 0.25f;
@@ -307,7 +307,7 @@ public static class BenchInstrCommand
         var sb = new StringBuilder();
         int detOk = records.Count(r => r.BitIdentical);
 
-        sb.AppendLine("# Midi2Sid – Benchmark: Iterationsbudget & Seed-Strategie (`bench-instr`)");
+        sb.AppendLine("# ChipForge – Benchmark: Iterationsbudget & Seed-Strategie (`bench-instr`)");
         sb.AppendLine();
         sb.AppendLine("## Lauf-Metadaten & Determinismus");
         sb.AppendLine();
