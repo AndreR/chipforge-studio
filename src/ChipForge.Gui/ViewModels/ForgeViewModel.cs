@@ -171,6 +171,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private bool _runHadGpu;
     private readonly List<ForgeClusterTile> _tiles = [];
     private readonly Dictionary<int, int> _workerToSlot = [];
+    private readonly Dictionary<int, int> _slotToTileIndex = [];
 
     public ForgeViewModel(ProjectSession session, PreviewController preview, SidFontViewModel sidFont)
     {
@@ -834,6 +835,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _builder = builder;
         _pausedByPlayback = false;
         _workerToSlot.Clear();
+        _slotToTileIndex.Clear();
         _runSampleCount = 0;
         _runGpuUtilSum = 0;
         _runCpuUtilSum = 0;
@@ -1018,15 +1020,20 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private void HandlePlanReady(IReadOnlyList<SidFontClusterSlot> slots)
     {
         _tiles.Clear();
+        _slotToTileIndex.Clear();
+        bool onlyQueued = IsImproveMode && slots.Any(s => s.InitialState == SidFontClusterState.Queued);
         int done = 0;
         foreach (var s in slots)
         {
+            if (onlyQueued && s.InitialState != SidFontClusterState.Queued)
+                continue;
             var st = MapState(s.InitialState);
             if (st is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped)
                 done++;
+            _slotToTileIndex[s.Index] = _tiles.Count;
             _tiles.Add(new ForgeClusterTile
             {
-                Index = s.Index,
+                Index = _tiles.Count,
                 EntryId = s.EntryId,
                 EntryName = s.EntryName,
                 GmNumber = TryParseGmNumber(s.EntryId),
@@ -1049,9 +1056,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void HandleCellStarted(int slotIdx, int workerId, string entryId, string cellKey)
     {
-        if (slotIdx >= 0 && slotIdx < _tiles.Count)
+        if (_slotToTileIndex.TryGetValue(slotIdx, out int tileIdx) && tileIdx >= 0 && tileIdx < _tiles.Count)
         {
-            var t = _tiles[slotIdx];
+            var t = _tiles[tileIdx];
             if (t.BestLoss is not null)
                 t.PreviousLoss = t.BestLoss;
             t.State = ForgeTileVisualState.Running;
@@ -1099,9 +1106,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, bool wasImproved, int totalRestarts)
     {
-        if (slotIdx >= 0 && slotIdx < _tiles.Count)
+        if (_slotToTileIndex.TryGetValue(slotIdx, out int tileIdx) && tileIdx >= 0 && tileIdx < _tiles.Count)
         {
-            var t = _tiles[slotIdx];
+            var t = _tiles[tileIdx];
             t.State = MapState(state);
             t.CompletedUnchangedInRun = !wasImproved && state is SidFontClusterState.Done or SidFontClusterState.Aliased;
             t.BestLoss = bestLoss;
