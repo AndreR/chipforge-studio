@@ -102,7 +102,7 @@ public partial class ForgeWindow : Window
         if (_vm is null) return;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "SoundFont (.sf2) wählen",
+            Title = Loc.Instance["ForgePickSf2Title"],
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -120,10 +120,10 @@ public partial class ForgeWindow : Window
         if (_vm is null) return;
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = "Ziel-.sidfont wählen",
+            Title = Loc.Instance["ForgePickOutputTitle"],
             DefaultExtension = "sidfont",
             SuggestedFileName = "Default_GM_8580_1x.sidfont",
-            FileTypeChoices = [new FilePickerFileType("Midi2Sid SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
+            FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
         });
         var path = file?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(path))

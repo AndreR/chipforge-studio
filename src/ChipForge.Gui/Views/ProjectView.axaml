@@ -250,9 +250,9 @@
                   <TextBlock Classes="label" Text="{l:T StereoStage}" />
                   <Border Classes="segGroup" HorizontalAlignment="Stretch">
                     <UniformGrid Columns="2">
-                      <RadioButton Classes="seg" GroupName="projStage" Content="orchestral"
+                      <RadioButton Classes="seg" GroupName="projStage" Content="{l:T StageOrchestral}"
                                    IsChecked="{Binding Session.StereoStageIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                      <RadioButton Classes="seg" GroupName="projStage" Content="spectral"
+                      <RadioButton Classes="seg" GroupName="projStage" Content="{l:T StageSpectral}"
                                    IsChecked="{Binding Session.StereoStageIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
                     </UniformGrid>
                   </Border>
@@ -272,14 +272,13 @@
 
                 <StackPanel Grid.Column="1" Spacing="4">
                   <TextBlock Classes="label" Text="{l:T MaxRamBytes}" />
-                  <TextBox Classes="mono" Text="{Binding Session.MaxRamBytesText}" PlaceholderText="e.g. 5120" />
+                  <TextBox Classes="mono" Text="{Binding Session.MaxRamBytesText}" PlaceholderText="{l:T MaxRamPlaceholder}" />
                 </StackPanel>
               </Grid>
 
               <WrapPanel Orientation="Horizontal" ItemSpacing="16" LineSpacing="6">
                 <CheckBox Classes="switch" Content="{l:T NoMasterVol}" IsChecked="{Binding Session.NoMasterVol}" />
                 <CheckBox Classes="switch" Content="{l:T QualityScore}" IsChecked="{Binding Session.Score}" />
-                <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}" />
               </WrapPanel>
             </StackPanel>
           </Grid>
@@ -334,7 +333,7 @@
             </FlexPanel>
 
             <!-- RAM Budget Meter -->
-            <c:MeterBar Name="RamMeter" IsVisible="False" Warning="0.85" Critical="1.0" ShowThresholds="True" Text="RAM Budget" />
+            <c:MeterBar Name="RamMeter" IsVisible="False" Warning="0.85" Critical="1.0" ShowThresholds="True" Text="{l:T RamBudgetLabel}" />
 
             <!-- RAM Advisor -->
             <Border Classes="inset" Padding="10,8" IsVisible="{Binding Conversion.ShowRamAdvisor}">

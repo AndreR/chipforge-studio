@@ -54,7 +54,7 @@ internal static class SettingsStore
 {
     private static string SettingsFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Midi2Sid",
+        "ChipForge",
         "settings.json");
 
     public static GuiToolSettings? Load()

@@ -606,7 +606,7 @@
                 <StackPanel Spacing="6">
                   <!-- Wave Table -->
                   <StackPanel Spacing="2" IsVisible="{Binding Tracker.WaveTableRows.Count}">
-                    <TextBlock Text="WAVE TABLE" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource SoloBrush}" />
+                    <TextBlock Text="{l:T TrackerWaveTable}" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource SoloBrush}" />
                     <ItemsControl ItemsSource="{Binding Tracker.WaveTableRows}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:TrackerTableRow">
@@ -623,7 +623,7 @@
 
                   <!-- Pulse Table -->
                   <StackPanel Spacing="2" IsVisible="{Binding Tracker.PulseTableRows.Count}">
-                    <TextBlock Text="PULSE TABLE" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource OkBrush}" />
+                    <TextBlock Text="{l:T TrackerPulseTable}" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource OkBrush}" />
                     <ItemsControl ItemsSource="{Binding Tracker.PulseTableRows}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:TrackerTableRow">
@@ -640,7 +640,7 @@
 
                   <!-- Filter Table -->
                   <StackPanel Spacing="2" IsVisible="{Binding Tracker.FilterTableRows.Count}">
-                    <TextBlock Text="FILTER TABLE" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    <TextBlock Text="{l:T TrackerFilterTable}" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
                     <ItemsControl ItemsSource="{Binding Tracker.FilterTableRows}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:TrackerTableRow">
@@ -668,7 +668,7 @@
       <StackPanel Spacing="6">
         <DockPanel LastChildFill="False">
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-            <TextBlock Text="16-STEP C64 DRUM SEQUENCER" FontSize="10" FontWeight="SemiBold"
+            <TextBlock Text="{l:T TrackerDrumSeqTitle}" FontSize="10" FontWeight="SemiBold"
                        Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
             <TextBlock Text="{l:T TrackerDrumSubHint}"
                        FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -873,11 +873,11 @@
                     ToolTip.Tip="{l:T TrackerCaptureTip}" />
 
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding Tracker.IsEditMode}">
-              <TextBlock Classes="muted" FontSize="10.5" Text="Oct" VerticalAlignment="Center" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T TrackerOctLabel}" VerticalAlignment="Center" />
               <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
                         ItemsSource="{Binding Tracker.OctaveChoices}"
                         SelectedItem="{Binding Tracker.EditOctave}" />
-              <TextBlock Classes="muted" FontSize="10.5" Text="Step" VerticalAlignment="Center" Margin="4,0,0,0" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T TrackerStepLabel}" VerticalAlignment="Center" Margin="4,0,0,0" />
               <ComboBox Width="54" MinHeight="22" Padding="6,1" FontSize="11"
                         ItemsSource="{Binding Tracker.StepChoices}"
                         SelectedItem="{Binding Tracker.EditStep}" />

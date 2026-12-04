@@ -28,13 +28,19 @@ public sealed class ShellActions
         _vm = vm;
     }
 
+    public Func<Task<bool>>? ConfirmDiscardChangesAsync { get; set; }
+
     private IStorageProvider Storage => _top.StorageProvider;
     private ProjectSession Session => _vm.Session;
+
+    private async Task<bool> ConfirmReplaceActiveAsync() =>
+        !Session.HasUnsavedChanges || ConfirmDiscardChangesAsync is null || await ConfirmDiscardChangesAsync();
 
     // ───────────────────────────── Input / output ─────────────────────────────
 
     public async Task OpenMidiAsync()
     {
+        if (!await ConfirmReplaceActiveAsync()) return;
         var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance["DlgSelectMidi"],
@@ -66,8 +72,8 @@ public sealed class ShellActions
     {
         if (string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath)) return;
         string name = Path.GetFileName(audioPath);
-        _vm.ShowToast($"Audio2Sid: {name} — Stems trennen (RTX 4090)...");
-        _vm.Log.Append($"[Audio2Sid] Import gestartet: {audioPath}");
+        _vm.ShowToast(Loc.Format("ToastAudio2SidSeparating", name));
+        _vm.Log.Append($"[Audio2Sid] Import started: {audioPath}");
         try
         {
             var res = await ChipForge.Core.Audio2Sid.Audio2SidService.ExtractMidiAndRefsAsync(
@@ -79,12 +85,12 @@ public sealed class ShellActions
             Session.ClearDirty();
             _vm.AddRecentFile(audioPath);
             int refCount = (res.RefMap?.Melodic?.Count ?? 0) + (res.RefMap?.Drums?.Count ?? 0);
-            _vm.ShowToast($"Audio2Sid bereit: {name} ({refCount} Ref-Stems)");
+            _vm.ShowToast(Loc.Format("ToastAudio2SidReady", name, refCount));
         }
         catch (Exception ex)
         {
-            _vm.Log.Append($"[Audio2Sid] FEHLER: {ex.Message}");
-            _vm.ShowToast($"Audio2Sid Fehler: {ex.Message}");
+            _vm.Log.Append($"[Audio2Sid] ERROR: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastAudio2SidError", ex.Message));
         }
     }
 
@@ -142,6 +148,7 @@ public sealed class ShellActions
 
     public async Task OpenSngAsync()
     {
+        if (!await ConfirmReplaceActiveAsync()) return;
         var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance["TrackerOpenSng"],
@@ -168,12 +175,13 @@ public sealed class ShellActions
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
-            _vm.ShowToast($"Datei nicht gefunden: {Path.GetFileName(path)}");
+            _vm.ShowToast(Loc.Format("ToastFileNotFound", Path.GetFileName(path)));
             return;
         }
         var ext = Path.GetExtension(path);
         if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
         {
+            if (!await ConfirmReplaceActiveAsync()) return;
             Session.SetMidiInput(path);
             Session.ClearDirty();
             _vm.AddRecentFile(path);
@@ -181,10 +189,12 @@ public sealed class ShellActions
         }
         else if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(path))
         {
+            if (!await ConfirmReplaceActiveAsync()) return;
             await ImportAudioAsync(path);
         }
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
+            if (!await ConfirmReplaceActiveAsync()) return;
             await _vm.Tracker.ImportSngFileAsync(path);
             Session.ClearDirty();
             _vm.AddRecentFile(path);
@@ -198,19 +208,20 @@ public sealed class ShellActions
             _vm.ActiveWorkspace = Workspace.SidFont;
             _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
         }
-        else if (path.EndsWith(".m2s.json", StringComparison.OrdinalIgnoreCase) || ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+        else if (IsProjectFile(path))
         {
+            if (!await ConfirmReplaceActiveAsync()) return;
             try
             {
                 Session.LoadProject(path);
                 Session.ClearDirty();
                 _vm.AddRecentFile(path);
-                _vm.ShowToast($"Projekt: {Path.GetFileName(path)}");
+                _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
             }
             catch (Exception ex)
             {
                 _vm.Log.Append($"ERROR loading project: {ex.Message}");
-                _vm.ShowToast($"Fehler: {ex.Message}", 4000);
+                _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
             }
         }
     }
@@ -262,12 +273,13 @@ public sealed class ShellActions
 
     public async Task LoadProjectAsync()
     {
+        if (!await ConfirmReplaceActiveAsync()) return;
         var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance["DlgLoadProject"],
             AllowMultiple = false,
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
-            FileTypeFilter = [new FilePickerFileType("Midi2Sid Project") { Patterns = ["*.m2s.json", "*.json"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge.json", "*.json"] }, FilePickerFileTypes.All],
         });
         var path = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -278,25 +290,27 @@ public sealed class ShellActions
             Session.ClearDirty();
             _vm.AddRecentFile(path);
             _vm.Log.Append($"[Project] Loaded: {path}");
-            _vm.ShowToast($"Projekt geladen: {Path.GetFileName(path)}");
+            _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
         }
         catch (Exception ex)
         {
             _vm.Log.Append($"ERROR loading project: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
         }
     }
 
     public async Task<bool> SaveProjectAsync()
     {
         var suggested = Session.HasMidi
-            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".m2s.json"
-            : "arrangement.m2s.json";
+            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".chipforge.json"
+            : "arrangement.chipforge.json";
         var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.Instance["DlgSaveProject"],
             SuggestedFileName = suggested,
-            DefaultExtension = "m2s.json",
+            DefaultExtension = "chipforge.json",
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
+            FileTypeChoices = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge.json", "*.json"] }],
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return false;
@@ -307,7 +321,7 @@ public sealed class ShellActions
             Session.ClearDirty();
             _vm.AddRecentFile(path);
             _vm.Log.Append($"[Project] Saved: {path}");
-            _vm.ShowToast($"Projekt gespeichert: {Path.GetFileName(path)}");
+            _vm.ShowToast(Loc.Format("ToastProjectSaved", Path.GetFileName(path)));
             return true;
         }
         catch (Exception ex)
@@ -380,66 +394,85 @@ public sealed class ShellActions
     public static void OnDragOver(DragEventArgs e) =>
         e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
 
-    public void OnDrop(DragEventArgs e)
-    {
-        var path = e.DataTransfer.TryGetFiles()?.FirstOrDefault()?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(path)) return;
+    private static bool IsProjectFile(string path) =>
+        path.EndsWith(".chipforge.json", StringComparison.OrdinalIgnoreCase)
+        || Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
 
-        if (Directory.Exists(path))
+    public async void OnDrop(DragEventArgs e)
+    {
+        try
         {
-            Session.SetBatchInput(path);
-            _vm.Log.Append($"[Drop] Batch folder: {path}");
-            _vm.ActiveWorkspace = Workspace.Project;
-            return;
-        }
-        if (!File.Exists(path)) return;
-        var ext = Path.GetExtension(path);
-        if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
-        {
-            Session.Autotune = true;
-            Session.SoundFontPath = path;
-            _vm.Log.Append($"[Drop] SoundFont: {Path.GetFileName(path)}");
-        }
-        else if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
-        {
-            Session.SetMidiInput(path);
-            Session.ClearDirty();
-            _vm.AddRecentFile(path);
-            _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
-            _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
-        }
-        else if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(path))
-        {
-            PickerFolderHelper.Remember("midi", path);
-            _vm.Log.Append($"[Drop] Audio (Audio2Sid): {Path.GetFileName(path)}");
-            _ = ImportAudioAsync(path);
-        }
-        else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
-        {
-            _vm.SidFont.LoadPackFile(path, append: false);
-            _vm.AddRecentFile(path);
-            _vm.Log.Append($"[Drop] SidFont: {Path.GetFileName(path)}");
-            _vm.ActiveWorkspace = Workspace.SidFont;
-            _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
-        }
-        else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
-        {
-            PickerFolderHelper.Remember("sng", path);
-            _vm.AddRecentFile(path);
-            _vm.Log.Append($"[Drop] GoatTracker2 Song: {Path.GetFileName(path)}");
-            _ = ImportDroppedSngAsync(path);
-        }
-        else if (path.EndsWith(".m2s.json", StringComparison.OrdinalIgnoreCase))
-        {
-            try
+            var path = e.DataTransfer.TryGetFiles()?.FirstOrDefault()?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            if (Directory.Exists(path))
             {
+                if (!await ConfirmReplaceActiveAsync()) return;
+                Session.SetBatchInput(path);
+                _vm.Log.Append($"[Drop] Batch folder: {path}");
+                _vm.ActiveWorkspace = Workspace.Project;
+                return;
+            }
+            if (!File.Exists(path)) return;
+            var ext = Path.GetExtension(path);
+            if (ext.Equals(".sf2", StringComparison.OrdinalIgnoreCase))
+            {
+                Session.Autotune = true;
+                Session.SoundFontPath = path;
+                _vm.SaveSettings();
+                _vm.Log.Append($"[Drop] SoundFont: {Path.GetFileName(path)}");
+                _vm.ShowToast($"SoundFont: {Path.GetFileName(path)}");
+            }
+            else if (ext.Equals(".mid", StringComparison.OrdinalIgnoreCase) || ext.Equals(".midi", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!await ConfirmReplaceActiveAsync()) return;
+                Session.SetMidiInput(path);
+                Session.ClearDirty();
+                _vm.AddRecentFile(path);
+                _vm.Log.Append($"[Drop] MIDI: {Path.GetFileName(path)}");
+                _vm.ShowToast($"MIDI: {Path.GetFileName(path)}");
+            }
+            else if (ChipForge.Core.Audio2Sid.Audio2SidService.IsSupportedAudioFile(path))
+            {
+                if (!await ConfirmReplaceActiveAsync()) return;
+                PickerFolderHelper.Remember("midi", path);
+                _vm.Log.Append($"[Drop] Audio (Audio2Sid): {Path.GetFileName(path)}");
+                await ImportAudioAsync(path);
+            }
+            else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
+            {
+                _vm.SidFont.LoadPackFile(path, append: false);
+                _vm.AddRecentFile(path);
+                _vm.Log.Append($"[Drop] SidFont: {Path.GetFileName(path)}");
+                _vm.ActiveWorkspace = Workspace.SidFont;
+                _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
+            }
+            else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!await ConfirmReplaceActiveAsync()) return;
+                PickerFolderHelper.Remember("sng", path);
+                _vm.AddRecentFile(path);
+                _vm.Log.Append($"[Drop] GoatTracker2 Song: {Path.GetFileName(path)}");
+                await ImportDroppedSngAsync(path);
+            }
+            else if (IsProjectFile(path))
+            {
+                if (!await ConfirmReplaceActiveAsync()) return;
                 Session.LoadProject(path);
+                Session.ClearDirty();
+                _vm.AddRecentFile(path);
                 _vm.Log.Append($"[Drop] Project: {Path.GetFileName(path)}");
+                _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
             }
-            catch (Exception ex)
+            else
             {
-                _vm.Log.Append($"ERROR loading project: {ex.Message}");
+                _vm.ShowToast(Loc.Format("ToastUnsupportedFile", Path.GetFileName(path)));
             }
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"[Drop] ERROR: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
         }
     }
 

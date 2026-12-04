@@ -725,20 +725,21 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         IsRunning = true;
         SummaryText = Loc.Instance["ForgePlanning"];
 
-        builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => HandlePlanReady(slots));
+        builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => { if (!_disposed) HandlePlanReady(slots); });
         builder.OnCellStarted += (slotIdx, workerId, entryId, cellKey) =>
-            Dispatcher.UIThread.Post(() => HandleCellStarted(slotIdx, workerId, entryId, cellKey));
+            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleCellStarted(slotIdx, workerId, entryId, cellKey); });
         builder.OnWorkerPassChanged += (workerId, pass, total, bestSoFar) =>
-            Dispatcher.UIThread.Post(() => HandleWorkerPassChanged(workerId, pass, total, bestSoFar));
+            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleWorkerPassChanged(workerId, pass, total, bestSoFar); });
         builder.OnCellCompleted += (slotIdx, workerId, entryId, cellKey, state, bestLoss, aliasReason, wasImproved, totalRestarts) =>
-            Dispatcher.UIThread.Post(() => HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts));
+            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts); });
         builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
             Dispatcher.UIThread.Post(() =>
             {
+                if (_disposed) return;
                 string toast = Loc.Format("ForgeInstrumentFinishedToast", entryName, completedCells, bestLoss);
                 InstrumentFinished?.Invoke(toast, path, sf2);
             });
-        builder.OnLog += line => Dispatcher.UIThread.Post(() => LastLogLine = line);
+        builder.OnLog += line => Dispatcher.UIThread.Post(() => { if (!_disposed) LastLogLine = line; });
 
         try
         {
@@ -760,22 +761,26 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            IsRunning = false;
-            IsPaused = false;
             _builder = null;
+            builder.Dispose();
             _cts?.Dispose();
             _cts = null;
-            foreach (var w in ActiveWorkers)
+            if (!_disposed)
             {
-                w.IsActive = false;
-                w.CellLabel = Loc.Instance["ForgeWorkerIdle"];
-                w.StageText = "—";
-                w.SubPercent = 0;
-                w.StageIndex = -1;
-                w.StageFill = 0;
-                w.LossText = "—";
+                IsRunning = false;
+                IsPaused = false;
+                foreach (var w in ActiveWorkers)
+                {
+                    w.IsActive = false;
+                    w.CellLabel = Loc.Instance["ForgeWorkerIdle"];
+                    w.StageText = "—";
+                    w.SubPercent = 0;
+                    w.StageIndex = -1;
+                    w.StageFill = 0;
+                    w.LossText = "—";
+                }
+                UpdateStatusBarText();
             }
-            UpdateStatusBarText();
         }
     }
 

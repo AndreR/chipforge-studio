@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -39,9 +40,16 @@ public partial class TransportBar : UserControl
         }
     }
 
-    private async void OnSourceMidiClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Preview.SetSourceAsync(false); }
-    private async void OnSourceSidClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Preview.SetSourceAsync(true); }
-    private async void OnPlayClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Preview.TogglePlayAsync(); }
+    private async void RunSafe(Func<MainViewModel, System.Threading.Tasks.Task> action, string op)
+    {
+        if (_vm is null) return;
+        try { await action(_vm); }
+        catch (Exception ex) { _vm.Log.Append($"[{op}] ERROR: {ex.Message}"); }
+    }
+
+    private void OnSourceMidiClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Preview.SetSourceAsync(false), "SourceMidi");
+    private void OnSourceSidClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Preview.SetSourceAsync(true), "SourceSid");
+    private void OnPlayClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Preview.TogglePlayAsync(), "Play");
     private void OnStopClick(object? sender, RoutedEventArgs e) => _vm?.Preview.Stop();
     private void OnRewindClick(object? sender, RoutedEventArgs e) => _vm?.Preview.Seek(0);
     private void OnLoopAClick(object? sender, RoutedEventArgs e) => _vm?.Preview.SetLoopA();

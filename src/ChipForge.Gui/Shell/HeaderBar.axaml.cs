@@ -1,5 +1,7 @@
+using System;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -115,36 +117,49 @@ public partial class HeaderBar : UserControl
             string p = path;
             var mi = new MenuItem { Header = System.IO.Path.GetFileName(p) };
             ToolTip.SetTip(mi, p);
-            mi.Click += async (_, _) => await Vm.Actions.OpenRecentFileAsync(p);
+            mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenRecentFileAsync(p), "OpenRecent");
             RecentFilesMenu.Items.Add(mi);
         }
     }
 
-    private async void OnOpenMidiClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenMidiAsync();
-    private async void OnOpenBatchClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenBatchFolderAsync();
-    private async void OnOpenSngClick(object? sender, RoutedEventArgs e) => await Vm.Actions.OpenSngAsync();
-    private async void OnLoadProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.LoadProjectAsync();
-    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e) => await Vm.Actions.SaveProjectAsync();
-    private async void OnConvertClick(object? sender, RoutedEventArgs e) => await Vm.Conversion.ConvertAsync();
+    private async void RunSafe(Func<Task> action, string op)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            Vm.Log.Append($"[{op}] ERROR: {ex.Message}");
+            Vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
+        }
+    }
+
+    private void OnOpenMidiClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenMidiAsync, "OpenMidi");
+    private void OnOpenBatchClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenBatchFolderAsync, "OpenBatch");
+    private void OnOpenSngClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenSngAsync, "OpenSng");
+    private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.LoadProjectAsync, "LoadProject");
+    private void OnSaveProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.SaveProjectAsync, "SaveProject");
+    private void OnConvertClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Conversion.ConvertAsync, "Convert");
     private void OnCancelClick(object? sender, RoutedEventArgs e) => Vm.Conversion.Cancel();
     private void OnPlayVsidClick(object? sender, RoutedEventArgs e) => Vm.Conversion.PlayInVsid();
     private void OnOpenGt2Click(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenInGt2();
-    private async void OnPlayU64Click(object? sender, RoutedEventArgs e) => await Vm.Conversion.PlayOnU64Async();
-    private async void OnExportPrgClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportPrgAsync();
+    private void OnPlayU64Click(object? sender, RoutedEventArgs e) => RunSafe(Vm.Conversion.PlayOnU64Async, "PlayU64");
+    private void OnExportPrgClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportPrgAsync, "ExportPrg");
     private void OnOpenFolderClick(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenOutputFolder();
-    private async void OnExportWavClick(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportWavAsync();
-    private async void OnExportStemsClick(object? sender, RoutedEventArgs e)
+    private void OnExportWavClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportWavAsync, "ExportWav");
+    private void OnExportStemsClick(object? sender, RoutedEventArgs e) => RunSafe(async () =>
     {
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage is null) return;
         var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "Zielordner für SID-Stems (WAV) wählen",
+            Title = Loc.Instance["DlgSelectStemsFolder"],
             AllowMultiple = false,
         });
         var folderPath = folders.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(folderPath)) return;
         await Vm.Preview.ExportStemsAsync(folderPath);
-    }
-    private async void OnExportMp4Click(object? sender, RoutedEventArgs e) => await Vm.Actions.ExportMp4Async();
+    }, "ExportStems");
+    private void OnExportMp4Click(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportMp4Async, "ExportMp4");
 }

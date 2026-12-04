@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:l="using:ChipForge.Gui"
              xmlns:vm="using:ChipForge.Gui.ViewModels"
+             xmlns:c="using:ChipForge.Gui.Controls"
              x:Class="ChipForge.Gui.Shell.HeaderBar"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
@@ -114,7 +115,7 @@
                   </Border>
                   <TextBlock Grid.Row="3" Classes="label" Text="{l:T Multispeed}" />
                   <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                    <NumericUpDown Value="{Binding Session.Multispeed}" Minimum="0" Maximum="16" Increment="1" FormatString="0" Width="96" />
+                    <c:ValueStepper Minimum="0" Maximum="16" DefaultValue="1" Value="{Binding Session.Multispeed}" Width="110" />
                     <TextBlock Classes="value" Text="{Binding Session.MultispeedLabel}" />
                   </StackPanel>
                 </Grid>
@@ -172,7 +173,7 @@
           </Button.Flyout>
         </Button>
 
-        <Button ToolTip.Tip="{l:T ExportMenuTip}">
+        <Button ToolTip.Tip="{l:T ExportMenuTip}" IsEnabled="{Binding !Preview.IsExporting}">
           <StackPanel Orientation="Horizontal" Spacing="6">
             <PathIcon Data="{StaticResource IconExport}" />
             <TextBlock Classes="hdrLabel" Text="{l:T ActionExport}" VerticalAlignment="Center" />

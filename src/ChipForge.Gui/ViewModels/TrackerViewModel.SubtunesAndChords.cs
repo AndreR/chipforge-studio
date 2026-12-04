@@ -110,7 +110,7 @@ public sealed partial class TrackerViewModel
     {
         if (_syncingSubtune || value < 0 || value >= _session.Subtunes.Count)
             return;
-        _ = SwitchSubtuneAsync(value);
+        SwitchSubtuneAsync(value).FireAndForget(context: "Tracker");
     }
 
     private async Task SwitchSubtuneAsync(int value)

@@ -70,19 +70,24 @@ public static class SidVideoExporter
 
             using var proc = Process.Start(psi)
                 ?? throw new InvalidOperationException("Could not start ffmpeg. Ensure ffmpeg is on PATH.");
+            var stderrTask = proc.StandardError.ReadToEndAsync();
 
             double totalSec = st.TotalSec;
             int totalVideoFrames = Math.Max(1, (int)Math.Ceiling(totalSec * fps));
             int stride = width * 4;
             byte[] frameBytes = new byte[stride * height];
 
-            var vis = new SidVisualizerControl
+            SidVisualizerControl? vis = null;
+            Dispatcher.UIThread.Invoke(() =>
             {
-                Width = width,
-                Height = height
-            };
-            vis.Measure(new Size(width, height));
-            vis.Arrange(new Rect(0, 0, width, height));
+                vis = new SidVisualizerControl
+                {
+                    Width = width,
+                    Height = height
+                };
+                vis.Measure(new Size(width, height));
+                vis.Arrange(new Rect(0, 0, width, height));
+            });
 
             using var rtb = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
             var handle = GCHandle.Alloc(frameBytes, GCHandleType.Pinned);
@@ -96,7 +101,7 @@ public static class SidVideoExporter
                     ulong audioFrame = Math.Min(st.TotalFrames - 1, (ulong)(sec * st.SampleRate));
                     Dispatcher.UIThread.Invoke(() =>
                     {
-                        vis.UpdateFrameAt(audioFrame, sec, voiceCount, timeline);
+                        vis!.UpdateFrameAt(audioFrame, sec, voiceCount, timeline);
                         rtb.Render(vis);
                         rtb.CopyPixels(new PixelRect(0, 0, width, height), ptr, frameBytes.Length, stride);
                     });
@@ -110,7 +115,7 @@ public static class SidVideoExporter
                 handle.Free();
             }
 
-            string stderr = proc.StandardError.ReadToEnd();
+            string stderr = stderrTask.GetAwaiter().GetResult();
             proc.WaitForExit();
             if (proc.ExitCode != 0)
                 throw new InvalidOperationException($"ffmpeg failed (exit {proc.ExitCode}): {stderr}");

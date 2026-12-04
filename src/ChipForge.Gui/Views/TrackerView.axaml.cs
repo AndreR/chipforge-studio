@@ -345,11 +345,11 @@ public partial class TrackerView : UserControl
                     await _vm.Preview.SetSourceAsync(true, triggerRender: false);
                 await _vm.Preview.RenderAndLoadAsync(0, false);
                 _vm.Tracker.RefreshFromPreview();
-                _vm.Log.Append("Auto-Save-Projekt wiederhergestellt.");
+                _vm.Log.Append(Loc.Instance["TrackerAutoSaveRestored"]);
             }
             else
             {
-                _vm.Log.Append("Kein Auto-Save gefunden.");
+                _vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
             }
             TrackerGrid.Focus();
         }, "RestoreAutoSave");
@@ -471,7 +471,7 @@ public partial class TrackerView : UserControl
     {
         if (_vm is null) return;
         if (!_vm.Tracker.PackSelectionToSingleVoiceArpeggio())
-            _vm.Log.Append("Hinweis: Bitte mindestens 2 verschiedene Noten (z. B. einen Akkord über V1–V3) markieren, um ein 1-Stimmen-Arpeggio zu erstellen.");
+            _vm.Log.Append(Loc.Instance["TrackerPackArpHint"]);
         TrackerGrid.Focus();
     }
 
@@ -484,16 +484,16 @@ public partial class TrackerView : UserControl
             if (top is null) return;
             var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = "SID-Instrumenten-Bank exportieren",
-                DefaultExtension = "m2s-bank.json",
-                SuggestedFileName = "sid_favorites.m2s-bank.json",
-                FileTypeChoices = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+                Title = Loc.Instance["TrackerExportBankTitle"],
+                DefaultExtension = "chipforge-bank.json",
+                SuggestedFileName = "sid_favorites.chipforge-bank.json",
+                FileTypeChoices = [new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] }],
             });
             var path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
             {
                 _vm.Tracker.ExportInstrumentBank(path);
-                _vm.Log.Append($"Instrumenten-Bank gespeichert: {path}");
+                _vm.Log.Append(Loc.Format("TrackerExportBankOk", path));
             }
         }, "ExportBank");
     }
@@ -507,15 +507,15 @@ public partial class TrackerView : UserControl
             if (top is null) return;
             var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "SID-Instrumenten-Bank importieren",
+                Title = Loc.Instance["TrackerImportBankTitle"],
                 AllowMultiple = false,
-                FileTypeFilter = [new FilePickerFileType("Midi2Sid Patch Bank") { Patterns = ["*.m2s-bank.json", "*.json"] }],
+                FileTypeFilter = [new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] }],
             });
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
             {
                 int count = _vm.Tracker.ImportInstrumentBank(path);
-                _vm.Log.Append($"{count} Instrument(e) aus Bank importiert.");
+                _vm.Log.Append(Loc.Format("TrackerImportBankOk", count));
             }
         }, "ImportBank");
     }
@@ -540,16 +540,16 @@ public partial class TrackerView : UserControl
         if (top is null) return;
         var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = "Song als Standard-MIDI (.mid) exportieren",
+            Title = Loc.Instance["TrackerExportMidiTitle"],
             DefaultExtension = "mid",
             SuggestedFileName = "sid_song.mid",
-            FileTypeChoices = [new FilePickerFileType("Standard MIDI (.mid)") { Patterns = ["*.mid"] }],
+            FileTypeChoices = [new FilePickerFileType(Loc.Instance["TrackerMidiFileType"]) { Patterns = ["*.mid"] }],
         });
         var path = file?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(path))
         {
             _vm.Tracker.ExportCurrentToMidi(path);
-            _vm.Log.Append($"MIDI exportiert: {path}");
+            _vm.Log.Append(Loc.Format("TrackerExportMidiOk", path));
         }
     }
 
@@ -798,7 +798,7 @@ public partial class TrackerView : UserControl
                 return;
             case "pack_arp":
                 if (!_vm.Tracker.PackSelectionToSingleVoiceArpeggio())
-                    _vm.Log.Append("Hinweis: Bitte mindestens 2 verschiedene Noten (z. B. einen Akkord über V1–V3) markieren, um ein 1-Stimmen-Arpeggio zu erstellen.");
+                    _vm.Log.Append(Loc.Instance["TrackerPackArpHint"]);
                 TrackerGrid.Focus();
                 return;
             case "find_replace":
@@ -808,7 +808,7 @@ public partial class TrackerView : UserControl
                 if (_vm.Tracker.JumpToNextFilterConflict())
                     EnsureRowVisible(_vm.Tracker.SelectedRow, centered: true);
                 else
-                    _vm.Log.Append("Keine SID-Filter-Konflikte gefunden.");
+                    _vm.Log.Append(Loc.Instance["TrackerNoFilterConflicts"]);
                 TrackerGrid.Focus();
                 return;
             case "capture_notes":
@@ -855,15 +855,15 @@ public partial class TrackerView : UserControl
         if (_vm is null) return;
         int n = _vm.Tracker.ReplaceInstrumentInSong();
         _vm.Log.Append(n > 0
-            ? $"Instrument {_vm.Tracker.FindInstHex} → {_vm.Tracker.ReplaceInstHex}: {n} Zelle(n) ersetzt."
-            : "Keine passenden Instrument-Einträge gefunden.");
+            ? Loc.Format("TrackerReplaceInstOk", _vm.Tracker.FindInstHex, _vm.Tracker.ReplaceInstHex, n)
+            : Loc.Instance["TrackerReplaceInstNone"]);
     }
 
     private void OnStripFxClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
         int n = _vm.Tracker.StripAllFxInSelectionOrVoice();
-        _vm.Log.Append(n > 0 ? $"{n} FX-Eintrag/-Einträge entfernt." : "Keine FX-Einträge zum Entfernen gefunden.");
+        _vm.Log.Append(n > 0 ? Loc.Format("TrackerStripFxOk", n) : Loc.Instance["TrackerStripFxNone"]);
     }
 
     private void OnJumpNextConflictClick(object? sender, RoutedEventArgs e)
@@ -876,7 +876,7 @@ public partial class TrackerView : UserControl
         }
         else
         {
-            _vm.Log.Append("Keine SID-Filter-Konflikte gefunden.");
+            _vm.Log.Append(Loc.Instance["TrackerNoFilterConflicts"]);
         }
     }
 
@@ -906,9 +906,9 @@ public partial class TrackerView : UserControl
         if (_vm is null) return;
         int n = _vm.Tracker.CaptureRecentNotesToCursor();
         if (n > 0)
-            _vm.Log.Append($"Capture: {n} Note(n) ab Cursor eingefügt.");
+            _vm.Log.Append(Loc.Format("TrackerCaptureOk", n));
         else
-            _vm.Log.Append("Keine kürzlich gespielten Noten (letzte 60s) zum Einfügen vorhanden.");
+            _vm.Log.Append(Loc.Instance["TrackerCaptureNone"]);
         TrackerGrid.Focus();
     }
 

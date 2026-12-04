@@ -113,8 +113,9 @@ public partial class ProjectView : UserControl
     private void OnBatchRowClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not Button { Tag: BatchResultRow row }) return;
-        _vm.Session.InputPath = row.MidiPath;
+        _vm.Session.SetMidiInput(row.MidiPath);
         _vm.Session.OutputPath = row.Result.SngPath;
+        _vm.Session.ClearDirty();
         _vm.ActiveWorkspace = Workspace.Tracks;
     }
 }

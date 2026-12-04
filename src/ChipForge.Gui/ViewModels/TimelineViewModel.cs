@@ -70,27 +70,27 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private int _clipPanIndex;        // 0 = Inherit, 1=Auto, 2=L, 3=C, 4=R
     [ObservableProperty] private bool _hasSelectionOverrides;
 
-    public List<string> ClipInstrumentItems { get; private set; } = ["(Wie Strophe)", "Auto (GM)"];
-    public IReadOnlyList<string> ClipOctaveItems => ["(Strophe)", "-2 Oct", "-1 Oct", "±0 Oct", "+1 Oct", "+2 Oct"];
+    public List<string> ClipInstrumentItems { get; private set; } = [Loc.Instance["TimelineInheritStropheLong"], "Auto (GM)"];
+    public IReadOnlyList<string> ClipOctaveItems => [Loc.Instance["TimelineInheritStrophe"], "-2 Oct", "-1 Oct", "±0 Oct", "+1 Oct", "+2 Oct"];
     public IReadOnlyList<string> ClipActivityItems => [
-        "(Strophe)",
+        Loc.Instance["TimelineInheritStrophe"],
         Loc.Instance["ActSparse"],
         Loc.Instance["ActCalm"],
         Loc.Instance["ActNormal"],
         Loc.Instance["ActLively"],
         Loc.Instance["ActBusy"]
     ];
-    public IReadOnlyList<string> ClipDynamicsItems => ["(Strophe)", "60 %", "75 %", "90 %", "100 %", "115 %", "125 %"];
+    public IReadOnlyList<string> ClipDynamicsItems => [Loc.Instance["TimelineInheritStrophe"], "60 %", "75 %", "90 %", "100 %", "115 %", "125 %"];
     public IReadOnlyList<string> ClipOrnamentItems => [
-        "(Strophe)",
+        Loc.Instance["TimelineInheritStrophe"],
         Loc.Instance["OrnOff"],
         $"I · {Loc.Instance["OrnSubtle"]}",
         $"II · {Loc.Instance["OrnMedium"]}",
         $"III · {Loc.Instance["OrnRich"]}"
     ];
-    public IReadOnlyList<string> ClipPanItems => ["(Strophe)", "Auto", "L · SID 1", "C · SID 3", "R · SID 2"];
-    public IReadOnlyList<string> VoiceFilterItems => ["Alle Stimmen", "Aktive Spur", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
-    public IReadOnlyList<string> AutomationModeItems => ["Dynamik (6xy)", "Filter (Axx)"];
+    public IReadOnlyList<string> ClipPanItems => [Loc.Instance["TimelineInheritStrophe"], "Auto", "L · SID 1", "C · SID 3", "R · SID 2"];
+    public IReadOnlyList<string> VoiceFilterItems => [Loc.Instance["TimelineAllVoices"], Loc.Instance["TimelineActiveLane"], "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"];
+    public IReadOnlyList<string> AutomationModeItems => [Loc.Instance["TimelineAutoDyn"], "Filter (Axx)"];
 
     public int EffectiveFocusedVoice
     {
@@ -151,7 +151,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     public void RefreshInstrumentItems()
     {
-        var list = new List<string> { "(Wie Strophe)", "Auto (GM)" };
+        var list = new List<string> { Loc.Instance["TimelineInheritStropheLong"], "Auto (GM)" };
         foreach (var ins in PreviewAudioService.LastSidInstruments)
             list.Add($"#{ins.Id:D2} {ins.Name}");
         if (list.SequenceEqual(ClipInstrumentItems))
@@ -396,7 +396,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     {
         _session.NotifyTrackerOverridesChanged();
         if (triggerPreviewRender && _session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Timeline");
     }
 
     public void DrawNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
@@ -586,7 +586,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         if (ov.OrnamentLevel is > 0) return ov.OrnamentLevel switch { 1 => "Orn I", 2 => "Orn II", _ => "Orn III" };
         if (ov.OctaveShift is { } oct and not 0) return oct > 0 ? $"+{oct}o" : $"{oct}o";
         if (ov.StereoPan is > 0) return ov.StereoPan switch { 1 => "L", 2 => "C", _ => "R" };
-        if (ov.ActivityScale is { } act) return act >= 1.35 ? "Leb" : (act > 1.15 ? "Bew" : (act < 0.55 ? "Spa" : (act < 0.85 ? "Ruh" : "Nor")));
+        if (ov.ActivityScale is { } act) return act >= 1.35 ? Loc.Instance["TimelineTagBusy"] : (act > 1.15 ? Loc.Instance["TimelineTagLively"] : (act < 0.55 ? Loc.Instance["TimelineTagSparse"] : (act < 0.85 ? Loc.Instance["TimelineTagCalm"] : "Nor")));
         if (ov.DynamicsScale is { } dyn) return $"{(int)Math.Round(dyn * 100)}%";
         return null;
     }
@@ -617,7 +617,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         double s0 = g0 * Meta.BarDurationSec;
         double s1 = g1 * Meta.BarDurationSec;
         _preview.SetLoop(s0, s1);
-        _ = _preview.PlayAsync();
+        _preview.PlayAsync().FireAndForget(context: "Timeline");
         _preview.Seek(s0);
     }
 
@@ -712,8 +712,8 @@ public sealed partial class TimelineViewModel : ObservableObject
             HasSelection = true;
             var lane = Lanes[sel.LaneIndex];
             IsSelectedSynthSlot = !lane.IsLead && !lane.SourceTrackIndex.HasValue;
-            string barRange = sel.StartBar == sel.EndBar ? $"Takt {sel.StartBar}" : $"Takt {sel.StartBar}–{sel.EndBar}";
-            SelectionHeader = $"Strophe {sel.StropheIndex + 1} · {barRange} · {lane.Title}";
+            string barRange = sel.StartBar == sel.EndBar ? Loc.Format("TimelineBarSingle", sel.StartBar) : Loc.Format("TimelineBarRange", sel.StartBar, sel.EndBar);
+            SelectionHeader = Loc.Format("TimelineSelectionHeader", sel.StropheIndex + 1, barRange, lane.Title);
 
             var entry = _session.StrophePlan[sel.StropheIndex];
             BarOverride? ov;

@@ -48,7 +48,7 @@ public sealed partial class TrackerViewModel
         _session.BypassTrackerEdits = value;
         _session.NotifyTrackerOverridesChanged();
         if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
     }
 
@@ -628,7 +628,7 @@ public sealed partial class TrackerViewModel
         RebuildOverrideLookup();
         _session.NotifyTrackerOverridesChanged();
         if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
     }
 
@@ -640,7 +640,7 @@ public sealed partial class TrackerViewModel
         RebuildOverrideLookup();
         _session.NotifyTrackerOverridesChanged();
         if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
     }
 
@@ -680,7 +680,7 @@ public sealed partial class TrackerViewModel
         UpdateUndoFlags();
         _session.NotifyTrackerOverridesChanged();
         if (_session.HasActiveSong && !_preview.IsRendering)
-            _ = _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
     }
 

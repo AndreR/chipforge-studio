@@ -27,7 +27,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _vm = new MainViewModel();
-        _vm.Actions = new ShellActions(this, _vm);
+        _vm.Actions = new ShellActions(this, _vm)
+        {
+            ConfirmDiscardChangesAsync = ConfirmDiscardOrSaveAsync,
+        };
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         _vm.Forge.PropertyChanged += OnForgePropertyChanged;
         DataContext = _vm;
@@ -91,69 +94,69 @@ public partial class MainWindow : Window
         _vm.Shutdown();
     }
 
+    private async Task<bool> ConfirmDiscardOrSaveAsync()
+    {
+        string choice = "cancel";
+        var dlg = new Window
+        {
+            Title = Loc.Instance["UnsavedTitle"],
+            Width = 420,
+            Height = 165,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
+            dlg.Background = bgBrush;
+
+        var btnSave = new Button { Content = Loc.Instance["UnsavedSave"], Padding = new Thickness(14, 6) };
+        btnSave.Classes.Add("accent");
+        btnSave.Click += (_, _) => { choice = "save"; dlg.Close(); };
+
+        var btnDiscard = new Button { Content = Loc.Instance["UnsavedDiscard"], Padding = new Thickness(12, 6) };
+        btnDiscard.Classes.Add("ghost");
+        btnDiscard.Click += (_, _) => { choice = "discard"; dlg.Close(); };
+
+        var btnCancel = new Button { Content = Loc.Instance["UnsavedCancel"], Padding = new Thickness(12, 6) };
+        btnCancel.Classes.Add("ghost");
+        btnCancel.Click += (_, _) => { choice = "cancel"; dlg.Close(); };
+
+        dlg.Content = new Border
+        {
+            Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = Loc.Instance["UnsavedPrompt"],
+                        FontSize = 12.5,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnCancel, btnDiscard, btnSave },
+                    },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(this);
+        if (choice == "save")
+            return await _vm.Actions.SaveProjectAsync();
+        return choice == "discard";
+    }
+
     private async Task PromptUnsavedAndCloseAsync()
     {
         _showingClosePrompt = true;
         try
         {
-            string choice = "cancel";
-            var dlg = new Window
-            {
-                Title = Loc.Instance["UnsavedTitle"],
-                Width = 420,
-                Height = 165,
-                CanResize = false,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            };
-            if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
-                dlg.Background = bgBrush;
-
-            var btnSave = new Button { Content = Loc.Instance["UnsavedSave"], Padding = new Thickness(14, 6) };
-            btnSave.Classes.Add("accent");
-            btnSave.Click += (_, _) => { choice = "save"; dlg.Close(); };
-
-            var btnDiscard = new Button { Content = Loc.Instance["UnsavedDiscard"], Padding = new Thickness(12, 6) };
-            btnDiscard.Classes.Add("ghost");
-            btnDiscard.Click += (_, _) => { choice = "discard"; dlg.Close(); };
-
-            var btnCancel = new Button { Content = Loc.Instance["UnsavedCancel"], Padding = new Thickness(12, 6) };
-            btnCancel.Classes.Add("ghost");
-            btnCancel.Click += (_, _) => { choice = "cancel"; dlg.Close(); };
-
-            dlg.Content = new Border
-            {
-                Padding = new Thickness(20),
-                Child = new StackPanel
-                {
-                    Spacing = 16,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = Loc.Instance["UnsavedPrompt"],
-                            FontSize = 12.5,
-                            TextWrapping = TextWrapping.Wrap,
-                        },
-                        new StackPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            HorizontalAlignment = HorizontalAlignment.Right,
-                            Spacing = 8,
-                            Children = { btnCancel, btnDiscard, btnSave },
-                        },
-                    },
-                },
-            };
-
-            await dlg.ShowDialog(this);
-            if (choice == "save")
-            {
-                bool saved = await _vm.Actions.SaveProjectAsync();
-                if (!saved) return;
-                _allowCloseWithoutPrompt = true;
-                Close();
-            }
-            else if (choice == "discard")
+            if (await ConfirmDiscardOrSaveAsync())
             {
                 _allowCloseWithoutPrompt = true;
                 Close();
@@ -227,7 +230,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 _vm.Conversion.Cancel();
                 break;
-            case Key.D1 or Key.D2 or Key.D3 or Key.D4 or Key.D5 when ctrl:
+            case >= Key.D1 and <= Key.D8 when ctrl:
                 e.Handled = true;
                 _vm.ActiveWorkspace = (Workspace)(e.Key - Key.D1);
                 break;

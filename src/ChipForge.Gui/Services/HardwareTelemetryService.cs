@@ -66,9 +66,13 @@ public sealed class HardwareTelemetryService : IDisposable
                 vramTotal = (int)(mem.Total / (1024UL * 1024UL));
             }
         }
-        catch
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
-            // Ignore transient NVML driver queries
+            // Expected when NVML driver is unavailable
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Telemetry] NVML sample error: {ex.Message}");
         }
 
         return new HardwareTelemetrySample(cpu, true, _gpuName, gpuPct, tempC, powerW, vramUsed, vramTotal);
@@ -87,7 +91,10 @@ public sealed class HardwareTelemetryService : IDisposable
                 _hasCpuBaseline = true;
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Telemetry] CPU baseline init failed: {ex.Message}");
+        }
     }
 
     private double SampleCpuPercent()
@@ -118,8 +125,9 @@ public sealed class HardwareTelemetryService : IDisposable
             double busy = (double)(total > dIdle ? total - dIdle : 0UL) / total * 100.0;
             return Math.Clamp(busy, 0.0, 100.0);
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[Telemetry] CPU sample error: {ex.Message}");
             return 0;
         }
     }
@@ -148,8 +156,14 @@ public sealed class HardwareTelemetryService : IDisposable
             if (string.IsNullOrWhiteSpace(_gpuName))
                 _gpuName = "NVIDIA GPU";
         }
-        catch
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
+            _nvmlInitialized = false;
+            _nvmlDevice = IntPtr.Zero;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Telemetry] NVML init error: {ex.Message}");
             _nvmlInitialized = false;
             _nvmlDevice = IntPtr.Zero;
         }

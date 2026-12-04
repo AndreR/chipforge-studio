@@ -387,8 +387,8 @@
                       </Border>
 
                       <StackPanel Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Classes="muted" FontSize="9.5" Text="● = gespeichert  ·  ↪ = Alias" />
-                        <TextBlock Classes="muted" FontSize="9.5" Text="· = Fallback  ·  Doppelklick: Ton" />
+                        <TextBlock Classes="muted" FontSize="9.5" Text="{l:T SidFontLegendStoredAlias}" />
+                        <TextBlock Classes="muted" FontSize="9.5" Text="{l:T SidFontLegendFallbackDbl}" />
                       </StackPanel>
                     </StackPanel>
 
@@ -407,8 +407,8 @@
                   <!-- Group 1: 1× SID · 1 Voice (Mono) -->
                   <StackPanel Spacing="2">
                     <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0,4,0">
-                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="1× SID · 1 STIMME (MONO)" />
-                      <TextBlock Classes="muted" FontSize="9.5" Text="— 2 Stimmen frei für Polyphonie" />
+                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontGroup1vTitle}" />
+                      <TextBlock Classes="muted" FontSize="9.5" Text="{l:T SidFontGroup1vDesc}" />
                     </StackPanel>
                     <ItemsControl ItemsSource="{Binding SidFont.SingleSid1vCards}" ItemTemplate="{StaticResource TierCardTemplate}">
                       <ItemsControl.ItemsPanel>
@@ -422,8 +422,8 @@
                   <!-- Group 2: 1× SID · Multi-Voice (Same-Chip) -->
                   <StackPanel Spacing="2">
                     <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0,4,0">
-                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="1× SID · MEHRSTIMMIG (SAME-CHIP)" />
-                      <TextBlock Classes="muted" FontSize="9.5" Text="— Layering auf einem Chip" />
+                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontGroupMvTitle}" />
+                      <TextBlock Classes="muted" FontSize="9.5" Text="{l:T SidFontGroupMvDesc}" />
                     </StackPanel>
                     <ItemsControl ItemsSource="{Binding SidFont.SingleSidMultiVCards}" ItemTemplate="{StaticResource TierCardTemplate}">
                       <ItemsControl.ItemsPanel>
@@ -437,8 +437,8 @@
                   <!-- Group 3: Multi-SID Stereo (2× / 3× SID) -->
                   <StackPanel Spacing="2">
                     <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0,4,0">
-                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource SoloBrush}" Text="MULTI-SID STEREO (2× / 3× SID)" />
-                      <TextBlock Classes="muted" FontSize="9.5" Text="— Chip-übergreifendes Stereo-Layering" />
+                      <TextBlock Classes="section" FontSize="9.5" Foreground="{DynamicResource SoloBrush}" Text="{l:T SidFontGroupStereoTitle}" />
+                      <TextBlock Classes="muted" FontSize="9.5" Text="{l:T SidFontGroupStereoDesc}" />
                     </StackPanel>
                     <ItemsControl ItemsSource="{Binding SidFont.MultiSidStereoCards}" ItemTemplate="{StaticResource TierCardTemplate}">
                       <ItemsControl.ItemsPanel>
@@ -478,7 +478,7 @@
                             IsEnabled="{Binding SidFont.HasActiveTier}"
                             ToolTip.Tip="{l:T SidFontPlayShowcaseTip}" />
                     <Button Classes="ghost dense" Padding="8,4" FontSize="11"
-                            Content="■ Stop" Click="OnStopAuditionClick" />
+                            Content="{l:T SidFontStopBtn}" Click="OnStopAuditionClick" />
                     <Border IsVisible="{Binding SidFont.IsShowcasePlaying}"
                             Background="#28C084FC" BorderBrush="#C084FC" BorderThickness="1"
                             CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
@@ -488,7 +488,7 @@
                   </FlexPanel>
 
                   <StackPanel Orientation="Horizontal" Spacing="4">
-                    <TextBlock Classes="muted" FontSize="10" Text="Tier A/B:" VerticalAlignment="Center" Margin="0,0,2,0" />
+                    <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
                     <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
@@ -631,16 +631,16 @@
                         </FlexPanel>
                         <Border Height="1" Background="{DynamicResource LineSubtleBrush}" Margin="0,1" />
                         <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
-                          <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="HÜLLKURVE" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="0" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontLblEnvelope}" VerticalAlignment="Center" />
                           <TextBlock Grid.Row="0" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdsrText}" TextWrapping="Wrap" />
 
-                          <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="PULS / PWM" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="1" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontLblPulse}" VerticalAlignment="Center" />
                           <TextBlock Grid.Row="1" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding PulseText}" TextWrapping="Wrap" />
 
-                          <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="SID-FILTER" VerticalAlignment="Center" />
+                          <TextBlock Grid.Row="2" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontLblFilter}" VerticalAlignment="Center" />
                           <TextBlock Grid.Row="2" Grid.Column="1" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding FilterText}" TextWrapping="Wrap" />
 
-                          <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="WAVETABLE" VerticalAlignment="Top" Margin="0,1,0,0" />
+                          <TextBlock Grid.Row="3" Grid.Column="0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontLblWavetable}" VerticalAlignment="Top" Margin="0,1,0,0" />
                           <TextBlock Grid.Row="3" Grid.Column="1" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding WavetableText}" TextWrapping="Wrap" />
                         </Grid>
                       </StackPanel>
@@ -685,7 +685,7 @@
                           IsEnabled="{Binding SidFont.HasActiveTier}"
                           ToolTip.Tip="{l:T SidFontPlayShowcaseTip}" />
                   <Button Classes="ghost dense" Padding="8,4" FontSize="11"
-                          Content="■ Stop" Click="OnStopAuditionClick" />
+                          Content="{l:T SidFontStopBtn}" Click="OnStopAuditionClick" />
                   <Border IsVisible="{Binding SidFont.IsShowcasePlaying}"
                           Background="#28C084FC" BorderBrush="#C084FC" BorderThickness="1"
                           CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
@@ -695,7 +695,7 @@
                 </FlexPanel>
 
                 <StackPanel Orientation="Horizontal" Spacing="4">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="Tier A/B:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,4,0" />
                   <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
                   <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
                   <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />

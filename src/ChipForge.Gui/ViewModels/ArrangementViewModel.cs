@@ -953,7 +953,11 @@ public sealed partial class ArrangementViewModel : ObservableObject
         OnEdited();
     }
 
-    public async void RegenerateAutoPlan() => await _session.RegenerateDefaultPlanAsync(markEdited: false);
+    public async void RegenerateAutoPlan()
+    {
+        try { await _session.RegenerateDefaultPlanAsync(markEdited: false); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"RegenerateAutoPlan failed: {ex.Message}"); }
+    }
 
     public void RequestEditInstrument(int? id) => EditInstrumentRequested?.Invoke(id);
 

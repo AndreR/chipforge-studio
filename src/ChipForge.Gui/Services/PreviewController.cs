@@ -71,9 +71,16 @@ public sealed partial class PreviewController : ObservableObject
             _reRenderTimer.Stop();
             if (!_previewDirty || !_session.HasActiveSong || IsRendering)
                 return;
-            var st = PreviewAudioService.GetStatus();
-            if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode))
-                await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
+            try
+            {
+                var st = PreviewAudioService.GetStatus();
+                if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode))
+                    await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
+            }
+            catch (Exception ex)
+            {
+                _log.Append($"ERROR re-rendering preview: {ex.Message}");
+            }
         };
         RebuildChannels();
     }
@@ -469,11 +476,19 @@ public sealed partial class PreviewController : ObservableObject
 
     public async Task ExportWavAsync(string path)
     {
-        if (!await EnsureRenderedAsync()) return;
-        if (PreviewAudioService.ExportWav(path))
-            _log.Append($"[WAV] Exported {(IsSidPreview ? "SID" : "MIDI")} preview: {path}");
-        else
-            _log.Append($"ERROR exporting WAV: {path}");
+        if (IsExporting || !await EnsureRenderedAsync()) return;
+        IsExporting = true;
+        try
+        {
+            if (PreviewAudioService.ExportWav(path))
+                _log.Append($"[WAV] Exported {(IsSidPreview ? "SID" : "MIDI")} preview: {path}");
+            else
+                _log.Append($"ERROR exporting WAV: {path}");
+        }
+        finally
+        {
+            IsExporting = false;
+        }
     }
 
     public async Task ExportMp4Async(string path)

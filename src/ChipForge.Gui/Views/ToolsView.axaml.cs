@@ -74,7 +74,10 @@ public partial class ToolsView : UserControl
                     if (File.Exists(Path.Combine(d, n + ext)) || File.Exists(Path.Combine(d, n)))
                         return true;
                 }
-                catch { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+                {
+                    // Ignore inaccessible PATH entries
+                }
             }
         }
         return false;
@@ -87,14 +90,17 @@ public partial class ToolsView : UserControl
         RefreshLeds();
     }
 
-    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseSoundFontAsync(); }
-    private async void OnBrowseGt2RelocClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Gt2Reloc); }
-    private async void OnBrowseZx02Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Zx02); }
-    private async void OnBrowseVsidClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Vsid); }
-    private async void OnBrowseGt2Click(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseToolAsync(ToolKind.Gt2Exe); }
-    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
+    private async void RunSafe(Func<ViewModels.MainViewModel, System.Threading.Tasks.Task> action, string op)
     {
-        if (_vm is not null)
-            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
+        if (_vm is null) return;
+        try { await action(_vm); }
+        catch (Exception ex) { _vm.Log.Append($"[{op}] ERROR: {ex.Message}"); }
     }
+
+    private void OnBrowseSf2Click(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.BrowseSoundFontAsync(), "BrowseSf2");
+    private void OnBrowseGt2RelocClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.BrowseToolAsync(ToolKind.Gt2Reloc), "BrowseGt2Reloc");
+    private void OnBrowseZx02Click(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.BrowseToolAsync(ToolKind.Zx02), "BrowseZx02");
+    private void OnBrowseVsidClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.BrowseToolAsync(ToolKind.Vsid), "BrowseVsid");
+    private void OnBrowseGt2Click(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.BrowseToolAsync(ToolKind.Gt2Exe), "BrowseGt2");
+    private void OnCopyCliClick(object? sender, RoutedEventArgs e) => RunSafe(vm => vm.Actions.CopyTextAsync(vm.CliPreview, "[UI] CLI command copied to clipboard."), "CopyCli");
 }
