@@ -39,6 +39,7 @@ public sealed class ForgeClusterTile
     public int ActiveWorkerId { get; set; } = -1;
     public bool IsFilterMatched { get; set; } = true;
     public bool IsFilterPreviewHighlighted { get; set; }
+    public bool CompletedUnchangedInRun { get; set; }
 }
 
 /// <summary>
@@ -377,6 +378,35 @@ public sealed class ForgeClusterMapControl : Control
                     float m = MathF.Max(2.0f, size * 0.24f);
                     canvas.DrawLine(x + m, y + m, x + size - m, y + size - m, failStroke);
                     canvas.DrawLine(x + size - m, y + m, x + m, y + size - m, failStroke);
+                }
+                else if (t.CompletedUnchangedInRun)
+                {
+                    float lum = (0.299f * fillColor.Red + 0.587f * fillColor.Green + 0.114f * fillColor.Blue) / 255f;
+                    bool brightBg = lum > 0.58f;
+                    using var chk = new SKPath();
+                    chk.MoveTo(x + size * 0.24f, y + size * 0.52f);
+                    chk.LineTo(x + size * 0.43f, y + size * 0.72f);
+                    chk.LineTo(x + size * 0.77f, y + size * 0.30f);
+                    using var chkOutline = new SKPaint
+                    {
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = MathF.Max(2.2f, size * 0.19f),
+                        StrokeCap = SKStrokeCap.Round,
+                        StrokeJoin = SKStrokeJoin.Round,
+                        Color = brightBg ? new SKColor(0xFF, 0xFF, 0xFF, 0xCC) : new SKColor(0x0B, 0x0E, 0x14, 0xE0),
+                        IsAntialias = true,
+                    };
+                    using var chkFill = new SKPaint
+                    {
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = MathF.Max(1.3f, size * 0.11f),
+                        StrokeCap = SKStrokeCap.Round,
+                        StrokeJoin = SKStrokeJoin.Round,
+                        Color = brightBg ? new SKColor(0x0B, 0x0E, 0x14) : SKColors.White,
+                        IsAntialias = true,
+                    };
+                    canvas.DrawPath(chk, chkOutline);
+                    canvas.DrawPath(chk, chkFill);
                 }
 
                 if (t.State == ForgeTileVisualState.Running)
