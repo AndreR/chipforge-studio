@@ -138,4 +138,22 @@ public partial class ForgeWindow : Window
         if (!string.IsNullOrWhiteSpace(path))
             _vm.OutputPath = path;
     }
+
+    private async void OnSyncFromBaseClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || !_vm.CanStart) return;
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["ForgePickSyncBaseTitle"],
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(path))
+            await _vm.SyncFromBaseAsync(path);
+    }
 }

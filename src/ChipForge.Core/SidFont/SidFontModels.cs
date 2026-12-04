@@ -54,6 +54,17 @@ public static class SidFontTierKinds
 }
 
 /// <summary>
+/// Provenance values for <see cref="SidFontTier.Origin"/> indicating whether a tier was
+/// optimized natively at the pack's multispeed or inherited/rescaled from a lower-speed pack.
+/// </summary>
+public static class SidFontTierOrigins
+{
+    public const string Native = "native";
+    public const string Inherited = "inherited";
+    public const string InheritedPolished = "inherited_polished";
+}
+
+/// <summary>
 /// Deterministic SplitMix64 seeding helpers so successive <c>--improve</c> passes explore disjoint search trajectories.
 /// </summary>
 public static class SidFontSeedHelper
@@ -484,6 +495,34 @@ public sealed record SidFontTier
     public SidFontLossBreakdown? LossBreakdown { get; init; }
     public SidFontTableCost? TableCost { get; init; }
     public List<SidFontLayer> Layers { get; init; } = [];
+
+    /// <summary>
+    /// Optional provenance tag (<c>native</c>, <c>inherited</c>, or <c>inherited_polished</c>).
+    /// Null on legacy v1 packs is treated as <c>native</c>.
+    /// </summary>
+    [JsonPropertyName("origin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; init; }
+
+    /// <summary>
+    /// Multispeed of the source pack from which this tier was originally imported (e.g. <c>1</c> when imported into <c>2x</c>).
+    /// </summary>
+    [JsonPropertyName("source_multispeed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SourceMultispeed { get; init; }
+
+    /// <summary>
+    /// UTC timestamp (<c>updated_utc</c>) of the source entry/pack at the time this tier was imported.
+    /// </summary>
+    [JsonPropertyName("source_updated_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceUpdatedUtc { get; init; }
+
+    [JsonIgnore]
+    public bool IsInherited => string.Equals(Origin, SidFontTierOrigins.Inherited, StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsInheritedPolished => string.Equals(Origin, SidFontTierOrigins.InheritedPolished, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record SidFontWtRow(byte Wave, byte Note);

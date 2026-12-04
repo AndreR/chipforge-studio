@@ -71,6 +71,10 @@
               <Button Grid.Row="1" Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeBrowseOutputBtn}" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
             </Grid>
 
+            <Button Classes="dense" HorizontalAlignment="Stretch" Padding="8,3" FontSize="10"
+                    Content="{l:T ForgeSyncFromBaseBtn}" ToolTip.Tip="{l:T ForgeSyncFromBaseTip}"
+                    Click="OnSyncFromBaseClick" IsEnabled="{Binding CanStart}" />
+
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <TextBlock Classes="section" Text="{l:T ForgeSectionModeScope}" />
 

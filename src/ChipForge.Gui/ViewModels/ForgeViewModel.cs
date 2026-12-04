@@ -842,6 +842,89 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
     }
 
+    public async Task SyncFromBaseAsync(string basePath)
+    {
+        if (IsRunning || string.IsNullOrWhiteSpace(basePath) || !File.Exists(basePath))
+            return;
+
+        string outPath = (OutputPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            outPath = ResolveInitialOutputPath();
+            OutputPath = outPath;
+        }
+
+        string sf2 = (Sf2Path ?? "").Trim();
+        string selectedChip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)];
+        int selectedMs = Math.Clamp(MultispeedIndex + 1, 1, 4);
+
+        IsRunning = true;
+        ShowRunSummary = false;
+        ProgressPercent = 0;
+        SummaryText = Loc.Instance["ForgeSyncRunning"];
+        LastLogLine = Path.GetFileName(basePath);
+
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                SidFontFile baseFont = SidFontArchive.Load(basePath);
+                SidFontFile targetFont = File.Exists(outPath)
+                    ? SidFontArchive.Load(outPath)
+                    : new SidFontFile
+                    {
+                        Manifest = new SidFontManifest
+                        {
+                            Id = Path.GetFileNameWithoutExtension(outPath),
+                            Name = Path.GetFileNameWithoutExtension(outPath),
+                            PrimaryChip = selectedChip,
+                            Multispeed = selectedMs,
+                            Author = "ChipForge",
+                        },
+                        Bank = new SidFontBank(),
+                    };
+
+                Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator =
+                    !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
+                        ? SidFontBuilderService.CreateCascadeReevaluator(
+                            sf2,
+                            targetFont.Manifest.PrimaryChip,
+                            targetFont.Manifest.Multispeed)
+                        : null;
+
+                var syncResult = SidFontCascadeSync.SyncFromLowerMultispeed(baseFont, targetFont, reevaluator);
+                SidFontArchive.Save(outPath, syncResult.File);
+                return syncResult;
+            });
+
+            var s = result.Stats;
+            ProgressPercent = 100;
+            SummaryText = Loc.Format(
+                "ForgeSyncDoneSummary",
+                s.SourceMultispeed,
+                s.TargetMultispeed,
+                s.ImportedNewTiers,
+                s.UpdatedInheritedTiers,
+                s.ReplacedNativeWithBetterTiers,
+                s.SkippedUnchangedTiers);
+            LastLogLine = $"{Path.GetFileName(basePath)} → {Path.GetFileName(outPath)}";
+            PopulatePreviewFromLoadedSidFont();
+        }
+        catch (Exception ex)
+        {
+            SummaryText = Loc.Format("ForgeErrorPrefix", ex.Message);
+            LastLogLine = ex.Message;
+        }
+        finally
+        {
+            if (!_disposed)
+            {
+                IsRunning = false;
+                UpdateStatusBarText();
+            }
+        }
+    }
+
     public void TogglePause()
     {
         if (!IsRunning || _builder is null) return;

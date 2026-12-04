@@ -114,6 +114,8 @@ public sealed partial class SidFontTierCardItem : ObservableObject
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
     [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
     [ObservableProperty] private SidFontTier? _effectiveTier;
+    [ObservableProperty] private string _originBadge = "";
+    [ObservableProperty] private bool _hasOriginBadge;
 
     private static IReadOnlyList<SidChipVoicePip> BuildChipPips(int voices, int chips)
     {
@@ -1449,6 +1451,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         SidFontTier? chosenEffective = null;
         bool isPerc = IsPercussionEntry(entryItem);
+        int targetMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
 
         for (int idx = 0; idx < AllTierSpecs.Length; idx++)
         {
@@ -1502,6 +1505,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.AccentBrush = !isStored ? PrunedBrush : GetLossBrush(loss, isPerc);
             card.BorderBrush = isSelected ? SelectedBorder : MutedBorder;
             card.EffectiveTier = effective;
+            if (isStored && storedTier is not null && (storedTier.IsInherited || storedTier.IsInheritedPolished))
+            {
+                int srcMs = storedTier.SourceMultispeed ?? 1;
+                card.OriginBadge = storedTier.IsInheritedPolished ? $"{srcMs}x→{targetMs}x+" : $"{srcMs}x→{targetMs}x";
+                card.HasOriginBadge = true;
+            }
+            else
+            {
+                card.OriginBadge = "";
+                card.HasOriginBadge = false;
+            }
         }
 
         ActiveTier = chosenEffective ?? cell.Tiers.FirstOrDefault();

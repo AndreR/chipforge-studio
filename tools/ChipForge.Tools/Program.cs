@@ -27,6 +27,7 @@ public static class Program
                 "roundtrip" => RoundtripCommand.Run(rest),
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "sidfont-sync" => SidFontSyncCommand.Run(rest),
                 "hvsc-extract" => HvscExtractCommand.Run(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
@@ -81,6 +82,8 @@ public static class Program
                                      --cross-sid --compact --author <str> --name <str> --resume --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
                             Usage: sidfont-info <file.sidfont>
+              sidfont-sync  Incrementally import & tick-rescale tiers from a lower-speed .sidfont into a higher-speed pack
+                            Options: --base <1x.sidfont> --target <2x.sidfont> [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
                             Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
