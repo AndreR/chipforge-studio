@@ -515,10 +515,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         foreach (var t in _tiles)
         {
+            int? gmNum = t.GmNumber ?? TryParseGmNumber(t.EntryId);
             bool typeMatch = t.IsDrum ? IncludeDrums : IncludeMelodic;
             bool gmMatch = t.IsDrum
-                ? (drumSet is null || (t.GmNumber.HasValue && drumSet.Contains(t.GmNumber.Value)))
-                : (progSet is null || (t.GmNumber.HasValue && progSet.Contains(t.GmNumber.Value)));
+                ? (drumSet is null || (gmNum.HasValue && drumSet.Contains(gmNum.Value)))
+                : (progSet is null || (gmNum.HasValue && progSet.Contains(gmNum.Value)));
 
             bool dimMatch = true;
             if (!t.IsDrum)
@@ -734,6 +735,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 Index = s.Index,
                 EntryId = s.EntryId,
                 EntryName = s.EntryName,
+                GmNumber = TryParseGmNumber(s.EntryId),
                 IsDrum = s.IsDrum,
                 Category = s.Category,
                 CellKey = s.CellKey,
@@ -1052,6 +1054,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         SidFontClusterState.Failed => ForgeTileVisualState.Failed,
         _ => ForgeTileVisualState.Queued,
     };
+
+    private static int? TryParseGmNumber(string? entryId)
+    {
+        if (string.IsNullOrWhiteSpace(entryId)) return null;
+        int colon = entryId.IndexOf(':');
+        return colon >= 0 && int.TryParse(entryId.AsSpan(colon + 1), out int n) ? n : null;
+    }
 
     private static int[]? ParseRangeFilter(string? raw, int minVal, int maxVal)
     {
