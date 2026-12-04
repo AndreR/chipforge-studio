@@ -1068,7 +1068,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string? activeSourceKey = resolved?.Cell is { } srcCell ? FormatCellKey(srcCell) : null;
         bool isPerc = IsPercussionEntry(item);
         RebuildSamplerMatrix(item.Entry, isPerc, activeSourceKey);
-        RebuildCrossEvalMatrix(item.Entry, isPerc, activeSourceKey);
         var cell = resolved?.Cell;
         ActiveCell = cell;
         if (cell is null)
@@ -1137,9 +1136,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         ActiveCellSummary = string.Join("  ·  ", meta);
 
         string cellKey = FormatCellKey(cell);
-        if (item.Entry.CrossEvalMatrix is { } cem
-            && cem.TryGetValue(cellKey, out var crossRow)
-            && crossRow.Count > 0)
+        if (ResolveCrossEvalRow(item.Entry, cellKey, activeTier) is { Count: > 0 } crossRow)
         {
             float sum = 0f;
             string bestKey = "";
@@ -1282,12 +1279,22 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void RebuildCrossEvalMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey)
+    private static Dictionary<string, float>? ResolveCrossEvalRow(SidFontEntry entry, string? cellKey, SidFontTier? tier)
+    {
+        if (tier?.CrossEvalMatrix is { Count: > 0 } tierRow)
+            return tierRow;
+        if (!string.IsNullOrWhiteSpace(cellKey)
+            && entry.CrossEvalMatrix is { } entryCem
+            && entryCem.TryGetValue(cellKey, out var entryRow)
+            && entryRow.Count > 0)
+            return entryRow;
+        return null;
+    }
+
+    private void RebuildCrossEvalMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey, SidFontTier? activeTier)
     {
         EnsureMatrixInitialized(CrossEvalMatrixCells);
-        Dictionary<string, float>? row = null;
-        if (!string.IsNullOrWhiteSpace(activeSourceKey) && entry.CrossEvalMatrix is not null)
-            entry.CrossEvalMatrix.TryGetValue(activeSourceKey, out row);
+        Dictionary<string, float>? row = ResolveCrossEvalRow(entry, activeSourceKey, activeTier);
 
         float? selfLoss = row is not null && !string.IsNullOrWhiteSpace(activeSourceKey) && row.TryGetValue(activeSourceKey, out float sl)
             ? sl
@@ -1453,6 +1460,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         ActiveTier = chosenEffective ?? cell.Tiers.FirstOrDefault();
         OnPropertyChanged(nameof(HasActiveTier));
         UpdateActiveCellSummary(entryItem, cell, ActiveTier);
+        RebuildCrossEvalMatrix(entryItem.Entry, isPerc, FormatCellKey(cell), ActiveTier);
 
         if (ActiveTier is { } t)
         {
