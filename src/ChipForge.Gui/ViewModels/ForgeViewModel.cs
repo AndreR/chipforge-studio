@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ChipForge.Core;
 using ChipForge.Core.SidFont;
 using ChipForge.Gui.Controls;
@@ -112,6 +113,16 @@ public sealed record ForgeMaxRestartChoice(int Value, string Label)
     public override string ToString() => Label;
 }
 
+public sealed partial class ForgeGmPickerItemVm : ObservableObject
+{
+    public int Number { get; init; }
+    public string Name { get; init; } = "";
+    public string Category { get; init; } = "";
+    public bool IsDrum { get; init; }
+    [ObservableProperty] private bool _isSelected;
+    public string Label => IsDrum ? $"{Number:D2} {Name}" : $"{Number:D3} {Name}";
+}
+
 public sealed record ForgeRunSummaryVm(
     string StatusBadge,
     bool IsCancelled,
@@ -196,6 +207,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         new(128, "128"),
     ];
     public ObservableCollection<ForgeWorkerVm> ActiveWorkers { get; } = [];
+    public ObservableCollection<ForgeGmPickerItemVm> FilteredGmPickerItems { get; } = [];
+    private readonly List<ForgeGmPickerItemVm> _allGmPickerItems = [];
+    private bool _suppressPickerSync;
     public IReadOnlyList<ForgeClusterTile> ClusterTiles => _tiles;
 
     public event Action<IReadOnlyList<ForgeClusterTile>>? TilesReplaced;
@@ -225,6 +239,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         UpdateFilterPreview();
     }
     [ObservableProperty] private string _programFilterText = "";
+    [ObservableProperty] private bool _isGmPickerOpen;
+    [ObservableProperty] private string _gmPickerSearch = "";
     [ObservableProperty] private bool _includeMelodic = true;
     [ObservableProperty] private bool _includeDrums = true;
     [ObservableProperty] private bool _regLow = true;
@@ -300,15 +316,40 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         UpdateFilterPreview();
     }
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
-    partial void OnProgramFilterTextChanged(string value) => UpdateFilterPreview();
+    public string GmPickerTitle => (!IncludeMelodic && IncludeDrums)
+        ? "GM-Drums (35–81)"
+        : "GM-Instrumente (0–127)";
+
+    partial void OnIsGmPickerOpenChanged(bool value)
+    {
+        if (value) RebuildGmPickerItems();
+    }
+
+    partial void OnGmPickerSearchChanged(string value) => FilterGmPickerItems();
+
+    partial void OnProgramFilterTextChanged(string value)
+    {
+        UpdateFilterPreview();
+        if (IsGmPickerOpen && !_suppressPickerSync)
+            SyncGmPickerSelectionFromText();
+    }
+
     partial void OnIncludeMelodicChanged(bool value)
     {
         OnPropertyChanged(nameof(CanEditMelodicDims));
         OnPropertyChanged(nameof(MelodicDimsOpacity));
         OnPropertyChanged(nameof(ProgramFilterPlaceholder));
+        OnPropertyChanged(nameof(GmPickerTitle));
         UpdateFilterPreview();
+        if (IsGmPickerOpen) RebuildGmPickerItems();
     }
-    partial void OnIncludeDrumsChanged(bool value) => UpdateFilterPreview();
+
+    partial void OnIncludeDrumsChanged(bool value)
+    {
+        OnPropertyChanged(nameof(GmPickerTitle));
+        UpdateFilterPreview();
+        if (IsGmPickerOpen) RebuildGmPickerItems();
+    }
     partial void OnRegLowChanged(bool value) => UpdateFilterPreview();
     partial void OnRegMidChanged(bool value) => UpdateFilterPreview();
     partial void OnRegHighChanged(bool value) => UpdateFilterPreview();
@@ -1054,6 +1095,140 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         SidFontClusterState.Failed => ForgeTileVisualState.Failed,
         _ => ForgeTileVisualState.Queued,
     };
+
+    private void RebuildGmPickerItems()
+    {
+        _allGmPickerItems.Clear();
+        bool drumsOnly = !IncludeMelodic && IncludeDrums;
+        if (drumsOnly)
+        {
+            for (int n = SidFontGmCatalog.MinPercNote; n <= SidFontGmCatalog.MaxPercNote; n++)
+            {
+                _allGmPickerItems.Add(new ForgeGmPickerItemVm
+                {
+                    Number = n,
+                    Name = SidFontGmCatalog.GetPercussionName(n),
+                    Category = "Drums",
+                    IsDrum = true,
+                });
+            }
+        }
+        else
+        {
+            for (int p = 0; p < 128; p++)
+            {
+                _allGmPickerItems.Add(new ForgeGmPickerItemVm
+                {
+                    Number = p,
+                    Name = SidFontGmCatalog.GetMelodicName(p),
+                    Category = SidFontCategories.ForGmProgram(p),
+                    IsDrum = false,
+                });
+            }
+        }
+        SyncGmPickerSelectionFromText();
+        FilterGmPickerItems();
+    }
+
+    private void SyncGmPickerSelectionFromText()
+    {
+        bool drumsOnly = !IncludeMelodic && IncludeDrums;
+        int min = drumsOnly ? SidFontGmCatalog.MinPercNote : 0;
+        int max = drumsOnly ? SidFontGmCatalog.MaxPercNote : 127;
+        int[]? parsed = ParseRangeFilter(ProgramFilterText, min, max);
+        HashSet<int> selected = parsed is not null ? [.. parsed] : [];
+        foreach (var item in _allGmPickerItems)
+            item.IsSelected = selected.Contains(item.Number);
+    }
+
+    private void FilterGmPickerItems()
+    {
+        FilteredGmPickerItems.Clear();
+        string q = (GmPickerSearch ?? "").Trim();
+        foreach (var item in _allGmPickerItems)
+        {
+            if (q.Length == 0
+                || item.Label.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || item.Category.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredGmPickerItems.Add(item);
+            }
+        }
+    }
+
+    public void ToggleGmPickerItem(ForgeGmPickerItemVm item)
+    {
+        item.IsSelected = !item.IsSelected;
+        var nums = _allGmPickerItems.Where(x => x.IsSelected).Select(x => x.Number).OrderBy(x => x).ToList();
+        _suppressPickerSync = true;
+        try
+        {
+            ProgramFilterText = FormatCompactRanges(nums);
+        }
+        finally
+        {
+            _suppressPickerSync = false;
+        }
+    }
+
+    [RelayCommand]
+    private void ClearGmPickerSelection()
+    {
+        _suppressPickerSync = true;
+        try
+        {
+            foreach (var item in _allGmPickerItems) item.IsSelected = false;
+            ProgramFilterText = "";
+        }
+        finally
+        {
+            _suppressPickerSync = false;
+        }
+    }
+
+    [RelayCommand]
+    private void SelectInBankInGmPicker()
+    {
+        bool drumsOnly = !IncludeMelodic && IncludeDrums;
+        var inBank = new SortedSet<int>();
+        foreach (var t in _tiles)
+        {
+            if (t.IsDrum != drumsOnly) continue;
+            if ((t.GmNumber ?? TryParseGmNumber(t.EntryId)) is int n)
+                inBank.Add(n);
+        }
+        _suppressPickerSync = true;
+        try
+        {
+            foreach (var item in _allGmPickerItems)
+                item.IsSelected = inBank.Contains(item.Number);
+            ProgramFilterText = FormatCompactRanges([.. inBank]);
+        }
+        finally
+        {
+            _suppressPickerSync = false;
+        }
+    }
+
+    private static string FormatCompactRanges(IReadOnlyList<int> sorted)
+    {
+        if (sorted.Count == 0) return "";
+        var sb = new System.Text.StringBuilder();
+        int start = sorted[0], prev = sorted[0];
+        void Flush()
+        {
+            if (sb.Length > 0) sb.Append(',');
+            if (start == prev) sb.Append(start);
+            else sb.Append(start).Append('-').Append(prev);
+        }
+        for (int i = 1; i < sorted.Count; i++)
+        {
+            if (sorted[i] == prev + 1) prev = sorted[i];
+            else { Flush(); start = prev = sorted[i]; }
+        }
+        Flush();
+        return sb.ToString();
+    }
 
     private static int? TryParseGmNumber(string? entryId)
     {

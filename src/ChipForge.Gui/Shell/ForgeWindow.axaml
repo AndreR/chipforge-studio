@@ -96,13 +96,53 @@
               </StackPanel>
             </Grid>
 
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
               <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
                        PlaceholderText="{Binding ProgramFilterPlaceholder}" IsEnabled="{Binding CanStart}" />
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <ToggleButton Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
+                            IsChecked="{Binding IsGmPickerOpen, Mode=TwoWay}" IsEnabled="{Binding CanStart}"
+                            ToolTip.Tip="GM-Nummern grafisch auswählen" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Drums" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
+
+              <Popup PlacementTarget="{Binding #GmPickerAnchor}" Placement="BottomEdgeAlignedLeft"
+                     IsOpen="{Binding IsGmPickerOpen, Mode=TwoWay}" IsLightDismissEnabled="True">
+                <Border Classes="card" Width="390" MaxHeight="430" Padding="10"
+                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
+                  <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                      <TextBlock Classes="section" Text="{Binding GmPickerTitle}" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="In Bank" Command="{Binding SelectInBankInGmPickerCommand}"
+                              ToolTip.Tip="Alle GM-Nummern auswählen, die bereits in der geladenen Bank sind." />
+                      <Button Grid.Column="2" Classes="dense" Padding="7,2" Content="Alle (leeren)" Command="{Binding ClearGmPickerSelectionCommand}"
+                              ToolTip.Tip="Filter leeren (alle auswählen)." />
+                    </Grid>
+                    <TextBox Grid.Row="1" Classes="dense" FontSize="11" Text="{Binding GmPickerSearch}"
+                             PlaceholderText="Suchen (Name, Kategorie oder Nr.)…" />
+                    <ScrollViewer Grid.Row="2" MaxHeight="330" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding FilteredGmPickerItems}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <UniformGrid Columns="2" />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:ForgeGmPickerItemVm">
+                            <ToggleButton Classes="chip" Margin="2" Padding="6,3" HorizontalAlignment="Stretch"
+                                          HorizontalContentAlignment="Left"
+                                          IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                          Click="OnGmPickerItemClick">
+                              <TextBlock FontSize="10.5" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                            </ToggleButton>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </Grid>
+                </Border>
+              </Popup>
             </Grid>
             <TextBlock Classes="muted mono" FontSize="10" Text="{Binding FilterMatchSummary}" TextWrapping="Wrap" Margin="0,-2,0,0" />
 

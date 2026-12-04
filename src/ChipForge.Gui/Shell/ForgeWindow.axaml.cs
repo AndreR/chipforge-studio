@@ -91,6 +91,12 @@ public partial class ForgeWindow : Window
             _vm?.InspectSummaryCell(item);
     }
 
+    private void OnGmPickerItemClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Avalonia.Controls.Primitives.ToggleButton { DataContext: ForgeGmPickerItemVm item })
+            _vm?.ToggleGmPickerItem(item);
+    }
+
     private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
