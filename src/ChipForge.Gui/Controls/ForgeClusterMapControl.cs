@@ -17,6 +17,8 @@ public enum ForgeTileVisualState
     Running = 1,
     Done = 2,
     Improved = 3,
+    TierImproved = 7,
+    Worsened = 8,
     Aliased = 4,
     Skipped = 5,
     Failed = 6,
@@ -246,13 +248,15 @@ public sealed class ForgeClusterMapControl : Control
             {
                 ForgeTileVisualState.Running => $"Läuft (Worker {t.ActiveWorkerId + 1})",
                 ForgeTileVisualState.Done => "Fertig",
-                ForgeTileVisualState.Improved => "Verbessert ▲",
+                ForgeTileVisualState.Improved => "Bestwert verbessert ▲",
+                ForgeTileVisualState.TierImproved => "Tier verbessert △",
+                ForgeTileVisualState.Worsened => "Loss erhöht ▼",
                 ForgeTileVisualState.Aliased => $"Alias ↪ ({t.AliasReason ?? "verifiziert"})",
                 ForgeTileVisualState.Skipped => "Übersprungen",
                 ForgeTileVisualState.Failed => "Fehler ×",
                 _ => "Warteschlange",
             };
-            string lossTxt = t.State == ForgeTileVisualState.Improved && t.PreviousLoss is { } prev && t.BestLoss is { } cur
+            string lossTxt = t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.Worsened && t.PreviousLoss is { } prev && t.BestLoss is { } cur
                 ? $" · {prev:F3} → {cur:F3} ({cur - prev:+0.000;-0.000;0.000})"
                 : t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
             string rTxt = t.TotalRestarts > 0 ? $" · {t.TotalRestarts}R" : "";
@@ -356,22 +360,40 @@ public sealed class ForgeClusterMapControl : Control
                 var rect = new SKRect(x, y, x + size, y + size);
                 canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
 
-                if (t.State == ForgeTileVisualState.Improved)
+                if (t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened)
                 {
-                    // High-contrast centered upward triangle ▲ (dark ink on bright lime/yellow, pure white on emerald/red)
+                    // High-contrast centered triangle: ▲ best improved, △ tier improved, ▼ loss worsened
                     float lum = (0.299f * fillColor.Red + 0.587f * fillColor.Green + 0.114f * fillColor.Blue) / 255f;
                     bool brightBg = lum > 0.58f;
                     float cx = x + size * 0.5f;
                     float cy = y + size * 0.5f;
                     float rTri = MathF.Max(2.6f, size * 0.32f);
                     using var tri = new SKPath();
-                    tri.MoveTo(cx, cy - rTri * 0.92f);
-                    tri.LineTo(cx + rTri, cy + rTri * 0.85f);
-                    tri.LineTo(cx - rTri, cy + rTri * 0.85f);
+                    if (t.State == ForgeTileVisualState.Worsened)
+                    {
+                        tri.MoveTo(cx, cy + rTri * 0.92f);
+                        tri.LineTo(cx + rTri, cy - rTri * 0.85f);
+                        tri.LineTo(cx - rTri, cy - rTri * 0.85f);
+                    }
+                    else
+                    {
+                        tri.MoveTo(cx, cy - rTri * 0.92f);
+                        tri.LineTo(cx + rTri, cy + rTri * 0.85f);
+                        tri.LineTo(cx - rTri, cy + rTri * 0.85f);
+                    }
                     tri.Close();
-                    canvas.DrawPath(tri, brightBg ? symbolOutlineLight : symbolOutlineDark);
-                    canvas.DrawPath(tri, brightBg ? symbolFillDark : symbolFillLight);
-                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
+                    if (t.State == ForgeTileVisualState.TierImproved)
+                    {
+                        // Hollow triangle △ uses high-contrast stroke directly (dark on bright lime/yellow, white on dark green/red)
+                        canvas.DrawPath(tri, brightBg ? symbolOutlineDark : symbolOutlineLight);
+                    }
+                    else
+                    {
+                        canvas.DrawPath(tri, brightBg ? symbolOutlineLight : symbolOutlineDark);
+                        canvas.DrawPath(tri, brightBg ? symbolFillDark : symbolFillLight);
+                        if (t.State == ForgeTileVisualState.Improved)
+                            canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
+                    }
                 }
                 else if (t.State == ForgeTileVisualState.Failed)
                 {
@@ -440,7 +462,7 @@ public sealed class ForgeClusterMapControl : Control
                 ForgeTileVisualState.Aliased => isLight ? new SKColor(0x25, 0x7C, 0xE6) : new SKColor(0x38, 0xBD, 0xF8),
                 ForgeTileVisualState.Skipped => isLight ? new SKColor(0xB8, 0xC4, 0xD4) : new SKColor(0x34, 0x3F, 0x54),
                 ForgeTileVisualState.Failed => new SKColor(0xEF, 0x44, 0x44),
-                ForgeTileVisualState.Done or ForgeTileVisualState.Improved => ResolveLossColor(t.BestLoss, t.IsDrum, isLight),
+                ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened => ResolveLossColor(t.BestLoss, t.IsDrum, isLight),
                 _ => new SKColor(0x25, 0x2C, 0x3B),
             };
         }
