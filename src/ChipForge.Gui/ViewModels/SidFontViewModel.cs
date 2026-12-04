@@ -304,6 +304,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private string? _lastLoadedPackPath;
     private DateTime _lastLoadedWriteUtc;
 
+    public string? ActiveSf2Path => ResolveSf2Path();
+
     private string? ResolveSf2Path()
     {
         if (!string.IsNullOrWhiteSpace(_sf2OverridePath) && File.Exists(_sf2OverridePath))

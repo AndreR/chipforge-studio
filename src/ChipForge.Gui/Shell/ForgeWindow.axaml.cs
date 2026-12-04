@@ -79,7 +79,10 @@ public partial class ForgeWindow : Window
 
     private async void OnStartClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null) await _vm.StartAsync();
+        if (_vm is null) return;
+        if (string.IsNullOrWhiteSpace(_vm.Sf2Path) || !System.IO.File.Exists(_vm.Sf2Path))
+            await BrowseSf2Async();
+        await _vm.StartAsync();
     }
     private void OnPauseClick(object? sender, RoutedEventArgs e) => _vm?.TogglePause();
     private void OnCancelClick(object? sender, RoutedEventArgs e) => _vm?.Cancel();
@@ -97,9 +100,11 @@ public partial class ForgeWindow : Window
             _vm?.ToggleGmPickerItem(item);
     }
 
-    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
+    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e) => await BrowseSf2Async();
+
+    private async System.Threading.Tasks.Task<bool> BrowseSf2Async()
     {
-        if (_vm is null) return;
+        if (_vm is null) return false;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance["ForgePickSf2Title"],
@@ -112,7 +117,11 @@ public partial class ForgeWindow : Window
         });
         var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
         if (!string.IsNullOrWhiteSpace(path))
+        {
             _vm.Sf2Path = path;
+            return true;
+        }
+        return false;
     }
 
     private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
