@@ -49,6 +49,7 @@ description: >-
 
 ## 3. Quick Audit & SID Physics Reference
 - **Inspect Archive:** `ChipForge.Tools.exe sidfont-info "<pack>.sidfont"` or inspect `manifest.json` + `bank.json` inside the ZIP.
+- **HVSC / GT2 Classics Extraction:** `ChipForge.Tools.exe hvsc-extract --out sidfonts/HVSC_Classics_8580_1x.sidfont [--hvsc-dir C:\C64\C64Music\MUSICIANS] [--gt2-dir C:\C64\goattracker2] [--model 8580|6581] [--max-sids 14] [--max-instruments 200]`.
 - **Calibrated Loss Thresholds:**
   - Melodic: `<= 0.20` (green), `<= 0.45` (yellow), `> 0.45` (red)
   - Drums: `<= 1.30` (green), `<= 2.20` (yellow), `> 2.20` (red)

@@ -81,6 +81,8 @@ public static class Program
                                      --cross-sid --compact --author <str> --name <str> --resume --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
                             Usage: sidfont-info <file.sidfont>
+              hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
+                            Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
                             Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]]
               audio2sid     Transcribe audio (MP3/OGG/FLAC/WAV) via Python prototype and convert with direct-audio autotuning
