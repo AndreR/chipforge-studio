@@ -257,14 +257,34 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         VisualsChanged?.Invoke();
     }
 
-    public async Task EnsureSnapshotAsync()
+    private Task? _ensureSnapshotTask;
+
+    public Task EnsureSnapshotAsync()
     {
-        if (HasSnapshot || !_session.HasActiveSong || _preview.IsRendering)
-            return;
-        if (!_preview.IsSidPreview)
-            await _preview.SetSourceAsync(true, triggerRender: false);
-        await _preview.RenderAndLoadAsync(0.0, autoPlay: false);
-        RefreshFromPreview();
+        if (HasSnapshot || !_session.HasActiveSong)
+            return Task.CompletedTask;
+        if (_ensureSnapshotTask is { IsCompleted: false } inFlight)
+            return inFlight;
+        return _ensureSnapshotTask = EnsureSnapshotCoreAsync();
+    }
+
+    private async Task EnsureSnapshotCoreAsync()
+    {
+        try
+        {
+            while (_preview.IsRendering)
+                await Task.Delay(15);
+            if (HasSnapshot || !_session.HasActiveSong)
+                return;
+            if (!_preview.IsSidPreview)
+                await _preview.SetSourceAsync(true, triggerRender: false);
+            await _preview.RenderAndLoadAsync(0.0, autoPlay: false);
+            RefreshFromPreview();
+        }
+        finally
+        {
+            _ensureSnapshotTask = null;
+        }
     }
 
     public void SelectCell(int row, int channel, bool seekIfRequested = false)
