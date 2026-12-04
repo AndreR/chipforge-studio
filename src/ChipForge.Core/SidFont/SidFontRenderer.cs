@@ -226,7 +226,8 @@ public static class SidFontRenderer
             for (int li = 0; li < lc; li++)
             {
                 var layer = tier.Layers[li];
-                bool allowMod = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v;
+                bool allowMod = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+                    or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v;
                 byte waveMask = 0x11;
                 if (layer.Genome is { } g)
                 {
