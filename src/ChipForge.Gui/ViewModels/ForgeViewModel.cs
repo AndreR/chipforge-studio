@@ -654,7 +654,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             InspectTileRequested?.Invoke(OutputPath, Sf2Path, any.EntryId, any.CellKey);
     }
 
-    public void DismissRunSummary() => ShowRunSummary = false;
+    public void DismissRunSummary()
+    {
+        ShowRunSummary = false;
+        UpdateFilterPreview();
+    }
 
     private (List<string> Regs, List<string> Durs, List<string> Vels, int[]? Progs, int[]? Drums, float ImproveAbove, float TargetLoss) ResolveScopeFilters()
     {
@@ -738,8 +742,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 || ((!t.BestLoss.HasValue || t.BestLoss.Value > improveAbove) && (maxR <= 0 || t.TotalRestarts < maxR));
 
             bool matched = typeMatch && gmMatch && dimMatch && improveMatch;
-            t.IsFilterMatched = matched;
-            t.IsFilterPreviewHighlighted = matched && isNarrowingFilter;
+            bool keepBrightResult = ShowRunSummary;
+            t.IsFilterMatched = keepBrightResult || matched;
+            t.IsFilterPreviewHighlighted = !keepBrightResult && matched && isNarrowingFilter;
             if (matched)
             {
                 matchedCells++;
