@@ -38,6 +38,22 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>chipforge_dsp_native.dll</Link>
     </None>
+    <None Include="..\..\native\chipforge_dsp\target\release\libchipforge_dsp.so" Condition="Exists('..\..\native\chipforge_dsp\target\release\libchipforge_dsp.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>libchipforge_dsp.so</Link>
+    </None>
+    <None Include="..\..\native\chipforge_dsp\target\release_v3\release\libchipforge_dsp.so" Condition="Exists('..\..\native\chipforge_dsp\target\release_v3\release\libchipforge_dsp.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>libchipforge_dsp_v3.so</Link>
+    </None>
+    <None Include="..\..\native\chipforge_dsp\target\release_v4\release\libchipforge_dsp.so" Condition="Exists('..\..\native\chipforge_dsp\target\release_v4\release\libchipforge_dsp.so')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>libchipforge_dsp_v4.so</Link>
+    </None>
+    <None Include="..\..\native\chipforge_dsp\target\release\libchipforge_dsp.dylib" Condition="Exists('..\..\native\chipforge_dsp\target\release\libchipforge_dsp.dylib')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>libchipforge_dsp.dylib</Link>
+    </None>
   </ItemGroup>
 
 </Project>

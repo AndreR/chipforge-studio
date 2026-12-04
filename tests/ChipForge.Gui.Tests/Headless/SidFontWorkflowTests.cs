@@ -43,6 +43,7 @@ public sealed class SidFontWorkflowTests : IDisposable
         SidFontArchive.Save(sidFontPath, BuildSyntheticPack());
 
         var win = new MainWindow();
+        win.ViewModel.ThemeIndex = 0;
         try
         {
             win.Show();
@@ -180,6 +181,7 @@ public sealed class SidFontWorkflowTests : IDisposable
         SidFontArchive.Save(sidFontPath, BuildPackWithRingMod2V());
 
         var win = new MainWindow();
+        win.ViewModel.ThemeIndex = 0;
         try
         {
             win.Show();
