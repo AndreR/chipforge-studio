@@ -199,7 +199,20 @@ pub unsafe extern "C" fn chipforge_audio_load_stereo_pcm(
         return 0;
     }
     let slice = std::slice::from_raw_parts(pcm, frames.saturating_mul(2));
-    audio_player::load_pcm_buffer(slice.to_vec(), sample_rate.max(8000))
+    let mut is_stereo_diff = false;
+    let mut v0 = Vec::with_capacity(frames);
+    let mut v1 = Vec::with_capacity(frames);
+    for ch in slice.chunks_exact(2) {
+        let l = ch[0].clamp(-1.0, 1.0);
+        let r = ch[1].clamp(-1.0, 1.0);
+        if (l - r).abs() > 1e-4 {
+            is_stereo_diff = true;
+        }
+        v0.push((l * 32767.0) as i16);
+        v1.push((r * 32767.0) as i16);
+    }
+    let voice_mono = if is_stereo_diff { vec![v0, v1] } else { vec![v0] };
+    audio_player::load_pcm_buffer_with_voices(slice.to_vec(), voice_mono, sample_rate.max(8000))
 }
 
 #[no_mangle]
