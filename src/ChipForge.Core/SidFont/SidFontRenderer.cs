@@ -220,7 +220,9 @@ public static class SidFontRenderer
             if (n.TierIndex < 0 || n.TierIndex >= tiers.Count || n.GateSec <= 0f)
                 continue;
             var tier = tiers[n.TierIndex];
-            bool sameChipMultiLayer = tier.Chips.Count <= 1 && tier.Layers.Count >= 2;
+            bool isSameChip = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+                || tier.Chips.Count <= 1;
+            bool sameChipMultiLayer = isSameChip && tier.Layers.Count >= 2;
             int ch = Math.Clamp(n.Channel, 0, 2);
             int lc = Math.Clamp(tier.Layers.Count, 1, 3);
             for (int li = 0; li < lc; li++)
@@ -298,7 +300,9 @@ public static class SidFontRenderer
                 is6581 = 1;
 
             int lc = Math.Clamp(t.Layers.Count, 1, 3);
-            byte vp = (t.Chips.Count <= 1 && lc >= 2) || lc == 1
+            bool isSameChip = t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+                || t.Chips.Count <= 1;
+            byte vp = (isSameChip && lc >= 2) || lc == 1
                 ? (byte)Math.Clamp(t.Voices, 1, 3)
                 : (byte)1;
             nativeTiers[ti] = new NativeSidSequenceTier
