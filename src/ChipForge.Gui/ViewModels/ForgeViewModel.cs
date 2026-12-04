@@ -387,6 +387,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         UpdateStatusBarText();
     }
 
+    [RelayCommand]
+    private void ShowFullBank()
+    {
+        if (IsRunning) return;
+        ShowRunSummary = false;
+        PopulatePreviewFromLoadedSidFont();
+    }
+
     public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
 
     public void SetWindowOpen(bool open)
