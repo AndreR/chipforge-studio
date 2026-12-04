@@ -203,8 +203,9 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
     let n = (g.wt_len as usize).min(16);
     wt_wave[..n].copy_from_slice(&g.wt_wave[..n]);
     wt_note[..n].copy_from_slice(&g.wt_note[..n]);
+    let ad_norm = if ((g.sr >> 4) & 0x0F) == 15 { g.ad & 0xF0 } else { g.ad };
     GenomeCacheKey {
-        ad: g.ad,
+        ad: ad_norm,
         sr: g.sr,
         gatetimer: g.gatetimer,
         firstwave: g.firstwave,
@@ -341,10 +342,6 @@ fn simplify_wavetable(g: &mut SidGenome) {
             break;
         }
     }
-}
-
-pub fn generate_coarse_sweep_candidates(seed_genome: &SidGenome, multispeed: i32) -> Vec<SidGenome> {
-    generate_coarse_sweep_candidates_ex(seed_genome, multispeed, &SearchOptions::default())
 }
 
 pub fn generate_coarse_sweep_candidates_ex(
@@ -907,7 +904,8 @@ pub fn mutate_genome_ex(
             let delta = if rng.random_bool(0.5) { 1 } else { -1 };
             match which {
                 0 => a = (a + delta).clamp(0, 11),
-                1 => d = (d + delta).clamp(0, 15),
+                1 if s < 15 => d = (d + delta).clamp(0, 15),
+                1 => s = (s - 1).clamp(0, 15),
                 2 => s = (s + delta).clamp(0, 15),
                 3 => r = (r + delta).clamp(0, 15),
                 _ => {
@@ -2562,13 +2560,28 @@ pub fn optimize_instrument_sa_ex(
     (init_l, best_l, best_g)
 }
 
-fn genome_bytes_tiebreak(g: &SidGenome) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            g as *const SidGenome as *const u8,
-            std::mem::size_of::<SidGenome>(),
-        )
-    }
+fn cmp_genome_tiebreak(a: &SidGenome, b: &SidGenome) -> std::cmp::Ordering {
+    a.ad.cmp(&b.ad)
+        .then_with(|| a.sr.cmp(&b.sr))
+        .then_with(|| a.gatetimer.cmp(&b.gatetimer))
+        .then_with(|| a.firstwave.cmp(&b.firstwave))
+        .then_with(|| a.role_ch.cmp(&b.role_ch))
+        .then_with(|| a.has_vib.cmp(&b.has_vib))
+        .then_with(|| a.vibdelay.cmp(&b.vibdelay))
+        .then_with(|| a.vib_cmp.cmp(&b.vib_cmp))
+        .then_with(|| a.vib_shift.cmp(&b.vib_shift))
+        .then_with(|| a.wt_len.cmp(&b.wt_len))
+        .then_with(|| a.wt_loop.cmp(&b.wt_loop))
+        .then_with(|| a.wt_wave.cmp(&b.wt_wave))
+        .then_with(|| a.wt_note.cmp(&b.wt_note))
+        .then_with(|| a.pt_init.cmp(&b.pt_init))
+        .then_with(|| a.pt_att_ticks.cmp(&b.pt_att_ticks))
+        .then_with(|| a.pt_att_delta.cmp(&b.pt_att_delta))
+        .then_with(|| a.pt_lfo_ticks.cmp(&b.pt_lfo_ticks))
+        .then_with(|| a.pt_lfo_speed.cmp(&b.pt_lfo_speed))
+        .then_with(|| a.ring_mod_ratio.total_cmp(&b.ring_mod_ratio))
+        .then_with(|| a.max_gate_sec.total_cmp(&b.max_gate_sec))
+        .then_with(|| a.dur_rows.cmp(&b.dur_rows))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3281,7 +3294,7 @@ pub fn optimize_instrument_sa_top_k(
 
     cand_pool.sort_by(|a, b| {
         a.0.total_cmp(&b.0)
-            .then_with(|| genome_bytes_tiebreak(&a.1).cmp(genome_bytes_tiebreak(&b.1)))
+            .then_with(|| cmp_genome_tiebreak(&a.1, &b.1))
     });
     let mut top_unique = Vec::with_capacity(top_k);
     let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
@@ -3372,16 +3385,18 @@ fn coordinate_descent_polish(
             .collect();
         improved |= eval_axis(a_cands, &mut best, &mut best_loss);
 
-        // 2. Decay D (0..=15)
-        let d_cands: Vec<SidGenome> = (0u8..=15u8)
-            .map(|d| {
-                let mut c = best;
-                c.ad = (c.ad & 0xF0) | d;
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        improved |= eval_axis(d_cands, &mut best, &mut best_loss);
+        // 2. Decay D (0..=15) - skip when Sustain == 15 (100%), as Decay has zero physical effect
+        if ((best.sr >> 4) & 0x0F) < 15 {
+            let d_cands: Vec<SidGenome> = (0u8..=15u8)
+                .map(|d| {
+                    let mut c = best;
+                    c.ad = (c.ad & 0xF0) | d;
+                    finalize_adsr(&mut c);
+                    c
+                })
+                .collect();
+            improved |= eval_axis(d_cands, &mut best, &mut best_loss);
+        }
 
         // 3. Sustain S (0..=15)
         let s_cands: Vec<SidGenome> = (0u8..=15u8)
@@ -3684,15 +3699,17 @@ pub fn focused_48k_coord_polish(
         .collect();
     eval_axis(a_cands, &mut best, &mut best_loss);
 
-    let d_cands: Vec<SidGenome> = (0u8..=15u8)
-        .map(|d| {
-            let mut c = best;
-            c.ad = (c.ad & 0xF0) | d;
-            finalize_adsr(&mut c);
-            c
-        })
-        .collect();
-    eval_axis(d_cands, &mut best, &mut best_loss);
+    if ((best.sr >> 4) & 0x0F) < 15 {
+        let d_cands: Vec<SidGenome> = (0u8..=15u8)
+            .map(|d| {
+                let mut c = best;
+                c.ad = (c.ad & 0xF0) | d;
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        eval_axis(d_cands, &mut best, &mut best_loss);
+    }
 
     // 3. Sustain S (0..=15) & Release R (0..=15)
     let s_cands: Vec<SidGenome> = (0u8..=15u8)
@@ -4643,7 +4660,9 @@ fn polish_filtered_pair(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> (f32, SidGenome, FilterSpec) {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let mut best_g = init_g;
     let mut best_f = init_f;
@@ -5126,7 +5145,9 @@ fn compass_guided_polish_1v(
     if samples.is_empty() || ref_feats.len() != samples.len() {
         return (init_l, init_g, init_f);
     }
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let ms = multispeed.max(0);
     let mut best_g = init_g;
@@ -5343,7 +5364,9 @@ pub fn refine_instrument_variants_ex(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> InstrumentVariantsResult {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let ms = multispeed.max(0);
 
@@ -6756,6 +6779,9 @@ fn try_eval_cross_sid_mix_batches_cuda(
 
     for ((nf, _flen), s_indices) in buckets {
         let b_s = s_indices.len();
+        if b_s == 0 {
+            continue;
+        }
         let n_out = nf * renderer.samples_per_frame;
 
         let mut b_jobs = Vec::with_capacity(n_layer_groups * b_s);
@@ -6815,6 +6841,9 @@ fn try_eval_cross_sid_mix_batches_cuda(
             )
             .ok()?;
 
+        if chunk_feats.len() != n_cands * b_s {
+            return None;
+        }
         for (c_idx, feats_c) in chunk_feats.chunks_exact(b_s).enumerate() {
             for (local_s, &s_idx) in s_indices.iter().enumerate() {
                 feats_flat[c_idx * n_s + s_idx] = Some(feats_c[local_s].clone());
@@ -6822,19 +6851,25 @@ fn try_eval_cross_sid_mix_batches_cuda(
         }
     }
 
-    let score_cand = |c_idx: usize| -> f32 {
+    let score_cand = |c_idx: usize| -> Option<f32> {
         let base = c_idx * n_s;
         let cand_feats: Vec<AudioFeatures> = feats_flat[base..base + n_s]
             .iter()
-            .map(|o| o.as_ref().unwrap().clone())
-            .collect();
-        compute_patch_loss(ref_feats, &cand_feats, mix_cands[c_idx].3, dyns, brightness)
+            .map(|o| o.as_ref().cloned())
+            .collect::<Option<Vec<_>>>()?;
+        Some(compute_patch_loss(
+            ref_feats,
+            &cand_feats,
+            mix_cands[c_idx].3,
+            dyns,
+            brightness,
+        ))
     };
-    Some(if use_par {
+    if use_par {
         (0..n_cands).into_par_iter().map(score_cand).collect()
     } else {
         (0..n_cands).map(score_cand).collect()
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7249,7 +7284,9 @@ fn polish_cross_sid_layer(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let ms = multispeed.max(0);
     let mut best_g = init_g;
@@ -7830,7 +7867,9 @@ fn screen_and_polish_cross_sid_layer(
     opts: &SearchOptions,
     subprog: Option<(u8, u8, u8)>,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     if let Some((st, p_lo, _)) = subprog {
@@ -9614,7 +9653,9 @@ fn polish_joint_layers_vol_cutoff_res<const K: usize>(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> (f32, [CrossSidLayerSpec; K]) {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     let mut layers = init_layers;
     let mut cur_loss = init_loss;
@@ -9946,7 +9987,9 @@ pub fn refine_cross_sid_variants_ex(
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
 ) -> CrossSidVariantsResult {
-    let aa_decim = opts.enable_aa_decimation != 0;
+    // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
+    // final cross-layer evaluation still uses full AA when enabled.
+    let aa_decim = false;
     let use_par = should_use_rayon(opts.max_inner_threads);
     let base_f1_opt = active_filter_opt(base_f1);
     let base_1v_loss = eval_single_genome_ex(

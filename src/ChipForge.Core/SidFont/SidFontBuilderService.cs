@@ -102,7 +102,7 @@ public sealed record SidFontBuildSummary(
 /// and the ChipForge Studio GUI Forge view. Supports live Defrag cluster-map events, pause/resume,
 /// cancellation, atomic checkpoint saves, and <c>--progress-json</c> snapshots.
 /// </summary>
-public sealed class SidFontBuilderService
+public sealed class SidFontBuilderService : IDisposable
 {
     public const string CurrentLossVersion = "v8.3";
 
@@ -115,6 +115,8 @@ public sealed class SidFontBuilderService
 
     private readonly ManualResetEventSlim _pauseGate = new(initialState: true);
     private volatile bool _isPaused;
+
+    public void Dispose() => _pauseGate.Dispose();
 
     public bool IsPaused => _isPaused;
 
@@ -1453,12 +1455,30 @@ public sealed class SidFontBuilderService
                         }
                         else
                         {
-                            int totalSeedSteps = item.SeedCandidates.Count
+                            var activeSeeds = item.SeedCandidates;
+                            if (activeSeeds.Count > 2)
+                            {
+                                activeSeeds = activeSeeds
+                                    .Select(sc =>
+                                    {
+                                        var sg = sc.SeedGenome;
+                                        float l = EvalGenomeLoss(
+                                            refs, samples, in sg, in sectionFilter,
+                                            sampleRate, is6581, multispeed, 1);
+                                        return (Seed: sc, Loss: float.IsFinite(l) ? l : float.MaxValue);
+                                    })
+                                    .OrderBy(x => x.Loss)
+                                    .Take(2)
+                                    .Select(x => x.Seed)
+                                    .ToList();
+                            }
+
+                            int totalSeedSteps = activeSeeds.Count
                                 + (warmSeed is { } wsCnt ? (wsCnt.Filter.FiltEnabled != 0 ? 2 : 1) : 0);
                             int seedStep = 0;
 
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
-                            foreach (var sc in item.SeedCandidates)
+                            foreach (var sc in activeSeeds)
                             {
                                 if (targetLoss > 0f && hasBest && bestLoss <= targetLoss)
                                     break;
@@ -3659,10 +3679,10 @@ public sealed class SidFontBuilderService
             : snap;
         bool changed = !ReferenceEquals(working, snap);
 
+        var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
         if (working.Aliases is { Count: > 0 })
         {
             Dictionary<string, SidFontCellAlias>? updatedAliases = null;
-            var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
 
             foreach (var (aliasKey, alias) in working.Aliases)
             {
@@ -3755,7 +3775,7 @@ public sealed class SidFontBuilderService
 
         if (working.Cells.Count >= 2)
         {
-            var matrix = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed);
+            var matrix = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache);
             if (matrix is not null && matrix.Count > 0)
             {
                 working = working with { CrossEvalMatrix = matrix };
@@ -3778,7 +3798,8 @@ public sealed class SidFontBuilderService
         string sf2Path,
         uint sampleRate,
         bool is6581,
-        int multispeed)
+        int multispeed,
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null)
     {
         var cellsWithTiers = entry.Cells
             .Select(c => (
@@ -3817,9 +3838,20 @@ public sealed class SidFontBuilderService
                     GateSec = durSpec.GateSec,
                     VelocityDyn = velDyn,
                 };
-                refs[k] = RenderSf2Probe(
-                    sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
-                    sampleRate, isPerc: false, midiVel);
+                int centerIdx = regSpec.Pitches.Length / 2;
+                var pk = (item.Cell.Register.ToLowerInvariant(), item.Cell.Duration.ToLowerInvariant(), item.Cell.VelocityBand.ToLowerInvariant());
+                if (k == centerIdx && sharedProbeCache is not null && sharedProbeCache.TryGetValue(pk, out float[]? cachedProbe))
+                {
+                    refs[k] = cachedProbe;
+                }
+                else
+                {
+                    refs[k] = RenderSf2Probe(
+                        sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                        sampleRate, isPerc: false, midiVel);
+                    if (k == centerIdx && sharedProbeCache is not null)
+                        sharedProbeCache[pk] = refs[k];
+                }
             }
             refCache[item.Key] = (samples, refs);
         }
