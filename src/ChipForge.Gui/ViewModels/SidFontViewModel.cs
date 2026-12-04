@@ -242,6 +242,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         (SidFontTierKinds.SameChip3v, "Same-Chip 3V", 3, 1, true,  16,  "3V · 1-SID"),
         (SidFontTierKinds.CrossSid2v, "Cross-SID 2V", 2, 2, true,  16,  "2V · 2-SID Stereo"),
         (SidFontTierKinds.CrossSid3v, "Cross-SID 3V", 3, 3, true,  16,  "3V · 3-SID Stereo"),
+        (SidFontTierKinds.CrossSid4v, "Cross-SID 4V", 4, 2, true,  16,  "4V · 2-SID Stereo+Mod"),
+        (SidFontTierKinds.CrossSid6v, "Cross-SID 6V", 6, 3, true,  16,  "6V · 3-SID Stereo+Mod"),
     ];
 
     private readonly SidFontAuditionService _audition = new();
@@ -1688,7 +1690,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     private static (bool HasRm, bool HasSync) GetLayerModulationFlags(string? tierKind, SidFontLayer layer)
     {
-        if (tierKind is not (SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v))
+        if (tierKind is not (SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+            or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v))
             return (false, false);
         if (layer.Genome?.WtRows is not { Count: > 0 } rows)
             return (false, false);
