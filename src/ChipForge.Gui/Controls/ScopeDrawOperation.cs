@@ -63,6 +63,7 @@ internal sealed class ScopeCell
     public Point LedPos { get; init; }
     public bool Muted { get; init; }
     public bool Highlight { get; init; }
+    public bool IsModulatorOnly { get; init; }
 }
 
 internal readonly record struct RollNote(float X0, float X1, float Y, Color Color, bool Playing);
@@ -101,6 +102,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
     // --------------------------------------------------------------------------- Skia path
     [ThreadStatic] private static SKPaint? t_fill, t_stroke, t_glow, t_stageGlow;
+    [ThreadStatic] private static SKPathEffect? t_modDash;
     private static readonly SKMaskFilter GlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.4f);
     private static readonly SKMaskFilter StageGlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 5.2f);
     private static readonly SKMaskFilter LedBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.0f);
@@ -295,7 +297,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     float y = (float)(cy - s[i] * amp);
                     if (i == 0) path.MoveTo(x, y); else path.LineTo(x, y);
                 }
-                if (!c.Muted)
+                if (!c.Muted && !c.IsModulatorOnly)
                 {
                     if (_f.StageMode && _f.EnhancedGlow)
                     {
@@ -313,9 +315,13 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                         canvas.DrawPath(path, glow);
                     }
                 }
-                stroke.StrokeWidth = traceWidth;
-                stroke.Color = Sk(c.Color, dim);
+                stroke.StrokeWidth = c.IsModulatorOnly ? Math.Max(1.1f, traceWidth * 0.85f) : traceWidth;
+                stroke.Color = Sk(c.Color, c.IsModulatorOnly ? 0.62 * dim : dim);
+                if (c.IsModulatorOnly)
+                    stroke.PathEffect = t_modDash ??= SKPathEffect.CreateDash([4f, 3f], 0f);
                 canvas.DrawPath(path, stroke);
+                if (c.IsModulatorOnly)
+                    stroke.PathEffect = null;
             }
             else
             {
