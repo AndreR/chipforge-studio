@@ -34,7 +34,7 @@ public static class ExternalTools
         return defaultName + exeSuffix;
     }
 
-    public static (int ExitCode, string Output) RunProcess(string exe, IEnumerable<string> args, string? workingDir = null)
+    public static (int ExitCode, string Output) RunProcess(string exe, IEnumerable<string> args, string? workingDir = null, IReadOnlyDictionary<string, string>? envVars = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -46,6 +46,11 @@ public static class ExternalTools
         };
         if (!string.IsNullOrWhiteSpace(workingDir))
             psi.WorkingDirectory = workingDir;
+        if (envVars is not null)
+        {
+            foreach (var kv in envVars)
+                psi.Environment[kv.Key] = kv.Value;
+        }
         foreach (var a in args)
             psi.ArgumentList.Add(a);
 
@@ -161,9 +166,10 @@ public sealed class ConversionPipeline
         };
     }
 
-    public ConversionResult Convert(ConversionOptions opts, Action<string>? log = null)
+    public ConversionResult Convert(ConversionOptions opts, Action<string>? log = null, CancellationToken ct = default)
     {
         log ??= Console.WriteLine;
+        ct.ThrowIfCancellationRequested();
 
         int numSids = Math.Clamp(opts.NumSids, 1, 3);
         int numCh = numSids * 3;
@@ -183,6 +189,7 @@ public sealed class ConversionPipeline
             return ConvertStandaloneSong(opts, standalone, sngPath, numSids, numCh, sidModel, chipModels, multispeed, log);
 
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
+        ct.ThrowIfCancellationRequested();
         var tracks = ApplyTrackOverridesToRawTracks(parsed.Tracks, opts.TrackOverrides);
         int division = parsed.Division;
         double bpm = parsed.MainBpm;
@@ -229,7 +236,7 @@ public sealed class ConversionPipeline
         string sfTag = sidFontStack is not null ? $" | SidFont={sidFontStack.Packs.Count}pk" : "";
         string arTag = audioRefMap is not null ? $" | AudioRefs={audioRefMap.Melodic.Count}m+{audioRefMap.Drums.Count}d" : "";
         string atTag = opts.Autotune ? (opts.AutotuneAlways ? "ALWAYS" : "ON") : (audioRefMap is not null ? "AUDIO" : "OFF");
-        log($"MIDI2SID {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={atTag}{sfTag}{arTag}]");
+        log($"CHIPFORGE {fname} -> {Path.GetFileName(Path.ChangeExtension(sngPath, ".sid"))} [MOS {modelsTag} | {numCh}V | Autotune={atTag}{sfTag}{arTag}]");
         log($"  [1/3] MIDI-Analyse: {tracks.Count} Tracks, {bpm:F1} BPM, {meter.TsNum}/{meter.TsDen}, Grid={grid}, ~{origTotalRows} Rows");
 
         string resolvedStyle = "none";
@@ -237,6 +244,7 @@ public sealed class ConversionPipeline
 
         PipelineRunOutput RunOnce(bool expandStrophes, bool enableMicroEq, int? autotuneMaxClusters, int srQuantizeStep, bool forceNoReverb)
         {
+            ct.ThrowIfCancellationRequested();
             var qEvs = baseEvents.Select(e => e.Clone()).ToList();
             int totRows = origTotalRows;
             int? stropheStride = null;
@@ -573,7 +581,7 @@ public sealed class ConversionPipeline
             [], totRows, chRowsList, baseInstruments, pInsts, pPats, chOrders, pTables,
             estSec, [(0, spec.Bpm)], optPatternLen, bestReuse);
 
-        log($"MIDI2SID Standalone -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {spec.Bars} Takte | {spec.Bpm:F0} BPM]");
+        log($"CHIPFORGE Standalone -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {spec.Bars} bars | {spec.Bpm:F0} BPM]");
         var (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
             runOut, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
             opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
@@ -708,7 +716,7 @@ public sealed class ConversionPipeline
             pInsts, pPatsRo, subtuneOrders, pTables,
             numSids: numSids, sidModel: sidModel, multispeed: multispeed);
 
-        log($"MIDI2SID Standalone ({opts.Subtunes.Count} Subtunes) -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {pPats.Count} Patterns]");
+        log($"CHIPFORGE Standalone ({opts.Subtunes.Count} Subtunes) -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {pPats.Count} Patterns]");
         var (okReloc, sidPath, binSize, zxSize) = RelocateSngBytes(
             sngBytes, sngPath, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
             opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);

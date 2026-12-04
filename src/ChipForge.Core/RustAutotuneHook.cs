@@ -912,15 +912,15 @@ public sealed class RustAutotuneHook : IAutotuneHook
         };
     }
 
-    private static NativeFilterSpec[] BuildFilterGrid()
+    internal static NativeFilterSpec[] BuildFilterGrid(byte[]? cutoffs = null, byte[]? resonances = null)
     {
         var list = new List<NativeFilterSpec>
         {
             new() { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 }
         };
         byte[] modes = [Gt2Constants.FilterLp, Gt2Constants.FilterBp, Gt2Constants.FilterHp];
-        byte[] cutoffs = [0x28, 0x48, 0x68, 0x90, 0xB8];
-        byte[] resonances = [1, 3];
+        cutoffs ??= [0x28, 0x48, 0x68, 0x90, 0xB8];
+        resonances ??= [1, 3];
         foreach (byte m in modes)
         {
             foreach (byte c in cutoffs)
@@ -1425,7 +1425,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         }
     }
 
-    internal static unsafe float EvalGenomeLoss(
+    internal static float EvalGenomeLoss(
         List<float[]> refWavs,
         NativeNoteSample[] samples,
         NativeSidGenome genome,
@@ -1435,34 +1435,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         int multispeed,
         int voicesMode,
         float brightness)
-    {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
-        {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                return NativeDsp.chipforge_eval_loss(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    in genome, in filter, sampleRate, is6581, multispeed, voicesMode, brightness);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
-        }
-    }
+        => NativeDsp.EvalGenomeLoss(refWavs, samples, in genome, in filter, sampleRate, is6581 != 0, multispeed, voicesMode, brightness);
 
     private static AutotuneRmVariant? EvaluateRingmodVariant(
         List<float[]> refWavs,

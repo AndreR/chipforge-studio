@@ -90,9 +90,17 @@ public static class SidFontArchive
             {
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var ms = new MemoryStream(fs.CanSeek && fs.Length <= int.MaxValue ? (int)fs.Length : 0);
-                fs.CopyTo(ms);
-                ms.Position = 0;
-                return ms;
+                try
+                {
+                    fs.CopyTo(ms);
+                    ms.Position = 0;
+                    return ms;
+                }
+                catch
+                {
+                    ms.Dispose();
+                    throw;
+                }
             }
             catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
             {

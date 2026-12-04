@@ -1,7 +1,7 @@
 ---
 name: chipforge-gui-and-sng
 description: >-
-  Domain checklist and pitfalls for Midi2Sid Skia visualizers (Scope Stage,
+  Domain checklist and pitfalls for ChipForge Studio Skia visualizers (Scope Stage,
   Mastering Spectrum, SidFont 128x96 spectrograms), SidFont Tester & Forge
   hardware-accurate auditioning/UI invariants, and GoatTracker 2 (.sng)
   import/playback timing, dynamics, and multi-subtune handling. Use when

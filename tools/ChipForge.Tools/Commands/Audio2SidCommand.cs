@@ -99,8 +99,8 @@ public static class Audio2SidCommand
         if (!File.Exists(fullAudioPath))
             throw new FileNotFoundException($"Input audio file not found: '{fullAudioPath}'", fullAudioPath);
 
-        string pythonExe = ResolvePythonExecutable(pythonExplicit);
-        string scriptPath = ResolveProtoScriptPath(scriptExplicit);
+        string pythonExe = Audio2SidService.ResolvePythonExecutable(pythonExplicit);
+        string scriptPath = Audio2SidService.ResolveProtoScriptPath(scriptExplicit);
 
         string resolvedOut = string.IsNullOrWhiteSpace(outPath)
             ? Path.ChangeExtension(fullAudioPath, ".sng")
@@ -118,7 +118,12 @@ public static class Audio2SidCommand
             var (rc, output) = ExternalTools.RunProcess(
                 pythonExe,
                 [scriptPath, "--input", fullAudioPath, "--out-dir", workDir],
-                Path.GetDirectoryName(scriptPath));
+                Path.GetDirectoryName(scriptPath),
+                new Dictionary<string, string>
+                {
+                    ["PYTHONNOUSERSITE"] = "1",
+                    ["PYTHONUNBUFFERED"] = "1",
+                });
 
             if (!string.IsNullOrWhiteSpace(output))
                 Console.WriteLine(output);
@@ -170,63 +175,6 @@ public static class Audio2SidCommand
                 try { Directory.Delete(workDir, recursive: true); } catch { }
             }
         }
-    }
-
-    internal static string ResolvePythonExecutable(string? explicitPython)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitPython))
-        {
-            if (!File.Exists(explicitPython))
-                throw new FileNotFoundException($"Python executable not found: '{explicitPython}'", explicitPython);
-            return Path.GetFullPath(explicitPython);
-        }
-
-        string relVenv = OperatingSystem.IsWindows()
-            ? Path.Combine(".venv-audio2sid", "Scripts", "python.exe")
-            : Path.Combine(".venv-audio2sid", "bin", "python");
-
-        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
-        {
-            string? found = FindUpwards(start, relVenv);
-            if (found is not null)
-                return found;
-        }
-
-        return ExternalTools.ResolveExecutable(null, "AUDIO2SID_PYTHON", "python");
-    }
-
-    internal static string ResolveProtoScriptPath(string? explicitScript = null)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitScript))
-        {
-            if (!File.Exists(explicitScript))
-                throw new FileNotFoundException($"audio2sid script not found: '{explicitScript}'", explicitScript);
-            return Path.GetFullPath(explicitScript);
-        }
-
-        string relScript = Path.Combine("tools", "audio2sid_proto.py");
-        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
-        {
-            string? found = FindUpwards(start, relScript);
-            if (found is not null)
-                return found;
-        }
-
-        throw new FileNotFoundException(
-            "Could not locate 'tools/audio2sid_proto.py' in current or parent directories.",
-            relScript);
-    }
-
-    private static string? FindUpwards(string startDir, string relativePath)
-    {
-        var dir = new DirectoryInfo(Path.GetFullPath(startDir));
-        for (int depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
-        {
-            string cand = Path.Combine(dir.FullName, relativePath);
-            if (File.Exists(cand))
-                return cand;
-        }
-        return null;
     }
 
     private static void PrintUsage()

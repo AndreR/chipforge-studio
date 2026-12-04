@@ -14,8 +14,8 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class GmBankCommand
 {
-    public const string DefaultSf2 = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
-    public const string DefaultCoverageCsv = BenchInstrCommand.DefaultCoverageCsv;
+    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
+    public static string DefaultCoverageCsv => BenchInstrCommand.DefaultCoverageCsv;
     private const float VelocityDyn = 0.8f;
 
     private static readonly Dictionary<string, (int Order, int[] Pitches)> RegisterSpecs = new(StringComparer.OrdinalIgnoreCase)
@@ -586,7 +586,7 @@ public static class GmBankCommand
     {
         var sb = new StringBuilder();
         var cells = bank.Cells;
-        sb.AppendLine("# Midi2Sid – GM-Bank Zusammenfassung (`gm-bank`)");
+        sb.AppendLine("# ChipForge – GM-Bank Zusammenfassung (`gm-bank`)");
         sb.AppendLine();
         sb.AppendLine($"- **Ausgabe-JSON:** `{Path.GetFileName(jsonPath)}`");
         sb.AppendLine($"- **SoundFont:** `{bank.Metadata.Sf2FileName}` ({bank.Metadata.Sf2SizeBytes} Bytes, SHA-256(1MB+Size) = `{bank.Metadata.Sf2Sha256First1MbPlusSize}`)");

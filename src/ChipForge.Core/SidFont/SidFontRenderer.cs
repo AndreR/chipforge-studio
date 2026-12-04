@@ -33,20 +33,7 @@ public static class SidFontRenderer
         if (tier.Layers.Count == 0 || !NativeDsp.IsAvailable())
             return ([], new SidFontVisualRecord());
 
-        int layerCount = Math.Min(3, tier.Layers.Count);
-        var genomes = new NativeSidGenome[layerCount];
-        var filters = new NativeFilterSpec[layerCount];
-        var detunes = new float[layerCount];
-        var vols = new byte[layerCount];
-
-        for (int i = 0; i < layerCount; i++)
-        {
-            var layer = tier.Layers[i];
-            genomes[i] = layer.ResolveGenome();
-            filters[i] = layer.ResolveFilter();
-            detunes[i] = layer.DetuneCents;
-            vols[i] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
-        }
+        int layerCount = ExtractLayerSpecs(tier, out var genomes, out var filters, out var detunes, out var vols);
 
         byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
         // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail) for exact 1:1 spectrogram/RMS alignment
@@ -89,20 +76,7 @@ public static class SidFontRenderer
         if (tier.Layers.Count == 0 || !NativeDsp.IsAvailable())
             return [];
 
-        int layerCount = Math.Min(3, tier.Layers.Count);
-        var genomes = new NativeSidGenome[layerCount];
-        var filters = new NativeFilterSpec[layerCount];
-        var detunes = new float[layerCount];
-        var vols = new byte[layerCount];
-
-        for (int i = 0; i < layerCount; i++)
-        {
-            var layer = tier.Layers[i];
-            genomes[i] = layer.ResolveGenome();
-            filters[i] = layer.ResolveFilter();
-            detunes[i] = layer.DetuneCents;
-            vols[i] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
-        }
+        int layerCount = ExtractLayerSpecs(tier, out var genomes, out var filters, out var detunes, out var vols);
 
         byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
         int totalFrames = (int)((gateSec + 0.55f) * sampleRate);
@@ -390,5 +364,28 @@ public static class SidFontRenderer
         Array.Copy(firstStereo, 0, combined, 0, firstStereo.Length);
         Array.Copy(secondStereo, 0, combined, firstStereo.Length + gapFloats, secondStereo.Length);
         return combined;
+    }
+
+    private static int ExtractLayerSpecs(
+        SidFontTier tier,
+        out NativeSidGenome[] genomes,
+        out NativeFilterSpec[] filters,
+        out float[] detunes,
+        out byte[] vols)
+    {
+        int layerCount = Math.Min(3, tier.Layers.Count);
+        genomes = new NativeSidGenome[layerCount];
+        filters = new NativeFilterSpec[layerCount];
+        detunes = new float[layerCount];
+        vols = new byte[layerCount];
+        for (int i = 0; i < layerCount; i++)
+        {
+            var layer = tier.Layers[i];
+            genomes[i] = layer.ResolveGenome();
+            filters[i] = layer.ResolveFilter();
+            detunes[i] = layer.DetuneCents;
+            vols[i] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
+        }
+        return layerCount;
     }
 }

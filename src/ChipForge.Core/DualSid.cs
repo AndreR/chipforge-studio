@@ -584,7 +584,10 @@ public static class DualSid
         });
         if (proc is null)
             return false;
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        Task.WaitAll(outTask, errTask);
         return proc.ExitCode == 0;
     }
 

@@ -382,8 +382,9 @@ public static class SngReader
             body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, allOrders, instruments, tables, patterns);
             return true;
         }
-        catch
+        catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException)
         {
+            System.Diagnostics.Debug.WriteLine($"[SngReader] Parse failed: {ex.Message}");
             return false;
         }
     }
@@ -391,7 +392,7 @@ public static class SngReader
     private static bool IsPairedTripleSid(List<byte[]> allOrders, List<List<TrackerRow>> patterns)
     {
         if (allOrders.Count < 12) return false;
-        // In Midi2Sid 3-SID GTUltra pairing, subtune 2 channels 3..5 are 3-byte dummy loops [emptyPid, 0xFF, 0x00]
+        // In ChipForge 3-SID GTUltra pairing, subtune 2 channels 3..5 are 3-byte dummy loops [emptyPid, 0xFF, 0x00]
         for (int d = 9; d < 12; d++)
         {
             var ord = allOrders[d];

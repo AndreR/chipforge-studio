@@ -36,7 +36,7 @@ import soundfile as sf
 from scipy.signal import butter, sosfiltfilt
 
 TARGET_SR = 48000
-DEFAULT_MODEL_DIR = Path(r"P:\GameDev\Dev\ChipForgeStudio\audio2sid_models")
+DEFAULT_MODEL_DIR = Path(__file__).resolve().parent.parent / "audio2sid_models"
 DEFAULT_SEP_MODEL = "htdemucs_6s.yaml"
 DEFAULT_ORCH_SEP_MODEL = "htdemucs_ft.yaml"
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"

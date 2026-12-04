@@ -86,7 +86,7 @@ public static class Audio2SidService
         string workDir = Path.Combine(Path.GetTempPath(), $"chipforge_audio2sid_{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
 
-        onStatus?.Invoke("Stems trennen (RTX 4090)...");
+        onStatus?.Invoke("Separating stems...");
         onLog?.Invoke($"[Audio2Sid] {Path.GetFileName(fullAudioPath)} -> {workDir}");
 
         var psi = new ProcessStartInfo
@@ -120,19 +120,19 @@ public static class Audio2SidService
                 || line.Contains("separat", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("stem", StringComparison.OrdinalIgnoreCase))
             {
-                onStatus?.Invoke("Stems trennen (RTX 4090)...");
+                onStatus?.Invoke("Separating stems...");
             }
             else if (line.Contains("beat", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("transcrib", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("midi", StringComparison.OrdinalIgnoreCase))
             {
-                onStatus?.Invoke("Beat & MIDI transkribieren...");
+                onStatus?.Invoke("Transcribing beat & MIDI...");
             }
             else if (line.Contains("ref", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("snippet", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("extract", StringComparison.OrdinalIgnoreCase))
             {
-                onStatus?.Invoke("Original-Referenzen extrahieren...");
+                onStatus?.Invoke("Extracting audio references...");
             }
         }
 

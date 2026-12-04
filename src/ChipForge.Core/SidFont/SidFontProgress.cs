@@ -110,7 +110,7 @@ public sealed class SidFontProgressTracker
         }
 
         if (snap is not null)
-            _sink!.Report(snap);
+            _sink?.Report(snap);
     }
 
     public SidFontProgressSnapshot MarkCompleted(int workerId, string label, float bestLoss)
@@ -147,7 +147,7 @@ public sealed class SidFontProgressTracker
         }
 
         if (snap is not null)
-            _sink!.Report(snap);
+            _sink?.Report(snap);
     }
 
     public SidFontProgressSnapshot GetSnapshot()
