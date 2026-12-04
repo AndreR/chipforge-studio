@@ -1938,6 +1938,219 @@ public sealed class SidFontTests : IDisposable
         bw.Write(trk.ToArray());
     }
 
+    [Fact]
+    public unsafe void CascadeSync_ScaleLayerForMultispeed_ScalesTicksAndPreservesWaveform()
+    {
+        var g1x = MakeSampleGenome(ad: 0x09, sr: 0xA0, ptInit: 0x0800, wtWave0: 0x81, wtNote0: 0x10, wtWave1: 0x41, wtNote1: 0x00);
+        g1x.GateTimer = 0x02;
+        g1x.WtLoop = 1;
+        g1x.HasVib = 1;
+        g1x.VibDelay = 3;
+        g1x.VibCmp = 4;
+        g1x.VibShift = 3;
+        g1x.PtAttTicks = 6;
+        g1x.PtAttDelta = 12;
+
+        var f1x = MakeSampleFilter(mode: Gt2Constants.FilterLp, cutoff: 0x60, res: 5, mask: 0x01);
+        f1x.FiltEnvTicks = 8;
+        f1x.FiltEnvStep = 4;
+        f1x.FiltStage2Delay = 3;
+
+        var layer1x = SidFontLayer.FromNative(in g1x, in f1x, "8580");
+        var layer2x = SidFontCascadeSync.ScaleLayerForMultispeed(layer1x, sourceMultispeed: 1, targetMultispeed: 2);
+
+        Assert.NotNull(layer2x.Genome);
+        Assert.Equal((byte)4, layer2x.Genome!.GateTimer);
+        Assert.Equal(4, layer2x.Genome.WtRows.Count);
+        Assert.Equal((sbyte)2, layer2x.Genome.WtLoop);
+        Assert.Equal((byte)6, layer2x.Genome.VibDelay);
+        Assert.Equal((byte)8, layer2x.Genome.VibCmp);
+        Assert.Equal((byte)4, layer2x.Genome.VibShift);
+        Assert.Equal((byte)12, layer2x.Genome.PtAttTicks);
+        Assert.Equal((sbyte)6, layer2x.Genome.PtAttDelta);
+
+        Assert.NotNull(layer2x.Filter);
+        Assert.Equal((byte)16, layer2x.Filter!.EnvTicks);
+        Assert.Equal((sbyte)2, layer2x.Filter.EnvStep);
+        Assert.Equal((byte)6, layer2x.Filter.Stage2Delay);
+    }
+
+    [Fact]
+    public unsafe void CascadeSync_TracksOriginAndTimestampsAndRespectsNativeBetterWins()
+    {
+        var g = MakeSampleGenome(ad: 0x09, sr: 0xA0, ptInit: 0x0800, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x40, wtNote1: 0x00);
+        var f = default(NativeFilterSpec);
+        var layer = SidFontLayer.FromNative(in g, in f, "8580");
+
+        const string t1 = "2026-12-01T10:00:00.0000000Z";
+        const string t2 = "2026-12-02T10:00:00.0000000Z";
+
+        var base1x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "base1x", Name = "Base 1x", Multispeed = 1, PrimaryChip = "8580", UpdatedUtc = t1 },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Acoustic Grand Piano",
+                        Category = "Piano",
+                        GmProgram = 0,
+                        UpdatedUtc = t1,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.25f,
+                                        Layers = [layer],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "gm:001",
+                        Name = "Bright Acoustic Piano",
+                        Category = "Piano",
+                        GmProgram = 1,
+                        UpdatedUtc = t1,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.30f,
+                                        Layers = [layer],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var target2x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "pack2x", Name = "Pack 2x", Multispeed = 2, PrimaryChip = "8580", UpdatedUtc = t1 },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:001",
+                        Name = "Bright Acoustic Piano",
+                        Category = "Piano",
+                        GmProgram = 1,
+                        UpdatedUtc = t1,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.18f, // Already natively better than 1x (0.30)
+                                        Origin = SidFontTierOrigins.Native,
+                                        SourceMultispeed = 2,
+                                        Layers = [layer],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        // Pass 1: gm:000 is imported as inherited, gm:001 native (0.18) is preserved over 1x (0.30).
+        var res1 = SidFontCascadeSync.SyncFromLowerMultispeed(base1x, target2x);
+        Assert.Equal(1, res1.Stats.ImportedNewTiers);
+        Assert.Equal(1, res1.Stats.KeptBetterExistingTiers);
+
+        var gm000Tier = res1.File.Bank.Entries.Single(e => e.Id == "gm:000").Cells[0].Tiers[0];
+        Assert.True(gm000Tier.IsInherited);
+        Assert.Equal(1, gm000Tier.SourceMultispeed);
+        Assert.Equal(t1, gm000Tier.SourceUpdatedUtc);
+
+        var gm001Tier = res1.File.Bank.Entries.Single(e => e.Id == "gm:001").Cells[0].Tiers[0];
+        Assert.Equal(SidFontTierOrigins.Native, gm001Tier.Origin);
+        Assert.Equal(0.18f, gm001Tier.Loss, 3);
+
+        // Pass 2 (same timestamps): unchanged inherited tier is skipped via delta timestamp check.
+        var res2 = SidFontCascadeSync.SyncFromLowerMultispeed(base1x, res1.File);
+        Assert.Equal(1, res2.Stats.SkippedUnchangedTiers);
+        Assert.Equal(0, res2.Stats.ImportedNewTiers);
+        Assert.Equal(0, res2.Stats.UpdatedInheritedTiers);
+
+        // Pass 3 (base1x gm:000 improved at t2): inherited tier updates cleanly.
+        var base1xUpdated = new SidFontFile
+        {
+            Manifest = base1x.Manifest with { UpdatedUtc = t2 },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    base1x.Bank.Entries[0] with
+                    {
+                        UpdatedUtc = t2,
+                        Cells =
+                        [
+                            base1x.Bank.Entries[0].Cells[0] with
+                            {
+                                Tiers = [base1x.Bank.Entries[0].Cells[0].Tiers[0] with { Loss = 0.14f }],
+                            },
+                        ],
+                    },
+                    base1x.Bank.Entries[1],
+                ],
+            },
+        };
+
+        var res3 = SidFontCascadeSync.SyncFromLowerMultispeed(base1xUpdated, res2.File);
+        Assert.Equal(1, res3.Stats.UpdatedInheritedTiers);
+        var gm000After = res3.File.Bank.Entries.Single(e => e.Id == "gm:000").Cells[0].Tiers[0];
+        Assert.Equal(0.14f, gm000After.Loss, 3);
+        Assert.Equal(t2, gm000After.SourceUpdatedUtc);
+        Assert.True(gm000After.IsInherited);
+
+        // Verify JSON archive roundtrip preserves provenance fields and omits null origin on legacy tiers.
+        string path = Path.Combine(_tempDir, "cascade_test.sidfont");
+        SidFontArchive.Save(path, res3.File);
+        var reloaded = SidFontArchive.Load(path);
+        var reloadedTier = reloaded.Bank.Entries.Single(e => e.Id == "gm:000").Cells[0].Tiers[0];
+        Assert.Equal(SidFontTierOrigins.Inherited, reloadedTier.Origin);
+        Assert.Equal(1, reloadedTier.SourceMultispeed);
+        Assert.Equal(t2, reloadedTier.SourceUpdatedUtc);
+    }
+
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>
     {
         public void Report(SidFontProgressSnapshot value) => onReport(value);

@@ -63,6 +63,11 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
 
+              <Border IsVisible="{Binding HasOriginBadge}" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineStrongBrush}"
+                      BorderThickness="1" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
+                <TextBlock Classes="mono" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding OriginBadge}" />
+              </Border>
+
               <Border IsVisible="{Binding IsStereo}" Background="{DynamicResource SoloSoftBrush}" BorderBrush="{DynamicResource SoloBrush}"
                       BorderThickness="1" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
                 <TextBlock Classes="mono" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource SoloBrush}" Text="STEREO" />

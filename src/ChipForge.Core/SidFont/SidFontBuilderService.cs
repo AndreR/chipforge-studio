@@ -675,9 +675,11 @@ public sealed class SidFontBuilderService : IDisposable
                         if (existingCell is not null)
                         {
                             float oldBest = existingCell.Tiers.Min(t => t.Loss);
+                            bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
                             bool skipCell = !improve
                                 ? resume
-                                : (oldBest <= improveAbove || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts));
+                                : ((!hasInheritedTier && oldBest <= improveAbove)
+                                    || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts));
 
                             if (skipCell)
                             {
@@ -758,9 +760,11 @@ public sealed class SidFontBuilderService : IDisposable
 
                 if (existingDrumCell is not null)
                 {
+                    bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
                     bool skipDrum = !improve
                         ? resume
-                        : (existingLoss!.Value <= improveAbove || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts));
+                        : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)
+                            || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts));
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -1930,6 +1934,18 @@ public sealed class SidFontBuilderService : IDisposable
                             }
                         }
 
+                        for (int ci = 0; ci < candidates.Count; ci++)
+                        {
+                            if (candidates[ci].Origin is null)
+                            {
+                                candidates[ci] = candidates[ci] with
+                                {
+                                    Origin = SidFontTierOrigins.Native,
+                                    SourceMultispeed = multispeed,
+                                };
+                            }
+                        }
+
                         if (improve && item.ExistingCell is not null)
                             candidates.AddRange(item.ExistingCell.Tiers);
 
@@ -2647,6 +2663,17 @@ public sealed class SidFontBuilderService : IDisposable
                                 drumCandidates.Add(bestCross2vTier);
                             if (bestCross3vTier is not null)
                                 drumCandidates.Add(bestCross3vTier);
+                            for (int ci = 0; ci < drumCandidates.Count; ci++)
+                            {
+                                if (drumCandidates[ci].Origin is null)
+                                {
+                                    drumCandidates[ci] = drumCandidates[ci] with
+                                    {
+                                        Origin = SidFontTierOrigins.Native,
+                                        SourceMultispeed = multispeed,
+                                    };
+                                }
+                            }
                             if (improve && item.ExistingCell is not null)
                                 drumCandidates.AddRange(item.ExistingCell.Tiers);
 
@@ -4326,6 +4353,84 @@ public sealed class SidFontBuilderService : IDisposable
         }
         double denom = Math.Sqrt(na * nb);
         return denom > 1e-9 ? (float)(dot / denom) : 0f;
+    }
+
+    /// <summary>
+    /// Creates a cached target-multispeed loss evaluator for <see cref="SidFontCascadeSync.SyncFromLowerMultispeed"/>
+    /// using an SF2 reference bank so imported/rescaled tiers are scored accurately at <paramref name="targetMultispeed"/>.
+    /// </summary>
+    public static Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> CreateCascadeReevaluator(
+        string sf2Path,
+        string chip,
+        int targetMultispeed,
+        uint sampleRate = 48000)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sf2Path);
+        if (!File.Exists(sf2Path))
+            throw new FileNotFoundException($"SoundFont not found: '{sf2Path}'", sf2Path);
+
+        bool is6581 = string.Equals(chip, "6581", StringComparison.OrdinalIgnoreCase);
+        var drumCache = new Dictionary<string, (float[] Wav, NativeNoteSample Sample)>(StringComparer.Ordinal);
+        var melodicCache = new Dictionary<string, (float[][] Refs, NativeNoteSample[] Samples)>(StringComparer.Ordinal);
+
+        return (entry, cell, tier) =>
+        {
+            if (tier.Layers.Count == 0)
+                return null;
+
+            string cacheKey = $"{entry.Id}|{SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation)}";
+
+            if (entry.GmPercNote is int percNote)
+            {
+                if (!drumCache.TryGetValue(cacheKey, out var cached))
+                {
+                    float[] wav = RenderSf2Probe(sf2Path, [0], percNote, 0.14f, 0.32f, sampleRate, isPerc: true);
+                    var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
+                    cached = (wav, sample);
+                    drumCache[cacheKey] = cached;
+                }
+
+                float loss = EvalDrumTierLossEx(
+                    cached.Wav, in cached.Sample, tier, sampleRate, is6581, targetMultispeed, enableAaDecimation: 1);
+                return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
+            }
+
+            if (entry.GmProgram is int prog
+                && RegisterSpecs.TryGetValue(cell.Register, out var regSpec)
+                && SidFontDurationSpecs.Specs.TryGetValue(cell.Duration, out var durSpec))
+            {
+                if (!melodicCache.TryGetValue(cacheKey, out var cached))
+                {
+                    int[] pitches = regSpec.Pitches;
+                    float gateSec = durSpec.GateSec;
+                    float totalSec = gateSec + 0.25f;
+                    var (midiVel, velDyn) = ParseVelocityBandOrDefault(cell.VelocityBand);
+
+                    var samples = new NativeNoteSample[pitches.Length];
+                    var refs = new float[pitches.Length][];
+                    for (int k = 0; k < pitches.Length; k++)
+                    {
+                        samples[k] = new NativeNoteSample
+                        {
+                            MidiPitch = pitches[k],
+                            GateSec = gateSec,
+                            VelocityDyn = velDyn,
+                        };
+                        refs[k] = RenderSf2Probe(sf2Path, [prog], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                    }
+                    cached = (refs, samples);
+                    melodicCache[cacheKey] = cached;
+                }
+
+                int voicesMode = ResolveTierVoicesMode(tier.Kind);
+                float loss = EvalMelodicTierLossEx(
+                    cached.Refs, cached.Samples, tier, sampleRate, is6581, targetMultispeed, voicesMode,
+                    enableAaDecimation: 1, enableOnsetAlign: 1);
+                return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
+            }
+
+            return null;
+        };
     }
 
     private sealed record ReevalWorkItem(
