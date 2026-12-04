@@ -504,7 +504,7 @@ def _fit_clean_beat_grid(raw_beats: np.ndarray, duration_sec: Optional[float] = 
                 best_t0 = float(intercept)
                 best_period = float(slope)
 
-    if best_count >= max(4, int(0.45 * clean_b.size)) and best_rms < 0.05 * best_period:
+    if best_count >= max(4, int(0.45 * clean_b.size)) and best_rms < 0.08 * best_period:
         # Constant-tempo grid: reconstruct clean, gap-free beat array
         end_t = duration_sec if duration_sec is not None else float(clean_b[-1]) + best_period
         k_min = int(np.floor((0.0 - best_t0) / best_period))
@@ -962,7 +962,10 @@ def detect_drum_hits_in_audio(
         return []
 
     hit_peaks = np.asarray([hp for _t, _s, hp in raw_hits], dtype=np.float64)
-    vel_ref = float(np.percentile(hit_peaks, 95)) + 1e-8
+    if source_stem in ("crash", "ride", "cymbals"):
+        vel_ref = float(np.percentile(hit_peaks, 95)) + 1e-8
+    else:
+        vel_ref = stem_peak
     hits: List[DrumHit] = []
     for t_onset, strength, local_peak in raw_hits:
         vel_dyn = float(np.clip(local_peak / vel_ref, 0.20, 1.0))
@@ -1457,18 +1460,21 @@ def _build_thinned_chords(
         if not dedup_slot:
             continue
 
-        # Common-tone retention: keep active voices whose PC is still in the new chord;
-        # only release voices that are NOT common tones when a substantive new chord arrives
+        # Common-tone retention: keep active voices whose PC is still in the new chord (up to 1 bar),
+        # and release voices that are NOT common tones when a substantive new chord arrives
+        max_hold_sec = 8.0 * step_sec
         slot_pcs = {n.pitch % 12 for n in dedup_slot}
         still_held: List[NoteEvent] = []
         for a in active:
-            if (a.pitch % 12) in slot_pcs:
+            if (a.pitch % 12) in slot_pcs and (slot_t - a.start_sec) < max_hold_sec:
                 # Extend common tone smoothly if the new slice sustains further
                 matching = best_by_pc.get(a.pitch % 12)
                 if matching is not None and matching.end_sec > a.end_sec:
-                    a.end_sec = matching.end_sec
+                    a.end_sec = min(a.start_sec + max_hold_sec, matching.end_sec)
                 still_held.append(a)
             elif len(dedup_slot) >= 2 and (slot_t - a.start_sec) >= min_reattack_sec - 1e-4:
+                a.end_sec = slot_t
+            elif (slot_t - a.start_sec) >= max_hold_sec:
                 a.end_sec = slot_t
             else:
                 still_held.append(a)
