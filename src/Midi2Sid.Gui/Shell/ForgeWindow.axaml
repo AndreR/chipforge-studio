@@ -100,6 +100,7 @@
                 <ToggleButton Classes="chip" Padding="7,0" Content="Drums" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
+            <TextBlock Classes="muted mono" FontSize="10" Text="{Binding FilterMatchSummary}" TextWrapping="Wrap" Margin="0,-2,0,0" />
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <StackPanel Spacing="6" Opacity="{Binding MelodicDimsOpacity}" IsEnabled="{Binding CanEditMelodicDims}">
@@ -190,6 +191,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Schwach" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="Alias ↪" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="Im Filter" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="Verbessert" /></StackPanel>
               </StackPanel>
             </FlexPanel>

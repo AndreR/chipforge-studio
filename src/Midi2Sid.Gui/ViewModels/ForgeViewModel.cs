@@ -170,6 +170,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _lastAutoOutputPath = OutputPath;
 
         SyncWorkerRows(Workers);
+        UpdateFilterPreview();
 
         _preview.PropertyChanged += OnPreviewPropertyChanged;
         _sidFont.StackChanged += OnSidFontStackChanged;
@@ -217,7 +218,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         get => MaxRestartChoices.FirstOrDefault(c => c.Value == MaxRestarts) ?? MaxRestartChoices[0];
         set { if (value is not null) MaxRestarts = value.Value; }
     }
-    partial void OnMaxRestartsChanged(int value) => OnPropertyChanged(nameof(SelectedMaxRestartChoice));
+    partial void OnMaxRestartsChanged(int value)
+    {
+        OnPropertyChanged(nameof(SelectedMaxRestartChoice));
+        UpdateFilterPreview();
+    }
     [ObservableProperty] private string _programFilterText = "";
     [ObservableProperty] private bool _includeMelodic = true;
     [ObservableProperty] private bool _includeDrums = true;
@@ -247,6 +252,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _progressPercent;
     [ObservableProperty] private string _statusBarText = "Forge";
     [ObservableProperty] private string _summaryText = "Bereit";
+    [ObservableProperty] private string _filterMatchSummary = "";
     [ObservableProperty] private string _telemetrySummaryText = "";
     [ObservableProperty] private string _lastLogLine = "";
     [ObservableProperty] private ForgeRunSummaryVm? _lastRunSummary;
@@ -271,13 +277,31 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     }
     public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
 
-    partial void OnIsImproveModeChanged(bool value) => OnPropertyChanged(nameof(IsBuildMode));
+    partial void OnIsImproveModeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsBuildMode));
+        UpdateFilterPreview();
+    }
+    partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
+    partial void OnProgramFilterTextChanged(string value) => UpdateFilterPreview();
     partial void OnIncludeMelodicChanged(bool value)
     {
         OnPropertyChanged(nameof(CanEditMelodicDims));
         OnPropertyChanged(nameof(MelodicDimsOpacity));
         OnPropertyChanged(nameof(ProgramFilterPlaceholder));
+        UpdateFilterPreview();
     }
+    partial void OnIncludeDrumsChanged(bool value) => UpdateFilterPreview();
+    partial void OnRegLowChanged(bool value) => UpdateFilterPreview();
+    partial void OnRegMidChanged(bool value) => UpdateFilterPreview();
+    partial void OnRegHighChanged(bool value) => UpdateFilterPreview();
+    partial void OnDurShortChanged(bool value) => UpdateFilterPreview();
+    partial void OnDurLongChanged(bool value) => UpdateFilterPreview();
+    partial void OnDurSustainedChanged(bool value) => UpdateFilterPreview();
+    partial void OnVelSoftChanged(bool value) => UpdateFilterPreview();
+    partial void OnVelMidChanged(bool value) => UpdateFilterPreview();
+    partial void OnVelHardChanged(bool value) => UpdateFilterPreview();
+    partial void OnIncludeLegatoChanged(bool value) => UpdateFilterPreview();
     partial void OnWorkersChanged(int value) => SyncWorkerRows(value);
 
     private void SyncWorkerRows(int count)
@@ -295,6 +319,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanEditMelodicDims));
         UpdateTimerState();
         UpdateStatusBarText();
+        if (!value)
+            UpdateFilterPreview();
     }
 
     partial void OnIsPausedChanged(bool value)
@@ -349,6 +375,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             foreach (var item in grp.Entries)
             {
                 bool isDrum = item.Entry.GmPercNote is not null || string.Equals(item.Category, "Drums", StringComparison.OrdinalIgnoreCase);
+                int? gmNum = isDrum ? item.Entry.GmPercNote : item.Entry.GmProgram;
                 foreach (var cell in item.Entry.Cells)
                 {
                     float? bestLoss = cell.Tiers.Count > 0 ? cell.Tiers.Min(t => t.Loss) : null;
@@ -357,6 +384,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         Index = idx++,
                         EntryId = item.Id,
                         EntryName = item.Name,
+                        GmNumber = gmNum,
                         IsDrum = isDrum,
                         Category = item.Category,
                         CellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation),
@@ -374,6 +402,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                             Index = idx++,
                             EntryId = item.Id,
                             EntryName = item.Name,
+                            GmNumber = gmNum,
                             IsDrum = isDrum,
                             Category = item.Category,
                             CellKey = kv.Key,
@@ -393,6 +422,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             SummaryText = $"Aktuelle Bank: {_tiles.Count} Zellen geladen (Klick zum Anhören)";
             TilesReplaced?.Invoke(_tiles);
         }
+        UpdateFilterPreview();
     }
 
     public void NotifyTileClicked(ForgeClusterTile tile)
@@ -415,23 +445,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public void DismissRunSummary() => ShowRunSummary = false;
 
-    public async Task StartAsync()
+    private (List<string> Regs, List<string> Durs, List<string> Vels, int[]? Progs, int[]? Drums, float ImproveAbove, float TargetLoss) ResolveScopeFilters()
     {
-        if (IsRunning) return;
-
-        string sf2 = (Sf2Path ?? "").Trim();
-        string outPath = (OutputPath ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
-        {
-            SummaryText = "Bitte zuerst eine gültige .sf2 SoundFont-Datei wählen.";
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(outPath))
-        {
-            outPath = ResolveInitialOutputPath();
-            OutputPath = outPath;
-        }
-
         var regs = new List<string>(3);
         if (RegLow) regs.Add("low");
         if (RegMid) regs.Add("mid");
@@ -461,6 +476,96 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         float targetLoss = float.TryParse(TargetLossText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tl)
             ? Math.Max(0f, tl) : 0f;
+
+        return (regs, durs, vels, progs, drums, improveAbove, targetLoss);
+    }
+
+    private void UpdateFilterPreview()
+    {
+        if (IsRunning) return;
+
+        var (regs, durs, vels, progs, drums, improveAbove, _) = ResolveScopeFilters();
+        var regSet = new HashSet<string>(regs, StringComparer.OrdinalIgnoreCase);
+        var durSet = new HashSet<string>(durs, StringComparer.OrdinalIgnoreCase);
+        var velSet = new HashSet<string>(vels, StringComparer.OrdinalIgnoreCase);
+        HashSet<int>? progSet = progs is not null ? [.. progs] : null;
+        HashSet<int>? drumSet = drums is not null ? [.. drums] : null;
+
+        int matchedCells = 0;
+        var matchedMelodicIds = new HashSet<string>(StringComparer.Ordinal);
+        var matchedDrumIds = new HashSet<string>(StringComparer.Ordinal);
+        int maxR = IsImproveMode ? Math.Max(0, MaxRestarts) : 0;
+
+        foreach (var t in _tiles)
+        {
+            bool typeMatch = t.IsDrum ? IncludeDrums : IncludeMelodic;
+            bool gmMatch = t.IsDrum
+                ? (drumSet is null || (t.GmNumber.HasValue && drumSet.Contains(t.GmNumber.Value)))
+                : (progSet is null || (t.GmNumber.HasValue && progSet.Contains(t.GmNumber.Value)));
+
+            bool dimMatch = true;
+            if (!t.IsDrum)
+            {
+                string[] parts = t.CellKey.Split('/');
+                if (parts.Length >= 3)
+                {
+                    bool artOk = parts.Length < 4 || !string.Equals(parts[3], "legato", StringComparison.OrdinalIgnoreCase) || IncludeLegato;
+                    dimMatch = regSet.Contains(parts[0]) && durSet.Contains(parts[1]) && velSet.Contains(parts[2]) && artOk;
+                }
+            }
+
+            bool improveMatch = !IsImproveMode
+                || ((!t.BestLoss.HasValue || t.BestLoss.Value > improveAbove) && (maxR <= 0 || t.TotalRestarts < maxR));
+
+            bool matched = typeMatch && gmMatch && dimMatch && improveMatch;
+            t.IsFilterMatched = matched;
+            t.IsFilterPreviewHighlighted = matched;
+            if (matched)
+            {
+                matchedCells++;
+                if (t.IsDrum) matchedDrumIds.Add(t.EntryId);
+                else matchedMelodicIds.Add(t.EntryId);
+            }
+        }
+
+        if (IsImproveMode)
+        {
+            FilterMatchSummary = _tiles.Count == 0
+                ? "Treffer: Keine Bank geladen"
+                : $"Treffer: {matchedCells} / {_tiles.Count} Zellen ({matchedMelodicIds.Count} Instr., {matchedDrumIds.Count} Drums)";
+        }
+        else
+        {
+            int targetProgs = IncludeMelodic ? (progs?.Length ?? 128) : 0;
+            int targetDrums = IncludeDrums ? (drums?.Length ?? 47) : 0;
+            int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
+            int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
+            FilterMatchSummary = _tiles.Count > 0
+                ? $"Umfang: {targetCells} Zellen ({targetProgs} Instr., {targetDrums} Drums) · {matchedCells} in Bank"
+                : $"Umfang: {targetCells} Zellen ({targetProgs} Instr., {targetDrums} Drums)";
+        }
+
+        TilesUpdated?.Invoke();
+    }
+
+    public async Task StartAsync()
+    {
+        if (IsRunning) return;
+
+        string sf2 = (Sf2Path ?? "").Trim();
+        string outPath = (OutputPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+        {
+            SummaryText = "Bitte zuerst eine gültige .sf2 SoundFont-Datei wählen.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            outPath = ResolveInitialOutputPath();
+            OutputPath = outPath;
+        }
+
+        var (regs, durs, vels, progs, drums, improveAbove, targetLoss) = ResolveScopeFilters();
 
         var effort = EffortIndex switch
         {

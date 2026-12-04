@@ -27,6 +27,7 @@ public sealed class ForgeClusterTile
     public int Index { get; init; }
     public string EntryId { get; init; } = "";
     public string EntryName { get; init; } = "";
+    public int? GmNumber { get; init; }
     public bool IsDrum { get; init; }
     public string Category { get; init; } = "";
     public string CellKey { get; init; } = "";
@@ -36,6 +37,8 @@ public sealed class ForgeClusterTile
     public string? AliasReason { get; set; }
     public int TotalRestarts { get; set; }
     public int ActiveWorkerId { get; set; } = -1;
+    public bool IsFilterMatched { get; set; } = true;
+    public bool IsFilterPreviewHighlighted { get; set; }
 }
 
 /// <summary>
@@ -161,7 +164,10 @@ public sealed class ForgeClusterMapControl : Control
                 ? $" · {prev:F3} → {cur:F3} ({cur - prev:+0.000;-0.000;0.000})"
                 : t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
             string rTxt = t.TotalRestarts > 0 ? $" · {t.TotalRestarts}R" : "";
-            ToolTip.SetTip(this, $"{t.EntryName} ({t.EntryId})\n{t.CellKey}\n{stateTxt}{lossTxt}{rTxt}");
+            string filterTxt = !t.IsFilterMatched
+                ? "\n— Nicht im aktuellen Filter"
+                : t.IsFilterPreviewHighlighted ? "\n✓ Im aktuellen Filter" : "";
+            ToolTip.SetTip(this, $"{t.EntryName} ({t.EntryId})\n{t.CellKey}\n{stateTxt}{lossTxt}{rTxt}{filterTxt}");
         }
         else
         {
@@ -234,6 +240,7 @@ public sealed class ForgeClusterMapControl : Control
 
             using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
             using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
+            using var filterMatchStroke = new SKPaint { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
             using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
             using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
             using var symbolFillLight = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -254,6 +261,8 @@ public sealed class ForgeClusterMapControl : Control
                 if (y > h) break;
 
                 var fillColor = ResolveTileColor(t, isLight, pulseAlpha);
+                if (!t.IsFilterMatched)
+                    fillColor = fillColor.WithAlpha((byte)Math.Max(24, fillColor.Alpha * 0.18f));
                 tilePaint.Color = fillColor;
                 var rect = new SKRect(x, y, x + size, y + size);
                 canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
@@ -286,6 +295,8 @@ public sealed class ForgeClusterMapControl : Control
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, activeStroke);
                 else if (i == hoveredIdx)
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, hoverStroke);
+                else if (t.IsFilterMatched && t.IsFilterPreviewHighlighted)
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, filterMatchStroke);
             }
 
             if (tiles.Count == 0)
