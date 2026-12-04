@@ -2265,7 +2265,7 @@ def run_pipeline(args: argparse.Namespace) -> Path:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Audio2Sid Phase A: Stem Separation, MIDI Transcription & Ref Extractor")
+    parser = argparse.ArgumentParser(description="Audio2Sid [BETA] Phase A: Stem Separation, MIDI Transcription & Ref Extractor")
     parser.add_argument("--input", required=True, help="Input audio path (mp3, ogg, flac, wav)")
     parser.add_argument("--out-dir", required=True, help="Output directory for stems, MIDI, and refs")
     parser.add_argument(
