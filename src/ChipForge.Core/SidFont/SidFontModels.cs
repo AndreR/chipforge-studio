@@ -470,6 +470,10 @@ public sealed record SidFontTableCost
     public int WtRows { get; init; }
     public int PtRows { get; init; }
     public int FtRows { get; init; }
+
+    /// <summary>Estimated C64 GT2/GTS5 player memory in bytes (9-byte instrument header per layer + 2 bytes per WT/PT/FT row).</summary>
+    public int SidMemoryBytes(int layerCount = 1) =>
+        Math.Max(1, layerCount) * 9 + (WtRows + PtRows + FtRows) * 2;
 }
 
 public sealed record SidFontTier
@@ -479,6 +483,16 @@ public sealed record SidFontTier
     public List<string> Chips { get; init; } = ["8580"];
     public bool NeedsFilter { get; init; }
     public float Loss { get; init; }
+
+    public int EstimateSidMemoryBytes()
+    {
+        if (TableCost is { } tc)
+            return tc.SidMemoryBytes(Layers.Count);
+        int total = 0;
+        foreach (var l in Layers)
+            total += l.ComputeTableCost().SidMemoryBytes(1);
+        return total;
+    }
 
     [JsonPropertyName("loudness_db")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
