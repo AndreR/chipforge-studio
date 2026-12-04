@@ -4,8 +4,8 @@ use crate::shared_opt::{
 };
 use crate::sid_model::{
     compute_physical_gatetimers, enforce_nohr_noise_invariant, genome_uses_pulse,
-    is_nohr_lfsr_safe, sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome, PAL_FPS,
-    SID_ATT_MS_TBL, SID_RATE_PERIODS,
+    is_nohr_lfsr_safe, sanitize_pulsetable, with_silent_delay, FastGt2SidRenderer, FilterSpec,
+    SidGenome, PAL_FPS, SID_ATT_MS_TBL, SID_RATE_PERIODS,
 };
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
@@ -2137,8 +2137,12 @@ fn run_sa_restart(
     let mut cur_loss = r_seed_loss;
     let mut restart_best_loss = cur_loss;
     let mut plateau_best_loss = cur_loss;
+    let mut sig_best_loss = cur_loss;
     let mut restart_best_genome = cur_genome;
     let mut no_improve = 0usize;
+    let mut no_sig_improve = 0usize;
+    let explore_steps = (steps_per_restart / 5).max(4);
+    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
     if let Some(ref mut top) = top_local {
         record_top_candidate(top, cur_loss, cur_genome, 6, voices_mode, multispeed);
     }
@@ -2235,13 +2239,19 @@ fn run_sa_restart(
         } else {
             no_improve += step_advance;
         }
+        if loss < sig_best_loss - 0.002 {
+            sig_best_loss = loss;
+            no_sig_improve = 0;
+        } else {
+            no_sig_improve += step_advance;
+        }
 
         let diff = ((loss - cur_loss) as f64).max(0.0);
         if loss <= cur_loss || rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
             cur_genome = cand_genome;
             cur_loss = loss;
         }
-        if no_improve >= plateau_patience {
+        if no_improve >= plateau_patience || (step_i >= explore_steps && no_sig_improve >= sig_patience) {
             break;
         }
         step_i += step_advance;
@@ -2276,8 +2286,10 @@ fn run_sa_restarts_lockstep_cuda(
         cur_loss: f32,
         restart_best_loss: f32,
         plateau_best_loss: f32,
+        sig_best_loss: f32,
         restart_best_genome: SidGenome,
         no_improve: usize,
+        no_sig_improve: usize,
         active: bool,
         rng: SmallRng,
         top_local: Vec<(f32, SidGenome)>,
@@ -2299,8 +2311,10 @@ fn run_sa_restarts_lockstep_cuda(
                 cur_loss: r_loss,
                 restart_best_loss: r_loss,
                 plateau_best_loss: r_loss,
+                sig_best_loss: r_loss,
                 restart_best_genome: r_seed,
                 no_improve: 0,
+                no_sig_improve: 0,
                 active: true,
                 rng,
                 top_local,
@@ -2328,9 +2342,27 @@ fn run_sa_restarts_lockstep_cuda(
         }
     };
 
+    let explore_steps = (steps_per_restart / 5).max(4);
+    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    let mut conv_pruned = false;
     let base_pop = pop.max(8);
     let mut step_i = 0usize;
     while step_i < steps_per_restart {
+        if !conv_pruned && n_r > 2 && step_i >= explore_steps {
+            let mut top2: Vec<(f32, usize)> = states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.active)
+                .map(|(i, s)| (s.restart_best_loss, i))
+                .collect();
+            top2.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            if top2.len() >= 2 && ((top2[0].0 - top2[1].0).abs() < 0.005 || top2[0].0 < 0.03) {
+                conv_pruned = true;
+                for &(_, idx) in top2.iter().skip(2) {
+                    states[idx].active = false;
+                }
+            }
+        }
         if funnel_enabled && !stage1_pruned && step_i >= cut1 {
             stage1_pruned = true;
             prune_funnel(&mut states, keep1);
@@ -2444,13 +2476,21 @@ fn run_sa_restarts_lockstep_cuda(
             } else {
                 st.no_improve += step_advance;
             }
+            if loss < st.sig_best_loss - 0.002 {
+                st.sig_best_loss = loss;
+                st.no_sig_improve = 0;
+            } else {
+                st.no_sig_improve += step_advance;
+            }
 
             let diff = ((loss - st.cur_loss) as f64).max(0.0);
             if loss <= st.cur_loss || st.rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
                 st.cur_genome = cand_genome;
                 st.cur_loss = loss;
             }
-            if st.no_improve >= plateau_patience {
+            if st.no_improve >= plateau_patience
+                || (step_i >= explore_steps && st.no_sig_improve >= sig_patience)
+            {
                 st.active = false;
             }
         }
@@ -2547,6 +2587,9 @@ pub fn optimize_instrument_sa_top_k(
     top_k: usize,
 ) -> (f32, f32, SidGenome, Vec<SidGenome>) {
     let aa_decimation = opts.enable_aa_decimation != 0;
+    // Speedup 2: Main coarse sweep and SA restarts run without expensive AA decimation;
+    // only CoordPolish / 48kPolish evaluate with AA decimation when enabled.
+    let search_aa_decimation = false;
     let collect_top_k = top_k > 1;
     let mut rng = SmallRng::seed_from_u64(task_seed);
     let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
@@ -2559,7 +2602,7 @@ pub fn optimize_instrument_sa_top_k(
         voices_mode,
         brightness,
         renderer,
-        aa_decimation,
+        search_aa_decimation,
     );
     eval_cache.insert(genome_cache_key(seed_genome, voices_mode, multispeed), init_loss);
 
@@ -2623,7 +2666,7 @@ pub fn optimize_instrument_sa_top_k(
             multispeed,
             brightness,
             renderer,
-            aa_decimation,
+            search_aa_decimation,
             use_par,
         );
     }
@@ -2716,7 +2759,7 @@ pub fn optimize_instrument_sa_top_k(
             brightness,
             renderer,
             opts,
-            aa_decimation,
+            search_aa_decimation,
             use_par,
             collect_top_k,
         );
@@ -2768,7 +2811,7 @@ pub fn optimize_instrument_sa_top_k(
                 brightness,
                 renderer,
                 opts,
-                aa_decimation,
+                search_aa_decimation,
                 top_local.as_mut(),
             );
             let done = sa_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -2795,18 +2838,19 @@ pub fn optimize_instrument_sa_top_k(
             );
             (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
         };
-        let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+        let first_batch_end = n_restarts.min(2);
+        let first_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
             if use_par {
-                (0..n_restarts).into_par_iter().map(run_restart).collect()
+                (0..first_batch_end).into_par_iter().map(run_restart).collect()
             } else {
-                (0..n_restarts).map(run_restart).collect()
+                (0..first_batch_end).map(run_restart).collect()
             };
 
-        // Merge deterministically by (loss, restart index)
-        for (best_l, _r_i, best_g, new_entries, top_local) in restart_results {
-            for (ck, v) in new_entries {
-                eval_cache.insert(ck, v);
-            }
+        let mut first_losses: Vec<f32> = Vec::with_capacity(2);
+        let mut pending_entries: Vec<(GenomeCacheKey, f32)> = Vec::new();
+        for (best_l, _r_i, best_g, new_entries, top_local) in first_results {
+            first_losses.push(best_l);
+            pending_entries.extend(new_entries);
             if collect_top_k {
                 cand_pool.push((best_l, best_g));
                 cand_pool.extend(top_local);
@@ -2816,6 +2860,36 @@ pub fn optimize_instrument_sa_top_k(
                 global_best_genome = best_g;
             }
         }
+
+        let skip_remaining = first_losses.len() >= 2
+            && ((first_losses[0] - first_losses[1]).abs() < 0.005
+                || global_best_loss < 0.03
+                || (opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss));
+
+        if !skip_remaining && n_restarts > first_batch_end {
+            let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+                if use_par {
+                    (first_batch_end..n_restarts).into_par_iter().map(run_restart).collect()
+                } else {
+                    (first_batch_end..n_restarts).map(run_restart).collect()
+                };
+
+            // Merge deterministically by (loss, restart index)
+            for (best_l, _r_i, best_g, new_entries, top_local) in restart_results {
+                pending_entries.extend(new_entries);
+                if collect_top_k {
+                    cand_pool.push((best_l, best_g));
+                    cand_pool.extend(top_local);
+                }
+                if best_l < global_best_loss {
+                    global_best_loss = best_l;
+                    global_best_genome = best_g;
+                }
+            }
+        }
+        for (ck, v) in pending_entries {
+            eval_cache.insert(ck, v);
+        }
     } else {
         report_subprogress(
             SUBSTAGE_FUNNEL_S1,
@@ -2824,6 +2898,7 @@ pub fn optimize_instrument_sa_top_k(
             n_restarts.min(255) as u8,
             global_best_loss,
         );
+        let mut restart_losses: Vec<f32> = Vec::with_capacity(n_restarts);
         for r_i in 0..n_restarts {
             let (r_loss, _, r_seed) = scored_seeds[r_i];
             let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
@@ -2846,9 +2921,10 @@ pub fn optimize_instrument_sa_top_k(
                 brightness,
                 renderer,
                 opts,
-                aa_decimation,
+                search_aa_decimation,
                 top_local.as_mut(),
             );
+            restart_losses.push(best_l);
             if collect_top_k {
                 cand_pool.push((best_l, best_g));
                 if let Some(tl) = top_local {
@@ -2868,6 +2944,11 @@ pub fn optimize_instrument_sa_top_k(
                 global_best_loss,
             );
             if opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss {
+                break;
+            }
+            if restart_losses.len() >= 2
+                && ((restart_losses[0] - restart_losses[1]).abs() < 0.005 || global_best_loss < 0.03)
+            {
                 break;
             }
         }
@@ -2911,7 +2992,7 @@ pub fn optimize_instrument_sa_top_k(
                     voices_mode,
                     brightness,
                     renderer,
-                    aa_decimation,
+                    search_aa_decimation,
                 );
                 eval_cache.insert(ck, v);
                 v
@@ -2939,7 +3020,7 @@ pub fn optimize_instrument_sa_top_k(
                 multispeed,
                 brightness,
                 renderer,
-                aa_decimation,
+                search_aa_decimation,
                 use_par,
             )
         };
@@ -2959,7 +3040,29 @@ pub fn optimize_instrument_sa_top_k(
         polish_step += polish_step_adv;
     }
 
+    let coord_aa_decimation = if opts.enable_48k_polish != 0 {
+        false
+    } else {
+        aa_decimation
+    };
     if opts.enable_coord_polish != 0 {
+        if coord_aa_decimation {
+            eval_cache.clear();
+            global_best_loss = eval_single_genome_ex(
+                &global_best_genome,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                brightness,
+                renderer,
+                true,
+            );
+            eval_cache.insert(
+                genome_cache_key(&global_best_genome, voices_mode, multispeed),
+                global_best_loss,
+            );
+        }
         let (coord_l, coord_g) = coordinate_descent_polish(
             global_best_genome,
             global_best_loss,
@@ -2972,7 +3075,7 @@ pub fn optimize_instrument_sa_top_k(
             brightness,
             renderer,
             opts,
-            aa_decimation,
+            coord_aa_decimation,
         );
         if coord_l < global_best_loss {
             global_best_loss = coord_l;
@@ -3029,7 +3132,7 @@ pub fn optimize_instrument_sa_top_k(
                 multispeed,
                 brightness,
                 renderer,
-                aa_decimation,
+                search_aa_decimation,
                 use_par,
             );
             let starts: Vec<(f32, SidGenome, SmallRng)> = rescue_inits
@@ -3056,7 +3159,7 @@ pub fn optimize_instrument_sa_top_k(
                 brightness,
                 renderer,
                 opts,
-                aa_decimation,
+                search_aa_decimation,
                 use_par,
                 collect_top_k,
             );
@@ -3094,7 +3197,7 @@ pub fn optimize_instrument_sa_top_k(
                 voices_mode,
                 brightness,
                 renderer,
-                aa_decimation,
+                search_aa_decimation,
             );
             local_cache.insert(
                 genome_cache_key(&rescue_init, voices_mode, multispeed),
@@ -3125,7 +3228,7 @@ pub fn optimize_instrument_sa_top_k(
                 brightness,
                 renderer,
                 opts,
-                aa_decimation,
+                search_aa_decimation,
                 top_local.as_mut(),
             );
             (rl, r_k, rg, new_entries, top_local.unwrap_or_default())
@@ -7098,6 +7201,34 @@ fn build_cross_sid_candidate_library(
     library
 }
 
+#[inline]
+fn ref_has_secondary_attack_or_swell(ref_feats: &[AudioFeatures]) -> bool {
+    for rf in ref_feats {
+        if rf.rms.is_empty() {
+            continue;
+        }
+        // Late swell peak after frames 0..1
+        if rf.rise_frame >= 2
+            && rf.rise_frame < rf.rms.len()
+            && rf.rms[0] < rf.rms[rf.rise_frame] * 0.75
+        {
+            return true;
+        }
+        // Secondary attack / double-strike dip-then-rise in frames 2..min(gate_frames, 10)
+        let check_end = rf.gate_frames.min(10).min(rf.rms.len());
+        let mut seen_initial_peak = rf.rms[0] >= 0.20;
+        for f in 2..check_end {
+            if rf.rms[f - 1] >= 0.20 && rf.rms[f - 1] > rf.rms[0] * 0.5 {
+                seen_initial_peak = true;
+            }
+            if seen_initial_peak && rf.rms[f] >= 0.25 && rf.rms[f] > rf.rms[f - 1] * 1.15 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn polish_cross_sid_layer(
     init_g: SidGenome,
@@ -7625,7 +7756,15 @@ fn polish_cross_sid_layer(
         }
     }
 
-    // 4c. 4-bit $D418 volume polish across 1..=15 (reusing single y_layer render!)
+    // 4c. Signal-driven Layer Start Delay (delay_frames 1..=3) for Cross-SID Layer 2/3
+    if primary_g1_if_fixed.is_some() && ref_has_secondary_attack_or_swell(ref_feats) {
+        let delay_cands: Vec<SidGenome> = (1u8..=3u8)
+            .map(|d| with_silent_delay(&best_g, d))
+            .collect();
+        eval_g_cands(delay_cands, &best_f, best_detune, best_vol, &mut best_g, &mut best_l);
+    }
+
+    // 4d. 4-bit $D418 volume polish across 1..=15 (reusing single y_layer render!)
     polish_vol(&best_g, &best_f, best_detune, &mut best_vol, &mut best_l);
 
     // 5. Re-align filter cutoff & resonance after ADSR/PW/Wave/Detune/Vol polish

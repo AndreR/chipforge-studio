@@ -697,6 +697,8 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         s_f[12] = 0.0f;
         s_f[13] = 0.0f;
         for (int k = 0; k < 5; ++k) s_f[14 + k] = 0.0f;
+        s_f[19] = 0.0f; // early_pitch top1_dev
+        s_f[20] = 0.0f; // early_pitch top2_dev
     }
     __syncthreads();
 
@@ -924,8 +926,74 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     }
                     __syncthreads();
                 }
+
+                // 3c. Time-Resolved Attack & Early-Sustain Pitch Deviation (1..early_pitch_end)
+                int early_pitch_end = early_end + 4;
+                if (early_pitch_end < 12) early_pitch_end = 12;
+                if (early_pitch_end > gate_f) early_pitch_end = gate_f;
+                if (early_pitch_end > n_frames) early_pitch_end = n_frames;
+                if (f >= 1 && f < early_pitch_end && early_pitch_end > 2 && f0_f32 >= 40.0f
+                    && s_norm_rms[f] >= 0.08f && tot_p > 1e-10f) {
+                    const double df_hz = (double)sr / (double)win_len;
+                    const double nyq_hz = (double)sr * 0.45;
+                    const double f0_d = (double)f0_f32;
+                    if (tid < 73) {
+                        const int q = -24 + tid;
+                        const double st = (double)q * 0.5;
+                        const double fc = f0_d * exp2(st / 12.0);
+                        float score = 0.0f;
+                        if (fc >= 45.0 && fc * 2.0 < nyq_hz) {
+                            auto comb_band_f = [&](double f_c) -> float {
+                                if (f_c >= nyq_hz || f_c < 30.0) return 0.0f;
+                                const double bw = fmax(f_c * 0.035, df_hz * 0.65);
+                                int b0 = (int)floor((f_c - bw) / df_hz);
+                                if (b0 < 1) b0 = 1;
+                                int b1 = (int)ceil((f_c + bw) / df_hz);
+                                if (b1 > n_bins - 1) b1 = n_bins - 1;
+                                float pk = 0.0f;
+                                for (int b = b0; b <= b1; ++b) {
+                                    const float mp = p_row[b];
+                                    if (mp > pk) pk = mp;
+                                }
+                                return pk;
+                            };
+                            const float h1 = comb_band_f(fc);
+                            const float h2 = comb_band_f(2.0 * fc);
+                            const float h3 = comb_band_f(3.0 * fc);
+                            const float h4 = comb_band_f(4.0 * fc);
+                            const float base_w = (fabs(st) <= 0.50) ? 1.15f : 1.0f;
+                            score = base_w * (h1 + 0.70f * h2 + 0.50f * h3 + 0.35f * h4) / tot_p;
+                        }
+                        s_red[tid] = score;
+                        s_red[128 + tid] = (float)st;
+                    }
+                    __syncthreads();
+                    if (tid == 0) {
+                        float best_score = 0.0f, best_st = 0.0f;
+                        for (int i = 0; i < 73; ++i) {
+                            if (s_red[i] > best_score) {
+                                best_score = s_red[i];
+                                best_st = s_red[128 + i];
+                            }
+                        }
+                        if (best_score >= 0.35f) {
+                            const float d = fabsf(best_st);
+                            if (d >= s_f[19]) {
+                                s_f[20] = s_f[19];
+                                s_f[19] = d;
+                            } else if (d > s_f[20]) {
+                                s_f[20] = d;
+                            }
+                        }
+                    }
+                    __syncthreads();
+                }
             }
         }
+    }
+
+    if (tid == 0) {
+        dst->early_pitch_dev_st = s_f[20];
     }
 
     // Reduce harmonic summaries (threads 0..15)

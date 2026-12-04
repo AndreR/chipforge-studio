@@ -321,7 +321,7 @@ public sealed record SidFontManifest
     public int FormatVersion { get; init; } = 1;
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
-    public string Author { get; init; } = "Midi2Sid";
+    public string Author { get; init; } = "ChipForge";
     public string Version { get; init; } = "1.0.0";
     public string? Description { get; init; }
     public string? License { get; init; }
@@ -414,6 +414,14 @@ public sealed record SidFontEntry
     [JsonPropertyName("aliases")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, SidFontCellAlias>? Aliases { get; init; }
+
+    /// <summary>
+    /// Optional cell-to-cell loss matrix: <c>CrossEvalMatrix[sourceCellKey][targetRefCellKey] = loss</c>,
+    /// measuring how well the best tier of <c>sourceCellKey</c> approximates the SF2 reference of <c>targetRefCellKey</c>.
+    /// </summary>
+    [JsonPropertyName("cross_eval_matrix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, Dictionary<string, float>>? CrossEvalMatrix { get; init; }
 
     [JsonPropertyName("updated_utc")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

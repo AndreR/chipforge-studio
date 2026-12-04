@@ -416,6 +416,7 @@ pub struct AudioFeatures {
     pub chroma_vec: [f32; 12],
     pub tonal_pitch_st: f32,
     pub tonal_strength: f32,
+    pub early_pitch_dev_st: f32,
     pub gate_frames: usize,
     pub n_frames: usize,
 }
@@ -1784,6 +1785,71 @@ pub fn compute_audio_features(
         }
     }
 
+    // 7b. Time-Resolved Attack & Early-Sustain Pitch Deviation (2nd-largest tonal frame deviation)
+    let mut early_pitch_dev_st = 0.0f32;
+    let early_pitch_end = (early_end + 4).max(12).min(gate_f).min(n_frames);
+    if early_pitch_end > 2 && masks.f0 >= 40.0 {
+        let df_hz = sr as f64 / win_len as f64;
+        let nyq_hz = sr as f64 * 0.45;
+        let f0 = masks.f0;
+        let mut top1_dev = 0.0f32;
+        let mut top2_dev = 0.0f32;
+        for f in 1..early_pitch_end {
+            if norm_rms[f] < 0.08 {
+                continue;
+            }
+            let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let tot_p: f32 = row.iter().sum();
+            if tot_p <= 1e-10 {
+                continue;
+            }
+            let comb_band_f = |fc: f64| -> f32 {
+                if fc >= nyq_hz || fc < 30.0 {
+                    return 0.0;
+                }
+                let bw = (fc * 0.035).max(df_hz * 0.65);
+                let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
+                let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
+                let mut pk = 0.0f32;
+                for b in b0..=b1 {
+                    if row[b] > pk {
+                        pk = row[b];
+                    }
+                }
+                pk
+            };
+            let mut best_score = 0.0f32;
+            let mut best_st = 0.0f32;
+            for q in -24i32..=48i32 {
+                let st = (q as f64) * 0.5;
+                let fc = f0 * 2.0f64.powf(st / 12.0);
+                if fc < 45.0 || fc * 2.0 >= nyq_hz {
+                    continue;
+                }
+                let h1 = comb_band_f(fc);
+                let h2 = comb_band_f(2.0 * fc);
+                let h3 = comb_band_f(3.0 * fc);
+                let h4 = comb_band_f(4.0 * fc);
+                let base_w = if st.abs() <= 0.50 { 1.15 } else { 1.0 };
+                let score = base_w * (h1 + 0.70 * h2 + 0.50 * h3 + 0.35 * h4) / tot_p;
+                if score > best_score {
+                    best_score = score;
+                    best_st = st as f32;
+                }
+            }
+            if best_score >= 0.35 {
+                let d = best_st.abs();
+                if d >= top1_dev {
+                    top2_dev = top1_dev;
+                    top1_dev = d;
+                } else if d > top2_dev {
+                    top2_dev = d;
+                }
+            }
+        }
+        early_pitch_dev_st = top2_dev;
+    }
+
     AudioFeatures {
         rms: norm_rms,
         rms_db,
@@ -1852,6 +1918,7 @@ pub fn compute_audio_features(
         chroma_vec,
         tonal_pitch_st,
         tonal_strength,
+        early_pitch_dev_st,
         gate_frames: gate_f,
         n_frames,
     }
@@ -1952,6 +2019,46 @@ pub fn compute_patch_loss(
                 + ((ref_f.sust_late_rms - cand_f.sust_late_rms) as f64).powi(2))
             + 0.25 * ((ref_f.rel_rms - cand_f.rel_rms) as f64).powi(2)
             + 0.45 * ((ref_f.rel_late_rms - cand_f.rel_late_rms) as f64).powi(2);
+
+        // Post-gate-off release-envelope slope & energy matching (prevents abrupt release drop-off)
+        let rel_s = ref_f.gate_frames.min(nf);
+        let rel_env_loss = if nf > rel_s + 1 {
+            let rel_len = nf - rel_s;
+            let mut rel_rms_sum = 0.0f64;
+            let mut rel_db_sum = 0.0f64;
+            let mut rel_drop_def_sum = 0.0f64;
+            let mut rel_drop_cnt = 0usize;
+            for i in rel_s..nf {
+                let dr = (ref_f.rms[i] - cand_f.rms[i]) as f64;
+                let dd = (ref_f.rms_db[i] - cand_f.rms_db[i]) as f64;
+                rel_rms_sum += dr * dr;
+                rel_db_sum += dd * dd;
+                if ref_f.rms[i] >= 0.06 {
+                    let def = (ref_f.rms_db[i] - cand_f.rms_db[i]).max(0.0) as f64;
+                    rel_drop_def_sum += def * def;
+                    rel_drop_cnt += 1;
+                }
+            }
+            let mut rel_slope_err_sum = 0.0f64;
+            for i in rel_s..(nf - 1) {
+                let r_sl_db = (ref_f.rms_db[i + 1] - ref_f.rms_db[i]) as f64;
+                let c_sl_db = (cand_f.rms_db[i + 1] - cand_f.rms_db[i]) as f64;
+                let r_sl_lin = (ref_f.rms[i + 1] - ref_f.rms[i]) as f64;
+                let c_sl_lin = (cand_f.rms[i + 1] - cand_f.rms[i]) as f64;
+                rel_slope_err_sum += (r_sl_db - c_sl_db).abs() + (r_sl_lin - c_sl_lin).abs();
+            }
+            let rel_rms_mse = rel_rms_sum / rel_len as f64;
+            let rel_db_mse = rel_db_sum / rel_len as f64;
+            let rel_drop_mse = if rel_drop_cnt > 0 {
+                rel_drop_def_sum / rel_drop_cnt as f64
+            } else {
+                0.0
+            };
+            let rel_slope_err = rel_slope_err_sum / (rel_len - 1) as f64;
+            rel_rms_mse + 1.2 * rel_db_mse + 1.8 * rel_drop_mse + 1.5 * rel_slope_err
+        } else {
+            0.0
+        };
 
         let n_ed = ref_f.early_decay_len.min(cand_f.early_decay_len);
         let early_decay_loss = if n_ed >= 2 {
@@ -2091,6 +2198,98 @@ pub fn compute_patch_loss(
             }
             if (0x10..0x80).contains(&sust_w) {
                 pitch_loss = if is_abs { 12.0 } else { eff_rel };
+            }
+        }
+
+        // Time-resolved attack/early-sustain pitch-jump penalty & held non-zero wt_note penalty
+        let early_pitch_loss = if ref_f.tonal_strength >= 0.35 && ref_f.p95_pitch_dev_cents < 40.0 {
+            let ex = (cand_f.early_pitch_dev_st as f64 - ref_f.early_pitch_dev_st as f64 - 0.65).max(0.0);
+            1.8 * ex + 2.5 * ex * ex
+        } else {
+            0.0
+        };
+
+        let mut wt_held_pitch_loss = 0.0f64;
+        if wt_len > 0
+            && ref_f.tonal_strength >= 0.40
+            && ref_f.p95_pitch_dev_cents < 35.0
+            && ref_f.tonal_pitch_st.abs() < 0.75
+        {
+            let wt_loop = if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
+                Some(genome.wt_loop as usize)
+            } else {
+                None
+            };
+            let mut ptr = 1usize;
+            let mut wavetime = 0u8;
+            let mut cur_wave = if (0x10..0xF0).contains(&genome.wt_wave[0]) {
+                genome.wt_wave[0]
+            } else {
+                0x41
+            };
+            let mut cur_rel_st: i32 = 0;
+            let mut cur_is_abs = false;
+            let mut held_nonzero_frames = 0usize;
+            let mut max_held_st = 0.0f64;
+            let sim_frames = ref_f.gate_frames.clamp(8, 64);
+            for _f in 0..sim_frames {
+                let mut guard = 0usize;
+                while ptr >= 1 && ptr <= wt_len && guard < 16 {
+                    guard += 1;
+                    let wb = genome.wt_wave[ptr - 1];
+                    let nb = genome.wt_note[ptr - 1];
+                    if wb >= 0xF0 {
+                        ptr += 1;
+                        if ptr > wt_len {
+                            ptr = wt_loop.map_or(0, |l| l + 1);
+                        }
+                        continue;
+                    }
+                    if wb > 0x0F {
+                        cur_wave = if wb < 0xE0 { wb } else { wb & 0x0F };
+                        wavetime = 0;
+                        ptr += 1;
+                        if ptr > wt_len {
+                            ptr = wt_loop.map_or(0, |l| l + 1);
+                        }
+                        if nb != 0x80 {
+                            if nb < 0x80 {
+                                cur_rel_st = nb as i32;
+                                cur_is_abs = false;
+                            } else {
+                                cur_is_abs = true;
+                            }
+                        }
+                    } else if wavetime != wb {
+                        wavetime = wavetime.wrapping_add(1);
+                    } else {
+                        wavetime = 0;
+                        ptr += 1;
+                        if ptr > wt_len {
+                            ptr = wt_loop.map_or(0, |l| l + 1);
+                        }
+                        if nb != 0x80 {
+                            if nb < 0x80 {
+                                cur_rel_st = nb as i32;
+                                cur_is_abs = false;
+                            } else {
+                                cur_is_abs = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+                if (0x10..0x80).contains(&cur_wave) && (cur_is_abs || (cur_rel_st % 12) != 0) {
+                    held_nonzero_frames += 1;
+                    let st_mag = if cur_is_abs { 12.0 } else { (cur_rel_st as f64).abs() };
+                    if st_mag > max_held_st {
+                        max_held_st = st_mag;
+                    }
+                }
+            }
+            if held_nonzero_frames > 2 {
+                let excess_f = (held_nonzero_frames - 2) as f64;
+                wt_held_pitch_loss = 0.45 * excess_f * max_held_st.max(1.0);
             }
         }
 
@@ -2306,12 +2505,15 @@ pub fn compute_patch_loss(
             + 0.16 * onset_env_loss
             + 0.18 * onset_punch_loss
             + 0.07 * decay_drop_loss
+            + 0.22 * rel_env_loss
             + hang_loss
             + 0.14 * att_timing_loss
             + 0.11 * onset_mr_loss
             + 0.06 * att_seq_loss
             + 0.10 * onset_click_loss
             + 0.08 * pitch_loss
+            + early_pitch_loss
+            + wt_held_pitch_loss
             + chroma_loss
             + 0.05 * early_h_loss
             + 0.15 * sust_h_loss

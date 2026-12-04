@@ -22,7 +22,7 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     public string WorkerTag => $"W{WorkerId + 1}";
 
     [ObservableProperty] private bool _isActive;
-    [ObservableProperty] private string _cellLabel = "Leerlauf";
+    [ObservableProperty] private string _cellLabel = Loc.Instance["ForgeWorkerIdle"];
     [ObservableProperty] private string _stageText = "—";
     [ObservableProperty] private double _subPercent;
     [ObservableProperty] private int _stageIndex = -1;
@@ -54,26 +54,26 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
             {
                 HasImprovedLive = true;
                 LossText = $"▲ {best:F3} ({delta:+0.00;-0.00})";
-                LossTooltip = $"Neuer Bestwert gefunden! Vorher {b:F3} → jetzt {best:F3} ({delta:+0.000;-0.000})";
+                LossTooltip = Loc.Format("ForgeWorkerNewBestTip", b, best, delta);
             }
             else
             {
                 HasImprovedLive = false;
                 LossText = $"{best:F3} / {b:F3}";
-                LossTooltip = $"Bester Wert in diesem Lauf: {best:F3} · Ziel zum Unterbieten: < {b:F3}";
+                LossTooltip = Loc.Format("ForgeWorkerBestRunTip", best, b);
             }
         }
         else if (BestRunLoss is { } bestOnly)
         {
             HasImprovedLive = false;
             LossText = $"{bestOnly:F3}";
-            LossTooltip = $"Bester Wert bisher: {bestOnly:F3}";
+            LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", bestOnly);
         }
         else if (BaselineLoss is { } baseOnly)
         {
             HasImprovedLive = false;
-            LossText = $"Ziel < {baseOnly:F3}";
-            LossTooltip = $"Vorheriger Bestwert: {baseOnly:F3}";
+            LossText = Loc.Format("ForgeWorkerTargetLoss", baseOnly);
+            LossTooltip = Loc.Format("ForgeWorkerPrevBestTip", baseOnly);
         }
         else
         {
@@ -199,7 +199,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
     public ForgeMaxRestartChoice[] MaxRestartChoices { get; } =
     [
-        new(0, "Unbegrenzt (0)"),
+        new(0, Loc.Instance["ForgeMaxRestartsUnlimited"]),
         new(12, "12"),
         new(24, "24"),
         new(36, "36"),
@@ -228,6 +228,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _multispeedIndex; // 0=1x
     [ObservableProperty] private bool _isImproveMode;
     [ObservableProperty] private bool _isReevaluateMode;
+    [ObservableProperty] private bool _isMultiVoiceMode;
     [ObservableProperty] private string _improveAboveText = "0.30";
     [ObservableProperty] private int _maxRestarts = 24;
     public ForgeMaxRestartChoice SelectedMaxRestartChoice
@@ -259,6 +260,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _restarts = 12;
     [ObservableProperty] private string _targetLossText = "0";
     [ObservableProperty] private bool _crossSid = true;
+    [ObservableProperty] private bool _sameChipMultiVoice;
     [ObservableProperty] private bool _compact = true;
     [ObservableProperty] private int _workers = 2;
     [ObservableProperty] private bool _autoPauseOnPlayback = true;
@@ -270,7 +272,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _totalCount;
     [ObservableProperty] private double _progressPercent;
     [ObservableProperty] private string _statusBarText = "Forge";
-    [ObservableProperty] private string _summaryText = "Bereit";
+    [ObservableProperty] private string _summaryText = Loc.Instance["ForgeReady"];
     [ObservableProperty] private string _filterMatchSummary = "";
     [ObservableProperty] private string _telemetrySummaryText = "";
     [ObservableProperty] private string _lastLogLine = "";
@@ -288,39 +290,59 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public bool ShowOptimizationOptions => !IsReevaluateMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
     public string ProgramFilterPlaceholder => IncludeMelodic
-        ? "GM 0–127 (z. B. 0-15,40)"
-        : "Drum-Noten 35–81 (leer = alle)";
+        ? Loc.Instance["ForgeFilterMelodicHint"]
+        : Loc.Instance["ForgeFilterDrumsHint"];
     public bool IsBuildMode
     {
-        get => !IsImproveMode && !IsReevaluateMode;
+        get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode;
         set
         {
             if (value)
             {
                 IsImproveMode = false;
                 IsReevaluateMode = false;
+                IsMultiVoiceMode = false;
             }
         }
     }
-    public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
+    public string PauseButtonLabel => IsPaused ? Loc.Instance["ForgeResumeBtn"] : Loc.Instance["ForgePauseBtn"];
 
     partial void OnIsImproveModeChanged(bool value)
     {
-        if (value) IsReevaluateMode = false;
+        if (value)
+        {
+            IsReevaluateMode = false;
+            IsMultiVoiceMode = false;
+        }
         OnPropertyChanged(nameof(IsBuildMode));
         UpdateFilterPreview();
     }
     partial void OnIsReevaluateModeChanged(bool value)
     {
-        if (value) IsImproveMode = false;
+        if (value)
+        {
+            IsImproveMode = false;
+            IsMultiVoiceMode = false;
+        }
+        OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowOptimizationOptions));
+        UpdateFilterPreview();
+    }
+    partial void OnIsMultiVoiceModeChanged(bool value)
+    {
+        if (value)
+        {
+            IsImproveMode = false;
+            IsReevaluateMode = false;
+        }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
         UpdateFilterPreview();
     }
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
     public string GmPickerTitle => (!IncludeMelodic && IncludeDrums)
-        ? "GM-Drums (35–81)"
-        : "GM-Instrumente (0–127)";
+        ? Loc.Instance["ForgeGmPickerDrumsTitle"]
+        : Loc.Instance["ForgeGmPickerMelodicTitle"];
 
     partial void OnIsGmPickerOpenChanged(bool value)
     {
@@ -487,7 +509,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             TotalCount = _tiles.Count;
             CompletedCount = _tiles.Count;
-            SummaryText = $"Aktuelle Bank: {_tiles.Count} Zellen geladen (Klick zum Anhören)";
+            SummaryText = Loc.Format("ForgeBankLoadedSummary", _tiles.Count);
             TilesReplaced?.Invoke(_tiles);
         }
         UpdateFilterPreview();
@@ -607,10 +629,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         if (IsImproveMode || IsReevaluateMode)
         {
-            string suffix = IsReevaluateMode ? " (Neu bewerten)" : "";
+            string suffix = IsReevaluateMode ? Loc.Instance["ForgeReevalSuffix"] : "";
             FilterMatchSummary = _tiles.Count == 0
-                ? "Treffer: Keine Bank geladen"
-                : $"Treffer: {matchedCells} / {_tiles.Count} Zellen ({matchedMelodicIds.Count} Instr., {matchedDrumIds.Count} Drums){suffix}";
+                ? Loc.Instance["ForgeMatchesNoBank"]
+                : Loc.Format("ForgeMatchesSummary", matchedCells, _tiles.Count, matchedMelodicIds.Count, matchedDrumIds.Count, suffix);
         }
         else
         {
@@ -619,8 +641,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
             int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
             FilterMatchSummary = _tiles.Count > 0
-                ? $"Umfang: {targetCells} Zellen ({targetProgs} Instr., {targetDrums} Drums) · {matchedCells} in Bank"
-                : $"Umfang: {targetCells} Zellen ({targetProgs} Instr., {targetDrums} Drums)";
+                ? Loc.Format("ForgeScopeSummaryWithBank", targetCells, targetProgs, targetDrums, matchedCells)
+                : Loc.Format("ForgeScopeSummary", targetCells, targetProgs, targetDrums);
         }
 
         TilesUpdated?.Invoke();
@@ -634,7 +656,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         string outPath = (OutputPath ?? "").Trim();
         if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
         {
-            SummaryText = "Bitte zuerst eine gültige .sf2 SoundFont-Datei wählen.";
+            SummaryText = Loc.Instance["ForgeErrSelectSf2"];
             return;
         }
         if (string.IsNullOrWhiteSpace(outPath))
@@ -671,12 +693,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Restarts = Math.Clamp(Restarts, 1, 128),
             MaxRestarts = IsImproveMode ? Math.Max(0, MaxRestarts) : 0,
             CrossSid = CrossSid,
+            SameChipMultiVoice = SameChipMultiVoice || IsMultiVoiceMode,
+            OnlyMultiVoiceCandidates = IsMultiVoiceMode,
             Compact = Compact,
-            Improve = IsImproveMode,
+            Improve = IsImproveMode || IsMultiVoiceMode,
             Reevaluate = IsReevaluateMode,
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
             TargetLoss = targetLoss,
-            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode,
+            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode,
             Workers = Math.Clamp(Workers, 1, 4),
             IntraThreads = 1,
             IncludeVisuals = true,
@@ -699,7 +723,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         ProgressPercent = 0;
         IsPaused = false;
         IsRunning = true;
-        SummaryText = "Erstelle Zell-Plan…";
+        SummaryText = Loc.Instance["ForgePlanning"];
 
         builder.OnPlanReady += slots => Dispatcher.UIThread.Post(() => HandlePlanReady(slots));
         builder.OnCellStarted += (slotIdx, workerId, entryId, cellKey) =>
@@ -711,7 +735,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
             Dispatcher.UIThread.Post(() =>
             {
-                string toast = $"✦ {entryName} fertig ({completedCells} Zellen · Loss {bestLoss:F3})";
+                string toast = Loc.Format("ForgeInstrumentFinishedToast", entryName, completedCells, bestLoss);
                 InstrumentFinished?.Invoke(toast, path, sf2);
             });
         builder.OnLog += line => Dispatcher.UIThread.Post(() => LastLogLine = line);
@@ -720,18 +744,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             var summary = await Task.Run(() => builder.RunAsync(options, _cts.Token), _cts.Token);
             SummaryText = summary.Cancelled
-                ? $"Abgebrochen nach {summary.ComputedCells} Zellen ({summary.ElapsedSec:F0} s)."
-                : $"Fertig: {summary.ComputedCells} berechnet, {summary.SkippedCells} übersprungen ({summary.ElapsedSec:F0} s).";
+                ? Loc.Format("ForgeRunCancelledSummary", summary.ComputedCells, summary.ElapsedSec)
+                : Loc.Format("ForgeRunDoneSummary", summary.ComputedCells, summary.SkippedCells, summary.ElapsedSec);
             LastRunSummary = BuildRunSummary(summary);
             ShowRunSummary = true;
         }
         catch (OperationCanceledException)
         {
-            SummaryText = "Abgebrochen.";
+            SummaryText = Loc.Instance["ForgeCancelled"];
         }
         catch (Exception ex)
         {
-            SummaryText = $"Fehler: {ex.Message}";
+            SummaryText = Loc.Format("ForgeErrorPrefix", ex.Message);
             LastLogLine = ex.Message;
         }
         finally
@@ -744,7 +768,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             foreach (var w in ActiveWorkers)
             {
                 w.IsActive = false;
-                w.CellLabel = "Leerlauf";
+                w.CellLabel = Loc.Instance["ForgeWorkerIdle"];
                 w.StageText = "—";
                 w.SubPercent = 0;
                 w.StageIndex = -1;
@@ -777,7 +801,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (_builder?.IsPaused == true)
             _builder.Resume();
         _cts?.Cancel();
-        SummaryText = "Wird nach laufender Zelle gestoppt…";
+        SummaryText = Loc.Instance["ForgeStoppingAfterCell"];
     }
 
     private void HandlePlanReady(IReadOnlyList<SidFontClusterSlot> slots)
@@ -807,7 +831,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         TotalCount = _tiles.Count;
         CompletedCount = done;
         ProgressPercent = TotalCount > 0 ? done * 100.0 / TotalCount : 0;
-        SummaryText = $"{CompletedCount} / {TotalCount} Zellen";
+        SummaryText = Loc.Format("ForgeProgressCells", CompletedCount, TotalCount);
         TilesReplaced?.Invoke(_tiles);
         UpdateStatusBarText();
     }
@@ -835,7 +859,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.ElapsedText = "0:00";
                 string rTag = t.TotalRestarts > 0 ? $" ({t.TotalRestarts}R)" : "";
                 w.CellLabel = t.IsDrum ? $"{t.EntryName}{rTag}" : $"{t.EntryName} · {cellKey}{rTag}";
-                w.StageText = "Starte…";
+                w.StageText = Loc.Instance["ForgeWorkerStarting"];
                 w.SubPercent = 0;
                 w.StageIndex = 0;
                 w.StageFill = 0.04;
@@ -856,7 +880,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         w.StageIndex = 0;
         w.StageFill = 0.04;
         if (w.TotalPasses > 1)
-            w.StageText = $"Lauf {w.CurrentPass}/{w.TotalPasses} · Sweep";
+            w.StageText = Loc.Format("ForgeWorkerPassSweep", w.CurrentPass, w.TotalPasses);
         w.UpdateLiveLoss(bestSoFar);
         RecomputeEffectiveProgress();
     }
@@ -876,7 +900,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             var w = ActiveWorkers[workerId];
             w.IsActive = false;
-            w.CellLabel = "Leerlauf";
+            w.CellLabel = Loc.Instance["ForgeWorkerIdle"];
             w.StageText = "—";
             w.SubPercent = 0;
             w.StageIndex = -1;
@@ -910,7 +934,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             var sub = SidFontBuilderService.ReadWorkerSubProgress(i);
             if (sub is { } sp)
             {
-                string passPrefix = w.TotalPasses > 1 ? $"L{w.CurrentPass}/{w.TotalPasses} · " : "";
+                string passPrefix = w.TotalPasses > 1 ? Loc.Format("ForgeWorkerPassShort", w.CurrentPass, w.TotalPasses) : "";
                 string stageDesc = FormatSubStage(sp.SubStage, sp.FunnelActive, sp.FunnelTotal);
                 w.StageText = $"{passPrefix}{stageDesc}";
                 w.SubPercent = sp.SubPercent;
@@ -949,7 +973,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         double effective = Math.Min(TotalCount, CompletedCount + inFlight);
         ProgressPercent = Math.Clamp(effective * 100.0 / TotalCount, 0.0, 100.0);
         if (IsRunning)
-            SummaryText = $"{CompletedCount} / {TotalCount} Zellen";
+            SummaryText = Loc.Format("ForgeProgressCells", CompletedCount, TotalCount);
     }
 
     private static string FormatSubStage(string subStage, int active, int total)
@@ -962,7 +986,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             "FunnelS2" => $"Funnel 2/3{count}",
             "FunnelS3" => $"Funnel 3/3{count}",
             "LocalPolish" => "Polish",
-            "CoordPolish" => "Fein-Polish",
+            "CoordPolish" => Loc.Instance["ForgeSubStageCoordPolish"],
             "FilterGrid" => "Filter-Grid",
             "RingMod" => "Ring-Mod",
             "Cross2v" => "Cross-SID 2V",
@@ -1042,7 +1066,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 : 0.5f * (sorted[sorted.Count / 2 - 1] + sorted[sorted.Count / 2]);
             float avg = sorted.Average();
             medianTxt = $"Median {med:F3}";
-            avgTxt = improved > 0 ? $"Ø {avg:F3} · {improved} verbessert" : $"Ø {avg:F3}";
+            avgTxt = improved > 0 ? Loc.Format("ForgeAvgWithImproved", avg, improved) : Loc.Format("ForgeAvgLoss", avg);
         }
 
         static string FormatSummaryCellLabel(ForgeClusterTile t) =>
@@ -1063,7 +1087,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         string durTxt = ts.TotalHours >= 1
             ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
             : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
-        string avgPerCell = s.ComputedCells > 0 ? $"Ø {s.ElapsedSec / s.ComputedCells:F1} s/Zelle" : "—";
+        string avgPerCell = s.ComputedCells > 0 ? Loc.Format("ForgeAvgSecPerCell", s.ElapsedSec / s.ComputedCells) : "—";
 
         string fileSizeTxt = "";
         if (!string.IsNullOrWhiteSpace(s.OutputPath) && File.Exists(s.OutputPath))
@@ -1072,17 +1096,17 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             fileSizeTxt = bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024.0):F2} MB" : $"{bytes / 1024.0:F0} KB";
         }
 
-        string cellsDetail = $"{s.TotalEntries} Inst. · {aliased} Alias · {s.SkippedCells} überspr.{(failed > 0 ? $" · {failed} Err" : "")}";
+        string cellsDetail = Loc.Format("ForgeSummaryCellsDetail", s.TotalEntries, aliased, s.SkippedCells) + (failed > 0 ? $" · {failed} Err" : "");
         string hwTxt = _runSampleCount > 0 && _runHadGpu
-            ? $"Ø GPU {_runGpuUtilSum / _runSampleCount:F0}% · Max {_runPeakGpuTemp:F0}°C · {_runPeakGpuWatts:F0}W"
+            ? Loc.Format("ForgeHwGpuSummary", _runGpuUtilSum / _runSampleCount, _runPeakGpuTemp, _runPeakGpuWatts)
             : _runSampleCount > 0
-                ? $"Ø CPU {_runCpuUtilSum / _runSampleCount:F0}%"
+                ? Loc.Format("ForgeHwCpuSummary", _runCpuUtilSum / _runSampleCount)
                 : "—";
 
-        string badge = s.Cancelled ? "Abgebrochen" : s.StoppedByTimeLimit ? "Zeitlimit erreicht" : "Abgeschlossen";
+        string badge = s.Cancelled ? Loc.Instance["ForgeBadgeCancelled"] : s.StoppedByTimeLimit ? Loc.Instance["ForgeBadgeTimeLimit"] : Loc.Instance["ForgeBadgeCompleted"];
         return new ForgeRunSummaryVm(
             badge, s.Cancelled, durTxt, avgPerCell, fileSizeTxt,
-            $"{s.ComputedCells} berechnet",
+            Loc.Format("ForgeSummaryComputedCells", s.ComputedCells),
             cellsDetail,
             medianTxt, avgTxt,
             veryClose, good, compromise, weak, aliased,
@@ -1126,7 +1150,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         if (IsPaused)
         {
-            StatusBarText = $"Forge Pausiert · {CompletedCount}/{TotalCount}";
+            StatusBarText = Loc.Format("ForgeStatusPaused", CompletedCount, TotalCount);
             return;
         }
         var active = ActiveWorkers.FirstOrDefault(w => w.IsActive);
@@ -1311,8 +1335,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (!string.IsNullOrWhiteSpace(_session.SoundFontPath) && File.Exists(_session.SoundFontPath))
             return _session.SoundFontPath;
-        const string fallback = @"C:\C64\SoundFonts\MuseScore_General.sf2";
-        return File.Exists(fallback) ? fallback : "";
+        string? envSf2 = Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2");
+        return !string.IsNullOrWhiteSpace(envSf2) && File.Exists(envSf2) ? envSf2 : "";
     }
 
     private string ResolveInitialOutputPath()

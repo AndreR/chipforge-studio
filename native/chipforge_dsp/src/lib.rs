@@ -2603,7 +2603,7 @@ mod tests {
         }
         assert_eq!(std::mem::size_of::<OldSearchOptions16>(), 16);
         assert_eq!(std::mem::size_of::<OldSearchOptions20>(), 20);
-        assert_eq!(std::mem::size_of::<SearchOptions>(), 24);
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 28);
 
         let sr = 22050u32;
         let gate = 0.70f32;
@@ -4659,5 +4659,101 @@ mod tests {
             )
         };
         assert!((eval_2 - res2.loss_2sid).abs() <= 1e-6, "2-layer drum eval mismatch: {eval_2} vs {}", res2.loss_2sid);
+    }
+
+    #[test]
+    fn test_q1_early_pitch_jump_and_held_wt_note_penalized() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut g_ref = SidGenome::default();
+        g_ref.ad = 0x09;
+        g_ref.sr = 0xF8;
+        g_ref.wt_len = 1;
+        g_ref.wt_wave[0] = 0x41;
+        g_ref.wt_note[0] = 0x00;
+
+        let mut g_jump = g_ref;
+        g_jump.wt_len = 3;
+        g_jump.wt_wave[..3].copy_from_slice(&[0x41, 0x0B, 0x41]);
+        g_jump.wt_note[..3].copy_from_slice(&[0x03, 0x80, 0x00]);
+
+        let (w_ref, p_ref) = renderer.synthesize_genome(&g_ref, 60, 0.70, 1.0, 1, None, true);
+        let (w_jump, p_jump) = renderer.synthesize_genome(&g_jump, 60, 0.70, 1.0, 1, None, true);
+        let f_ref = compute_audio_features(&w_ref, sr, 60, Some(0.70), p_ref);
+        let f_jump = compute_audio_features(&w_jump, sr, 60, Some(0.70), p_jump);
+
+        assert!(
+            f_ref.early_pitch_dev_st < 0.6,
+            "steady reference should have ~0 early_pitch_dev_st, got {}",
+            f_ref.early_pitch_dev_st
+        );
+        assert!(
+            f_jump.early_pitch_dev_st >= 2.5,
+            "+3 HT jump should be detected in early_pitch_dev_st, got {}",
+            f_jump.early_pitch_dev_st
+        );
+
+        let loss_ref = compute_patch_loss(&[f_ref.clone()], &[f_ref.clone()], &g_ref, &[1.0], 0.0);
+        let loss_jump = compute_patch_loss(&[f_ref], &[f_jump], &g_jump, &[1.0], 0.0);
+        assert!(
+            loss_jump > loss_ref + 5.0,
+            "+3 HT early jump must be strongly penalized: loss_jump={loss_jump} vs loss_ref={loss_ref}"
+        );
+    }
+
+    #[test]
+    fn test_q2_seashore_release_slope_penalizes_abrupt_drop() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut g_slow = SidGenome::default();
+        g_slow.ad = 0x49;
+        g_slow.sr = 0xFA; // R = 10 slow release tail
+        g_slow.wt_len = 1;
+        g_slow.wt_wave[0] = 0x81;
+
+        let mut g_abrupt = g_slow;
+        g_abrupt.sr = 0xF4; // R = 4 (114 ms abrupt drop)
+
+        let (w_ref, p_ref) = renderer.synthesize_genome(&g_slow, 60, 0.45, 1.0, 1, None, true);
+        let (w_abrupt, p_abrupt) = renderer.synthesize_genome(&g_abrupt, 60, 0.45, 1.0, 1, None, true);
+        let f_ref = compute_audio_features(&w_ref, sr, 60, Some(0.45), p_ref);
+        let f_abrupt = compute_audio_features(&w_abrupt, sr, 60, Some(0.45), p_abrupt);
+
+        let loss_self = compute_patch_loss(&[f_ref.clone()], &[f_ref.clone()], &g_slow, &[1.0], 0.0);
+        let loss_abrupt = compute_patch_loss(&[f_ref], &[f_abrupt], &g_abrupt, &[1.0], 0.0);
+        assert!(
+            loss_abrupt > loss_self + 0.15,
+            "abrupt R=4 release must be penalized against slow R=10 tail: loss_abrupt={loss_abrupt} vs loss_self={loss_self}"
+        );
+    }
+
+    #[test]
+    fn test_q3_silent_delay_encoding_and_voice_frames() {
+        let sr = 22050u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut g = SidGenome::default();
+        g.ad = 0x09;
+        g.sr = 0xF8;
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x41;
+        g.wt_note[0] = 0x00;
+
+        for d in 1u8..=3u8 {
+            let gd = crate::sid_model::with_silent_delay(&g, d);
+            assert_eq!(gd.wt_wave[0], 0xE0, "leading silent step must be 0xE0");
+            assert!(gd.wt_len <= 16);
+            let vf = renderer.build_voice_frames(&gd, 60, 0.30, 1.0, 1, true, None, 0.0);
+            for f in 0..(d as usize) {
+                assert_eq!(
+                    vf.frame_ctrl[f], 0x00,
+                    "delay={d}: frame {f} must be silent (ctrl=0x00), got {:#04x}",
+                    vf.frame_ctrl[f]
+                );
+            }
+            assert_eq!(
+                vf.frame_ctrl[d as usize], 0x41,
+                "delay={d}: frame {d} must start active waveform 0x41"
+            );
+        }
     }
 }

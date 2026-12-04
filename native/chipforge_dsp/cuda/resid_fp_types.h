@@ -172,6 +172,7 @@ struct GpuAudioFeatures {
     float max_interior_dc_thump;
     float tonal_pitch_st;
     float tonal_strength;
+    float early_pitch_dev_st;
     int32_t rise_frame;
     int32_t n_sframes;
     int32_t att_slice_len;
@@ -179,5 +180,5 @@ struct GpuAudioFeatures {
     int32_t gate_frames;
     int32_t n_frames;
     int32_t n_eframes;
-    int32_t _pad[2];
+    int32_t _pad[1];
 };

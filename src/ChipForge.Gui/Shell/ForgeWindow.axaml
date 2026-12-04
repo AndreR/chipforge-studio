@@ -1,10 +1,11 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:ChipForge.Gui"
         xmlns:vm="using:ChipForge.Gui.ViewModels"
         xmlns:c="using:ChipForge.Gui.Controls"
         x:Class="ChipForge.Gui.Shell.ForgeWindow"
         x:DataType="vm:ForgeViewModel"
-        Title="ChipForge Studio — SidFont Forge"
+        Title="{l:T ForgeWindowTitle}"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
         Width="1020" Height="700"
         MinWidth="780" MinHeight="540"
@@ -25,15 +26,15 @@
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Button Classes="primary dense" Padding="12,4" FontSize="11.5"
-                  Content="▶ Forge starten" Click="OnStartClick"
+                  Content="{l:T ForgeStartBtn}" Click="OnStartClick"
                   IsEnabled="{Binding CanStart}" />
           <Button Classes="dense" Padding="10,4" FontSize="11"
                   Content="{Binding PauseButtonLabel}" Click="OnPauseClick"
                   IsEnabled="{Binding IsRunning}" />
           <Button Classes="ghost dense" Padding="10,4" FontSize="11"
-                  Content="■ Stop" Click="OnCancelClick"
+                  Content="{l:T ForgeStopBtn}" Click="OnCancelClick"
                   IsEnabled="{Binding IsRunning}" />
-          <ToggleButton Classes="chip" Padding="8,0" Content="📊 Ergebnis"
+          <ToggleButton Classes="chip" Padding="8,0" Content="{l:T ForgeSummaryBtn}"
                         IsVisible="{Binding HasRunSummary}" IsChecked="{Binding ShowRunSummary}" />
         </StackPanel>
 
@@ -59,39 +60,41 @@
       <Border Grid.Column="0" Classes="card" Padding="10,8">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Spacing="7" Margin="0,0,4,0">
-            <TextBlock Classes="section" Text="QUELLE &amp; ZIEL" />
+            <TextBlock Classes="section" Text="{l:T ForgeSectionSourceTarget}" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto" RowSpacing="5">
               <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding Sf2Path}"
-                       PlaceholderText="SoundFont (.sf2)" ToolTip.Tip="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
-              <Button Grid.Row="0" Grid.Column="1" Classes="dense" Padding="7,2" Content="SF2…" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
+                       PlaceholderText="{l:T ForgeSf2Placeholder}" ToolTip.Tip="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
+              <Button Grid.Row="0" Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeBrowseSf2Btn}" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
 
               <TextBox Grid.Row="1" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding OutputPath}"
-                       PlaceholderText="Ziel-Archiv (.sidfont)" ToolTip.Tip="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
-              <Button Grid.Row="1" Grid.Column="1" Classes="dense" Padding="7,2" Content="Ziel…" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
+                       PlaceholderText="{l:T ForgeOutputPlaceholder}" ToolTip.Tip="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
+              <Button Grid.Row="1" Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeBrowseOutputBtn}" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
             </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
-            <TextBlock Classes="section" Text="MODUS &amp; UMFANG" />
+            <TextBlock Classes="section" Text="{l:T ForgeSectionModeScope}" />
 
             <Border Classes="segGroup" HorizontalAlignment="Stretch" IsEnabled="{Binding CanStart}">
-              <UniformGrid Rows="1" Columns="3">
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10.5" GroupName="forgeMode" Content="Bauen" IsChecked="{Binding IsBuildMode}"
-                             ToolTip.Tip="Neue Zellen bauen oder bestehende Bank fortsetzen (Resume)." />
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10.5" GroupName="forgeMode" Content="Optimieren" IsChecked="{Binding IsImproveMode}"
-                             ToolTip.Tip="Bestehende Zellen über dem Loss-Schwellwert gezielt nachoptimieren." />
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10.5" GroupName="forgeMode" Content="Bewerten" IsChecked="{Binding IsReevaluateMode}"
-                             ToolTip.Tip="Bewertet alle Zellen einer bestehenden .sidfont-Bank mit der aktuellen Loss-Metrik in wenigen Sekunden neu (ohne SA-Optimierung)." />
+              <UniformGrid Rows="1" Columns="4">
+                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeBuild}" IsChecked="{Binding IsBuildMode}"
+                             ToolTip.Tip="{l:T ForgeModeBuildTip}" />
+                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeImprove}" IsChecked="{Binding IsImproveMode}"
+                             ToolTip.Tip="{l:T ForgeModeImproveTip}" />
+                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeMultiVoice}" IsChecked="{Binding IsMultiVoiceMode}"
+                             ToolTip.Tip="{l:T ForgeModeMultiVoiceTip}" />
+                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeReevaluate}" IsChecked="{Binding IsReevaluateMode}"
+                             ToolTip.Tip="{l:T ForgeModeReevaluateTip}" />
               </UniformGrid>
             </Border>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsImproveMode}">
               <StackPanel Grid.Column="0" Spacing="2">
-                <TextBlock Classes="muted" FontSize="10" Text="Nur Loss &gt;" />
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeImproveAboveLbl}" />
                 <TextBox Classes="dense mono" Text="{Binding ImproveAboveText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Column="1" Spacing="2"
-                          ToolTip.Tip="Maximale kumulative Restarts pro Zelle über alle Läufe hinweg (0 = kein Limit). Zellen mit ≥ diesem Wert werden übersprungen.">
-                <TextBlock Classes="muted" FontSize="10" Text="Limit gesamt" />
+                          ToolTip.Tip="{l:T ForgeMaxRestartsTip}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeMaxRestartsLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding SelectedMaxRestartChoice}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
@@ -101,10 +104,10 @@
                        PlaceholderText="{Binding ProgramFilterPlaceholder}" IsEnabled="{Binding CanStart}" />
               <ToggleButton Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
                             IsChecked="{Binding IsGmPickerOpen, Mode=TwoWay}" IsEnabled="{Binding CanStart}"
-                            ToolTip.Tip="GM-Nummern grafisch auswählen" />
+                            ToolTip.Tip="{l:T ForgeGmPickerTip}" />
               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <ToggleButton Classes="chip" Padding="7,0" Content="Melodie" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="Drums" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicToggle}" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeDrumsToggle}" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <Popup PlacementTarget="{Binding #GmPickerAnchor}" Placement="BottomEdgeAlignedLeft"
@@ -114,13 +117,13 @@
                   <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
                     <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                       <TextBlock Classes="section" Text="{Binding GmPickerTitle}" VerticalAlignment="Center" />
-                      <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="In Bank" Command="{Binding SelectInBankInGmPickerCommand}"
-                              ToolTip.Tip="Alle GM-Nummern auswählen, die bereits in der geladenen Bank sind." />
-                      <Button Grid.Column="2" Classes="dense" Padding="7,2" Content="Alle (leeren)" Command="{Binding ClearGmPickerSelectionCommand}"
-                              ToolTip.Tip="Filter leeren (alle auswählen)." />
+                      <Button Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeGmPickerInBankBtn}" Command="{Binding SelectInBankInGmPickerCommand}"
+                              ToolTip.Tip="{l:T ForgeGmPickerInBankTip}" />
+                      <Button Grid.Column="2" Classes="dense" Padding="7,2" Content="{l:T ForgeGmPickerClearBtn}" Command="{Binding ClearGmPickerSelectionCommand}"
+                              ToolTip.Tip="{l:T ForgeGmPickerClearTip}" />
                     </Grid>
                     <TextBox Grid.Row="1" Classes="dense" FontSize="11" Text="{Binding GmPickerSearch}"
-                             PlaceholderText="Suchen (Name, Kategorie oder Nr.)…" />
+                             PlaceholderText="{l:T ForgeGmPickerSearchHint}" />
                     <ScrollViewer Grid.Row="2" MaxHeight="330" VerticalScrollBarVisibility="Auto">
                       <ItemsControl ItemsSource="{Binding FilteredGmPickerItems}">
                         <ItemsControl.ItemsPanel>
@@ -148,24 +151,24 @@
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <StackPanel Spacing="6" Opacity="{Binding MelodicDimsOpacity}" IsEnabled="{Binding CanEditMelodicDims}">
-              <TextBlock Classes="section" Text="ZELLEN-DIMENSIONEN" />
+              <TextBlock Classes="section" Text="{l:T ForgeSectionCellDims}" />
 
               <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
-                <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="Tonlage" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimRegisterLbl}" VerticalAlignment="Center" />
                 <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="4">
                   <ToggleButton Classes="chip" Padding="9,0" Content="Low" IsChecked="{Binding RegLow}" />
                   <ToggleButton Classes="chip" Padding="9,0" Content="Mid" IsChecked="{Binding RegMid}" />
                   <ToggleButton Classes="chip" Padding="9,0" Content="High" IsChecked="{Binding RegHigh}" />
                 </StackPanel>
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="Dauer" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimDurationLbl}" VerticalAlignment="Center" />
                 <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4">
                   <ToggleButton Classes="chip" Padding="8,0" Content="Short" IsChecked="{Binding DurShort}" />
                   <ToggleButton Classes="chip" Padding="8,0" Content="Long" IsChecked="{Binding DurLong}" />
                   <ToggleButton Classes="chip" Padding="8,0" Content="Sust" IsChecked="{Binding DurSustained}" />
                 </StackPanel>
 
-                <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="Anschlag" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimVelocityLbl}" VerticalAlignment="Center" />
                 <WrapPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
                   <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" />
                   <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" />
@@ -176,45 +179,47 @@
             </StackPanel>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
-            <TextBlock Classes="section" Text="QUALITÄT &amp; HARDWARE" />
+            <TextBlock Classes="section" Text="{l:T ForgeSectionQualityHw}" />
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6">
               <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
-                <TextBlock Classes="muted" FontSize="10" Text="Effort" />
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeEffortLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
-                          ToolTip.Tip="Anzahl neuer Optimierungs-Restarts pro Zelle in diesem Lauf (bis 64 für gezielte Einzelläufe).">
-                <TextBlock Classes="muted" FontSize="10" Text="Restarts / Lauf" />
+                          ToolTip.Tip="{l:T ForgeRestartsTip}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeRestartsLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding RestartChoices}" SelectedItem="{Binding Restarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
-                <TextBlock Classes="muted" FontSize="10" Text="SID-Chip" />
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeSidChipLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
-                <TextBlock Classes="muted" FontSize="10" Text="Multispeed" />
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeMultispeedLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
-                <TextBlock Classes="muted" FontSize="10" Text="Worker" />
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeWorkersLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
-                          ToolTip.Tip="Optionale Zielschwelle für Early-Stop pro Zelle (0 = aus, alle Restarts laufen durch).">
-                <TextBlock Classes="muted" FontSize="10" Text="Ziel-Loss (0 = aus)" />
+                          ToolTip.Tip="{l:T ForgeTargetLossTip}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeTargetLossLbl}" />
                 <TextBox Classes="dense mono" Text="{Binding TargetLossText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
               <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding ShowOptimizationOptions}">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
+                              ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
             </Grid>
 
-            <CheckBox Classes="switch" Content="Bei Audio-Wiedergabe pausieren" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
+            <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
           </StackPanel>
         </ScrollViewer>
       </Border>
@@ -227,21 +232,21 @@
           <Grid RowDefinitions="Auto,*" RowSpacing="8">
             <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
               <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Classes="section" Text="ZELLEN-CLUSTER-MAP (KLICK = ANHÖREN)" VerticalAlignment="Center" />
-                <Button Classes="dense" Padding="6,1" FontSize="10" Content="↺ Gesamtbank"
+                <TextBlock Classes="section" Text="{l:T ForgeClusterMapTitle}" VerticalAlignment="Center" />
+                <Button Classes="dense" Padding="6,1" FontSize="10" Content="{l:T ForgeFullBankBtn}"
                         Command="{Binding ShowFullBankCommand}" IsEnabled="{Binding CanStart}"
-                        ToolTip.Tip="Zeigt wieder alle Zellen der geladenen .sidfont-Bank an." />
+                        ToolTip.Tip="{l:T ForgeFullBankTip}" />
               </StackPanel>
               <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="Offen" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="Aktiv" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="Sehr nah" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="Gut" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="Kompromiss" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="Schwach" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="Alias ↪" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="Im Filter" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="Verbessert" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendActive}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendVeryClose}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendGood}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendCompromise}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendWeak}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendImproved}" /></StackPanel>
               </StackPanel>
             </FlexPanel>
 
@@ -260,7 +265,7 @@
           <Border Classes="card" Padding="10,8" IsVisible="{Binding ShowWorkerPanel}">
             <StackPanel Spacing="5">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Classes="section" Text="AKTIVE WORKER (LIVE SUB-PHASEN)" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#38BDF8" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Sweep" /></StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#A78BFA" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Funnel" /></StackPanel>
@@ -293,7 +298,7 @@
             <StackPanel Spacing="8" DataContext="{Binding LastRunSummary}" x:DataType="vm:ForgeRunSummaryVm">
               <DockPanel>
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                  <TextBlock Classes="section" Text="LAUF-ERGEBNIS" VerticalAlignment="Center" />
+                  <TextBlock Classes="section" Text="{l:T ForgeRunSummaryTitle}" VerticalAlignment="Center" />
                   <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}" BorderThickness="1" CornerRadius="4" Padding="6,1">
                     <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding StatusBadge}" />
                   </Border>
@@ -302,8 +307,8 @@
                   <TextBlock Classes="mono muted" FontSize="10" VerticalAlignment="Center" Text="{Binding FileSizeText}" />
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <Button Classes="accent dense" Padding="9,2" FontSize="10.5" Content="Im Tester öffnen" Click="OnOpenSummaryInTesterClick" />
-                  <Button Classes="ghost dense" Padding="6,2" FontSize="10.5" Content="✕" Click="OnDismissSummaryClick" ToolTip.Tip="Zurück zur Worker-Ansicht" />
+                  <Button Classes="accent dense" Padding="9,2" FontSize="10.5" Content="{l:T ForgeOpenInTesterBtn}" Click="OnOpenSummaryInTesterClick" />
+                  <Button Classes="ghost dense" Padding="6,2" FontSize="10.5" Content="✕" Click="OnDismissSummaryClick" ToolTip.Tip="{l:T ForgeDismissSummaryTip}" />
                 </StackPanel>
               </DockPanel>
 
@@ -311,33 +316,33 @@
               <UniformGrid Columns="4">
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,6,0">
                   <StackPanel Spacing="2">
-                    <TextBlock Classes="muted" FontSize="9" Text="ZELLEN" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryCellsLbl}" />
                     <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellsPrimaryText}" TextTrimming="CharacterEllipsis" />
                     <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding CellsDetailText}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </Border>
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,6,0">
                   <StackPanel Spacing="2">
-                    <TextBlock Classes="muted" FontSize="9" Text="LOSS-KENNZAHLEN" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryLossLbl}" />
                     <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource OkBrush}" Text="{Binding MedianLossText}" />
                     <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding AvgLossText}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </Border>
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,6,0">
                   <StackPanel Spacing="3">
-                    <TextBlock Classes="muted" FontSize="9" Text="QUALITÄTS-VERTEILUNG" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryQualDistLbl}" />
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Sehr nah"><Border Width="7" Height="7" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Gut"><Border Width="7" Height="7" CornerRadius="1.5" Background="#84CC16" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Kompromiss"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="Schwach"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendVeryClose}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendGood}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#84CC16" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendCompromise}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendWeak}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
                     </StackPanel>
-                    <TextBlock Classes="muted" FontSize="9" Text="Top · Gut · Kompr. · Schw." />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryQualLegend}" />
                   </StackPanel>
                 </Border>
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5">
                   <StackPanel Spacing="2">
-                    <TextBlock Classes="muted" FontSize="9" Text="HARDWARE (LAUF)" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryHwLbl}" />
                     <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding HardwareText}" TextWrapping="Wrap" />
                   </StackPanel>
                 </Border>
@@ -347,7 +352,7 @@
               <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                 <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5">
                   <StackPanel Spacing="3">
-                    <TextBlock Classes="muted" FontSize="9" Text="BESTE TREFFER (KLICK = ANHÖREN)" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryBestLbl}" />
                     <ItemsControl ItemsSource="{Binding BestCells}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
@@ -366,7 +371,7 @@
 
                 <Border Grid.Column="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5">
                   <StackPanel Spacing="3">
-                    <TextBlock Classes="muted" FontSize="9" Text="GRÖSSTES POTENZIAL (KLICK = ANHÖREN)" />
+                    <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryWorstLbl}" />
                     <ItemsControl ItemsSource="{Binding WorstCells}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
@@ -392,7 +397,7 @@
     <!-- ═════════════ Footer Hint ═════════════ -->
     <DockPanel Grid.Row="2">
       <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="10"
-                 Text="Tipp: Dieses Fenster kann jederzeit geschlossen werden — Forge läuft im Hintergrund weiter und bleibt über die Statusbar erreichbar." />
+                 Text="{l:T ForgeFooterHint}" />
       <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="10" Text="{Binding TelemetrySummaryText}" HorizontalAlignment="Right" />
     </DockPanel>
     </Grid>

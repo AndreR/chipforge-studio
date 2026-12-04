@@ -29,9 +29,11 @@ public static class SidFontBuildCommand
         }
 
         string sf2Path = ap.GetString("sf2", GmBankCommand.DefaultSf2)!;
-        if (!File.Exists(sf2Path))
+        if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path))
         {
-            Console.Error.WriteLine($"Error: SoundFont not found: '{sf2Path}'");
+            Console.Error.WriteLine(string.IsNullOrWhiteSpace(sf2Path)
+                ? "Error: --sf2 <file.sf2> is required."
+                : $"Error: SoundFont not found: '{sf2Path}'");
             return 1;
         }
 
@@ -119,6 +121,8 @@ public static class SidFontBuildCommand
             Restarts = restarts,
             MaxRestarts = maxRestarts,
             CrossSid = ap.HasFlag("cross-sid"),
+            SameChipMultiVoice = ap.HasFlag("same-chip-mv"),
+            OnlyMultiVoiceCandidates = ap.HasFlag("mv-only"),
             Compact = ap.HasFlag("compact"),
             Improve = improve,
             ImproveAbove = improveAbove,
@@ -132,7 +136,7 @@ public static class SidFontBuildCommand
             IncludeVisuals = true,
             PackId = ap.GetString("id"),
             PackName = ap.GetString("name"),
-            PackAuthor = ap.GetString("author", "Midi2Sid"),
+            PackAuthor = ap.GetString("author", "ChipForge"),
             PackDescription = ap.GetString("description"),
             PackLicense = ap.GetString("license", "MIT"),
             LimitMinutes = ap.GetDouble("limit-minutes", 0.0),

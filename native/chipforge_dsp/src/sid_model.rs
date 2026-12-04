@@ -330,6 +330,57 @@ pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
     g.firstwave = 0xFF;
 }
 
+/// Encodes `delay_frames` (`0..=3`) as a leading silent delay step (`0xE0`, optional `0x00`/`0x01`)
+/// at the start of `g`'s GT2 wavetable so the GT2/SidFont format remains 100% compatible.
+pub fn with_silent_delay(g: &SidGenome, delay_frames: u8) -> SidGenome {
+    let d = delay_frames.min(3);
+    if d == 0 {
+        return *g;
+    }
+    let mut out = *g;
+    let orig_len = (out.wt_len as usize).min(16);
+    // Avoid stacking duplicate leading silent delays if already present
+    if orig_len > 0 && out.wt_wave[0] == 0xE0 {
+        return out;
+    }
+    let prepend_len = if d == 1 { 1usize } else { 2usize };
+    let max_orig = 16usize - prepend_len;
+    let keep_len = if orig_len == 0 { 1 } else { orig_len.min(max_orig) };
+    let mut new_wave = [0u8; 16];
+    let mut new_note = [0u8; 16];
+    new_wave[0] = 0xE0;
+    new_note[0] = 0x80;
+    if d == 2 {
+        new_wave[1] = 0x00;
+        new_note[1] = 0x80;
+    } else if d == 3 {
+        new_wave[1] = 0x01;
+        new_note[1] = 0x80;
+    }
+    if orig_len == 0 {
+        new_wave[prepend_len] = 0x41;
+        new_note[prepend_len] = 0x00;
+    } else {
+        for i in 0..keep_len {
+            new_wave[prepend_len + i] = out.wt_wave[i];
+            new_note[prepend_len + i] = out.wt_note[i];
+        }
+    }
+    out.wt_wave = new_wave;
+    out.wt_note = new_note;
+    out.wt_len = (prepend_len + keep_len) as u8;
+    if out.wt_loop >= 0 {
+        let shifted_loop = (out.wt_loop as usize) + prepend_len;
+        out.wt_loop = if shifted_loop < (out.wt_len as usize) {
+            shifted_loop as i8
+        } else {
+            -1
+        };
+    }
+    out.firstwave = 0xFF;
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct VoiceFrameSequence {
     pub frame_ctrl: Vec<u8>,
@@ -1804,11 +1855,6 @@ impl StatefulSidChip {
         } else {
             self.extfilt.output() * (1.0 / (2047.0 * 255.0))
         }
-    }
-
-    #[inline]
-    fn render_sample(&mut self) -> f32 {
-        self.render_sample_with_voices().0
     }
 
     #[inline]
