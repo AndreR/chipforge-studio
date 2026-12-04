@@ -38,6 +38,8 @@ public static class SidFontTierKinds
     public const string SameChip3v = "same_chip_3v";
     public const string CrossSid2v = "cross_sid_2v";
     public const string CrossSid3v = "cross_sid_3v";
+    public const string CrossSid4v = "cross_sid_4v";
+    public const string CrossSid6v = "cross_sid_6v";
 
     public static int GetOrderRank(string? kind) => kind switch
     {
@@ -49,6 +51,8 @@ public static class SidFontTierKinds
         SameChip3v => 5,
         CrossSid2v => 6,
         CrossSid3v => 7,
+        CrossSid4v => 8,
+        CrossSid6v => 9,
         _ => 99,
     };
 }
@@ -532,6 +536,21 @@ public sealed record SidFontTier
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceUpdatedUtc { get; init; }
 
+    /// <summary>
+    /// Optional secondary ghost-hit delay in milliseconds (&gt; 60 ms) for percussion with a distinct
+    /// delayed re-attack (e.g. Vibraslap, Tambourine, Guiro), scheduled in the pattern when a voice is free.
+    /// </summary>
+    [JsonPropertyName("ghost_delay_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? GhostDelayMs { get; init; }
+
+    /// <summary>
+    /// Optional relative velocity/gain (<c>0.25..0.85</c>) for the secondary ghost hit.
+    /// </summary>
+    [JsonPropertyName("ghost_gain")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? GhostGain { get; init; }
+
     [JsonIgnore]
     public bool IsInherited => string.Equals(Origin, SidFontTierOrigins.Inherited, StringComparison.OrdinalIgnoreCase);
 
@@ -758,6 +777,51 @@ public sealed record SidFontLayer
             PtRows = tables.PtL.Count,
             FtRows = tables.FtL.Count,
         };
+    }
+
+    /// <summary>
+    /// Returns true if this layer's wavetable or firstwave uses Ring-Mod (<c>0x04</c>) or Hard-Sync (<c>0x02</c>).
+    /// </summary>
+    public bool HasModBits()
+    {
+        var g = ResolveGenome();
+        if (g.FirstWave < 0xF0 && (g.FirstWave & 0x06) != 0)
+            return true;
+        int n = Math.Clamp((int)g.WtLen, 0, 16);
+        unsafe
+        {
+            for (int i = 0; i < n; i++)
+            {
+                byte w = g.WtWave[i];
+                if (w < 0xF0 && (w & 0x06) != 0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns a copy of this layer with Ring-Mod (<c>0x04</c>) and Hard-Sync (<c>0x02</c>) bits masked out
+    /// for single-voice-per-chip tiers where no modulator voice is allocated on the same SID.
+    /// </summary>
+    public SidFontLayer WithoutModBits()
+    {
+        if (!HasModBits())
+            return this;
+        var g = ResolveGenome();
+        if (g.FirstWave < 0xF0)
+            g.FirstWave = (byte)(g.FirstWave & 0xF9);
+        int n = Math.Clamp((int)g.WtLen, 0, 16);
+        unsafe
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (g.WtWave[i] < 0xF0)
+                    g.WtWave[i] = (byte)(g.WtWave[i] & 0xF9);
+            }
+        }
+        var f = ResolveFilter();
+        return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
     }
 }
 

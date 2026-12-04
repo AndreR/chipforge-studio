@@ -44,6 +44,7 @@ public sealed record SidFontBuildOptions
     public bool SameChipMultiVoice { get; init; } = false;
     public bool OnlyMultiVoiceCandidates { get; init; } = false;
     public bool Compact { get; init; } = true;
+    public bool DetectMelodicGhostHits { get; init; } = false;
     public bool Improve { get; init; } = false;
     public float ImproveAbove { get; init; } = 0f;
     public float TargetLoss { get; init; } = 0f;
@@ -1966,16 +1967,36 @@ public sealed class SidFontBuilderService : IDisposable
                             }
                         }
 
+                        var melodicGhostHint = options.DetectMelodicGhostHits
+                            ? DetectSecondaryGhostAttack(refs[centerIdx], sampleRate)
+                            : null;
                         for (int ci = 0; ci < candidates.Count; ci++)
                         {
-                            if (candidates[ci].Origin is null)
+                            var cand = candidates[ci];
+                            if (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                                or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                                or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                                && cand.Layers.Any(l => l.HasModBits()))
                             {
-                                candidates[ci] = candidates[ci] with
+                                cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                            }
+                            if (cand.Origin is null)
+                            {
+                                cand = cand with
                                 {
                                     Origin = SidFontTierOrigins.Native,
                                     SourceMultispeed = multispeed,
                                 };
                             }
+                            if (melodicGhostHint is { } mgh && !cand.GhostDelayMs.HasValue)
+                            {
+                                cand = cand with
+                                {
+                                    GhostDelayMs = mgh.DelayMs,
+                                    GhostGain = mgh.Gain,
+                                };
+                            }
+                            candidates[ci] = cand;
                         }
 
                         if (improve && item.ExistingCell is not null)
@@ -2709,16 +2730,34 @@ public sealed class SidFontBuilderService : IDisposable
                                 drumCandidates.Add(bestCross2vTier);
                             if (bestCross3vTier is not null)
                                 drumCandidates.Add(bestCross3vTier);
+                            var ghostHint = DetectSecondaryGhostAttack(wav, sampleRate);
                             for (int ci = 0; ci < drumCandidates.Count; ci++)
                             {
-                                if (drumCandidates[ci].Origin is null)
+                                var cand = drumCandidates[ci];
+                                if (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                                    or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                                    or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                                    && cand.Layers.Any(l => l.HasModBits()))
                                 {
-                                    drumCandidates[ci] = drumCandidates[ci] with
+                                    cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                                }
+                                if (cand.Origin is null)
+                                {
+                                    cand = cand with
                                     {
                                         Origin = SidFontTierOrigins.Native,
                                         SourceMultispeed = multispeed,
                                     };
                                 }
+                                if (ghostHint is { } gh && !cand.GhostDelayMs.HasValue)
+                                {
+                                    cand = cand with
+                                    {
+                                        GhostDelayMs = gh.DelayMs,
+                                        GhostGain = gh.Gain,
+                                    };
+                                }
+                                drumCandidates[ci] = cand;
                             }
                             if (improve && item.ExistingCell is not null)
                                 drumCandidates.AddRange(item.ExistingCell.Tiers);
@@ -4483,6 +4522,84 @@ public sealed class SidFontBuilderService : IDisposable
 
             return null;
         };
+    }
+
+    /// <summary>
+    /// Detects a genuine secondary re-attack (&gt; 60 ms) in a drum probe WAV (e.g. Vibraslap, Tambourine, Guiro)
+    /// by finding a valley-then-peak in 10 ms RMS frames between 60 ms and 240 ms.
+    /// </summary>
+    public static (int DelayMs, float Gain)? DetectSecondaryGhostAttack(ReadOnlySpan<float> wav, uint sampleRate)
+    {
+        if (wav.IsEmpty || sampleRate < 4000)
+            return null;
+
+        int hop = Math.Max(1, (int)Math.Round(0.010 * sampleRate)); // 10 ms frames
+        int nFrames = wav.Length / hop;
+        if (nFrames < 10)
+            return null;
+
+        var rms = new float[nFrames];
+        for (int f = 0; f < nFrames; f++)
+        {
+            int start = f * hop;
+            int end = Math.Min(wav.Length, start + hop);
+            double sumSq = 0.0;
+            for (int i = start; i < end; i++)
+            {
+                double v = wav[i];
+                sumSq += v * v;
+            }
+            rms[f] = (float)Math.Sqrt(sumSq / Math.Max(1, end - start));
+        }
+
+        int earlyEnd = Math.Min(nFrames, 5); // 0..50 ms
+        int peakIdx = 0;
+        float earlyPeak = 0f;
+        for (int f = 0; f < earlyEnd; f++)
+        {
+            if (rms[f] > earlyPeak)
+            {
+                earlyPeak = rms[f];
+                peakIdx = f;
+            }
+        }
+        if (earlyPeak <= 1e-5f)
+            return null;
+
+        int searchStart = Math.Max(peakIdx + 2, 6); // >= 60 ms
+        int searchEnd = Math.Min(nFrames - 1, 24); // <= 240 ms
+        if (searchStart >= searchEnd)
+            return null;
+
+        float bestRatio = 0f;
+        int bestFrame = -1;
+        float preDipMin = rms[peakIdx];
+        for (int f = peakIdx + 1; f < searchStart; f++)
+            preDipMin = Math.Min(preDipMin, rms[f]);
+
+        for (int f = searchStart; f < searchEnd; f++)
+        {
+            preDipMin = Math.Min(preDipMin, rms[f - 1]);
+            float cur = rms[f];
+            if (cur >= rms[f - 1] && cur >= rms[f + 1]
+                && cur >= 0.25f * earlyPeak
+                && cur >= 1.35f * Math.Max(preDipMin, 1e-6f))
+            {
+                float ratio = cur / earlyPeak;
+                if (ratio > bestRatio)
+                {
+                    bestRatio = ratio;
+                    bestFrame = f;
+                }
+            }
+        }
+
+        if (bestFrame < 0)
+            return null;
+
+        int delayMs = bestFrame * 10;
+        float gain = Math.Clamp(bestRatio, 0.25f, 0.85f);
+        return (delayMs, gain);
     }
 
     private sealed record ReevalWorkItem(

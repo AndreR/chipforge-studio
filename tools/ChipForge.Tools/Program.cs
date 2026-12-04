@@ -28,6 +28,7 @@ public static class Program
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
+                "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
                 "hvsc-extract" => HvscExtractCommand.Run(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),

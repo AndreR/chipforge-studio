@@ -2489,6 +2489,18 @@ pub fn render_sidfont_sequence_stereo_with_voices(
                 voice_bufs[v_base][si] = (vs[0] * 32767.0) as i16;
                 voice_bufs[v_base + 1][si] = (vs[1] * 32767.0) as i16;
                 voice_bufs[v_base + 2][si] = (vs[2] * 32767.0) as i16;
+                for sv in 0..3 {
+                    if chips[c_idx].voices[sv].use_mod {
+                        let mod_sv = (sv + 2) % 3;
+                        let is_silent_mod = chip_slots[c_idx][mod_sv].is_none()
+                            || chip_slots[c_idx][mod_sv].is_some_and(|sr| sr.unison_role == 3);
+                        if is_silent_mod {
+                            let mw = chips[c_idx].voices[sv].mod_wave.output(0);
+                            let norm_mw = ((mw - 2047.5) / 2047.5).clamp(-1.0, 1.0);
+                            voice_bufs[v_base + mod_sv][si] = (norm_mw * 16383.0) as i16;
+                        }
+                    }
+                }
             }
         }
         out_sample_idx = (out_sample_idx + spf).min(out_frames);

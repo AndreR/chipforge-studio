@@ -371,6 +371,89 @@ public static class SidFontArchive
         };
     }
 
+    /// <summary>
+    /// Reclassifies <c>cross_sid_2v</c>/<c>cross_sid_3v</c> tiers that use Ring-Mod/Sync (<c>0x06</c>)
+    /// into <c>cross_sid_4v</c>/<c>cross_sid_6v</c> so existing optimizations are preserved honestly,
+    /// and strips no-op <c>0x06</c> bits from <c>1V</c> tiers.
+    /// </summary>
+    public static (SidFontFile File, int Reclassified4v, int Reclassified6v, int Stripped1v) MigrateIllegalRingModTiers(
+        SidFontFile font)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+
+        int reclassified4v = 0;
+        int reclassified6v = 0;
+        int stripped1v = 0;
+        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        var updatedEntries = new List<SidFontEntry>(font.Bank.Entries.Count);
+        foreach (var entry in font.Bank.Entries)
+        {
+            bool entryChanged = false;
+            var updatedCells = new List<SidFontCell>(entry.Cells.Count);
+            foreach (var cell in entry.Cells)
+            {
+                bool cellChanged = false;
+                var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
+                foreach (var tier in cell.Tiers)
+                {
+                    if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid2v, StringComparison.OrdinalIgnoreCase)
+                        && tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with { Kind = SidFontTierKinds.CrossSid4v, Voices = 4 });
+                        reclassified4v++;
+                        cellChanged = true;
+                    }
+                    else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid3v, StringComparison.OrdinalIgnoreCase)
+                        && tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with { Kind = SidFontTierKinds.CrossSid6v, Voices = 6 });
+                        reclassified6v++;
+                        cellChanged = true;
+                    }
+                    else if (tier.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                        or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                        && tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with { Layers = [.. tier.Layers.Select(l => l.WithoutModBits())] });
+                        stripped1v++;
+                        cellChanged = true;
+                    }
+                    else
+                    {
+                        updatedTiers.Add(tier);
+                    }
+                }
+
+                if (cellChanged)
+                {
+                    updatedCells.Add(cell with { Tiers = ParetoPruneTiers(updatedTiers) });
+                    entryChanged = true;
+                }
+                else
+                {
+                    updatedCells.Add(cell);
+                }
+            }
+
+            updatedEntries.Add(entryChanged
+                ? entry with { Cells = updatedCells, UpdatedUtc = nowUtc }
+                : entry);
+        }
+
+        var migrated = new SidFontFile
+        {
+            Manifest = font.Manifest with
+            {
+                UpdatedUtc = nowUtc,
+                Coverage = ComputeCoverage(updatedEntries),
+            },
+            Bank = new SidFontBank { Entries = updatedEntries },
+            Visuals = font.Visuals,
+        };
+        return (migrated, reclassified4v, reclassified6v, stripped1v);
+    }
+
     private static float? ComputeMedian(List<float> values)
     {
         if (values.Count == 0)

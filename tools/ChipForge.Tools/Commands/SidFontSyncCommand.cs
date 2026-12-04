@@ -73,4 +73,23 @@ public static class SidFontSyncCommand
         Console.WriteLine($"  Skipped locked    : {s.SkippedLockedEntries}");
         return 0;
     }
+
+    public static int RunMigrateRm(string[] args)
+    {
+        if (args.Length == 0 || string.IsNullOrWhiteSpace(args[0]) || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: sidfont-migrate-rm <file.sidfont>");
+            return 1;
+        }
+
+        string path = args[0];
+        SidFontFile font = SidFontArchive.Load(path);
+        var (migrated, r4v, r6v, s1v) = SidFontArchive.MigrateIllegalRingModTiers(font);
+        SidFontArchive.Save(path, migrated);
+        Console.WriteLine($"Migrated '{path}':");
+        Console.WriteLine($"  cross_sid_2v -> cross_sid_4v : {r4v}");
+        Console.WriteLine($"  cross_sid_3v -> cross_sid_6v : {r6v}");
+        Console.WriteLine($"  1V 0x06 stripped             : {s1v}");
+        return 0;
+    }
 }

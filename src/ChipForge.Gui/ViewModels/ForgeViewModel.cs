@@ -262,6 +262,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _crossSid = true;
     [ObservableProperty] private bool _sameChipMultiVoice;
     [ObservableProperty] private bool _compact = true;
+    [ObservableProperty] private bool _detectMelodicGhostHits;
     [ObservableProperty] private string _selectedWorkerChoice = "2";
     [ObservableProperty] private int _workers = 2;
 
@@ -815,6 +816,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             SameChipMultiVoice = SameChipMultiVoice || IsMultiVoiceMode,
             OnlyMultiVoiceCandidates = IsMultiVoiceMode,
             Compact = Compact,
+            DetectMelodicGhostHits = DetectMelodicGhostHits,
             Improve = IsImproveMode || IsMultiVoiceMode,
             Reevaluate = IsReevaluateMode,
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
