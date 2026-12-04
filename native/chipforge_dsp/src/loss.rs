@@ -440,6 +440,7 @@ pub struct AudioFeatures {
     pub max_interior_hf_burst: f32,
     pub max_interior_sample_click: f32,
     pub max_interior_dc_thump: f32,
+    pub max_interior_erb_notch: f32,
     pub chroma_vec: [f32; 12],
     pub tonal_pitch_st: f32,
     pub tonal_strength: f32,
@@ -1571,6 +1572,7 @@ pub fn compute_audio_features(
     let mut max_interior_spec_jump = 0.0f32;
     let mut max_interior_hf_erb_burst = 0.0f32;
     let mut max_interior_full_erb_burst = 0.0f32;
+    let mut max_interior_erb_notch = 0.0f32;
     let mut max_interior_up_erb_jump = 0.0f32;
     let mut max_interior_dc_thump = 0.0f32;
     if spec_f1 > spec_f0 + 1 {
@@ -1642,20 +1644,30 @@ pub fn compute_audio_features(
                 if f + 1 < spec_f1 && norm_rms[f + 1] >= 0.05 {
                     let mut hf_spike = 0.0f32;
                     let mut full_spike = 0.0f32;
+                    let mut notch_sum = 0.0f32;
                     for b in 0..24 {
-                        let nb = 0.5 * (norm_erb_mat[f - 1][b] + norm_erb_mat[f + 1][b]);
-                        let diff = norm_erb_mat[f][b] - nb;
+                        let prev_b = norm_erb_mat[f - 1][b];
+                        let next_b = norm_erb_mat[f + 1][b];
+                        let cur_b = norm_erb_mat[f][b];
+                        let nb = 0.5 * (prev_b + next_b);
+                        let diff = cur_b - nb;
                         full_spike += diff.abs() * ERB_CONSTS.error_weights[b];
                         if b >= 12 {
                             hf_spike += diff.max(0.0);
                         }
+                        let bridge = prev_b.min(next_b);
+                        notch_sum += (bridge - cur_b).max(0.0);
                     }
                     let avg_hf_spike = hf_spike / 12.0;
+                    let avg_notch = notch_sum / 24.0;
                     if avg_hf_spike > max_interior_hf_erb_burst {
                         max_interior_hf_erb_burst = avg_hf_spike;
                     }
                     if full_spike > max_interior_full_erb_burst {
                         max_interior_full_erb_burst = full_spike;
+                    }
+                    if avg_notch > max_interior_erb_notch {
+                        max_interior_erb_notch = avg_notch;
                     }
                     let dc_s2 = (dc_ratio[f] - 0.5 * (dc_ratio[f - 1] + dc_ratio[f + 1])).max(0.0);
                     if dc_s2 > max_interior_dc_thump {
@@ -1940,6 +1952,7 @@ pub fn compute_audio_features(
         max_interior_hf_burst,
         max_interior_sample_click,
         max_interior_dc_thump,
+        max_interior_erb_notch,
         chroma_vec,
         tonal_pitch_st,
         tonal_strength,
@@ -2511,6 +2524,8 @@ pub fn compute_patch_loss(
             (cand_f.max_interior_sample_click as f64 - ref_f.max_interior_sample_click as f64 - 0.35).max(0.0);
         let dc_thump_ex =
             (cand_f.max_interior_dc_thump as f64 - ref_f.max_interior_dc_thump as f64 - 0.015).max(0.0);
+        let erb_notch_ex =
+            (cand_f.max_interior_erb_notch as f64 - ref_f.max_interior_erb_notch as f64 - 0.025).max(0.0);
         let smoothness_guard_loss = 1.2 * spike_ex
             + 0.8 * step_max_ex
             + 0.35 * step_mean_ex
@@ -2519,6 +2534,8 @@ pub fn compute_patch_loss(
             + 3.2 * full_erb_burst_ex
             + 4.5 * up_erb_jump_ex
             + 8.0 * up_erb_jump_ex * up_erb_jump_ex
+            + 4.5 * erb_notch_ex
+            + 8.0 * erb_notch_ex * erb_notch_ex
             + 0.9 * hf_burst_ex
             + 0.45 * sample_click_ex
             + 8.0 * dc_thump_ex;

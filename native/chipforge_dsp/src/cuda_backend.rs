@@ -153,6 +153,7 @@ pub struct GpuAudioFeatures {
     pub max_interior_hf_burst: f32,
     pub max_interior_sample_click: f32,
     pub max_interior_dc_thump: f32,
+    pub max_interior_erb_notch: f32,
     pub tonal_pitch_st: f32,
     pub tonal_strength: f32,
     pub early_pitch_dev_st: f32,
@@ -166,7 +167,7 @@ pub struct GpuAudioFeatures {
     pub _pad: [i32; 1],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_960);
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 12_964);
 
 impl Default for GpuAudioFeatures {
     fn default() -> Self {
@@ -254,6 +255,7 @@ impl GpuAudioFeatures {
             max_interior_hf_burst: self.max_interior_hf_burst,
             max_interior_sample_click: self.max_interior_sample_click,
             max_interior_dc_thump: self.max_interior_dc_thump,
+            max_interior_erb_notch: self.max_interior_erb_notch,
             chroma_vec: self.chroma_vec,
             tonal_pitch_st: self.tonal_pitch_st,
             tonal_strength: self.tonal_strength,

@@ -2359,8 +2359,18 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             }
             for k in 0..an.layer_count {
                 let uses_mod = note_layers[n_idx][k].uses_mod;
-                chip_vols[k] = note_layers[n_idx][k].vol;
-                if an.voices_per_chip >= 2 && k == 0 {
+                if an.voices_per_chip >= 2 && an.layer_count >= 2 {
+                    let slot_v = k.min(2);
+                    chip_slots[0][slot_v] = Some(ActiveSlotRef {
+                        note_idx: n_idx,
+                        layer_idx: k,
+                        unison_role: 0,
+                    });
+                    if k == 0 {
+                        chip_vols[0] = note_layers[n_idx][0].vol;
+                    }
+                } else if an.voices_per_chip >= 2 && k == 0 {
+                    chip_vols[k] = note_layers[n_idx][k].vol;
                     if uses_mod {
                         chip_slots[0][0] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 0 });
                         for sv in 1..an.voices_per_chip.min(3) {
@@ -2372,6 +2382,7 @@ pub fn render_sidfont_sequence_stereo_with_voices(
                         }
                     }
                 } else {
+                    chip_vols[k] = note_layers[n_idx][k].vol;
                     chip_slots[k][an.primary_voice] = Some(ActiveSlotRef {
                         note_idx: n_idx,
                         layer_idx: k,

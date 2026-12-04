@@ -170,6 +170,7 @@ struct GpuAudioFeatures {
     float max_interior_hf_burst;
     float max_interior_sample_click;
     float max_interior_dc_thump;
+    float max_interior_erb_notch;
     float tonal_pitch_st;
     float tonal_strength;
     float early_pitch_dev_st;
