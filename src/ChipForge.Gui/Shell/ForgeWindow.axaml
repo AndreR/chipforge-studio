@@ -56,9 +56,9 @@
     <Grid Grid.Row="1" ColumnDefinitions="308,*" ColumnSpacing="10">
 
       <!-- Left: Compact Studio Job Configuration -->
-      <Border Grid.Column="0" Classes="card" Padding="11,10">
+      <Border Grid.Column="0" Classes="card" Padding="10,8">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="9" Margin="0,0,4,0">
+          <StackPanel Spacing="7" Margin="0,0,4,0">
             <TextBlock Classes="section" Text="QUELLE &amp; ZIEL" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto" RowSpacing="5">
               <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding Sf2Path}"

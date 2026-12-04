@@ -882,6 +882,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             w.StageIndex = -1;
             w.StageFill = 0;
             w.ElapsedText = "—";
+            w.LossText = "—";
+            w.LossTooltip = "";
+            w.HasImprovedLive = false;
         }
         _workerToSlot.Remove(workerId);
 
