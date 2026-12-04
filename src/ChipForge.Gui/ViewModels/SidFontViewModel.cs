@@ -364,6 +364,38 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshTierSelectionAndDetails();
     }
 
+    private void PlayAudition(float[] interleavedStereo)
+    {
+        if (interleavedStereo.Length < 2) return;
+        int mode = _session.ViceStereoModeIndex;
+        if (mode == 0)
+        {
+            var monoOut = new float[interleavedStereo.Length];
+            for (int i = 0; i + 1 < interleavedStereo.Length; i += 2)
+            {
+                float m = 0.5f * (interleavedStereo[i] + interleavedStereo[i + 1]);
+                monoOut[i] = m;
+                monoOut[i + 1] = m;
+            }
+            _audition.PlayStereoPcm(monoOut);
+            return;
+        }
+        if (mode == 2)
+        {
+            var cross = new float[interleavedStereo.Length];
+            for (int i = 0; i + 1 < interleavedStereo.Length; i += 2)
+            {
+                float l = interleavedStereo[i];
+                float r = interleavedStereo[i + 1];
+                cross[i] = Math.Clamp(0.85f * l + 0.25f * r, -1f, 1f);
+                cross[i + 1] = Math.Clamp(0.85f * r + 0.25f * l, -1f, 1f);
+            }
+            _audition.PlayStereoPcm(cross);
+            return;
+        }
+        _audition.PlayStereoPcm(interleavedStereo);
+    }
+
     public void AuditionSingleNote()
     {
         if (ActiveTier is not { } tier) return;
@@ -372,7 +404,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float vel = ResolveAuditVelocity();
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
         var pcm = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
-        _audition.PlayStereoPcm(pcm);
+        PlayAudition(pcm);
     }
 
     public void AuditionSf2Reference()
@@ -387,7 +419,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         bool isLegato = ResolveAuditIsLegato();
         var mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
         if (mono.Length > 0)
-            _audition.PlayStereoPcm(SidFontRenderer.MonoToStereo(mono));
+            PlayAudition(SidFontRenderer.MonoToStereo(mono));
     }
 
     public void AuditionAbCompare()
@@ -404,7 +436,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         var sidStereo = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
         if (string.IsNullOrWhiteSpace(sf2))
         {
-            _audition.PlayStereoPcm(sidStereo);
+            PlayAudition(sidStereo);
             return;
         }
         bool isPerc = item.Entry.GmPercNote is not null;
@@ -412,7 +444,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         var sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
         var sf2Stereo = SidFontRenderer.MonoToStereo(sf2Mono);
         var ab = SidFontRenderer.ConcatStereoWithGap(sf2Stereo, sidStereo, gapSec: 0.22f);
-        _audition.PlayStereoPcm(ab);
+        PlayAudition(ab);
     }
 
     public void AuditionChordOrPattern()
@@ -441,7 +473,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
               ];
 
         var pcm = SidFontAuditionService.RenderStereoSequence(tier, notes, ms);
-        _audition.PlayStereoPcm(pcm);
+        PlayAudition(pcm);
     }
 
     public async void AuditionTestMelody()
@@ -529,7 +561,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         var pcm = await Task.Run(() => SidFontAuditionService.RenderStereoSequence(tier, notes, ms));
         if (ReferenceEquals(ActiveTier, tier))
-            _audition.PlayStereoPcm(pcm);
+            PlayAudition(pcm);
     }
 
     /// <summary>
@@ -717,7 +749,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _showcaseSpans = spans;
         _showcaseTotalSec = t;
         _showcaseClock.Restart();
-        _audition.PlayStereoPcm(pcm);
+        PlayAudition(pcm);
 
         _showcaseTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         _showcaseTimer.Tick -= OnShowcaseTick;
