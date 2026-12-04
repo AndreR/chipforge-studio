@@ -181,7 +181,8 @@ public static class SidFontRenderer
         if (!TryPrepareSequenceArrays(tiers, notes, totalSec, out var prep))
             return;
 
-        PreviewAudioService.ClearPreviewTimeline();
+        var timeline = BuildPreviewTimeline(tiers, notes);
+        PreviewAudioService.SetPreviewTimeline(timeline);
         uint sr = (uint)Math.Max(8000, sampleRate);
         fixed (NativeSidSequenceTier* pTiers = prep.NativeTiers)
         fixed (NativeSidGenome* pGenomes = prep.Genomes)
@@ -207,6 +208,49 @@ public static class SidFontRenderer
                 sr,
                 (byte)Math.Clamp(viceStereoMode, 0, 2));
         }
+    }
+
+    private static List<PreviewNoteEvent> BuildPreviewTimeline(
+        IReadOnlyList<SidFontTier> tiers,
+        IReadOnlyList<SidSequenceNoteInput> notes)
+    {
+        var timeline = new List<PreviewNoteEvent>(notes.Count * 2);
+        foreach (var n in notes)
+        {
+            if (n.TierIndex < 0 || n.TierIndex >= tiers.Count || n.GateSec <= 0f)
+                continue;
+            var tier = tiers[n.TierIndex];
+            bool sameChipMultiLayer = tier.Chips.Count <= 1 && tier.Layers.Count >= 2;
+            int ch = Math.Clamp(n.Channel, 0, 2);
+            int lc = Math.Clamp(tier.Layers.Count, 1, 3);
+            for (int li = 0; li < lc; li++)
+            {
+                var layer = tier.Layers[li];
+                byte waveMask = 0x11;
+                if (layer.Genome is { } g)
+                {
+                    if (g.WtRows.Count > 0)
+                    {
+                        waveMask = g.WtRows[0].Wave;
+                        for (int w = 1; w < g.WtRows.Count; w++)
+                            waveMask |= (byte)(g.WtRows[w].Wave & 0x06);
+                    }
+                    if (g.RingModRatio > 0.01f)
+                        waveMask |= 0x04;
+                }
+                int voiceIdx = sameChipMultiLayer ? li : li * 3 + ch;
+                timeline.Add(new PreviewNoteEvent(
+                    n.StartSec,
+                    n.StartSec + n.GateSec,
+                    voiceIdx,
+                    n.MidiPitch,
+                    waveMask,
+                    0,
+                    0,
+                    tier.Kind));
+            }
+        }
+        return timeline;
     }
 
     private readonly record struct PreparedSequenceArrays(
@@ -244,7 +288,9 @@ public static class SidFontRenderer
                 is6581 = 1;
 
             int lc = Math.Clamp(t.Layers.Count, 1, 3);
-            byte vp = lc == 1 ? (byte)Math.Clamp(t.Voices, 1, 3) : (byte)1;
+            byte vp = (t.Chips.Count <= 1 && lc >= 2) || lc == 1
+                ? (byte)Math.Clamp(t.Voices, 1, 3)
+                : (byte)1;
             nativeTiers[ti] = new NativeSidSequenceTier
             {
                 LayerOffset = (uint)genomeList.Count,
