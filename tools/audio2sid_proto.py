@@ -1064,23 +1064,52 @@ def _build_thinned_chords(
     lead_notes: List[NoteEvent],
     grid: np.ndarray,
     max_voices: int = 3,
-    min_dur_sec: float = 0.220,
-    min_reattack_sec: float = 0.240,
+    min_dur_steps: int = 2,
+    min_reattack_steps: int = 2,
 ) -> Tuple[List[NoteEvent], int]:
     if not candidates:
         return [], 0
 
-    min_step_sec = float(grid[1] - grid[0]) if len(grid) > 1 else 0.125
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
+    min_dur_sec = max(step_sec, min_dur_steps * step_sec)
+    min_reattack_sec = max(step_sec, min_reattack_steps * step_sec)
+
+    # Heal/merge consecutive same-pitch fragments separated by <= 1 grid step before thinning
+    by_pitch: Dict[int, List[Tuple[NoteEvent, int]]] = {}
+    for n, prog in candidates:
+        by_pitch.setdefault(n.pitch, []).append((n, prog))
+
+    merged_candidates: List[Tuple[NoteEvent, int]] = []
+    for _pitch, items in by_pitch.items():
+        items.sort(key=lambda item: item[0].start_sec)
+        cur_n, cur_p = items[0]
+        for nxt_n, nxt_p in items[1:]:
+            if nxt_n.start_sec - cur_n.end_sec <= step_sec * 1.05:
+                cur_n = NoteEvent(
+                    cur_n.start_sec,
+                    max(cur_n.end_sec, nxt_n.end_sec),
+                    cur_n.pitch,
+                    max(cur_n.confidence, nxt_n.confidence),
+                    max(cur_n.velocity_dyn, nxt_n.velocity_dyn),
+                )
+            else:
+                merged_candidates.append((cur_n, cur_p))
+                cur_n, cur_p = nxt_n, nxt_p
+        merged_candidates.append((cur_n, cur_p))
+
     quantized: List[Tuple[NoteEvent, int]] = []
     prog_counts: Dict[int, int] = {}
 
-    for n, prog in candidates:
+    for n, prog in merged_candidates:
+        # Drop sub-grid transient blips instead of extending them into chords
+        if (n.end_sec - n.start_sec) < 0.5 * step_sec:
+            continue
         qs = quantize_time(n.start_sec, grid)
         qe = quantize_time(n.end_sec, grid)
-        if qe - qs < min_dur_sec:
-            qe = max(qs + min_dur_sec, qs + min_step_sec)
-        if (qe - qs) < min_dur_sec:
-            continue
+        if qe - qs < min_dur_sec - 1e-4:
+            qe = quantize_time(qs + min_dur_sec, grid)
+            if qe <= qs:
+                qe = qs + min_dur_sec
         quantized.append((NoteEvent(qs, qe, n.pitch, n.confidence, n.velocity_dyn), prog))
         prog_counts[prog] = prog_counts.get(prog, 0) + 1
 
@@ -1176,7 +1205,7 @@ def _build_thinned_chords(
     safe_result: List[NoteEvent] = []
     active_safe: List[NoteEvent] = []
     for n in result:
-        active_safe = [a for a in active_safe if a.end_sec > n.start_sec + 1e-4]
+        active_safe = [a for a in active_safe if a.end_sec > n.start_sec]
         if len(active_safe) < max_voices:
             safe_result.append(n)
             active_safe.append(n)
@@ -1238,8 +1267,8 @@ def clean_arrangement(
                     lead_notes=[],
                     grid=grid,
                     max_voices=2,
-                    min_dur_sec=0.070,
-                    min_reattack_sec=0.080,
+                    min_dur_steps=1,
+                    min_reattack_steps=1,
                 )
                 if bell_notes:
                     bell_name = name
@@ -1333,8 +1362,8 @@ def clean_arrangement(
         lead_notes=lead_notes,
         grid=grid,
         max_voices=3,
-        min_dur_sec=0.090,
-        min_reattack_sec=0.120,
+        min_dur_steps=2,
+        min_reattack_steps=2,
     )
     if chord_prog == lead_prog and chord_notes:
         # Keep distinct GM program for Chords when Lead already uses that GM (e.g. Piano 0 vs Strings 48)
@@ -1350,7 +1379,8 @@ def clean_arrangement(
     if bell_track is not None:
         cleaned_tracks["Arp/Bell"] = bell_track
 
-    cleaned_drums = clean_drum_hits(drum_hits, min_refractory_sec=0.060)
+    step_sec = float(np.median(np.diff(grid))) if len(grid) > 1 else 0.125
+    cleaned_drums = clean_drum_hits(drum_hits, min_refractory_sec=0.75 * step_sec)
 
     total_clean_mel = sum(len(ns) for _p, ns in cleaned_tracks.values())
     log.info(
