@@ -449,9 +449,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (VelHard) vels.Add("hard");
         if (vels.Count == 0) vels.Add("mid");
 
+        bool hasRangeFilter = !string.IsNullOrWhiteSpace(ProgramFilterText);
         int[]? progs = IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 0, 127) : [];
         int[]? drums = IncludeDrums
-            ? (!IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 35, 81) : null)
+            ? (!IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 35, 81) : (hasRangeFilter ? [] : null))
             : [];
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
@@ -941,7 +942,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 set.Add(single);
             }
         }
-        return set.Count > 0 ? [.. set] : null;
+        return [.. set];
     }
 
     private string ResolveInitialSf2Path()

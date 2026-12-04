@@ -994,26 +994,16 @@ public sealed class SidFontBuilderService
                 CancellationToken = ct,
             };
 
-            // 1. Melodic optimization in 3 dependency-aware waves:
-            //    Phase 1a: (reg, "long", "mid") — canonical base voice
-            //    Phase 1b: remaining "mid" durations (warm-started from Phase 1a)
-            //    Phase 2:  "soft" / "hard" velocities (warm-started from (reg, dur, "mid") or (reg, "long", "mid"))
-            var melodicLongMidWork = melodicWork
-                .Where(m => string.Equals(m.Vel, "mid", StringComparison.OrdinalIgnoreCase)
-                         && string.Equals(m.Dur, "long", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var melodicOtherMidWork = melodicWork
-                .Where(m => string.Equals(m.Vel, "mid", StringComparison.OrdinalIgnoreCase)
-                         && !string.Equals(m.Dur, "long", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var melodicVelWork = melodicWork
-                .Where(m => !string.Equals(m.Vel, "mid", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
+            // 1. Melodic optimization with per-(EntryId, Reg) dependency scheduling:
+            //    Priority 0: (reg, "long", "mid") — canonical base voice
+            //    Priority 1: remaining "mid" durations once their (reg, "long", "mid") finished
+            //    Priority 2: "soft" / "hard" velocities once their (reg, dur, "mid") (or long/mid) finished
+            //    Priority 3: "short/mid" fallback if workers would otherwise sit idle (only uses long/mid as optional warm seed)
             void ProcessMelodicItem(MelodicWorkItem item)
             {
-                    _pauseGate.Wait(ct);
-                    ct.ThrowIfCancellationRequested();
+                    if (ct.IsCancellationRequested) return;
+                    try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
+                    if (ct.IsCancellationRequested) return;
 
                     if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
                     {
@@ -1896,12 +1886,105 @@ public sealed class SidFontBuilderService
                     }
             }
 
-            if (melodicLongMidWork.Count > 0)
-                Parallel.ForEach(melodicLongMidWork, parallelOpts, ProcessMelodicItem);
-            if (stoppedByTimeLimit == 0 && melodicOtherMidWork.Count > 0)
-                Parallel.ForEach(melodicOtherMidWork, parallelOpts, ProcessMelodicItem);
-            if (stoppedByTimeLimit == 0 && melodicVelWork.Count > 0)
-                Parallel.ForEach(melodicVelWork, parallelOpts, ProcessMelodicItem);
+            if (melodicWork.Count > 0)
+            {
+                static (string EntryId, string Reg, string Dur, string Vel) KeyOf(MelodicWorkItem m)
+                    => (m.EntryId, m.Reg.ToLowerInvariant(), m.Dur.ToLowerInvariant(), m.Vel.ToLowerInvariant());
+
+                var allRunKeys = new HashSet<(string EntryId, string Reg, string Dur, string Vel)>(
+                    melodicWork.Select(KeyOf));
+                var schedLock = new object();
+                var remaining = new List<MelodicWorkItem>(melodicWork);
+                var unfinishedKeys = new HashSet<(string EntryId, string Reg, string Dur, string Vel)>(allRunKeys);
+
+                int GetItemPriority(MelodicWorkItem m)
+                {
+                    string reg = m.Reg.ToLowerInvariant();
+                    string dur = m.Dur.ToLowerInvariant();
+                    string vel = m.Vel.ToLowerInvariant();
+
+                    if (vel == "mid")
+                    {
+                        if (dur == "long") return 0;
+                        bool longMidPending = unfinishedKeys.Contains((m.EntryId, reg, "long", "mid"));
+                        if (!longMidPending) return 1;
+                        return dur == "short" ? 3 : -1;
+                    }
+
+                    if (unfinishedKeys.Contains((m.EntryId, reg, dur, "mid")))
+                        return -1;
+                    // Also wait for (reg, "long", "mid") if (reg, dur, "mid") wasn't part of this run
+                    if (!allRunKeys.Contains((m.EntryId, reg, dur, "mid"))
+                        && unfinishedKeys.Contains((m.EntryId, reg, "long", "mid")))
+                        return -1;
+                    return 2;
+                }
+
+                using var cancelReg = ct.Register(() =>
+                {
+                    lock (schedLock) Monitor.PulseAll(schedLock);
+                });
+
+                int workerCount = Math.Min(workers, melodicWork.Count);
+                var workerTasks = new Task[workerCount];
+                for (int w = 0; w < workerCount; w++)
+                {
+                    workerTasks[w] = Task.Run(() =>
+                    {
+                        while (true)
+                        {
+                            MelodicWorkItem? nextItem = null;
+                            lock (schedLock)
+                            {
+                                while (true)
+                                {
+                                    if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                                        return;
+                                    if (remaining.Count == 0)
+                                        return;
+
+                                    int bestIdx = -1;
+                                    int bestPrio = int.MaxValue;
+                                    for (int i = 0; i < remaining.Count; i++)
+                                    {
+                                        int prio = GetItemPriority(remaining[i]);
+                                        if (prio >= 0 && prio < bestPrio)
+                                        {
+                                            bestPrio = prio;
+                                            bestIdx = i;
+                                            if (prio == 0) break;
+                                        }
+                                    }
+
+                                    if (bestIdx >= 0)
+                                    {
+                                        nextItem = remaining[bestIdx];
+                                        remaining.RemoveAt(bestIdx);
+                                        break;
+                                    }
+
+                                    Monitor.Wait(schedLock);
+                                }
+                            }
+
+                            try
+                            {
+                                ProcessMelodicItem(nextItem);
+                            }
+                            finally
+                            {
+                                lock (schedLock)
+                                {
+                                    unfinishedKeys.Remove(KeyOf(nextItem));
+                                    Monitor.PulseAll(schedLock);
+                                }
+                            }
+                        }
+                    });
+                }
+
+                Task.WaitAll(workerTasks);
+            }
 
             // 2. Percussion optimization
             if (stoppedByTimeLimit == 0 && drumWork.Count > 0)
