@@ -17,8 +17,17 @@ jobs:
             rid: win-x64
             rust_lib: chipforge_dsp.dll
             archive: zip
+          - os: windows-latest
+            rid: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            rust_lib: chipforge_dsp.dll
+            archive: zip
           - os: ubuntu-latest
             rid: linux-x64
+            rust_lib: libchipforge_dsp.so
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
             rust_lib: libchipforge_dsp.so
             archive: tar.gz
           - os: macos-latest
@@ -31,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Linux audio dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
 
       - name: Setup .NET 10
@@ -45,7 +54,14 @@ jobs:
       - name: Build Rust DSP
         env:
           RUSTFLAGS: ${{ matrix.rid == 'osx-arm64' && '-C target-cpu=apple-m1' || '' }}
-        run: cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
+        run: |
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            rustup target add ${{ matrix.rust_target }}
+            cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release --target ${{ matrix.rust_target }}
+          else
+            cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
+          fi
+        shell: bash
 
       - name: Build Rust DSP (x86-64-v3 & x86-64-v4)
         if: matrix.rid == 'win-x64' || matrix.rid == 'linux-x64'
@@ -64,9 +80,11 @@ jobs:
       - name: Bundle Native DSP Library
         shell: pwsh
         run: |
+          $rustTarget = "${{ matrix.rust_target }}"
+          $relPath = if ($rustTarget) { "native/chipforge_dsp/target/$rustTarget/release/${{ matrix.rust_lib }}" } else { "native/chipforge_dsp/target/release/${{ matrix.rust_lib }}" }
           foreach ($sub in @("cli", "gui")) {
             $dst = "dist/${{ matrix.rid }}/$sub"
-            Copy-Item "native/chipforge_dsp/target/release/${{ matrix.rust_lib }}" "$dst/${{ matrix.rust_lib }}" -Force
+            Copy-Item $relPath "$dst/${{ matrix.rust_lib }}" -Force
             if ("${{ matrix.rid }}" -eq "win-x64") {
               Copy-Item "native/chipforge_dsp/target/release_v3/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v3.dll" -Force
               Copy-Item "native/chipforge_dsp/target/release_v4/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v4.dll" -Force
