@@ -130,4 +130,6 @@ public partial class SidFontView : UserControl
         if (_vm is not null && sender is Button { Tag: string kind })
             _vm.SidFont.QuickSwitchAndAudition(kind);
     }
+
+    private void OnOptimizeInForgeClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestOptimizeInForge();
 }

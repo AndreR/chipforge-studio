@@ -264,6 +264,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public event Action? VisualsUpdated;
     public event Action? StackChanged;
+    public event Action<string?, SidFontEntry>? OptimizeInForgeRequested;
 
     public SidFontStack ActiveStack => _stack;
     public string ActiveStackBadgeText => HasPacks ? $"✦ SidFont ({LoadedPacks.Sum(p => p.EntryCount)})" : "";
@@ -281,6 +282,23 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public bool CanAuditionSf2 => SelectedEntry is not null && !string.IsNullOrWhiteSpace(ResolveSf2Path());
 
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
+
+    public void RequestOptimizeInForge()
+    {
+        if (SelectedEntry is null) return;
+        string? packPath = null;
+        for (int i = 0; i < _stack.Packs.Count && i < LoadedPacks.Count; i++)
+        {
+            if (ReferenceEquals(_stack.Packs[i], SelectedEntry.Pack))
+            {
+                packPath = LoadedPacks[i].Path;
+                break;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(packPath))
+            packPath = LoadedPacks.FirstOrDefault()?.Path;
+        OptimizeInForgeRequested?.Invoke(packPath, SelectedEntry.Entry);
+    }
 
     private string? _sf2OverridePath;
     private string? _lastLoadedPackPath;
