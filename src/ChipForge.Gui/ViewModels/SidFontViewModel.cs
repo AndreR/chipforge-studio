@@ -1321,7 +1321,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     q.Tooltip = $"{targetKey}  ·  Cross-Eval {loss:F3}{deltaTxt}";
                     q.AccentBrush = GetLossBrush(loss, isPerc);
                     q.TextBrush = primaryText;
-                    q.BorderBrush = isSource ? SelectedBorder : MutedBorder;
+                    q.BorderBrush = (isSel || isSource) ? SelectedBorder : MutedBorder;
                     q.ContentOpacity = 1.0;
                 }
                 else
