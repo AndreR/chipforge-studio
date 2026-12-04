@@ -3,8 +3,8 @@ use crate::autotune::{
     SUBSTAGE_FILTER_GRID, SUBSTAGE_LOCAL_POLISH,
 };
 use crate::shared_opt::{
-    active_filter_opt, hz_to_gt2_cutoff_byte, hz_to_gt2_note_and_cents, mix_fixed_and_layer_vol,
-    sanitize_filter_spec as sanitize_drum_filter,
+    active_filter_opt, hz_to_gt2_cutoff_byte, hz_to_gt2_note_and_cents, layer_vol_to_gain,
+    mix_fixed_and_layer_vol, sanitize_filter_spec as sanitize_drum_filter,
 };
 use crate::sid_model::{
     compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable,
@@ -4481,6 +4481,110 @@ pub fn optimize_drum_cross_sid_2v(
             detune2_cents: 0.0,
         }
     }
+}
+
+/// Evaluates current drum loss (`eval_drum_dual_gate` for 1-layer, `eval_2sid_layer2_loss` for
+/// 2/3-layer Cross-SID drums) for an existing drum tier.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_drum_cross_sid_loss(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    layers: &[(&SidGenome, Option<&FilterSpec>, f32, u8)],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    enable_aa: bool,
+) -> f32 {
+    if ref_wav.is_empty() || layers.is_empty() {
+        return -1.0;
+    }
+    let sr = sample_rate.max(8000);
+    let ms = multispeed.max(0);
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+    let ref_feat = compute_drum_audio_features(ref_wav, sr);
+    let eff_pitch = sample.midi_pitch;
+    let n_target = ref_wav.len().max(256);
+    let dur_sec = (n_target as f64 / sr as f64).max(0.25);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_long = gate_sec.min(dur_sec).max(0.04);
+    let gate_short = gate_sec.min(0.08);
+    let target_sec = n_target as f64 / (renderer.sr as f64);
+
+    let render_layer_gate = |g: &SidGenome, f_opt: Option<&FilterSpec>, det: f32, gs: f64| -> Vec<f32> {
+        let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            g,
+            eff_pitch,
+            gs,
+            1.0,
+            1,
+            true,
+            det,
+            enable_aa,
+            Some(target_sec + 0.025),
+        );
+        let mut wav = renderer.apply_filter_to_dry_ex(
+            &dry,
+            n_frames,
+            has_t0,
+            f_opt,
+            g.role_ch,
+            true,
+            enable_aa,
+        );
+        if wav.len() > n_target {
+            wav.truncate(n_target);
+        } else if wav.len() < n_target {
+            wav.resize(n_target, 0.0);
+        }
+        wav
+    };
+
+    if layers.len() == 1 {
+        let (g0, f0, det0, _) = layers[0];
+        let y_l = render_layer_gate(g0, f0, det0, gate_long);
+        let y_s = render_layer_gate(g0, f0, det0, gate_short);
+        let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y_l, sr), Some(g0));
+        let l_short = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y_s, sr), Some(g0));
+        return DRUM_GATE_LONG_W * l_long + DRUM_GATE_SHORT_W * l_short;
+    }
+
+    let mix_layers_gate = |gs: f64| -> Vec<f32> {
+        let rendered: Vec<(Vec<f32>, u8)> = layers
+            .iter()
+            .map(|&(g, f_opt, det, vol)| (render_layer_gate(g, f_opt, det, gs), vol))
+            .collect();
+        if rendered.len() == 2 && rendered[0].1.clamp(1, 15) == 15 {
+            return mix_fixed_and_layer_vol(&rendered[0].0, 1.0, &rendered[1].0, rendered[1].1);
+        }
+        let total_gain: f32 = rendered
+            .iter()
+            .map(|(_, v)| layer_vol_to_gain(*v))
+            .sum::<f32>()
+            .max(1e-6);
+        let inv_gain = 1.0f32 / total_gain;
+        let mut mix = vec![0.0f32; n_target];
+        for (wav, vol) in &rendered {
+            let g_k = layer_vol_to_gain(*vol) * inv_gain;
+            for i in 0..n_target.min(wav.len()) {
+                mix[i] += wav[i] * g_k;
+            }
+        }
+        let peak = mix.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        if peak > 1.0 {
+            let inv_p = 1.0 / peak;
+            for v in &mut mix {
+                *v *= inv_p;
+            }
+        }
+        mix
+    };
+
+    let m_long = mix_layers_gate(gate_long);
+    let m_short = mix_layers_gate(gate_short);
+    let f_long = compute_drum_audio_features(&m_long, sr);
+    let f_short = compute_drum_audio_features(&m_short, sr);
+    DRUM_GATE_LONG_W * compute_drum_patch_loss(&ref_feat, &f_long, None)
+        + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &f_short, None)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -23,8 +23,8 @@ use autotune::{
     trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
     SearchOptions,
 };
-use drums::{optimize_drum_cross_sid_2v, optimize_drum_patch_ex, Drum2SidResult};
-use loss::{compute_audio_features, AudioFeatures};
+use drums::{eval_drum_cross_sid_loss, optimize_drum_cross_sid_2v, optimize_drum_patch_ex, Drum2SidResult};
+use loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{render_fallback_probe, render_sf2_probe_with_vel};
@@ -494,6 +494,63 @@ pub unsafe extern "C" fn midi2sid_eval_loss(
     )
 }
 
+unsafe fn build_ref_feats_from_ptrs(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samp_slice: &[NoteSample],
+    sample_rate: u32,
+    enable_onset_align: bool,
+) -> Option<Vec<AudioFeatures>> {
+    let num_samples = samp_slice.len();
+    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
+    let lens = slice::from_raw_parts(ref_lens, num_samples);
+    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
+    for i in 0..num_samples {
+        if wav_ptrs[i].is_null() || lens[i] == 0 {
+            return None;
+        }
+        let w_raw = slice::from_raw_parts(wav_ptrs[i], lens[i]);
+        let (w, effective_gate) = if enable_onset_align {
+            let w_trim = trim_preroll_silence(w_raw, sample_rate);
+            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
+            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
+            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
+            (w_trim, eff_g)
+        } else {
+            (w_raw, samp_slice[i].gate_sec as f64)
+        };
+        ref_feats.push(compute_audio_features(
+            w,
+            sample_rate,
+            samp_slice[i].midi_pitch,
+            Some(effective_gate),
+            1.0,
+        ));
+    }
+    Some(ref_feats)
+}
+
+unsafe fn collect_layer_tuples<'a>(
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detunes_cents: *const f32,
+    layer_vols: *const u8,
+    num_layers: usize,
+) -> Vec<(&'a SidGenome, Option<&'a FilterSpec>, f32, u8)> {
+    let g_slice = slice::from_raw_parts(genomes, num_layers);
+    let f_slice = (!filters.is_null()).then(|| slice::from_raw_parts(filters, num_layers));
+    let d_slice = (!detunes_cents.is_null()).then(|| slice::from_raw_parts(detunes_cents, num_layers));
+    let v_slice = (!layer_vols.is_null()).then(|| slice::from_raw_parts(layer_vols, num_layers));
+    let mut layers = Vec::with_capacity(num_layers);
+    for k in 0..num_layers {
+        let f_opt = f_slice.and_then(|fs| (fs[k].filt_enabled != 0).then_some(&fs[k]));
+        let det = d_slice.map_or(0.0, |ds| ds[k]);
+        let vol = v_slice.map_or(15, |vs| vs[k]);
+        layers.push((&g_slice[k], f_opt, det, vol));
+    }
+    layers
+}
+
 /// Extended version of `midi2sid_eval_loss` supporting anti-aliased decimation (`enable_aa_decimation`)
 /// and onset pre-roll alignment (`enable_onset_align`).
 #[no_mangle]
@@ -515,35 +572,19 @@ pub unsafe extern "C" fn midi2sid_eval_loss_ex(
     if ref_wavs.is_null() || ref_lens.is_null() || samples.is_null() || genome.is_null() || num_samples == 0 {
         return -1.0;
     }
-    let wav_ptrs = slice::from_raw_parts(ref_wavs, num_samples);
-    let lens = slice::from_raw_parts(ref_lens, num_samples);
     let samp_slice = slice::from_raw_parts(samples, num_samples);
     let g = &*genome;
     let f_opt = if filter.is_null() { None } else { Some(&*filter) };
 
-    let mut ref_feats: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
-    for i in 0..num_samples {
-        if wav_ptrs[i].is_null() || lens[i] == 0 {
-            return -1.0;
-        }
-        let w_raw = slice::from_raw_parts(wav_ptrs[i], lens[i]);
-        let (w, effective_gate) = if enable_onset_align != 0 {
-            let w_trim = trim_preroll_silence(w_raw, sample_rate);
-            let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
-            let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
-            let eff_g = ((samp_slice[i].gate_sec as f64) - trim_sec).max(0.05);
-            (w_trim, eff_g)
-        } else {
-            (w_raw, samp_slice[i].gate_sec as f64)
-        };
-        ref_feats.push(compute_audio_features(
-            w,
-            sample_rate,
-            samp_slice[i].midi_pitch,
-            Some(effective_gate),
-            1.0,
-        ));
-    }
+    let Some(ref_feats) = build_ref_feats_from_ptrs(
+        ref_wavs,
+        ref_lens,
+        samp_slice,
+        sample_rate,
+        enable_onset_align != 0,
+    ) else {
+        return -1.0;
+    };
     let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
     eval_single_genome_ex(
         g,
@@ -553,6 +594,122 @@ pub unsafe extern "C" fn midi2sid_eval_loss_ex(
         voices_mode,
         brightness,
         &renderer,
+        enable_aa_decimation != 0,
+    )
+}
+
+/// Evaluates current psychoacoustic patch loss for 1-layer (dry, filtered, Same-Chip 2V/3V)
+/// or multi-layer Cross-SID (2V/3V) melodic tiers against `ref_wavs`.
+/// Returns `-1.0` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_eval_cross_sid_loss_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detunes_cents: *const f32,
+    layer_vols: *const u8,
+    num_layers: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    voices_mode: i32,
+    brightness: f32,
+    enable_aa_decimation: u8,
+    enable_onset_align: u8,
+) -> f32 {
+    if ref_wavs.is_null()
+        || ref_lens.is_null()
+        || samples.is_null()
+        || genomes.is_null()
+        || num_samples == 0
+        || num_layers == 0
+        || num_layers > 3
+    {
+        return -1.0;
+    }
+    let samp_slice = slice::from_raw_parts(samples, num_samples);
+    let Some(ref_feats) = build_ref_feats_from_ptrs(
+        ref_wavs,
+        ref_lens,
+        samp_slice,
+        sample_rate,
+        enable_onset_align != 0,
+    ) else {
+        return -1.0;
+    };
+    let layers = collect_layer_tuples(genomes, filters, detunes_cents, layer_vols, num_layers);
+    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+    let aa_decim = enable_aa_decimation != 0;
+
+    if num_layers == 1 {
+        return eval_single_genome_ex(
+            layers[0].0,
+            samp_slice,
+            &ref_feats,
+            layers[0].1,
+            voices_mode,
+            brightness,
+            &renderer,
+            aa_decim,
+        );
+    }
+
+    let mut cand_feats = Vec::with_capacity(num_samples);
+    let mut dyns = Vec::with_capacity(num_samples);
+    for s in samp_slice {
+        let (mix, ep_max) = render_cross_sid_mix(&layers, s, &renderer, aa_decim);
+        cand_feats.push(compute_audio_features(
+            &mix,
+            renderer.sr,
+            s.midi_pitch,
+            Some(s.gate_sec as f64),
+            ep_max,
+        ));
+        dyns.push(s.velocity_dyn);
+    }
+    compute_patch_loss(&ref_feats, &cand_feats, layers[0].0, &dyns, brightness)
+}
+
+/// Evaluates current GM Drum loss (`drums.rs` dual-gate loss) for 1-layer (`dry_1v` / `filtered_1v`)
+/// or 2/3-layer (`cross_sid_2v`) percussion tiers against `ref_wav`.
+/// Returns `-1.0` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn midi2sid_eval_drum_loss_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    sample: *const NoteSample,
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detunes_cents: *const f32,
+    layer_vols: *const u8,
+    num_layers: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+) -> f32 {
+    if ref_wav.is_null()
+        || ref_len == 0
+        || sample.is_null()
+        || genomes.is_null()
+        || num_layers == 0
+        || num_layers > 3
+    {
+        return -1.0;
+    }
+    let wav_slice = slice::from_raw_parts(ref_wav, ref_len);
+    let samp = &*sample;
+    let layers = collect_layer_tuples(genomes, filters, detunes_cents, layer_vols, num_layers);
+    eval_drum_cross_sid_loss(
+        wav_slice,
+        samp,
+        &layers,
+        sample_rate,
+        is_6581 != 0,
+        multispeed,
         enable_aa_decimation != 0,
     )
 }
@@ -4148,5 +4305,271 @@ mod tests {
             loss_arp5 > loss_steady + 1.0,
             "Steady patch ({loss_steady:.4}) must cleanly beat 5-tick held fifth arpeggio ({loss_arp5:.4})"
         );
+    }
+
+    #[test]
+    fn test_ffi_eval_cross_sid_loss_ex_parity() {
+        let sr = 48_000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g1 = SidGenome::default();
+        g1.ad = 0x09;
+        g1.sr = 0xA6;
+        g1.wt_len = 1;
+        g1.wt_wave[0] = 0x21;
+        let f1 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x58,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let mut g2 = g1;
+        g2.wt_wave[0] = 0x41;
+        g2.pt_init = 0x0580;
+        let f2 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x42,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let mut g3 = g1;
+        g3.wt_wave[0] = 0x11;
+        g3.wt_note[0] = 0x0C;
+        let f3 = FilterSpec::default();
+
+        let samples = vec![
+            NoteSample { midi_pitch: 55, gate_sec: 0.25, velocity_dyn: 0.85 },
+            NoteSample { midi_pitch: 64, gate_sec: 0.25, velocity_dyn: 0.85 },
+        ];
+        let mut ref_wavs: Vec<Vec<f32>> = Vec::new();
+        let mut ref_feats: Vec<AudioFeatures> = Vec::new();
+        for s in &samples {
+            let wav = render_fallback_probe(&[0], s.midi_pitch, s.gate_sec, s.gate_sec + 0.30, sr, false);
+            ref_feats.push(compute_audio_features(&wav, sr, s.midi_pitch, Some(s.gate_sec as f64), 1.0));
+            ref_wavs.push(wav);
+        }
+        let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
+        let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
+
+        // 1. 1-layer parity with midi2sid_eval_loss_ex (1V filtered + Same-Chip 2V)
+        for vmode in [1i32, 2] {
+            let l_single = unsafe {
+                midi2sid_eval_loss_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    &g1,
+                    &f1,
+                    sr,
+                    0,
+                    1,
+                    vmode,
+                    0.0,
+                    1,
+                    0,
+                )
+            };
+            let det = [0.0f32];
+            let vol = [15u8];
+            let l_cross1 = unsafe {
+                midi2sid_eval_cross_sid_loss_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    &g1,
+                    &f1,
+                    det.as_ptr(),
+                    vol.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    vmode,
+                    0.0,
+                    1,
+                    0,
+                )
+            };
+            assert_eq!(l_single.to_bits(), l_cross1.to_bits(), "1-layer FFI mismatch for voices_mode={vmode}");
+        }
+
+        // 2. 2-layer and 3-layer parity against autotune::render_cross_sid_mix + compute_patch_loss
+        let genomes = [g1, g2, g3];
+        let filters = [f1, f2, f3];
+        let detunes = [0.0f32, 7.5, -5.0];
+        let vols = [15u8, 10, 6];
+        for n_layers in [2usize, 3] {
+            let mut layer_refs = Vec::with_capacity(n_layers);
+            for k in 0..n_layers {
+                let fo = (filters[k].filt_enabled != 0).then_some(&filters[k]);
+                layer_refs.push((&genomes[k], fo, detunes[k], vols[k]));
+            }
+            let mut cand_feats = Vec::with_capacity(samples.len());
+            let mut dyns = Vec::with_capacity(samples.len());
+            for s in &samples {
+                let (mix, ep) = render_cross_sid_mix(&layer_refs, s, &renderer, true);
+                cand_feats.push(compute_audio_features(&mix, sr, s.midi_pitch, Some(s.gate_sec as f64), ep));
+                dyns.push(s.velocity_dyn);
+            }
+            let expected = compute_patch_loss(&ref_feats, &cand_feats, &g1, &dyns, 0.0);
+            let got = unsafe {
+                midi2sid_eval_cross_sid_loss_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    detunes.as_ptr(),
+                    vols.as_ptr(),
+                    n_layers,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    0,
+                )
+            };
+            assert!(got.is_finite() && got >= 0.0);
+            assert_eq!(got.to_bits(), expected.to_bits(), "{n_layers}-layer Cross-SID loss parity mismatch");
+        }
+    }
+
+    #[test]
+    fn test_ffi_eval_drum_loss_ex_parity() {
+        let sr = 48_000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_body = SidGenome::default();
+        g_body.role_ch = 2;
+        g_body.ad = 0x09;
+        g_body.sr = 0x08;
+        g_body.firstwave = 0x09;
+        g_body.wt_len = 2;
+        g_body.wt_wave = [0x11, 0xF2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        g_body.wt_note = [0xA8, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+        let mut g_noise = SidGenome::default();
+        g_noise.role_ch = 2;
+        g_noise.ad = 0x07;
+        g_noise.sr = 0x06;
+        g_noise.firstwave = 0x09;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        g_noise.wt_note[0] = 0xD6;
+        let f_noise = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xC0,
+            filt_cutoff: 0x68,
+            filt_res: 2,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let (y1, _) = renderer.synthesize_genome_with_len_ex(
+            &g_body, 38, 0.20, 1.0, 1, None, true, true, Some(0.45),
+        );
+        let (y2, _) = renderer.synthesize_genome_with_len_ex(
+            &g_noise, 38, 0.20, 1.0, 1, Some(&f_noise), true, true, Some(0.45),
+        );
+        let n = y1.len().min(y2.len());
+        let ref_wav: Vec<f32> = (0..n).map(|i| (15.0 * y1[i] + 9.0 * y2[i]) / 24.0).collect();
+
+        let sample = NoteSample { midi_pitch: 38, gate_sec: 0.20, velocity_dyn: 1.0 };
+        let seed = SidGenome::default();
+
+        // 1-layer optimize + FFI re-eval parity
+        let mut out_1g = SidGenome::default();
+        let mut out_1f = FilterSpec::default();
+        let mut init_l = 0.0f32;
+        let mut best_l = 0.0f32;
+        let rc1 = unsafe {
+            midi2sid_optimize_drum_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &seed,
+                40,
+                1364,
+                sr,
+                0,
+                1,
+                1,
+                &mut out_1g,
+                &mut out_1f,
+                &mut init_l,
+                &mut best_l,
+            )
+        };
+        assert_eq!(rc1, 0);
+        let det1 = [0.0f32];
+        let vol1 = [15u8];
+        let eval_1 = unsafe {
+            midi2sid_eval_drum_loss_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &out_1g,
+                &out_1f,
+                det1.as_ptr(),
+                vol1.as_ptr(),
+                1,
+                sr,
+                0,
+                1,
+                1,
+            )
+        };
+        assert!((eval_1 - best_l).abs() <= 1e-6, "1-layer drum eval mismatch: {eval_1} vs {best_l}");
+
+        // 2-layer optimize + FFI re-eval parity
+        let mut res2 = Drum2SidResult::default();
+        let rc2 = unsafe {
+            midi2sid_optimize_drum_2sid_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                &seed,
+                40,
+                2026,
+                sr,
+                0,
+                1,
+                &mut res2,
+            )
+        };
+        assert_eq!(rc2, 0);
+        assert_eq!(res2.has_2sid, 1);
+        let g2_arr = [res2.g1, res2.g2];
+        let f2_arr = [res2.f1, res2.f2];
+        let d2_arr = [0.0f32, res2.detune2_cents];
+        let v2_arr = [15u8, res2.vol2];
+        let eval_2 = unsafe {
+            midi2sid_eval_drum_loss_ex(
+                ref_wav.as_ptr(),
+                ref_wav.len(),
+                &sample,
+                g2_arr.as_ptr(),
+                f2_arr.as_ptr(),
+                d2_arr.as_ptr(),
+                v2_arr.as_ptr(),
+                2,
+                sr,
+                0,
+                1,
+                1,
+            )
+        };
+        assert!((eval_2 - res2.loss_2sid).abs() <= 1e-6, "2-layer drum eval mismatch: {eval_2} vs {}", res2.loss_2sid);
     }
 }

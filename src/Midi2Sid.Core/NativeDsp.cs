@@ -397,6 +397,40 @@ public static unsafe partial class NativeDsp
         byte enableOnsetAlign);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern float midi2sid_eval_cross_sid_loss_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detunesCents,
+        byte* layerVols,
+        nuint numLayers,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness,
+        byte enableAaDecimation,
+        byte enableOnsetAlign);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern float midi2sid_eval_drum_loss_ex(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detunesCents,
+        byte* layerVols,
+        nuint numLayers,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int midi2sid_optimize_instrument(
         float** refWavs,
         nuint* refLens,
