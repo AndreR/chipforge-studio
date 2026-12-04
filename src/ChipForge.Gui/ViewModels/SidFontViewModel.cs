@@ -220,6 +220,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public ObservableCollection<SidFontPackItem> LoadedPacks { get; } = [];
     public ObservableCollection<SidFontCategoryGroup> CategoryGroups { get; } = [];
     public ObservableCollection<SidFontMatrixCell> SamplerMatrixCells { get; } = [];
+    public ObservableCollection<SidFontMatrixCell> CrossEvalMatrixCells { get; } = [];
     public ObservableCollection<SidFontTierCardItem> TierCards { get; } = [];
     public ObservableCollection<SidFontTierCardItem> SingleSid1vCards { get; } = [];
     public ObservableCollection<SidFontTierCardItem> SingleSidMultiVCards { get; } = [];
@@ -1042,6 +1043,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             ActiveCell = null;
             ActiveTier = null;
             SamplerMatrixCells.Clear();
+            CrossEvalMatrixCells.Clear();
             TierCards.Clear();
             SingleSid1vCards.Clear();
             SingleSidMultiVCards.Clear();
@@ -1063,7 +1065,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         var resolved = SidFontStack.ResolveCell(item.Entry, reg, dur, vel, art);
         _lastResolvedCell = resolved;
-        RebuildSamplerMatrix(item.Entry, IsPercussionEntry(item), resolved?.Cell is { } srcCell ? FormatCellKey(srcCell) : null);
+        string? activeSourceKey = resolved?.Cell is { } srcCell ? FormatCellKey(srcCell) : null;
+        bool isPerc = IsPercussionEntry(item);
+        RebuildSamplerMatrix(item.Entry, isPerc, activeSourceKey);
+        RebuildCrossEvalMatrix(item.Entry, isPerc, activeSourceKey);
         var cell = resolved?.Cell;
         ActiveCell = cell;
         if (cell is null)
@@ -1156,10 +1161,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void EnsureSamplerMatrixInitialized()
+    private void EnsureMatrixInitialized(ObservableCollection<SidFontMatrixCell> target)
     {
-        if (SamplerMatrixCells.Count == 9) return;
-        SamplerMatrixCells.Clear();
+        if (target.Count == 9) return;
+        target.Clear();
         // Outer 3x3: Hard (2) -> Mid (1) -> Soft (0) × Low (0) -> Mid (1) -> High (2)
         // Inner 3x2 per cell: [Short, Long, Sust] × [Retrig, Legato]
         int[] velOrder = [2, 1, 0];
@@ -1171,7 +1176,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 var quads = new List<SidFontQuadCell>(6);
                 foreach (var (di, ai) in quadOrder)
                     quads.Add(new SidFontQuadCell(ri, vi, di, ai));
-                SamplerMatrixCells.Add(new SidFontMatrixCell(ri, vi, quads));
+                target.Add(new SidFontMatrixCell(ri, vi, quads));
             }
         }
     }
@@ -1180,7 +1185,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     private void RebuildSamplerMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey = null)
     {
-        EnsureSamplerMatrixInitialized();
+        EnsureMatrixInitialized(SamplerMatrixCells);
         IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
         IBrush soloBrush = ResolveThemeBrush("SoloBrush", "#4DA3FF");
 
@@ -1272,6 +1277,62 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     {
                         q.Tooltip = $"{q.Tooltip}\n{Loc.Format("SidFontCrossEvalHover", activeSourceKey, activeCrossLoss)}";
                     }
+                }
+            }
+        }
+    }
+
+    private void RebuildCrossEvalMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey)
+    {
+        EnsureMatrixInitialized(CrossEvalMatrixCells);
+        Dictionary<string, float>? row = null;
+        if (!string.IsNullOrWhiteSpace(activeSourceKey) && entry.CrossEvalMatrix is not null)
+            entry.CrossEvalMatrix.TryGetValue(activeSourceKey, out row);
+
+        float? selfLoss = row is not null && !string.IsNullOrWhiteSpace(activeSourceKey) && row.TryGetValue(activeSourceKey, out float sl)
+            ? sl
+            : null;
+        IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
+
+        foreach (var outer in CrossEvalMatrixCells)
+        {
+            foreach (var q in outer.Quads)
+            {
+                string reg = RegisterOptions[q.RegisterIndex];
+                string vel = VelocityOptions[q.VelocityIndex];
+                string dur = DurationOptions[q.DurationIndex];
+                string art = ArticulationOptions[q.ArticulationIndex];
+                string targetKey = $"{reg}/{dur}/{vel}/{art}";
+                bool isSel = q.RegisterIndex == SelectedRegisterIndex
+                          && q.VelocityIndex == SelectedVelocityIndex
+                          && q.DurationIndex == SelectedDurationIndex
+                          && q.ArticulationIndex == SelectedArticulationIndex;
+                bool isSource = !string.IsNullOrWhiteSpace(activeSourceKey)
+                             && string.Equals(targetKey, activeSourceKey, StringComparison.OrdinalIgnoreCase);
+
+                q.IsSelected = isSel;
+                if (row is not null && row.TryGetValue(targetKey, out float loss))
+                {
+                    string deltaTxt = selfLoss.HasValue && !isSource
+                        ? $" · Δ {(loss - selfLoss.Value):+0.000;-0.000;0.000}"
+                        : "";
+                    q.IsExact = true;
+                    q.MainText = $"{loss:F2}";
+                    q.Tooltip = $"{targetKey}  ·  Cross-Eval {loss:F3}{deltaTxt}";
+                    q.AccentBrush = GetLossBrush(loss, isPerc);
+                    q.TextBrush = primaryText;
+                    q.BorderBrush = isSource ? SelectedBorder : MutedBorder;
+                    q.ContentOpacity = 1.0;
+                }
+                else
+                {
+                    q.IsExact = false;
+                    q.MainText = "·";
+                    q.Tooltip = $"{targetKey}  ·  {Loc.Instance["SidFontCrossEvalNoData"]}";
+                    q.AccentBrush = PrunedBrush;
+                    q.TextBrush = PrunedBrush;
+                    q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
+                    q.ContentOpacity = 0.35;
                 }
             }
         }
