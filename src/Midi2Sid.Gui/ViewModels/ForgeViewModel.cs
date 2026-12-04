@@ -233,6 +233,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _includeLegato;
     [ObservableProperty] private int _effortIndex = 2; // Thorough
     [ObservableProperty] private int _restarts = 12;
+    [ObservableProperty] private string _targetLossText = "0";
     [ObservableProperty] private bool _crossSid = true;
     [ObservableProperty] private bool _compact = true;
     [ObservableProperty] private int _workers = 2;
@@ -457,6 +458,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
             ? Math.Max(0f, ia) : 0f;
+        float targetLoss = float.TryParse(TargetLossText?.Replace(',', '.'),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tl)
+            ? Math.Max(0f, tl) : 0f;
 
         var effort = EffortIndex switch
         {
@@ -487,6 +491,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Compact = Compact,
             Improve = IsImproveMode,
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
+            TargetLoss = targetLoss,
             Resume = File.Exists(outPath) && !IsImproveMode,
             Workers = Math.Clamp(Workers, 1, 4),
             IntraThreads = 1,

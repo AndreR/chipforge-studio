@@ -133,7 +133,7 @@
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
             <TextBlock Classes="section" Text="QUALITÄT &amp; HARDWARE" />
 
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6">
               <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="Effort" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding EffortOptions}" SelectedIndex="{Binding EffortIndex}" IsEnabled="{Binding CanStart}" />
@@ -157,7 +157,13 @@
                 <TextBlock Classes="muted" FontSize="10" Text="Worker" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
+              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2"
+                          ToolTip.Tip="Optionale Zielschwelle für Early-Stop pro Zelle (0 = aus, alle Restarts laufen durch).">
+                <TextBlock Classes="muted" FontSize="10" Text="Ziel-Loss (0 = aus)" />
+                <TextBox Classes="dense mono" Text="{Binding TargetLossText}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+
+              <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
               </StackPanel>

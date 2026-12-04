@@ -39,6 +39,7 @@ public sealed record SidFontBuildOptions
     public bool Compact { get; init; } = true;
     public bool Improve { get; init; } = false;
     public float ImproveAbove { get; init; } = 0f;
+    public float TargetLoss { get; init; } = 0f;
     public bool Resume { get; init; } = false;
     public int Workers { get; init; } = 4;
     public int IntraThreads { get; init; } = 1;
@@ -492,6 +493,7 @@ public sealed class SidFontBuilderService
 
         bool improve = options.Improve || options.ImproveAbove > 0f;
         float improveAbove = Math.Max(0f, options.ImproveAbove);
+        float targetLoss = Math.Max(0f, options.TargetLoss);
         bool resume = options.Resume || improve;
 
         string sf2Path = options.Sf2Path;
@@ -1363,6 +1365,8 @@ public sealed class SidFontBuilderService
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
                         foreach (var sc in item.SeedCandidates)
                         {
+                            if (targetLoss > 0f && hasBest && bestLoss <= targetLoss)
+                                break;
                             var (candGenome, _, candLoss) = OptimizeInstrumentEx(
                                 refs, samples, sc.SeedGenome, sectionFilter,
                                 (uint)iters, item.BaseSeed, sampleRate, is6581,
@@ -1379,7 +1383,7 @@ public sealed class SidFontBuilderService
                         SidFontTier? warmFilteredTier = null;
                         NativeSidGenome warmFilteredGenome = default;
                         NativeFilterSpec warmFilteredFilter = default;
-                        if (warmSeed is { } ws)
+                        if (warmSeed is { } ws && !(targetLoss > 0f && hasBest && bestLoss <= targetLoss))
                         {
                             var (warmDryG, _, warmDryLoss) = OptimizeInstrumentEx(
                                 refs, samples, ws.Genome, sectionFilter,
@@ -1502,7 +1506,7 @@ public sealed class SidFontBuilderService
                             currentBest = Math.Min(currentBest, warmFilteredTier.Loss);
                         }
 
-                        if (options.Effort is not AutotuneEffort.Fast)
+                        if (options.Effort is not AutotuneEffort.Fast && !(targetLoss > 0f && currentBest <= targetLoss))
                         {
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, currentBest);
                             var varRes = RefineInstrumentVariantsEx(
@@ -2230,6 +2234,8 @@ public sealed class SidFontBuilderService
                                 }
 
                                 executedPasses++;
+                                if (targetLoss > 0f && float.IsFinite(currentBestDrumLoss) && currentBestDrumLoss <= targetLoss)
+                                    break;
                             }
 
                             if (executedPasses == 0)
