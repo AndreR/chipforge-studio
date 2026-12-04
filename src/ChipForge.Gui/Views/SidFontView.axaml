@@ -431,6 +431,11 @@
 
                     <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextPrimaryBrush}"
                                Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="{Binding SidFont.CrossEvalSummaryText}"
+                               IsVisible="{Binding SidFont.HasCrossEvalSummary}"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding SidFont.CrossEvalSummaryText}" />
                   </StackPanel>
                 </FlexPanel>
                 </Panel>

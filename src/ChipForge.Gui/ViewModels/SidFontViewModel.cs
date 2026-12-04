@@ -246,6 +246,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private SidFontTier? _activeTier;
     [ObservableProperty] private SidFontCell? _activeCell;
     [ObservableProperty] private string _activeCellSummary = "";
+    [ObservableProperty] private string _crossEvalSummaryText = "";
     [ObservableProperty] private string _lossBreakdownText = "";
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _isExpandedDiagnostics;
@@ -261,6 +262,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public bool IsShowcasePlaying => !string.IsNullOrEmpty(ShowcaseStatusText);
     partial void OnShowcaseStatusTextChanged(string value) => OnPropertyChanged(nameof(IsShowcasePlaying));
+    public bool HasCrossEvalSummary => !string.IsNullOrEmpty(CrossEvalSummaryText);
+    partial void OnCrossEvalSummaryTextChanged(string value) => OnPropertyChanged(nameof(HasCrossEvalSummary));
 
     public event Action? VisualsUpdated;
     public event Action? StackChanged;
@@ -1045,6 +1048,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             MultiSidStereoCards.Clear();
             LayerDetails.Clear();
             ActiveCellSummary = "";
+            CrossEvalSummaryText = "";
             LossBreakdownText = "";
             ReferenceVisual = null;
             LiveSidVisual = null;
@@ -1057,15 +1061,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
-        RebuildSamplerMatrix(item.Entry, IsPercussionEntry(item));
-
         var resolved = SidFontStack.ResolveCell(item.Entry, reg, dur, vel, art);
         _lastResolvedCell = resolved;
+        RebuildSamplerMatrix(item.Entry, IsPercussionEntry(item), resolved?.Cell is { } srcCell ? FormatCellKey(srcCell) : null);
         var cell = resolved?.Cell;
         ActiveCell = cell;
         if (cell is null)
         {
             ActiveCellSummary = Loc.Instance["SidFontNoCellAvailable"];
+            CrossEvalSummaryText = "";
             TierCards.Clear();
             SingleSid1vCards.Clear();
             SingleSidMultiVCards.Clear();
@@ -1126,6 +1130,30 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (updatedShort.Length > 0)
             meta.Add(updatedShort);
         ActiveCellSummary = string.Join("  ·  ", meta);
+
+        string cellKey = FormatCellKey(cell);
+        if (item.Entry.CrossEvalMatrix is { } cem
+            && cem.TryGetValue(cellKey, out var crossRow)
+            && crossRow.Count > 0)
+        {
+            float sum = 0f;
+            string bestKey = "";
+            float bestVal = float.MaxValue;
+            string worstKey = "";
+            float worstVal = float.MinValue;
+            foreach (var kv in crossRow)
+            {
+                sum += kv.Value;
+                if (kv.Value < bestVal) { bestVal = kv.Value; bestKey = kv.Key; }
+                if (kv.Value > worstVal) { worstVal = kv.Value; worstKey = kv.Key; }
+            }
+            float avg = sum / crossRow.Count;
+            CrossEvalSummaryText = Loc.Format("SidFontCrossEvalSummary", crossRow.Count, avg, bestVal, bestKey, worstVal, worstKey);
+        }
+        else
+        {
+            CrossEvalSummaryText = "";
+        }
     }
 
     private void EnsureSamplerMatrixInitialized()
@@ -1148,7 +1176,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void RebuildSamplerMatrix(SidFontEntry entry, bool isPerc)
+    private static string FormatCellKey(SidFontCell c) => $"{c.Register}/{c.Duration}/{c.VelocityBand}/{c.Articulation}";
+
+    private void RebuildSamplerMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey = null)
     {
         EnsureSamplerMatrixInitialized();
         IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
@@ -1203,16 +1233,45 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 else
                 {
                     var fb = resolved?.Cell;
+                    string quadKey = $"{reg}/{dur}/{vel}/{art}";
+                    string? fbKey = fb is not null ? FormatCellKey(fb) : null;
                     q.IsExact = false;
                     q.IsSelected = isSel;
-                    q.MainText = "·";
-                    q.Tooltip = fb is not null
-                        ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
-                        : $"{reg} / {dur} / {vel} / {art}  {Loc.Instance["SidFontNoCellTag"]}";
-                    q.AccentBrush = PrunedBrush;
-                    q.TextBrush = PrunedBrush;
+                    if (fbKey is not null
+                        && entry.CrossEvalMatrix is { } fbCem
+                        && fbCem.TryGetValue(fbKey, out var fbRow)
+                        && fbRow.TryGetValue(quadKey, out float fbCrossLoss))
+                    {
+                        IBrush fbBrush = GetLossBrush(fbCrossLoss, isPerc);
+                        q.MainText = $"· {fbCrossLoss:F2}";
+                        q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (Fallback → {fbKey} · Cross-Eval {fbCrossLoss:F3})";
+                        q.AccentBrush = fbBrush;
+                        q.TextBrush = fbBrush;
+                        q.ContentOpacity = 0.65;
+                    }
+                    else
+                    {
+                        q.MainText = "·";
+                        q.Tooltip = fb is not null
+                            ? $"{reg} / {dur} / {vel} / {art}  (Fallback → {fb.Register}/{fb.Duration}/{fb.VelocityBand}/{fb.Articulation})"
+                            : $"{reg} / {dur} / {vel} / {art}  {Loc.Instance["SidFontNoCellTag"]}";
+                        q.AccentBrush = PrunedBrush;
+                        q.TextBrush = PrunedBrush;
+                        q.ContentOpacity = 0.45;
+                    }
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
-                    q.ContentOpacity = 0.45;
+                }
+
+                if (!string.IsNullOrWhiteSpace(activeSourceKey))
+                {
+                    string targetKey = $"{reg}/{dur}/{vel}/{art}";
+                    if (!string.Equals(targetKey, activeSourceKey, StringComparison.OrdinalIgnoreCase)
+                        && entry.CrossEvalMatrix is { } activeCem
+                        && activeCem.TryGetValue(activeSourceKey, out var activeRow)
+                        && activeRow.TryGetValue(targetKey, out float activeCrossLoss))
+                    {
+                        q.Tooltip = $"{q.Tooltip}\n{Loc.Format("SidFontCrossEvalHover", activeSourceKey, activeCrossLoss)}";
+                    }
                 }
             }
         }
