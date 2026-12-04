@@ -63,8 +63,11 @@ public partial class ForgeWindow : Window
     private void OnTilesUpdated() =>
         ClusterMap.RefreshVisual();
 
-    private void OnTelemetrySampled(HardwareTelemetrySample s) =>
+    private void OnTelemetrySampled(HardwareTelemetrySample s)
+    {
         TelemetryChart.PushSample(s.CpuPercent, s.HasGpu, s.GpuPercent, s.GpuTempC, s.GpuPowerWatts);
+        _vm?.OnTelemetrySampled(s);
+    }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
     {

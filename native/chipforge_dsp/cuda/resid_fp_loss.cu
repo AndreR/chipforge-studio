@@ -1092,7 +1092,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
 
         // Interior spectral jump, ERB bursts, upward mid/high ERB jump, DC thump
         const int spec_f0 = (gate_f > 0) ? 1 : 0;
-        float max_spec_jump = 0.0f, max_hf_erb_burst = 0.0f, max_full_erb_burst = 0.0f;
+        float max_spec_jump = 0.0f, max_hf_erb_burst = 0.0f, max_full_erb_burst = 0.0f, max_erb_notch = 0.0f;
         float max_up_erb_jump = 0.0f, max_dc_thump = 0.0f;
         if (spec_f1 > spec_f0 + 1) {
             for (int f = spec_f0 + 1; f < spec_f1; ++f) {
@@ -1145,16 +1145,23 @@ extern "C" __global__ void resid_fp_extract_features_batch(
                     if (dc_j1 > max_dc_thump) max_dc_thump = dc_j1;
 
                     if (f + 1 < spec_f1 && s_norm_rms[f + 1] >= 0.05f) {
-                        float hf_sp = 0.0f, full_sp = 0.0f;
+                        float hf_sp = 0.0f, full_sp = 0.0f, notch_sum = 0.0f;
                         for (int b = 0; b < 24; ++b) {
-                            const float nb = 0.5f * (g_norm_erb[(f - 1) * 24 + b] + g_norm_erb[(f + 1) * 24 + b]);
-                            const float diff = g_norm_erb[f * 24 + b] - nb;
+                            const float prev_b = g_norm_erb[(f - 1) * 24 + b];
+                            const float next_b = g_norm_erb[(f + 1) * 24 + b];
+                            const float cur_b = g_norm_erb[f * 24 + b];
+                            const float nb = 0.5f * (prev_b + next_b);
+                            const float diff = cur_b - nb;
                             full_sp += fabsf(diff) * m->erb_error_weights[b];
                             if (b >= 12 && diff > 0.0f) hf_sp += diff;
+                            const float bridge = fminf(prev_b, next_b);
+                            if (bridge > cur_b) notch_sum += (bridge - cur_b);
                         }
                         const float avg_hf = hf_sp / 12.0f;
+                        const float avg_notch = notch_sum / 24.0f;
                         if (avg_hf > max_hf_erb_burst) max_hf_erb_burst = avg_hf;
                         if (full_sp > max_full_erb_burst) max_full_erb_burst = full_sp;
+                        if (avg_notch > max_erb_notch) max_erb_notch = avg_notch;
                         const float dc_s2 = fmaxf(s_dc_ratio[f] - 0.5f * (s_dc_ratio[f - 1] + s_dc_ratio[f + 1]), 0.0f);
                         if (dc_s2 > max_dc_thump) max_dc_thump = dc_s2;
                     }
@@ -1262,6 +1269,7 @@ extern "C" __global__ void resid_fp_extract_features_batch(
         dst->max_interior_full_erb_burst = max_full_erb_burst;
         dst->max_interior_up_erb_jump = max_up_erb_jump;
         dst->max_interior_dc_thump = max_dc_thump;
+        dst->max_interior_erb_notch = max_erb_notch;
         dst->sub_rumble = sub_rumble;
         dst->interharm_ratio = interharm_ratio;
         const float ef = (s_i[11] > 0) ? (s_f[10] / (float)s_i[11]) : 0.0f;

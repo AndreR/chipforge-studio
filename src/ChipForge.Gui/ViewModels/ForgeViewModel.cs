@@ -195,7 +195,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string[] ChipOptions { get; } = ["8580", "6581"];
     public string[] MultispeedOptions { get; } = ["1×", "2×", "3×", "4×"];
     public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
-    public int[] WorkerChoices { get; } = [1, 2, 3, 4];
+    public string[] WorkerChoices { get; } = ["1", "2", "3", "4", "Auto"];
     public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
     public ForgeMaxRestartChoice[] MaxRestartChoices { get; } =
     [
@@ -262,7 +262,68 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _crossSid = true;
     [ObservableProperty] private bool _sameChipMultiVoice;
     [ObservableProperty] private bool _compact = true;
+    [ObservableProperty] private string _selectedWorkerChoice = "2";
     [ObservableProperty] private int _workers = 2;
+
+    public bool IsAutoWorkers => string.Equals(SelectedWorkerChoice, "Auto", StringComparison.OrdinalIgnoreCase);
+
+    partial void OnSelectedWorkerChoiceChanged(string value)
+    {
+        if (string.Equals(value, "Auto", StringComparison.OrdinalIgnoreCase))
+            Workers = Math.Clamp(4, 1, Math.Clamp(Environment.ProcessorCount, 4, 24));
+        else if (int.TryParse(value, out int n))
+            Workers = Math.Clamp(n, 1, 24);
+    }
+
+    private readonly Queue<(float Cpu, float Gpu, bool HasGpu)> _telemetryWindow = new(12);
+    private DateTime _lastAutoScaleUtc = DateTime.MinValue;
+
+    public void OnTelemetrySampled(HardwareTelemetrySample s)
+    {
+        if (!IsRunning || !IsAutoWorkers || _builder is not { } b)
+        {
+            if (_telemetryWindow.Count > 0)
+                _telemetryWindow.Clear();
+            return;
+        }
+
+        if (_telemetryWindow.Count >= 10)
+            _telemetryWindow.Dequeue();
+        _telemetryWindow.Enqueue(((float)s.CpuPercent, (float)s.GpuPercent, s.HasGpu));
+
+        if (_telemetryWindow.Count < 6 || (DateTime.UtcNow - _lastAutoScaleUtc).TotalSeconds < 12.0)
+            return;
+
+        float avgCpu = 0f;
+        float avgGpu = 0f;
+        int gpuCount = 0;
+        foreach (var item in _telemetryWindow)
+        {
+            avgCpu += item.Cpu;
+            if (item.HasGpu)
+            {
+                avgGpu += item.Gpu;
+                gpuCount++;
+            }
+        }
+        avgCpu /= _telemetryWindow.Count;
+        if (gpuCount > 0)
+            avgGpu /= gpuCount;
+
+        int maxDyn = Math.Clamp(Environment.ProcessorCount, 4, 24);
+        if (avgCpu < 72f && (gpuCount == 0 || avgGpu < 78f) && Workers < maxDyn)
+        {
+            Workers++;
+            b.SetTargetWorkerLimit(Workers);
+            _lastAutoScaleUtc = DateTime.UtcNow;
+        }
+        else if ((avgCpu > 90f || (gpuCount > 0 && (avgGpu > 92f || s.GpuTempC > 84f))) && Workers > 1)
+        {
+            Workers--;
+            b.SetTargetWorkerLimit(Workers);
+            _lastAutoScaleUtc = DateTime.UtcNow;
+        }
+    }
     [ObservableProperty] private bool _autoPauseOnPlayback = true;
 
     // ── Live Status ──
@@ -388,10 +449,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void SyncWorkerRows(int count)
     {
-        int target = Math.Clamp(count, 1, 4);
+        int target = Math.Clamp(count, 1, 64);
         while (ActiveWorkers.Count < target)
             ActiveWorkers.Add(new ForgeWorkerVm(ActiveWorkers.Count));
-        while (ActiveWorkers.Count > target)
+        while (ActiveWorkers.Count > target && !ActiveWorkers[^1].IsActive)
             ActiveWorkers.RemoveAt(ActiveWorkers.Count - 1);
     }
 
@@ -759,7 +820,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
             TargetLoss = targetLoss,
             Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode,
-            Workers = Math.Clamp(Workers, 1, 4),
+            Workers = Math.Clamp(Workers, 1, 24),
+            DynamicWorkers = IsAutoWorkers,
+            MaxDynamicWorkers = Math.Clamp(Environment.ProcessorCount, 4, 24),
             IntraThreads = 1,
             IncludeVisuals = true,
         };

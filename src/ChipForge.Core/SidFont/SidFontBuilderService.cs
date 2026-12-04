@@ -49,6 +49,8 @@ public sealed record SidFontBuildOptions
     public float TargetLoss { get; init; } = 0f;
     public bool Resume { get; init; } = false;
     public int Workers { get; init; } = 4;
+    public bool DynamicWorkers { get; init; } = false;
+    public int MaxDynamicWorkers { get; init; } = Math.Clamp(Environment.ProcessorCount, 4, 32);
     public int IntraThreads { get; init; } = 1;
     public string? IntraThreadsMode { get; init; }
     public string SeedMode { get; init; } = "best";
@@ -114,7 +116,33 @@ public sealed class SidFontBuilderService : IDisposable
     };
 
     private readonly ManualResetEventSlim _pauseGate = new(initialState: true);
+    private readonly object _dynamicWorkerLock = new();
+    private int _targetWorkerLimit = 4;
     private volatile bool _isPaused;
+
+    public int TargetWorkerLimit => Volatile.Read(ref _targetWorkerLimit);
+
+    public void SetTargetWorkerLimit(int limit)
+    {
+        int clamped = Math.Clamp(limit, 1, 64);
+        lock (_dynamicWorkerLock)
+        {
+            _targetWorkerLimit = clamped;
+            Monitor.PulseAll(_dynamicWorkerLock);
+        }
+    }
+
+    private void WaitForDynamicWorkerGate(int workerId, CancellationToken ct)
+    {
+        if (workerId < Volatile.Read(ref _targetWorkerLimit))
+            return;
+
+        lock (_dynamicWorkerLock)
+        {
+            while (workerId >= _targetWorkerLimit && !ct.IsCancellationRequested)
+                Monitor.Wait(_dynamicWorkerLock, 250);
+        }
+    }
 
     public void Dispose() => _pauseGate.Dispose();
 
@@ -471,7 +499,11 @@ public sealed class SidFontBuilderService : IDisposable
         string effortLabel = options.Effort.ToString().ToLowerInvariant();
         uint sampleRate = options.SampleRateOverride is { } srOv ? Math.Max(8000u, srOv) : preset.SampleRateHint;
         int iters = options.IterationsOverride is { } itOv ? Math.Max(1, itOv) : (int)preset.Iterations;
-        int workers = Math.Max(1, options.Workers);
+        int initialWorkers = Math.Clamp(options.Workers, 1, 64);
+        int workers = options.DynamicWorkers
+            ? Math.Clamp(options.MaxDynamicWorkers, initialWorkers, 64)
+            : initialWorkers;
+        SetTargetWorkerLimit(initialWorkers);
         int restarts = Math.Max(1, options.Restarts);
         int maxRestarts = Math.Max(0, options.MaxRestarts);
 
@@ -2328,25 +2360,39 @@ public sealed class SidFontBuilderService : IDisposable
             // 2. Percussion optimization
             if (stoppedByTimeLimit == 0 && drumWork.Count > 0)
             {
-                Parallel.ForEach(
-                    drumWork,
-                    parallelOpts,
-                    item =>
+                var drumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
+                int drumWorkerCount = Math.Min(workers, drumWork.Count);
+                var drumTasks = new Task[drumWorkerCount];
+                for (int dw = 0; dw < drumWorkerCount; dw++)
+                {
+                    int workerId = dw;
+                    drumTasks[dw] = Task.Run(() =>
                     {
-                        if (ct.IsCancellationRequested) return;
-                        try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
-                        if (ct.IsCancellationRequested) return;
-
-                        if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
+                        while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
                         {
-                            Interlocked.Exchange(ref stoppedByTimeLimit, 1);
-                            return;
-                        }
+                            if (options.DynamicWorkers)
+                                WaitForDynamicWorkerGate(workerId, ct);
+                            if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                                return;
 
-                        int workerId = RentWorkerSlot();
-                        string label = $"PERC{item.Note:D2}";
-                        try
-                        {
+                            try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
+                            if (ct.IsCancellationRequested) return;
+
+                            if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
+                            {
+                                Interlocked.Exchange(ref stoppedByTimeLimit, 1);
+                                return;
+                            }
+
+                            if (!drumQueue.TryDequeue(out var item))
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+
+                            string label = $"PERC{item.Note:D2}";
+                            try
+                            {
                             int prevRestarts = item.ExistingCell?.TotalRestarts ?? 0;
                             int drumPasses = ComputeDrumPassBudget(options.Restarts, maxRestarts, prevRestarts);
                             if (drumPasses <= 0)
@@ -2779,12 +2825,14 @@ public sealed class SidFontBuilderService : IDisposable
                                 SidFontClusterState.Failed, null, ex.Message, false, item.ExistingCell?.TotalRestarts ?? 0);
                             throw;
                         }
-                        finally
-                        {
-                            NativeDsp.chipforge_set_worker_slot(-1);
-                            ReturnWorkerSlot(workerId);
+                            finally
+                            {
+                                NativeDsp.chipforge_set_worker_slot(-1);
+                            }
                         }
-                    });
+                    }, ct);
+                }
+                Task.WaitAll(drumTasks, ct);
             }
         }
         catch (OperationCanceledException)
@@ -3403,7 +3451,11 @@ public sealed class SidFontBuilderService : IDisposable
         uint sampleRate = options.SampleRateOverride is { } srOv
             ? Math.Max(8000u, srOv)
             : (existing.Manifest.Engine?.SampleRate is > 0 ? existing.Manifest.Engine.SampleRate : SearchOptionsPresets.Get(options.Effort).SampleRateHint);
-        int workers = Math.Max(1, options.Workers);
+        int initialWorkers = Math.Clamp(options.Workers, 1, 64);
+        int workers = options.DynamicWorkers
+            ? Math.Clamp(options.MaxDynamicWorkers, initialWorkers, 64)
+            : initialWorkers;
+        SetTargetWorkerLimit(initialWorkers);
         uint dspVersion = NativeDsp.chipforge_dsp_version();
         string oldLossVer = existing.Manifest.Engine?.LossVersion ?? "unknown";
         SidFontCoverageInfo oldCov = existing.Manifest.Coverage ?? SidFontArchive.ComputeCoverage(existing.Bank.Entries);

@@ -7,8 +7,8 @@
         x:DataType="vm:ForgeViewModel"
         Title="{l:T ForgeWindowTitle}"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
-        Width="1020" Height="700"
-        MinWidth="780" MinHeight="540"
+        Width="1020" Height="760"
+        MinWidth="780" MinHeight="560"
         WindowStartupLocation="CenterOwner"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="38"
@@ -207,7 +207,7 @@
 
               <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeWorkersLbl}" />
-                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding Workers}" IsEnabled="{Binding CanStart}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding SelectedWorkerChoice}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
                           ToolTip.Tip="{l:T ForgeTargetLossTip}">
@@ -278,23 +278,25 @@
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
                 </StackPanel>
               </DockPanel>
-              <ItemsControl ItemsSource="{Binding ActiveWorkers}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ForgeWorkerVm">
-                    <Grid ColumnDefinitions="30,*,164,132,38,112" ColumnSpacing="8" Margin="0,2" Opacity="{Binding RowOpacity}">
-                      <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
-                        <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding WorkerTag}" HorizontalAlignment="Center" />
-                      </Border>
-                      <c:MarqueeTextControl Grid.Column="1" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="4" Classes="mono muted" FontSize="9.5" Text="{Binding ElapsedText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="5" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}"
-                                 ToolTip.Tip="{Binding LossTooltip}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
+              <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding ActiveWorkers}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ForgeWorkerVm">
+                      <Grid ColumnDefinitions="30,*,164,132,38,112" ColumnSpacing="8" Margin="0,2" Opacity="{Binding RowOpacity}">
+                        <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1">
+                          <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Text="{Binding WorkerTag}" HorizontalAlignment="Center" />
+                        </Border>
+                        <c:MarqueeTextControl Grid.Column="1" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding CellLabel}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="4" Classes="mono muted" FontSize="9.5" Text="{Binding ElapsedText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="5" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}"
+                                   ToolTip.Tip="{Binding LossTooltip}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
             </StackPanel>
           </Border>
 
