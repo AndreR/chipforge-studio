@@ -162,6 +162,7 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
     [ObservableProperty] private IBrush _textBrush = Brushes.Gray;
     [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
+    [ObservableProperty] private IBrush? _heatmapBackground;
     [ObservableProperty] private double _contentOpacity = 0.45;
 }
 
@@ -198,6 +199,36 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private static IBrush GetLossBrush(float loss, bool isPerc) => isPerc
         ? (loss <= 1.00f ? LossVeryClose : loss <= 1.50f ? LossGood : loss <= 2.20f ? LossAmber : LossRed)
         : (loss <= 0.15f ? LossVeryClose : loss <= 0.28f ? LossGood : loss <= 0.48f ? LossAmber : LossRed);
+
+    private static Color InterpolateHeatmapColor(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        // 4-stop perceptual gradient: Emerald -> Yellow -> Orange -> Coral Red
+        (byte R, byte G, byte B) c0, c1;
+        float localT;
+        if (t < 0.35f)
+        {
+            c0 = (16, 185, 129);  // #10B981
+            c1 = (234, 179, 8);   // #EAB308
+            localT = t / 0.35f;
+        }
+        else if (t < 0.70f)
+        {
+            c0 = (234, 179, 8);   // #EAB308
+            c1 = (249, 115, 22);  // #F97316
+            localT = (t - 0.35f) / 0.35f;
+        }
+        else
+        {
+            c0 = (249, 115, 22);  // #F97316
+            c1 = (239, 68, 68);   // #EF4444
+            localT = (t - 0.70f) / 0.30f;
+        }
+        byte r = (byte)Math.Round(c0.R + (c1.R - c0.R) * localT);
+        byte g = (byte)Math.Round(c0.G + (c1.G - c0.G) * localT);
+        byte b = (byte)Math.Round(c0.B + (c1.B - c0.B) * localT);
+        return Color.FromRgb(r, g, b);
+    }
 
     private static readonly (string Kind, string Name, int Voices, int Chips, bool Filter, int MaxWt, string Spec)[] AllTierSpecs =
     [
@@ -1299,6 +1330,18 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float? selfLoss = row is not null && !string.IsNullOrWhiteSpace(activeSourceKey) && row.TryGetValue(activeSourceKey, out float sl)
             ? sl
             : null;
+        float minLoss = float.MaxValue;
+        float maxLoss = float.MinValue;
+        if (row is not null)
+        {
+            foreach (var v in row.Values)
+            {
+                if (v < minLoss) minLoss = v;
+                if (v > maxLoss) maxLoss = v;
+            }
+        }
+        float span = maxLoss > minLoss ? Math.Max(0.25f, maxLoss - minLoss) : 0.25f;
+        byte tintAlpha = IsLightTheme ? (byte)0x42 : (byte)0x4A;
         IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
 
         foreach (var outer in CrossEvalMatrixCells)
@@ -1323,10 +1366,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     string deltaTxt = selfLoss.HasValue && !isSource
                         ? $" · Δ {(loss - selfLoss.Value):+0.000;-0.000;0.000}"
                         : "";
+                    float norm = Math.Clamp((loss - minLoss) / span, 0f, 1f);
+                    Color baseColor = InterpolateHeatmapColor(norm);
                     q.IsExact = true;
                     q.MainText = $"{loss:F2}";
                     q.Tooltip = $"{targetKey}  ·  Cross-Eval {loss:F3}{deltaTxt}";
-                    q.AccentBrush = GetLossBrush(loss, isPerc);
+                    q.AccentBrush = new SolidColorBrush(baseColor);
+                    q.HeatmapBackground = new SolidColorBrush(Color.FromArgb(tintAlpha, baseColor.R, baseColor.G, baseColor.B));
                     q.TextBrush = primaryText;
                     q.BorderBrush = (isSel || isSource) ? SelectedBorder : MutedBorder;
                     q.ContentOpacity = 1.0;
@@ -1337,6 +1383,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     q.MainText = "·";
                     q.Tooltip = $"{targetKey}  ·  {Loc.Instance["SidFontCrossEvalNoData"]}";
                     q.AccentBrush = PrunedBrush;
+                    q.HeatmapBackground = Brushes.Transparent;
                     q.TextBrush = PrunedBrush;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
                     q.ContentOpacity = 0.35;

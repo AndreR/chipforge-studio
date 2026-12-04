@@ -532,15 +532,18 @@
                                               Classes.selected="{Binding IsSelected}"
                                               Classes.fallback="{Binding !IsExact}"
                                               BorderBrush="{Binding BorderBrush}" BorderThickness="1.2"
-                                              MinHeight="22" Padding="4,2"
+                                              MinHeight="22" Padding="0"
+                                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                                               Margin="1" Tag="{Binding}"
                                               ToolTip.Tip="{Binding Tooltip}"
                                               Click="OnMatrixQuadClick"
                                               DoubleTapped="OnMatrixQuadDoubleTapped">
-                                        <StackPanel Orientation="Horizontal" Spacing="3" Opacity="{Binding ContentOpacity}">
-                                          <Ellipse Width="5" Height="5" Fill="{Binding AccentBrush}" IsVisible="{Binding IsExact}" VerticalAlignment="Center" />
-                                          <TextBlock Classes="mono" FontSize="9" FontWeight="SemiBold" Foreground="{Binding TextBrush}" Text="{Binding MainText}" VerticalAlignment="Center" />
-                                        </StackPanel>
+                                        <Border Background="{Binding HeatmapBackground}" CornerRadius="2" Padding="4,2">
+                                          <StackPanel Orientation="Horizontal" Spacing="3" Opacity="{Binding ContentOpacity}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Ellipse Width="5" Height="5" Fill="{Binding AccentBrush}" IsVisible="{Binding IsExact}" VerticalAlignment="Center" />
+                                            <TextBlock Classes="mono" FontSize="9" FontWeight="SemiBold" Foreground="{Binding TextBrush}" Text="{Binding MainText}" VerticalAlignment="Center" />
+                                          </StackPanel>
+                                        </Border>
                                       </Button>
                                     </DataTemplate>
                                   </ItemsControl.ItemTemplate>
