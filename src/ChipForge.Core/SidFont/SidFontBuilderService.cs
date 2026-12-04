@@ -3741,9 +3741,9 @@ public sealed class SidFontBuilderService : IDisposable
             }
         }
 
-        if (working.Cells.Count >= 1)
+        if (working.Cells.Count >= 1 && (forceReevalAliases || working.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null))))
         {
-            var matrixUpdated = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache);
+            var matrixUpdated = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, forceRecompute: forceReevalAliases);
             if (matrixUpdated is not null)
             {
                 working = matrixUpdated;
@@ -3767,7 +3767,8 @@ public sealed class SidFontBuilderService : IDisposable
         uint sampleRate,
         bool is6581,
         int multispeed,
-        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null)
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null,
+        bool forceRecompute = false)
     {
         if (entry.Cells.Count == 0)
             return null;
@@ -3846,6 +3847,16 @@ public sealed class SidFontBuilderService : IDisposable
                     updatedTiers.Add(tier);
                     continue;
                 }
+                if (!forceRecompute && tier.CrossEvalMatrix is { Count: >= 27 } existingRow)
+                {
+                    updatedTiers.Add(tier);
+                    if (tier.Loss < bestTierLoss)
+                    {
+                        bestTierLoss = tier.Loss;
+                        bestRow = existingRow;
+                    }
+                    continue;
+                }
 
                 var tierRow = new Dictionary<string, float>(54, StringComparer.OrdinalIgnoreCase);
                 int vMode = ResolveTierVoicesMode(tier.Kind);
@@ -3890,7 +3901,7 @@ public sealed class SidFontBuilderService : IDisposable
         return entry with
         {
             Cells = updatedCells,
-            CrossEvalMatrix = entryMatrix,
+            CrossEvalMatrix = null,
         };
     }
 
