@@ -4296,7 +4296,7 @@ fn screen_filter_grid_for_bases(
             };
             let ff_long = build_ff(nf_long);
             let n_out_l = dry_long.len() / os;
-            if let Ok(mut wavs_l) = cuda.apply_filter_grid_batch_ex(
+            if let Ok(wavs_l) = cuda.apply_filter_grid_batch_ex(
                 &dry_long,
                 nf_long,
                 renderer.samples_per_frame,
@@ -4327,35 +4327,33 @@ fn screen_filter_grid_for_bases(
                     )
                     .ok()
                 };
-                if let Some(mut wavs_s) = wavs_s_opt {
-                    let score_idx = |idx: usize| -> f32 {
-                        let mut wl = wavs_l[idx].clone();
-                        if wl.len() > n_target { wl.truncate(n_target); } else if wl.len() < n_target { wl.resize(n_target, 0.0); }
-                        let fl_long = compute_drum_patch_loss(
+                if let Some(wavs_s) = wavs_s_opt {
+                    let score_one = |mut w: Vec<f32>| -> f32 {
+                        if w.len() > n_target { w.truncate(n_target); } else if w.len() < n_target { w.resize(n_target, 0.0); }
+                        compute_drum_patch_loss(
                             ref_feat,
-                            &compute_drum_audio_features(&wl, renderer.sr),
+                            &compute_drum_audio_features(&w, renderer.sr),
                             Some(bg),
-                        );
-                        if same_gate {
-                            return fl_long;
+                        )
+                    };
+                    let scored: Vec<f32> = if same_gate {
+                        if use_par {
+                            wavs_l.into_par_iter().map(score_one).collect()
+                        } else {
+                            wavs_l.into_iter().map(score_one).collect()
                         }
-                        let mut ws = wavs_s[idx].clone();
-                        if ws.len() > n_target { ws.truncate(n_target); } else if ws.len() < n_target { ws.resize(n_target, 0.0); }
-                        let fl_short = compute_drum_patch_loss(
-                            ref_feat,
-                            &compute_drum_audio_features(&ws, renderer.sr),
-                            Some(bg),
-                        );
-                        DRUM_GATE_LONG_W * fl_long + DRUM_GATE_SHORT_W * fl_short
-                    };
-                    let scored: Vec<f32> = if use_par {
-                        (0..filter_grid.len()).into_par_iter().map(score_idx).collect()
                     } else {
-                        (0..filter_grid.len()).map(score_idx).collect()
+                        let score_pair = |(wl, ws): (Vec<f32>, Vec<f32>)| -> f32 {
+                            let fl_long = score_one(wl);
+                            let fl_short = score_one(ws);
+                            DRUM_GATE_LONG_W * fl_long + DRUM_GATE_SHORT_W * fl_short
+                        };
+                        if use_par {
+                            wavs_l.into_par_iter().zip(wavs_s.into_par_iter()).map(score_pair).collect()
+                        } else {
+                            wavs_l.into_iter().zip(wavs_s.into_iter()).map(score_pair).collect()
+                        }
                     };
-                    // Ensure slices are not mutated unnecessarily
-                    wavs_l.clear();
-                    wavs_s.clear();
                     cuda_losses = Some(scored);
                 }
             }

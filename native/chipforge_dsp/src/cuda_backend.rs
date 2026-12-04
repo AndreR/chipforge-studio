@@ -4431,6 +4431,63 @@ mod tests {
             }
         }
 
+        // Regression test for early_pitch_dev_st frames 7..9 GPU/CPU parity
+        {
+            let pitch_gate = 0.50f64;
+            let mut g_ep = SidGenome::default();
+            g_ep.ad = 0x08;
+            g_ep.sr = 0xAA;
+            g_ep.firstwave = 0xFF;
+            g_ep.wt_len = 11;
+            g_ep.wt_loop = 10;
+            for t in 0..11 {
+                g_ep.wt_wave[t] = 0x21;
+                g_ep.wt_note[t] = if (7..10).contains(&t) { 5 } else { 0 };
+            }
+            let vf_ep = cpu_8580.build_voice_frames(&g_ep, 64, pitch_gate, 1.0, 1, false, None, 0.0);
+            let nf_ep = vf_ep.n_frames;
+            let job_ep = GpuNoteJob {
+                frame_ctrl: vf_ep.frame_ctrl.clone(),
+                frame_freq: vf_ep.frame_freq.clone(),
+                frame_pw: vf_ep.frame_pw.clone(),
+                frame_ad: vf_ep.frame_ad.clone(),
+                frame_sr: vf_ep.frame_sr.clone(),
+                frame_cut: vec![0xFF; nf_ep],
+                frame_res: vec![0; nf_ep],
+                frame_fmode: vec![0x90; nf_ep],
+                voice_is_filtered: false,
+                trim_test_f0: false,
+                ring_mod_ratio: g_ep.ring_mod_ratio,
+            };
+            let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, 64, pitch_gate, 1.0, 1, None, false, true);
+            let cf_ep = compute_audio_features(&cw_ep, sr, 64, Some(pitch_gate), ep_ep);
+            let gf_ep = eng
+                .render_fused_features_batch_ex(
+                    &[job_ep],
+                    &[64],
+                    &[Some(pitch_gate)],
+                    nf_ep,
+                    spf,
+                    nf_ep * spf,
+                    sr,
+                    false,
+                    true,
+                    true,
+                )
+                .expect("Early pitch deviation GPU features failed");
+            assert!(
+                cf_ep.early_pitch_dev_st >= 3.0,
+                "Expected early_pitch_dev_st >= 3.0 on frames 7..9 pitch glitch, got {}",
+                cf_ep.early_pitch_dev_st
+            );
+            assert!(
+                (cf_ep.early_pitch_dev_st - gf_ep[0].early_pitch_dev_st).abs() <= 0.05,
+                "early_pitch_dev_st frames 7..9 parity mismatch: cpu={:.4}, gpu={:.4}",
+                cf_ep.early_pitch_dev_st,
+                gf_ep[0].early_pitch_dev_st
+            );
+        }
+
         // Also verify 6581 & filter-grid 32-spec correlation + loss parity
         let (dry_w, nf_d, _, ep_d) = cpu_8580.synthesize_prefilter_dry_ex(&genomes[2], 64, gate_sec, 1.0, 1, false, true);
         let specs: Vec<FilterSpec> = (0..32)
