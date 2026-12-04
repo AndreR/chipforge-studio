@@ -13,10 +13,119 @@
 use crate::audio_player::SidPreviewNote;
 use crate::resid_fp::{EnvState, SidFpSingleVoice};
 use crate::sid_model::{
-    genome_uses_pulse, gt2_note_to_freq_word, FastGt2SidRenderer, FilterSpec, SidGenome, PAL_FPS,
+    genome_uses_pulse, gt2_note_to_freq_word, FilterSpec, SidGenome, PAL_FPS,
 };
+#[cfg(test)]
+use crate::sid_model::FastGt2SidRenderer;
 
 const MAX_VOICES: usize = 6;
+const MAX_MOD_TBL_LEN: usize = 8;
+
+fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &mut [u8; MAX_MOD_TBL_LEN]) -> usize {
+    let mut len = 0usize;
+    let pw_init = genome.pt_init & 0x0FFF;
+    pt_l[len] = 0x80 | (((pw_init >> 8) & 0x0F) as u8);
+    pt_r[len] = (pw_init & 0xFF) as u8;
+    len += 1;
+
+    let mut loop_target: u8 = 2;
+    if genome.pt_att_ticks > 0 && genome.pt_att_delta != 0 {
+        pt_l[len] = genome.pt_att_ticks.clamp(1, 127);
+        pt_r[len] = (genome.pt_att_delta as i32 & 0xFF) as u8;
+        len += 1;
+        loop_target = 3;
+    }
+
+    let lfo_s = genome.pt_lfo_speed.min(127);
+    let lfo_t = genome.pt_lfo_ticks.min(127);
+    if lfo_s > 0 && lfo_t >= 2 {
+        pt_l[len] = lfo_t;
+        pt_r[len] = lfo_s;
+        len += 1;
+        pt_l[len] = lfo_t;
+        pt_r[len] = ((256 - lfo_s as i32) & 0xFF) as u8;
+        len += 1;
+        pt_l[len] = 0xFF;
+        pt_r[len] = loop_target;
+        len += 1;
+    } else {
+        pt_l[len] = 0xFF;
+        pt_r[len] = 0x00;
+        len += 1;
+    }
+    len
+}
+
+fn build_ftbl_into(
+    fs: &FilterSpec,
+    is_6581: bool,
+    ft_l: &mut [u8; MAX_MOD_TBL_LEN],
+    ft_r: &mut [u8; MAX_MOD_TBL_LEN],
+) -> usize {
+    if fs.filt_enabled == 0 {
+        return 0;
+    }
+    let mut f_mode = fs.filt_mode & 0xF0;
+    if (f_mode & 0x70) == 0 {
+        f_mode = 0x90;
+    } else {
+        f_mode |= 0x80;
+    }
+    let f_res = fs.filt_res.min(15);
+    let mut f_mask = fs.filt_voice_mask & 0x07;
+    if f_mask == 0 {
+        f_mask = 0x03;
+    }
+    let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+    let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
+
+    if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
+        ft_l[0] = 0x80 | (f_mode & 0x70);
+        ft_r[0] = ((f_res & 0x0F) << 4) | (f_mask & 0x07);
+        ft_l[1] = 0x00;
+        ft_r[1] = fs.filt_env_start;
+        ft_l[2] = fs.filt_env_ticks.clamp(1, 127) & 0x7F;
+        ft_r[2] = fs.filt_env_step as u8;
+        ft_l[3] = 0x00;
+        ft_r[3] = f_cut;
+        ft_l[4] = 0xFF;
+        ft_r[4] = 0x00;
+        return 5;
+    }
+
+    let mut len = 0usize;
+    ft_l[len] = f_mode;
+    ft_r[len] = (f_res << 4) | f_mask;
+    len += 1;
+    ft_l[len] = 0x00;
+    ft_r[len] = f_cut;
+    len += 1;
+
+    if fs.filt_env_ticks > 0 && fs.filt_env_delta != 0 {
+        ft_l[len] = fs.filt_env_ticks.clamp(1, 127);
+        ft_r[len] = fs.filt_env_delta as u8;
+        len += 1;
+    }
+    if fs.filt_lfo_ticks > 0 && fs.filt_lfo_speed > 0 {
+        let loop_target = (len + 1) as u8;
+        let t_clamped = fs.filt_lfo_ticks.clamp(4, 127);
+        let s_clamped = fs.filt_lfo_speed.clamp(1, 8);
+        ft_l[len] = t_clamped;
+        ft_r[len] = s_clamped;
+        len += 1;
+        ft_l[len] = t_clamped;
+        ft_r[len] = ((256 - s_clamped as i32) & 0xFF) as u8;
+        len += 1;
+        ft_l[len] = 0xFF;
+        ft_r[len] = loop_target;
+        len += 1;
+    } else {
+        ft_l[len] = 0xFF;
+        ft_r[len] = 0x00;
+        len += 1;
+    }
+    len
+}
 
 struct LiveVoice {
     active: bool,
@@ -51,14 +160,16 @@ struct LiveVoice {
     wt_len: usize,
     wt_loop: Option<usize>,
 
-    pt_l: Vec<u8>,
-    pt_r: Vec<u8>,
+    pt_l: [u8; MAX_MOD_TBL_LEN],
+    pt_r: [u8; MAX_MOD_TBL_LEN],
+    pt_len: usize,
     pt_ptr: usize,
     pt_time: u8,
     run_pulse_exec: bool,
 
-    ft_l: Vec<u8>,
-    ft_r: Vec<u8>,
+    ft_l: [u8; MAX_MOD_TBL_LEN],
+    ft_r: [u8; MAX_MOD_TBL_LEN],
+    ft_len: usize,
     ft_ptr: usize,
     ft_time: u8,
     cur_filt_cutoff: u8,
@@ -105,13 +216,15 @@ impl LiveVoice {
             wt_wavetime: 0,
             wt_len: 0,
             wt_loop: None,
-            pt_l: Vec::new(),
-            pt_r: Vec::new(),
+            pt_l: [0; MAX_MOD_TBL_LEN],
+            pt_r: [0; MAX_MOD_TBL_LEN],
+            pt_len: 0,
             pt_ptr: 0,
             pt_time: 0,
             run_pulse_exec: false,
-            ft_l: Vec::new(),
-            ft_r: Vec::new(),
+            ft_l: [0; MAX_MOD_TBL_LEN],
+            ft_r: [0; MAX_MOD_TBL_LEN],
+            ft_len: 0,
             ft_ptr: 0,
             ft_time: 0,
             cur_filt_cutoff: 0xFF,
@@ -207,30 +320,24 @@ impl LiveVoice {
         self.run_pulse_exec = genome_uses_pulse(&self.genome)
             || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0);
         if self.run_pulse_exec {
-            let (pl, pr) = FastGt2SidRenderer::build_temp_ptbl_static(&self.genome);
-            self.pt_l = pl;
-            self.pt_r = pr;
-            self.pt_ptr = 1;
+            self.pt_len = build_ptbl_into(&self.genome, &mut self.pt_l, &mut self.pt_r);
+            self.pt_ptr = if self.pt_len > 0 { 1 } else { 0 };
         } else {
-            self.pt_l.clear();
-            self.pt_r.clear();
+            self.pt_len = 0;
             self.pt_ptr = 0;
         }
         self.pt_time = 0;
 
         if self.has_filter {
-            let (fl, fr) = FastGt2SidRenderer::build_temp_ftbl_static(&self.filter, is_6581);
-            self.ft_l = fl;
-            self.ft_r = fr;
-            self.ft_ptr = if !self.ft_l.is_empty() { 1 } else { 0 };
+            self.ft_len = build_ftbl_into(&self.filter, is_6581, &mut self.ft_l, &mut self.ft_r);
+            self.ft_ptr = if self.ft_len > 0 { 1 } else { 0 };
             let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
             self.cur_filt_cutoff = self.filter.filt_cutoff.clamp(cut_floor, 0xF4);
             self.cur_filt_res = self.filter.filt_res.min(15);
             let fm = self.filter.filt_mode & 0xF0;
             self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
         } else {
-            self.ft_l.clear();
-            self.ft_r.clear();
+            self.ft_len = 0;
             self.ft_ptr = 0;
             self.cur_filt_cutoff = 0xFF;
             self.cur_filt_res = 0;
@@ -306,18 +413,18 @@ impl LiveVoice {
 
     fn step_frame(&mut self) {
         // --- FILTEREXEC (exact gplay.c:255-304) ---
-        if self.has_filter && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_l.len() {
+        if self.has_filter && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
             if self.ft_l[self.ft_ptr - 1] == 0xFF {
                 self.ft_ptr = self.ft_r[self.ft_ptr - 1] as usize;
             }
-            if self.ft_ptr >= 1 && self.ft_ptr <= self.ft_l.len() {
+            if self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
                 if self.ft_time == 0 {
                     let b_l = self.ft_l[self.ft_ptr - 1];
                     if b_l >= 0x80 && b_l != 0xFF {
                         self.cur_filt_mode = b_l & 0xF0;
                         self.cur_filt_res = (self.ft_r[self.ft_ptr - 1] >> 4) & 0x0F;
                         self.ft_ptr += 1;
-                        if self.ft_ptr <= self.ft_l.len() && self.ft_l[self.ft_ptr - 1] == 0x00 {
+                        if self.ft_ptr <= self.ft_len && self.ft_l[self.ft_ptr - 1] == 0x00 {
                             self.cur_filt_cutoff = self.ft_r[self.ft_ptr - 1];
                             self.ft_ptr += 1;
                         }
@@ -328,7 +435,7 @@ impl LiveVoice {
                         self.ft_time = b_l;
                     }
                 }
-                if self.ft_time > 0 && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_l.len() {
+                if self.ft_time > 0 && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
                     self.cur_filt_cutoff = self.cur_filt_cutoff.wrapping_add(self.ft_r[self.ft_ptr - 1]);
                     self.ft_time -= 1;
                     if self.ft_time == 0 {
@@ -436,11 +543,11 @@ impl LiveVoice {
         }
 
         // --- PULSEEXEC (exact gplay.c:847-900) ---
-        if self.run_pulse_exec && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_l.len() {
+        if self.run_pulse_exec && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
             if self.pt_l[self.pt_ptr - 1] == 0xFF {
                 self.pt_ptr = self.pt_r[self.pt_ptr - 1] as usize;
             }
-            if self.pt_ptr >= 1 && self.pt_ptr <= self.pt_l.len() {
+            if self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
                 if self.pt_time == 0 {
                     if self.pt_l[self.pt_ptr - 1] >= 0x80 {
                         self.cur_pulse = (((self.pt_l[self.pt_ptr - 1] & 0x0F) as i32) << 8)
@@ -450,7 +557,7 @@ impl LiveVoice {
                         self.pt_time = self.pt_l[self.pt_ptr - 1];
                     }
                 }
-                if self.pt_time > 0 && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_l.len() {
+                if self.pt_time > 0 && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
                     let spd = self.pt_r[self.pt_ptr - 1] as i32;
                     let delta = if spd < 0x80 { spd } else { spd - 0x100 };
                     self.cur_pulse = (self.cur_pulse + delta) & 0x0FFF;

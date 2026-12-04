@@ -1882,7 +1882,7 @@ impl StatefulSidChip {
 }
 
 #[inline]
-fn genome_uses_mod_flag(g: &SidGenome) -> bool {
+pub(crate) fn genome_uses_mod_flag(g: &SidGenome) -> bool {
     if g.firstwave < 0xFE && (g.firstwave & 0x06) != 0 {
         return true;
     }

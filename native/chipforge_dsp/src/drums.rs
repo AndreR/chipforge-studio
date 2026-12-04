@@ -7,7 +7,7 @@ use crate::shared_opt::{
     mix_fixed_and_layer_vol, sanitize_filter_spec as sanitize_drum_filter,
 };
 use crate::sid_model::{
-    compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable,
+    compute_physical_gatetimers, genome_uses_mod_flag, genome_uses_pulse, sanitize_pulsetable,
     FastGt2SidRenderer, FilterSpec, SidGenome, ERB_BAND_EDGES,
 };
 use once_cell::sync::Lazy;
@@ -33,14 +33,14 @@ const FINE_F_MAX: f64 = 12000.0;
 
 fn get_drum_fft(len: usize) -> Arc<dyn RealToComplex<f32>> {
     {
-        let cache = DRUM_FFT_CACHE.lock().unwrap();
+        let cache = DRUM_FFT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(fft) = cache.get(&len) {
             return Arc::clone(fft);
         }
     }
     let mut planner = RealFftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(len);
-    let mut cache = DRUM_FFT_CACHE.lock().unwrap();
+    let mut cache = DRUM_FFT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() > 128 {
         cache.clear();
     }
@@ -1335,19 +1335,6 @@ pub fn compute_drum_patch_loss(
         + tonal_noise_pen
 }
 
-#[inline]
-fn genome_uses_mod(g: &SidGenome) -> bool {
-    let n = (g.wt_len as usize).min(16);
-    for i in 0..n {
-        let w = g.wt_wave[i];
-        if (0x10..0xF0).contains(&w) && (w & 0x06) != 0 {
-            return true;
-        }
-    }
-    let fw = g.firstwave;
-    (0x10..0xF0).contains(&fw) && (fw & 0x06) != 0
-}
-
 pub fn sanitize_drum_genome(g: &mut SidGenome, eff_pitch: i32, multispeed: i32) {
     let ms = multispeed.max(0);
     let (gt_hr, _) = compute_physical_gatetimers(ms);
@@ -1916,7 +1903,7 @@ fn optimize_drum_patch_internal(
             .then_with(|| a.1.cmp(&b.1))
     });
 
-    let best_rm_stage1 = scored.iter().find(|(_, _, g)| genome_uses_mod(g)).map(|x| x.2);
+    let best_rm_stage1 = scored.iter().find(|(_, _, g)| genome_uses_mod_flag(g)).map(|x| x.2);
     let mut best_loss = scored[0].0;
     let mut best_g = scored[0].2;
     let is_broadband_noise_ref = ref_feat.flatness_body >= 0.20;
@@ -2198,7 +2185,7 @@ fn optimize_drum_patch_internal(
         }
 
         // 2g. RingMod / Hard-Sync ratio coordinate refinement
-        if genome_uses_mod(&cur_g) {
+        if genome_uses_mod_flag(&cur_g) {
             let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
                 .iter()
                 .map(|&cstep| {
@@ -2234,7 +2221,7 @@ fn optimize_drum_patch_internal(
         let mut rng = SmallRng::seed_from_u64(task_seed);
         let mut no_improve = 0usize;
         let max_steps = (iterations as usize).min(120);
-        let has_mod = genome_uses_mod(&best_g);
+        let has_mod = genome_uses_mod_flag(&best_g);
         report_subprogress(SUBSTAGE_LOCAL_POLISH, 60, 1, 1, best_loss);
         for step in 0..max_steps {
             let mut tg = best_g;
@@ -2268,7 +2255,7 @@ fn optimize_drum_patch_internal(
             } else if op == 2 && genome_uses_pulse(&tg) {
                 let pw_delta = rng.random_range(-128..=128);
                 tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0200, 0x08C0) as u16;
-            } else if genome_uses_mod(&tg) {
+            } else if genome_uses_mod_flag(&tg) {
                 let step = rng.random_range(-5i32..=5);
                 tg.ring_mod_ratio =
                     (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 6.0);
@@ -2361,7 +2348,7 @@ fn optimize_drum_patch_internal(
     let rm_pitch = (0..(rm_ref_g.wt_len as usize).min(8))
         .find(|&i| (0x10..0xF0).contains(&rm_ref_g.wt_wave[i]) && rm_ref_g.wt_note[i] != 0x80)
         .map_or(0xBCu8, |i| rm_ref_g.wt_note[i]);
-    let rm_ratio = if genome_uses_mod(&rm_ref_g) {
+    let rm_ratio = if genome_uses_mod_flag(&rm_ref_g) {
         rm_ref_g.ring_mod_ratio
     } else {
         1.587
@@ -2873,7 +2860,7 @@ fn optimize_drum_patch_internal(
                 } else if op == 3 && genome_uses_pulse(&tg) {
                     tg.pt_init =
                         (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0200, 0x08C0) as u16;
-                } else if genome_uses_mod(&tg) {
+                } else if genome_uses_mod_flag(&tg) {
                     let step = rng.random_range(-6i32..=6);
                     tg.ring_mod_ratio =
                         (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 6.0);
@@ -3003,7 +2990,7 @@ fn compass_guided_polish_drum(
                     }
                 }
             }
-            if genome_uses_mod(cur_g) {
+            if genome_uses_mod_flag(cur_g) {
                 for &extra in &[-1.0f32, 0.0, 1.0] {
                     let st = compass.pitch_shift_st + extra;
                     if st.abs() >= 0.3 {
@@ -3727,7 +3714,7 @@ fn polish_drum_filtered_pair(
         }
     }
 
-    if genome_uses_mod(best_fg) {
+    if genome_uses_mod_flag(best_fg) {
         let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
             .iter()
             .map(|&cstep| {
@@ -4329,7 +4316,7 @@ pub fn optimize_drum_cross_sid_2v(
 
         // 4. Polish ring_mod_ratio / PW if applicable
         report_subprogress(SUBSTAGE_CROSS_2V, (base_p + 10) as u8, 1, 1, best_2v_loss.min(cl));
-        if genome_uses_mod(&cg2) {
+        if genome_uses_mod_flag(&cg2) {
             let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
                 .iter()
                 .map(|&cstep| {
