@@ -4,6 +4,7 @@ torch==2.6.0+cu124
 torchaudio==2.6.0+cu124
 numpy<2
 setuptools<81
+protobuf<5
 audio-separator[gpu]
 basic-pitch[onnx]
 beat-this
@@ -11,3 +12,8 @@ mido
 soundfile
 scipy
 librosa
+transformers==4.45.1
+lightning>=2.2.1
+deprecated
+huggingface_hub
+wandb==0.18.7
