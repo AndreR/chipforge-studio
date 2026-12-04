@@ -241,25 +241,31 @@ public sealed class ForgeClusterMapControl : Control
             using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
             using var groupFillEven = new SKPaint
             {
-                Color = isLight ? new SKColor(0x00, 0x00, 0x00, 0x09) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B),
+                Color = isLight ? new SKColor(0x0F, 0x17, 0x2A, 0x12) : new SKColor(0xE2, 0xE8, 0xF0, 0x1A),
                 Style = SKPaintStyle.Fill,
             };
             using var groupFillOdd = new SKPaint
             {
-                Color = isLight ? new SKColor(0x3B, 0x82, 0xF6, 0x10) : new SKColor(0x60, 0xA5, 0xFA, 0x12),
+                Color = isLight ? new SKColor(0x25, 0x63, 0xEB, 0x18) : new SKColor(0x38, 0xBD, 0xF8, 0x22),
                 Style = SKPaintStyle.Fill,
             };
             using var groupStrokeEven = new SKPaint
             {
-                Color = isLight ? new SKColor(0x00, 0x00, 0x00, 0x16) : new SKColor(0xFF, 0xFF, 0xFF, 0x1A),
+                Color = isLight ? new SKColor(0x47, 0x55, 0x69, 0x55) : new SKColor(0x94, 0xA3, 0xB8, 0x5C),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 0.8f,
+                StrokeWidth = 1.1f,
             };
             using var groupStrokeOdd = new SKPaint
             {
-                Color = isLight ? new SKColor(0x3B, 0x82, 0xF6, 0x22) : new SKColor(0x60, 0xA5, 0xFA, 0x26),
+                Color = isLight ? new SKColor(0x25, 0x63, 0xEB, 0x70) : new SKColor(0x38, 0xBD, 0xF8, 0x7A),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 0.8f,
+                StrokeWidth = 1.1f,
+            };
+            using var groupDividerPaint = new SKPaint
+            {
+                Color = isLight ? new SKColor(0x1E, 0x29, 0x3B, 0x88) : new SKColor(0xE2, 0xE8, 0xF0, 0x98),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.4f,
             };
             using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
             using var filterMatchStroke = new SKPaint { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
@@ -309,6 +315,13 @@ public sealed class ForgeClusterMapControl : Control
                     var grpRect = new SKRect(x0, y0, x1, y1);
                     canvas.DrawRoundRect(grpRect, 2.5f, 2.5f, groupParity == 0 ? groupFillEven : groupFillOdd);
                     canvas.DrawRoundRect(grpRect, 2.5f, 2.5f, groupParity == 0 ? groupStrokeEven : groupStrokeOdd);
+                }
+
+                // Crisp vertical separator in gutter between different instruments on the same row
+                if (runEnd + 1 < tiles.Count && (runEnd + 1) / cols == r)
+                {
+                    float sepX = padX + (runEnd % cols) * pitch + size + (pitch - size) * 0.5f;
+                    canvas.DrawLine(sepX, y - 0.5f, sepX, y + size + 0.5f, groupDividerPaint);
                 }
 
                 idxRun = runEnd + 1;

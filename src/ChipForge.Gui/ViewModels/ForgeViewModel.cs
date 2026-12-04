@@ -554,6 +554,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         var matchedDrumIds = new HashSet<string>(StringComparer.Ordinal);
         int maxR = IsImproveMode ? Math.Max(0, MaxRestarts) : 0;
 
+        bool isNarrowingFilter = IsImproveMode
+            || !IncludeMelodic
+            || !IncludeDrums
+            || !string.IsNullOrWhiteSpace(ProgramFilterText)
+            || !RegLow || !RegMid || !RegHigh
+            || !DurShort || !DurLong || DurSustained
+            || VelSoft || !VelMid || VelHard || IncludeLegato;
+
         foreach (var t in _tiles)
         {
             int? gmNum = t.GmNumber ?? TryParseGmNumber(t.EntryId);
@@ -578,7 +586,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
             bool matched = typeMatch && gmMatch && dimMatch && improveMatch;
             t.IsFilterMatched = matched;
-            t.IsFilterPreviewHighlighted = matched;
+            t.IsFilterPreviewHighlighted = matched && isNarrowingFilter;
             if (matched)
             {
                 matchedCells++;
