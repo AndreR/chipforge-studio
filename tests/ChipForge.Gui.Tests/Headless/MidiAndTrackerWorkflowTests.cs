@@ -7,10 +7,10 @@ using System.Threading.Tasks;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 public sealed class MidiAndTrackerWorkflowTests : IDisposable
 {
@@ -279,7 +279,7 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
         }
 
-        var s2 = new Midi2Sid.Gui.State.ProjectSession();
+        var s2 = new ChipForge.Gui.State.ProjectSession();
         try
         {
             var arr2 = new ArrangementViewModel(s2);

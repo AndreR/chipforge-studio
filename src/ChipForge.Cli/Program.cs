@@ -1,7 +1,7 @@
-﻿using Midi2Sid.Core;
-using Midi2Sid.Core.Accompaniment;
+﻿using ChipForge.Core;
+using ChipForge.Core.Accompaniment;
 
-namespace Midi2Sid.Cli;
+namespace ChipForge.Cli;
 
 public static class Program
 {
@@ -301,8 +301,8 @@ public static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("Midi2Sid.Cli - Standalone MIDI-to-SID / GoatTracker2 Converter (.NET 10 + Rust DSP)");
-        Console.WriteLine("Usage: Midi2Sid.Cli [options] <input.mid>");
+        Console.WriteLine("ChipForge.Cli - Standalone MIDI-to-SID / GoatTracker2 Converter (.NET 10 + Rust DSP)");
+        Console.WriteLine("Usage: ChipForge.Cli [options] <input.mid>");
         Console.WriteLine("Options: -o <out.sng>, --sid-model 8580|6581, --num-sids 1|2|3, --max-ram-bytes N,");
         Console.WriteLine("         --no-master-vol, --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
         Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --sf2 <path>, --sidfont <pack.sidfont>,");

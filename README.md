@@ -1,6 +1,6 @@
-# Midi2Sid
+# ChipForge Studio
 
-MIDI-to-SID / GoatTracker 2 (`.sng`, `.sid`, `.zx02`) converter built with .NET 10, Avalonia, and a native Rust DSP/autotuner library (`midi2sid_dsp`).
+MIDI-to-SID / GoatTracker 2 (`.sng`, `.sid`, `.zx02`) converter built with .NET 10, Avalonia, and a native Rust DSP/autotuner library (`chipforge_dsp`).
 
 ## What it does
 
@@ -16,31 +16,31 @@ Requires .NET 10 SDK and Rust (`cargo`).
 
 ```pwsh
 # Native DSP library
-cargo test --manifest-path native/midi2sid_dsp/Cargo.toml
-cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release
+cargo test --manifest-path native/chipforge_dsp/Cargo.toml
+cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
 # .NET solution & tests
-dotnet build Midi2Sid.sln
-dotnet test --project tests/Midi2Sid.Tests/Midi2Sid.Tests.csproj
+dotnet build ChipForge.sln
+dotnet test --project tests/ChipForge.Tests/ChipForge.Tests.csproj
 
 # Desktop UI
-dotnet run --project src/Midi2Sid.Gui/Midi2Sid.Gui.csproj
+dotnet run --project src/ChipForge.Gui/ChipForge.Gui.csproj
 ```
 
 ## CLI examples
 
 ```pwsh
 # Single-SID (MOS 8580) with quality score
-dotnet run --project src/Midi2Sid.Cli -- song.mid -o song.sng --score
+dotnet run --project src/ChipForge.Cli -- song.mid -o song.sng --score
 
 # Autotune against a SoundFont
-dotnet run --project src/Midi2Sid.Cli -- song.mid --autotune --sf2 FluidR3_GM.sf2
+dotnet run --project src/ChipForge.Cli -- song.mid --autotune --sf2 FluidR3_GM.sf2
 
 # Dual-SID (8580 + 6581)
-dotnet run --project src/Midi2Sid.Cli -- song.mid --num-sids 2 --sid-models 8580,6581
+dotnet run --project src/ChipForge.Cli -- song.mid --num-sids 2 --sid-models 8580,6581
 
 # Fit within a 5120-byte C64 RAM budget
-dotnet run --project src/Midi2Sid.Cli -- song.mid --max-ram-bytes 5120 --no-master-vol
+dotnet run --project src/ChipForge.Cli -- song.mid --max-ram-bytes 5120 --no-master-vol
 ```
 
 Common flags:
@@ -53,7 +53,7 @@ Common flags:
 
 ## Adding accompaniment styles
 
-Implement `IAccompanimentStyle` in `Midi2Sid.Core.Accompaniment` and register it in `AccompanimentStyleRegistry`:
+Implement `IAccompanimentStyle` in `ChipForge.Core.Accompaniment` and register it in `AccompanimentStyleRegistry`:
 
 ```csharp
 public sealed class MyCustomStyle : IAccompanimentStyle
@@ -70,7 +70,7 @@ The GUI picks up registered styles automatically.
 
 ## UI translations
 
-Built-in UI languages are `en` and `de` (`src/Midi2Sid.Gui/Loc.cs`). To add another language, place a `<lang>.json` file in `Locales/` next to the GUI binary using the same keys.
+Built-in UI languages are `en` and `de` (`src/ChipForge.Gui/Loc.cs`). To add another language, place a `<lang>.json` file in `Locales/` next to the GUI binary using the same keys.
 
 ## Releases
 

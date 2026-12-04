@@ -4,9 +4,9 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 /// <summary>
 /// Real-time SID2Video-inspired visualizer combining a phosphor-glow oscilloscope,

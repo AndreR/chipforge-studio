@@ -6,9 +6,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 public sealed record SidFontBuildOptions
 {
@@ -144,7 +144,7 @@ public sealed class SidFontBuilderService
 
     public static SidFontWorkerSubProgress? ReadWorkerSubProgress(int workerId)
     {
-        ulong packed = NativeDsp.midi2sid_get_worker_subprogress(workerId);
+        ulong packed = NativeDsp.chipforge_get_worker_subprogress(workerId);
         return DecodeWorkerSubProgress(packed);
     }
 
@@ -516,7 +516,7 @@ public sealed class SidFontBuilderService
         string license = string.IsNullOrWhiteSpace(options.PackLicense) ? "MIT" : options.PackLicense;
 
         var (sf2Size, sf2Sha1Mb) = ComputeSf2Fingerprint(sf2Path);
-        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        uint dspVersion = NativeDsp.chipforge_dsp_version();
         string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
 
         var entryMap = new Dictionary<string, SidFontEntry>(StringComparer.Ordinal);
@@ -945,7 +945,7 @@ public sealed class SidFontBuilderService
                     float velDyn = VelocityBandToDyn(item.Vel);
                     try
                     {
-                        NativeDsp.midi2sid_set_worker_slot(workerId);
+                        NativeDsp.chipforge_set_worker_slot(workerId);
                         OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
                         int[] progsArr = [item.Program];
@@ -1572,7 +1572,7 @@ public sealed class SidFontBuilderService
                             {
                                 fixed (float* pCenter = centerRef)
                                 {
-                                    legatoRc = NativeDsp.midi2sid_refine_legato_retrigger(
+                                    legatoRc = NativeDsp.chipforge_refine_legato_retrigger(
                                         pCenter,
                                         (nuint)centerRef.Length,
                                         in centerSample,
@@ -1809,7 +1809,7 @@ public sealed class SidFontBuilderService
                     }
                     finally
                     {
-                        NativeDsp.midi2sid_set_worker_slot(-1);
+                        NativeDsp.chipforge_set_worker_slot(-1);
                         ReturnWorkerSlot(workerId);
                     }
             }
@@ -1955,7 +1955,7 @@ public sealed class SidFontBuilderService
                                 return;
                             }
 
-                            NativeDsp.midi2sid_set_worker_slot(workerId);
+                            NativeDsp.chipforge_set_worker_slot(workerId);
                             OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
@@ -1997,13 +1997,13 @@ public sealed class SidFontBuilderService
                                 {
                                     fixed (float* pWav = wav)
                                     {
-                                        int rcDry = NativeDsp.midi2sid_optimize_drum_ex(
+                                        int rcDry = NativeDsp.chipforge_optimize_drum_ex(
                                             pWav, (nuint)wav.Length, in sample, in seedP,
                                             drumIters, passSeed,
                                             sampleRate, chip6581Flag, multispeed, 0,
                                             out candDryDrum, out candDryFilt, out _, out candDryLoss);
                                         if (rcDry != 0)
-                                            throw new InvalidOperationException($"midi2sid_optimize_drum_ex (dry) failed for note {item.Note} with code {rcDry}.");
+                                            throw new InvalidOperationException($"chipforge_optimize_drum_ex (dry) failed for note {item.Note} with code {rcDry}.");
                                     }
                                 }
 
@@ -2032,13 +2032,13 @@ public sealed class SidFontBuilderService
                                     {
                                         fixed (float* pWav = wav)
                                         {
-                                            int rc2 = NativeDsp.midi2sid_optimize_drum_2sid_ex(
+                                            int rc2 = NativeDsp.chipforge_optimize_drum_2sid_ex(
                                                 pWav, (nuint)wav.Length, in sample, in seedP,
                                                 drumIters, passSeed,
                                                 sampleRate, chip6581Flag, multispeed,
                                                 out drum2Res);
                                             if (rc2 != 0)
-                                                throw new InvalidOperationException($"midi2sid_optimize_drum_2sid_ex failed for note {item.Note} with code {rc2}.");
+                                                throw new InvalidOperationException($"chipforge_optimize_drum_2sid_ex failed for note {item.Note} with code {rc2}.");
                                         }
                                     }
 
@@ -2109,13 +2109,13 @@ public sealed class SidFontBuilderService
                                     {
                                         fixed (float* pWav = wav)
                                         {
-                                            int rcEx = NativeDsp.midi2sid_optimize_drum_ex(
+                                            int rcEx = NativeDsp.chipforge_optimize_drum_ex(
                                                 pWav, (nuint)wav.Length, in sample, in seedP,
                                                 drumIters, passSeed,
                                                 sampleRate, chip6581Flag, multispeed, 1,
                                                 out candFiltDrum, out candFiltSpec, out _, out candFiltLoss);
                                             if (rcEx != 0)
-                                                throw new InvalidOperationException($"midi2sid_optimize_drum_ex failed for note {item.Note} with code {rcEx}.");
+                                                throw new InvalidOperationException($"chipforge_optimize_drum_ex failed for note {item.Note} with code {rcEx}.");
                                         }
                                     }
 
@@ -2279,7 +2279,7 @@ public sealed class SidFontBuilderService
                         }
                         finally
                         {
-                            NativeDsp.midi2sid_set_worker_slot(-1);
+                            NativeDsp.chipforge_set_worker_slot(-1);
                             ReturnWorkerSlot(workerId);
                         }
                     });
@@ -2498,7 +2498,7 @@ public sealed class SidFontBuilderService
         fixed (int* pProgs = safeProgs)
         fixed (float* pBuf = buf)
         {
-            nuint req = NativeDsp.midi2sid_render_sf2_probe_vel(
+            nuint req = NativeDsp.chipforge_render_sf2_probe_vel(
                 sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, null, 0);
             int reqLen = Math.Max(1, (int)req);
             if (reqLen > buf.Length)
@@ -2506,7 +2506,7 @@ public sealed class SidFontBuilderService
                 buf = new float[reqLen];
                 fixed (float* pBuf2 = buf)
                 {
-                    nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                    nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
                         sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
                     int actual = Math.Clamp((int)written, 0, buf.Length);
                     return actual == buf.Length ? buf : buf[..actual];
@@ -2514,7 +2514,7 @@ public sealed class SidFontBuilderService
             }
             else
             {
-                nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
                     sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
                 int actual = Math.Clamp((int)written, 0, buf.Length);
                 return actual == buf.Length ? buf : buf[..actual];
@@ -2553,13 +2553,13 @@ public sealed class SidFontBuilderService
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_optimize_instrument_ex(
+                int rc = NativeDsp.chipforge_optimize_instrument_ex(
                     ppWavs, pLens, pSamples, (nuint)n,
                     in seedGenome, in sectionFilter, iterations, taskSeed,
                     voicesMode, sampleRate, is6581 ? (byte)1 : (byte)0, multispeed, brightness,
                     out NativeSidGenome bestGenome, out float initLoss, out float bestLoss, in searchOptions);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_optimize_instrument_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_optimize_instrument_ex returned error code {rc}.");
                 return (bestGenome, initLoss, bestLoss);
             }
         }
@@ -2600,12 +2600,12 @@ public sealed class SidFontBuilderService
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_refine_instrument_variants_ex(
+                int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
                     ppWavs, pLens, pSamples, (nuint)n,
                     in dryWinner, sampleRate, is6581 ? (byte)1 : (byte)0, multispeed, brightness,
                     in searchOptions, out NativeInstrumentVariantsResult res);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_refine_instrument_variants_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_refine_instrument_variants_ex returned error code {rc}.");
                 return res;
             }
         }
@@ -2647,12 +2647,12 @@ public sealed class SidFontBuilderService
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_refine_cross_sid_variants_ex(
+                int rc = NativeDsp.chipforge_refine_cross_sid_variants_ex(
                     in baseG1, in baseF1, ppWavs, pLens, pSamples, (nuint)n,
                     sampleRate, is6581 ? (byte)1 : (byte)0, multispeed, brightness,
                     in searchOptions, out NativeCrossSidVariantsResult res);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_refine_cross_sid_variants_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_ex returned error code {rc}.");
                 return res;
             }
         }
@@ -2692,7 +2692,7 @@ public sealed class SidFontBuilderService
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                return NativeDsp.midi2sid_eval_loss(
+                return NativeDsp.chipforge_eval_loss(
                     ppWavs, pLens, pSamples, (nuint)n,
                     in genome, in filter, sampleRate,
                     is6581 ? (byte)1 : (byte)0, multispeed,
@@ -2735,7 +2735,7 @@ public sealed class SidFontBuilderService
         var buf = new float[totalSamples];
         fixed (float* pOut = buf)
         {
-            nuint written = NativeDsp.midi2sid_synth_genome(
+            nuint written = NativeDsp.chipforge_synth_genome(
                 in g, in f, midiPitch, gateSec, velocityDyn,
                 Math.Max(1, tier.Voices), sampleRate,
                 is6581 ? (byte)1 : (byte)0, Math.Max(1, multispeed),
@@ -2918,7 +2918,7 @@ public sealed class SidFontBuilderService
             ? Math.Max(8000u, srOv)
             : (existing.Manifest.Engine?.SampleRate is > 0 ? existing.Manifest.Engine.SampleRate : SearchOptionsPresets.Get(options.Effort).SampleRateHint);
         int workers = Math.Max(1, options.Workers);
-        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        uint dspVersion = NativeDsp.chipforge_dsp_version();
         string oldLossVer = existing.Manifest.Engine?.LossVersion ?? "unknown";
         SidFontCoverageInfo oldCov = existing.Manifest.Coverage ?? SidFontArchive.ComputeCoverage(existing.Bank.Entries);
 
@@ -3144,7 +3144,7 @@ public sealed class SidFontBuilderService
                         : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
                     try
                     {
-                        NativeDsp.midi2sid_set_worker_slot(workerId);
+                        NativeDsp.chipforge_set_worker_slot(workerId);
                         OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
@@ -3344,7 +3344,7 @@ public sealed class SidFontBuilderService
                     }
                     finally
                     {
-                        NativeDsp.midi2sid_set_worker_slot(-1);
+                        NativeDsp.chipforge_set_worker_slot(-1);
                         ReturnWorkerSlot(workerId);
                     }
                 });
@@ -3584,7 +3584,7 @@ public sealed class SidFontBuilderService
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                return NativeDsp.midi2sid_eval_cross_sid_loss_ex(
+                return NativeDsp.chipforge_eval_cross_sid_loss_ex(
                     ppWavs, pLens, pSamples, (nuint)n,
                     genomes, filters, detunes, layerVols, (nuint)layerCount,
                     sampleRate, is6581 ? (byte)1 : (byte)0, multispeed,
@@ -3632,7 +3632,7 @@ public sealed class SidFontBuilderService
 
         fixed (float* pWav = refWav)
         {
-            return NativeDsp.midi2sid_eval_drum_loss_ex(
+            return NativeDsp.chipforge_eval_drum_loss_ex(
                 pWav, (nuint)refWav.Length, in sample,
                 genomes, filters, detunes, layerVols, (nuint)layerCount,
                 sampleRate, is6581 ? (byte)1 : (byte)0, multispeed,

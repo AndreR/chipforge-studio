@@ -2,10 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Runs Phase-2 search experiments: Experiment A (Normal + Exotic 16-program benchmark across presets),
@@ -132,7 +132,7 @@ public static class BenchP2Command
             fixed (nuint* pl = lens)
             fixed (NativeNoteSample* ps = samples)
             {
-                return NativeDsp.midi2sid_eval_loss(
+                return NativeDsp.chipforge_eval_loss(
                     pp, pl, ps, (nuint)n, in genome, in filter,
                     sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f);
             }
@@ -170,7 +170,7 @@ public static class BenchP2Command
             fixed (nuint* pl = lens)
             fixed (NativeNoteSample* ps = samples)
             {
-                return NativeDsp.midi2sid_eval_loss_ex(
+                return NativeDsp.chipforge_eval_loss_ex(
                     pp, pl, ps, (nuint)n, in genome, in filter,
                     sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f,
                     enableAaDecimation ? (byte)1 : (byte)0,
@@ -752,7 +752,7 @@ public static class BenchP2Command
 
         // Save Arm 3 and Arm 4 banks for roundtrip parity verification
         var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
-        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        uint dspVersion = NativeDsp.chipforge_dsp_version();
         foreach (string bankArm in new[] { "arm3_seeds_plus_coord", "arm4_all_p3" })
         {
             var armCells = ordered
@@ -782,7 +782,7 @@ public static class BenchP2Command
                     Workers: workers,
                     SeedMode: seedMode,
                     NativeDspVersion: dspVersion,
-                    ToolVersion: "Midi2Sid.Tools/ablation-p3",
+                    ToolVersion: "ChipForge.Tools/ablation-p3",
                     UtcTimestamp: DateTime.UtcNow.ToString("O"),
                     Effort: "thorough"),
                 armCells);
@@ -983,7 +983,7 @@ public static class BenchP2Command
 
         // Save arm2_48k_2stage bank for roundtrip parity verification
         var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
-        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        uint dspVersion = NativeDsp.chipforge_dsp_version();
         var arm2Cells = ordered
             .Where(r => r.ArmName == "arm2_48k_2stage")
             .Select(r => new GmBankCommand.GmBankCell(
@@ -1011,7 +1011,7 @@ public static class BenchP2Command
                 Workers: workers,
                 SeedMode: seedMode,
                 NativeDspVersion: dspVersion,
-                ToolVersion: "Midi2Sid.Tools/ablation-p3b",
+                ToolVersion: "ChipForge.Tools/ablation-p3b",
                 UtcTimestamp: DateTime.UtcNow.ToString("O"),
                 Effort: "thorough"),
             arm2Cells);

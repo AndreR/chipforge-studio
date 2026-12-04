@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>Soft-synth SID instrument designer with interactive ADSR, knobs, wavetable sequencer and keyboard.</summary>
 public partial class SynthView : UserControl

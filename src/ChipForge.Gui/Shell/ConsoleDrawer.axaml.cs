@@ -4,9 +4,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 /// <summary>Collapsible, resizable diagnostic console drawer.</summary>
 public partial class ConsoleDrawer : UserControl

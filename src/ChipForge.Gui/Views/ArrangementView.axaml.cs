@@ -1,9 +1,9 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>Strophes overview timeline + lead/accompaniment slot arranger.</summary>
 public partial class ArrangementView : UserControl

@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Unused instrument &amp; table pruning, exact deduplication, suffix-sharing,

@@ -1,11 +1,11 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// SoundFont probe audio rendering via <see cref="NativeDsp.midi2sid_render_sf2_probe"/>.
+/// SoundFont probe audio rendering via <see cref="NativeDsp.chipforge_render_sf2_probe"/>.
 /// </summary>
 public static class Sf2Probe
 {
@@ -63,7 +63,7 @@ public static class Sf2Probe
         fixed (int* pProgs = safeProgs)
         fixed (float* pBuf = buf)
         {
-            nuint req = NativeDsp.midi2sid_render_sf2_probe_vel(
+            nuint req = NativeDsp.chipforge_render_sf2_probe_vel(
                 sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, null, 0);
             int reqLen = Math.Max(1, (int)req);
             if (reqLen > buf.Length)
@@ -71,7 +71,7 @@ public static class Sf2Probe
                 buf = new float[reqLen];
                 fixed (float* pBuf2 = buf)
                 {
-                    nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                    nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
                         sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
                     int actual = Math.Clamp((int)written, 0, buf.Length);
                     return actual == buf.Length ? buf : buf[..actual];
@@ -79,7 +79,7 @@ public static class Sf2Probe
             }
             else
             {
-                nuint written = NativeDsp.midi2sid_render_sf2_probe_vel(
+                nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
                     sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
                 int actual = Math.Clamp((int)written, 0, buf.Length);
                 return actual == buf.Length ? buf : buf[..actual];

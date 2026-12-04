@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Adaptive Multi-Pass Pattern &amp; Orderlist Optimizer for GoatTracker 2 (1-, 2-, and 3-SID).

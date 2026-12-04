@@ -1,7 +1,7 @@
-using Midi2Sid.Core;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// xUnit-free sanity command that converts representative base instruments and prints

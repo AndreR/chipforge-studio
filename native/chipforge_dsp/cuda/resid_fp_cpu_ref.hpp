@@ -144,7 +144,7 @@ inline std::vector<uint8_t> load_wavetables_bin(const std::string& path_hint = "
     candidates.push_back("assets/resid_wavetables.bin");
     candidates.push_back("../assets/resid_wavetables.bin");
     candidates.push_back("../../assets/resid_wavetables.bin");
-    candidates.push_back("P:/GameDev/Dev/Midi2Sid/native/midi2sid_dsp/assets/resid_wavetables.bin");
+    candidates.push_back("P:/GameDev/Dev/ChipForge/native/chipforge_dsp/assets/resid_wavetables.bin");
 
     for (const auto& p : candidates) {
         std::ifstream f(p, std::ios::binary | std::ios::ate);

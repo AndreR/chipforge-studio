@@ -1,7 +1,7 @@
 using System;
 using Avalonia.Controls;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 public partial class SplashWindow : Window
 {

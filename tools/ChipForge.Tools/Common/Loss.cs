@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// Psychoacoustic patch loss evaluation via <see cref="NativeDsp.midi2sid_eval_loss"/>.
+/// Psychoacoustic patch loss evaluation via <see cref="NativeDsp.chipforge_eval_loss"/>.
 /// </summary>
 public static class Loss
 {
@@ -39,7 +39,7 @@ public static class Loss
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                return NativeDsp.midi2sid_eval_loss(
+                return NativeDsp.chipforge_eval_loss(
                     ppWavs,
                     pLens,
                     pSamples,

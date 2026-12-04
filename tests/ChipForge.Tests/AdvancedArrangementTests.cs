@@ -1,8 +1,8 @@
-using Midi2Sid.Core;
-using Midi2Sid.Core.Accompaniment;
+using ChipForge.Core;
+using ChipForge.Core.Accompaniment;
 using Xunit;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public sealed class AdvancedArrangementTests
 {

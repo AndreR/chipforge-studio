@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Full audit of the 71 static base instruments:
@@ -770,8 +770,8 @@ public static class AuditStaticCommand
                     NumSids = 1,
                 }, _ => { });
 
-                var sng = Midi2Sid.Tools.Common.SngReader.Read(res.SngPath);
-                var counts = Midi2Sid.Tools.Common.SngReader.CountInstrumentUses(sng);
+                var sng = ChipForge.Tools.Common.SngReader.Read(res.SngPath);
+                var counts = ChipForge.Tools.Common.SngReader.CountInstrumentUses(sng);
 
                 var fileBaseIds = new HashSet<int>();
                 bool fileHasChord = false;
@@ -1059,7 +1059,7 @@ public static class AuditStaticCommand
         // 6. Caveats
         sb.AppendLine("## 6. Methodische Hinweise & Caveats");
         sb.AppendLine();
-        sb.AppendLine($"1. **Asymmetrische, unnormierte Verlustfunktion:** `midi2sid_eval_loss` ist nicht metrisch und enthält kandidatenabhängige Headroom-Strafen (`env_starv`, `att_lag_ex`, `peak_deficit`, `rms_deficit`), die unabhängig vom Referenzsignal wirken. Deshalb ist selbst der Self-Loss für {nonZeroDiag.Count} langsame oder sehr kurze/leise Patches > 0 (max. {maxDiag:F4}).");
+        sb.AppendLine($"1. **Asymmetrische, unnormierte Verlustfunktion:** `chipforge_eval_loss` ist nicht metrisch und enthält kandidatenabhängige Headroom-Strafen (`env_starv`, `att_lag_ex`, `peak_deficit`, `rms_deficit`), die unabhängig vom Referenzsignal wirken. Deshalb ist selbst der Self-Loss für {nonZeroDiag.Count} langsame oder sehr kurze/leise Patches > 0 (max. {maxDiag:F4}).");
         sb.AppendLine("2. **Symmetrisierung:** Für die Distanzmatrix wurde `d(A,B) = (loss(A->B) + loss(B->A)) / 2` gebildet; extrem hohe Werte eines Partners können ein Paar asymmetrisch aufwerten.");
         sb.AppendLine($"3. **Festes Sample-Grid:** Alle Bewertungen basieren auf den 6 Rasterpunkten Pitches [{string.Join(", ", pitches)}] × Gates [{string.Join(", ", gates.Select(g => g.ToString("F2", CultureInfo.InvariantCulture) + "s"))}] bei Dynamik 0.8 (1-Voice-Synthese, Multispeed 1). Extrem tiefe Bass- oder hohe Perkussions-Patches können außerhalb ihres natürlichen Registers schlechter abschneiden.");
         sb.AppendLine("4. **SoundFont-Abhängigkeit:** Die GM-Abdeckung hängt direkt vom verwendeten SoundFont (`" + Path.GetFileName(sf2Path) + "`) sowie der Single-Note-SF2-Probe ab; GM-SFX-Programme (120–127) und perkussive GM-Programme (z. B. 47 Timpani, 112–119) werden hier als melodische Einzelnoten geprüft.");

@@ -4,7 +4,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Arc knob (Vital/Bitwig style): 270° track arc, accent value arc (bipolar from 12 o'clock),

@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 public readonly record struct HardwareTelemetrySample(
     double CpuPercent,

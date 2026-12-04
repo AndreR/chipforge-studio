@@ -24,8 +24,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Midi2Sid.Gui\Midi2Sid.Gui.csproj" />
-    <ProjectReference Include="..\..\src\Midi2Sid.Core\Midi2Sid.Core.csproj" />
+    <ProjectReference Include="..\..\src\ChipForge.Gui\ChipForge.Gui.csproj" />
+    <ProjectReference Include="..\..\src\ChipForge.Core\ChipForge.Core.csproj" />
   </ItemGroup>
 
 </Project>

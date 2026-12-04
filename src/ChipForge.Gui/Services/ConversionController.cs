@@ -8,10 +8,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 public sealed record BatchResultRow(string MidiPath, ConversionResult Result)
 {

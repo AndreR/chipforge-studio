@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Serialization;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum SidFontBuildStage

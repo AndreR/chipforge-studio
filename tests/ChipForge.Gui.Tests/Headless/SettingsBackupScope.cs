@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 internal sealed class SettingsBackupScope : IDisposable
 {

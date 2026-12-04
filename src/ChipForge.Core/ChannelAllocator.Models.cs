@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed class AutotuneResult
 {

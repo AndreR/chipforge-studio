@@ -6,10 +6,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
-using Midi2Sid.Gui.State;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.State;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 public enum ToolKind { Gt2Reloc, Zx02, Vsid, Gt2Exe }
 

@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core.Accompaniment;
+namespace ChipForge.Core.Accompaniment;
 
 public sealed record MeterAndKeyInfo(
     int BarRows,

@@ -6,7 +6,7 @@ using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Premium piano keyboard for auditioning instruments. API-compatible with the old

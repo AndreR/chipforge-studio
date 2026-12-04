@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 /// <summary>Bottom 26 px status strip: conversion state, warn/error badges, score summary and CLI preview.</summary>
 public partial class StatusBar : UserControl

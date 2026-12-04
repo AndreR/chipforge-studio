@@ -3,7 +3,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 /// <summary>
 /// ZIP archive persistence, manifest inspection, Pareto tier pruning, and merge helpers for <c>.sidfont</c> v1 files.

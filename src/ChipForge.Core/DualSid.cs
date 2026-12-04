@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Hardware-grounded Multi-SID (1..3 MOS 6581/8580 chips, 3..9 voices) support.

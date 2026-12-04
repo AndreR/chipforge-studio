@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// CLI wrapper for <see cref="SidFontBuilderService"/> and <c>sidfont-info</c> inspection.

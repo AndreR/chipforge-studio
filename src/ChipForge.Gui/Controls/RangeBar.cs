@@ -3,7 +3,7 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>Shows a MIDI pitch range (<see cref="Low"/>..<see cref="High"/>) on a 0–127 track with octave (C) markers.</summary>
 public partial class RangeBar : WidgetBase

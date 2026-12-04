@@ -4,11 +4,11 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 public partial class ForgeWindow : Window
 {

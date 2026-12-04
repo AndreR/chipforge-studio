@@ -1,6 +1,6 @@
 using System.Net.Http;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Pushes compiled .sid or .prg files to a Commodore 64 / Ultimate 64 / Ultimate II+ via its local REST API.

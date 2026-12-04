@@ -7,10 +7,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Modern pattern/orderlist matrix control inspired by Furnace &amp; GoatTracker Ultra.

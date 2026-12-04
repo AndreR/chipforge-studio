@@ -1,10 +1,10 @@
 using System.Threading.Tasks;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 public sealed class TrackerToolsWorkflowTests
 {

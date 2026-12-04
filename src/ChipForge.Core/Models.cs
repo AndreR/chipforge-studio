@@ -1,6 +1,6 @@
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed record MidiNoteRaw(
     int StartTick,

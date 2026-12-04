@@ -8,7 +8,7 @@ using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using SkiaSharp;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>Immutable per-frame snapshot rendered by <see cref="ScopeDrawOperation"/> on the render thread.</summary>
 internal sealed class ScopeFrame

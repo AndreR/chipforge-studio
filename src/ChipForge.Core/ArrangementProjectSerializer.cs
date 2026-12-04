@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public static class ArrangementProjectSerializer
 {

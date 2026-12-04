@@ -5,10 +5,10 @@ using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 public sealed class ArrangementAndTimelineTests : IDisposable
 {

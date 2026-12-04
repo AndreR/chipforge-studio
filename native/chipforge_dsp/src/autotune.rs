@@ -2043,7 +2043,7 @@ fn eval_genome_filter_pairs_ex(
 fn cuda_sa_target_notes() -> usize {
     static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *TARGET.get_or_init(|| {
-        std::env::var("MIDI2SID_CUDA_SA_TARGET")
+        std::env::var("CHIPFORGE_CUDA_SA_TARGET")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&v| v >= 1)

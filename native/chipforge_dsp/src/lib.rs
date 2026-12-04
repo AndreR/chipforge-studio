@@ -37,12 +37,12 @@ use std::os::raw::c_char;
 use std::slice;
 
 #[no_mangle]
-pub extern "C" fn midi2sid_dsp_version() -> u32 {
+pub extern "C" fn chipforge_dsp_version() -> u32 {
     1
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_cuda_available() -> u8 {
+pub extern "C" fn chipforge_cuda_available() -> u8 {
     if cuda_backend::global_cuda_engine().is_some() {
         1
     } else {
@@ -51,17 +51,17 @@ pub extern "C" fn midi2sid_cuda_available() -> u8 {
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_set_worker_slot(slot: i32) {
+pub extern "C" fn chipforge_set_worker_slot(slot: i32) {
     autotune::set_worker_slot(slot);
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_get_worker_subprogress(slot: i32) -> u64 {
+pub extern "C" fn chipforge_get_worker_subprogress(slot: i32) -> u64 {
     autotune::get_worker_subprogress(slot)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_load_midi_preview(
+pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     sf2_path: *const c_char,
     notes: *const MidiPreviewNote,
     num_notes: usize,
@@ -82,7 +82,7 @@ pub unsafe extern "C" fn midi2sid_audio_load_midi_preview(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_load_sid_preview(
+pub unsafe extern "C" fn chipforge_audio_load_sid_preview(
     notes: *const SidPreviewNote,
     num_notes: usize,
     sample_rate: u32,
@@ -99,7 +99,7 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_preview(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_load_sid_preview_voices(
+pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices(
     notes: *const SidPreviewNote,
     voice_indices: *const u8,
     num_notes: usize,
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_preview_voices(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_get_voice_scope(
+pub unsafe extern "C" fn chipforge_audio_get_voice_scope(
     voice_idx: u32,
     out_scope: *mut f32,
     scope_len: usize,
@@ -140,12 +140,12 @@ pub unsafe extern "C" fn midi2sid_audio_get_voice_scope(
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_set_vice_stereo(mode: u8) {
+pub extern "C" fn chipforge_audio_set_vice_stereo(mode: u8) {
     audio_player::set_vice_stereo_mode(mode);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_live_note_on(
+pub unsafe extern "C" fn chipforge_audio_live_note_on(
     note: *const SidPreviewNote,
     is_6581: u8,
     multispeed: i32,
@@ -158,17 +158,17 @@ pub unsafe extern "C" fn midi2sid_audio_live_note_on(
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_live_note_off(pitch: i32) {
+pub extern "C" fn chipforge_audio_live_note_off(pitch: i32) {
     audio_player::live_note_off(pitch);
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_live_all_notes_off() {
+pub extern "C" fn chipforge_audio_live_all_notes_off() {
     audio_player::live_all_notes_off();
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_load_sid_audition(
+pub unsafe extern "C" fn chipforge_audio_load_sid_audition(
     note: *const SidPreviewNote,
     _sample_rate: u32,
     is_6581: u8,
@@ -184,32 +184,32 @@ pub unsafe extern "C" fn midi2sid_audio_load_sid_audition(
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_release_audition() {
+pub extern "C" fn chipforge_audio_release_audition() {
     audio_player::live_all_notes_off();
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_play() -> u8 {
+pub extern "C" fn chipforge_audio_play() -> u8 {
     if play_audio() { 1 } else { 0 }
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_pause() {
+pub extern "C" fn chipforge_audio_pause() {
     pause_audio();
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_stop() {
+pub extern "C" fn chipforge_audio_stop() {
     stop_audio();
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_seek(frame_index: usize) {
+pub extern "C" fn chipforge_audio_seek(frame_index: usize) {
     seek_audio(frame_index);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_status(
+pub unsafe extern "C" fn chipforge_audio_status(
     out_frame: *mut usize,
     out_total_frames: *mut usize,
     out_sample_rate: *mut u32,
@@ -231,7 +231,7 @@ pub unsafe extern "C" fn midi2sid_audio_status(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_get_scope(
+pub unsafe extern "C" fn chipforge_audio_get_scope(
     out_scope: *mut f32,
     scope_len: usize,
     out_bins: *mut f32,
@@ -253,7 +253,7 @@ pub unsafe extern "C" fn midi2sid_audio_get_scope(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_get_scope_at(
+pub unsafe extern "C" fn chipforge_audio_get_scope_at(
     frame_pos: usize,
     out_scope: *mut f32,
     scope_len: usize,
@@ -276,17 +276,17 @@ pub unsafe extern "C" fn midi2sid_audio_get_scope_at(
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_set_loop(start_frame: usize, end_frame: usize) {
+pub extern "C" fn chipforge_audio_set_loop(start_frame: usize, end_frame: usize) {
     set_audio_loop(start_frame, end_frame);
 }
 
 #[no_mangle]
-pub extern "C" fn midi2sid_audio_set_speed(speed_pct: u32) {
+pub extern "C" fn chipforge_audio_set_speed(speed_pct: u32) {
     set_audio_speed(speed_pct);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_audio_export_wav(path: *const c_char) -> u8 {
+pub unsafe extern "C" fn chipforge_audio_export_wav(path: *const c_char) -> u8 {
     if path.is_null() {
         return 0;
     }
@@ -299,7 +299,7 @@ pub unsafe extern "C" fn midi2sid_audio_export_wav(path: *const c_char) -> u8 {
 /// Synthesizes a single `SidGenome` note into `out_buf`.
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_synth_genome(
+pub unsafe extern "C" fn chipforge_synth_genome(
     genome: *const SidGenome,
     filter: *const FilterSpec,
     midi_pitch: i32,
@@ -341,10 +341,10 @@ pub unsafe extern "C" fn midi2sid_synth_genome(
     copy_n
 }
 
-/// Extended version of `midi2sid_synth_genome` supporting 4x anti-aliased decimation
+/// Extended version of `chipforge_synth_genome` supporting 4x anti-aliased decimation
 /// (`enable_aa_decimation != 0`) and an optional minimum total duration (`min_total_sec > 0.0`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_synth_genome_ex(
+pub unsafe extern "C" fn chipforge_synth_genome_ex(
     genome: *const SidGenome,
     filter: *const FilterSpec,
     midi_pitch: i32,
@@ -398,7 +398,7 @@ pub unsafe extern "C" fn midi2sid_synth_genome_ex(
 /// Extended single-voice synthesis supporting fractional `detune_cents` (16-bit SID pitch),
 /// 4x anti-aliased decimation (`enable_aa_decimation != 0`), and minimum duration (`min_total_sec > 0.0`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_synth_genome_detuned_ex(
+pub unsafe extern "C" fn chipforge_synth_genome_detuned_ex(
     genome: *const SidGenome,
     filter: *const FilterSpec,
     midi_pitch: i32,
@@ -464,7 +464,7 @@ pub unsafe extern "C" fn midi2sid_synth_genome_detuned_ex(
 /// Evaluates psychoacoustic patch loss between reference audio buffers and a candidate `SidGenome`.
 /// Returns a negative value (`-1.0`) if input pointers are invalid.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_eval_loss(
+pub unsafe extern "C" fn chipforge_eval_loss(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -477,7 +477,7 @@ pub unsafe extern "C" fn midi2sid_eval_loss(
     voices_mode: i32,
     brightness: f32,
 ) -> f32 {
-    midi2sid_eval_loss_ex(
+    chipforge_eval_loss_ex(
         ref_wavs,
         ref_lens,
         samples,
@@ -551,10 +551,10 @@ unsafe fn collect_layer_tuples<'a>(
     layers
 }
 
-/// Extended version of `midi2sid_eval_loss` supporting anti-aliased decimation (`enable_aa_decimation`)
+/// Extended version of `chipforge_eval_loss` supporting anti-aliased decimation (`enable_aa_decimation`)
 /// and onset pre-roll alignment (`enable_onset_align`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_eval_loss_ex(
+pub unsafe extern "C" fn chipforge_eval_loss_ex(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -602,7 +602,7 @@ pub unsafe extern "C" fn midi2sid_eval_loss_ex(
 /// or multi-layer Cross-SID (2V/3V) melodic tiers against `ref_wavs`.
 /// Returns `-1.0` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_eval_cross_sid_loss_ex(
+pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -677,7 +677,7 @@ pub unsafe extern "C" fn midi2sid_eval_cross_sid_loss_ex(
 /// or 2/3-layer (`cross_sid_2v`) percussion tiers against `ref_wav`.
 /// Returns `-1.0` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_eval_drum_loss_ex(
+pub unsafe extern "C" fn chipforge_eval_drum_loss_ex(
     ref_wav: *const f32,
     ref_len: usize,
     sample: *const NoteSample,
@@ -717,7 +717,7 @@ pub unsafe extern "C" fn midi2sid_eval_drum_loss_ex(
 /// Optimizes an instrument `SidGenome` using coarse sweep + multi-restart Simulated Annealing + polish.
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_optimize_instrument(
+pub unsafe extern "C" fn chipforge_optimize_instrument(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -859,7 +859,7 @@ unsafe fn prepare_trimmed_refs<'a>(
 /// variants (including 2-voice Ringmod/Sync `0x15`/`0x55`/`0x13`/`0x53` and 2v/3v detuned ensemble)
 /// starting from an already-tuned `dry_winner` genome. Returns `0` on success, `-1` on invalid args.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_refine_instrument_variants_ex(
+pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -912,7 +912,7 @@ pub unsafe extern "C" fn midi2sid_refine_instrument_variants_ex(
 /// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_refine_cross_sid_variants_ex(
+pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
     base_g1: *const SidGenome,
     base_f1: *const FilterSpec,
     ref_wav_ptrs: *const *const f32,
@@ -974,7 +974,7 @@ pub unsafe extern "C" fn midi2sid_refine_cross_sid_variants_ex(
 /// `detune_cents` may be null for `0.0` default per layer; `layer_vol` may be null for `15` default.
 /// If `out_buf` is null or `out_len == 0`, returns required length.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_cross_sid_note(
+pub unsafe extern "C" fn chipforge_render_cross_sid_note(
     genomes: *const SidGenome,
     filters: *const FilterSpec,
     detune_cents: *const f32,
@@ -1044,7 +1044,7 @@ pub unsafe extern "C" fn midi2sid_render_cross_sid_note(
 /// `detune_cents` may be null for `0.0` default per layer; `layer_vol` may be null for `15` default.
 /// If `out_buf` is null or `out_len == 0`, returns required `f32` element count (`2 * frames`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_cross_sid_note_stereo(
+pub unsafe extern "C" fn chipforge_render_cross_sid_note_stereo(
     genomes: *const SidGenome,
     filters: *const FilterSpec,
     detune_cents: *const f32,
@@ -1114,7 +1114,7 @@ pub unsafe extern "C" fn midi2sid_render_cross_sid_note_stereo(
 /// SID chips into interleaved stereo `f32` (`L0, R0, L1, R1, ...`), returning frames written
 /// (or required stereo frame count if `out_interleaved_stereo` is null or `out_frames == 0`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_sidfont_sequence_stereo(
+pub unsafe extern "C" fn chipforge_render_sidfont_sequence_stereo(
     tiers: *const SidSequenceTier,
     n_tiers: usize,
     layer_genomes: *const SidGenome,
@@ -1193,10 +1193,10 @@ pub unsafe extern "C" fn midi2sid_render_sidfont_sequence_stereo(
     copy_frames
 }
 
-/// Extended version of `midi2sid_optimize_instrument` accepting `SearchOptions` (null => defaults).
+/// Extended version of `chipforge_optimize_instrument` accepting `SearchOptions` (null => defaults).
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
+pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -1362,7 +1362,7 @@ pub unsafe extern "C" fn midi2sid_optimize_instrument_ex(
 /// `genomes` may have length `1` (shared across all samples) or `num_samples`.
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_eval_filter_grid(
+pub unsafe extern "C" fn chipforge_eval_filter_grid(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samples: *const NoteSample,
@@ -1496,7 +1496,7 @@ unsafe fn render_sf2_probe_internal(
 /// synthetic probe if `sf2_path` is null/empty or fails to load (velocity 96 melodic / 100 perc).
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_sf2_probe(
+pub unsafe extern "C" fn chipforge_render_sf2_probe(
     sf2_path: *const c_char,
     progs: *const i32,
     num_progs: usize,
@@ -1514,9 +1514,9 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe(
     )
 }
 
-/// Velocity-aware variant of `midi2sid_render_sf2_probe` taking an explicit MIDI velocity (`1..=127`).
+/// Velocity-aware variant of `chipforge_render_sf2_probe` taking an explicit MIDI velocity (`1..=127`).
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_render_sf2_probe_vel(
+pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     sf2_path: *const c_char,
     progs: *const i32,
     num_progs: usize,
@@ -1538,7 +1538,7 @@ pub unsafe extern "C" fn midi2sid_render_sf2_probe_vel(
 /// filter co-tuning, RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length)
 /// against `ref_wav`. Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
+pub unsafe extern "C" fn chipforge_optimize_drum_ex(
     ref_wav: *const f32,
     ref_len: usize,
     sample: *const NoteSample,
@@ -1594,7 +1594,7 @@ pub unsafe extern "C" fn midi2sid_optimize_drum_ex(
 /// independent 2nd SID `(g2, f2)` at 4-bit `$D418` `vol2` in `1..=15`).
 /// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_optimize_drum_2sid_ex(
+pub unsafe extern "C" fn chipforge_optimize_drum_2sid_ex(
     ref_wav: *const f32,
     ref_len: usize,
     sample: *const NoteSample,
@@ -1631,7 +1631,7 @@ pub unsafe extern "C" fn midi2sid_optimize_drum_2sid_ex(
 /// Refines legato retrigger behavior (No-HR `0x81`/`0x82` LFSR-safe `D <= R <= A` vs HR `0x02`)
 /// using stateful 3-note sequence synthesis. Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn midi2sid_refine_legato_retrigger(
+pub unsafe extern "C" fn chipforge_refine_legato_retrigger(
     ref_wav: *const f32,
     ref_len: usize,
     sample: *const NoteSample,
@@ -1678,7 +1678,7 @@ mod tests {
 
     #[test]
     fn test_version_and_wavetables() {
-        assert_eq!(midi2sid_dsp_version(), 1);
+        assert_eq!(chipforge_dsp_version(), 1);
         assert_eq!(RESID_WAVETABLES.len(), 32768);
     }
 
@@ -1836,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn test_midi2sid_optimize_drum() {
+    fn test_chipforge_optimize_drum() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
         let mut target_g = SidGenome::default();
@@ -1870,7 +1870,7 @@ mod tests {
         let mut init_loss = 0.0f32;
         let mut best_loss = 0.0f32;
         let rc = unsafe {
-            midi2sid_optimize_drum_ex(
+            chipforge_optimize_drum_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -1898,7 +1898,7 @@ mod tests {
     }
 
     #[test]
-    fn test_midi2sid_refine_legato_retrigger() {
+    fn test_chipforge_refine_legato_retrigger() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
         let mut sust_g = SidGenome::default();
@@ -1929,7 +1929,7 @@ mod tests {
 
         let mut out_g = SidGenome::default();
         let rc = unsafe {
-            midi2sid_refine_legato_retrigger(
+            chipforge_refine_legato_retrigger(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -1959,7 +1959,7 @@ mod tests {
 
         // Null pointer safety check
         let rc_err = unsafe {
-            midi2sid_refine_legato_retrigger(
+            chipforge_refine_legato_retrigger(
                 std::ptr::null(),
                 0,
                 &sample,
@@ -2102,14 +2102,14 @@ mod tests {
             assert_eq!(best_ex.to_bits(), best_old.to_bits(), "case {idx} best_ex vs old");
             assert_eq!(genome_to_hex(&g_ex), genome_to_hex(&g_old), "case {idx} hex_ex vs old");
 
-            // Also verify FFI midi2sid_optimize_instrument_ex with null opts reproduces bit-identical output
+            // Also verify FFI chipforge_optimize_instrument_ex with null opts reproduces bit-identical output
             let wav_ptrs: Vec<*const f32> = wavs.iter().map(|w| w.as_ptr()).collect();
             let wav_lens: Vec<usize> = wavs.iter().map(|w| w.len()).collect();
             let mut ffi_g = SidGenome::default();
             let mut ffi_init = 0.0f32;
             let mut ffi_best = 0.0f32;
             let rc = unsafe {
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     wav_ptrs.as_ptr(),
                     wav_lens.as_ptr(),
                     samples.as_ptr(),
@@ -2362,14 +2362,14 @@ mod tests {
 
         unsafe {
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
                     80, 1364, 1, sr, 0, 1, 0.0, &mut out_no, &mut init_no, &mut best_no, &opts_no
                 ),
                 0
             );
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
                     80, 1364, 1, sr, 0, 1, 0.0, &mut out_yes, &mut init_yes, &mut best_yes, &opts_yes
                 ),
@@ -2577,14 +2577,14 @@ mod tests {
 
         unsafe {
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
                     140, 1364, 1, sr, 0, 1, 0.0, &mut g_null, &mut init_null, &mut best_null, std::ptr::null()
                 ),
                 0
             );
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
                     140, 1364, 1, sr, 0, 1, 0.0, &mut g_old, &mut init_old, &mut best_old,
                     &old_opts as *const OldSearchOptions16 as *const SearchOptions
@@ -2592,7 +2592,7 @@ mod tests {
                 0
             );
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
                     140, 1364, 1, sr, 0, 1, 0.0, &mut g_old20, &mut init_old20, &mut best_old20,
                     &old_opts_20 as *const OldSearchOptions20 as *const SearchOptions
@@ -2738,7 +2738,7 @@ mod tests {
         pool1.install(|| unsafe {
             let ptrs = [ref_wav.as_ptr()];
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &bad_seed, std::ptr::null(),
                     80, 2026, 1, sr, 0, 1, 0.0, &mut g1, &mut init1, &mut best1, &opts_48k
                 ),
@@ -2748,7 +2748,7 @@ mod tests {
         pool16.install(|| unsafe {
             let ptrs = [ref_wav.as_ptr()];
             assert_eq!(
-                midi2sid_optimize_instrument_ex(
+                chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &bad_seed, std::ptr::null(),
                     80, 2026, 1, sr, 0, 1, 0.0, &mut g16, &mut init16, &mut best16, &opts_48k
                 ),
@@ -3548,20 +3548,20 @@ mod tests {
         };
 
         let w1 = unsafe {
-            midi2sid_render_sf2_probe(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, buf_legacy.as_mut_ptr(), n)
+            chipforge_render_sf2_probe(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, buf_legacy.as_mut_ptr(), n)
         };
         let w2 = unsafe {
-            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, buf_vel96.as_mut_ptr(), n)
+            chipforge_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, buf_vel96.as_mut_ptr(), n)
         };
         assert_eq!(w1, n);
         assert_eq!(w2, n);
-        assert_eq!(buf_legacy, buf_vel96, "midi2sid_render_sf2_probe_vel(96) must match legacy probe bit-for-bit");
+        assert_eq!(buf_legacy, buf_vel96, "chipforge_render_sf2_probe_vel(96) must match legacy probe bit-for-bit");
 
         let w3 = unsafe {
-            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 32, buf_vel32.as_mut_ptr(), n)
+            chipforge_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 32, buf_vel32.as_mut_ptr(), n)
         };
         let w4 = unsafe {
-            midi2sid_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 127, buf_vel127.as_mut_ptr(), n)
+            chipforge_render_sf2_probe_vel(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 127, buf_vel127.as_mut_ptr(), n)
         };
         assert_eq!(w3, n);
         assert_eq!(w4, n);
@@ -3626,7 +3626,7 @@ mod tests {
         let detunes_in = [0.0f32, 6.0f32];
         let vols_in = [15u8, 6u8];
         let req_len = unsafe {
-            midi2sid_render_cross_sid_note(
+            chipforge_render_cross_sid_note(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -3646,7 +3646,7 @@ mod tests {
         assert!(req_len > 0);
         let mut ref_wav = vec![0.0f32; req_len];
         let written = unsafe {
-            midi2sid_render_cross_sid_note(
+            chipforge_render_cross_sid_note(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -3666,7 +3666,7 @@ mod tests {
         assert_eq!(written, req_len);
 
         let stereo_len = unsafe {
-            midi2sid_render_cross_sid_note_stereo(
+            chipforge_render_cross_sid_note_stereo(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -3686,7 +3686,7 @@ mod tests {
         assert_eq!(stereo_len, req_len * 2);
         let mut stereo_wav = vec![0.0f32; stereo_len];
         let stereo_written = unsafe {
-            midi2sid_render_cross_sid_note_stereo(
+            chipforge_render_cross_sid_note_stereo(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -3716,7 +3716,7 @@ mod tests {
         opts.max_inner_threads = 1;
         let mut out_res = CrossSidVariantsResult::default();
         let rc = unsafe {
-            midi2sid_refine_cross_sid_variants_ex(
+            chipforge_refine_cross_sid_variants_ex(
                 &ref_g1,
                 std::ptr::null(),
                 wav_ptrs.as_ptr(),
@@ -3734,7 +3734,7 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(out_res.cross_2v_loss.is_finite());
         assert!(out_res.cross_3v_loss.is_finite());
-        let _cuda_flag = midi2sid_cuda_available();
+        let _cuda_flag = chipforge_cuda_available();
     }
 
     #[test]
@@ -3796,7 +3796,7 @@ mod tests {
         let mut g_fast_rel = g_solo;
         g_fast_rel.sr = 0xF2; // fast release (~48ms) so note 2 ends well before 0.80s
         let req_frames = unsafe {
-            midi2sid_render_sidfont_sequence_stereo(
+            chipforge_render_sidfont_sequence_stereo(
                 tier_1v.as_ptr(),
                 1,
                 &g_fast_rel,
@@ -3820,11 +3820,11 @@ mod tests {
         let mut buf_solo = vec![0.0f32; req_frames * 2];
         let mut buf_stolen = vec![0.0f32; req_frames * 2];
         unsafe {
-            let w0 = midi2sid_render_sidfont_sequence_stereo(
+            let w0 = chipforge_render_sidfont_sequence_stereo(
                 tier_1v.as_ptr(), 1, &g_fast_rel, &f_lp, &0.0, &15, 1,
                 solo_note.as_ptr(), 1, 1.10, 0, 1, 1, sr, buf_solo.as_mut_ptr(), req_frames,
             );
-            let w1 = midi2sid_render_sidfont_sequence_stereo(
+            let w1 = chipforge_render_sidfont_sequence_stereo(
                 tier_1v.as_ptr(), 1, &g_fast_rel, &f_lp, &0.0, &15, 1,
                 stolen_notes.as_ptr(), 2, 1.10, 0, 1, 1, sr, buf_stolen.as_mut_ptr(), req_frames,
             );
@@ -3973,7 +3973,7 @@ mod tests {
     }
 
     #[test]
-    fn test_midi2sid_optimize_drum_ex_hp_filter_and_tail() {
+    fn test_chipforge_optimize_drum_ex_hp_filter_and_tail() {
         let sr = 48000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
         let mut target_g = SidGenome::default();
@@ -4027,7 +4027,7 @@ mod tests {
         let mut init_loss = 0.0f32;
         let mut best_loss = 0.0f32;
         let rc = unsafe {
-            midi2sid_optimize_drum_ex(
+            chipforge_optimize_drum_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -4053,7 +4053,7 @@ mod tests {
     }
 
     #[test]
-    fn test_midi2sid_optimize_drum_2sid_and_rescue() {
+    fn test_chipforge_optimize_drum_2sid_and_rescue() {
         assert_eq!(std::mem::size_of::<Drum2SidResult>(), 168);
 
         let sr = 48000u32;
@@ -4103,7 +4103,7 @@ mod tests {
         let seed = SidGenome::default();
         let mut res = Drum2SidResult::default();
         let rc = unsafe {
-            midi2sid_optimize_drum_2sid_ex(
+            chipforge_optimize_drum_2sid_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -4357,10 +4357,10 @@ mod tests {
         let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
         let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
 
-        // 1. 1-layer parity with midi2sid_eval_loss_ex (1V filtered + Same-Chip 2V)
+        // 1. 1-layer parity with chipforge_eval_loss_ex (1V filtered + Same-Chip 2V)
         for vmode in [1i32, 2] {
             let l_single = unsafe {
-                midi2sid_eval_loss_ex(
+                chipforge_eval_loss_ex(
                     wav_ptrs.as_ptr(),
                     wav_lens.as_ptr(),
                     samples.as_ptr(),
@@ -4379,7 +4379,7 @@ mod tests {
             let det = [0.0f32];
             let vol = [15u8];
             let l_cross1 = unsafe {
-                midi2sid_eval_cross_sid_loss_ex(
+                chipforge_eval_cross_sid_loss_ex(
                     wav_ptrs.as_ptr(),
                     wav_lens.as_ptr(),
                     samples.as_ptr(),
@@ -4421,7 +4421,7 @@ mod tests {
             }
             let expected = compute_patch_loss(&ref_feats, &cand_feats, &g1, &dyns, 0.0);
             let got = unsafe {
-                midi2sid_eval_cross_sid_loss_ex(
+                chipforge_eval_cross_sid_loss_ex(
                     wav_ptrs.as_ptr(),
                     wav_lens.as_ptr(),
                     samples.as_ptr(),
@@ -4494,7 +4494,7 @@ mod tests {
         let mut init_l = 0.0f32;
         let mut best_l = 0.0f32;
         let rc1 = unsafe {
-            midi2sid_optimize_drum_ex(
+            chipforge_optimize_drum_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -4515,7 +4515,7 @@ mod tests {
         let det1 = [0.0f32];
         let vol1 = [15u8];
         let eval_1 = unsafe {
-            midi2sid_eval_drum_loss_ex(
+            chipforge_eval_drum_loss_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -4535,7 +4535,7 @@ mod tests {
         // 2-layer optimize + FFI re-eval parity
         let mut res2 = Drum2SidResult::default();
         let rc2 = unsafe {
-            midi2sid_optimize_drum_2sid_ex(
+            chipforge_optimize_drum_2sid_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,
@@ -4555,7 +4555,7 @@ mod tests {
         let d2_arr = [0.0f32, res2.detune2_cents];
         let v2_arr = [15u8, res2.vol2];
         let eval_2 = unsafe {
-            midi2sid_eval_drum_loss_ex(
+            chipforge_eval_drum_loss_ex(
                 ref_wav.as_ptr(),
                 ref_wav.len(),
                 &sample,

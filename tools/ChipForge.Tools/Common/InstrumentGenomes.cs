@@ -1,8 +1,8 @@
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// Faithful conversion from GoatTracker 2 <see cref="InstrumentDef"/> + <see cref="SongTables"/>

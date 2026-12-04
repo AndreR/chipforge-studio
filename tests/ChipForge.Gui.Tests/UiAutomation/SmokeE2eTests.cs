@@ -9,7 +9,7 @@ using FlaUI.Core.Definitions;
 using FlaUI.Core.Tools;
 using FlaUI.UIA3;
 
-namespace Midi2Sid.Gui.Tests.UiAutomation;
+namespace ChipForge.Gui.Tests.UiAutomation;
 
 public sealed class SmokeE2eTests
 {
@@ -25,7 +25,7 @@ public sealed class SmokeE2eTests
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("RUN_FLAUI"), "1", StringComparison.Ordinal))
         {
-            _output.WriteLine("Skipped FlaUI UIA3 smoke test (set RUN_FLAUI=1 to execute against Release Midi2Sid.Gui.exe).");
+            _output.WriteLine("Skipped FlaUI UIA3 smoke test (set RUN_FLAUI=1 to execute against Release ChipForge.Gui.exe).");
             return;
         }
 
@@ -77,7 +77,7 @@ public sealed class SmokeE2eTests
                 timeout: TimeSpan.FromSeconds(10),
                 interval: TimeSpan.FromMilliseconds(100));
 
-            Assert.True(exitResult.Result, "Midi2Sid.Gui.exe did not exit cleanly within timeout after closing main window.");
+            Assert.True(exitResult.Result, "ChipForge.Gui.exe did not exit cleanly within timeout after closing main window.");
             Assert.Equal(0, app.ExitCode);
         }
         finally
@@ -101,7 +101,7 @@ public sealed class SmokeE2eTests
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("RUN_FLAUI"), "1", StringComparison.Ordinal))
         {
-            _output.WriteLine("Skipped FlaUI secondary-window test (set RUN_FLAUI=1 to execute against Release Midi2Sid.Gui.exe).");
+            _output.WriteLine("Skipped FlaUI secondary-window test (set RUN_FLAUI=1 to execute against Release ChipForge.Gui.exe).");
             return;
         }
 
@@ -188,7 +188,7 @@ public sealed class SmokeE2eTests
                 () => app.HasExited,
                 timeout: TimeSpan.FromSeconds(10),
                 interval: TimeSpan.FromMilliseconds(100)).Result;
-            Assert.True(exited, "Midi2Sid.Gui.exe did not exit cleanly after secondary-window test.");
+            Assert.True(exited, "ChipForge.Gui.exe did not exit cleanly after secondary-window test.");
             Assert.Equal(0, app.ExitCode);
         }
         finally
@@ -261,14 +261,14 @@ public sealed class SmokeE2eTests
 
     private static string ResolveReleaseGuiExePath()
     {
-        const string canonical = @"P:\GameDev\Dev\Midi2Sid\src\Midi2Sid.Gui\bin\Release\net10.0\Midi2Sid.Gui.exe";
+        const string canonical = @"P:\GameDev\Dev\Midi2Sid\src\ChipForge.Gui\bin\Release\net10.0\ChipForge.Gui.exe";
         if (File.Exists(canonical))
             return canonical;
 
         string? dir = AppContext.BaseDirectory;
         for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
         {
-            string probe = Path.Combine(dir, "src", "Midi2Sid.Gui", "bin", "Release", "net10.0", "Midi2Sid.Gui.exe");
+            string probe = Path.Combine(dir, "src", "ChipForge.Gui", "bin", "Release", "net10.0", "ChipForge.Gui.exe");
             if (File.Exists(probe))
                 return probe;
             dir = Directory.GetParent(dir)?.FullName;

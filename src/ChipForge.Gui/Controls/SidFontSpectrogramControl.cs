@@ -5,10 +5,10 @@ using Avalonia.Media.Immutable;
 using Avalonia.Platform;
 using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core.SidFont;
 using SkiaSharp;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Renders visual diagnostics for a <c>.sidfont</c> cell:

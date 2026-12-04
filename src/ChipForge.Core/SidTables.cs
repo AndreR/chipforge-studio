@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed record ChordSpec(IReadOnlyList<int> Intervals, InstrumentFamily Family = InstrumentFamily.Pluck, int? StepFrames = null);
 

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// Parses <c>coverage_matrix.csv</c> (128 GM programs x 71 static instruments)

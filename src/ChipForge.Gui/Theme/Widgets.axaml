@@ -1,9 +1,9 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:c="using:Midi2Sid.Gui.Controls">
+        xmlns:c="using:ChipForge.Gui.Controls">
   <!--
     Midi2Sid custom widget styles. Binds widget brushes to design tokens (Theme/Tokens.axaml).
-    Include via <StyleInclude Source="avares://Midi2Sid.Gui/Theme/Widgets.axaml"/> after Tokens are merged.
+    Include via <StyleInclude Source="avares://ChipForge.Gui/Theme/Widgets.axaml"/> after Tokens are merged.
   -->
 
   <!-- ============================== shared base ============================== -->

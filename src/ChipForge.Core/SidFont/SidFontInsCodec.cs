@@ -1,7 +1,7 @@
 using System.Text;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 /// <summary>
 /// GoatTracker 2 <c>.ins</c> (<c>GTI5</c>) binary encoder and decoder for <see cref="SidFontLayer"/> / <see cref="SidFontEntry"/>.

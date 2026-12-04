@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NativeSidGenome
@@ -224,7 +224,7 @@ public struct NativeDrum2SidResult
 
 public static unsafe partial class NativeDsp
 {
-    private const string LibName = "midi2sid_dsp";
+    private const string LibName = "chipforge_dsp";
     public static string ActiveSimdProfile { get; }
 
     static NativeDsp()
@@ -279,7 +279,7 @@ public static unsafe partial class NativeDsp
             return;
         }
 
-        // 5. Legacy AVX2+FMA alias (target/release_avx2 -> midi2sid_dsp_avx2.dll)
+        // 5. Legacy AVX2+FMA alias (target/release_avx2 -> chipforge_dsp_avx2.dll)
         string avx2Path = Path.Combine(AppContext.BaseDirectory, VariantFileName("avx2"));
         if (Avx2.IsSupported && Fma.IsSupported && File.Exists(avx2Path))
         {
@@ -304,12 +304,12 @@ public static unsafe partial class NativeDsp
     private static string VariantFileName(string suffix)
     {
         if (OperatingSystem.IsWindows())
-            return $"midi2sid_dsp_{suffix}.dll";
+            return $"chipforge_dsp_{suffix}.dll";
         if (OperatingSystem.IsLinux())
-            return $"libmidi2sid_dsp_{suffix}.so";
+            return $"libchipforge_dsp_{suffix}.so";
         if (OperatingSystem.IsMacOS())
-            return $"libmidi2sid_dsp_{suffix}.dylib";
-        return $"midi2sid_dsp_{suffix}.dll";
+            return $"libchipforge_dsp_{suffix}.dylib";
+        return $"chipforge_dsp_{suffix}.dll";
     }
 
     private static bool IsX86_64V3Supported() =>
@@ -348,10 +348,10 @@ public static unsafe partial class NativeDsp
     }
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern uint midi2sid_dsp_version();
+    public static extern uint chipforge_dsp_version();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_synth_genome(
+    public static extern nuint chipforge_synth_genome(
         in NativeSidGenome genome,
         in NativeFilterSpec filter,
         int midiPitch,
@@ -367,7 +367,7 @@ public static unsafe partial class NativeDsp
         out float outEnvPeak);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern float midi2sid_eval_loss(
+    public static extern float chipforge_eval_loss(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -381,7 +381,7 @@ public static unsafe partial class NativeDsp
         float brightness);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern float midi2sid_eval_loss_ex(
+    public static extern float chipforge_eval_loss_ex(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -397,7 +397,7 @@ public static unsafe partial class NativeDsp
         byte enableOnsetAlign);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern float midi2sid_eval_cross_sid_loss_ex(
+    public static extern float chipforge_eval_cross_sid_loss_ex(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -416,7 +416,7 @@ public static unsafe partial class NativeDsp
         byte enableOnsetAlign);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern float midi2sid_eval_drum_loss_ex(
+    public static extern float chipforge_eval_drum_loss_ex(
         float* refWav,
         nuint refLen,
         in NativeNoteSample sample,
@@ -431,7 +431,7 @@ public static unsafe partial class NativeDsp
         byte enableAaDecimation);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_optimize_instrument(
+    public static extern int chipforge_optimize_instrument(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -450,7 +450,7 @@ public static unsafe partial class NativeDsp
         out float outBestLoss);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_optimize_instrument_ex(
+    public static extern int chipforge_optimize_instrument_ex(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -470,7 +470,7 @@ public static unsafe partial class NativeDsp
         in NativeSearchOptions opts);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_eval_filter_grid(
+    public static extern int chipforge_eval_filter_grid(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -487,7 +487,7 @@ public static unsafe partial class NativeDsp
         float* outLosses);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_refine_instrument_variants_ex(
+    public static extern int chipforge_refine_instrument_variants_ex(
         float** refWavs,
         nuint* refLens,
         NativeNoteSample* samples,
@@ -501,7 +501,7 @@ public static unsafe partial class NativeDsp
         out NativeInstrumentVariantsResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_refine_cross_sid_variants_ex(
+    public static extern int chipforge_refine_cross_sid_variants_ex(
         in NativeSidGenome baseG1,
         in NativeFilterSpec baseF1,
         float** refWavs,
@@ -516,16 +516,16 @@ public static unsafe partial class NativeDsp
         out NativeCrossSidVariantsResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern byte midi2sid_cuda_available();
+    public static extern byte chipforge_cuda_available();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_set_worker_slot(int slot);
+    public static extern void chipforge_set_worker_slot(int slot);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern ulong midi2sid_get_worker_subprogress(int slot);
+    public static extern ulong chipforge_get_worker_subprogress(int slot);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_render_cross_sid_note(
+    public static extern nuint chipforge_render_cross_sid_note(
         NativeSidGenome* genomes,
         NativeFilterSpec* filters,
         float* detuneCents,
@@ -542,7 +542,7 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_render_cross_sid_note_stereo(
+    public static extern nuint chipforge_render_cross_sid_note_stereo(
         NativeSidGenome* genomes,
         NativeFilterSpec* filters,
         float* detuneCents,
@@ -559,7 +559,7 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_render_sidfont_sequence_stereo(
+    public static extern nuint chipforge_render_sidfont_sequence_stereo(
         NativeSidSequenceTier* tiers,
         nuint nTiers,
         NativeSidGenome* layerGenomes,
@@ -578,7 +578,7 @@ public static unsafe partial class NativeDsp
         nuint outFrames);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_optimize_drum_ex(
+    public static extern int chipforge_optimize_drum_ex(
         float* refWav,
         nuint refLen,
         in NativeNoteSample sample,
@@ -595,7 +595,7 @@ public static unsafe partial class NativeDsp
         out float outBestLoss);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_optimize_drum_2sid_ex(
+    public static extern int chipforge_optimize_drum_2sid_ex(
         float* refWav,
         nuint refLen,
         in NativeNoteSample sample,
@@ -608,7 +608,7 @@ public static unsafe partial class NativeDsp
         out NativeDrum2SidResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int midi2sid_refine_legato_retrigger(
+    public static extern int chipforge_refine_legato_retrigger(
         float* refWav,
         nuint refLen,
         in NativeNoteSample sample,
@@ -621,7 +621,7 @@ public static unsafe partial class NativeDsp
         out NativeSidGenome outGenome);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_render_sf2_probe(
+    public static extern nuint chipforge_render_sf2_probe(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         int* progs,
         nuint numProgs,
@@ -634,7 +634,7 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_render_sf2_probe_vel(
+    public static extern nuint chipforge_render_sf2_probe_vel(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         int* progs,
         nuint numProgs,
@@ -648,14 +648,14 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_audio_load_midi_preview(
+    public static extern nuint chipforge_audio_load_midi_preview(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
         nuint numNotes,
         uint sampleRate);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_audio_load_sid_preview(
+    public static extern nuint chipforge_audio_load_sid_preview(
         NativeSidPreviewNote* notes,
         nuint numNotes,
         uint sampleRate,
@@ -663,7 +663,7 @@ public static unsafe partial class NativeDsp
         int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_audio_load_sid_preview_voices(
+    public static extern nuint chipforge_audio_load_sid_preview_voices(
         NativeSidPreviewNote* notes,
         byte* voiceIndices,
         nuint numNotes,
@@ -672,65 +672,65 @@ public static unsafe partial class NativeDsp
         int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern byte midi2sid_audio_get_voice_scope(
+    public static extern byte chipforge_audio_get_voice_scope(
         uint voiceIdx,
         float* outScope,
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_set_vice_stereo(byte mode);
+    public static extern void chipforge_audio_set_vice_stereo(byte mode);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_live_note_on(
+    public static extern void chipforge_audio_live_note_on(
         in NativeSidPreviewNote note,
         byte is6581,
         int multispeed,
         float autoReleaseSec);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_live_note_off(int pitch);
+    public static extern void chipforge_audio_live_note_off(int pitch);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_live_all_notes_off();
+    public static extern void chipforge_audio_live_all_notes_off();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint midi2sid_audio_load_sid_audition(
+    public static extern nuint chipforge_audio_load_sid_audition(
         in NativeSidPreviewNote note,
         uint sampleRate,
         byte is6581,
         int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_release_audition();
+    public static extern void chipforge_audio_release_audition();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern byte midi2sid_audio_play();
+    public static extern byte chipforge_audio_play();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_pause();
+    public static extern void chipforge_audio_pause();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_stop();
+    public static extern void chipforge_audio_stop();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_seek(nuint frameIndex);
+    public static extern void chipforge_audio_seek(nuint frameIndex);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_status(
+    public static extern void chipforge_audio_status(
         out nuint outFrame,
         out nuint outTotalFrames,
         out uint outSampleRate,
         out byte outIsPlaying);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_get_scope(
+    public static extern void chipforge_audio_get_scope(
         float* outScope,
         nuint scopeLen,
         float* outBins,
         nuint numBins);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_get_scope_at(
+    public static extern void chipforge_audio_get_scope_at(
         nuint framePos,
         float* outScope,
         nuint scopeLen,
@@ -738,20 +738,20 @@ public static unsafe partial class NativeDsp
         nuint numBins);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_set_loop(nuint startFrame, nuint endFrame);
+    public static extern void chipforge_audio_set_loop(nuint startFrame, nuint endFrame);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void midi2sid_audio_set_speed(uint speedPct);
+    public static extern void chipforge_audio_set_speed(uint speedPct);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern byte midi2sid_audio_export_wav(
+    public static extern byte chipforge_audio_export_wav(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 
     public static bool IsAvailable()
     {
         try
         {
-            return midi2sid_dsp_version() >= 1;
+            return chipforge_dsp_version() >= 1;
         }
         catch (DllNotFoundException)
         {

@@ -1,6 +1,6 @@
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public class MidiParserTests
 {

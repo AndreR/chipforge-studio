@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public class AutotuneClusteringAndLoudnessTests
 {
@@ -33,7 +33,7 @@ public class AutotuneClusteringAndLoudnessTests
         var buf = new float[cap];
         fixed (float* pBuf = buf)
         {
-            nuint n = NativeDsp.midi2sid_synth_genome(
+            nuint n = NativeDsp.chipforge_synth_genome(
                 in g, in f, pitch, gateSec, 1.0f, 1, 22050, 0, 1, 1,
                 pBuf, (nuint)buf.Length, out _);
             return buf[..(int)n];

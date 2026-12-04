@@ -4,10 +4,10 @@ using Avalonia;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Full-featured FL-Studio-inspired Piano Roll control with left piano keyboard (C2..C7),

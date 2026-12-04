@@ -5,14 +5,14 @@ obj/
 *.user
 *.suo
 target/
-native/midi2sid_dsp/target_*/
-native/midi2sid_dsp/cuda/build/
+native/chipforge_dsp/target_*/
+native/chipforge_dsp/cuda/build/
 *.ptx
 *.cubin
 **/*.rs.bk
 *.dll
 *.dylib
 *.so
-!native/midi2sid_dsp/assets/
+!native/chipforge_dsp/assets/
 .DS_Store
 Thumbs.db

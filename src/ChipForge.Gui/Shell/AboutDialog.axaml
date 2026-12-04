@@ -1,9 +1,9 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:l="using:Midi2Sid.Gui"
-        x:Class="Midi2Sid.Gui.Shell.AboutDialog"
+        xmlns:l="using:ChipForge.Gui"
+        x:Class="ChipForge.Gui.Shell.AboutDialog"
         Title="ChipForge Studio"
-        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
         Width="480" Height="450"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
@@ -13,7 +13,7 @@
 
       <!-- Anvil Emblem + Title -->
       <StackPanel Grid.Row="0" Spacing="10" HorizontalAlignment="Center">
-        <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png"
+        <Image Source="avares://ChipForge.Gui/Assets/chipforge_forge.png"
                Width="112" Height="112" HorizontalAlignment="Center" />
         <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
                    Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />

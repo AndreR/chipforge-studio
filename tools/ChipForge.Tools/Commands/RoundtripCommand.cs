@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Core.Autotune;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Decodes genomes from a gm-bank JSON file, exports each through <see cref="TableEmitter"/> /

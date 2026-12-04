@@ -5,7 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 public sealed class Loc : INotifyPropertyChanged
 {

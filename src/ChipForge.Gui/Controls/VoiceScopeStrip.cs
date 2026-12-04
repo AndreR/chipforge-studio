@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Multi-voice oscilloscope dock: per-voice reconstructed waveforms grouped per SID chip

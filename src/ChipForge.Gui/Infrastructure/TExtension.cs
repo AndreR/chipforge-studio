@@ -2,7 +2,7 @@ using System;
 using Avalonia.Data;
 using Avalonia.Markup.Xaml;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 /// <summary>
 /// Localization markup extension: <c>Text="{l:T Convert}"</c> instead of the verbose

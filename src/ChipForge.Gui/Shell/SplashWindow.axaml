@@ -1,8 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Class="Midi2Sid.Gui.Shell.SplashWindow"
+        x:Class="ChipForge.Gui.Shell.SplashWindow"
         Title="ChipForge Studio"
-        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
         Width="440" Height="236"
         CanResize="False"
         WindowDecorations="None"
@@ -14,7 +14,7 @@
     <Grid RowDefinitions="*,Auto,Auto" RowSpacing="14">
       <!-- Brand Header -->
       <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center" HorizontalAlignment="Center">
-        <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_forge.png"
+        <Image Source="avares://ChipForge.Gui/Assets/chipforge_forge.png"
                Width="84" Height="84"
                RenderOptions.BitmapInterpolationMode="HighQuality"
                VerticalAlignment="Center" />

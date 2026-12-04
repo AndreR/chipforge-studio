@@ -1,8 +1,8 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>MIDI tracks channel strips + audio mix inspector.</summary>
 public partial class TracksView : UserControl

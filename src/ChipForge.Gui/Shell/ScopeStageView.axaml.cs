@@ -1,10 +1,10 @@
 using System;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 /// <summary>Full-workspace SID oscilloscope stage view (1×3 / 2×3 / 3×3 adaptive voice scopes + hardware telemetry).</summary>
 public partial class ScopeStageView : UserControl

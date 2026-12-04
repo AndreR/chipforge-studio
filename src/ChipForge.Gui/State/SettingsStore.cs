@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
-namespace Midi2Sid.Gui.State;
+namespace ChipForge.Gui.State;
 
 /// <summary>Persisted GUI settings (format kept backwards compatible with the pre-redesign settings.json).</summary>
 internal sealed class GuiToolSettings

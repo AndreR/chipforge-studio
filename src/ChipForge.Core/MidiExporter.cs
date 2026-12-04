@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Exports a <see cref="PreviewTrackerSnapshot"/> (Standalone song, imported .sng, or edited arrangement)

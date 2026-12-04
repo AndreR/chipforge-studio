@@ -8,12 +8,12 @@ using System.Threading.Tasks;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 public sealed record SidFontPackItem(
     string Path,

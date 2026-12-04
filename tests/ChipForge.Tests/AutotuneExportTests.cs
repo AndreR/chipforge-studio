@@ -1,7 +1,7 @@
-using Midi2Sid.Core;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public class AutotuneExportTests
 {
@@ -50,10 +50,10 @@ public class AutotuneExportTests
         fixed (float* pA = bufA)
         fixed (float* pB = bufB)
         {
-            nuint nA = NativeDsp.midi2sid_synth_genome(
+            nuint nA = NativeDsp.chipforge_synth_genome(
                 in gOrig, in fOrig, pitch, gateSec, 1.0f, 1, sampleRate, is6581, multispeed, 1,
                 pA, (nuint)bufA.Length, out _);
-            nuint nB = NativeDsp.midi2sid_synth_genome(
+            nuint nB = NativeDsp.chipforge_synth_genome(
                 in gRt, in fRt, pitch, gateSec, 1.0f, 1, sampleRate, is6581, multispeed, 1,
                 pB, (nuint)bufB.Length, out _);
             Assert.Equal(nA, nB);

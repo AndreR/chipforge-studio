@@ -1,9 +1,9 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             xmlns:c="using:Midi2Sid.Gui.Controls"
-             x:Class="Midi2Sid.Gui.Shell.TransportBar"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             xmlns:c="using:ChipForge.Gui.Controls"
+             x:Class="ChipForge.Gui.Shell.TransportBar"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
     <ContainerQuery Name="transport" Query="max-width:1200">

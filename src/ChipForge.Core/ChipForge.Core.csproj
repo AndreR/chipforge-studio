@@ -8,35 +8,35 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Midi2Sid.Tests" />
+    <InternalsVisibleTo Include="ChipForge.Tests" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\instrument_loudness_profile_8580.json" />
     <EmbeddedResource Include="Assets\instrument_loudness_profile_6581.json" />
-    <None Include="..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp.dll</Link>
+      <Link>chipforge_dsp.dll</Link>
     </None>
-    <None Include="..\..\native\midi2sid_dsp\target\release_avx2\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_avx2\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\release_avx2\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\release_avx2\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp_avx2.dll</Link>
+      <Link>chipforge_dsp_avx2.dll</Link>
     </None>
-    <None Include="..\..\native\midi2sid_dsp\target\release_v3\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_v3\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\release_v3\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\release_v3\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp_v3.dll</Link>
+      <Link>chipforge_dsp_v3.dll</Link>
     </None>
-    <None Include="..\..\native\midi2sid_dsp\target\release_v4\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\release_v4\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\release_v4\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\release_v4\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp_v4.dll</Link>
+      <Link>chipforge_dsp_v4.dll</Link>
     </None>
-    <None Include="..\..\native\midi2sid_dsp\target\zen3\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\zen3\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\zen3\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\zen3\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp_zen3.dll</Link>
+      <Link>chipforge_dsp_zen3.dll</Link>
     </None>
-    <None Include="..\..\native\midi2sid_dsp\target\native\release\midi2sid_dsp.dll" Condition="Exists('..\..\native\midi2sid_dsp\target\native\release\midi2sid_dsp.dll')">
+    <None Include="..\..\native\chipforge_dsp\target\native\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\native\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>midi2sid_dsp_native.dll</Link>
+      <Link>chipforge_dsp_native.dll</Link>
     </None>
   </ItemGroup>
 

@@ -1,7 +1,7 @@
-using Midi2Sid.Core;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Converts a MIDI file to GT2 <c>.sng</c> / PSID <c>.sid</c> using <see cref="ConversionPipeline"/>,
@@ -135,7 +135,7 @@ public static class ConvertCommand
     private static void PrintUsage()
     {
         Console.WriteLine("""
-            Usage: Midi2Sid.Tools convert <input.mid> [-o <out.sng>] [options]
+            Usage: ChipForge.Tools convert <input.mid> [-o <out.sng>] [options]
 
             Options:
               --sidfont <path>       .sidfont pack path (repeatable or comma/semicolon-separated for stacking)

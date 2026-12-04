@@ -7,10 +7,10 @@ using Avalonia;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 public enum Workspace { Project = 0, Tracks = 1, Arrangement = 2, Timeline = 3, Tracker = 4, Synth = 5, SidFont = 6, Tools = 7 }
 
@@ -207,7 +207,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (value == Workspace.Timeline)
         {
             Timeline.Rebuild();
-            if (Midi2Sid.Core.PreviewAudioService.LastPreviewTimeline.Count == 0 && Session.HasActiveSong && !Preview.IsRendering)
+            if (ChipForge.Core.PreviewAudioService.LastPreviewTimeline.Count == 0 && Session.HasActiveSong && !Preview.IsRendering)
                 _ = EnsureTimelinePreviewAsync();
         }
         else if (value == Workspace.Tracker)

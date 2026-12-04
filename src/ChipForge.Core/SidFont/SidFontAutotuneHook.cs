@@ -1,6 +1,6 @@
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 /// <summary>
 /// <see cref="IAutotuneHook"/> implementation that resolves GM melodic instruments and GM drum notes

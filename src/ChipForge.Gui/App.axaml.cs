@@ -4,9 +4,9 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
-using Midi2Sid.Gui.Shell;
+using ChipForge.Gui.Shell;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 public partial class App : Application
 {

@@ -6,10 +6,10 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 /// <summary>
 /// Single-window workstation shell: header, workspace rail, workspace host, transport,

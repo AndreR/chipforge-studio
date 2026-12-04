@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>Live SID chip filter state at a given song row.</summary>
 public sealed record ChipFilterState(string Mode, byte Cutoff, byte Resonance, int FilterPtr, bool HasConflict);

@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using Midi2Sid.Core.Accompaniment;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core.Accompaniment;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed record MidiTrackSummary(
     int TrackIndex,
@@ -234,14 +234,14 @@ public static unsafe class PreviewAudioService
         LastPreviewTimeline = timeline;
         if (notes.Count == 0)
         {
-            NativeDsp.midi2sid_audio_stop();
+            NativeDsp.chipforge_audio_stop();
             return 0;
         }
 
         var arr = notes.ToArray();
         fixed (NativeMidiPreviewNote* pNotes = arr)
         {
-            return (ulong)NativeDsp.midi2sid_audio_load_midi_preview(
+            return (ulong)NativeDsp.chipforge_audio_load_midi_preview(
                 string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
                 pNotes,
                 (nuint)arr.Length,
@@ -532,7 +532,7 @@ public static unsafe class PreviewAudioService
         LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
-            NativeDsp.midi2sid_audio_stop();
+            NativeDsp.chipforge_audio_stop();
             return (0, totalVoices);
         }
 
@@ -546,13 +546,13 @@ public static unsafe class PreviewAudioService
         {
             try
             {
-                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview_voices(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
                     pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
             catch (EntryPointNotFoundException)
             {
-                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
                     pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
@@ -715,7 +715,7 @@ public static unsafe class PreviewAudioService
         LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
-            NativeDsp.midi2sid_audio_stop();
+            NativeDsp.chipforge_audio_stop();
             return (0, totalVoices);
         }
 
@@ -729,13 +729,13 @@ public static unsafe class PreviewAudioService
         {
             try
             {
-                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview_voices(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
                     pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
             catch (EntryPointNotFoundException)
             {
-                ulong frames = (ulong)NativeDsp.midi2sid_audio_load_sid_preview(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
                     pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
@@ -746,7 +746,7 @@ public static unsafe class PreviewAudioService
     {
         try
         {
-            NativeDsp.midi2sid_audio_set_vice_stereo(mode);
+            NativeDsp.chipforge_audio_set_vice_stereo(mode);
         }
         catch (EntryPointNotFoundException)
         {
@@ -761,7 +761,7 @@ public static unsafe class PreviewAudioService
         {
             fixed (float* pScope = outScope)
             {
-                return NativeDsp.midi2sid_audio_get_voice_scope((uint)voiceIdx, pScope, (nuint)outScope.Length) != 0;
+                return NativeDsp.chipforge_audio_get_voice_scope((uint)voiceIdx, pScope, (nuint)outScope.Length) != 0;
             }
         }
         catch (EntryPointNotFoundException)
@@ -770,16 +770,16 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static bool Play() => NativeDsp.midi2sid_audio_play() != 0;
-    public static void Pause() => NativeDsp.midi2sid_audio_pause();
-    public static void Stop() => NativeDsp.midi2sid_audio_stop();
-    public static void Seek(ulong frame) => NativeDsp.midi2sid_audio_seek((nuint)frame);
-    public static void SetLoop(ulong startFrame, ulong endFrame) => NativeDsp.midi2sid_audio_set_loop((nuint)startFrame, (nuint)endFrame);
-    public static void SetSpeed(uint speedPct) => NativeDsp.midi2sid_audio_set_speed(speedPct);
+    public static bool Play() => NativeDsp.chipforge_audio_play() != 0;
+    public static void Pause() => NativeDsp.chipforge_audio_pause();
+    public static void Stop() => NativeDsp.chipforge_audio_stop();
+    public static void Seek(ulong frame) => NativeDsp.chipforge_audio_seek((nuint)frame);
+    public static void SetLoop(ulong startFrame, ulong endFrame) => NativeDsp.chipforge_audio_set_loop((nuint)startFrame, (nuint)endFrame);
+    public static void SetSpeed(uint speedPct) => NativeDsp.chipforge_audio_set_speed(speedPct);
 
     public static AudioPlayerStatus GetStatus()
     {
-        NativeDsp.midi2sid_audio_status(out var frame, out var total, out var sr, out var playing);
+        NativeDsp.chipforge_audio_status(out var frame, out var total, out var sr, out var playing);
         return new AudioPlayerStatus(frame, total, sr, playing != 0);
     }
 
@@ -788,7 +788,7 @@ public static unsafe class PreviewAudioService
         fixed (float* pScope = scopeBuf)
         fixed (float* pBins = spectrumBins)
         {
-            NativeDsp.midi2sid_audio_get_scope(
+            NativeDsp.chipforge_audio_get_scope(
                 pScope, (nuint)scopeBuf.Length,
                 pBins, (nuint)spectrumBins.Length);
         }
@@ -799,7 +799,7 @@ public static unsafe class PreviewAudioService
         fixed (float* pScope = scopeBuf)
         fixed (float* pBins = spectrumBins)
         {
-            NativeDsp.midi2sid_audio_get_scope_at(
+            NativeDsp.chipforge_audio_get_scope_at(
                 (nuint)framePos,
                 pScope, (nuint)scopeBuf.Length,
                 pBins, (nuint)spectrumBins.Length);
@@ -821,14 +821,14 @@ public static unsafe class PreviewAudioService
             Filter = hasFilt ? custFilt : default,
             HasFilter = hasFilt ? (byte)1 : (byte)0,
         };
-        NativeDsp.midi2sid_audio_live_note_on(in note, is6581 ? (byte)1 : (byte)0, multispeed, Math.Max(0.0f, gateSec));
+        NativeDsp.chipforge_audio_live_note_on(in note, is6581 ? (byte)1 : (byte)0, multispeed, Math.Max(0.0f, gateSec));
     }
 
-    public static void ReleaseAuditionNote(int pitch) => NativeDsp.midi2sid_audio_live_note_off(pitch);
+    public static void ReleaseAuditionNote(int pitch) => NativeDsp.chipforge_audio_live_note_off(pitch);
 
-    public static void ReleaseAudition() => NativeDsp.midi2sid_audio_live_all_notes_off();
+    public static void ReleaseAudition() => NativeDsp.chipforge_audio_live_all_notes_off();
 
-    public static void StopAudition() => NativeDsp.midi2sid_audio_live_all_notes_off();
+    public static void StopAudition() => NativeDsp.chipforge_audio_live_all_notes_off();
 
     public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
     {
@@ -954,12 +954,12 @@ public static unsafe class PreviewAudioService
             for (int i = 0; i < probeSpecs.Length; i++)
             {
                 var (p, gSec, tSec) = probeSpecs[i];
-                nuint needed = NativeDsp.midi2sid_render_sf2_probe(
+                nuint needed = NativeDsp.chipforge_render_sf2_probe(
                     cleanSf2, pProgs, (nuint)progs.Length, p, gSec, tSec, sr, 0, null, 0);
                 float[] wav = new float[Math.Max(1, (int)needed)];
                 fixed (float* pWav = wav)
                 {
-                    NativeDsp.midi2sid_render_sf2_probe(
+                    NativeDsp.chipforge_render_sf2_probe(
                         cleanSf2, pProgs, (nuint)progs.Length, p, gSec, tSec, sr, 0, pWav, (nuint)wav.Length);
                 }
                 refWavs.Add(wav);
@@ -1051,7 +1051,7 @@ public static unsafe class PreviewAudioService
                 fixed (NativeFilterSpec* pGrid = gridArr)
                 fixed (float* pLosses = gridLosses)
                 {
-                    NativeDsp.midi2sid_eval_filter_grid(
+                    NativeDsp.chipforge_eval_filter_grid(
                         ppWav, pLens, pSamples, (nuint)samples.Length,
                         pSeedG, (nuint)seedGenomes.Length,
                         pGrid, (nuint)gridArr.Length,
@@ -1066,7 +1066,7 @@ public static unsafe class PreviewAudioService
                 bestFilt = gridArr[bestGridIdx];
 
                 // Stage B: Full Simulated Annealing regression (240 iterations across all 4 samples)
-                NativeDsp.midi2sid_optimize_instrument(
+                NativeDsp.chipforge_optimize_instrument(
                     ppWav, pLens, pSamples, (nuint)samples.Length,
                     in seed, in bestFilt,
                     240, 1364, 1, sr,
@@ -1079,7 +1079,7 @@ public static unsafe class PreviewAudioService
                 fixed (NativeFilterSpec* pGrid = gridArr)
                 fixed (float* pLosses = gridLosses)
                 {
-                    NativeDsp.midi2sid_eval_filter_grid(
+                    NativeDsp.chipforge_eval_filter_grid(
                         ppWav, pLens, pSamples, (nuint)samples.Length,
                         pBestG, (nuint)bestGenomes.Length,
                         pGrid, (nuint)gridArr.Length,
@@ -1143,7 +1143,7 @@ public static unsafe class PreviewAudioService
     }
 
     public static bool ExportWav(string path) =>
-        !string.IsNullOrWhiteSpace(path) && NativeDsp.midi2sid_audio_export_wav(path) != 0;
+        !string.IsNullOrWhiteSpace(path) && NativeDsp.chipforge_audio_export_wav(path) != 0;
 
     /// <summary>
     /// Exports isolated WAV stems for each active SID voice (SID1_V1.wav .. SID3_V3.wav)
@@ -1198,10 +1198,10 @@ public static unsafe class PreviewAudioService
             Prog = Math.Clamp(gmProg, 0, 127),
         };
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, isPerc ? (byte)0x81 : (byte)0x21, note.Prog)];
-        NativeDsp.midi2sid_audio_load_midi_preview(
+        NativeDsp.chipforge_audio_load_midi_preview(
             string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
             &note, 1, DefaultSampleRate);
-        NativeDsp.midi2sid_audio_play();
+        NativeDsp.chipforge_audio_play();
     }
 
     private static NativeSidGenome BuildGenomeFromInstrument(InstrumentDef ins, SongTables tables, int durRows)

@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 public sealed partial class TrackerViewModel
 {

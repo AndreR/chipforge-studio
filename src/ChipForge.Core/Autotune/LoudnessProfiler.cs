@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core.Autotune;
+namespace ChipForge.Core.Autotune;
 
 /// <summary>
 /// Measures K-weighted sustain loudness (ITU-R BS.1770-4 + 20 Hz DC blocker) of
@@ -12,7 +12,7 @@ public static class LoudnessProfiler
     public static readonly int[] DefaultProbePitches = [36, 48, 60, 72, 84];
 
     /// <summary>
-    /// Measured headroom offset between single-voice normalized <c>midi2sid_synth_genome</c>
+    /// Measured headroom offset between single-voice normalized <c>chipforge_synth_genome</c>
     /// (full scale = 2047*255) and VICE <c>vsid</c> 16-bit WAV output used to build
     /// <c>instrument_loudness_profile_*.json</c> (-16.5 dB on 8580, -14.6 dB on 6581).
     /// Applying this gain prior to gating/K-weighting aligns both the -50 dBFS active-window
@@ -54,7 +54,7 @@ public static class LoudnessProfiler
         {
             foreach (int pitch in probePitches)
             {
-                nuint written = NativeDsp.midi2sid_synth_genome(
+                nuint written = NativeDsp.chipforge_synth_genome(
                     in genome,
                     in filter,
                     pitch,

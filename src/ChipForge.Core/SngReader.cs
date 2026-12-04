@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>Decoded GoatTracker 2 / GTUltra (.sng) song ready for playback, editing and re-export.</summary>
 public sealed class ParsedSngSong

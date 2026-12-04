@@ -1,12 +1,12 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>Project &amp; conversion workspace: presets, I/O, SID hardware, metadata, results and batch table.</summary>
 public partial class ProjectView : UserControl

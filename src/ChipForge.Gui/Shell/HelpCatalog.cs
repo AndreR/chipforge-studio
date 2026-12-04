@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 public sealed record HelpRow(string Key, string Description);
 

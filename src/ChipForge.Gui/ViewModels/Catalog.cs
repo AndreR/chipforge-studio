@@ -4,7 +4,7 @@ using System.Linq;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 /// <summary>Static catalogs shared by several views (GM program names, palettes, option lists).</summary>
 public static class Catalog

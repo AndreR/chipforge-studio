@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using Midi2Sid.Core.Autotune;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core.Autotune;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed class RustAutotuneHook : IAutotuneHook
 {
@@ -96,7 +96,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             fixed (int* pProgs = progs.Length > 0 ? progs : [0])
             fixed (float* pBuf = buf)
             {
-                nuint n = NativeDsp.midi2sid_render_sf2_probe(
+                nuint n = NativeDsp.chipforge_render_sf2_probe(
                     _soundFontPath,
                     pProgs,
                     (nuint)(progs.Length > 0 ? progs.Length : 0),
@@ -545,7 +545,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3. Specialized Drum Autotuner (midi2sid_optimize_drum_ex + optional 2-voice DrumLayerInstId)
+        // 3. Specialized Drum Autotuner (chipforge_optimize_drum_ex + optional 2-voice DrumLayerInstId)
         var percInstMap = new Dictionary<int, int>();
         var percGroups = request.PercEvents
             .Where(e => e.RawDrumNote.HasValue)
@@ -715,7 +715,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             fixed (NativeFilterSpec* pGrid = grid)
             fixed (float* pLosses = losses)
             {
-                int rc = NativeDsp.midi2sid_eval_filter_grid(
+                int rc = NativeDsp.chipforge_eval_filter_grid(
                     ppWavs, pLens, pSamples, (nuint)n,
                     pGenomes, (nuint)genomes.Length,
                     pGrid, (nuint)grid.Length,
@@ -785,7 +785,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 int rc;
                 if (searchOptions is { } opts)
                 {
-                    rc = NativeDsp.midi2sid_optimize_instrument_ex(
+                    rc = NativeDsp.chipforge_optimize_instrument_ex(
                         ppWavs, pLens, pSamples, (nuint)n,
                         in seed, in filter, iterations, seedVal,
                         voicesMode, sampleRate, is6581, multispeed, brightness,
@@ -793,7 +793,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 }
                 else
                 {
-                    rc = NativeDsp.midi2sid_optimize_instrument(
+                    rc = NativeDsp.chipforge_optimize_instrument(
                         ppWavs, pLens, pSamples, (nuint)n,
                         in seed, in filter, iterations, seedVal,
                         voicesMode, sampleRate, is6581, multispeed, brightness,
@@ -906,7 +906,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
     {
         fixed (float* pRef = refWav)
         {
-            int rc = NativeDsp.midi2sid_refine_legato_retrigger(
+            int rc = NativeDsp.chipforge_refine_legato_retrigger(
                 pRef, (nuint)refWav.Length, in sample, in genome, in filter,
                 sampleRate, is6581, multispeed, brightness, out var refined);
             return rc == 0 ? refined : genome;
@@ -926,7 +926,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
     {
         fixed (float* pRef = refWav)
         {
-            int rc = NativeDsp.midi2sid_optimize_drum_ex(
+            int rc = NativeDsp.chipforge_optimize_drum_ex(
                 pRef, (nuint)refWav.Length, in sample, in seed,
                 iterations, seedVal, sampleRate, is6581, multispeed, 0,
                 out bestDrum, out _, out _, out _);
@@ -961,7 +961,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                return NativeDsp.midi2sid_eval_loss(
+                return NativeDsp.chipforge_eval_loss(
                     ppWavs, pLens, pSamples, (nuint)n,
                     in genome, in filter, sampleRate, is6581, multispeed, voicesMode, brightness);
             }
@@ -1315,7 +1315,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             {
                 var g = entry.Genome;
                 var s = entry.Samples[0];
-                nuint n = NativeDsp.midi2sid_synth_genome(
+                nuint n = NativeDsp.chipforge_synth_genome(
                     in g, in candFilter, s.MidiPitch, s.GateSec, s.VelocityDyn,
                     1, sampleRate, is6581, multispeed, 1, pVoice, (nuint)voiceBuf.Length, out _);
                 int len = Math.Min((int)n, sidMix.Length);

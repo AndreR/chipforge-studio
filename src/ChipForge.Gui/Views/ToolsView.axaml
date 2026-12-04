@@ -1,9 +1,9 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             xmlns:c="using:Midi2Sid.Gui.Controls"
-             x:Class="Midi2Sid.Gui.Views.ToolsView"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             xmlns:c="using:ChipForge.Gui.Controls"
+             x:Class="ChipForge.Gui.Views.ToolsView"
              x:DataType="vm:MainViewModel">
   <ScrollViewer Padding="16,14">
     <StackPanel Spacing="14" MaxWidth="1480" HorizontalAlignment="Stretch">

@@ -4,7 +4,7 @@ using Avalonia.Data;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 /// <summary>Shared value converters for XAML bindings.</summary>
 public static class Conv

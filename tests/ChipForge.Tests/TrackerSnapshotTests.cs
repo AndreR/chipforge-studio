@@ -1,7 +1,7 @@
-using Midi2Sid.Core;
+using ChipForge.Core;
 using Xunit;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public sealed class TrackerSnapshotTests
 {

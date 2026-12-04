@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 public sealed record WtRowDto(string Wave, string Note);
 

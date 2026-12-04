@@ -2,7 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Media;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Tiny glyph for wavetable rows. Draws TRI/SAW/PUL/NOI shapes (overlaid for combined waves) from the

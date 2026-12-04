@@ -7,7 +7,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>
 /// Common base for all custom-drawn Midi2Sid widgets: shared themeable brushes, readout font,

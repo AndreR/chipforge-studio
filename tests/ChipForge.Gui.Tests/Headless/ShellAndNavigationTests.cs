@@ -2,10 +2,10 @@ using System;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
-using Midi2Sid.Gui.Shell;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Shell;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 public sealed class ShellAndNavigationTests
 {

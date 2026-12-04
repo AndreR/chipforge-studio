@@ -1,8 +1,8 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             x:Class="Midi2Sid.Gui.Shell.HeaderBar"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             x:Class="ChipForge.Gui.Shell.HeaderBar"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
     <!-- Container queries: the header collapses labels progressively as its own width shrinks. -->
@@ -42,7 +42,7 @@
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
         <Button Classes="ghost icon" Padding="4" VerticalAlignment="Center"
                 Click="OnAboutClick" ToolTip.Tip="{l:T AboutTip}">
-          <Image Source="avares://Midi2Sid.Gui/Assets/chipforge_icon.png" Width="22" Height="22" />
+          <Image Source="avares://ChipForge.Gui/Assets/chipforge_icon.png" Width="22" Height="22" />
         </Button>
         <Button Classes="hdrChip" ToolTip.Tip="{l:T ProjectChipTip}" MaxWidth="320">
           <StackPanel Orientation="Horizontal" Spacing="7">

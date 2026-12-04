@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Hardware capability descriptor for historical sound chips so the workstation UI

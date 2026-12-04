@@ -8,11 +8,11 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Core.Accompaniment;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core;
+using ChipForge.Core.Accompaniment;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Gui.State;
+namespace ChipForge.Gui.State;
 
 public sealed record AccompanimentStyleOption(string Id, string DisplayName, string Description);
 

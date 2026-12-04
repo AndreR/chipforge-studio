@@ -7,9 +7,9 @@ using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 /// <summary>
 /// Exports the currently loaded audio preview + SidVisualizerControl frames as an MP4 video via ffmpeg.

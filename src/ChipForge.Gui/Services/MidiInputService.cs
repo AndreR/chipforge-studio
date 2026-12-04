@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 /// <summary>
 /// Lightweight, dependency-free Windows Multimedia (winmm.dll) MIDI-In listener for

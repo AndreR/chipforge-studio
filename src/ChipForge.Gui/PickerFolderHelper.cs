@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia.Platform.Storage;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 internal static class PickerFolderHelper
 {

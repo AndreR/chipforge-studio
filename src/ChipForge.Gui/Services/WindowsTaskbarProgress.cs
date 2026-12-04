@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Avalonia.Controls;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 /// <summary>
 /// Lightweight zero-dependency Windows 7/10/11 Taskbar progress indicator using <c>ITaskbarList3</c>.

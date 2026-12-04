@@ -2,10 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Generates a resumable, pre-tuned GM instrument bank (program x register x duration)
@@ -103,7 +103,7 @@ public static class GmBankCommand
         string summaryPath = Path.Combine(outDir, "gm_bank_summary.md");
 
         var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
-        uint dspVersion = NativeDsp.midi2sid_dsp_version();
+        uint dspVersion = NativeDsp.chipforge_dsp_version();
         string toolVersion = GetToolVersionString();
 
         var cellMap = new Dictionary<(int Program, string Reg, string Dur), GmBankCell>();
@@ -676,9 +676,9 @@ public static class GmBankCommand
         var asm = typeof(GmBankCommand).Assembly;
         var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         if (!string.IsNullOrWhiteSpace(info))
-            return $"Midi2Sid.Tools/{info}";
+            return $"ChipForge.Tools/{info}";
         var ver = asm.GetName().Version?.ToString() ?? "1.0.0";
-        return $"Midi2Sid.Tools/{ver}";
+        return $"ChipForge.Tools/{ver}";
     }
 
     private static string Truncate(string s, int max) =>

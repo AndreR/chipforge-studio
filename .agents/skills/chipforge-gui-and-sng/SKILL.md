@@ -1,5 +1,5 @@
 ---
-name: midi2sid-gui-and-sng
+name: chipforge-gui-and-sng
 description: >-
   Domain checklist and pitfalls for Midi2Sid Skia visualizers (Scope Stage,
   Mastering Spectrum, SidFont 128x96 spectrograms), SidFont Tester & Forge
@@ -10,7 +10,7 @@ description: >-
   SngReader, or PreviewAudioService.
 ---
 
-# Midi2Sid GUI Visualizers & GoatTracker 2 (.sng) Checklist
+# ChipForge Studio GUI Visualizers & GoatTracker 2 (.sng) Checklist
 
 ## 1. Skia Visualizers & `.sidfont` Diagnostics
 - **Zero-Alloc `Render()`:** Reuse `[ThreadStatic] SKPaint` instances inside `ICustomDrawOperation` (`ScopeDrawOperation`, `SidFontSpectrogramControl`).

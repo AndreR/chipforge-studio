@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 public readonly record struct SidSequenceNoteInput(
     float StartSec,
@@ -12,9 +12,9 @@ public readonly record struct SidSequenceNoteInput(
     int TierIndex = 0);
 
 /// <summary>
-/// Safe managed wrappers around <see cref="NativeDsp.midi2sid_render_cross_sid_note"/>,
-/// <see cref="NativeDsp.midi2sid_render_cross_sid_note_stereo"/>, and
-/// <see cref="NativeDsp.midi2sid_render_sidfont_sequence_stereo"/> for <see cref="SidFontTier"/> auditioning
+/// Safe managed wrappers around <see cref="NativeDsp.chipforge_render_cross_sid_note"/>,
+/// <see cref="NativeDsp.chipforge_render_cross_sid_note_stereo"/>, and
+/// <see cref="NativeDsp.chipforge_render_sidfont_sequence_stereo"/> for <see cref="SidFontTier"/> auditioning
 /// and live <see cref="SidFontVisualRecord"/> extraction.
 /// </summary>
 public static class SidFontRenderer
@@ -60,7 +60,7 @@ public static class SidFontRenderer
         fixed (byte* pV = vols)
         fixed (float* pOut = outBuf)
         {
-            written = NativeDsp.midi2sid_render_cross_sid_note(
+            written = NativeDsp.chipforge_render_cross_sid_note(
                 pG, pF, pD, pV, (nuint)layerCount,
                 midiPitch, gateSec, velocityDyn,
                 sampleRate, is6581, Math.Max(1, multispeed),
@@ -115,7 +115,7 @@ public static class SidFontRenderer
         fixed (byte* pV = vols)
         fixed (float* pOut = outBuf)
         {
-            writtenFrames = NativeDsp.midi2sid_render_cross_sid_note_stereo(
+            writtenFrames = NativeDsp.chipforge_render_cross_sid_note_stereo(
                 pG, pF, pD, pV, (nuint)layerCount,
                 midiPitch, gateSec, velocityDyn,
                 sampleRate, is6581, Math.Max(1, multispeed),
@@ -221,7 +221,7 @@ public static class SidFontRenderer
         fixed (NativeSidSequenceNote* pNotes = nativeNotes)
         fixed (float* pOut = outBuf)
         {
-            writtenFrames = NativeDsp.midi2sid_render_sidfont_sequence_stereo(
+            writtenFrames = NativeDsp.chipforge_render_sidfont_sequence_stereo(
                 pTiers,
                 (nuint)nativeTiers.Length,
                 pGenomes,
@@ -245,7 +245,7 @@ public static class SidFontRenderer
     }
 
     /// <summary>
-    /// Renders a mono SoundFont (.sf2) reference note via <see cref="NativeDsp.midi2sid_render_sf2_probe_vel"/>,
+    /// Renders a mono SoundFont (.sf2) reference note via <see cref="NativeDsp.chipforge_render_sf2_probe_vel"/>,
     /// honoring MIDI velocity (<c>48=soft, 96=mid, 127=hard</c>) and soft-onset legato shaping when requested.
     /// </summary>
     public static unsafe float[] RenderSf2ReferenceMono(
@@ -270,7 +270,7 @@ public static class SidFontRenderer
         nuint written;
         fixed (float* pOut = outBuf)
         {
-            written = NativeDsp.midi2sid_render_sf2_probe_vel(
+            written = NativeDsp.chipforge_render_sf2_probe_vel(
                 sf2Path, &prog, 1,
                 midiPitch, gateSec, totalSec,
                 sampleRate, isPercussion ? (byte)1 : (byte)0,

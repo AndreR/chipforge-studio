@@ -1,9 +1,9 @@
 using System.IO.Compression;
 using System.Text.Json;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public sealed class SidFontTests : IDisposable
 {

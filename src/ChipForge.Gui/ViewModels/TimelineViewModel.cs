@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 /// <summary>
 /// ViewModel for the hybrid FL-Studio-inspired Timeline (Playlist + Clip Inspector + Collapsible Piano Roll).

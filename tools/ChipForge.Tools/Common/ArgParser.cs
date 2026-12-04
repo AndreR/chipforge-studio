@@ -1,4 +1,4 @@
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// Simple key-value and flag parser for CLI commands.

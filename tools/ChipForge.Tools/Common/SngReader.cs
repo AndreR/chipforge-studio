@@ -1,7 +1,7 @@
 using System.Text;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// Minimal GTS5 (.sng) reader for extracting instruments, orderlists, and patterns.

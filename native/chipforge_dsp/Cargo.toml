@@ -1,11 +1,11 @@
 [package]
-name = "midi2sid_dsp"
+name = "chipforge_dsp"
 version = "0.1.0"
 edition = "2021"
-description = "Native SID synthesizer, psychoacoustic loss, and parallel autotuner for Midi2Sid"
+description = "Native SID synthesizer, psychoacoustic loss, and parallel autotuner for ChipForge"
 
 [lib]
-name = "midi2sid_dsp"
+name = "chipforge_dsp"
 crate-type = ["cdylib", "rlib"]
 
 [features]

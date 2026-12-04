@@ -1,8 +1,8 @@
-using Midi2Sid.Core;
-using Midi2Sid.Core.Accompaniment;
+using ChipForge.Core;
+using ChipForge.Core.Accompaniment;
 using Xunit;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public class CoreParityTests
 {
@@ -36,8 +36,8 @@ public class CoreParityTests
     [Fact]
     public unsafe void NativeDsp_SynthesizesAndOptimizesFromCSharp()
     {
-        Assert.True(NativeDsp.IsAvailable(), "midi2sid_dsp.dll should load cleanly via P/Invoke");
-        Assert.Equal(1u, NativeDsp.midi2sid_dsp_version());
+        Assert.True(NativeDsp.IsAvailable(), "chipforge_dsp.dll should load cleanly via P/Invoke");
+        Assert.Equal(1u, NativeDsp.chipforge_dsp_version());
 
         var genome = new NativeSidGenome
         {
@@ -71,7 +71,7 @@ public class CoreParityTests
         float[] buf = new float[22050];
         fixed (float* pBuf = buf)
         {
-            nuint written = NativeDsp.midi2sid_synth_genome(
+            nuint written = NativeDsp.chipforge_synth_genome(
                 in genome, in filter, 60, 0.4f, 1.0f, 1, 22050, 0, 1, 1, pBuf, (nuint)buf.Length, out float peak);
             Assert.True(written > 1000);
             Assert.True(peak > 0.1f);
@@ -83,7 +83,7 @@ public class CoreParityTests
     [Fact]
     public void Pipeline_ConvertsSyntheticMidi_WithArpeggioAndMedievalStyles()
     {
-        string tmpDir = Path.Combine(Path.GetTempPath(), "midi2sid_test_" + Guid.NewGuid().ToString("N")[..8]);
+        string tmpDir = Path.Combine(Path.GetTempPath(), "chipforge_test_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmpDir);
         try
         {

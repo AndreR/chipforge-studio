@@ -3,13 +3,13 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 /// <summary>
-/// Renders <see cref="SidFontTier"/> audio via <see cref="NativeDsp.midi2sid_render_cross_sid_note_stereo"/>
+/// Renders <see cref="SidFontTier"/> audio via <see cref="NativeDsp.chipforge_render_cross_sid_note_stereo"/>
 /// for instant 1-SID / 2-SID / 3-SID stereo auditioning (single note, chord, or pattern) and computes
 /// live 32×24 ERB spectrograms &amp; 64-point RMS envelopes matching <c>visuals.bin</c>.
 /// </summary>

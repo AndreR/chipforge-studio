@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using Midi2Sid.Core;
-using Midi2Sid.Tools.Common;
+using ChipForge.Core;
+using ChipForge.Tools.Common;
 
-namespace Midi2Sid.Tools.Commands;
+namespace ChipForge.Tools.Commands;
 
 /// <summary>
 /// Benchmarks the native single-instrument optimizer across iteration budgets and seed modes,
@@ -74,7 +74,7 @@ public static class BenchInstrCommand
         Directory.CreateDirectory(outDir);
 
         Console.WriteLine($"[bench-instr] Out={outDir}");
-        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={sampleRate} Hz | Workers={workers} | DSP=v{NativeDsp.midi2sid_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
+        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={sampleRate} Hz | Workers={workers} | DSP=v{NativeDsp.chipforge_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
         Console.WriteLine($"[bench-instr] Programs=[{string.Join(",", programs)}] | Iters=[{string.Join(",", itersList)}] | SeedMode={seedModeArg}");
 
         var build = SidTables.BuildTablesAndInstruments(new List<List<int>>(), modelNorm, 1);
@@ -193,7 +193,7 @@ public static class BenchInstrCommand
             model = modelNorm,
             sample_rate = sampleRate,
             workers,
-            native_dsp_version = NativeDsp.midi2sid_dsp_version(),
+            native_dsp_version = NativeDsp.chipforge_dsp_version(),
             simd_profile = NativeDsp.ActiveSimdProfile,
             pitches = ProbePitches,
             gate_sec = GateSec,
@@ -315,7 +315,7 @@ public static class BenchInstrCommand
         sb.AppendLine($"- **SoundFont:** `{sf2Path}`");
         sb.AppendLine($"- **SID-Modell:** MOS {modelNorm} (1 Voice, Multispeed 1, Filter deaktiviert)");
         sb.AppendLine($"- **Sample-Rate:** {sampleRate} Hz | **Workers:** {workers} | **Pitches:** [{string.Join(", ", ProbePitches)}] | **Gate:** {GateSec.ToString("F2", CultureInfo.InvariantCulture)}s (Total {TotalSec.ToString("F2", CultureInfo.InvariantCulture)}s, Dyn {VelocityDyn.ToString("F1", CultureInfo.InvariantCulture)})");
-        sb.AppendLine($"- **Native DSP:** v{NativeDsp.midi2sid_dsp_version()} (`{NativeDsp.ActiveSimdProfile}`)");
+        sb.AppendLine($"- **Native DSP:** v{NativeDsp.chipforge_dsp_version()} (`{NativeDsp.ActiveSimdProfile}`)");
         sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- **Gesamtlaufzeit (inkl. Doppel-Lauf):** {0:F2}s", totalElapsed.TotalSeconds));
         sb.AppendLine($"- **Determinismus (je 2 Läufe mit identischem `task_seed`):** **{detOk}/{records.Count} Konfigurationen bit-identisch** (Struct-Bytes + `init_loss` + `best_loss`)");
         sb.AppendLine();
@@ -539,7 +539,7 @@ public static class BenchInstrCommand
         Directory.CreateDirectory(outDir);
 
         Console.WriteLine($"[bench-instr] Effort mode Out={outDir}");
-        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={(explicitRate.HasValue ? explicitRate.Value + " Hz" : "preset")} | Workers={workers} | DSP=v{NativeDsp.midi2sid_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
+        Console.WriteLine($"[bench-instr] SF2={sf2Path} | Model={modelNorm} | Rate={(explicitRate.HasValue ? explicitRate.Value + " Hz" : "preset")} | Workers={workers} | DSP=v{NativeDsp.chipforge_dsp_version()} | SIMD={NativeDsp.ActiveSimdProfile}");
         Console.WriteLine($"[bench-instr] Programs=[{string.Join(",", programs)}] | Efforts=[{string.Join(",", efforts.Select(e => e.ToString().ToLowerInvariant()))}] | SeedMode={seedModeArg}");
 
         var build = SidTables.BuildTablesAndInstruments(new List<List<int>>(), modelNorm, 1);
@@ -682,7 +682,7 @@ public static class BenchInstrCommand
             sf2 = sf2Path,
             model = modelNorm,
             workers,
-            native_dsp_version = NativeDsp.midi2sid_dsp_version(),
+            native_dsp_version = NativeDsp.chipforge_dsp_version(),
             simd_profile = NativeDsp.ActiveSimdProfile,
             programs,
             efforts = efforts.Select(e => e.ToString().ToLowerInvariant()).ToArray(),

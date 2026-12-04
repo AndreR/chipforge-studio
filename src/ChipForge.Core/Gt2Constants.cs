@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Named GoatTracker 2 (GTS5/GTUltra) and MOS 6581/8580 hardware constants.

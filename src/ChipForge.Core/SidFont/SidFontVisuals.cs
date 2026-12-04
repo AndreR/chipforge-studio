@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 /// <summary>
 /// Fixed-size 12,352-byte SF2 reference visual record stored in <c>visuals.bin</c>:

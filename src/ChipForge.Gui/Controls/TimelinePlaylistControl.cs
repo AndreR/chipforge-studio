@@ -6,9 +6,9 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Gui.Controls;
+namespace ChipForge.Gui.Controls;
 
 /// <summary>Snapshot of a single lane (Lead, Original MIDI Track, or Generated Accompaniment Role) in the Playlist.</summary>
 public sealed record PlaylistLaneInfo(

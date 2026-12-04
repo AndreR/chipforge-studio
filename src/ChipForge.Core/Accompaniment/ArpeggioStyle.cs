@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core.Accompaniment;
+namespace ChipForge.Core.Accompaniment;
 
 /// <summary>
 /// C64-style broken-chord arpeggio accompaniment generator.

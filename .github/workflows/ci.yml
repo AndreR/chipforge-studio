@@ -24,13 +24,13 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Test & Build Rust DSP (midi2sid_dsp)
+      - name: Test & Build Rust DSP (chipforge_dsp)
         run: |
-          cargo test --manifest-path native/midi2sid_dsp/Cargo.toml
-          cargo build --manifest-path native/midi2sid_dsp/Cargo.toml --release
+          cargo test --manifest-path native/chipforge_dsp/Cargo.toml
+          cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
       - name: Build .NET Solution
-        run: dotnet build Midi2Sid.sln --configuration Release
+        run: dotnet build ChipForge.sln --configuration Release
 
       - name: Run .NET xUnit Tests
-        run: dotnet test --project tests/Midi2Sid.Tests/Midi2Sid.Tests.csproj --configuration Release --no-build
+        run: dotnet test --project tests/ChipForge.Tests/ChipForge.Tests.csproj --configuration Release --no-build

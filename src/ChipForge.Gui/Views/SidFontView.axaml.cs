@@ -3,9 +3,9 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>Interactive .sidfont Visualizer &amp; Tester workspace view.</summary>
 public partial class SidFontView : UserControl

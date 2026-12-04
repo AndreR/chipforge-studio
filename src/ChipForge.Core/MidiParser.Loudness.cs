@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public sealed class LoudnessRegisterEntry
 {
@@ -55,7 +55,7 @@ public static partial class MidiParser
         {
             using Stream? stream = File.Exists(overridePath)
                 ? File.OpenRead(overridePath)
-                : typeof(MidiParser).Assembly.GetManifestResourceStream($"Midi2Sid.Core.Assets.{fileName}");
+                : typeof(MidiParser).Assembly.GetManifestResourceStream($"ChipForge.Core.Assets.{fileName}");
             if (stream is null)
                 return result;
 

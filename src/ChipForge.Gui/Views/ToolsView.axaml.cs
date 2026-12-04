@@ -3,10 +3,10 @@ using System.ComponentModel;
 using System.IO;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Views;
+namespace ChipForge.Gui.Views;
 
 /// <summary>Autotune/DSP settings, external tool paths with live availability LEDs, appearance and CLI preview.</summary>
 public partial class ToolsView : UserControl

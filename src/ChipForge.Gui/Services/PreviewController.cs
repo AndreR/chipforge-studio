@@ -6,10 +6,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.Services;
+namespace ChipForge.Gui.Services;
 
 /// <summary>A voice (SID mode) or track (MIDI mode) monitor toggle in the transport/monitor dock.</summary>
 public sealed partial class MonitorChannel : ObservableObject

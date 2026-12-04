@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Midi2Sid.Core.Autotune;
+namespace ChipForge.Core.Autotune;
 
 /// <summary>
 /// Per-song table emission context with content-based deduplication caches for

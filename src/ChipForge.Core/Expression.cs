@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Expressive MIDI tempo agogics (0x0F/0x0E), micro-timing equalizer,

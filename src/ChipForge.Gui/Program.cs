@@ -1,7 +1,7 @@
 using System;
 using Avalonia;
 
-namespace Midi2Sid.Gui;
+namespace ChipForge.Gui;
 
 internal sealed class Program
 {

@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// RFC-4180 CSV writer using invariant culture formatting.

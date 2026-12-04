@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 /// <summary>Global transport: MIDI↔SID A/B, play/pause/stop, LCD, scrubber, speed and A-B loop.</summary>
 public partial class TransportBar : UserControl

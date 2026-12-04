@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// Pinned-array wrapper around <see cref="NativeDsp.midi2sid_optimize_instrument"/>.
+/// Pinned-array wrapper around <see cref="NativeDsp.chipforge_optimize_instrument"/>.
 /// </summary>
 public static class Optimizer
 {
@@ -41,7 +41,7 @@ public static class Optimizer
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_optimize_instrument(
+                int rc = NativeDsp.chipforge_optimize_instrument(
                     ppWavs,
                     pLens,
                     pSamples,
@@ -59,7 +59,7 @@ public static class Optimizer
                     out float initLoss,
                     out float bestLoss);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_optimize_instrument returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_optimize_instrument returned error code {rc}.");
                 if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
                     throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
                 if (bestLoss > initLoss + 1e-6f)
@@ -112,7 +112,7 @@ public static class Optimizer
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_optimize_instrument_ex(
+                int rc = NativeDsp.chipforge_optimize_instrument_ex(
                     ppWavs,
                     pLens,
                     pSamples,
@@ -131,7 +131,7 @@ public static class Optimizer
                     out float bestLoss,
                     in searchOptions);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_optimize_instrument_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_optimize_instrument_ex returned error code {rc}.");
                 if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
                     throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
                 if (bestLoss > initLoss + 1e-6f)
@@ -180,7 +180,7 @@ public static class Optimizer
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_refine_instrument_variants_ex(
+                int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
                     ppWavs,
                     pLens,
                     pSamples,
@@ -193,7 +193,7 @@ public static class Optimizer
                     in searchOptions,
                     out NativeInstrumentVariantsResult res);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_refine_instrument_variants_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_refine_instrument_variants_ex returned error code {rc}.");
                 return res;
             }
         }
@@ -238,7 +238,7 @@ public static class Optimizer
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.midi2sid_refine_cross_sid_variants_ex(
+                int rc = NativeDsp.chipforge_refine_cross_sid_variants_ex(
                     in baseG1,
                     in baseF1,
                     ppWavs,
@@ -252,7 +252,7 @@ public static class Optimizer
                     in searchOptions,
                     out NativeCrossSidVariantsResult res);
                 if (rc != 0)
-                    throw new InvalidOperationException($"midi2sid_refine_cross_sid_variants_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_ex returned error code {rc}.");
                 return res;
             }
         }

@@ -1,8 +1,8 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             x:Class="Midi2Sid.Gui.Shell.StatusBar"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             x:Class="ChipForge.Gui.Shell.StatusBar"
              x:DataType="vm:MainViewModel">
   <Border Background="{DynamicResource BgRailBrush}"
           BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,1,0,0"

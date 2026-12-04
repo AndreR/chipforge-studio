@@ -1,9 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Midi2Sid.Core.Autotune;
+using ChipForge.Core.Autotune;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 /// <summary>
 /// Shared JSON serialization options for <c>.sidfont</c> v1 archives (<c>manifest.json</c> and <c>bank.json</c>).

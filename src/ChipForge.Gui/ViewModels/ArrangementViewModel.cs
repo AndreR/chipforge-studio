@@ -4,10 +4,10 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 /// <summary>An original MIDI voice row (either Lead or a secondary MIDI track) inside a strophe.</summary>
 public sealed partial class MidiVoiceVm : ObservableObject

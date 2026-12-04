@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\Midi2Sid.Core\Midi2Sid.Core.csproj" />
+    <ProjectReference Include="..\ChipForge.Core\ChipForge.Core.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

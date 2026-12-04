@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Midi2Sid.Core.SidFont;
+namespace ChipForge.Core.SidFont;
 
 public sealed record SidFontResolvedCell(
     SidFontEntry Entry,

@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Wraps a standard PSID v2+ file into an executable C64 .prg ($0801 BASIC SYS + raster IRQ player).

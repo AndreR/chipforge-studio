@@ -1,9 +1,9 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             xmlns:st="using:Midi2Sid.Gui.State"
-             x:Class="Midi2Sid.Gui.Shell.ConsoleDrawer"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             xmlns:st="using:ChipForge.Gui.State"
+             x:Class="ChipForge.Gui.Shell.ConsoleDrawer"
              x:DataType="vm:MainViewModel"
              MinHeight="110" MaxHeight="520">
   <UserControl.Styles>

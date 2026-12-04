@@ -1,9 +1,9 @@
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// Single-note SID synthesis via <see cref="NativeDsp.midi2sid_synth_genome"/>.
+/// Single-note SID synthesis via <see cref="NativeDsp.chipforge_synth_genome"/>.
 /// </summary>
 public static class Synth
 {
@@ -26,7 +26,7 @@ public static class Synth
 
         fixed (float* pBuf = buf)
         {
-            nuint written = NativeDsp.midi2sid_synth_genome(
+            nuint written = NativeDsp.chipforge_synth_genome(
                 in genome,
                 in filter,
                 pitch,
@@ -43,7 +43,7 @@ public static class Synth
             int actual = Math.Clamp((int)written, 0, buf.Length);
             if (actual == buf.Length)
             {
-                nuint req = NativeDsp.midi2sid_synth_genome(
+                nuint req = NativeDsp.chipforge_synth_genome(
                     in genome,
                     in filter,
                     pitch,
@@ -62,7 +62,7 @@ public static class Synth
                     buf = new float[(int)req];
                     fixed (float* pBuf2 = buf)
                     {
-                        nuint w2 = NativeDsp.midi2sid_synth_genome(
+                        nuint w2 = NativeDsp.chipforge_synth_genome(
                             in genome,
                             in filter,
                             pitch,

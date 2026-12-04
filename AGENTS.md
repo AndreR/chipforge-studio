@@ -1,24 +1,24 @@
-# Midi2Sid – Agent Guidelines & Build Conventions
+# ChipForge Studio – Agent Guidelines & Build Conventions
 
 ## Build & Test Verification
 - **Release GUI Build (parallel-safe):**
   ```pwsh
-  dotnet build src\Midi2Sid.Gui\Midi2Sid.Gui.csproj -c Release -p:UseSharedCompilation=false
+  dotnet build src\ChipForge.Gui\ChipForge.Gui.csproj -c Release -p:UseSharedCompilation=false
   ```
-  Use `-p:UseSharedCompilation=false` to avoid `CS2012` (`VBCSCompiler` file lock) when multiple agents build `Midi2Sid.Core` concurrently. Always require **0 warnings, 0 errors**.
+  Use `-p:UseSharedCompilation=false` to avoid `CS2012` (`VBCSCompiler` file lock) when multiple agents build `ChipForge.Core` concurrently. Always require **0 warnings, 0 errors**.
 - **Targeted xUnit v3 Tests:**
   ```pwsh
-  dotnet run --project tests\Midi2Sid.Tests\Midi2Sid.Tests.csproj -- -class Midi2Sid.Tests.TrackerSnapshotTests
+  dotnet run --project tests\ChipForge.Tests\ChipForge.Tests.csproj -- -class ChipForge.Tests.TrackerSnapshotTests
   ```
 - **GUI E2E Tests (Headless xUnit v3 + optional FlaUI UIA3):**
   ```pwsh
-  dotnet test tests\Midi2Sid.Gui.Tests\Midi2Sid.Gui.Tests.csproj -c Release -p:UseSharedCompilation=false
+  dotnet test tests\ChipForge.Gui.Tests\ChipForge.Gui.Tests.csproj -c Release -p:UseSharedCompilation=false
   ```
   OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
 
 ## Architecture & Safety Boundaries
-- **Safe GUI / Unsafe Core:** `Midi2Sid.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `Midi2Sid.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
-- **Bilingual Localization (`Loc.cs`):** Every new user-facing string in `Midi2Sid.Gui` must be added to **both** the English and German dictionaries in `src\Midi2Sid.Gui\Loc.cs` (use `{l:T KeyName}` in XAML).
+- **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
+- **Bilingual Localization (`Loc.cs`):** Every new user-facing string in `ChipForge.Gui` must be added to **both** the English and German dictionaries in `src\ChipForge.Gui\Loc.cs` (use `{l:T KeyName}` in XAML).
 
 ## Avalonia 12 UI & Responsive Layout Rules
 - **Avalonia 12 API:** Use `PlaceholderText` (not obsolete `Watermark`) on `TextBox`, and declare `xmlns:*` only on root `<UserControl>` / `<Window>`.
@@ -30,12 +30,12 @@
 - **In-Place Updates & Bound Collections:** Update matrix/tier card collections in-place via `ObservableObject` properties instead of `Clear()` + re-add (prevents layout jumps and broken double-clicks), and keep dynamic status lists (e.g. `ForgeViewModel.ActiveWorkers`) synchronized with their configured count (`OnWorkersChanged`).
 
 ## Multi-Agent Git Hygiene
-- Multiple agents may concurrently edit `native/midi2sid_dsp/`, `tools/Midi2Sid.Tools/`, or `tests/`.
+- Multiple agents may concurrently edit `native/chipforge_dsp/`, `tools/ChipForge.Tools/`, or `tests/`.
 - Always check `git status -s` before committing and stage **only** the exact files modified by your task. Never stage, modify, or revert unrelated files.
 
 ## DSP, CUDA & SidFont Invariants
-- **Zero-Guardrail Optimization:** Every loss metric, spectral/temporal guard, and search heuristic in `native/midi2sid_dsp/` MUST be 100% universal, continuous, and physically grounded. Never add instrument-specific `if` hacks or arbitrary clamps.
-- **1:1 CPU/GPU Parity:** Any change to `AudioFeatures`, `FeatureMasks`, or `compute_patch_loss` in `native/midi2sid_dsp/src/loss.rs` MUST be mirrored 1:1 in `cuda/resid_fp_loss.cu`, `cuda/resid_fp_types.h`, and `src/cuda_backend.rs`, verified with **0 register spills** (`build_cuda.ps1`) and `test_stage2b_gpu_features_and_loss_parity` (`pearson_r >= 0.9999`, `max_loss_diff < 1e-3`).
+- **Zero-Guardrail Optimization:** Every loss metric, spectral/temporal guard, and search heuristic in `native/chipforge_dsp/` MUST be 100% universal, continuous, and physically grounded. Never add instrument-specific `if` hacks or arbitrary clamps.
+- **1:1 CPU/GPU Parity:** Any change to `AudioFeatures`, `FeatureMasks`, or `compute_patch_loss` in `native/chipforge_dsp/src/loss.rs` MUST be mirrored 1:1 in `cuda/resid_fp_loss.cu`, `cuda/resid_fp_types.h`, and `src/cuda_backend.rs`, verified with **0 register spills** (`build_cuda.ps1`) and `test_stage2b_gpu_features_and_loss_parity` (`pearson_r >= 0.9999`, `max_loss_diff < 1e-3`).
 - **Full-Audible-Span Guard Coverage:** Never cap perceptual guards (pitch/vibrato, spectral jumps, envelope clicks/steps, AM flutter) at `gate_f` / `gate_s` or disable them on `short` (`0.18s`) notes; always evaluate across all audible frames (`norm_rms >= 0.04`) through the release tail and up to `10.5 kHz`.
-- **Local Native DLL Build & Sync:** Locally build ONLY the `native` Rust DLL (`+stable-x86_64-pc-windows-msvc` + ScopeCppSDK `vc15`, `RUSTFLAGS="-C target-cpu=native -C target-feature=+crt-static"` — portable SIMD tiers are built by CI). Sync the built DLL to `native/midi2sid_dsp/target/native/release/midi2sid_dsp.dll`, `bin_dev/`, and `tools/Midi2Sid.Tools/bin/Release/net10.0/`. Avoid `MSB3027` locks by checking no `Midi2Sid.Tools.exe` is running (or build check outputs to `-o <scratch>`).
+- **Local Native DLL Build & Sync:** Locally build ONLY the `native` Rust DLL (`+stable-x86_64-pc-windows-msvc` + ScopeCppSDK `vc15`, `RUSTFLAGS="-C target-cpu=native -C target-feature=+crt-static"` — portable SIMD tiers are built by CI). Sync the built DLL to `native/chipforge_dsp/target/native/release/chipforge_dsp.dll`, `bin_dev/`, and `tools/ChipForge.Tools/bin/Release/net10.0/`. Avoid `MSB3027` locks by checking no `ChipForge.Tools.exe` is running (or build check outputs to `-o <scratch>`).
 - **SidFont Source Hygiene & Approval Gates:** Always check `manifest.json -> source_sf2` before merging `.sidfont` packs (never merge `FluidR3_GM.sf2` test outputs into `MuseScore_General.sf2` packs). Never launch multi-hour full-bank builds or push `main` to `origin/main` without explicit user approval.

@@ -1,6 +1,6 @@
-using Midi2Sid.Tools.Commands;
+using ChipForge.Tools.Commands;
 
-namespace Midi2Sid.Tools;
+namespace ChipForge.Tools;
 
 public static class Program
 {
@@ -48,10 +48,10 @@ public static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("""
-            Midi2Sid.Tools - Static instrument & coverage audit utilities
+            ChipForge.Tools - Static instrument & coverage audit utilities
 
             Usage:
-              Midi2Sid.Tools <command> [options]
+              ChipForge.Tools <command> [options]
 
             Commands:
               selfcheck     Convert representative base instruments and inspect genome/audio sanity

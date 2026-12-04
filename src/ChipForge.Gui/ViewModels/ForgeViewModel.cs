@@ -7,13 +7,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
-using Midi2Sid.Gui.Controls;
-using Midi2Sid.Gui.Services;
-using Midi2Sid.Gui.State;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 
-namespace Midi2Sid.Gui.ViewModels;
+namespace ChipForge.Gui.ViewModels;
 
 public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 {
@@ -211,6 +211,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _chipIndex; // 0=8580, 1=6581
     [ObservableProperty] private int _multispeedIndex; // 0=1x
     [ObservableProperty] private bool _isImproveMode;
+    [ObservableProperty] private bool _isReevaluateMode;
     [ObservableProperty] private string _improveAboveText = "0.30";
     [ObservableProperty] private int _maxRestarts = 24;
     public ForgeMaxRestartChoice SelectedMaxRestartChoice
@@ -272,13 +273,27 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         : "Drum-Noten 35–81 (leer = alle)";
     public bool IsBuildMode
     {
-        get => !IsImproveMode;
-        set { if (value) IsImproveMode = false; }
+        get => !IsImproveMode && !IsReevaluateMode;
+        set
+        {
+            if (value)
+            {
+                IsImproveMode = false;
+                IsReevaluateMode = false;
+            }
+        }
     }
     public string PauseButtonLabel => IsPaused ? "▶ Fortsetzen" : "⏸ Pause";
 
     partial void OnIsImproveModeChanged(bool value)
     {
+        if (value) IsReevaluateMode = false;
+        OnPropertyChanged(nameof(IsBuildMode));
+        UpdateFilterPreview();
+    }
+    partial void OnIsReevaluateModeChanged(bool value)
+    {
+        if (value) IsImproveMode = false;
         OnPropertyChanged(nameof(IsBuildMode));
         UpdateFilterPreview();
     }
@@ -528,11 +543,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (IsImproveMode)
+        if (IsImproveMode || IsReevaluateMode)
         {
+            string suffix = IsReevaluateMode ? " (Neu bewerten)" : "";
             FilterMatchSummary = _tiles.Count == 0
                 ? "Treffer: Keine Bank geladen"
-                : $"Treffer: {matchedCells} / {_tiles.Count} Zellen ({matchedMelodicIds.Count} Instr., {matchedDrumIds.Count} Drums)";
+                : $"Treffer: {matchedCells} / {_tiles.Count} Zellen ({matchedMelodicIds.Count} Instr., {matchedDrumIds.Count} Drums){suffix}";
         }
         else
         {
@@ -595,9 +611,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             CrossSid = CrossSid,
             Compact = Compact,
             Improve = IsImproveMode,
+            Reevaluate = IsReevaluateMode,
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
             TargetLoss = targetLoss,
-            Resume = File.Exists(outPath) && !IsImproveMode,
+            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode,
             Workers = Math.Clamp(Workers, 1, 4),
             IntraThreads = 1,
             IncludeVisuals = true,

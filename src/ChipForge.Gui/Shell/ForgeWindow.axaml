@@ -1,11 +1,11 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-        xmlns:c="using:Midi2Sid.Gui.Controls"
-        x:Class="Midi2Sid.Gui.Shell.ForgeWindow"
+        xmlns:vm="using:ChipForge.Gui.ViewModels"
+        xmlns:c="using:ChipForge.Gui.Controls"
+        x:Class="ChipForge.Gui.Shell.ForgeWindow"
         x:DataType="vm:ForgeViewModel"
         Title="ChipForge Studio — SidFont Forge"
-        Icon="avares://Midi2Sid.Gui/Assets/chipforge.ico"
+        Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
         Width="1020" Height="700"
         MinWidth="780" MinHeight="540"
         WindowStartupLocation="CenterOwner"
@@ -74,9 +74,11 @@
             <TextBlock Classes="section" Text="MODUS &amp; UMFANG" />
 
             <Border Classes="segGroup" HorizontalAlignment="Stretch" IsEnabled="{Binding CanStart}">
-              <UniformGrid Rows="1" Columns="2">
+              <UniformGrid Rows="1" Columns="3">
                 <RadioButton Classes="seg" GroupName="forgeMode" Content="Bauen / Resume" IsChecked="{Binding IsBuildMode}" />
                 <RadioButton Classes="seg" GroupName="forgeMode" Content="Nachoptimieren" IsChecked="{Binding IsImproveMode}" />
+                <RadioButton Classes="seg" GroupName="forgeMode" Content="Neu bewerten" IsChecked="{Binding IsReevaluateMode}"
+                             ToolTip.Tip="Bewertet alle Zellen einer bestehenden .sidfont-Bank mit der aktuellen Loss-Metrik in wenigen Sekunden neu (ohne SA-Optimierung)." />
               </UniformGrid>
             </Border>
 

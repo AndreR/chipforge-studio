@@ -6,11 +6,11 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Midi2Sid.Core;
-using Midi2Sid.Core.SidFont;
-using Midi2Sid.Gui.ViewModels;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+using ChipForge.Gui.ViewModels;
 
-namespace Midi2Sid.Gui.Tests.Headless;
+namespace ChipForge.Gui.Tests.Headless;
 
 public sealed class SidFontWorkflowTests : IDisposable
 {
@@ -145,8 +145,8 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(drumExactQuad.IsExact);
             var drumDryCard = Assert.Single(sf.SingleSid1vCards, c => c.Kind == SidFontTierKinds.Dry1v);
             Assert.True(drumDryCard.IsStored);
-            Assert.Equal(GetBrushColor("OkBrush", "#16A36A"), ExtractBrushColor(drumDryCard.AccentBrush));
-            Assert.Equal(GetBrushColor("OkBrush", "#16A36A"), ExtractBrushColor(drumExactQuad.AccentBrush));
+            Assert.Equal(Color.Parse("#84CC16"), ExtractBrushColor(drumDryCard.AccentBrush));
+            Assert.Equal(Color.Parse("#84CC16"), ExtractBrushColor(drumExactQuad.AccentBrush));
 
             // Verify audition methods guard and execute safely without throwing
             sf.AuditionSingleNote();
@@ -202,12 +202,13 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(sameChip2vCard.IsStored);
             Assert.Contains("RM", sameChip2vCard.LayerSummary);
             Assert.Single(sf.LayerDetails);
-            Assert.Contains("Ring-Mod/Sync", sf.LayerDetails[0].Title);
+            Assert.Contains("Ring-Mod", sf.LayerDetails[0].Title);
             Assert.Contains("RingMod", sf.LayerDetails[0].WavetableText);
+            Assert.True(sf.LayerDetails[0].HasSecondaryVoice);
             Assert.True(
-                sf.LayerDetails[0].WavetableText.Contains("1.498", StringComparison.Ordinal)
-                || sf.LayerDetails[0].WavetableText.Contains("1,498", StringComparison.Ordinal),
-                $"Expected formatted RingMod ratio 1.498 / 1,498 in '{sf.LayerDetails[0].WavetableText}'.");
+                sf.LayerDetails[0].SecondaryVoiceDetail.Contains("1.50", StringComparison.Ordinal)
+                || sf.LayerDetails[0].SecondaryVoiceDetail.Contains("1,50", StringComparison.Ordinal),
+                $"Expected formatted RingMod ratio 1.50 / 1,50 in '{sf.LayerDetails[0].SecondaryVoiceDetail}'.");
 
             // Export active layer to .ins and re-import as user_locked overlay
             sf.ExportLayerToIns(insPath, layerIndex: 0);

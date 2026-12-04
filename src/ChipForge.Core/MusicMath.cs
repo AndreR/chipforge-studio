@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 /// <summary>
 /// Python-compatible arithmetic helpers so discrete pitch, modulo, rounding,

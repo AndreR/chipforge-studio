@@ -643,10 +643,10 @@ pub struct GpuNoteJob {
 }
 
 /// Batch size threshold above which autotuning/batch callers should offload directly to CUDA
-/// without micro-batching. Defaults to `384`, overridable via `MIDI2SID_CUDA_THRESHOLD`.
+/// without micro-batching. Defaults to `384`, overridable via `CHIPFORGE_CUDA_THRESHOLD`.
 pub fn cuda_batch_threshold() -> usize {
     static THRESHOLD: Lazy<usize> = Lazy::new(|| {
-        std::env::var("MIDI2SID_CUDA_THRESHOLD")
+        std::env::var("CHIPFORGE_CUDA_THRESHOLD")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&v| v >= 1)
@@ -655,10 +655,10 @@ pub fn cuda_batch_threshold() -> usize {
     *THRESHOLD
 }
 
-/// Whether cross-worker GPU micro-batching is enabled (default `true`, disable via `MIDI2SID_GPU_MICROBATCH=0`).
+/// Whether cross-worker GPU micro-batching is enabled (default `true`, disable via `CHIPFORGE_GPU_MICROBATCH=0`).
 pub fn cuda_microbatch_enabled() -> bool {
     static ENABLED: Lazy<bool> = Lazy::new(|| {
-        std::env::var("MIDI2SID_GPU_MICROBATCH")
+        std::env::var("CHIPFORGE_GPU_MICROBATCH")
             .ok()
             .map(|v| {
                 let t = v.trim().to_ascii_lowercase();
@@ -670,10 +670,10 @@ pub fn cuda_microbatch_enabled() -> bool {
 }
 
 /// Maximum time in milliseconds a micro-batch leader waits to accumulate jobs from peer workers
-/// (`MIDI2SID_GPU_BATCH_WAIT_MS`, default `8`).
+/// (`CHIPFORGE_GPU_BATCH_WAIT_MS`, default `8`).
 pub fn gpu_batch_wait_ms() -> u64 {
     static WAIT_MS: Lazy<u64> = Lazy::new(|| {
-        std::env::var("MIDI2SID_GPU_BATCH_WAIT_MS")
+        std::env::var("CHIPFORGE_GPU_BATCH_WAIT_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(8)
@@ -682,10 +682,10 @@ pub fn gpu_batch_wait_ms() -> u64 {
 }
 
 /// Target accumulated job count that immediately triggers a micro-batch GPU launch
-/// (`MIDI2SID_GPU_TARGET_BATCH`, default `4096`).
+/// (`CHIPFORGE_GPU_TARGET_BATCH`, default `4096`).
 pub fn gpu_target_batch() -> usize {
     static TARGET: Lazy<usize> = Lazy::new(|| {
-        std::env::var("MIDI2SID_GPU_TARGET_BATCH")
+        std::env::var("CHIPFORGE_GPU_TARGET_BATCH")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&v| v >= 1)
@@ -695,10 +695,10 @@ pub fn gpu_target_batch() -> usize {
 }
 
 /// Minimum deterministic batch size to route through the cross-worker micro-batcher
-/// (`16` default, overridable via `MIDI2SID_GPU_MIN_JOBS`).
+/// (`16` default, overridable via `CHIPFORGE_GPU_MIN_JOBS`).
 pub fn cuda_microbatch_min_jobs() -> usize {
     static MIN_JOBS: Lazy<usize> = Lazy::new(|| {
-        std::env::var("MIDI2SID_GPU_MIN_JOBS")
+        std::env::var("CHIPFORGE_GPU_MIN_JOBS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&v| v >= 1)
@@ -820,7 +820,7 @@ fn pack_slice_padded<T: Copy>(dst: &mut [T], src: &[T], default_val: T) {
 static GLOBAL_CUDA_ENGINE: Lazy<Option<CudaResidEngine>> = Lazy::new(CudaResidEngine::try_init);
 
 /// Global singleton CUDA reSID-fp engine, initialized lazily on first access.
-/// Returns `None` if CUDA is unavailable, disabled (`MIDI2SID_DISABLE_CUDA=1`),
+/// Returns `None` if CUDA is unavailable, disabled (`CHIPFORGE_DISABLE_CUDA=1`),
 /// `resid_fp_batch.ptx` cannot be found, or no SM >= 7.0 GPU is present.
 pub fn global_cuda_engine() -> Option<&'static CudaResidEngine> {
     GLOBAL_CUDA_ENGINE.as_ref()
@@ -848,7 +848,7 @@ mod win_backend {
     #[inline]
     fn cuda_trace_enabled() -> bool {
         static TRACE: Lazy<bool> = Lazy::new(|| {
-            std::env::var("MIDI2SID_CUDA_TRACE")
+            std::env::var("CHIPFORGE_CUDA_TRACE")
                 .ok()
                 .map(|v| {
                     let t = v.trim();
@@ -1349,7 +1349,7 @@ mod win_backend {
     }
 
     fn load_ptx_image() -> Option<Vec<u8>> {
-        if let Ok(env_path) = std::env::var("MIDI2SID_CUDA_PTX") {
+        if let Ok(env_path) = std::env::var("CHIPFORGE_CUDA_PTX") {
             let trimmed = env_path.trim();
             if !trimmed.is_empty() {
                 if let Some(bytes) = try_read_ptx_file(std::path::Path::new(trimmed)) {
@@ -1368,7 +1368,7 @@ mod win_backend {
                     candidates.push(dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
                     candidates.push(
                         dir.join("native")
-                            .join("midi2sid_dsp")
+                            .join("chipforge_dsp")
                             .join("cuda")
                             .join("build")
                             .join("resid_fp_batch.ptx"),
@@ -1388,7 +1388,7 @@ mod win_backend {
                         candidates.push(dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
                         candidates.push(
                             dir.join("native")
-                                .join("midi2sid_dsp")
+                                .join("chipforge_dsp")
                                 .join("cuda")
                                 .join("build")
                                 .join("resid_fp_batch.ptx"),
@@ -1410,7 +1410,7 @@ mod win_backend {
 
         candidates.push(PathBuf::from("resid_fp_batch.ptx"));
         candidates.push(PathBuf::from("cuda/build/resid_fp_batch.ptx"));
-        candidates.push(PathBuf::from("native/midi2sid_dsp/cuda/build/resid_fp_batch.ptx"));
+        candidates.push(PathBuf::from("native/chipforge_dsp/cuda/build/resid_fp_batch.ptx"));
 
         for path in candidates {
             if let Some(bytes) = try_read_ptx_file(&path) {
@@ -2247,7 +2247,7 @@ mod win_backend {
 
     impl CudaResidEngine {
         pub fn try_init() -> Option<Self> {
-            if let Ok(dis) = std::env::var("MIDI2SID_DISABLE_CUDA") {
+            if let Ok(dis) = std::env::var("CHIPFORGE_DISABLE_CUDA") {
                 let d = dis.trim().to_ascii_lowercase();
                 if d == "1" || d == "true" || d == "yes" {
                     return None;

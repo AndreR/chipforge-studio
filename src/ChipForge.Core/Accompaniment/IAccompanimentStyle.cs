@@ -1,4 +1,4 @@
-namespace Midi2Sid.Core.Accompaniment;
+namespace ChipForge.Core.Accompaniment;
 
 /// <summary>
 /// Musical context passed to any <see cref="IAccompanimentStyle"/> implementation.

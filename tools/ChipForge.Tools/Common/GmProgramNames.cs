@@ -1,4 +1,4 @@
-namespace Midi2Sid.Tools.Common;
+namespace ChipForge.Tools.Common;
 
 /// <summary>
 /// Standard General MIDI Level 1 melodic program names (0..127).

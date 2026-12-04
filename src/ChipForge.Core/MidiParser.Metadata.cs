@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public static partial class MidiParser
 {

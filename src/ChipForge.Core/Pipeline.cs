@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using Midi2Sid.Core.Accompaniment;
-using Midi2Sid.Core.SidFont;
+using ChipForge.Core.Accompaniment;
+using ChipForge.Core.SidFont;
 
-namespace Midi2Sid.Core;
+namespace ChipForge.Core;
 
 public static class ExternalTools
 {

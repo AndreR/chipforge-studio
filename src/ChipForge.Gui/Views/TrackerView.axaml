@@ -1,10 +1,10 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:l="using:Midi2Sid.Gui"
-             xmlns:vm="using:Midi2Sid.Gui.ViewModels"
-             xmlns:core="using:Midi2Sid.Core"
-             xmlns:c="using:Midi2Sid.Gui.Controls"
-             x:Class="Midi2Sid.Gui.Views.TrackerView"
+             xmlns:l="using:ChipForge.Gui"
+             xmlns:vm="using:ChipForge.Gui.ViewModels"
+             xmlns:core="using:ChipForge.Core"
+             xmlns:c="using:ChipForge.Gui.Controls"
+             x:Class="ChipForge.Gui.Views.TrackerView"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
     <Style Selector="Border.instCard">

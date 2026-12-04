@@ -1,6 +1,6 @@
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Tests;
+namespace ChipForge.Tests;
 
 public class NativeDspTests
 {
@@ -45,7 +45,7 @@ public class NativeDspTests
         float[] buf = new float[22050];
         fixed (float* pBuf = buf)
         {
-            nuint n = NativeDsp.midi2sid_synth_genome(in g, in f, 60, 0.35f, 1.0f, 1, 22050, is6581, 1, 1, pBuf, (nuint)buf.Length, out float peak);
+            nuint n = NativeDsp.chipforge_synth_genome(in g, in f, 60, 0.35f, 1.0f, 1, 22050, is6581, 1, 1, pBuf, (nuint)buf.Length, out float peak);
             Assert.True(n > 1000);
             Assert.True(peak > 0.1f);
             Assert.True(buf.Take((int)n).Max(Math.Abs) > 0.02f);
@@ -63,7 +63,7 @@ public class NativeDspTests
         nuint refLen;
         fixed (float* pRef = refWav)
         {
-            refLen = NativeDsp.midi2sid_synth_genome(in targetG, in f, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pRef, (nuint)refWav.Length, out _);
+            refLen = NativeDsp.chipforge_synth_genome(in targetG, in f, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pRef, (nuint)refWav.Length, out _);
             float*[] ptrs = [pRef];
             nuint[] lens = [refLen];
             var sample = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 1.0f };
@@ -71,8 +71,8 @@ public class NativeDspTests
             fixed (float** ppPtrs = ptrs)
             fixed (nuint* pLens = lens)
             {
-                float selfLoss = NativeDsp.midi2sid_eval_loss(ppPtrs, pLens, &sample, 1, in targetG, in f, 22050, 0, 1, 1, 0.0f);
-                float diffLoss = NativeDsp.midi2sid_eval_loss(ppPtrs, pLens, &sample, 1, in otherG, in f, 22050, 0, 1, 1, 0.0f);
+                float selfLoss = NativeDsp.chipforge_eval_loss(ppPtrs, pLens, &sample, 1, in targetG, in f, 22050, 0, 1, 1, 0.0f);
+                float diffLoss = NativeDsp.chipforge_eval_loss(ppPtrs, pLens, &sample, 1, in otherG, in f, 22050, 0, 1, 1, 0.0f);
                 Assert.True(selfLoss < 1e-4f, $"Expected self-loss ~0, got {selfLoss}");
                 Assert.True(diffLoss > selfLoss + 0.05f, $"Expected mismatched loss > self-loss, got {diffLoss} vs {selfLoss}");
             }
@@ -89,7 +89,7 @@ public class NativeDspTests
         float[] refWav = new float[22050];
         fixed (float* pRef = refWav)
         {
-            nuint refLen = NativeDsp.midi2sid_synth_genome(in targetG, in f, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pRef, (nuint)refWav.Length, out _);
+            nuint refLen = NativeDsp.chipforge_synth_genome(in targetG, in f, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pRef, (nuint)refWav.Length, out _);
             float*[] ptrs = [pRef];
             nuint[] lens = [refLen];
             var sample = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 1.0f };
@@ -97,7 +97,7 @@ public class NativeDspTests
             fixed (float** ppPtrs = ptrs)
             fixed (nuint* pLens = lens)
             {
-                int rc = NativeDsp.midi2sid_optimize_instrument(
+                int rc = NativeDsp.chipforge_optimize_instrument(
                     ppPtrs, pLens, &sample, 1, in seedG, in f, 45, 1364UL, 1, 22050, 0, 1, 0.0f,
                     out var bestG, out float initLoss, out float bestLoss);
                 Assert.Equal(0, rc);
@@ -115,11 +115,11 @@ public class NativeDspTests
         fixed (int* pProgs = progs)
         fixed (float* pBuf = buf)
         {
-            nuint n = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, (nuint)progs.Length, 60, 0.25f, 0.45f, 22050, 0, pBuf, (nuint)buf.Length);
+            nuint n = NativeDsp.chipforge_render_sf2_probe(null, pProgs, (nuint)progs.Length, 60, 0.25f, 0.45f, 22050, 0, pBuf, (nuint)buf.Length);
             Assert.True(n > 5000);
             Assert.True(buf.Take((int)n).Max(Math.Abs) > 0.05f);
 
-            nuint np = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, 0, 36, 0.14f, 0.30f, 22050, 1, pBuf, (nuint)buf.Length);
+            nuint np = NativeDsp.chipforge_render_sf2_probe(null, pProgs, 0, 36, 0.14f, 0.30f, 22050, 1, pBuf, (nuint)buf.Length);
             Assert.True(np > 3000);
             Assert.True(buf.Take((int)np).Max(Math.Abs) > 0.05f);
         }
@@ -162,11 +162,11 @@ public class NativeDspTests
         float[] drumRef = new float[8000];
         fixed (float* pDrum = drumRef)
         {
-            nuint dn = NativeDsp.midi2sid_render_sf2_probe(null, null, 0, 36, 0.14f, 0.32f, 22050, 1, pDrum, (nuint)drumRef.Length);
+            nuint dn = NativeDsp.chipforge_render_sf2_probe(null, null, 0, 36, 0.14f, 0.32f, 22050, 1, pDrum, (nuint)drumRef.Length);
             Assert.True(dn > 500);
             var sample = new NativeNoteSample { MidiPitch = 36, GateSec = 0.14f, VelocityDyn = 1.0f };
             var seedD = MakeGenome(0x81, ad: 0x06, sr: 0x42);
-            int rcD = NativeDsp.midi2sid_optimize_drum_ex(pDrum, dn, in sample, in seedD, 40, 1364UL, 22050, 0, 1, 0, out var bestD, out var bestDrumFilt, out float initL, out float bestL);
+            int rcD = NativeDsp.chipforge_optimize_drum_ex(pDrum, dn, in sample, in seedD, 40, 1364UL, 22050, 0, 1, 0, out var bestD, out var bestDrumFilt, out float initL, out float bestL);
             Assert.Equal(0, rcD);
             Assert.Equal(0, bestDrumFilt.FiltEnabled);
             Assert.True(bestL <= initL);
@@ -178,9 +178,9 @@ public class NativeDspTests
         float[] legRef = new float[16000];
         fixed (float* pLeg = legRef)
         {
-            nuint ln = NativeDsp.midi2sid_synth_genome(in gLeg, in filt, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pLeg, (nuint)legRef.Length, out _);
+            nuint ln = NativeDsp.chipforge_synth_genome(in gLeg, in filt, 60, 0.35f, 1.0f, 1, 22050, 0, 1, 1, pLeg, (nuint)legRef.Length, out _);
             var sLeg = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 1.0f };
-            int rcL = NativeDsp.midi2sid_refine_legato_retrigger(pLeg, ln, in sLeg, in gLeg, in filt, 22050, 0, 1, 0.0f, out var outLeg);
+            int rcL = NativeDsp.chipforge_refine_legato_retrigger(pLeg, ln, in sLeg, in gLeg, in filt, 22050, 0, 1, 0.0f, out var outLeg);
             Assert.Equal(0, rcL);
             Assert.True(outLeg.WtLen >= 1);
         }
@@ -235,7 +235,7 @@ public class NativeDspTests
         fixed (int* pProgs = progs)
         fixed (float* pRef = refWav)
         {
-            nuint len = NativeDsp.midi2sid_render_sf2_probe(null, pProgs, 1, 60, 0.35f, 0.60f, 22050, 0, pRef, (nuint)refWav.Length);
+            nuint len = NativeDsp.chipforge_render_sf2_probe(null, pProgs, 1, 60, 0.35f, 0.60f, 22050, 0, pRef, (nuint)refWav.Length);
             float*[] ptrs = [pRef];
             nuint[] lens = [len];
             var sample = new NativeNoteSample { MidiPitch = 60, GateSec = 0.35f, VelocityDyn = 0.8f };
@@ -246,10 +246,10 @@ public class NativeDspTests
             fixed (float** ppPtrs = ptrs)
             fixed (nuint* pLens = lens)
             {
-                int rc0 = NativeDsp.midi2sid_optimize_instrument_ex(
+                int rc0 = NativeDsp.chipforge_optimize_instrument_ex(
                     ppPtrs, pLens, &sample, 1, in seedG, in f, 60, 1364UL, 1, 22050, 0, 1, 0f,
                     out var g0, out float i0, out float b0, in optsGlobal);
-                int rc1 = NativeDsp.midi2sid_optimize_instrument_ex(
+                int rc1 = NativeDsp.chipforge_optimize_instrument_ex(
                     ppPtrs, pLens, &sample, 1, in seedG, in f, 60, 1364UL, 1, 22050, 0, 1, 0f,
                     out var g1, out float i1, out float b1, in optsInline);
 
@@ -282,7 +282,7 @@ public class NativeDspTests
         float[] refWav = new float[48000];
         fixed (float* pRef = refWav)
         {
-            nuint len = NativeDsp.midi2sid_synth_genome(
+            nuint len = NativeDsp.chipforge_synth_genome(
                 in targetG, in targetF, 60, 0.70f, 0.8f, 1, 48000, 0, 1, 1,
                 pRef, (nuint)refWav.Length, out _);
             float*[] ptrs = [pRef];
@@ -294,7 +294,7 @@ public class NativeDspTests
             fixed (float** ppPtrs = ptrs)
             fixed (nuint* pLens = lens)
             {
-                int rc = NativeDsp.midi2sid_refine_instrument_variants_ex(
+                int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
                     ppPtrs, pLens, &sample, 1, in dryWinner, 48000, 0, 1, 0f, in opts, out var res);
                 Assert.Equal(0, rc);
                 Assert.Equal((byte)1, res.HasFiltered1v);
@@ -317,19 +317,19 @@ public class NativeDspTests
         float* detunes = stackalloc float[3] { 0f, 0f, 6f };
         byte* vols = stackalloc byte[3] { 15, 4, 15 };
 
-        nuint monoLen = NativeDsp.midi2sid_render_cross_sid_note(
+        nuint monoLen = NativeDsp.chipforge_render_cross_sid_note(
             genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, null, 0);
         Assert.True(monoLen > 1000);
 
         float[] mono = new float[monoLen];
         fixed (float* pMono = mono)
         {
-            nuint w = NativeDsp.midi2sid_render_cross_sid_note(
+            nuint w = NativeDsp.chipforge_render_cross_sid_note(
                 genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, pMono, monoLen);
             Assert.Equal(monoLen, w);
         }
 
-        nuint stLen = NativeDsp.midi2sid_render_cross_sid_note_stereo(
+        nuint stLen = NativeDsp.chipforge_render_cross_sid_note_stereo(
             genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, null, 0);
         Assert.Equal(monoLen * 2, stLen);
     }

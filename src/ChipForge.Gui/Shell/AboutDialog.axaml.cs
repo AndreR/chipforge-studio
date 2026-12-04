@@ -1,8 +1,8 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Midi2Sid.Core;
+using ChipForge.Core;
 
-namespace Midi2Sid.Gui.Shell;
+namespace ChipForge.Gui.Shell;
 
 /// <summary>About dialog displaying the ChipForge Studio emblem, engine capabilities, and global shortcuts.</summary>
 public partial class AboutDialog : Window
@@ -11,7 +11,7 @@ public partial class AboutDialog : Window
     {
         InitializeComponent();
         bool dsp = NativeDsp.IsAvailable();
-        bool cuda = dsp && NativeDsp.midi2sid_cuda_available() != 0;
+        bool cuda = dsp && NativeDsp.chipforge_cuda_available() != 0;
         CudaBadgeText.Text = cuda ? "CUDA GPU Active" : (dsp ? "Rust CPU DSP" : "Managed Fallback");
     }
 

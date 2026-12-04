@@ -5,7 +5,7 @@ using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace Midi2Sid.Gui.State;
+namespace ChipForge.Gui.State;
 
 public enum LogLevel { Info, Success, Warning, Error }
 

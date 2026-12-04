@@ -1,19 +1,19 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="Midi2Sid.Gui.App"
+             x:Class="ChipForge.Gui.App"
              RequestedThemeVariant="Dark">
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
-        <ResourceInclude Source="avares://Midi2Sid.Gui/Theme/Tokens.axaml" />
-        <ResourceInclude Source="avares://Midi2Sid.Gui/Theme/Icons.axaml" />
+        <ResourceInclude Source="avares://ChipForge.Gui/Theme/Tokens.axaml" />
+        <ResourceInclude Source="avares://ChipForge.Gui/Theme/Icons.axaml" />
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </Application.Resources>
 
   <Application.Styles>
     <FluentTheme />
-    <StyleInclude Source="avares://Midi2Sid.Gui/Theme/Controls.axaml" />
-    <StyleInclude Source="avares://Midi2Sid.Gui/Theme/Widgets.axaml" />
+    <StyleInclude Source="avares://ChipForge.Gui/Theme/Controls.axaml" />
+    <StyleInclude Source="avares://ChipForge.Gui/Theme/Widgets.axaml" />
   </Application.Styles>
 </Application>
