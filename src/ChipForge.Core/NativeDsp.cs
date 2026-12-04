@@ -580,6 +580,24 @@ public static unsafe partial class NativeDsp
         nuint outFrames);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_and_play_sidfont_sequence(
+        NativeSidSequenceTier* tiers,
+        nuint nTiers,
+        NativeSidGenome* layerGenomes,
+        NativeFilterSpec* layerFilters,
+        float* layerDetuneCents,
+        byte* layerVols,
+        nuint nLayers,
+        NativeSidSequenceNote* notes,
+        nuint nNotes,
+        float totalSec,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        uint sampleRate,
+        byte viceStereoMode);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_optimize_drum_ex(
         float* refWav,
         nuint refLen,

@@ -403,8 +403,14 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float gate = ResolveAuditGateSec();
         float vel = ResolveAuditVelocity();
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
-        var pcm = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
-        PlayAudition(pcm);
+        SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
+            [tier],
+            [new SidSequenceNoteInput(0f, gate, pitch, vel, Channel: 0)],
+            totalSec: MathF.Max(0.35f, gate + 0.65f),
+            multispeed: ms,
+            sampleRate: (int)SidFontAuditionService.SampleRate,
+            aaDecimation: true,
+            viceStereoMode: _session.ViceStereoModeIndex);
     }
 
     public void AuditionSf2Reference()
@@ -472,8 +478,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 new(0.86f, 0.85f, root + 7, vel * 0.85f, Channel: 2),
               ];
 
-        var pcm = SidFontAuditionService.RenderStereoSequence(tier, notes, ms);
-        PlayAudition(pcm);
+        float maxEnd = notes.Count > 0 ? notes.Max(n => n.StartSec + n.GateSec + 0.65f) : 0.35f;
+        SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
+            [tier],
+            notes,
+            totalSec: MathF.Max(0.35f, maxEnd),
+            multispeed: ms,
+            sampleRate: (int)SidFontAuditionService.SampleRate,
+            aaDecimation: true,
+            viceStereoMode: _session.ViceStereoModeIndex);
     }
 
     public async void AuditionTestMelody()
@@ -559,9 +572,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             ];
         }
 
-        var pcm = await Task.Run(() => SidFontAuditionService.RenderStereoSequence(tier, notes, ms));
-        if (ReferenceEquals(ActiveTier, tier))
-            PlayAudition(pcm);
+        if (notes.Count > 0 && ReferenceEquals(ActiveTier, tier))
+        {
+            float maxEnd = notes.Max(n => n.StartSec + n.GateSec + 0.65f);
+            int mode = _session.ViceStereoModeIndex;
+            await Task.Run(() => SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
+                [tier],
+                notes,
+                totalSec: MathF.Max(0.35f, maxEnd),
+                multispeed: ms,
+                sampleRate: (int)SidFontAuditionService.SampleRate,
+                aaDecimation: true,
+                viceStereoMode: mode));
+        }
     }
 
     /// <summary>
@@ -742,14 +765,25 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             t += finaleGate + 0.50f;
         }
 
-        var pcm = await Task.Run(() => SidFontAuditionService.RenderMultiTierStereoSequence(tiers, notes, ms));
-        if (!ReferenceEquals(SelectedEntry, item) || pcm.Length < 2)
+        if (notes.Count == 0 || !ReferenceEquals(SelectedEntry, item))
+            return;
+
+        float maxEnd = notes.Max(n => n.StartSec + n.GateSec + 0.65f);
+        int mode = _session.ViceStereoModeIndex;
+        await Task.Run(() => SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
+            tiers,
+            notes,
+            totalSec: MathF.Max(0.35f, maxEnd),
+            multispeed: ms,
+            sampleRate: (int)SidFontAuditionService.SampleRate,
+            aaDecimation: true,
+            viceStereoMode: mode));
+        if (!ReferenceEquals(SelectedEntry, item))
             return;
 
         _showcaseSpans = spans;
         _showcaseTotalSec = t;
         _showcaseClock.Restart();
-        PlayAudition(pcm);
 
         _showcaseTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         _showcaseTimer.Tick -= OnShowcaseTick;

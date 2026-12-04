@@ -199,20 +199,7 @@ pub unsafe extern "C" fn chipforge_audio_load_stereo_pcm(
         return 0;
     }
     let slice = std::slice::from_raw_parts(pcm, frames.saturating_mul(2));
-    let mut is_stereo_diff = false;
-    let mut v0 = Vec::with_capacity(frames);
-    let mut v1 = Vec::with_capacity(frames);
-    for ch in slice.chunks_exact(2) {
-        let l = ch[0].clamp(-1.0, 1.0);
-        let r = ch[1].clamp(-1.0, 1.0);
-        if (l - r).abs() > 1e-4 {
-            is_stereo_diff = true;
-        }
-        v0.push((l * 32767.0) as i16);
-        v1.push((r * 32767.0) as i16);
-    }
-    let voice_mono = if is_stereo_diff { vec![v0, v1] } else { vec![v0] };
-    audio_player::load_pcm_buffer_with_voices(slice.to_vec(), voice_mono, sample_rate.max(8000))
+    audio_player::load_pcm_buffer(slice.to_vec(), sample_rate.max(8000))
 }
 
 #[no_mangle]
@@ -1218,6 +1205,80 @@ pub unsafe extern "C" fn chipforge_render_sidfont_sequence_stereo(
         dst.copy_from_slice(&wav[..copy_floats]);
     }
     copy_frames
+}
+
+/// Renders a SidFont sequence with true per-voice oscilloscope buffers (`3 * num_chips`) and plays it directly.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_and_play_sidfont_sequence(
+    tiers: *const SidSequenceTier,
+    n_tiers: usize,
+    layer_genomes: *const SidGenome,
+    layer_filters: *const FilterSpec,
+    layer_detune_cents: *const f32,
+    layer_vols: *const u8,
+    n_layers: usize,
+    notes: *const SidSequenceNote,
+    n_notes: usize,
+    total_sec: f32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    sample_rate: u32,
+    vice_stereo_mode: u8,
+) -> usize {
+    if tiers.is_null() || n_tiers == 0 || layer_genomes.is_null() || n_layers == 0 {
+        stop_audio();
+        return 0;
+    }
+    let sr = sample_rate.max(8000);
+    let t_slice = slice::from_raw_parts(tiers, n_tiers);
+    let g_slice = slice::from_raw_parts(layer_genomes, n_layers);
+    let f_slice = if layer_filters.is_null() { None } else { Some(slice::from_raw_parts(layer_filters, n_layers)) };
+    let d_slice = if layer_detune_cents.is_null() { None } else { Some(slice::from_raw_parts(layer_detune_cents, n_layers)) };
+    let v_slice = if layer_vols.is_null() { None } else { Some(slice::from_raw_parts(layer_vols, n_layers)) };
+    let mut layer_specs = Vec::with_capacity(n_layers);
+    for k in 0..n_layers {
+        layer_specs.push(SequenceLayerSpec {
+            genome: g_slice[k],
+            filter: f_slice.map_or_else(FilterSpec::default, |fs| fs[k]),
+            detune_cents: d_slice.map_or(0.0, |ds| ds[k]),
+            vol: v_slice.map_or(15, |vs| vs[k]),
+        });
+    }
+    let n_slice: &[SidSequenceNote] = if notes.is_null() || n_notes == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(notes, n_notes)
+    };
+
+    let (mut wav, voice_bufs) = crate::sid_model::render_sidfont_sequence_stereo_with_voices(
+        t_slice,
+        &layer_specs,
+        n_slice,
+        total_sec,
+        is_6581 != 0,
+        multispeed,
+        enable_aa_decimation != 0,
+        sr,
+    );
+    if vice_stereo_mode == 0 {
+        for ch in wav.chunks_exact_mut(2) {
+            let m = 0.5 * (ch[0] + ch[1]);
+            ch[0] = m;
+            ch[1] = m;
+        }
+    } else if vice_stereo_mode == 2 {
+        for ch in wav.chunks_exact_mut(2) {
+            let l = ch[0];
+            let r = ch[1];
+            ch[0] = (0.85 * l + 0.25 * r).clamp(-1.0, 1.0);
+            ch[1] = (0.85 * r + 0.25 * l).clamp(-1.0, 1.0);
+        }
+    }
+    audio_player::set_vice_stereo_mode(vice_stereo_mode);
+    let frames = audio_player::load_pcm_buffer_with_voices(wav, voice_bufs, sr);
+    let _ = play_audio();
+    frames
 }
 
 /// Extended version of `chipforge_optimize_instrument` accepting `SearchOptions` (null => defaults).

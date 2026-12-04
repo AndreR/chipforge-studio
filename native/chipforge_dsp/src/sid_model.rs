@@ -1808,16 +1808,30 @@ impl StatefulSidChip {
 
     #[inline]
     fn render_sample(&mut self) -> f32 {
+        self.render_sample_with_voices().0
+    }
+
+    #[inline]
+    fn render_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
         let _ = self.is_6581;
-        if !self.aa_decimation {
-            return self.clock_boxcar_step(self.cycles_per_sample);
-        }
-        let mut out = 0.0f32;
-        for _ in 0..4 {
-            let s = self.clock_boxcar_step(self.cycles_per_sample_4x);
-            out = self.aa_filter.process(s);
-        }
-        out
+        let out = if !self.aa_decimation {
+            self.clock_boxcar_step(self.cycles_per_sample)
+        } else {
+            let mut acc = 0.0f32;
+            for _ in 0..4 {
+                let s = self.clock_boxcar_step(self.cycles_per_sample_4x);
+                acc = self.aa_filter.process(s);
+            }
+            acc
+        };
+        let norm = 1.0f32 / (2047.0 * 255.0);
+        let vdc = self.voice_dc;
+        let voices = [
+            ((self.last_voice[0] - vdc) * norm).clamp(-1.0, 1.0),
+            ((self.last_voice[1] - vdc) * norm).clamp(-1.0, 1.0),
+            ((self.last_voice[2] - vdc) * norm).clamp(-1.0, 1.0),
+        ];
+        (out, voices)
     }
 }
 
@@ -1848,10 +1862,33 @@ pub fn render_sidfont_sequence_stereo(
     aa_decimation: bool,
     sample_rate: u32,
 ) -> Vec<f32> {
+    render_sidfont_sequence_stereo_with_voices(
+        tiers,
+        layers,
+        notes,
+        total_sec,
+        is_6581,
+        multispeed,
+        aa_decimation,
+        sample_rate,
+    )
+    .0
+}
+
+pub fn render_sidfont_sequence_stereo_with_voices(
+    tiers: &[SidSequenceTier],
+    layers: &[SequenceLayerSpec],
+    notes: &[SidSequenceNote],
+    total_sec: f32,
+    is_6581: bool,
+    multispeed: i32,
+    aa_decimation: bool,
+    sample_rate: u32,
+) -> (Vec<f32>, Vec<Vec<i16>>) {
     let sr = sample_rate.max(8000);
     let out_frames = ((total_sec.max(0.05) as f64) * (sr as f64)).round().max(1.0) as usize;
     if tiers.is_empty() || layers.is_empty() || notes.is_empty() {
-        return vec![0.0f32; out_frames * 2];
+        return (vec![0.0f32; out_frames * 2], Vec::new());
     }
 
     let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
@@ -1887,7 +1924,7 @@ pub fn render_sidfont_sequence_stereo(
     }
 
     if valid_notes.is_empty() {
-        return vec![0.0f32; out_frames * 2];
+        return (vec![0.0f32; out_frames * 2], Vec::new());
     }
     valid_notes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
@@ -2072,6 +2109,7 @@ pub fn render_sidfont_sequence_stereo(
         .map(|_| StatefulSidChip::new(is_6581, sr, aa_decimation))
         .collect();
     let mut chip_bufs: Vec<Vec<f32>> = vec![vec![0.0f32; out_frames]; num_chips];
+    let mut voice_bufs: Vec<Vec<i16>> = vec![vec![0i16; out_frames]; num_chips * 3];
     let mut chip_vols: Vec<u8> = vec![15; num_chips];
     // Initialize chip_vols from the first note's layers so idle levels match
     if let Some(first_an) = assigned.first() {
@@ -2215,7 +2253,12 @@ pub fn render_sidfont_sequence_stereo(
 
             let samp_end = (out_sample_idx + spf).min(out_frames);
             for si in out_sample_idx..samp_end {
-                chip_bufs[c_idx][si] = chips[c_idx].render_sample();
+                let (s, vs) = chips[c_idx].render_sample_with_voices();
+                chip_bufs[c_idx][si] = s;
+                let v_base = c_idx * 3;
+                voice_bufs[v_base][si] = (vs[0] * 32767.0) as i16;
+                voice_bufs[v_base + 1][si] = (vs[1] * 32767.0) as i16;
+                voice_bufs[v_base + 2][si] = (vs[2] * 32767.0) as i16;
             }
         }
         out_sample_idx = (out_sample_idx + spf).min(out_frames);
@@ -2322,5 +2365,5 @@ pub fn render_sidfont_sequence_stereo(
             *v *= inv_p;
         }
     }
-    stereo
+    (stereo, voice_bufs)
 }

@@ -752,6 +752,8 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static void ClearPreviewTimeline() => LastPreviewTimeline = [];
+
     /// <summary>Loads an interleaved stereo float PCM buffer into the native audio player and starts playback (feeding scopes &amp; spectrum).</summary>
     public static unsafe void LoadStereoPcmAndPlay(float[] interleavedStereo, uint sampleRate, int viceStereoMode = 1)
     {

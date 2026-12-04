@@ -152,8 +152,107 @@ public static class SidFontRenderer
         int sampleRate = (int)DefaultSampleRate,
         bool aaDecimation = true)
     {
-        if (tiers.Count == 0 || notes.Count == 0 || totalSec <= 0f || !NativeDsp.IsAvailable())
+        if (!TryPrepareSequenceArrays(tiers, notes, totalSec, out var prep))
             return [];
+
+        uint sr = (uint)Math.Max(8000, sampleRate);
+        int reqFrames = Math.Max(1, (int)Math.Round(Math.Max(0.05f, totalSec) * sr));
+        var outBuf = new float[reqFrames * 2];
+
+        nuint writtenFrames;
+        fixed (NativeSidSequenceTier* pTiers = prep.NativeTiers)
+        fixed (NativeSidGenome* pGenomes = prep.Genomes)
+        fixed (NativeFilterSpec* pFilters = prep.Filters)
+        fixed (float* pDetunes = prep.Detunes)
+        fixed (byte* pVols = prep.Vols)
+        fixed (NativeSidSequenceNote* pNotes = prep.NativeNotes)
+        fixed (float* pOut = outBuf)
+        {
+            writtenFrames = NativeDsp.chipforge_render_sidfont_sequence_stereo(
+                pTiers,
+                (nuint)prep.NativeTiers.Length,
+                pGenomes,
+                pFilters,
+                pDetunes,
+                pVols,
+                (nuint)prep.Genomes.Length,
+                pNotes,
+                (nuint)prep.NativeNotes.Length,
+                totalSec,
+                prep.Is6581,
+                Math.Max(1, multispeed),
+                aaDecimation ? (byte)1 : (byte)0,
+                sr,
+                pOut,
+                (nuint)reqFrames);
+        }
+
+        int floats = Math.Min(outBuf.Length, (int)writtenFrames * 2);
+        return floats <= 0 ? [] : (floats == outBuf.Length ? outBuf : outBuf[..floats]);
+    }
+
+    /// <summary>
+    /// Renders a multi-tier SidFont sequence with true per-voice oscilloscope buffers (<c>3 * numChips</c>)
+    /// and starts native audio playback immediately.
+    /// </summary>
+    public static unsafe void RenderAndPlayMultiTierStereoSequence(
+        IReadOnlyList<SidFontTier> tiers,
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        float totalSec,
+        int multispeed = 1,
+        int sampleRate = (int)DefaultSampleRate,
+        bool aaDecimation = true,
+        int viceStereoMode = 1)
+    {
+        if (!TryPrepareSequenceArrays(tiers, notes, totalSec, out var prep))
+            return;
+
+        PreviewAudioService.ClearPreviewTimeline();
+        uint sr = (uint)Math.Max(8000, sampleRate);
+        fixed (NativeSidSequenceTier* pTiers = prep.NativeTiers)
+        fixed (NativeSidGenome* pGenomes = prep.Genomes)
+        fixed (NativeFilterSpec* pFilters = prep.Filters)
+        fixed (float* pDetunes = prep.Detunes)
+        fixed (byte* pVols = prep.Vols)
+        fixed (NativeSidSequenceNote* pNotes = prep.NativeNotes)
+        {
+            _ = NativeDsp.chipforge_render_and_play_sidfont_sequence(
+                pTiers,
+                (nuint)prep.NativeTiers.Length,
+                pGenomes,
+                pFilters,
+                pDetunes,
+                pVols,
+                (nuint)prep.Genomes.Length,
+                pNotes,
+                (nuint)prep.NativeNotes.Length,
+                totalSec,
+                prep.Is6581,
+                Math.Max(1, multispeed),
+                aaDecimation ? (byte)1 : (byte)0,
+                sr,
+                (byte)Math.Clamp(viceStereoMode, 0, 2));
+        }
+    }
+
+    private readonly record struct PreparedSequenceArrays(
+        NativeSidSequenceTier[] NativeTiers,
+        NativeSidGenome[] Genomes,
+        NativeFilterSpec[] Filters,
+        float[] Detunes,
+        byte[] Vols,
+        NativeSidSequenceNote[] NativeNotes,
+        byte Is6581);
+
+    private static bool TryPrepareSequenceArrays(
+        IReadOnlyList<SidFontTier> tiers,
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        float totalSec,
+        out PreparedSequenceArrays prepared)
+    {
+        prepared = default;
+        if (tiers.Count == 0 || notes.Count == 0 || totalSec <= 0f || !NativeDsp.IsAvailable())
+            return false;
 
         var nativeTiers = new NativeSidSequenceTier[tiers.Count];
         var genomeList = new List<NativeSidGenome>(tiers.Count * 2);
@@ -166,7 +265,7 @@ public static class SidFontRenderer
         {
             var t = tiers[ti];
             if (t.Layers.Count == 0)
-                return [];
+                return false;
             if (ti == 0 && string.Equals(t.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase))
                 is6581 = 1;
 
@@ -203,45 +302,15 @@ public static class SidFontRenderer
             };
         }
 
-        uint sr = (uint)Math.Max(8000, sampleRate);
-        int reqFrames = Math.Max(1, (int)Math.Round(Math.Max(0.05f, totalSec) * sr));
-        var outBuf = new float[reqFrames * 2];
-
-        var genomesArr = genomeList.ToArray();
-        var filtersArr = filterList.ToArray();
-        var detunesArr = detuneList.ToArray();
-        var volsArr = volList.ToArray();
-
-        nuint writtenFrames;
-        fixed (NativeSidSequenceTier* pTiers = nativeTiers)
-        fixed (NativeSidGenome* pGenomes = genomesArr)
-        fixed (NativeFilterSpec* pFilters = filtersArr)
-        fixed (float* pDetunes = detunesArr)
-        fixed (byte* pVols = volsArr)
-        fixed (NativeSidSequenceNote* pNotes = nativeNotes)
-        fixed (float* pOut = outBuf)
-        {
-            writtenFrames = NativeDsp.chipforge_render_sidfont_sequence_stereo(
-                pTiers,
-                (nuint)nativeTiers.Length,
-                pGenomes,
-                pFilters,
-                pDetunes,
-                pVols,
-                (nuint)genomesArr.Length,
-                pNotes,
-                (nuint)nativeNotes.Length,
-                totalSec,
-                is6581,
-                Math.Max(1, multispeed),
-                aaDecimation ? (byte)1 : (byte)0,
-                sr,
-                pOut,
-                (nuint)reqFrames);
-        }
-
-        int floats = Math.Min(outBuf.Length, (int)writtenFrames * 2);
-        return floats <= 0 ? [] : (floats == outBuf.Length ? outBuf : outBuf[..floats]);
+        prepared = new PreparedSequenceArrays(
+            nativeTiers,
+            [.. genomeList],
+            [.. filterList],
+            [.. detuneList],
+            [.. volList],
+            nativeNotes,
+            is6581);
+        return true;
     }
 
     /// <summary>
