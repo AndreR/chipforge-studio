@@ -131,6 +131,7 @@ public partial class VoiceScopeStrip : WidgetBase
     private IReadOnlyList<PreviewNoteEvent>? _rangeFor;
     private int _rangeCount, _pitchLo = 36, _pitchHi = 84;
     private float _masterRms, _masterPeakHold;
+    private byte[] _latchedModFlags = [];
     private PreviewTrackerSnapshot? _stageSnapshot;
     private string _stageSid2Address = "$D420";
     private bool _stageNoMasterVol;
@@ -256,6 +257,10 @@ public partial class VoiceScopeStrip : WidgetBase
 
         uint frameSeed = (uint)(currentSec * 30);
         var states = new VoiceState[_voices];
+        var usedRealScope = new bool[_voices];
+        bool anyRealAudio = false;
+        if (_latchedModFlags.Length != _voices)
+            _latchedModFlags = new byte[_voices];
         for (int v = 0; v < _voices; v++)
         {
             bool muted = _muted?.Contains(v) == true;
@@ -265,6 +270,7 @@ public partial class VoiceScopeStrip : WidgetBase
                 var realSamples = new float[SampleCount];
                 if (PreviewAudioService.TryGetVoiceScope(v, realSamples))
                 {
+                    usedRealScope[v] = true;
                     float peak = 0f;
                     for (int i = 0; i < realSamples.Length; i++)
                     {
@@ -272,6 +278,7 @@ public partial class VoiceScopeStrip : WidgetBase
                         if (a > peak) peak = a;
                     }
                     bool hasAudio = peak > 0.008f;
+                    if (hasAudio) anyRealAudio = true;
                     bool sounding = ev is not null && currentSec <= ev.EndSec;
                     if (!hasAudio && ev is null)
                     {
@@ -315,33 +322,58 @@ public partial class VoiceScopeStrip : WidgetBase
         }
 
         // Annotate silent SID Ring-Mod / Hard-Sync modulator voices (V3->V1, V1->V2, V2->V3)
-        // so the oscillator signal is visible as a dashed reference and clearly marked as inaudible.
+        // only while real audio is actually playing (so stopped/idle scopes return cleanly to flat idle).
         if (isSidMode)
         {
+            bool anyRealScopeUsed = false;
             for (int v = 0; v < _voices; v++)
+                if (usedRealScope[v]) { anyRealScopeUsed = true; break; }
+
+            if (anyRealScopeUsed && !anyRealAudio)
             {
-                var ev = best[v];
-                if (ev is null || (ev.WaveMask & 0x06) == 0) continue;
-                if (!states[v].Sounding && states[v].Samples is null) continue;
-
-                int chipBase = (v / 3) * 3;
-                int modV = chipBase + ((v % 3) + 2) % 3;
-                if (modV >= _voices || states[modV].Sounding || states[modV].Samples is not null) continue;
-
-                int modPitch = best[modV]?.Pitch ?? ev.Pitch;
-                double modCycles = Math.Clamp(1 + (modPitch - 36) * 7.0 / 48.0, 1, 8);
-                var modSamples = new float[SampleCount];
-                Synthesize(modSamples, 0x10, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
-                byte modFlags = (byte)(ev.WaveMask & 0x06);
-                string modKind = modFlags switch
+                Array.Clear(_latchedModFlags);
+            }
+            else
+            {
+                for (int v = 0; v < _voices; v++)
                 {
-                    0x06 => "RM+S",
-                    0x04 => "RM",
-                    _ => "SYNC",
-                };
-                string modNote = best[modV] is { } mev ? FormatTrackerNote(mev.Pitch) : "---";
-                string modTag = $"{modKind}→V{(v % 3) + 1} · {Loc.Instance["ScopeModSilentSuffix"]}";
-                states[modV] = new VoiceState(modSamples, modNote, modTag, 0.28f, states[modV].Muted, false, v, modFlags);
+                    var ev = best[v];
+                    int chipBase = (v / 3) * 3;
+                    int modV = chipBase + ((v % 3) + 2) % 3;
+                    bool vActive = states[v].Sounding || states[v].Samples is not null;
+                    bool modStillHasSignal = modV < _voices && best[modV] is null && states[modV].Samples is not null;
+
+                    byte modFlags = ev is not null ? (byte)(ev.WaveMask & 0x06) : _latchedModFlags[v];
+                    if (modFlags == 0 || (ev is null && !vActive && !modStillHasSignal))
+                    {
+                        _latchedModFlags[v] = 0;
+                        continue;
+                    }
+                    _latchedModFlags[v] = modFlags;
+
+                    if (modV >= _voices || best[modV] is not null) continue;
+
+                    float[]? modSamples;
+                    if (usedRealScope[modV])
+                    {
+                        modSamples = states[modV].Samples;
+                    }
+                    else
+                    {
+                        int refPitch = ev?.Pitch ?? 60;
+                        double modCycles = Math.Clamp(1 + (refPitch - 36) * 7.0 / 48.0, 1, 8);
+                        modSamples = new float[SampleCount];
+                        Synthesize(modSamples, 0x10, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
+                    }
+                    string modKind = modFlags switch
+                    {
+                        0x06 => "RM+S",
+                        0x04 => "RM",
+                        _ => "SYNC",
+                    };
+                    string modTag = $"{modKind}→V{(v % 3) + 1} · {Loc.Instance["ScopeModSilentSuffix"]}";
+                    states[modV] = new VoiceState(modSamples, "---", modTag, modSamples is not null ? 0.28f : 0f, states[modV].Muted, false, v, modFlags);
+                }
             }
         }
         _voiceStates = states;
