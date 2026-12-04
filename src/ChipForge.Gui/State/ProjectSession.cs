@@ -341,7 +341,7 @@ public sealed partial class ProjectSession : ObservableObject
             ActivePresetKey = null;
 
         if (PlanAffectingProps.Contains(name) && !_arrangementEdited)
-            _ = RegenerateDefaultPlanAsync(markEdited: false);
+            RegenerateDefaultPlanAsync(markEdited: false).FireAndForget(context: "Session");
 
         OptionsChanged?.Invoke();
     }
@@ -623,7 +623,7 @@ public sealed partial class ProjectSession : ObservableObject
         TracksChanged?.Invoke();
         StrophePlanReplaced?.Invoke();
         if (hasMidi)
-            _ = RegenerateDefaultPlanAsync(markEdited: false);
+            RegenerateDefaultPlanAsync(markEdited: false).FireAndForget(context: "Session");
     }
 
     private static List<MidiTrackSummary> SafeInspect(string path)
@@ -645,7 +645,11 @@ public sealed partial class ProjectSession : ObservableObject
             var plan = await Task.Run(() =>
             {
                 try { return PreviewAudioService.BuildDefaultStrophePlan(opts); }
-                catch { return new List<StrophePlanEntry>(); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Session] BuildDefaultStrophePlan failed: {ex.Message}");
+                    return new List<StrophePlanEntry>();
+                }
             });
             if (req != _planRequestId)
                 return;
@@ -676,10 +680,10 @@ public sealed partial class ProjectSession : ObservableObject
     public bool HasCustomTrackOverrides =>
         TrackOverrides.Any(o => !o.Enabled || o.ProgramOverride.HasValue || o.Role != TrackRoleOverride.Auto);
 
-    // ───────────────────────────── Project files (.m2s.json) ─────────────────────────────
+    // ───────────────────────────── Project files (.chipforge.json) ─────────────────────────────
 
     public static string AutoSavePath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Midi2Sid", "autosave.m2s.json");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "autosave.chipforge.json");
 
     public bool HasAutoSaveRecovery => File.Exists(AutoSavePath);
 
@@ -970,7 +974,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     public string BuildCliPreview()
     {
-        var args = new List<string> { "midi2sid" };
+        var args = new List<string> { "chipforge" };
         args.Add(QuoteArg(NullIfBlank(InputPath) ?? "<input.mid>"));
 
         var sngPath = NullIfBlank(OutputPath);

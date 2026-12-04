@@ -1,7 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <!--
-    Midi2Sid control styling.
+    ChipForge control styling.
     1. Fluent resource overrides map every stock control onto the design tokens (Tokens.axaml).
     2. ControlThemes define the custom studio primitives (segmented buttons, rail items, M/S toggles,
        chips, switches); class selectors (e.g. RadioButton.seg) assign them, so markup stays terse.

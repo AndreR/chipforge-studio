@@ -47,31 +47,6 @@
                   IsVisible="{Binding CanReturnToTracker}"
                   Click="OnBackToTrackerClick" />
           <CheckBox Classes="switch" Content="{l:T SynthAutotune}" IsChecked="{Binding Session.Autotune}" />
-
-          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-            <TextBlock Classes="label" Text="{l:T Brightness}" />
-            <c:Fader Minimum="-1.0" Maximum="1.0" DefaultValue="0.0" Step="0.05" IsBipolar="True"
-                     ShowValue="False" Value="{Binding Session.Brightness}" Width="96" Height="22" />
-            <TextBlock Classes="value" Width="38" Text="{Binding Session.Brightness, Converter={x:Static l:Conv.Signed2}}" />
-          </StackPanel>
-
-          <Border Classes="segGroup" ToolTip.Tip="{l:T FilterRouting}">
-            <StackPanel Orientation="Horizontal">
-              <RadioButton Classes="seg" GroupName="synFilt" Content="auto"
-                           IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-              <RadioButton Classes="seg" GroupName="synFilt" Content="sep"
-                           IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-              <RadioButton Classes="seg" GroupName="synFilt" Content="all"
-                           IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
-            </StackPanel>
-          </Border>
-
-          <Border Classes="inset" Padding="8,2">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBlock Classes="mono muted" FontSize="11" Text="{Binding Session.SoundFontLabel}" MaxWidth="190" TextTrimming="CharacterEllipsis" />
-              <Button Classes="ghost dense" MinHeight="20" Padding="6,0" Content="{l:T BrowseSf2}" Click="OnBrowseSf2Click" />
-            </StackPanel>
-          </Border>
         </FlexPanel>
 
         <Button Classes="primary dense" Name="AutotuneAllBtn" Click="OnAutotuneAllClick"
@@ -128,9 +103,17 @@
         </Grid>
       </Border>
 
-      <!-- Right: Soft-Synth Rack -->
-      <ScrollViewer Grid.Column="1" Padding="0,0,4,0">
-        <StackPanel Spacing="10" IsVisible="{Binding Synth.HasSelection}">
+      <!-- Right: Soft-Synth Rack (or Empty-State) -->
+      <Grid Grid.Column="1">
+        <Border Classes="card" IsVisible="{Binding !Synth.HasSelection}" Padding="28">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="360">
+            <PathIcon Classes="lg" Data="{StaticResource IconChip}" HorizontalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}" />
+            <TextBlock FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Text="{l:T SynthEmptyTitle}" />
+            <TextBlock Classes="hint" TextAlignment="Center" HorizontalAlignment="Center" Text="{l:T SynthEmptyHint}" />
+          </StackPanel>
+        </Border>
+        <ScrollViewer Padding="0,0,4,0" IsVisible="{Binding Synth.HasSelection}">
+          <StackPanel Spacing="10">
 
           <!-- Patch Header + Compact Piano Keyboard -->
           <Border Classes="rackModule">
@@ -179,7 +162,7 @@
               <Grid RowDefinitions="Auto,*">
                 <Border Classes="rackHeader">
                   <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Classes="section" Text="ENVELOPE · ADSR" />
+                    <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SynthEnvelopeAdsr}" />
                     <TextBlock DockPanel.Dock="Right" Classes="muted" FontSize="10" Text="{l:T AdsrDragHint}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                   </DockPanel>
                 </Border>
@@ -242,7 +225,7 @@
             <Border Classes="rackModule" Flex.Grow="0.9" Flex.Basis="190">
               <Grid RowDefinitions="Auto,*">
                 <Border Classes="rackHeader">
-                  <TextBlock Classes="section" Text="PULSE / PWM" />
+                  <TextBlock Classes="section" Text="{l:T SynthPulsePwm}" />
                 </Border>
                 <UniformGrid Grid.Row="1" Columns="2" Margin="10,20,10,10" VerticalAlignment="Center">
                   <c:Knob Name="PulseWidthKnob" Label="WIDTH" Minimum="0" Maximum="4095" Step="16" DefaultValue="2048"
@@ -282,7 +265,7 @@
               <Grid RowDefinitions="Auto,*">
                 <Border Classes="rackHeader">
                   <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Classes="section" Text="WAVETABLE &amp; ARPEGGIO SEQUENCER" />
+                    <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SynthWtSequencer}" />
                     <Button DockPanel.Dock="Right" Classes="ghost dense" HorizontalAlignment="Right"
                             Content="{l:T WtAddStep}" Click="OnAddStepClick" IsEnabled="{Binding Synth.CanAddStep}" />
                   </DockPanel>
@@ -291,9 +274,9 @@
                   <!-- Preset bar + loop selector -->
                   <DockPanel>
                     <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal" ItemSpacing="5" LineSpacing="4">
-                      <Button Classes="dense" Content="Dur +0/+4/+7" Click="OnPresetMajorClick" />
-                      <Button Classes="dense" Content="Moll +0/+3/+7" Click="OnPresetMinorClick" />
-                      <Button Classes="dense" Content="Oktave +0/+12" Click="OnPresetOctaveClick" />
+                      <Button Classes="dense" Content="{l:T SynthPresetMajor}" Click="OnPresetMajorClick" />
+                      <Button Classes="dense" Content="{l:T SynthPresetMinor}" Click="OnPresetMinorClick" />
+                      <Button Classes="dense" Content="{l:T SynthPresetOctave}" Click="OnPresetOctaveClick" />
                       <Button Classes="dense" Content="Drum NOI→TRI" Click="OnPresetDrumClick" />
                     </WrapPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -323,7 +306,7 @@
                             <Grid ColumnDefinitions="24,26,*,164,74" ColumnSpacing="6">
                               <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                 <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
-                                        IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="Loop target" />
+                                        IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
                                 <TextBlock Classes="mono muted" FontSize="11" Text="{Binding IndexText}" />
                               </StackPanel>
                               <c:WaveGlyph Grid.Column="1" Wave="{Binding Wave}" VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -379,6 +362,7 @@
           </FlexPanel>
         </StackPanel>
       </ScrollViewer>
+      </Grid>
     </Grid>
   </Grid>
 </UserControl>

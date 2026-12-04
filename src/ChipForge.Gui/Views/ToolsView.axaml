@@ -87,52 +87,24 @@
               <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
                 <Border Grid.Column="0" Classes="led" Name="LedVsid" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="vsid" />
-                <TextBox Grid.Column="2" Text="{Binding Session.VsidPath}" PlaceholderText="Optional VICE vsid" LostFocus="OnToolLostFocus" />
+                <TextBox Grid.Column="2" Text="{Binding Session.VsidPath}" PlaceholderText="{l:T ToolVsidPlaceholder}" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseVsidClick" />
               </Grid>
               <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
                 <Border Grid.Column="0" Classes="led" Name="LedGt2" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="GoatTracker2" />
-                <TextBox Grid.Column="2" Text="{Binding Session.Gt2ExePath}" PlaceholderText="Optional gt2ultra / goattrk2" LostFocus="OnToolLostFocus" />
+                <TextBox Grid.Column="2" Text="{Binding Session.Gt2ExePath}" PlaceholderText="{l:T ToolGt2Placeholder}" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseGt2Click" />
               </Grid>
               <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8">
                 <Border Grid.Column="0" Classes="led" Name="LedU64" />
                 <TextBlock Grid.Column="1" Classes="label" Text="Ultimate 64 IP" />
-                <TextBox Grid.Column="2" Classes="mono" Text="{Binding Session.Ultimate64Host}" PlaceholderText="e.g. 192.168.1.64 or u64.local" LostFocus="OnToolLostFocus" />
+                <TextBox Grid.Column="2" Classes="mono" Text="{Binding Session.Ultimate64Host}" PlaceholderText="{l:T ToolU64Placeholder}" LostFocus="OnToolLostFocus" />
               </Grid>
             </StackPanel>
           </Grid>
         </Border>
 
-        <!-- Card 3: Appearance & Language -->
-        <Border Classes="card" Flex.Grow="0.8" Flex.Basis="280">
-          <Grid RowDefinitions="Auto,*">
-            <Border Classes="cardHeader">
-              <TextBlock Classes="section" Text="{l:T SectionAppearance}" />
-            </Border>
-            <StackPanel Grid.Row="1" Spacing="10" Margin="12">
-              <StackPanel Spacing="4">
-                <TextBlock Classes="label" Text="{l:T Theme}" />
-                <Border Classes="segGroup" HorizontalAlignment="Stretch">
-                  <UniformGrid Columns="3">
-                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeDark}"
-                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeLight}"
-                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                    <RadioButton Classes="seg" GroupName="toolTheme" Content="{l:T ThemeSystem}"
-                                 IsChecked="{Binding ThemeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
-                  </UniformGrid>
-                </Border>
-              </StackPanel>
-
-              <StackPanel Spacing="4">
-                <TextBlock Classes="label" Text="{l:T LanguageLabel}" />
-                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Languages}" SelectedIndex="{Binding LanguageIndex}" />
-              </StackPanel>
-            </StackPanel>
-          </Grid>
-        </Border>
       </FlexPanel>
 
       <!-- CLI Preview Card -->

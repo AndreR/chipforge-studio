@@ -359,8 +359,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         var parts = new List<string>
         {
             $"SID {chip} · V{voiceInChip}",
-            $"Takt {bar}",
-            $"Row {rowLbl}",
+            Loc.Format("TrackerCellBar", bar),
+            Loc.Format("TrackerCellRow", rowLbl),
             patLbl,
             noteLbl,
         };

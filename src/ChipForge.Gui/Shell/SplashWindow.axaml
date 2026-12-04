@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:ChipForge.Gui"
         x:Class="ChipForge.Gui.Shell.SplashWindow"
         Title="ChipForge Studio"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
@@ -20,7 +21,7 @@
                VerticalAlignment="Center" />
         <StackPanel Spacing="4" VerticalAlignment="Center">
           <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold" Foreground="#E6E9EF" />
-          <TextBlock Text="Multi-SID · FM · PSG Chiptune-Workstation" FontSize="11.5" Foreground="#9AA6BA" />
+          <TextBlock Text="{l:T SplashTagline}" FontSize="11.5" Foreground="#9AA6BA" />
           <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
             <Border Background="#1B1F27" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="3" Padding="6,2">
               <TextBlock Classes="mono" FontSize="9.5" Foreground="#3DD68C" Text="reSIDfp 6581/8580" />
@@ -35,7 +36,7 @@
       <!-- Progress Bar & Live Status -->
       <StackPanel Grid.Row="1" Spacing="6">
         <DockPanel>
-          <TextBlock Name="StatusLabel" DockPanel.Dock="Left" FontSize="11" Foreground="#C8D2E2" Text="Starte ChipForge Studio…" />
+          <TextBlock Name="StatusLabel" DockPanel.Dock="Left" FontSize="11" Foreground="#C8D2E2" Text="{l:T SplashStarting}" />
           <TextBlock Name="PercentLabel" DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="#FF9F2E" Text="10 %" HorizontalAlignment="Right" />
         </DockPanel>
         <ProgressBar Name="LoadProgress" Minimum="0" Maximum="100" Value="10" Height="4"

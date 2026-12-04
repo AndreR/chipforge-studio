@@ -42,11 +42,11 @@ public sealed partial class MainViewModel : ObservableObject
         Forge.InstrumentFinished += (toastMsg, outputPath, sf2Path) =>
         {
             ShowToast(toastMsg);
-            _ = SidFont.HotReloadPackAsync(outputPath, sf2Path);
+            SidFont.HotReloadPackAsync(outputPath, sf2Path).FireAndForget(Log.Post, "SidFont");
         };
         Forge.InspectTileRequested += (outputPath, sf2Path, entryId, cellKey) =>
         {
-            _ = SidFont.InspectFromForgeAsync(outputPath, sf2Path, entryId, cellKey);
+            SidFont.InspectFromForgeAsync(outputPath, sf2Path, entryId, cellKey).FireAndForget(Log.Post, "SidFont");
             ActiveWorkspace = Workspace.SidFont;
         };
         SidFont.StackChanged += () =>
@@ -208,13 +208,13 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Timeline.Rebuild();
             if (ChipForge.Core.PreviewAudioService.LastPreviewTimeline.Count == 0 && Session.HasActiveSong && !Preview.IsRendering)
-                _ = EnsureTimelinePreviewAsync();
+                EnsureTimelinePreviewAsync().FireAndForget(Log.Post, "Timeline");
         }
         else if (value == Workspace.Tracker)
         {
             Tracker.RefreshFromPreview();
             if (!Tracker.HasSnapshot && Session.HasActiveSong)
-                _ = Tracker.EnsureSnapshotAsync();
+                Tracker.EnsureSnapshotAsync().FireAndForget(Log.Post, "Tracker");
         }
         ScheduleSave();
     }

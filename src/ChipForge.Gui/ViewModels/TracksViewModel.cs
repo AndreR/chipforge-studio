@@ -217,5 +217,9 @@ public sealed partial class TracksViewModel : ObservableObject
         OnTrackEdited();
     }
 
-    public async void Audition(TrackVm track) => await _preview.ToggleTrackAuditionAsync(track.TrackIndex);
+    public async void Audition(TrackVm track)
+    {
+        try { await _preview.ToggleTrackAuditionAsync(track.TrackIndex); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Track audition failed: {ex.Message}"); }
+    }
 }

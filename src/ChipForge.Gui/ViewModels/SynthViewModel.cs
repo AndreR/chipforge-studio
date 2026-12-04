@@ -31,10 +31,10 @@ public sealed partial class WtStepVm : ObservableObject
         Note = note;
         WaveChoices = SynthViewModel.WaveChoices.ToList();
         if (!WaveChoices.Any(w => w.Wave == wave))
-            WaveChoices.Add((wave is >= 0x01 and <= 0x0F ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})" : $"Spezial (${wave:X2})", wave));
+            WaveChoices.Add((wave is >= 0x01 and <= 0x0F ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})" : Loc.Format("SynthWtSpecial", $"{wave:X2}"), wave));
         NoteChoices = SynthViewModel.NoteChoices.ToList();
         if (!NoteChoices.Any(n => n.Note == note))
-            NoteChoices.Add(($"Raw (${note:X2})", note));
+            NoteChoices.Add((Loc.Format("SynthWtRaw", $"{note:X2}"), note));
     }
 
     public int Index { get; }
@@ -99,7 +99,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _session = session;
         _session.MidiLoaded += RefreshInstruments;
         Sf2Programs = [.. Catalog.GmNames];
-        Sf2ProgramsOptional = ["(None)", .. Catalog.GmNames];
+        Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
         RefreshInstruments();
     }
 
@@ -135,7 +135,7 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private string _gateTimerText = "0x02";
     [ObservableProperty] private string _vibDelayText = "0x00";
     [ObservableProperty] private string _pointersText = "";
-    [ObservableProperty] private List<string> _loopItems = ["0 (Aus)"];
+    [ObservableProperty] private List<string> _loopItems = [Loc.Instance["WtLoopOff"]];
     [ObservableProperty] private int _loopIndex;
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private int _sf2Prog1 = 73;
@@ -197,7 +197,7 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public void CreateFreeInstrument()
     {
-        var created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
+        var created = PreviewAudioService.CreateCustomInstrument(Loc.Format("SynthCustomInstName", PreviewAudioService.LastSidInstruments.Count + 1));
         RefreshInstruments();
         Select(created.Id);
     }
@@ -387,32 +387,32 @@ public sealed partial class SynthViewModel : ObservableObject
 
     // ───────────────────────────── Wavetable sequencer ─────────────────────────────
 
-    internal static readonly (string Label, byte Wave)[] WaveChoices =
+    internal static (string Label, byte Wave)[] WaveChoices =>
     [
-        ("TRI · Dreieck ($11)", 0x11), ("SAW · Sägezahn ($21)", 0x21), ("PUL · Puls ($41)", 0x41), ("NOI · Rauschen ($81)", 0x81),
-        ("T+S · Dreieck+Säge ($31)", 0x31), ("T+P · Dreieck+Puls ($51)", 0x51), ("S+P · Säge+Puls ($61)", 0x61),
-        ("T+S+P · Alle 3 ($71)", 0x71), ("RING · Ring-Mod ($15)", 0x15), ("SYNC · Hard-Sync ($23)", 0x23),
+        (Loc.Instance["SynthWaveTri"], 0x11), (Loc.Instance["SynthWaveSaw"], 0x21), (Loc.Instance["SynthWavePul"], 0x41), (Loc.Instance["SynthWaveNoi"], 0x81),
+        (Loc.Instance["SynthWaveTs"], 0x31), (Loc.Instance["SynthWaveTp"], 0x51), (Loc.Instance["SynthWaveSp"], 0x61),
+        (Loc.Instance["SynthWaveTsp"], 0x71), ("RING · Ring-Mod ($15)", 0x15), ("SYNC · Hard-Sync ($23)", 0x23),
         ("TRI Release ($10)", 0x10), ("SAW Release ($20)", 0x20), ("PUL Release ($40)", 0x40), ("NOI Release ($80)", 0x80),
-        ("Halten: 1 Tick ($01)", 0x01), ("Halten: 2 Ticks ($02)", 0x02), ("Halten: 3 Ticks ($03)", 0x03),
-        ("Halten: 4 Ticks ($04)", 0x04), ("Halten: 6 Ticks ($06)", 0x06), ("Halten: 8 Ticks ($08)", 0x08),
-        ("Halten: 9 Ticks ($09)", 0x09), ("Halten: 12 Ticks ($0C)", 0x0C), ("Halten: 15 Ticks ($0F)", 0x0F),
+        ($"{Loc.Instance["WtHold"]}: 1 Tick ($01)", 0x01), ($"{Loc.Instance["WtHold"]}: 2 Ticks ($02)", 0x02), ($"{Loc.Instance["WtHold"]}: 3 Ticks ($03)", 0x03),
+        ($"{Loc.Instance["WtHold"]}: 4 Ticks ($04)", 0x04), ($"{Loc.Instance["WtHold"]}: 6 Ticks ($06)", 0x06), ($"{Loc.Instance["WtHold"]}: 8 Ticks ($08)", 0x08),
+        ($"{Loc.Instance["WtHold"]}: 9 Ticks ($09)", 0x09), ($"{Loc.Instance["WtHold"]}: 12 Ticks ($0C)", 0x0C), ($"{Loc.Instance["WtHold"]}: 15 Ticks ($0F)", 0x0F),
     ];
 
-    internal static readonly (string Label, byte Note)[] NoteChoices = BuildNoteChoices();
+    internal static (string Label, byte Note)[] NoteChoices => BuildNoteChoices();
 
     private static (string Label, byte Note)[] BuildNoteChoices()
     {
-        var list = new List<(string, byte)> { ("Unverändert ($80)", 0x80) };
+        var list = new List<(string, byte)> { (Loc.Instance["SynthNoteUnchanged"], 0x80) };
         for (int st = -12; st <= -1; st++)
-            list.Add(($"−{-st:D2} HT", (byte)((128 + st) & 0x7F)));
-        list.Add(("±00 HT (Grundton)", 0x00));
+            list.Add((Loc.Format("SynthNoteSemiMinus", -st), (byte)((128 + st) & 0x7F)));
+        list.Add((Loc.Instance["SynthNoteRoot"], 0x00));
         for (int st = 1; st <= 24; st++)
-            list.Add(($"+{st:D2} HT", (byte)st));
+            list.Add((Loc.Format("SynthNoteSemiPlus", st), (byte)st));
         string[] noteNames = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
         for (int midi = 12; midi <= 95; midi++)
         {
             byte gtAbs = (byte)(0x80 + midi);
-            list.Add(($"Fix {noteNames[midi % 12]}{midi / 12} (${gtAbs:X2})", gtAbs));
+            list.Add((Loc.Format("SynthNoteFixed", $"{noteNames[midi % 12]}{midi / 12}", $"{gtAbs:X2}"), gtAbs));
         }
         return list.ToArray();
     }

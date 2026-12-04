@@ -120,7 +120,7 @@ public sealed partial class ConversionController : ObservableObject
                 if (outSng is null)
                 {
                     string safeTitle = string.IsNullOrWhiteSpace(_session.SongTitle) ? "untitled_sid" : _session.SongTitle.Trim().Replace(' ', '_');
-                    outSng = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Midi2Sid", safeTitle + ".sng");
+                    outSng = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "ChipForge", safeTitle + ".sng");
                 }
                 jobs.Add(("", outSng));
             }
@@ -216,7 +216,7 @@ public sealed partial class ConversionController : ObservableObject
                     var jobOpts = ProjectSession.CloneOptions(baseOptions, midi, sng);
                     try
                     {
-                        var res = pipeline.Convert(jobOpts, _log.Post);
+                        var res = pipeline.Convert(jobOpts, _log.Post, ct);
                         lastResult = res;
                         succeeded++;
                         batchItems.Add((midi, res));

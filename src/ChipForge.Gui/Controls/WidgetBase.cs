@@ -10,7 +10,7 @@ using Avalonia.Media.Immutable;
 namespace ChipForge.Gui.Controls;
 
 /// <summary>
-/// Common base for all custom-drawn Midi2Sid widgets: shared themeable brushes, readout font,
+/// Common base for all custom-drawn ChipForge widgets: shared themeable brushes, readout font,
 /// cached text layout and pen helpers. All brush properties default to dark-theme fallbacks
 /// and are meant to be overridden from <c>Theme/Widgets.axaml</c> via DynamicResource.
 /// </summary>

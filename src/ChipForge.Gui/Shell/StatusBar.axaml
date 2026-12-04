@@ -18,6 +18,9 @@
                      Maximum="{Binding Conversion.ProgressMax}"
                      Value="{Binding Conversion.Progress}"
                      VerticalAlignment="Center" Margin="4,0,0,0" />
+        <ProgressBar Width="64" IsVisible="{Binding Preview.IsExporting}"
+                     IsIndeterminate="True"
+                     VerticalAlignment="Center" Margin="4,0,0,0" />
       </StackPanel>
 
       <!-- Console toggle + warn/error badges -->
@@ -39,7 +42,7 @@
       <Button Grid.Column="2" Classes="ghost dense" Height="20" MinHeight="20" Padding="0"
               ClickMode="Press" Click="OnOpenForgeClick" VerticalAlignment="Center"
               ClipToBounds="True" CornerRadius="4"
-              ToolTip.Tip="SidFont Forge — Hintergrund-Optimierung &amp; Cluster-Map öffnen">
+              ToolTip.Tip="{l:T StatusForgeTip}">
         <Panel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding Forge.ProgressPercent}"
                        Height="20" MinWidth="60" Opacity="0.28" CornerRadius="4"
@@ -57,7 +60,7 @@
                     ClickMode="Press" VerticalAlignment="Center"
                     IsVisible="{Binding SidFont.HasPacks}"
                     IsChecked="{Binding Session.UseSidFont}"
-                    ToolTip.Tip="Geladene .sidfont-Bank direkt bei MIDI→SID Konvertierung &amp; Live-Vorschau verwenden">
+                    ToolTip.Tip="{l:T StatusSidFontToggleTip}">
         <TextBlock Classes="mono" FontSize="10" Text="{Binding SidFont.ActiveStackBadgeText}" VerticalAlignment="Center" />
       </ToggleButton>
 

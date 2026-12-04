@@ -97,7 +97,7 @@ public sealed class SidFontAuditionService : IDisposable
     /// <summary>Plays interleaved stereo float PCM asynchronously via in-memory WAV (Windows winmm).</summary>
     public void PlayStereoPcm(float[] interleavedStereo)
     {
-        if (interleavedStereo.Length < 2) return;
+        if (!OperatingSystem.IsWindows() || interleavedStereo.Length < 2) return;
         byte[] wav = EncodeStereoWav16(interleavedStereo, (int)SampleRate);
 
         lock (_playLock)
@@ -105,8 +105,7 @@ public sealed class SidFontAuditionService : IDisposable
             if (_disposed) return;
             StopUnlocked();
             _pinnedWav = GCHandle.Alloc(wav, GCHandleType.Pinned);
-            if (OperatingSystem.IsWindows())
-                PlaySound(_pinnedWav.AddrOfPinnedObject(), IntPtr.Zero, SndMemory | SndAsync | SndNodefault);
+            PlaySound(_pinnedWav.AddrOfPinnedObject(), IntPtr.Zero, SndMemory | SndAsync | SndNodefault);
         }
     }
 

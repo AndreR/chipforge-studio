@@ -50,7 +50,7 @@ public partial class SidFontView : UserControl
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("Midi2Sid SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
+                new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
                 FilePickerFileTypes.All,
             ],
         });

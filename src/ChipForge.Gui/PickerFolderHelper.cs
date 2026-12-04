@@ -11,7 +11,7 @@ internal static class PickerFolderHelper
 {
     private static readonly string StorePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Midi2Sid",
+        "ChipForge",
         "picker_dirs.json");
 
     private static Dictionary<string, string>? _cache;
@@ -32,7 +32,10 @@ internal static class PickerFolderHelper
                 }
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[PickerFolderHelper] Failed to load cache: {ex.Message}");
+        }
         _cache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         return _cache;
     }
@@ -63,8 +66,9 @@ internal static class PickerFolderHelper
         {
             return await sp.TryGetFolderFromPathAsync(dir);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            System.Diagnostics.Debug.WriteLine($"[PickerFolderHelper] Failed to resolve folder '{dir}': {ex.Message}");
             return null;
         }
     }
@@ -86,6 +90,9 @@ internal static class PickerFolderHelper
                 Directory.CreateDirectory(parent);
             File.WriteAllText(StorePath, JsonSerializer.Serialize(cache, new JsonSerializerOptions { WriteIndented = true }));
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[PickerFolderHelper] Failed to save cache: {ex.Message}");
+        }
     }
 }

@@ -101,13 +101,13 @@ public sealed partial class TrackerViewModel
             string meaning;
             if (l == Gt2Constants.TableEndJump)
             {
-                meaning = r == 0 ? "Stop" : $"Jump -> ${r:X2}";
+                meaning = r == 0 ? Loc.Instance["TrackerTblStop"] : Loc.Format("TrackerTblJump", $"{r:X2}");
                 target.Add(new TrackerTableRow($"{idx:X2}", $"{l:X2}", $"{r:X2}", meaning));
                 break;
             }
             if (isWave)
             {
-                string w = l is >= 0x01 and <= 0x0F ? $"Hold {l}t" : Gt2Formatter.FormatWaveShort(l);
+                string w = l is >= 0x01 and <= 0x0F ? Loc.Format("TrackerTblHold", l) : Gt2Formatter.FormatWaveShort(l);
                 string n = r == 0 ? "+0" : (r < 0x60 ? $"+{r}" : (r >= 0x80 ? $"Abs ${r:X2}" : $"${r:X2}"));
                 meaning = $"{w} · {n}";
             }
@@ -330,11 +330,11 @@ public sealed partial class TrackerViewModel
         var intervals = distinctPitches.Skip(1).Take(3).Select(p => Math.Clamp(p - root, 1, 24)).ToList();
         string arpLabel = intervals switch
         {
-            [4, 7] => "Arp Dur",
-            [3, 7] => "Arp Moll",
+            [4, 7] => Loc.Instance["TrackerArpMajor"],
+            [3, 7] => Loc.Instance["TrackerArpMinor"],
             [3, 7, 10] => "Arp m7",
             [4, 7, 11] => "Arp Maj7",
-            [7] => "Arp Quint",
+            [7] => Loc.Instance["TrackerArpFifth"],
             _ => $"Arp +{string.Join("/", intervals)}",
         };
 
@@ -410,9 +410,9 @@ public sealed partial class TrackerViewModel
     {
         string? host = ProjectSession.NullIfBlank(_session.Ultimate64Host);
         if (host is null)
-            return "Kein Ultimate-64-Host konfiguriert (bitte im Tools-Tab eintragen).";
+            return Loc.Instance["TrackerU64NoHost"];
         if (!_session.HasActiveSong)
-            return "Kein aktiver Song geladen.";
+            return Loc.Instance["TrackerU64NoSong"];
 
         string tmpSng = Path.Combine(Path.GetTempPath(), $"m2s_u64_live_{Guid.NewGuid():N}.sng");
         try
@@ -422,13 +422,13 @@ public sealed partial class TrackerViewModel
             var res = await Task.Run(() => new ConversionPipeline().Convert(opts, _ => { }));
             string target = !string.IsNullOrWhiteSpace(res.SidPath) && File.Exists(res.SidPath) ? res.SidPath : res.SngPath;
             if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
-                return "SID-Export für Ultimate 64 fehlgeschlagen.";
+                return Loc.Instance["TrackerU64ExportFail"];
             await Ultimate64Client.PlaySidOrPrgAsync(host, target);
-            return $"An Ultimate 64 ({host}) gestreamt!";
+            return Loc.Format("TrackerU64Streamed", host);
         }
         catch (Exception ex)
         {
-            return $"U64-Fehler: {ex.Message}";
+            return Loc.Format("TrackerU64Error", ex.Message);
         }
     }
 
@@ -484,7 +484,7 @@ public sealed partial class TrackerViewModel
         _preview.SetLoop(startSec, endSec);
         _preview.Seek(startSec);
         if (!_preview.IsPlaying)
-            _ = _preview.PlayAsync();
+            _preview.PlayAsync().FireAndForget(context: "Tracker");
     }
 
     public void ExitSinglePatternMode() => ViewMode = TrackerViewMode.Patterns;
@@ -502,7 +502,7 @@ public sealed partial class TrackerViewModel
             FocusedPatternStartRow = Math.Max(0, (SelectedRow / snap.BarRows) * snap.BarRows);
             FocusedPatternLength = Math.Min(snap.BarRows, Math.Max(1, snap.TotalRows - FocusedPatternStartRow));
             FocusedPatternId = 0;
-            FocusedPatternHeader = $"Takt {snap.BarForRow(FocusedPatternStartRow)} · {FocusedPatternLength} Rows";
+            FocusedPatternHeader = Loc.Format("TrackerFocusedBarHeader", snap.BarForRow(FocusedPatternStartRow), FocusedPatternLength);
         }
     }
 
@@ -514,11 +514,14 @@ public sealed partial class TrackerViewModel
         FocusedPatternId = entry.PatternId;
 
         var occ = snap.FindPatternOccurrences(entry.PatternId);
-        var bars = occ.Select(o => $"T{snap.BarForRow(o.Entry.StartRow)}").Distinct().Take(6).ToList();
+        string barPrefix = Loc.Instance["TrackerBarPrefix"];
+        var bars = occ.Select(o => $"{barPrefix}{snap.BarForRow(o.Entry.StartRow)}").Distinct().Take(6).ToList();
         string barsList = bars.Count > 0 ? string.Join(", ", bars) + (occ.Count > 6 ? ", …" : "") : "";
         string tr = entry.Transpose != 0 ? $" · {Gt2Formatter.FormatTranspose(entry.Transpose)} st" : "";
         string rep = entry.RepeatCount > 1 ? $" · ×{entry.RepeatCount}" : "";
-        FocusedPatternHeader = $"Pattern P{entry.PatternId:X2} (V{channel + 1}) · {FocusedPatternLength} Rows{rep}{tr} · Takt {snap.BarForRow(entry.StartRow)} · {occ.Count}× im Song ({barsList})";
+        FocusedPatternHeader = Loc.Format("TrackerFocusedPatternHeader",
+            $"{entry.PatternId:X2}", channel + 1, FocusedPatternLength, rep, tr,
+            snap.BarForRow(entry.StartRow), occ.Count, barsList);
     }
 
     // ───────────────────────────── Order-Matrix Block Operations ─────────────────────────────
@@ -618,12 +621,18 @@ public sealed partial class TrackerViewModel
         RamUsageText = $"{m.EstimatedTotalRamBytes / 1024.0:F1} / {m.TargetRamBytes / 1024.0:F1} KB";
         RamProgressPct = Math.Clamp(m.RamRatio * 100.0, 0.0, 100.0);
         RamStatusBrush = BrushForRatio(m.RamRatio);
-        RamTooltip =
-            $"Geschätzter C64-RAM-Bedarf ({m.EstimatedTotalRamBytes:N0} B / Limit {m.TargetRamBytes:N0} B):\n" +
-            $"• GT2-Player ({snap.NumSids}-SID): ~{m.PlayerOverheadBytes:N0} B\n" +
-            $"• Gepackte Patterns ({m.PatternCount}): {m.PackedPatternBytes:N0} B\n" +
-            $"• Orderlists ({snap.TotalVoices}V): {m.OrderTotalBytes:N0} B (Peak {m.OrderPeakChannelBytes} B)\n" +
-            $"• Instrumente ({m.ActiveInstrumentCount}) + Tabellen: {(m.ActiveInstrumentCount * 9) + ((m.WtRows + m.PtRows + m.FtRows + m.StRows) * 2):N0} B";
+        RamTooltip = Loc.Format("TrackerRamTooltip",
+            $"{m.EstimatedTotalRamBytes:N0}",
+            $"{m.TargetRamBytes:N0}",
+            snap.NumSids,
+            $"{m.PlayerOverheadBytes:N0}",
+            m.PatternCount,
+            $"{m.PackedPatternBytes:N0}",
+            snap.TotalVoices,
+            $"{m.OrderTotalBytes:N0}",
+            m.OrderPeakChannelBytes,
+            m.ActiveInstrumentCount,
+            $"{(m.ActiveInstrumentCount * 9) + ((m.WtRows + m.PtRows + m.FtRows + m.StRows) * 2):N0}");
 
         PatternsBudgetText = $"{m.PatternCount}/{m.MaxPatterns} ({snap.ReusePct:F0}% Dedup)";
         PatternsStatusBrush = BrushForRatio(m.PatternRatio);
@@ -633,7 +642,7 @@ public sealed partial class TrackerViewModel
         OrderStatusBrush = BrushForRatio(m.OrderPeakRatio);
 
         var r = snap.EstimateRasterTime(_session.Multispeed, _session.VideoStandardIndex == 1);
-        RasterBudgetText = $"~{r.EstimatedLines}/{r.FrameLines} Z. ({r.CpuPct:F0}%)";
+        RasterBudgetText = Loc.Format("TrackerRasterBudgetFmt", r.EstimatedLines, r.FrameLines, $"{r.CpuPct:F0}");
         RasterStatusBrush = r.CpuPct switch
         {
             > 70.0 => StatusRedBrush,
@@ -701,28 +710,28 @@ public sealed partial class TrackerViewModel
 
     // ───────────────────────────── Command Palette (Ctrl+K) ─────────────────────────────
 
-    private static readonly TrackerCommandItem[] AllCommands =
+    private static TrackerCommandItem[] AllCommands =>
     [
-        new("new_song", "Neuer leerer SID-Song", "", "Datei"),
-        new("import_sng", "GoatTracker .sng-Datei öffnen…", "", "Datei"),
-        new("export_mid", "Song als Standard-MIDI (.mid) exportieren…", "", "Datei"),
-        new("toggle_edit", "Edit-Modus umschalten", "Space", "Editor"),
-        new("toggle_wide", "Wide-Modus (Klartext-Namen) umschalten", "", "Ansicht"),
-        new("audition_row", "Aktuelle Zeile als SID-Akkord vorhören", "Alt+Space", "Playback"),
-        new("pack_arp", "Akkord in 1-Stimmen-Arpeggio packen", "", "Komposition"),
-        new("triad", "Diatonischen Dreiklang auf V1–V3 verteilen", "", "Komposition"),
-        new("bordun", "Quint-Bordun (+7 st) auf Nachbarstimme", "", "Komposition"),
-        new("humanize", "Groove: Beat-Dynamik (Humanize)", "", "Groove"),
-        new("legato", "Groove: Legato-Kette (300)", "", "Groove"),
-        new("swing", "Groove: Swing Funk-Tempo (E01)", "", "Groove"),
-        new("interp_fx", "FX-Werte in Markierung interpolieren", "Ctrl+I", "Editor"),
-        new("toggle_drums", "16-Step C64 Drum-Sequencer ein-/ausblenden", "", "Werkzeuge"),
-        new("find_replace", "Instrument suchen & ersetzen / FX bereinigen", "Ctrl+H", "Werkzeuge"),
-        new("next_conflict", "Zum nächsten SID-Filter-Konflikt springen", "", "Diagnose"),
-        new("stream_u64", "Song direkt auf Ultimate 64 streamen", "", "Hardware"),
-        new("bypass_edits", "A/B-Bypass (Original vs. Tracker-Edits)", "", "Editor"),
-        new("capture_notes", "Retrospective Capture: letzte Noten einfügen", "", "Editor"),
-        new("shortcuts_help", "Tastenkürzel-Übersicht anzeigen", "F1", "Hilfe"),
+        new("new_song", Loc.Instance["TrackerCmdNewSong"], "", Loc.Instance["TrackerCmdCatFile"]),
+        new("import_sng", Loc.Instance["TrackerCmdImportSng"], "", Loc.Instance["TrackerCmdCatFile"]),
+        new("export_mid", Loc.Instance["TrackerCmdExportMid"], "", Loc.Instance["TrackerCmdCatFile"]),
+        new("toggle_edit", Loc.Instance["TrackerCmdToggleEdit"], "Space", Loc.Instance["TrackerCmdCatEditor"]),
+        new("toggle_wide", Loc.Instance["TrackerCmdToggleWide"], "", Loc.Instance["TrackerCmdCatView"]),
+        new("audition_row", Loc.Instance["TrackerCmdAuditionRow"], "Alt+Space", Loc.Instance["TrackerCmdCatPlayback"]),
+        new("pack_arp", Loc.Instance["TrackerCmdPackArp"], "", Loc.Instance["TrackerCmdCatComp"]),
+        new("triad", Loc.Instance["TrackerCmdTriad"], "", Loc.Instance["TrackerCmdCatComp"]),
+        new("bordun", Loc.Instance["TrackerCmdBordun"], "", Loc.Instance["TrackerCmdCatComp"]),
+        new("humanize", Loc.Instance["TrackerCmdHumanize"], "", Loc.Instance["TrackerCmdCatGroove"]),
+        new("legato", Loc.Instance["TrackerCmdLegato"], "", Loc.Instance["TrackerCmdCatGroove"]),
+        new("swing", Loc.Instance["TrackerCmdSwing"], "", Loc.Instance["TrackerCmdCatGroove"]),
+        new("interp_fx", Loc.Instance["TrackerCmdInterpFx"], "Ctrl+I", Loc.Instance["TrackerCmdCatEditor"]),
+        new("toggle_drums", Loc.Instance["TrackerCmdToggleDrums"], "", Loc.Instance["TrackerCmdCatTools"]),
+        new("find_replace", Loc.Instance["TrackerCmdFindReplace"], "Ctrl+H", Loc.Instance["TrackerCmdCatTools"]),
+        new("next_conflict", Loc.Instance["TrackerCmdNextConflict"], "", Loc.Instance["TrackerCmdCatDiag"]),
+        new("stream_u64", Loc.Instance["TrackerCmdStreamU64"], "", Loc.Instance["TrackerCmdCatHardware"]),
+        new("bypass_edits", Loc.Instance["TrackerCmdBypassEdits"], "", Loc.Instance["TrackerCmdCatEditor"]),
+        new("capture_notes", Loc.Instance["TrackerCmdCaptureNotes"], "", Loc.Instance["TrackerCmdCatEditor"]),
+        new("shortcuts_help", Loc.Instance["TrackerCmdShortcutsHelp"], "F1", Loc.Instance["TrackerCmdCatHelp"]),
     ];
 
     partial void OnCommandSearchTextChanged(string value) => RefreshFilteredCommands();
@@ -937,7 +946,7 @@ public sealed partial class TrackerViewModel
         DrumTracks.Clear();
         DrumTracks.Add(CreateDrumTrack("Kick", 28, (byte)(Gt2Constants.NoteMin + 24)));      // C-2
         DrumTracks.Add(CreateDrumTrack("Snare", 28, (byte)(Gt2Constants.NoteMin + 38)));     // D-3
-        DrumTracks.Add(CreateDrumTrack("Tamburin", 28, (byte)(Gt2Constants.NoteMin + 54)));  // F#4
+        DrumTracks.Add(CreateDrumTrack(Loc.Instance["TrackerDrumTambourine"], 28, (byte)(Gt2Constants.NoteMin + 54)));  // F#4
         DrumTracks.Add(CreateDrumTrack("Hi-Hat", 28, (byte)(Gt2Constants.NoteMin + 70)));    // A#5
         ApplyDrumPreset("estampie");
     }
