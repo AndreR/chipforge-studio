@@ -272,7 +272,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnSelectedWorkerChoiceChanged(string value)
     {
         if (string.Equals(value, "Auto", StringComparison.OrdinalIgnoreCase))
-            Workers = Math.Clamp(4, 1, Math.Clamp(Environment.ProcessorCount, 4, 24));
+            Workers = 2;
         else if (int.TryParse(value, out int n))
             Workers = Math.Clamp(n, 1, 24);
     }
@@ -312,8 +312,15 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (gpuCount > 0)
             avgGpu /= gpuCount;
 
-        int maxDyn = Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 8 : 16);
-        if (avgCpu < 72f && (gpuCount == 0 || avgGpu < 78f) && Workers < maxDyn)
+        int activeBusy = 0;
+        for (int i = 0; i < ActiveWorkers.Count; i++)
+        {
+            if (ActiveWorkers[i].IsActive) activeBusy++;
+        }
+
+        int remaining = TotalCount > 0 ? Math.Max(1, TotalCount - CompletedCount) : 24;
+        int maxDyn = Math.Min(Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 8 : 16), remaining);
+        if (activeBusy >= Workers && avgCpu < 70f && (gpuCount == 0 || (avgGpu < 72f && s.GpuPercent < 85.0)) && Workers < maxDyn)
         {
             Workers++;
             b.SetTargetWorkerLimit(Workers);
@@ -456,6 +463,15 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             ActiveWorkers.Add(new ForgeWorkerVm(ActiveWorkers.Count));
         while (ActiveWorkers.Count > target && !ActiveWorkers[^1].IsActive)
             ActiveWorkers.RemoveAt(ActiveWorkers.Count - 1);
+
+        string idleTxt = Loc.Instance["ForgeWorkerIdle"];
+        string pausedTxt = Loc.Instance["ForgeWorkerPausedOverload"];
+        for (int i = 0; i < ActiveWorkers.Count; i++)
+        {
+            var row = ActiveWorkers[i];
+            if (!row.IsActive)
+                row.CellLabel = (IsRunning && IsAutoWorkers && i >= target) ? pausedTxt : idleTxt;
+        }
     }
 
     partial void OnIsRunningChanged(bool value)
@@ -638,7 +654,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public void NotifyTileClicked(ForgeClusterTile tile)
     {
-        if (tile.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased)
+        if (tile.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened or ForgeTileVisualState.Aliased)
             InspectTileRequested?.Invoke(OutputPath, Sf2Path, tile.EntryId, tile.CellKey);
     }
 
@@ -650,7 +666,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         var first = LastRunSummary?.BestCells.FirstOrDefault();
         if (first is not null)
             InspectTileRequested?.Invoke(OutputPath, Sf2Path, first.EntryId, first.CellKey);
-        else if (_tiles.FirstOrDefault(t => t.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased) is { } any)
+        else if (_tiles.FirstOrDefault(t => t.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened or ForgeTileVisualState.Aliased) is { } any)
             InspectTileRequested?.Invoke(OutputPath, Sf2Path, any.EntryId, any.CellKey);
     }
 
@@ -938,9 +954,15 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         try
         {
+            int effectiveTargetMs = selectedMs;
             var result = await Task.Run(() =>
             {
                 SidFontFile baseFont = SidFontArchive.Load(basePath);
+                if (!File.Exists(outPath) && effectiveTargetMs <= baseFont.Manifest.Multispeed)
+                {
+                    effectiveTargetMs = baseFont.Manifest.Multispeed == 1 ? 2 : 4;
+                }
+
                 SidFontFile targetFont = File.Exists(outPath)
                     ? SidFontArchive.Load(outPath)
                     : new SidFontFile
@@ -950,11 +972,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                             Id = Path.GetFileNameWithoutExtension(outPath),
                             Name = Path.GetFileNameWithoutExtension(outPath),
                             PrimaryChip = selectedChip,
-                            Multispeed = selectedMs,
+                            Multispeed = effectiveTargetMs,
                             Author = "ChipForge",
                         },
                         Bank = new SidFontBank(),
                     };
+
+                if (targetFont.Manifest.Multispeed <= baseFont.Manifest.Multispeed)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: $"Ziel-Multispeed ({targetFont.Manifest.Multispeed}×) muss größer als Basis-Multispeed ({baseFont.Manifest.Multispeed}×) sein.");
 
                 Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator =
                     !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
@@ -964,12 +989,31 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                             targetFont.Manifest.Multispeed)
                         : null;
 
-                var syncResult = SidFontCascadeSync.SyncFromLowerMultispeed(baseFont, targetFont, reevaluator);
+                var syncResult = SidFontCascadeSync.SyncFromLowerMultispeed(
+                    baseFont,
+                    targetFont,
+                    reevaluator,
+                    onProgress: (done, total, entryName) => Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_disposed) return;
+                        ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
+                        LastLogLine = $"{done}/{total} · {entryName}";
+                    }));
                 SidFontArchive.Save(outPath, syncResult.File);
-                return syncResult;
+                return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
             });
 
-            var s = result.Stats;
+            if (result.Error is not null || result.SyncResult is null)
+            {
+                SummaryText = Loc.Format("ForgeErrorPrefix", result.Error ?? "Sync failed.");
+                LastLogLine = result.Error ?? "";
+                return;
+            }
+
+            if (MultispeedIndex != result.SyncResult.Stats.TargetMultispeed - 1)
+                MultispeedIndex = Math.Clamp(result.SyncResult.Stats.TargetMultispeed - 1, 0, MultispeedOptions.Length - 1);
+
+            var s = result.SyncResult.Stats;
             ProgressPercent = 100;
             SummaryText = Loc.Format(
                 "ForgeSyncDoneSummary",
@@ -1027,13 +1071,22 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _tiles.Clear();
         _slotToTileIndex.Clear();
         bool onlyQueued = IsImproveMode && slots.Any(s => s.InitialState == SidFontClusterState.Queued);
+        if (IsAutoWorkers)
+        {
+            int queued = slots.Count(s => s.InitialState == SidFontClusterState.Queued);
+            if (queued > 0 && Workers > queued)
+            {
+                Workers = queued;
+                _builder?.SetTargetWorkerLimit(Workers);
+            }
+        }
         int done = 0;
         foreach (var s in slots)
         {
             if (onlyQueued && s.InitialState != SidFontClusterState.Queued)
                 continue;
             var st = MapState(s.InitialState);
-            if (st is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped)
+            if (st is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped)
                 done++;
             _slotToTileIndex[s.Index] = _tiles.Count;
             _tiles.Add(new ForgeClusterTile
@@ -1127,11 +1180,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             var w = ActiveWorkers[workerId];
             w.IsActive = false;
-            w.CellLabel = Loc.Instance["ForgeWorkerIdle"];
             w.StageText = "—";
             w.SubPercent = 0;
             w.StageIndex = -1;
             w.StageFill = 0;
+            SyncWorkerRows(Workers);
             w.ElapsedText = "—";
             w.LossText = "—";
             w.LossTooltip = "";
@@ -1139,7 +1192,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         _workerToSlot.Remove(workerId);
 
-        CompletedCount = _tiles.Count(x => x.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped or ForgeTileVisualState.Failed);
+        CompletedCount = _tiles.Count(x => x.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped or ForgeTileVisualState.Failed);
         RecomputeEffectiveProgress();
         TilesUpdated?.Invoke();
         UpdateStatusBarText();
@@ -1270,8 +1323,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             if (t.State == ForgeTileVisualState.Aliased) { aliased++; continue; }
             if (t.State == ForgeTileVisualState.Failed) { failed++; continue; }
-            if (t.State == ForgeTileVisualState.Improved) improved++;
-            if (t.State is not (ForgeTileVisualState.Done or ForgeTileVisualState.Improved) || t.BestLoss is not { } l)
+            if (t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved) improved++;
+            if (t.State is not (ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened) || t.BestLoss is not { } l)
                 continue;
             scoredTiles.Add(t);
             float vcMax = t.IsDrum ? 1.00f : 0.15f;
@@ -1390,6 +1443,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         SidFontClusterState.Running => ForgeTileVisualState.Running,
         SidFontClusterState.Done => ForgeTileVisualState.Done,
         SidFontClusterState.Improved => ForgeTileVisualState.Improved,
+        SidFontClusterState.TierImproved => ForgeTileVisualState.TierImproved,
+        SidFontClusterState.Worsened => ForgeTileVisualState.Worsened,
         SidFontClusterState.Aliased => ForgeTileVisualState.Aliased,
         SidFontClusterState.Skipped => ForgeTileVisualState.Skipped,
         SidFontClusterState.Failed => ForgeTileVisualState.Failed,
