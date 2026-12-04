@@ -731,7 +731,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         builder.OnWorkerPassChanged += (workerId, pass, total, bestSoFar) =>
             Dispatcher.UIThread.Post(() => { if (!_disposed) HandleWorkerPassChanged(workerId, pass, total, bestSoFar); });
         builder.OnCellCompleted += (slotIdx, workerId, entryId, cellKey, state, bestLoss, aliasReason, wasImproved, totalRestarts) =>
-            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, totalRestarts); });
+            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleCellCompleted(slotIdx, workerId, state, bestLoss, aliasReason, wasImproved, totalRestarts); });
         builder.OnInstrumentCompleted += (entryId, entryName, bestLoss, completedCells, path) =>
             Dispatcher.UIThread.Post(() =>
             {
@@ -849,6 +849,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             if (t.BestLoss is not null)
                 t.PreviousLoss = t.BestLoss;
             t.State = ForgeTileVisualState.Running;
+            t.CompletedUnchangedInRun = false;
             t.ActiveWorkerId = workerId;
             _workerToSlot[workerId] = slotIdx;
 
@@ -890,12 +891,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         RecomputeEffectiveProgress();
     }
 
-    private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, int totalRestarts)
+    private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, bool wasImproved, int totalRestarts)
     {
         if (slotIdx >= 0 && slotIdx < _tiles.Count)
         {
             var t = _tiles[slotIdx];
             t.State = MapState(state);
+            t.CompletedUnchangedInRun = !wasImproved && state is SidFontClusterState.Done or SidFontClusterState.Aliased;
             t.BestLoss = bestLoss;
             t.AliasReason = aliasReason;
             t.TotalRestarts = totalRestarts;

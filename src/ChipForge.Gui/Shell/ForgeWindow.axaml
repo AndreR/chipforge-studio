@@ -247,6 +247,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendImproved}" /></StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="✓" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendUnchanged}" /></StackPanel>
               </StackPanel>
             </FlexPanel>
 
