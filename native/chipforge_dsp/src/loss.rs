@@ -2369,6 +2369,9 @@ pub fn compute_patch_loss(
         let mut sust_hf_sum = 0.0f64;
         let mut sust_hf_max = 0.0f64;
         let mut att_hf_sum = 0.0f64;
+        let mut sust_hf_miss_sum = 0.0f64;
+        let mut sust_hf_miss_max = 0.0f64;
+        let mut att_hf_miss_sum = 0.0f64;
         let mut hf_cnt = 0usize;
 
         for b in 0..24 {
@@ -2415,6 +2418,16 @@ pub fn compute_patch_loss(
                     sust_hf_max = s_ex;
                 }
                 att_hf_sum += a_ex * a_ex;
+
+                let miss_e = (-sd_e).max(0.0);
+                let miss_l = (-sd_l).max(0.0);
+                let miss_a = (-ad).max(0.0);
+                let s_miss = miss_l.max(miss_e * 0.85);
+                sust_hf_miss_sum += 0.45 * miss_e * miss_e + 0.55 * miss_l * miss_l;
+                if s_miss > sust_hf_miss_max {
+                    sust_hf_miss_max = s_miss;
+                }
+                att_hf_miss_sum += miss_a * miss_a;
                 hf_cnt += 1;
             }
         }
@@ -2423,6 +2436,13 @@ pub fn compute_patch_loss(
         let presence_erb_loss = if pres_cnt > 0 { pres_sum / pres_cnt as f64 } else { 0.0 };
         let hf_harsh_loss = if hf_cnt > 0 {
             (sust_hf_sum / hf_cnt as f64) + 0.50 * sust_hf_max * sust_hf_max + 0.65 * (att_hf_sum / hf_cnt as f64)
+        } else {
+            0.0
+        };
+        let hf_missing_loss = if hf_cnt > 0 {
+            (sust_hf_miss_sum / hf_cnt as f64)
+                + 0.50 * sust_hf_miss_max * sust_hf_miss_max
+                + 0.40 * (att_hf_miss_sum / hf_cnt as f64)
         } else {
             0.0
         };
@@ -2567,6 +2587,7 @@ pub fn compute_patch_loss(
             + 0.06 * erb_max_dev_loss
             + 0.22 * presence_erb_loss
             + 0.40 * hf_harsh_loss
+            + 0.16 * hf_missing_loss
             + roughness_loss
             + am_fast_loss
             + tick_flux_loss
