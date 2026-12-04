@@ -205,7 +205,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             primaryInst.LufsProfile = primaryLufs;
             lufsProfiles[primaryId.ToString()] = primaryLufs;
 
-            if (!isPerc && selection.Tier.Layers.Count > 1 && request.Layering)
+            if (selection.Tier.Layers.Count > 1 && request.Layering)
             {
                 bool isCrossSid = string.Equals(selection.Tier.Kind, SidFontTierKinds.CrossSid2v, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(selection.Tier.Kind, SidFontTierKinds.CrossSid3v, StringComparison.OrdinalIgnoreCase)
@@ -356,7 +356,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger");
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices: 1, chipModels, filterAllowed, maxWtRows)
+                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
                     : null;
 
                 if (resolved is null || sel is null)

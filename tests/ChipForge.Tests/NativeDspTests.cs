@@ -268,7 +268,7 @@ public class NativeDspTests
     [Fact]
     public unsafe void RefineInstrumentVariantsEx_StructLayout252AndPreferredFilterSmokeTest()
     {
-        Assert.Equal(252, sizeof(NativeInstrumentVariantsResult));
+        Assert.Equal(264, sizeof(NativeInstrumentVariantsResult));
 
         var targetG = MakeGenome(0x21, ad: 0x26, sr: 0xA6);
         var targetF = new NativeFilterSpec
@@ -307,7 +307,7 @@ public class NativeDspTests
     [Fact]
     public unsafe void CrossSidVariants_StructLayout420_And_RenderWithLayerVol()
     {
-        Assert.Equal(420, sizeof(NativeCrossSidVariantsResult));
+        Assert.Equal(440, sizeof(NativeCrossSidVariantsResult));
 
         var g1 = MakeGenome(0x21, ad: 0x09, sr: 0xC8);
         var g2 = MakeGenome(0x81, ad: 0x02, sr: 0x02);

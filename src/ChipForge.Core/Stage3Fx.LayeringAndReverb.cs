@@ -798,7 +798,10 @@ public static partial class Stage3Fx
                         usedChips.Add(DualSid.SidChipOf(cbChosen));
 
                     var bDef = instruments[spec.InstId - 1];
-                    int bNote = MidiParser.MidiPitchToGt(cPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
+                    int transposeSemis = (int)Math.Round(spec.DetuneCents / 100.0f);
+                    float microDetuneCents = spec.DetuneCents - transposeSemis * 100.0f;
+                    int layerPitch = Math.Clamp(cPitch + transposeSemis, 12, 107);
+                    int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
                     chRows[cbChosen][r].Note = (byte)bNote;
                     chRows[cbChosen][r].Inst = (byte)spec.InstId;
 
@@ -816,13 +819,13 @@ public static partial class Stage3Fx
                         }
                     }
 
-                    if (Math.Abs(spec.DetuneCents) >= 1.5f
+                    if (Math.Abs(microDetuneCents) >= 1.5f
                         && r + 1 < r1
                         && chRows[cbChosen][r + 1].Cmd == Gt2Constants.CmdNone
                         && (r + 2 >= r1 || chRows[cbChosen][r + 2].Cmd == Gt2Constants.CmdNone))
                     {
-                        byte detCmd = spec.DetuneCents > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
-                        if (GetDetuneStPtr(detCmd, spec.DetuneCents, cPitch) is { } detStPtr)
+                        byte detCmd = microDetuneCents > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                        if (GetDetuneStPtr(detCmd, microDetuneCents, layerPitch) is { } detStPtr)
                         {
                             chRows[cbChosen][r + 1].Cmd = detCmd;
                             chRows[cbChosen][r + 1].Data = (byte)detStPtr;
@@ -836,7 +839,7 @@ public static partial class Stage3Fx
                     {
                         R0 = r,
                         R1 = r1,
-                        Pitch = cPitch,
+                        Pitch = layerPitch,
                         Dyn = effDyn,
                         Prog = ev.Prog,
                         Progs = [.. ev.Progs],

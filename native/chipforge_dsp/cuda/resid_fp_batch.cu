@@ -943,7 +943,8 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
         filter.fc = 0u;
         filter.write_fc_hi_only(n_cut[0]);
         filter.set_w0();
-        filter.write_res_filt((uint8_t)((n_res[0] << 4) | 0x01u));
+        const uint8_t vmask0 = (n_fmode[0] & 0x80u) ? 0x01u : 0x00u;
+        filter.write_res_filt((uint8_t)((n_res[0] << 4) | vmask0));
         filter.set_q();
         filter.write_mode_vol((uint8_t)((n_fmode[0] & 0x70u) | 0x0Fu));
         float dc_out = filter.settle_dc(voice_dc);
@@ -984,7 +985,8 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
         }
         if (f > 0 && voice_filtered) {
             filter.write_fc_hi_only(n_cut[f]);
-            filter.write_res_filt((uint8_t)((n_res[f] << 4) | 0x01u));
+            const uint8_t vmask = (n_fmode[f] & 0x80u) ? 0x01u : 0x00u;
+            filter.write_res_filt((uint8_t)((n_res[f] << 4) | vmask));
             filter.write_mode_vol((uint8_t)((n_fmode[f] & 0x70u) | 0x0Fu));
         }
 
@@ -1365,7 +1367,8 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
         filter.fc = 0u;
         filter.write_fc_hi_only(n_cut[0]);
         filter.set_w0();
-        filter.write_res_filt((uint8_t)((n_res[0] << 4) | 0x01u));
+        const uint8_t vmask0 = (n_fmode[0] & 0x80u) ? 0x01u : 0x00u;
+        filter.write_res_filt((uint8_t)((n_res[0] << 4) | vmask0));
         filter.set_q();
         filter.write_mode_vol((uint8_t)((n_fmode[0] & 0x70u) | 0x0Fu));
         float dc_out = filter.settle_dc(voice_dc);
@@ -1395,7 +1398,8 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
 
         if (f > 0 && voice_filtered) {
             filter.write_fc_hi_only(n_cut[f]);
-            filter.write_res_filt((uint8_t)((n_res[f] << 4) | 0x01u));
+            const uint8_t vmask = (n_fmode[f] & 0x80u) ? 0x01u : 0x00u;
+            filter.write_res_filt((uint8_t)((n_res[f] << 4) | vmask));
             filter.write_mode_vol((uint8_t)((n_fmode[f] & 0x70u) | 0x0Fu));
         }
 

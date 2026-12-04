@@ -588,6 +588,10 @@ public sealed record SidFontFilterData
     public sbyte EnvDelta { get; init; }
     public byte LfoTicks { get; init; }
     public byte LfoSpeed { get; init; }
+    public byte Stage2Delay { get; init; }
+    public byte Stage2Mode { get; init; }
+    public byte Stage2Cutoff { get; init; }
+    public byte Stage2ResMask { get; init; }
 
     public static SidFontFilterData FromNative(in NativeFilterSpec f) => new()
     {
@@ -602,6 +606,10 @@ public sealed record SidFontFilterData
         EnvDelta = f.FiltEnvDelta,
         LfoTicks = f.FiltLfoTicks,
         LfoSpeed = f.FiltLfoSpeed,
+        Stage2Delay = f.FiltStage2Delay,
+        Stage2Mode = f.FiltStage2Mode,
+        Stage2Cutoff = f.FiltStage2Cutoff,
+        Stage2ResMask = f.FiltStage2ResMask,
     };
 
     public NativeFilterSpec ToNative() => new()
@@ -617,6 +625,10 @@ public sealed record SidFontFilterData
         FiltEnvDelta = EnvDelta,
         FiltLfoTicks = LfoTicks,
         FiltLfoSpeed = LfoSpeed,
+        FiltStage2Delay = Stage2Delay,
+        FiltStage2Mode = Stage2Mode,
+        FiltStage2Cutoff = Stage2Cutoff,
+        FiltStage2ResMask = Stage2ResMask,
     };
 }
 

@@ -45,7 +45,10 @@ public struct NativeFilterSpec
     public sbyte FiltEnvDelta;
     public byte FiltLfoTicks;
     public byte FiltLfoSpeed;
-    public byte Pad;
+    public byte FiltStage2Delay;
+    public byte FiltStage2Mode;
+    public byte FiltStage2Cutoff;
+    public byte FiltStage2ResMask;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -222,6 +225,26 @@ public struct NativeDrum2SidResult
     public NativeFilterSpec F2;
     public float Loss2sid;
     public float Detune2Cents;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeDrum3SidResult
+{
+    public NativeSidGenome G1;
+    public NativeFilterSpec F1;
+    public NativeSidGenome G2;
+    public NativeFilterSpec F2;
+    public NativeSidGenome G3;
+    public NativeFilterSpec F3;
+    public float Detune1Cents;
+    public float Detune2Cents;
+    public float Detune3Cents;
+    public float Loss2sid;
+    public float Loss3sid;
+    public byte Vol1;
+    public byte Vol2;
+    public byte Vol3;
+    public byte Has3sid;
 }
 
 public static unsafe partial class NativeDsp
@@ -503,6 +526,21 @@ public static unsafe partial class NativeDsp
         out NativeInstrumentVariantsResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_optimize_melodic_same_chip_ex(
+        in NativeCrossSidVariantsResult inCross,
+        float base1vLoss,
+        float** refWavPtrs,
+        nuint* refWavLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeCrossSidVariantsResult outRes);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_refine_cross_sid_variants_ex(
         in NativeSidGenome baseG1,
         in NativeFilterSpec baseF1,
@@ -626,6 +664,28 @@ public static unsafe partial class NativeDsp
         byte is6581,
         int multispeed,
         out NativeDrum2SidResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_optimize_drum_same_chip_2v_ex(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeDrum2SidResult inRes2,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeDrum2SidResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_optimize_drum_3sid_ex(
+        float* refWav,
+        nuint refLen,
+        in NativeNoteSample sample,
+        in NativeDrum2SidResult inRes2,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        out NativeDrum3SidResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_refine_legato_retrigger(

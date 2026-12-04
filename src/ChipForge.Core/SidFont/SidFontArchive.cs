@@ -485,5 +485,7 @@ public static class SidFontArchive
         sb.Append($"{f.FiltEnabled:X2}{f.FiltMode:X2}{f.FiltCutoff:X2}{f.FiltRes:X2}{f.FiltVoiceMask:X2}");
         sb.Append($"{f.FiltEnvStart:X2}{f.FiltEnvTicks:X2}{(byte)f.FiltEnvStep:X2}{(byte)f.FiltEnvDelta:X2}");
         sb.Append($"{f.FiltLfoTicks:X2}{f.FiltLfoSpeed:X2}");
+        if (f.FiltStage2Delay > 0)
+            sb.Append($"{f.FiltStage2Delay:X2}{f.FiltStage2Mode:X2}{f.FiltStage2Cutoff:X2}{f.FiltStage2ResMask:X2}");
     }
 }

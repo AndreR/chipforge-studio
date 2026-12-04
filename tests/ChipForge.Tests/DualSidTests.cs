@@ -66,4 +66,56 @@ public class DualSidTests
         Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(sng2, 0, 4));
         Assert.True(sng2.Length > sng1.Length);
     }
+
+    [Fact]
+    public void InjectDualVoiceLayering_SplitsSemitoneTransposeAndMicroDetune()
+    {
+        const int totalRows = 8;
+        var chRows = Enumerable.Range(0, 6)
+            .Select(_ => Enumerable.Range(0, totalRows).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray())
+            .ToArray();
+        var chActiveEv = Enumerable.Range(0, 6).Select(_ => new QuantizedEvent?[totalRows]).ToArray();
+        var chInstAt = Enumerable.Range(0, 6).Select(_ => new int[totalRows]).ToArray();
+
+        int primaryPitch = 60; // C4
+        var ev = new QuantizedEvent { R0 = 0, R1 = 4, Pitch = primaryPitch, Dyn = 1.0, Prog = 16, Progs = [16] };
+        chRows[0][0].Note = (byte)MidiParser.MidiPitchToGt(primaryPitch, 0);
+        chRows[0][0].Inst = 1;
+        for (int r = 0; r < 4; r++)
+        {
+            chActiveEv[0][r] = ev;
+            chInstAt[0][r] = 1;
+        }
+
+        var instruments = new List<InstrumentDef>
+        {
+            new()
+            {
+                Id = 1,
+                Name = "Primary",
+                Sr = 0xF4,
+                ExtraLayers =
+                [
+                    new ExtraVoiceLayerSpec(InstId: 2, CrossChip: true, TargetChipOffset: 1, DetuneCents: -1200.0f, LayerVol: 12),
+                ],
+            },
+            new()
+            {
+                Id = 2,
+                Name = "SubOct",
+                Sr = 0xF4,
+            },
+        };
+        var tables = new SongTables();
+        var instMaxWtRel = new Dictionary<int, int> { [1] = 0, [2] = 0 };
+
+        int layered = Stage3Fx.ApplyDualVoiceLayering(
+            chRows, chActiveEv, chInstAt, totalRows, instruments, instMaxWtRel, tables: tables);
+
+        Assert.Equal(1, layered);
+        // Secondary layer placed on chip 1 (channel 3) must be transposed down 12 semitones (MIDI 48), with NO bogus porta detune!
+        Assert.Equal((byte)MidiParser.MidiPitchToGt(primaryPitch - 12, 0), chRows[3][0].Note);
+        Assert.Equal((byte)2, chRows[3][0].Inst);
+        Assert.Equal(Gt2Constants.CmdNone, chRows[3][1].Cmd);
+    }
 }

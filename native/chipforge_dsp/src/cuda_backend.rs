@@ -4514,8 +4514,8 @@ mod tests {
         let n_b = bases.len();
         let n_f = grid.len();
         let n_s = samples.len();
-        let total_jobs = n_b * n_f * n_s; // 4 * 142 * 3 = 1704
-        assert_eq!(total_jobs, 1704);
+        let total_jobs = n_b * n_f * n_s; // 4 * 171 * 3 = 2052
+        assert_eq!(total_jobs, 2052);
 
         let ref_feats: Vec<AudioFeatures> = samples
             .iter()
