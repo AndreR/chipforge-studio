@@ -2726,6 +2726,15 @@ pub fn optimize_instrument_sa_top_k(
         }
     } else if opts.parallel_restarts != 0 {
         let base_cache = &eval_cache;
+        let sa_done = std::sync::atomic::AtomicUsize::new(0);
+        let sa_best_bits = std::sync::atomic::AtomicU32::new(global_best_loss.to_bits());
+        report_subprogress(
+            SUBSTAGE_FUNNEL_S1,
+            0,
+            n_restarts.min(255) as u8,
+            n_restarts.min(255) as u8,
+            global_best_loss,
+        );
         let run_restart = |r_i: usize| {
             let (r_loss, _, r_seed) = scored_seeds[r_i];
             let mut local_cache = base_cache.clone();
@@ -2756,6 +2765,28 @@ pub fn optimize_instrument_sa_top_k(
                 aa_decimation,
                 top_local.as_mut(),
             );
+            let done = sa_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let mut cur_bits = sa_best_bits.load(std::sync::atomic::Ordering::Relaxed);
+            while best_l < f32::from_bits(cur_bits) {
+                match sa_best_bits.compare_exchange_weak(
+                    cur_bits,
+                    best_l.to_bits(),
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => cur_bits = actual,
+                }
+            }
+            let best_so_far = f32::from_bits(sa_best_bits.load(std::sync::atomic::Ordering::Relaxed));
+            let pct = ((done * 100) / n_restarts.max(1)).min(99) as u8;
+            report_subprogress(
+                SUBSTAGE_FUNNEL_S1,
+                pct,
+                n_restarts.min(255) as u8,
+                n_restarts.min(255) as u8,
+                best_so_far,
+            );
             (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
         };
         let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
@@ -2780,6 +2811,13 @@ pub fn optimize_instrument_sa_top_k(
             }
         }
     } else {
+        report_subprogress(
+            SUBSTAGE_FUNNEL_S1,
+            0,
+            n_restarts.min(255) as u8,
+            n_restarts.min(255) as u8,
+            global_best_loss,
+        );
         for r_i in 0..n_restarts {
             let (r_loss, _, r_seed) = scored_seeds[r_i];
             let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
@@ -2815,6 +2853,14 @@ pub fn optimize_instrument_sa_top_k(
                 global_best_loss = best_l;
                 global_best_genome = best_g;
             }
+            let pct = (((r_i + 1) * 100) / n_restarts.max(1)).min(99) as u8;
+            report_subprogress(
+                SUBSTAGE_FUNNEL_S1,
+                pct,
+                n_restarts.min(255) as u8,
+                n_restarts.min(255) as u8,
+                global_best_loss,
+            );
         }
     }
 
