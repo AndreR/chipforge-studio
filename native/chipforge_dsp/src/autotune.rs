@@ -10089,6 +10089,10 @@ pub fn refine_cross_sid_variants_ex(
         res.cross_2v_layer_vol = [v1_2v, v2_2v];
     }
 
+    if opts.target_loss > 0.0 && loss_2v.is_finite() && loss_2v <= opts.target_loss {
+        return res;
+    }
+
     // --- Stage C: Multi-Seed Layer 3 Screening + Compass Blue-Island Targeting + Joint 3-Chip SA ---
     report_subprogress(SUBSTAGE_CROSS_3V, 5, 1, 1, loss_2v.min(base_1v_loss));
     let feats_2v_post = render_mix_feats(&final_2v, samples, renderer, aa_decim);

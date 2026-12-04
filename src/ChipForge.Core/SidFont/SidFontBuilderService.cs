@@ -1505,8 +1505,9 @@ public sealed class SidFontBuilderService
                             }
                         }
 
-                        if (options.CrossSid)
+                        if (options.CrossSid && !(targetLoss > 0f && currentBest <= targetLoss))
                         {
+                            OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.CrossSid, currentBest);
                             var crossRes = RefineCrossSidVariantsEx(
                                 refs, samples, winner1vG, winner1vF, sampleRate, is6581, in searchOpts,
