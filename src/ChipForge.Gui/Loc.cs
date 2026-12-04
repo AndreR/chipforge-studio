@@ -255,7 +255,7 @@ public sealed class Loc : INotifyPropertyChanged
             ["TrackerScFxInterp"] = "FX Interpolation",
             ["TrackerScRowKeys"] = "Ins / Shift+Back",
             ["TrackerScRowInsertDel"] = "Insert / Delete Row",
-            ["TrackerScUndoRedo"] = "Rückgängig / Wiederholen",
+            ["TrackerScUndoRedo"] = "Undo / Redo",
             ["TrackerScGateOff"] = "Gate-Off (===)",
             ["TrackerScOctave"] = "Octave − / +",
             ["TrackerExportBankTip"] = "Export instrument bank as .chipforge-bank.json",
