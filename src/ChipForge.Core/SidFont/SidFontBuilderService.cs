@@ -2321,10 +2321,19 @@ public sealed class SidFontBuilderService : IDisposable
                 var workerTasks = new Task[workerCount];
                 for (int w = 0; w < workerCount; w++)
                 {
+                    int dynSlot = w;
                     workerTasks[w] = Task.Run(() =>
                     {
                         while (true)
                         {
+                            if (options.DynamicWorkers)
+                                WaitForDynamicWorkerGate(dynSlot, ct);
+                            if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+
                             MelodicWorkItem? nextItem = null;
                             lock (schedLock)
                             {
@@ -2333,7 +2342,10 @@ public sealed class SidFontBuilderService : IDisposable
                                     if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
                                         return;
                                     if (remaining.Count == 0)
+                                    {
+                                        lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
                                         return;
+                                    }
 
                                     int bestIdx = -1;
                                     int bestPrio = int.MaxValue;

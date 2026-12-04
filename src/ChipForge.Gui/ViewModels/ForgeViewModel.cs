@@ -312,7 +312,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (gpuCount > 0)
             avgGpu /= gpuCount;
 
-        int maxDyn = Math.Clamp(Environment.ProcessorCount, 4, 24);
+        int maxDyn = Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 8 : 16);
         if (avgCpu < 72f && (gpuCount == 0 || avgGpu < 78f) && Workers < maxDyn)
         {
             Workers++;
@@ -1066,6 +1066,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             t.ActiveWorkerId = workerId;
             _workerToSlot[workerId] = slotIdx;
 
+            if (workerId >= ActiveWorkers.Count)
+                SyncWorkerRows(workerId + 1);
             if (workerId >= 0 && workerId < ActiveWorkers.Count)
             {
                 var w = ActiveWorkers[workerId];
