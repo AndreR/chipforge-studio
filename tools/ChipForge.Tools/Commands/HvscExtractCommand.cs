@@ -31,7 +31,7 @@ public static class HvscExtractCommand
         string outPath = ap.GetString("out") ?? @"sidfonts\HVSC_Classics_8580_1x.sidfont";
         string hvscDir = ap.GetString("hvsc-dir") ?? @"C:\C64\C64Music\MUSICIANS";
         string gt2Dir = ap.GetString("gt2-dir") ?? @"C:\C64\goattracker2";
-        int maxSidsPerComposer = Math.Clamp(ap.GetInt("max-sids", 12), 1, 100);
+        int maxSidsPerComposer = Math.Clamp(ap.GetInt("max-sids", 32), 1, 100);
         int maxInstruments = Math.Clamp(ap.GetInt("max-instruments", 200), 10, 1000);
         string model = string.Equals(ap.GetString("model"), "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
         bool is6581 = model == "6581";
@@ -39,40 +39,52 @@ public static class HvscExtractCommand
         const uint sampleRate = 48000;
         var entries = new List<SidFontEntry>();
         var visuals = new List<SidFontVisualRecord>();
+        var bestByCanonical = new Dictionary<string, (int Score, string Composer, ExtractedCandidate Cand, string SongTitle)>(StringComparer.Ordinal);
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDisplayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         Console.WriteLine($"[hvsc-extract] Out={outPath} | Chip=MOS {model} | MaxPerComposer={maxSidsPerComposer} | MaxTotal={maxInstruments}");
 
         // 1. Import GoatTracker 2 .ins and .sng presets if present (capped so HVSC classics get full space)
         if (Directory.Exists(gt2Dir))
         {
-            ImportGt2Directory(gt2Dir, model, is6581, sampleRate, Math.Min(40, maxInstruments / 4), entries, visuals, seenSignatures, seenIds);
+            ImportGt2Directory(gt2Dir, model, is6581, sampleRate, Math.Min(35, maxInstruments / 5), entries, visuals, seenSignatures, seenIds, seenDisplayNames);
         }
 
-        // 2. Trace curated HVSC .sid files
+        // 2. Trace curated HVSC .sid files across full composer discography and score for creativity & diversity
         if (Directory.Exists(hvscDir) && entries.Count < maxInstruments)
         {
             var tracer = new PsidRegisterTracer();
             foreach (var (relDir, composerLabel) in CuratedComposers)
             {
-                if (entries.Count >= maxInstruments)
-                    break;
                 string compDir = Path.Combine(hvscDir, relDir);
                 if (!Directory.Exists(compDir))
                     continue;
 
-                var sidFiles = Directory.GetFiles(compDir, "*.sid", SearchOption.AllDirectories)
+                var allSids = Directory.GetFiles(compDir, "*.sid", SearchOption.AllDirectories)
                     .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
-                    .Take(maxSidsPerComposer)
                     .ToList();
+                if (allSids.Count == 0)
+                    continue;
 
-                int addedFromComposer = 0;
+                var sidFiles = new List<string>(Math.Min(maxSidsPerComposer, allSids.Count));
+                if (allSids.Count <= maxSidsPerComposer)
+                {
+                    sidFiles.AddRange(allSids);
+                }
+                else
+                {
+                    for (int i = 0; i < maxSidsPerComposer; i++)
+                    {
+                        int idx = (int)((long)i * allSids.Count / maxSidsPerComposer);
+                        sidFiles.Add(allSids[idx]);
+                    }
+                }
+
+                int composerCands = 0;
                 foreach (string sidPath in sidFiles)
                 {
-                    if (entries.Count >= maxInstruments || addedFromComposer >= 14)
-                        break;
-
                     byte[] data;
                     try { data = File.ReadAllBytes(sidPath); }
                     catch { continue; }
@@ -88,72 +100,101 @@ public static class HvscExtractCommand
                         continue;
 
                     string songTitle = CleanName(!string.IsNullOrWhiteSpace(hdr.Name) ? hdr.Name : Path.GetFileNameWithoutExtension(sidPath));
-                    int addedFromSong = 0;
-
-                    for (int voice = 0; voice < 3 && addedFromSong < 3 && entries.Count < maxInstruments && addedFromComposer < 14; voice++)
+                    for (int voice = 0; voice < 3; voice++)
                     {
                         foreach (var cand in ExtractVoiceCandidates(frames, voice, hdr.IsNtsc))
                         {
-                            if (addedFromSong >= 3 || entries.Count >= maxInstruments || addedFromComposer >= 14)
-                                break;
-
-                            if (!seenSignatures.Add(cand.Signature))
-                                continue;
-
-                            var cg = cand.Genome;
-                            var cf = cand.Filter;
-                            var layer = SidFontLayer.FromNative(in cg, in cf, model);
-                            var tier = new SidFontTier
+                            if (!bestByCanonical.TryGetValue(cand.Signature, out var cur) || cand.CreativityScore > cur.Score)
                             {
-                                Kind = cf.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
-                                Voices = 1,
-                                Chips = [model],
-                                NeedsFilter = cf.FiltEnabled != 0,
-                                Loss = 0.25f,
-                                LoudnessDb = 0f,
-                                TableCost = layer.ComputeTableCost(),
-                                Layers = [layer],
-                            };
-                            if (!TryRenderTierAndValidate(tier, cand.Category, cand.ProbePitch, sampleRate, out var visRec, out float gainDb))
-                                continue;
-
-                            int visId = visuals.Count;
-                            visuals.Add(visRec);
-
-                            string baseId = Slug($"hvsc:{composerLabel}_{songTitle}_{cand.RoleTag}");
-                            string entryId = MakeUniqueId(baseId, seenIds);
-                            string displayName = $"{composerLabel}: {songTitle} ({cand.RoleLabel})";
-
-                            tier = tier with { LoudnessDb = gainDb };
-                            var cell = new SidFontCell
-                            {
-                                Register = cand.Register,
-                                Duration = "any",
-                                VelocityBand = "mid",
-                                Articulation = "retrigger",
-                                LoudnessDb = gainDb,
-                                VisualId = visId,
-                                TotalRestarts = 0,
-                                Effort = "extracted",
-                                Tiers = [tier],
-                            };
-
-                            entries.Add(new SidFontEntry
-                            {
-                                Id = entryId,
-                                Name = displayName,
-                                Category = cand.Category,
-                                Tags = ["hvsc", Slug(composerLabel), cand.RoleTag],
-                                PreviewPattern = cand.Category == "Bass" ? "bass_octave" : (cand.IsArp ? "chord_arp" : "lead_phrase"),
-                                Cells = [cell],
-                                UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                            });
-                            addedFromSong++;
-                            addedFromComposer++;
+                                bestByCanonical[cand.Signature] = (cand.CreativityScore, composerLabel, cand, songTitle);
+                                composerCands++;
+                            }
                         }
                     }
                 }
-                Console.WriteLine($"  {composerLabel,-22} -> +{addedFromComposer,2} instruments (total={entries.Count})");
+                Console.WriteLine($"  {composerLabel,-22} -> scanned {sidFiles.Count,2} SIDs, unique pool={composerCands}");
+            }
+
+            int remaining = maxInstruments - entries.Count;
+            var ranked = bestByCanonical.Values
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.Composer, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.SongTitle, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var countByComposer = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var countBySong = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            int maxPerComposer = Math.Max(12, (remaining / CuratedComposers.Length) + 4);
+
+            foreach (int pass in new[] { 0, 1 })
+            {
+                foreach (var item in ranked)
+                {
+                    if (entries.Count >= maxInstruments)
+                        break;
+                    if (seenSignatures.Contains(item.Cand.Signature))
+                        continue;
+
+                    countByComposer.TryGetValue(item.Composer, out int compCnt);
+                    string songKey = $"{item.Composer}|{item.SongTitle}";
+                    countBySong.TryGetValue(songKey, out int songCnt);
+                    if (pass == 0 && (compCnt >= maxPerComposer || songCnt >= 2))
+                        continue;
+
+                    var cg = item.Cand.Genome;
+                    var cf = item.Cand.Filter;
+                    var layer = SidFontLayer.FromNative(in cg, in cf, model);
+                    var tier = new SidFontTier
+                    {
+                        Kind = cf.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                        Voices = 1,
+                        Chips = [model],
+                        NeedsFilter = cf.FiltEnabled != 0,
+                        Loss = 0.25f,
+                        LoudnessDb = 0f,
+                        TableCost = layer.ComputeTableCost(),
+                        Layers = [layer],
+                    };
+                    if (!TryRenderTierAndValidate(tier, item.Cand.Category, item.Cand.ProbePitch, sampleRate, out var visRec, out float gainDb))
+                        continue;
+
+                    seenSignatures.Add(item.Cand.Signature);
+                    int visId = visuals.Count;
+                    visuals.Add(visRec);
+
+                    string baseId = Slug($"hvsc:{item.Composer}_{item.SongTitle}_{item.Cand.RoleTag}");
+                    string entryId = MakeUniqueId(baseId, seenIds);
+                    string baseDisplay = $"{item.Composer}: {item.SongTitle} ({item.Cand.RoleLabel})";
+                    string displayName = MakeUniqueDisplayName(baseDisplay, seenDisplayNames);
+
+                    tier = tier with { LoudnessDb = gainDb };
+                    var cell = new SidFontCell
+                    {
+                        Register = item.Cand.Register,
+                        Duration = "any",
+                        VelocityBand = "mid",
+                        Articulation = "retrigger",
+                        LoudnessDb = gainDb,
+                        VisualId = visId,
+                        TotalRestarts = 0,
+                        Effort = "extracted",
+                        Tiers = [tier],
+                    };
+
+                    entries.Add(new SidFontEntry
+                    {
+                        Id = entryId,
+                        Name = displayName,
+                        Category = item.Cand.Category,
+                        Tags = ["hvsc", Slug(item.Composer), item.Cand.RoleTag],
+                        PreviewPattern = item.Cand.Category == "Bass" ? "bass_octave" : (item.Cand.IsArp ? "chord_arp" : "lead_phrase"),
+                        Cells = [cell],
+                        UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    });
+
+                    countByComposer[item.Composer] = compCnt + 1;
+                    countBySong[songKey] = songCnt + 1;
+                }
             }
         }
 
@@ -298,7 +339,8 @@ public static class HvscExtractCommand
         List<SidFontEntry> entries,
         List<SidFontVisualRecord> visuals,
         HashSet<string> seenSignatures,
-        HashSet<string> seenIds)
+        HashSet<string> seenIds,
+        HashSet<string> seenDisplayNames)
     {
         int gt2Added = 0;
 
@@ -328,7 +370,8 @@ public static class HvscExtractCommand
                         int visId = visuals.Count;
                         visuals.Add(visRec);
                         var updatedCell = entry.Cells[0] with { VisualId = visId, LoudnessDb = gainDb };
-                        entries.Add(entry with { Name = $"GT2: {entry.Name}", Category = cat, Tags = ["gt2", "ins"], Cells = [updatedCell] });
+                        string uniqueName = MakeUniqueDisplayName($"GT2: {entry.Name}", seenDisplayNames);
+                        entries.Add(entry with { Name = uniqueName, Category = cat, Tags = ["gt2", "ins"], Cells = [updatedCell] });
                         gt2Added++;
                     }
                 }
@@ -377,10 +420,11 @@ public static class HvscExtractCommand
                     tier = tier with { LoudnessDb = gainDb };
                     string insName = CleanName(!string.IsNullOrWhiteSpace(ins.Name) ? ins.Name : $"Inst{ins.Id:D2}");
                     string entryId = MakeUniqueId($"gt2:{Slug(songBase)}_{Slug(insName)}", seenIds);
+                    string uniqueName = MakeUniqueDisplayName($"GT2 {songBase}: {insName}", seenDisplayNames);
                     entries.Add(new SidFontEntry
                     {
                         Id = entryId,
-                        Name = $"GT2 {songBase}: {insName}",
+                        Name = uniqueName,
                         Category = cat,
                         Tags = ["gt2", "sng", Slug(songBase)],
                         PreviewPattern = cat == "Bass" ? "bass_octave" : "lead_phrase",
@@ -405,6 +449,7 @@ public static class HvscExtractCommand
         string Register,
         int ProbePitch,
         bool IsArp,
+        int CreativityScore,
         string Signature);
 
     private static IEnumerable<ExtractedCandidate> ExtractVoiceCandidates(List<byte[]> frames, int voice, bool isNtsc)
@@ -504,10 +549,31 @@ public static class HvscExtractCommand
                 g.PtAttDelta = (sbyte)Math.Clamp(dp / 16, -32, 32);
             }
 
-            // Extract filter state if voice is routed to filter
+            bool hasVib = false;
+            if (seq.Count >= 4 && seq.All(s => Math.Abs(s.RelSt) <= 1))
+            {
+                int minF = frames[f][vOff] | (frames[f][vOff + 1] << 8);
+                int maxF = minF;
+                for (int k = 1; k < Math.Min(6, seq.Count); k++)
+                {
+                    int fk = frames[f + k][vOff] | (frames[f + k][vOff + 1] << 8);
+                    if (fk < minF) minF = fk;
+                    if (fk > maxF) maxF = fk;
+                }
+                if (maxF - minF >= 8 && maxF - minF <= Math.Max(40, freq0 / 6))
+                {
+                    hasVib = true;
+                    g.HasVib = 1;
+                    g.VibDelay = 4;
+                    g.VibCmp = 3;
+                    g.VibShift = 3;
+                }
+            }
+
             var filt = new NativeFilterSpec();
             byte resFilt = frames[f][0x17];
             byte modeVol = frames[f][0x18];
+            bool hasFilterSweep = false;
             if ((resFilt & (1 << voice)) != 0 && (modeVol & 0x70) != 0)
             {
                 filt.FiltEnabled = 1;
@@ -515,25 +581,71 @@ public static class HvscExtractCommand
                 filt.FiltCutoff = frames[f][0x16];
                 filt.FiltRes = (byte)((resFilt >> 4) & 0x0F);
                 filt.FiltVoiceMask = 1;
+
+                int cEnd = frames[Math.Min(frames.Count - 1, f + 5)][0x16];
+                int dc = cEnd - filt.FiltCutoff;
+                if (Math.Abs(dc) >= 8)
+                {
+                    hasFilterSweep = true;
+                    filt.FiltEnvTicks = 6;
+                    filt.FiltEnvStep = (sbyte)Math.Clamp(dc / 6, -32, 32);
+                }
             }
 
-            // Classify instrument role & category
             bool isNoiseHeavy = (ctrl0 & 0x80) != 0 && seq.Take(3).All(s => (s.Ctrl & 0x80) != 0);
             int distinctPositiveSt = seq.Select(s => s.RelSt).Where(st => st > 0 && st <= 24).Distinct().Count();
             bool isArp = distinctPositiveSt >= 2;
             int attNibble = (ad >> 4) & 0x0F;
+            int decNibble = ad & 0x0F;
+            int susNibble = (sr >> 4) & 0x0F;
+            int relNibble = sr & 0x0F;
+
+            int waveMask = 0;
+            bool hasSync = false;
+            bool hasRing = false;
+            int activeWaveRows = 0;
+            for (int r = 0; r < row; r++)
+            {
+                byte w = wtWave[r];
+                if (w >= 0x10 && w < 0xF0)
+                {
+                    waveMask |= (w >> 4) & 0x0F;
+                    if ((w & 0x02) != 0) hasSync = true;
+                    if ((w & 0x04) != 0) hasRing = true;
+                    activeWaveRows++;
+                }
+            }
+            bool multiWave = System.Numerics.BitOperations.PopCount((uint)waveMask) >= 2;
+            bool hasPwmSweep = g.PtAttDelta != 0;
+            int pitchDrop = seq.Count >= 2 ? seq[0].RelSt - seq.Min(s => s.RelSt) : 0;
 
             string cat;
             string roleTag;
-            string roleLabel;
+            string baseRole;
             string reg;
             int probePitch;
 
-            if (isNoiseHeavy || (seq.Count <= 4 && seq.Any(s => s.RelSt < -5)))
+            if (isNoiseHeavy || (seq.Count <= 4 && pitchDrop >= 6))
             {
                 cat = "Drums";
                 roleTag = (ctrl0 & 0x80) != 0 ? "perc" : "kick";
-                roleLabel = (ctrl0 & 0x80) != 0 ? "Perc/Snare" : "Kick/Tom";
+                baseRole = (ctrl0 & 0x80) != 0 ? "Perc/Snare" : "Kick/Tom";
+                reg = "mid";
+                probePitch = 60;
+            }
+            else if (seq.Count <= 5 && pitchDrop >= 2 && !isArp)
+            {
+                cat = "Percussive";
+                roleTag = "tom";
+                baseRole = "Tom/Hit";
+                reg = "mid";
+                probePitch = 60;
+            }
+            else if ((hasSync || hasRing || (hasFilterSweep && pitchDrop >= 4)) && !isArp && midi0 > 48.0)
+            {
+                cat = "Synth Effects";
+                roleTag = hasSync ? "sync" : (hasRing ? "ring" : "fx");
+                baseRole = hasSync ? "Sync FX" : (hasRing ? "Ring FX" : "Sweep FX");
                 reg = "mid";
                 probePitch = 60;
             }
@@ -541,23 +653,39 @@ public static class HvscExtractCommand
             {
                 cat = "Bass";
                 roleTag = "bass";
-                roleLabel = "Bass";
+                baseRole = "Bass";
                 reg = "low";
                 probePitch = 45;
             }
-            else if (isArp)
+            else if (attNibble == 0 && decNibble <= 5 && susNibble <= 5 && relNibble <= 5 && !isArp && midi0 > 52.0)
             {
-                cat = "Synth Lead";
-                roleTag = "arp";
-                roleLabel = "Arp";
-                reg = "mid";
-                probePitch = 60;
+                cat = "Chromatic Perc";
+                roleTag = "pluck";
+                baseRole = "Pluck/Bell";
+                reg = midi0 >= 72.0 ? "high" : "mid";
+                probePitch = midi0 >= 72.0 ? 72 : 60;
             }
             else if (attNibble >= 5)
             {
                 cat = "Synth Pad";
                 roleTag = "pad";
-                roleLabel = "Pad";
+                baseRole = "Pad";
+                reg = "mid";
+                probePitch = 60;
+            }
+            else if (!isArp && susNibble >= 10 && !hasPwmSweep && !hasFilterSweep && multiWave)
+            {
+                cat = "Organ";
+                roleTag = "organ";
+                baseRole = "Organ";
+                reg = "mid";
+                probePitch = 60;
+            }
+            else if (isArp)
+            {
+                cat = "Synth Lead";
+                roleTag = "arp";
+                baseRole = "Arp";
                 reg = "mid";
                 probePitch = 60;
             }
@@ -565,16 +693,40 @@ public static class HvscExtractCommand
             {
                 cat = "Synth Lead";
                 roleTag = "lead";
-                roleLabel = "Lead";
+                baseRole = "Lead";
                 reg = midi0 >= 72.0 ? "high" : "mid";
                 probePitch = midi0 >= 72.0 ? 72 : 60;
             }
 
-            string waveSig = string.Join(",", wtWave.Take(Math.Min(5, row)).Select(b => b.ToString("X2")));
-            string noteSig = string.Join(",", wtNote.Take(Math.Min(5, row)).Select(b => b.ToString("X2")));
-            string sig = $"{cat}|{ad:X2}|{sr:X2}|{waveSig}|{noteSig}|{g.PtInit >> 6}|{filt.FiltEnabled}|{filt.FiltMode}|{filt.FiltCutoff >> 4}";
+            var traits = new List<string>(4);
+            if (hasPwmSweep) traits.Add("PWM");
+            if (hasFilterSweep) traits.Add("Sweep");
+            else if (filt.FiltEnabled != 0) traits.Add("Flt");
+            if (hasSync) traits.Add("Sync");
+            if (hasRing) traits.Add("Ring");
+            if (hasVib) traits.Add("Vib");
+            if (multiWave) traits.Add("Morph");
 
-            yield return new ExtractedCandidate(g, filt, cat, roleTag, roleLabel, reg, probePitch, isArp, sig);
+            string roleLabel = traits.Count > 0
+                ? $"{baseRole} · {string.Join("+", traits.Take(2))}"
+                : baseRole;
+
+            int score = 0;
+            if (hasFilterSweep) score += 4;
+            else if (filt.FiltEnabled != 0) score += 2;
+            if (hasPwmSweep) score += 4;
+            if (hasSync) score += 4;
+            if (hasRing) score += 4;
+            if (isArp) score += 3;
+            if (multiWave) score += 3;
+            if (hasVib) score += 2;
+            if (activeWaveRows >= 3) score += 2;
+            if (row <= 2 && !hasPwmSweep && filt.FiltEnabled == 0 && !hasVib && !hasSync && !hasRing)
+                score -= 5;
+
+            string sig = $"{cat}|{ad >> 5}|{sr >> 6}|{waveMask:X}|{(hasSync ? 1 : 0)}{(hasRing ? 1 : 0)}{(hasPwmSweep ? 1 : 0)}{(hasVib ? 1 : 0)}|{filt.FiltEnabled}|{filt.FiltMode >> 4}|{filt.FiltCutoff >> 5}|{(isArp ? 1 : 0)}";
+
+            yield return new ExtractedCandidate(g, filt, cat, roleTag, roleLabel, reg, probePitch, isArp, score, sig);
         }
     }
 
@@ -640,5 +792,15 @@ public static class HvscExtractCommand
         while (!seen.Add($"{baseId}_{i}"))
             i++;
         return $"{baseId}_{i}";
+    }
+
+    private static string MakeUniqueDisplayName(string baseName, HashSet<string> seen)
+    {
+        if (seen.Add(baseName))
+            return baseName;
+        int i = 2;
+        while (!seen.Add($"{baseName} #{i}"))
+            i++;
+        return $"{baseName} #{i}";
     }
 }
