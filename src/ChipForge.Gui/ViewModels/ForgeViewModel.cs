@@ -409,17 +409,24 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void RefreshTargetPackOptions()
     {
-        TargetPackOptions.Clear();
+        var desired = new List<ForgeTargetPackOption>();
         foreach (var p in _sidFont.LoadedPacks)
         {
             if (string.IsNullOrWhiteSpace(p.Path)) continue;
-            TargetPackOptions.Add(new ForgeTargetPackOption(p.Path, $"{p.OrderBadge} {p.Name} ({p.Chip} · {p.Multispeed}×)"));
+            desired.Add(new ForgeTargetPackOption(p.Path, $"{p.OrderBadge} {p.Name} ({p.Chip} · {p.Multispeed}×)"));
         }
 
         if (!string.IsNullOrWhiteSpace(OutputPath)
-            && !TargetPackOptions.Any(o => string.Equals(o.Path, OutputPath, StringComparison.OrdinalIgnoreCase)))
+            && !desired.Any(o => string.Equals(o.Path, OutputPath, StringComparison.OrdinalIgnoreCase)))
         {
-            TargetPackOptions.Add(new ForgeTargetPackOption(OutputPath, Path.GetFileName(OutputPath)));
+            desired.Add(new ForgeTargetPackOption(OutputPath, Path.GetFileName(OutputPath)));
+        }
+
+        if (!TargetPackOptions.SequenceEqual(desired))
+        {
+            TargetPackOptions.Clear();
+            foreach (var item in desired)
+                TargetPackOptions.Add(item);
         }
         OnPropertyChanged(nameof(SelectedTargetPackOption));
     }
