@@ -1208,6 +1208,11 @@ pub fn compute_drum_patch_loss(
         / 3.0;
 
     let d_am_chatter = (cand_feat.am_chatter - ref_feat.am_chatter - 0.03).max(0.0);
+    let d_am_missing = if ref_feat.am_chatter > 0.12 {
+        (ref_feat.am_chatter * 0.70 - cand_feat.am_chatter).max(0.0)
+    } else {
+        0.0
+    };
     let d_hf_chatter = (cand_feat.hf_band_chatter - ref_feat.hf_band_chatter - 0.05).max(0.0);
 
     // 8-point time-resolved centroid & tonal f0 trajectory + slope/delta matching
@@ -1423,6 +1428,7 @@ pub fn compute_drum_patch_loss(
         + 1.00 * d_crest_b
         + 1.80 * d_bands
         + 2.50 * d_am_chatter
+        + 1.80 * d_am_missing
         + 2.50 * d_hf_chatter
         + 0.65 * d_cent_traj
         + 0.85 * d_cent_slope
@@ -2675,6 +2681,40 @@ fn analyze_drum_reference_seeds(
                 ..FilterSpec::default()
             });
         }
+        // 1V Dual-Band Transient: Frame 0-1 low body thump (LP+BP) -> Frame 2+ Notch/HP jingle shimmer
+        filters.push(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xB0,
+            filt_cutoff: 0x2C,
+            filt_res: 5,
+            filt_voice_mask: 0x07,
+            filt_stage2_delay: 2,
+            filt_stage2_mode: 0xD0,
+            filt_stage2_cutoff: 0x70,
+            ..FilterSpec::default()
+        });
+        filters.push(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x28,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            filt_stage2_delay: 2,
+            filt_stage2_mode: 0xC0,
+            filt_stage2_cutoff: 0xA8,
+            ..FilterSpec::default()
+        });
+        seeds.push(make_drum_genome(
+            &[(0x81, 0xA0), (0x81, 0xDC), (0x41, 0xB8), (0x81, 0xD8)],
+            0x0200,
+            2,
+            (a_nib << 4) | d_nib,
+            r_nib,
+            gt_hr,
+            1.498,
+            eff_pitch,
+            ms,
+        ));
     }
 
     (seeds, filters)
@@ -5130,6 +5170,8 @@ pub fn optimize_drum_cross_sid_2v(
 
     let noise_filters = vec![
         FilterSpec::default(),
+        FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x1E, filt_res: 4, filt_voice_mask: 0x07, ..Default::default() },
+        FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x2E, filt_res: 5, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: 0x30, filt_res: 2, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: 0x68, filt_res: 4, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: 0xB8, filt_res: 10, filt_voice_mask: 0x07, ..Default::default() },
@@ -5148,6 +5190,7 @@ pub fn optimize_drum_cross_sid_2v(
     ];
     let tonal_filters = vec![
         FilterSpec::default(),
+        FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x1C, filt_res: 4, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x40, filt_res: 3, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x78, filt_res: 5, filt_voice_mask: 0x07, ..Default::default() },
         FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x30, filt_res: 5, filt_voice_mask: 0x07, filt_env_start: 0x98, filt_env_ticks: 8, filt_env_step: -12, ..Default::default() },
