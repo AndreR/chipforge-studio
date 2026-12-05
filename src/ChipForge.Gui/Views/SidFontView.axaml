@@ -41,6 +41,12 @@
       <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
+    <Style Selector="Button.sfSpeedPill.playing">
+      <Setter Property="Background" Value="#2A39E58C" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OkBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource OkBrush}" />
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
   </UserControl.Styles>
   <UserControl.Resources>
     <DataTemplate x:Key="TierCardTemplate" x:DataType="vm:SidFontTierCardItem">
@@ -641,7 +647,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:SidFontSpeedOption">
-                            <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}"
+                            <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}" Classes.playing="{Binding IsPlaying}"
                                     Content="{Binding Label}" Tag="{Binding Multispeed}"
                                     ToolTip.Tip="{Binding Tooltip}" Click="OnSelectSpeedVariantClick" />
                           </DataTemplate>
@@ -895,7 +901,7 @@
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:SidFontSpeedOption">
-                          <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}"
+                          <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}" Classes.playing="{Binding IsPlaying}"
                                   Content="{Binding Label}" Tag="{Binding Multispeed}"
                                   ToolTip.Tip="{Binding Tooltip}" Click="OnSelectSpeedVariantClick" />
                         </DataTemplate>
