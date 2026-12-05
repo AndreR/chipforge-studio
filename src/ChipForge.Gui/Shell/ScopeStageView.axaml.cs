@@ -169,14 +169,17 @@ public partial class ScopeStageView : UserControl
             ? 150.0 + Math.Pow(norm, 1.60) * 10350.0
             : 30.0 + Math.Pow(norm, 1.35) * 11970.0;
         string hzStr = hz >= 1000.0 ? $"~{hz / 1000.0:F1}kHz" : $"~{hz:F0}Hz";
-        string modeFull = filt.Mode switch
+        string MapToken(string tok) => tok switch
         {
             "LP" => localize ? Loc.Instance["VfdFilterLp"] : "LOWPASS",
             "BP" => localize ? Loc.Instance["VfdFilterBp"] : "BANDPASS",
             "HP" => localize ? Loc.Instance["VfdFilterHp"] : "HIGHPASS",
             "OFF" => localize ? Loc.Instance["VfdFilterOff"] : "OFF",
-            _ => filt.Mode,
+            _ => tok,
         };
+        string modeFull = filt.Mode.Contains('+')
+            ? string.Join('+', Array.ConvertAll(filt.Mode.Split('+'), MapToken))
+            : MapToken(filt.Mode);
         return $"{modeFull} {hzStr}";
     }
 
