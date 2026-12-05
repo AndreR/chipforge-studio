@@ -1060,7 +1060,9 @@ pub fn mutate_genome_ex(
             }
             if max_wt_cap >= 3 {
                 ops.push(13); // Portamento 0xF1/0xF2 pitch-scoop / percussive drop
-                ops.push(14); // Mid-WT Gate-Off / Re-Gating (Bit 0 = 0)
+                ops.push(14); // Mid-WT Gate-Off / Re-Gating (Bit 0 = 0 or 0x00)
+                ops.push(15); // Attack/Mid-WT Test-Bit Reset (0x08)
+                ops.push(16); // Free wt_note step / wide jump (+1..+36, 0x80)
             }
             ops[rng.random_range(0..ops.len())]
         };
@@ -1180,6 +1182,9 @@ pub fn mutate_genome_ex(
             } else if (0x10..0xF0).contains(&rw) {
                 let new_w = if idx == 0 && allow_rosin && rng.random_bool(0.20) {
                     0x81
+                } else if rng.random_bool(0.20) {
+                    const SYNC_RM_POOL: [u8; 10] = [0x13, 0x15, 0x17, 0x43, 0x45, 0x47, 0x53, 0x55, 0x83, 0x23];
+                    SYNC_RM_POOL[rng.random_range(0..SYNC_RM_POOL.len())]
                 } else {
                     sust_w
                 };
@@ -1372,15 +1377,49 @@ pub fn mutate_genome_ex(
                 wt = vec![(base_w, 0x00), (cmd, spd), (0xF1, 0x00)];
             }
         } else if sub_op == 14 && max_wt_cap >= 3 {
-            // Mid-WT Gate-Off (Bit 0 = 0) or Re-Gating (1 -> 0 -> 1)
+            // Mid-WT Gate-Off (Bit 0 = 0 or silent 0x00) or Re-Gating (1 -> 0 -> 1)
             let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
-            let gate_off_w = base_w & 0xFE;
+            let gate_off_w = if rng.random_bool(0.30) { 0x00 } else { base_w & 0xFE };
             let d_row = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             if can_long_fx && max_wt_cap >= 5 && rng.random_bool(0.45) {
                 wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00), (d_row, 0x80), (base_w, 0x00)];
                 new_wt_loop = 0;
             } else {
                 wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00)];
+            }
+        } else if sub_op == 15 && !wt.is_empty() {
+            // Toggle Test-Bit (0x08) phase-reset on row 0 or an active waveform row
+            let idx = if rng.random_bool(0.70) { 0 } else { rng.random_range(0..wt.len()) };
+            if (0x10..0xF0).contains(&wt[idx].0) {
+                wt[idx].0 ^= 0x08;
+            }
+            if preserve_loop_flag {
+                new_wt_loop = g.wt_loop;
+            }
+        } else if sub_op == 16 && !wt.is_empty() {
+            // Free wt_note progression/jump mutation (ascending +1..+12, wide +13..+36, or 0x80 hold)
+            let wave_indices: Vec<usize> = (0..wt.len()).filter(|&i| (0x10..0xF0).contains(&wt[i].0)).collect();
+            if !wave_indices.is_empty() {
+                if wave_indices.len() >= 2 && rng.random_bool(0.45) {
+                    // Build a monotonic ascending/descending relative progression without forcing a loop
+                    let step = rng.random_range(1u8..=4u8);
+                    let mut cur = 0u8;
+                    for &wi in &wave_indices {
+                        wt[wi].1 = cur.min(36);
+                        cur = cur.saturating_add(step);
+                    }
+                } else {
+                    let wi = wave_indices[rng.random_range(0..wave_indices.len())];
+                    const WIDE_OFFS: [u8; 10] = [0, 1, 2, 3, 4, 7, 12, 19, 24, 36];
+                    wt[wi].1 = if rng.random_bool(0.20) {
+                        0x80
+                    } else {
+                        WIDE_OFFS[rng.random_range(0..WIDE_OFFS.len())]
+                    };
+                }
+            }
+            if preserve_loop_flag {
+                new_wt_loop = g.wt_loop;
             }
         } else if wave_rows.len() >= 2 {
             for r_i in (0..wt.len()).rev() {
@@ -1410,7 +1449,7 @@ pub fn mutate_genome_ex(
         } else {
             rng.random_range(-80..=80)
         };
-        g.pt_init = ((g.pt_init as i32) + pw_delta).clamp(0x0080, 0x08C0) as u16;
+        g.pt_init = ((g.pt_init as i32) + pw_delta).clamp(0x0040, 0x0FC0) as u16;
         if rng.random::<f64>() < 0.65 {
             let raw_astep = rng.random_range(-3..=4);
             let astep = if raw_astep != 0 {
@@ -1421,8 +1460,8 @@ pub fn mutate_genome_ex(
             let max_att_t = ((16.0 * ms_scale).round() as i32).max(4).min(127);
             g.pt_att_ticks = ((g.pt_att_ticks as i32) + astep).clamp(0, max_att_t) as u8;
             if g.pt_att_ticks > 0 {
-                let att_step_lim = ((8.0 / ms_scale).round() as i32).max(1);
-                let att_d_cap = ((28.0 / ms_scale).round() as i32).clamp(4, 28);
+                let att_step_lim = ((12.0 / ms_scale).round() as i32).max(1);
+                let att_d_cap = ((64.0 / ms_scale).round() as i32).clamp(8, 64);
                 let cur_d = if g.pt_att_delta != 0 {
                     g.pt_att_delta as i32
                 } else {
@@ -3526,7 +3565,7 @@ fn coordinate_descent_polish(
                 .iter()
                 .map(|&d| {
                     let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0180, 0x08C0) as u16;
+                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
                     sanitize_pulsetable(&mut c);
                     c
                 })
@@ -3536,7 +3575,7 @@ fn coordinate_descent_polish(
                     .iter()
                     .map(|&d| {
                         let mut c = best;
-                        c.pt_init = ((c.pt_init as i32) + d).clamp(0x0180, 0x08C0) as u16;
+                        c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
                         sanitize_pulsetable(&mut c);
                         c
                     })
@@ -3549,7 +3588,7 @@ fn coordinate_descent_polish(
                     .iter()
                     .map(|&k| {
                         let mut c = best;
-                        c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0180, 0x08C0) as u16;
+                        c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
                         sanitize_pulsetable(&mut c);
                         c
                     })
@@ -3818,7 +3857,7 @@ pub fn focused_48k_coord_polish(
                 .iter()
                 .map(|&k| {
                     let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0180, 0x08C0) as u16;
+                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
                     sanitize_pulsetable(&mut c);
                     c
                 })
@@ -5094,7 +5133,7 @@ fn polish_filtered_pair(
         if genome_uses_pulse(&best_g) {
             for &dp in &[-192i32, -96, -64, -32, -16, 16, 32, 64, 96, 192] {
                 let mut c = best_g;
-                c.pt_init = ((c.pt_init as i32) + dp).clamp(0x0180, 0x08C0) as u16;
+                c.pt_init = ((c.pt_init as i32) + dp).clamp(0x0040, 0x0FC0) as u16;
                 sanitize_pulsetable(&mut c);
                 r_rm_pw.push(c);
             }
@@ -5140,7 +5179,7 @@ fn polish_filtered_pair(
                     .iter()
                     .map(|&k| {
                         let mut c = best_g;
-                        c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0180, 0x08C0) as u16;
+                        c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
                         sanitize_pulsetable(&mut c);
                         c
                     })
@@ -5674,7 +5713,7 @@ pub fn refine_instrument_variants_ex(
                             if rng_f1.random_bool(0.25) {
                                 tf.filt_stage2_delay = 0;
                             } else {
-                                tf.filt_stage2_cutoff = ((tf.filt_stage2_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                                tf.filt_stage2_cutoff = ((tf.filt_stage2_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                             }
                         } else {
                             tf.filt_env_ticks = 0;
@@ -5698,7 +5737,7 @@ pub fn refine_instrument_variants_ex(
                         }
                     }
                     _ => {
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x0C, 0xF4) as u8;
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                     }
                 }
                 crate::shared_opt::sanitize_filter_spec(&mut tf);
@@ -5785,14 +5824,14 @@ pub fn refine_instrument_variants_ex(
         atk_specs.push(Some((0x08, body_w)));
     }
     let rm_base_pt = if res.has_filtered_1v != 0 {
-        res.filtered_1v_genome.pt_init.clamp(0x0180, 0x08C0)
+        res.filtered_1v_genome.pt_init.clamp(0x0040, 0x0FC0)
     } else {
-        dry_winner.pt_init.clamp(0x0180, 0x08C0)
+        dry_winner.pt_init.clamp(0x0040, 0x0FC0)
     };
     let mut rm_screen: Vec<SidGenome> =
-        Vec::with_capacity(rm_ratios.len() * 6 * rm_envs.len() * atk_specs.len());
+        Vec::with_capacity(rm_ratios.len() * 8 * rm_envs.len() * atk_specs.len());
     for &(ad_v, sr_v) in &rm_envs {
-        for &w in &[0x15u8, 0x13u8, 0x17u8] {
+        for &w in &[0x15u8, 0x13u8, 0x17u8, 0x43u8, 0x45u8, 0x47u8, 0x83u8, 0x23u8] {
             for &wt_n in &[0x00u8, 0x0Cu8] {
                 for &ratio in &rm_ratios {
                     for &atk in &atk_specs {
@@ -5950,7 +5989,7 @@ pub fn refine_instrument_variants_ex(
         expand_envs.push((res.filtered_1v_genome.ad, res.filtered_1v_genome.sr));
     }
     for top_rm in rm_top_bases {
-        for &w in &[0x15u8, 0x55u8, 0x13u8, 0x53u8, 0x17u8, 0x57u8] {
+        for &w in &[0x15u8, 0x55u8, 0x13u8, 0x53u8, 0x17u8, 0x57u8, 0x43u8, 0x45u8, 0x47u8, 0x83u8, 0x23u8, 0x65u8] {
             for &(ad_e, sr_e) in &expand_envs {
                 for &fs in &opt_filt {
                     let mut c = top_rm;
@@ -8011,7 +8050,7 @@ fn polish_cross_sid_layer_capped(
                 .iter()
                 .map(|&k| {
                     let mut c = best_g;
-                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0180, 0x08C0) as u16;
+                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
                     sanitize_pulsetable(&mut c);
                     c
                 })
@@ -9231,7 +9270,7 @@ fn propose_joint_layer_mutation<const K: usize>(
                 cand.filter.filt_env_ticks = ticks;
                 cand.filter.filt_env_step = step;
                 cand.filter.filt_cutoff =
-                    ((st_c as i32) + (ticks as i32) * (step as i32)).clamp(0x0C, 0xF4) as u8;
+                    ((st_c as i32) + (ticks as i32) * (step as i32)).clamp(0x04, 0xFF) as u8;
             }
         }
     } else if m_kind < 58 {
@@ -11140,7 +11179,7 @@ pub fn optimize_melodic_same_chip_ex(
                                 nxt_sf.filt_env_step = if st == 0 { -6 } else { st };
                             }
                         }
-                        _ => nxt_sf.filt_cutoff = ((nxt_sf.filt_cutoff as i32) + rng.random_range(-18..=18)).clamp(0x0C, 0xF4) as u8,
+                        _ => nxt_sf.filt_cutoff = ((nxt_sf.filt_cutoff as i32) + rng.random_range(-18..=18)).clamp(0x04, 0xFF) as u8,
                     }
                     crate::shared_opt::sanitize_filter_spec(&mut nxt_sf);
                 }

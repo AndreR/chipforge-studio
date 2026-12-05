@@ -19,7 +19,7 @@ pub fn active_filter_opt(f: &FilterSpec) -> Option<&FilterSpec> {
 /// Converts target frequency in Hz to the nearest GoatTracker-2 cutoff byte (`0x0C..=0xF4` on 8580,
 /// `0x34..=0xF4` on 6581) via binary search over `gt2_cutoff_byte_to_hz`.
 pub fn hz_to_gt2_cutoff_byte(hz: f32, is_6581: bool) -> u8 {
-    let floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+    let floor: u8 = if is_6581 { 0x34 } else { 0x04 };
     let target = hz.clamp(30.0, 16000.0) as f64;
     let mut lo = floor as i32;
     let mut hi = 0xF4i32;
@@ -53,7 +53,7 @@ pub fn hz_to_gt2_note_and_cents(hz: f32) -> (u8, f32) {
     (0x80 | (clamped_note as u8), cents)
 }
 
-/// Sanitizes an enabled `FilterSpec`: clamps resonance `0..=15`, cutoff `0x0C..=0xF4`,
+/// Sanitizes an enabled `FilterSpec`: clamps resonance `0..=15`, cutoff `0x04..=0xFF`,
 /// and enforces C⁰ ramp-endpoint continuity when `filt_env_ticks > 0`.
 #[inline]
 pub fn sanitize_filter_spec(f: &mut FilterSpec) {
@@ -61,13 +61,13 @@ pub fn sanitize_filter_spec(f: &mut FilterSpec) {
         return;
     }
     f.filt_res = f.filt_res.min(15);
-    f.filt_cutoff = f.filt_cutoff.clamp(0x0C, 0xFF);
+    f.filt_cutoff = f.filt_cutoff.clamp(0x04, 0xFF);
     if f.filt_env_ticks > 0 && f.filt_env_step != 0 {
         let ticks = (f.filt_env_ticks as i32).clamp(1, 32);
         f.filt_env_ticks = ticks as u8;
-        f.filt_env_start = f.filt_env_start.clamp(0x0C, 0xFF);
+        f.filt_env_start = f.filt_env_start.clamp(0x04, 0xFF);
         f.filt_cutoff = ((f.filt_env_start as i32) + ticks * (f.filt_env_step as i32))
-            .clamp(0x0C, 0xFF) as u8;
+            .clamp(0x04, 0xFF) as u8;
     } else {
         f.filt_env_ticks = 0;
         f.filt_env_step = 0;

@@ -52,8 +52,7 @@ public static class SearchOptionsPresets
         opts.AllowWtLoop = 1;
         opts.AllowNoiseChiffCrisp = 1;
         opts.EnableCmdSetadSetsr = 1;
-        // Portamento (0xF1/0xF2) stays disabled: renderer semantics do not match GT2 STBL/one-shot behavior.
-        opts.EnableCmdPorta = 0;
+        opts.EnableCmdPorta = 1;
         opts.EnableWaveAlternation = 1;
         opts.WildcardPct = 15;
         opts.Population = 16;
@@ -75,8 +74,7 @@ public static class SearchOptionsPresets
         opts.AllowWtLoop = 1;
         opts.AllowNoiseChiffCrisp = 1;
         opts.EnableCmdSetadSetsr = 1;
-        // Portamento (0xF1/0xF2) stays disabled: renderer semantics do not match GT2 STBL/one-shot behavior.
-        opts.EnableCmdPorta = 0;
+        opts.EnableCmdPorta = 1;
         opts.EnableWaveAlternation = 1;
         opts.WildcardPct = 20;
         opts.Population = 16;
