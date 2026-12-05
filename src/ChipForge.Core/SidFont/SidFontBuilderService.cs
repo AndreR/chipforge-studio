@@ -3666,6 +3666,26 @@ public sealed class SidFontBuilderService : IDisposable
             }
         }
 
+        // Longest-Processing-Time-first (LPT) scheduling: run heavy multi-voice/sustained cells first
+        // so they execute in parallel instead of stalling at the end of a block.
+        reevalWork.Sort((a, b) =>
+        {
+            static int Cost(ReevalWorkItem w)
+            {
+                int durW = w.Cell.Duration switch
+                {
+                    "sustained" => 4,
+                    "long" => 2,
+                    _ => 1,
+                };
+                int voicesSum = 0;
+                foreach (var t in w.Cell.Tiers)
+                    voicesSum += Math.Max(1, t.Voices);
+                return durW * voicesSum;
+            }
+            return Cost(b).CompareTo(Cost(a));
+        });
+
         SidFontEngineInfo updatedEngine = existing.Manifest.Engine is { } exEng
             ? exEng with
             {
@@ -3828,14 +3848,18 @@ public sealed class SidFontBuilderService : IDisposable
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
 
-                            foreach (var tier in item.Cell.Tiers)
+                            int nDrumTiers = item.Cell.Tiers.Count;
+                            for (int ti = 0; ti < nDrumTiers; ti++)
                             {
+                                var tier = item.Cell.Tiers[ti];
                                 if (tier.Layers.Count == 0)
                                 {
                                     updatedTiers.Add(tier);
                                     continue;
                                 }
 
+                                tracker.UpdateWorker(workerId, $"{label} [{ti + 1}/{nDrumTiers} {tier.Kind}]", SidFontBuildStage.DrumOptimize, oldBestLoss);
+                                EmitProgress(tracker.GetSnapshot());
                                 float evalLoss = EvalDrumTierLossEx(
                                     wav, in sample, tier, sampleRate, is6581, multispeed, enableAaDecimation: 1);
                                 float finalLoss = float.IsFinite(evalLoss) && evalLoss >= 0f ? evalLoss : tier.Loss;
@@ -3877,14 +3901,18 @@ public sealed class SidFontBuilderService : IDisposable
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(refs[centerIdx], (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, oldBestLoss);
 
-                            foreach (var tier in item.Cell.Tiers)
+                            int nMelTiers = item.Cell.Tiers.Count;
+                            for (int ti = 0; ti < nMelTiers; ti++)
                             {
+                                var tier = item.Cell.Tiers[ti];
                                 if (tier.Layers.Count == 0)
                                 {
                                     updatedTiers.Add(tier);
                                     continue;
                                 }
 
+                                tracker.UpdateWorker(workerId, $"{label} [{ti + 1}/{nMelTiers} {tier.Kind}]", SidFontBuildStage.FilterGrid, oldBestLoss);
+                                EmitProgress(tracker.GetSnapshot());
                                 int voicesMode = ResolveTierVoicesMode(tier.Kind);
                                 float evalLoss = EvalMelodicTierLossEx(
                                     refs, samples, tier, sampleRate, is6581, multispeed, voicesMode,
