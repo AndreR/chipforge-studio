@@ -183,8 +183,12 @@ public sealed class SidFontBuilderService : IDisposable
         return Task.Run(() => RunCore(options, ct), ct);
     }
 
+    private static readonly ConcurrentDictionary<int, SidFontWorkerSubProgress> s_managedSubProgress = new();
+
     public static SidFontWorkerSubProgress? ReadWorkerSubProgress(int workerId)
     {
+        if (s_managedSubProgress.TryGetValue(workerId, out var managed))
+            return managed;
         ulong packed = NativeDsp.chipforge_get_worker_subprogress(workerId);
         return DecodeWorkerSubProgress(packed);
     }
@@ -3858,7 +3862,13 @@ public sealed class SidFontBuilderService : IDisposable
                                     continue;
                                 }
 
-                                tracker.UpdateWorker(workerId, $"{label} [{ti + 1}/{nDrumTiers} {tier.Kind}]", SidFontBuildStage.DrumOptimize, oldBestLoss);
+                                s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
+                                    tier.Kind,
+                                    (byte)Math.Clamp((ti + 1) * 100 / Math.Max(1, nDrumTiers), 0, 100),
+                                    ti + 1,
+                                    nDrumTiers,
+                                    oldBestLoss);
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
                                 EmitProgress(tracker.GetSnapshot());
                                 float evalLoss = EvalDrumTierLossEx(
                                     wav, in sample, tier, sampleRate, is6581, multispeed, enableAaDecimation: 1);
@@ -3911,7 +3921,13 @@ public sealed class SidFontBuilderService : IDisposable
                                     continue;
                                 }
 
-                                tracker.UpdateWorker(workerId, $"{label} [{ti + 1}/{nMelTiers} {tier.Kind}]", SidFontBuildStage.FilterGrid, oldBestLoss);
+                                s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
+                                    tier.Kind,
+                                    (byte)Math.Clamp((ti + 1) * 100 / Math.Max(1, nMelTiers), 0, 100),
+                                    ti + 1,
+                                    nMelTiers,
+                                    oldBestLoss);
+                                tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, oldBestLoss);
                                 EmitProgress(tracker.GetSnapshot());
                                 int voicesMode = ResolveTierVoicesMode(tier.Kind);
                                 float evalLoss = EvalMelodicTierLossEx(
@@ -3933,6 +3949,7 @@ public sealed class SidFontBuilderService : IDisposable
                             }
                         }
 
+                        s_managedSubProgress.TryRemove(workerId, out _);
                         List<SidFontTier> prunedTiers = SidFontArchive.ParetoPruneTiers(updatedTiers);
                         SidFontTier bestTier = prunedTiers.OrderBy(t => t.Loss).First();
                         float newBestLoss = bestTier.Loss;
