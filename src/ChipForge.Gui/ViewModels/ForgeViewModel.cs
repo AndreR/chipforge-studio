@@ -1028,6 +1028,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         IsRunning = true;
         ShowRunSummary = false;
+        TotalCount = 0;
+        CompletedCount = 0;
         ProgressPercent = 0;
         SummaryText = Loc.Instance["ForgeSyncRunning"];
         LastLogLine = Path.GetFileName(basePath);
@@ -1076,6 +1078,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     onProgress: (done, total, entryName) => Dispatcher.UIThread.Post(() =>
                     {
                         if (_disposed) return;
+                        TotalCount = total;
+                        CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
@@ -1141,6 +1145,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         IsRunning = true;
         ShowRunSummary = false;
+        TotalCount = 0;
+        CompletedCount = 0;
         ProgressPercent = 0;
         SummaryText = Loc.Instance["ForgeBackportRunning"];
         LastLogLine = Path.GetFileName(sourcePath);
@@ -1187,6 +1193,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     onProgress: (done, total, entryName) => Dispatcher.UIThread.Post(() =>
                     {
                         if (_disposed) return;
+                        TotalCount = total;
+                        CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
