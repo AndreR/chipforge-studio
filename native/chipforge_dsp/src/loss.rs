@@ -444,6 +444,7 @@ pub struct AudioFeatures {
     pub max_interior_dc_thump: f32,
     pub max_interior_erb_notch: f32,
     pub chroma_vec: [f32; 12],
+    pub sust_fine_spec: [f32; 48],
     pub tonal_pitch_st: f32,
     pub tonal_strength: f32,
     pub early_pitch_dev_st: f32,
@@ -1799,6 +1800,7 @@ pub fn compute_audio_features(
 
     // 7. Continuous 12-Bin Pitch-Class Chroma Profile + Diagnostic Comb Pitch
     let mut chroma_vec = [0.0f32; 12];
+    let mut sust_fine_spec = [0.0f32; 48];
     let mut tonal_pitch_st = 0.0f32;
     let mut tonal_strength = 0.0f32;
     if sust_s1 > sust_s0 && masks.f0 >= 40.0 {
@@ -1842,6 +1844,23 @@ pub fn compute_audio_features(
 
             let tot_p: f32 = mean_pow.iter().sum();
             if tot_p > 1e-10 {
+                let fine_lo = 60.0f64;
+                let fine_hi = nyq_hz.max(fine_lo * 2.0);
+                let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
+                let mut fine_bins_pow = [0.0f64; 48];
+                for b in 1..n_bins {
+                    let fr = masks.freqs[b] as f64;
+                    if fr >= fine_lo && fr <= fine_hi {
+                        let bi = (((fr / fine_lo).ln() / fine_log_span) * 48.0).floor() as isize;
+                        let bi = bi.clamp(0, 47) as usize;
+                        fine_bins_pow[bi] += mean_pow[b].max(0.0) as f64;
+                    }
+                }
+                let tot_p64 = (tot_p as f64).max(1e-12);
+                for bi in 0..48 {
+                    let db = (10.0 * (fine_bins_pow[bi] / tot_p64).max(1e-6).log10()).clamp(-50.0, 0.0);
+                    sust_fine_spec[bi] = (db / 50.0 + 1.0) as f32;
+                }
                 let mut best_score = 0.0f32;
                 let mut best_st = 0.0f32;
                 let comb_band = |fc: f64| -> f32 {
@@ -2016,6 +2035,7 @@ pub fn compute_audio_features(
         max_interior_dc_thump,
         max_interior_erb_notch,
         chroma_vec,
+        sust_fine_spec,
         tonal_pitch_st,
         tonal_strength,
         early_pitch_dev_st,
@@ -2397,6 +2417,7 @@ pub fn compute_patch_loss(
         let mut early_h_sum = 0.0f64;
         let mut sust_h_sum = 0.0f64;
         let mut rel_h_sum = 0.0f64;
+        let mut sust_h_invented_max = 0.0f64;
         for i in 0..16 {
             let de = (ref_f.early_harm[i] - cand_f.early_harm[i]) as f64;
             early_h_sum += de * de;
@@ -2404,8 +2425,24 @@ pub fn compute_patch_loss(
             let dsl = (ref_f.sust_harm_late[i] - cand_f.sust_harm_late[i]) as f64;
             let dsf = (ref_f.sust_harm_flicker[i] - cand_f.sust_harm_flicker[i]) as f64;
             sust_h_sum += 0.45 * dse * dse + 0.55 * dsl * dsl + dsf * dsf;
+            if i >= 1 {
+                let ex_h = (0.45 * (cand_f.sust_harm_early[i] - ref_f.sust_harm_early[i]) as f64
+                    + 0.55 * (cand_f.sust_harm_late[i] - ref_f.sust_harm_late[i]) as f64
+                    - 0.08)
+                    .max(0.0);
+                if ex_h > sust_h_invented_max {
+                    sust_h_invented_max = ex_h;
+                }
+            }
             let dr = (ref_f.rel_harm[i] - cand_f.rel_harm[i]) as f64;
             rel_h_sum += dr * dr;
+        }
+        let mut sust_fine_excess_max = 0.0f64;
+        for b in 0..48 {
+            let ex_f = ((cand_f.sust_fine_spec[b] - ref_f.sust_fine_spec[b]) as f64 - 0.10).max(0.0);
+            if ex_f > sust_fine_excess_max {
+                sust_fine_excess_max = ex_f;
+            }
         }
         let early_h_loss = early_h_sum / 16.0;
         let sust_h_loss = sust_h_sum / 16.0;
@@ -2665,6 +2702,8 @@ pub fn compute_patch_loss(
             + chroma_loss
             + 0.05 * early_h_loss
             + 0.15 * sust_h_loss
+            + 0.45 * sust_h_invented_max * sust_h_invented_max
+            + 0.75 * sust_fine_excess_max * sust_fine_excess_max
             + 0.12 * low_h14_loss
             + 0.03 * rel_h_loss
             + 0.22 * sust_erb_loss

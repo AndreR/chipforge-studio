@@ -259,6 +259,7 @@ impl GpuAudioFeatures {
             max_interior_dc_thump: self.max_interior_dc_thump,
             max_interior_erb_notch: self.max_interior_erb_notch,
             chroma_vec: self.chroma_vec,
+            sust_fine_spec: [0.0f32; 48],
             tonal_pitch_st: self.tonal_pitch_st,
             tonal_strength: self.tonal_strength,
             early_pitch_dev_st: self.early_pitch_dev_st,
