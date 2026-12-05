@@ -583,6 +583,10 @@ public sealed record SidFontGenomeData
     public float RingModRatio { get; init; } = 1.498f;
     public float MaxGateSec { get; init; } = -1.0f;
     public int DurRows { get; init; } = -1;
+    public sbyte? PtLoop { get; init; }
+    public List<SidFontWtRow>? PtRows { get; init; }
+    public float? ModRatioEnd { get; init; }
+    public byte? ModSweepTicks { get; init; }
 
     public static unsafe SidFontGenomeData FromNative(in NativeSidGenome g)
     {
@@ -590,6 +594,15 @@ public sealed record SidFontGenomeData
         var rows = new List<SidFontWtRow>(wtCount);
         for (int i = 0; i < wtCount; i++)
             rows.Add(new SidFontWtRow(g.WtWave[i], g.WtNote[i]));
+
+        int ptCount = Math.Clamp((int)g.PtLen, 0, 16);
+        List<SidFontWtRow>? ptRows = null;
+        if (ptCount > 0)
+        {
+            ptRows = new List<SidFontWtRow>(ptCount);
+            for (int i = 0; i < ptCount; i++)
+                ptRows.Add(new SidFontWtRow(g.PtL[i], g.PtR[i]));
+        }
 
         return new SidFontGenomeData
         {
@@ -612,12 +625,17 @@ public sealed record SidFontGenomeData
             RingModRatio = g.RingModRatio,
             MaxGateSec = g.MaxGateSec,
             DurRows = g.DurRows,
+            PtLoop = ptCount > 0 ? g.PtLoop : null,
+            PtRows = ptRows,
+            ModRatioEnd = g.ModSweepTicks > 0 ? g.ModRatioEnd : null,
+            ModSweepTicks = g.ModSweepTicks > 0 ? g.ModSweepTicks : null,
         };
     }
 
     public unsafe NativeSidGenome ToNative()
     {
         int count = Math.Clamp(WtRows.Count, 0, 16);
+        int ptCount = PtRows is not null ? Math.Clamp(PtRows.Count, 0, 16) : 0;
         var g = new NativeSidGenome
         {
             Ad = Ad,
@@ -639,11 +657,20 @@ public sealed record SidFontGenomeData
             RingModRatio = RingModRatio,
             MaxGateSec = MaxGateSec,
             DurRows = DurRows,
+            PtLen = (byte)ptCount,
+            PtLoop = PtLoop ?? -1,
+            ModRatioEnd = ModRatioEnd ?? 0.0f,
+            ModSweepTicks = ModSweepTicks ?? 0,
         };
         for (int i = 0; i < count; i++)
         {
             g.WtWave[i] = WtRows[i].Wave;
             g.WtNote[i] = WtRows[i].Note;
+        }
+        for (int i = 0; i < ptCount; i++)
+        {
+            g.PtL[i] = PtRows![i].Wave;
+            g.PtR[i] = PtRows[i].Note;
         }
         return g;
     }
@@ -666,44 +693,72 @@ public sealed record SidFontFilterData
     public byte Stage2Mode { get; init; }
     public byte Stage2Cutoff { get; init; }
     public byte Stage2ResMask { get; init; }
+    public sbyte? FtLoop { get; init; }
+    public List<SidFontWtRow>? FtRows { get; init; }
 
-    public static SidFontFilterData FromNative(in NativeFilterSpec f) => new()
+    public static unsafe SidFontFilterData FromNative(in NativeFilterSpec f)
     {
-        Enabled = f.FiltEnabled,
-        Mode = f.FiltMode,
-        Cutoff = f.FiltCutoff,
-        Res = f.FiltRes,
-        VoiceMask = f.FiltVoiceMask,
-        EnvStart = f.FiltEnvStart,
-        EnvTicks = f.FiltEnvTicks,
-        EnvStep = f.FiltEnvStep,
-        EnvDelta = f.FiltEnvDelta,
-        LfoTicks = f.FiltLfoTicks,
-        LfoSpeed = f.FiltLfoSpeed,
-        Stage2Delay = f.FiltStage2Delay,
-        Stage2Mode = f.FiltStage2Mode,
-        Stage2Cutoff = f.FiltStage2Cutoff,
-        Stage2ResMask = f.FiltStage2ResMask,
-    };
+        int ftCount = Math.Clamp((int)f.FtLen, 0, 16);
+        List<SidFontWtRow>? ftRows = null;
+        if (ftCount > 0)
+        {
+            ftRows = new List<SidFontWtRow>(ftCount);
+            for (int i = 0; i < ftCount; i++)
+                ftRows.Add(new SidFontWtRow(f.FtL[i], f.FtR[i]));
+        }
 
-    public NativeFilterSpec ToNative() => new()
+        return new()
+        {
+            Enabled = f.FiltEnabled,
+            Mode = f.FiltMode,
+            Cutoff = f.FiltCutoff,
+            Res = f.FiltRes,
+            VoiceMask = f.FiltVoiceMask,
+            EnvStart = f.FiltEnvStart,
+            EnvTicks = f.FiltEnvTicks,
+            EnvStep = f.FiltEnvStep,
+            EnvDelta = f.FiltEnvDelta,
+            LfoTicks = f.FiltLfoTicks,
+            LfoSpeed = f.FiltLfoSpeed,
+            Stage2Delay = f.FiltStage2Delay,
+            Stage2Mode = f.FiltStage2Mode,
+            Stage2Cutoff = f.FiltStage2Cutoff,
+            Stage2ResMask = f.FiltStage2ResMask,
+            FtLoop = ftCount > 0 ? f.FtLoop : null,
+            FtRows = ftRows,
+        };
+    }
+
+    public unsafe NativeFilterSpec ToNative()
     {
-        FiltEnabled = Enabled,
-        FiltMode = Mode,
-        FiltCutoff = Cutoff,
-        FiltRes = Res,
-        FiltVoiceMask = VoiceMask,
-        FiltEnvStart = EnvStart,
-        FiltEnvTicks = EnvTicks,
-        FiltEnvStep = EnvStep,
-        FiltEnvDelta = EnvDelta,
-        FiltLfoTicks = LfoTicks,
-        FiltLfoSpeed = LfoSpeed,
-        FiltStage2Delay = Stage2Delay,
-        FiltStage2Mode = Stage2Mode,
-        FiltStage2Cutoff = Stage2Cutoff,
-        FiltStage2ResMask = Stage2ResMask,
-    };
+        int ftCount = FtRows is not null ? Math.Clamp(FtRows.Count, 0, 16) : 0;
+        var f = new NativeFilterSpec
+        {
+            FiltEnabled = Enabled,
+            FiltMode = Mode,
+            FiltCutoff = Cutoff,
+            FiltRes = Res,
+            FiltVoiceMask = VoiceMask,
+            FiltEnvStart = EnvStart,
+            FiltEnvTicks = EnvTicks,
+            FiltEnvStep = EnvStep,
+            FiltEnvDelta = EnvDelta,
+            FiltLfoTicks = LfoTicks,
+            FiltLfoSpeed = LfoSpeed,
+            FiltStage2Delay = Stage2Delay,
+            FiltStage2Mode = Stage2Mode,
+            FiltStage2Cutoff = Stage2Cutoff,
+            FiltStage2ResMask = Stage2ResMask,
+            FtLen = (byte)ftCount,
+            FtLoop = FtLoop ?? -1,
+        };
+        for (int i = 0; i < ftCount; i++)
+        {
+            f.FtL[i] = FtRows![i].Wave;
+            f.FtR[i] = FtRows[i].Note;
+        }
+        return f;
+    }
 }
 
 public sealed record SidFontLayer

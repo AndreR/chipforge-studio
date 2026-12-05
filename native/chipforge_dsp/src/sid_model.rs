@@ -115,6 +115,14 @@ pub struct SidGenome {
     pub ring_mod_ratio: f32,
     pub max_gate_sec: f32,
     pub dur_rows: i32,
+    pub pt_len: u8,
+    pub pt_loop: i8,
+    pub _pad2: u16,
+    pub pt_l: [u8; 16],
+    pub pt_r: [u8; 16],
+    pub mod_ratio_end: f32,
+    pub mod_sweep_ticks: u8,
+    pub _pad3: [u8; 3],
 }
 
 impl Default for SidGenome {
@@ -146,6 +154,14 @@ impl Default for SidGenome {
             ring_mod_ratio: 1.498,
             max_gate_sec: -1.0,
             dur_rows: -1,
+            pt_len: 0,
+            pt_loop: -1,
+            _pad2: 0,
+            pt_l: [0u8; 16],
+            pt_r: [0u8; 16],
+            mod_ratio_end: 0.0,
+            mod_sweep_ticks: 0,
+            _pad3: [0u8; 3],
         }
     }
 }
@@ -168,6 +184,10 @@ pub struct FilterSpec {
     pub filt_stage2_mode: u8,
     pub filt_stage2_cutoff: u8,
     pub filt_stage2_res_mask: u8,
+    pub ft_len: u8,
+    pub ft_loop: i8,
+    pub ft_l: [u8; 16],
+    pub ft_r: [u8; 16],
 }
 
 impl Default for FilterSpec {
@@ -188,6 +208,10 @@ impl Default for FilterSpec {
             filt_stage2_mode: 0,
             filt_stage2_cutoff: 0,
             filt_stage2_res_mask: 0,
+            ft_len: 0,
+            ft_loop: -1,
+            ft_l: [0u8; 16],
+            ft_r: [0u8; 16],
         }
     }
 }
@@ -441,6 +465,19 @@ impl FastGt2SidRenderer {
     }
 
     pub fn build_temp_ptbl_static(genome: &SidGenome) -> (Vec<u8>, Vec<u8>) {
+        if genome.pt_len > 0 {
+            let len = (genome.pt_len as usize).min(16);
+            let mut pt_l = genome.pt_l[..len].to_vec();
+            let mut pt_r = genome.pt_r[..len].to_vec();
+            let loop_target = if genome.pt_loop >= 0 && (genome.pt_loop as usize) < len {
+                (genome.pt_loop as u8) + 1
+            } else {
+                0
+            };
+            pt_l.push(0xFF);
+            pt_r.push(loop_target);
+            return (pt_l, pt_r);
+        }
         let mut pt_l = Vec::with_capacity(8);
         let mut pt_r = Vec::with_capacity(8);
         let pw_init = genome.pt_init & 0x0FFF;
@@ -476,6 +513,19 @@ impl FastGt2SidRenderer {
         if fs.filt_enabled == 0 {
             return (Vec::new(), Vec::new());
         }
+        if fs.ft_len > 0 {
+            let len = (fs.ft_len as usize).min(16);
+            let mut ft_l = fs.ft_l[..len].to_vec();
+            let mut ft_r = fs.ft_r[..len].to_vec();
+            let loop_target = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
+                (fs.ft_loop as u8) + 1
+            } else {
+                0
+            };
+            ft_l.push(0xFF);
+            ft_r.push(loop_target);
+            return (ft_l, ft_r);
+        }
         let mut ft_l = Vec::with_capacity(8);
         let mut ft_r = Vec::with_capacity(8);
         let mut f_mode = fs.filt_mode & 0xF0;
@@ -489,7 +539,7 @@ impl FastGt2SidRenderer {
         if f_mask == 0 {
             f_mask = 0x03;
         }
-        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
         let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
 
         ft_l.push(f_mode);
@@ -513,7 +563,7 @@ impl FastGt2SidRenderer {
             );
         }
 
-        if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
+        if fs.ft_len == 0 && fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
             return (
                 vec![
                     0x80 | (f_mode & 0x70),
@@ -575,10 +625,10 @@ impl FastGt2SidRenderer {
             f_mode |= 0x80;
         }
         let f_res = fs.filt_res.min(15);
-        let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x0C };
+        let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x04 };
         let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
 
-        if fs.filt_stage2_delay > 0 {
+        if fs.ft_len == 0 && fs.filt_stage2_delay > 0 {
             let s1_bypass = (fs.filt_mode & 0x70) == 0;
             let s1_fmode = if s1_bypass { 0x00 } else { f_mode };
             let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
@@ -597,7 +647,7 @@ impl FastGt2SidRenderer {
             return (frame_cut, frame_res, frame_fmode);
         }
 
-        if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
+        if fs.ft_len == 0 && fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
             let env_start = fs.filt_env_start as i32;
             let env_step = fs.filt_env_step as i32;
             let sweep_n = (fs.filt_env_ticks as usize).clamp(1, 127).min(n_frames);
@@ -608,7 +658,8 @@ impl FastGt2SidRenderer {
             return (frame_cut, vec![f_res; n_frames], vec![f_mode; n_frames]);
         }
 
-        if (fs.filt_env_ticks == 0 || fs.filt_env_delta == 0)
+        if fs.ft_len == 0
+            && (fs.filt_env_ticks == 0 || fs.filt_env_delta == 0)
             && (fs.filt_lfo_ticks == 0 || fs.filt_lfo_speed == 0)
         {
             return (vec![f_cut; n_frames], vec![f_res; n_frames], vec![f_mode; n_frames]);
@@ -907,18 +958,54 @@ impl FastGt2SidRenderer {
         ring_mod_ratio: f64,
         aa_decimation: bool,
     ) -> (Vec<f32>, f32) {
-        let synth_sr = if aa_decimation { self.sr * 4 } else { self.sr };
-        let mut sid = SidFpSingleVoice::new(self.is_6581, synth_sr);
+        let rm_ratio_start = if ring_mod_ratio > 0.01 { ring_mod_ratio } else { 1.0 };
+        Self::synthesize_resid_fp_dry_from_frames_ex_inner(
+            self.is_6581,
+            self.sr,
+            frame_ctrl,
+            frame_freq,
+            frame_pw,
+            frame_ad,
+            frame_sr,
+            n_samples,
+            spf,
+            voices_mode,
+            rm_ratio_start,
+            0.0,
+            0,
+            aa_decimation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthesize_resid_fp_dry_from_frames_ex_inner(
+        is_6581: bool,
+        sr_hz: u32,
+        frame_ctrl: &[u8],
+        frame_freq: &[u16],
+        frame_pw: &[u16],
+        frame_ad: &[u8],
+        frame_sr: &[u8],
+        n_samples: usize,
+        spf: usize,
+        voices_mode: i32,
+        rm_ratio_start: f64,
+        mod_ratio_end: f64,
+        mod_sweep_ticks: u8,
+        aa_decimation: bool,
+    ) -> (Vec<f32>, f32) {
+        let synth_sr = if aa_decimation { sr_hz * 4 } else { sr_hz };
+        let mut sid = SidFpSingleVoice::new(is_6581, synth_sr);
         let need_mod = frame_ctrl.iter().any(|&c| (c & 0x06) != 0);
-        let rm_ratio = if ring_mod_ratio > 0.01 { ring_mod_ratio } else { 1.0 };
+        let has_mod_sweep = mod_sweep_ticks > 0 && mod_ratio_end > 0.01;
 
         let mut sid2 = if voices_mode >= 2 {
-            Some(SidFpSingleVoice::new(self.is_6581, synth_sr))
+            Some(SidFpSingleVoice::new(is_6581, synth_sr))
         } else {
             None
         };
         let mut sid3 = if voices_mode >= 3 {
-            Some(SidFpSingleVoice::new(self.is_6581, synth_sr))
+            Some(SidFpSingleVoice::new(is_6581, synth_sr))
         } else {
             None
         };
@@ -932,6 +1019,12 @@ impl FastGt2SidRenderer {
             let pw = frame_pw[f] & 0x0FFE; // GT2 masks PW_LO bit 0 (gplay.c:945)
             let ad = frame_ad[f];
             let sr = frame_sr[f];
+            let rm_ratio = if has_mod_sweep {
+                let t = ((f as f64) / (mod_sweep_ticks as f64)).clamp(0.0, 1.0);
+                rm_ratio_start + (mod_ratio_end - rm_ratio_start) * t
+            } else {
+                rm_ratio_start
+            };
 
             sid.env.write_attack_decay(ad);
             sid.env.write_sustain_release(sr);
@@ -1129,7 +1222,11 @@ impl FastGt2SidRenderer {
         let c_note = (midi_pitch - 12).clamp(0, 95);
         let mut c_lastnote = c_note;
         let mut c_freq: i32 = gt2_note_to_freq_word(c_note) as i32;
-        let mut c_pulse: i32 = (genome.pt_init & 0x0FFF) as i32;
+        let mut c_pulse: i32 = if genome.pt_len > 0 && genome.pt_l[0] >= 0x80 {
+            (((genome.pt_l[0] & 0x0F) as i32) << 8) | (genome.pt_r[0] as i32)
+        } else {
+            (genome.pt_init & 0x0FFF) as i32
+        };
         let mut c_pulsetime: u8 = 0;
         let mut c_pt_ptr: usize = 1;
         let mut c_wt_ptr: usize = 1;
@@ -1352,7 +1449,10 @@ impl FastGt2SidRenderer {
         let spf_dry = spf * os;
         let n_samples = vf.n_frames * spf_dry;
 
-        let (dry_out, env_peak) = self.synthesize_resid_fp_dry_from_frames(
+        let rm_ratio_start = if genome.ring_mod_ratio > 0.01 { genome.ring_mod_ratio as f64 } else { 1.0 };
+        let (dry_out, env_peak) = Self::synthesize_resid_fp_dry_from_frames_ex_inner(
+            self.is_6581,
+            self.sr,
             &vf.frame_ctrl,
             &vf.frame_freq,
             &vf.frame_pw,
@@ -1361,7 +1461,9 @@ impl FastGt2SidRenderer {
             n_samples,
             spf_dry,
             voices_mode,
-            genome.ring_mod_ratio as f64,
+            rm_ratio_start,
+            genome.mod_ratio_end as f64,
+            genome.mod_sweep_ticks,
             aa_decimation,
         );
         (dry_out, vf.n_frames, vf.has_test_f0, env_peak)

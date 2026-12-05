@@ -4886,7 +4886,7 @@ pub struct Drum2SidResult {
     pub detune2_cents: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<Drum2SidResult>() == 176);
+const _: () = assert!(std::mem::size_of::<Drum2SidResult>() == 336);
 
 fn render_drum_wav_for_gate_detuned(
     g: &SidGenome,

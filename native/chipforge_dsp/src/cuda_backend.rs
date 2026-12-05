@@ -3767,8 +3767,8 @@ mod tests {
             f_mode |= 0x80;
         }
         let f_res = f.filt_res.min(15);
-        let cut_floor = if is_6581 { 0x34 } else { 0x0C };
-        let f_cut = f.filt_cutoff.clamp(cut_floor, 0xF4);
+        let cut_floor = if is_6581 { 0x34 } else { 0x04 };
+        let f_cut = f.filt_cutoff.clamp(cut_floor, 0xFF);
         (
             vec![f_cut; n_frames],
             vec![f_res; n_frames],
@@ -4074,6 +4074,62 @@ mod tests {
             err_22k <= 2e-5,
             "22050Hz no-AA parity mismatch: max_abs_err = {err_22k:.3e}"
         );
+    }
+
+    #[test]
+    fn test_render_multistage_pt_ft_parity_cpu_gpu() {
+        let Some(eng) = global_cuda_engine() else {
+            eprintln!("skipping CUDA test: no CUDA GPU available");
+            return;
+        };
+        let sample_rate = 48_000u32;
+        let renderer = FastGt2SidRenderer::new(sample_rate, false, 1);
+
+        let mut g = SidGenome::default();
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x41;
+        g.firstwave = 0xFF;
+        g.pt_len = 4;
+        g.pt_loop = -1;
+        // [0x88, 0x00] -> hard jump after 4 ticks -> [0x82, 0x00] -> sweep
+        g.pt_l[0] = 0x88; g.pt_r[0] = 0x00;
+        g.pt_l[1] = 4;    g.pt_r[1] = 0x10;
+        g.pt_l[2] = 0x82; g.pt_r[2] = 0x00;
+        g.pt_l[3] = 6;    g.pt_r[3] = (-12i8) as u8;
+
+        let mut fs = FilterSpec::default();
+        fs.filt_enabled = 1;
+        fs.ft_len = 5;
+        fs.ft_loop = -1;
+        // LP(res=4) cutoff 0x90 -> sweep down 5 ticks -> switch to BP(res=12) cutoff 0x30
+        fs.ft_l[0] = 0x90; fs.ft_r[0] = 0x41;
+        fs.ft_l[1] = 0x00; fs.ft_r[1] = 0x90;
+        fs.ft_l[2] = 5;    fs.ft_r[2] = (-8i8) as u8;
+        fs.ft_l[3] = 0xA0; fs.ft_r[3] = 0xC1;
+        fs.ft_l[4] = 0x00; fs.ft_r[4] = 0x30;
+
+        let gate_sec = 0.40;
+        let vf = renderer.build_voice_frames(&g, 60, gate_sec, 1.0, 1, false, None, 0.0);
+        let (f_cut, f_res, f_mode) = renderer.compute_filter_frames_raw(Some(&fs), vf.n_frames);
+        let n_frames = vf.n_frames;
+        let job = GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: f_cut,
+            frame_res: f_res,
+            frame_fmode: f_mode,
+            voice_is_filtered: true,
+            trim_test_f0: false,
+            ring_mod_ratio: g.ring_mod_ratio,
+        };
+        let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, Some(&fs), false, true);
+        let n_out = n_frames * renderer.samples_per_frame;
+        let gpu_wavs = eng.render_fused_batch(&[job], n_frames, n_out, sample_rate, false, true).unwrap();
+        let diff = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
+        assert!(diff < 2e-4, "Multi-stage PT/FT GPU/CPU parity diff={diff}");
     }
 
     #[test]
