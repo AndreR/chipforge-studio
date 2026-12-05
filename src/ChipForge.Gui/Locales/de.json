@@ -894,5 +894,16 @@
   "SidFontPackTipUpdated": "Aktualisiert: {0}",
   "SidCountReducedToast": "Auf {0} SID(s) ({1} Stimmen) reduziert — höhere Stimmen entfallen; Vorschau wird aktualisiert.",
   "ReduceSidsPromptFmt": "Beim Reduzieren von {0} auf {1} SID(s) gehen die Stimmen {2}–{3} im laufenden Projekt verloren. Fortfahren?",
-  "ReduceSidsConfirmBtn": "Reduzieren"
+  "ReduceSidsConfirmBtn": "Reduzieren",
+  "ForgeBackportBtn": "↙ Backport 4×/2× → 2×/1×",
+  "ForgeBackportTip": "Tiers aus einer höheren Multispeed-.sidfont (4×→2×/1× oder 2×→1×) herunterrechnen, gegen SF2 neu bewerten und nur bei besserem Score übernehmen",
+  "ForgePickBackportSourceTitle": "Quell-.sidfont mit höherer Multispeed für Backport wählen",
+  "ForgeBackportNeedsSf2": "Für Backport ist eine gültige SF2-SoundFont-Datei zur Neubewertung erforderlich.",
+  "ForgeBackportRunning": "Backport & Neubewertung läuft…",
+  "ForgeMultispeedLockedTip": "An die Multispeed der gewählten Ziel-.sidfont gekoppelt (schützt vor versehentlichem Überschreiben)",
+  "SidFontPackStackHeader": "{0} Packs",
+  "SidFontReplaceMultiPackPrompt": "Es sind aktuell {0} SidFonts geladen. Alle geladenen Packs durch die neue Datei ersetzen oder als Overlay darüber stapeln?",
+  "SidFontReplaceAllBtn": "Alle ersetzen",
+  "SidFontStackInsteadBtn": "Stapeln (+)",
+  "SidFontCancelBtn": "Abbrechen"
 }

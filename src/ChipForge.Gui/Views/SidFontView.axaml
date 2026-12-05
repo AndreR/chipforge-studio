@@ -226,46 +226,65 @@
     </Border>
 
     <!-- ═════════════ Main Workspace: Left Browser + Standard OR Expanded Diagnostics ═════════════ -->
-    <Grid Grid.Row="1" ColumnDefinitions="250,*" ColumnSpacing="10">
+    <Grid Grid.Row="1" ColumnDefinitions="250,6,*">
 
       <!-- ── Left Pane: Pack Stack & Category Browser ── -->
-      <Border Grid.Column="0" Classes="card" Padding="8">
+      <Border Grid.Column="0" MinWidth="210" Classes="card" Padding="8">
         <Grid RowDefinitions="Auto,Auto,*" RowSpacing="6">
           <TextBox Grid.Row="0" Classes="dense"
                    Text="{Binding SidFont.SearchQuery}"
                    PlaceholderText="{l:T SidFontSearchHint}" />
 
-          <!-- Loaded Pack Stack -->
-          <ItemsControl Grid.Row="1" ItemsSource="{Binding SidFont.LoadedPacks}"
-                        IsVisible="{Binding SidFont.HasPacks}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:SidFontPackItem">
-                <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,3"
-                        ToolTip.Tip="{Binding Tooltip}">
-                  <StackPanel Spacing="1">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
-                      <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="3,0" VerticalAlignment="Center">
-                        <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource AccentBrush}" Text="{Binding OrderBadge}" />
-                      </Border>
-                      <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↑"
-                                IsEnabled="{Binding CanMoveUp}" Tag="{Binding}" Click="OnMovePackUpClick" />
-                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↓"
-                                IsEnabled="{Binding CanMoveDown}" Tag="{Binding}" Click="OnMovePackDownClick" />
-                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="✕"
-                                Tag="{Binding}" Click="OnRemovePackClick" />
-                      </StackPanel>
-                    </Grid>
-                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Summary}" />
-                    <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding MetaLine}"
-                               IsVisible="{Binding MetaLine, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <!-- Collapsible Loaded Pack Stack -->
+          <StackPanel Grid.Row="1" Spacing="4" IsVisible="{Binding SidFont.HasPacks}">
+            <ToggleButton Classes="sfCatToggle" IsChecked="{Binding SidFont.IsPackListExpanded}"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="6,4">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                <Panel Grid.Column="0" VerticalAlignment="Center">
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="▾" IsVisible="{Binding SidFont.IsPackListExpanded}" />
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="▸" IsVisible="{Binding !SidFont.IsPackListExpanded}" />
+                </Panel>
+                <TextBlock Grid.Column="1" Classes="mono" FontSize="10" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           Text="{Binding SidFont.PackStackSummaryText}" TextTrimming="CharacterEllipsis" />
+              </Grid>
+            </ToggleButton>
+
+            <ItemsControl ItemsSource="{Binding SidFont.LoadedPacks}"
+                          IsVisible="{Binding SidFont.IsPackListExpanded}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SidFontPackItem">
+                  <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,3"
+                          Cursor="Hand" Tag="{Binding}" ToolTip.Tip="{Binding Tooltip}"
+                          DragDrop.AllowDrop="True"
+                          PointerPressed="OnPackCardPointerPressed"
+                          DragDrop.DragOver="OnPackCardDragOver"
+                          DragDrop.Drop="OnPackCardDrop">
+                    <StackPanel Spacing="1">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                        <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="3,0" VerticalAlignment="Center">
+                          <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource AccentBrush}" Text="{Binding OrderBadge}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                          <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↑"
+                                  IsEnabled="{Binding CanMoveUp}" Tag="{Binding}" Click="OnMovePackUpClick" />
+                          <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↓"
+                                  IsEnabled="{Binding CanMoveDown}" Tag="{Binding}" Click="OnMovePackDownClick" />
+                          <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="✕"
+                                  Tag="{Binding}" Click="OnRemovePackClick" />
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Summary}" />
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding MetaLine}"
+                                 IsVisible="{Binding MetaLine, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                 TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
 
           <!-- Category-grouped Instrument List -->
           <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
@@ -321,8 +340,10 @@
         </Grid>
       </Border>
 
+      <GridSplitter Grid.Column="1" ResizeDirection="Columns" Width="6" Background="Transparent" Cursor="SizeWestEast" />
+
       <!-- ── Right Area: Empty Welcome Drop-Zone OR Standard 2-Pane Split OR Expanded Detail Diagnostics ── -->
-      <Panel Grid.Column="1">
+      <Panel Grid.Column="2">
 
         <!-- EMPTY STATE (when no .sidfont pack is loaded) -->
         <Border IsVisible="{Binding !SidFont.HasPacks}" Classes="card" Padding="32">

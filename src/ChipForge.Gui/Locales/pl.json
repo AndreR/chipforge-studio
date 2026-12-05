@@ -894,5 +894,16 @@
   "VfdFilterConflict": "KONFLIKT FILTRA!",
   "SidCountReducedToast": "Zmniejszono do {0} SID ({1} głosów) — wyższe głosy pominięte; aktualizacja podglądu.",
   "ReduceSidsPromptFmt": "Zmniejszenie z {0} do {1} SID usunie głosy {2}–{3} w bieżącym projekcie. Kontynuować?",
-  "ReduceSidsConfirmBtn": "Zmniejsz"
+  "ReduceSidsConfirmBtn": "Zmniejsz",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Przeskaluj warstwy z wyższego .sidfont w dół, oceń ponownie względem SF2 i zastąp tylko gdy lepsze",
+  "ForgePickBackportSourceTitle": "Wybierz źródłowy .sidfont o wyższej prędkości",
+  "ForgeBackportNeedsSf2": "Backport wymaga poprawnego pliku SF2 do ponownej oceny.",
+  "ForgeBackportRunning": "Wykonywanie backportu i oceny…",
+  "ForgeMultispeedLockedTip": "Zablokowano do prędkości wybranego pliku docelowego .sidfont",
+  "SidFontPackStackHeader": "{0} pakiety",
+  "SidFontReplaceMultiPackPrompt": "Wczytano {0} plików SidFont. Zastąpić wszystkie czy nałożyć na wierzch?",
+  "SidFontReplaceAllBtn": "Zastąp wszystkie",
+  "SidFontStackInsteadBtn": "Nałóż (+)",
+  "SidFontCancelBtn": "Anuluj"
 }

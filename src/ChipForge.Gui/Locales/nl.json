@@ -894,5 +894,16 @@
   "VfdFilterConflict": "FILTERCONFLICT!",
   "SidCountReducedToast": "Teruggebracht naar {0} SID(s) ({1} stemmen) — hogere stemmen vervallen; voorbeeld wordt bijgewerkt.",
   "ReduceSidsPromptFmt": "Terugbrengen van {0} naar {1} SID(s) verwijdert stemmen {2}–{3} in het huidige project. Doorgaan?",
-  "ReduceSidsConfirmBtn": "Verkleinen"
+  "ReduceSidsConfirmBtn": "Verkleinen",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Schaal tiers omlaag vanuit een hogere .sidfont (4x→2x/1x of 2x→1x), herbeoordeel met SF2 en vervang alleen bij betere score",
+  "ForgePickBackportSourceTitle": "Kies hogere multispeed .sidfont-bron voor backport",
+  "ForgeBackportNeedsSf2": "Backport vereist een geldig SF2-bestand voor herbeoordeling.",
+  "ForgeBackportRunning": "Backport & herbeoordeling bezig…",
+  "ForgeMultispeedLockedTip": "Gekoppeld aan de multispeed van het gekozen doel-.sidfont-bestand",
+  "SidFontPackStackHeader": "{0} Packs",
+  "SidFontReplaceMultiPackPrompt": "Er zijn {0} SidFonts geladen. Alles vervangen of als overlay erbovenop stapelen?",
+  "SidFontReplaceAllBtn": "Alles vervangen",
+  "SidFontStackInsteadBtn": "Stapelen (+)",
+  "SidFontCancelBtn": "Annuleren"
 }

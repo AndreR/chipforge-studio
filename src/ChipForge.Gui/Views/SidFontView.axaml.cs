@@ -1,8 +1,13 @@
 using System;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Views;
@@ -11,6 +16,7 @@ namespace ChipForge.Gui.Views;
 public partial class SidFontView : UserControl
 {
     private MainViewModel? _vm;
+    private SidFontPackItem? _draggedPack;
 
     public SidFontView()
     {
@@ -59,12 +65,51 @@ public partial class SidFontView : UserControl
             _vm?.SidFont.RemovePack(item);
     }
 
+    private async void OnPackCardPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Border { Tag: SidFontPackItem item } || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+        if (e.Source is Visual v && FindAncestorButton(v) is not null)
+            return;
+        _draggedPack = item;
+        var data = new DataTransfer();
+        data.Add(DataTransferItem.CreateText(item.Path));
+        await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
+        _draggedPack = null;
+    }
+
+    private static Button? FindAncestorButton(Visual? v) => v?.FindAncestorOfType<Button>(includeSelf: true);
+
+    private void OnPackCardDragOver(object? sender, DragEventArgs e)
+    {
+        if (_draggedPack is not null && sender is Border { Tag: SidFontPackItem target } && !ReferenceEquals(_draggedPack, target))
+            e.DragEffects = DragDropEffects.Move;
+        else
+            e.DragEffects = DragDropEffects.None;
+    }
+
+    private void OnPackCardDrop(object? sender, DragEventArgs e)
+    {
+        if (_vm is not null && _draggedPack is not null && sender is Border { Tag: SidFontPackItem target } && !ReferenceEquals(_draggedPack, target))
+            _vm.SidFont.MovePackTo(_draggedPack, target);
+        _draggedPack = null;
+    }
+
     private async Task PickAndLoadPackAsync(bool append)
     {
         if (_vm is null || TopLevel.GetTopLevel(this) is not { } top) return;
+
+        bool effectiveAppend = append;
+        if (!append && _vm.SidFont.LoadedPacks.Count > 1 && top is Window owner)
+        {
+            var choice = await ConfirmReplaceMultiPackAsync(owner, _vm.SidFont.LoadedPacks.Count);
+            if (choice is null) return;
+            effectiveAppend = choice.Value;
+        }
+
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = Loc.Instance["SidFontOpenBtn"],
+            Title = Loc.Instance[effectiveAppend ? "SidFontStackBtn" : "SidFontOpenBtn"],
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -74,7 +119,53 @@ public partial class SidFontView : UserControl
         });
         var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
         if (!string.IsNullOrWhiteSpace(path))
-            _vm.SidFont.LoadPackFile(path, append);
+            _vm.SidFont.LoadPackFile(path, effectiveAppend);
+    }
+
+    private static async Task<bool?> ConfirmReplaceMultiPackAsync(Window owner, int count)
+    {
+        bool? result = null;
+        var dlg = new Window
+        {
+            Title = Loc.Instance["SidFontOpenBtn"],
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+        };
+
+        var btnReplace = new Button { Content = Loc.Instance["SidFontReplaceAllBtn"], Classes = { "accent", "dense" }, Padding = new Thickness(12, 6) };
+        var btnStack = new Button { Content = Loc.Instance["SidFontStackInsteadBtn"], Classes = { "ghost", "dense" }, Padding = new Thickness(12, 6) };
+        var btnCancel = new Button { Content = Loc.Instance["SidFontCancelBtn"], Classes = { "ghost", "dense" }, Padding = new Thickness(12, 6) };
+
+        btnReplace.Click += (_, _) => { result = false; dlg.Close(); };
+        btnStack.Click += (_, _) => { result = true; dlg.Close(); };
+        btnCancel.Click += (_, _) => { result = null; dlg.Close(); };
+
+        dlg.Content = new StackPanel
+        {
+            Margin = new Thickness(16),
+            Spacing = 12,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = Loc.Format("SidFontReplaceMultiPackPrompt", count),
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12.5,
+                },
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Spacing = 8,
+                    Children = { btnCancel, btnStack, btnReplace },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(owner);
+        return result;
     }
 
     private async void OnImportInsClick(object? sender, RoutedEventArgs e)

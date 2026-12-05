@@ -894,5 +894,16 @@
   "VfdFilterConflict": "CONFLITTO FILTRO!",
   "SidCountReducedToast": "Ridotto a {0} SID ({1} voci) — voci superiori rimosse; aggiornamento anteprima.",
   "ReduceSidsPromptFmt": "Ridurre da {0} a {1} SID rimuoverà le voci {2}–{3} nel progetto corrente. Continuare?",
-  "ReduceSidsConfirmBtn": "Riduci"
+  "ReduceSidsConfirmBtn": "Riduci",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Scala i livelli da un .sidfont superiore (4x→2x/1x o 2x→1x), rivaluta con SF2 e sostituisci solo se migliore",
+  "ForgePickBackportSourceTitle": "Seleziona .sidfont sorgente superiore per backport",
+  "ForgeBackportNeedsSf2": "Il backport richiede un file SoundFont (.sf2) valido per la rivalutazione.",
+  "ForgeBackportRunning": "Backport e rivalutazione in corso…",
+  "ForgeMultispeedLockedTip": "Bloccato sul multispeed dell'archivio .sidfont di destinazione",
+  "SidFontPackStackHeader": "{0} Pack",
+  "SidFontReplaceMultiPackPrompt": "Sono caricati {0} SidFont. Sostituirli tutti o impilare sopra?",
+  "SidFontReplaceAllBtn": "Sostituisci tutto",
+  "SidFontStackInsteadBtn": "Impila (+)",
+  "SidFontCancelBtn": "Annulla"
 }

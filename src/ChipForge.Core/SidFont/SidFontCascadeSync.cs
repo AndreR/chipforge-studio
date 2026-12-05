@@ -411,6 +411,393 @@ public static class SidFontCascadeSync
         return candidate;
     }
 
+    public static SidFontGenomeData DownscaleGenomeForMultispeed(
+        SidFontGenomeData genome,
+        int sourceMultispeed,
+        int targetMultispeed)
+    {
+        ArgumentNullException.ThrowIfNull(genome);
+        int ratio = ValidateDownscaleRatio(sourceMultispeed, targetMultispeed);
+        if (ratio == 1)
+            return genome;
+
+        var (srcHr, srcNoHr) = ComputePhysicalGateTimers(sourceMultispeed);
+        var (dstHr, dstNoHr) = ComputePhysicalGateTimers(targetMultispeed);
+        byte scaledGateTimer = genome.GateTimer switch
+        {
+            var gt when gt == srcHr => dstHr,
+            var gt when gt == srcNoHr => dstNoHr,
+            var gt when (gt & 0x80) != 0 => (byte)(0x80 | Math.Clamp((int)Math.Round((gt & 0x7F) / (double)ratio), 2, 0x0F)),
+            var gt => (byte)Math.Clamp((int)Math.Round(gt / (double)ratio), 2, 0x3F),
+        };
+
+        var (scaledWt, scaledWtLoop) = DownscaleWavetable(genome.WtRows, genome.WtLoop, ratio);
+
+        byte scaledVibDelay = genome.VibDelay > 0
+            ? (byte)Math.Clamp((int)Math.Round(genome.VibDelay / (double)ratio), 1, 255)
+            : (byte)0;
+        byte scaledVibCmp = (genome.HasVib != 0 || genome.VibDelay > 0)
+            ? (byte)Math.Clamp((int)Math.Round((genome.VibCmp & 0x7F) / (double)ratio), 1, 127)
+            : genome.VibCmp;
+        int shiftDrop = ratio >= 4 ? 2 : 1;
+        byte scaledVibShift = (genome.HasVib != 0 || genome.VibDelay > 0)
+            ? (byte)Math.Clamp(genome.VibShift - shiftDrop, 0, 7)
+            : genome.VibShift;
+
+        byte scaledPtAttTicks = genome.PtAttTicks > 0
+            ? (byte)Math.Clamp((int)Math.Round(genome.PtAttTicks / (double)ratio), 1, 127)
+            : (byte)0;
+        sbyte scaledPtAttDelta = ScaleSignedStepUp(genome.PtAttDelta, ratio);
+
+        byte scaledPtLfoTicks = genome.PtLfoTicks > 0
+            ? (byte)Math.Clamp((int)Math.Round(genome.PtLfoTicks / (double)ratio), 1, 127)
+            : (byte)0;
+        byte scaledPtLfoSpeed = genome.PtLfoSpeed > 0
+            ? (byte)Math.Clamp(genome.PtLfoSpeed * ratio, 1, 255)
+            : (byte)0;
+
+        int scaledDurRows = genome.DurRows > 0
+            ? Math.Max(1, (int)Math.Round(genome.DurRows / (double)ratio))
+            : genome.DurRows;
+
+        return genome with
+        {
+            GateTimer = scaledGateTimer,
+            WtRows = scaledWt,
+            WtLoop = scaledWtLoop,
+            VibDelay = scaledVibDelay,
+            VibCmp = scaledVibCmp,
+            VibShift = scaledVibShift,
+            PtAttTicks = scaledPtAttTicks,
+            PtAttDelta = scaledPtAttDelta,
+            PtLfoTicks = scaledPtLfoTicks,
+            PtLfoSpeed = scaledPtLfoSpeed,
+            DurRows = scaledDurRows,
+        };
+    }
+
+    public static SidFontFilterData DownscaleFilterForMultispeed(
+        SidFontFilterData filter,
+        int sourceMultispeed,
+        int targetMultispeed)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        int ratio = ValidateDownscaleRatio(sourceMultispeed, targetMultispeed);
+        if (ratio == 1 || filter.Enabled == 0)
+            return filter;
+
+        return filter with
+        {
+            EnvTicks = filter.EnvTicks > 0 ? (byte)Math.Clamp((int)Math.Round(filter.EnvTicks / (double)ratio), 1, 127) : (byte)0,
+            EnvStep = ScaleSignedStepUp(filter.EnvStep, ratio),
+            EnvDelta = ScaleSignedStepUp(filter.EnvDelta, ratio),
+            LfoTicks = filter.LfoTicks > 0 ? (byte)Math.Clamp((int)Math.Round(filter.LfoTicks / (double)ratio), 1, 127) : (byte)0,
+            LfoSpeed = filter.LfoSpeed > 0 ? (byte)Math.Clamp(filter.LfoSpeed * ratio, 1, 255) : (byte)0,
+            Stage2Delay = filter.Stage2Delay > 0 ? (byte)Math.Clamp((int)Math.Round(filter.Stage2Delay / (double)ratio), 1, 32) : (byte)0,
+        };
+    }
+
+    public static SidFontLayer DownscaleLayerForMultispeed(
+        SidFontLayer layer,
+        int sourceMultispeed,
+        int targetMultispeed)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        int ratio = ValidateDownscaleRatio(sourceMultispeed, targetMultispeed);
+        if (ratio == 1)
+            return layer;
+
+        var nativeG = layer.ResolveGenome();
+        var structuredG = layer.Genome ?? SidFontGenomeData.FromNative(in nativeG);
+        var scaledG = DownscaleGenomeForMultispeed(structuredG, sourceMultispeed, targetMultispeed);
+
+        var nativeF = layer.ResolveFilter();
+        SidFontFilterData? scaledF = layer.Filter is { Enabled: > 0 } sf
+            ? DownscaleFilterForMultispeed(sf, sourceMultispeed, targetMultispeed)
+            : (nativeF.FiltEnabled != 0
+                ? DownscaleFilterForMultispeed(SidFontFilterData.FromNative(in nativeF), sourceMultispeed, targetMultispeed)
+                : null);
+
+        var rescaledNativeG = scaledG.ToNative();
+        var rescaledNativeF = scaledF is not null ? scaledF.ToNative() : default;
+        return SidFontLayer.FromNative(in rescaledNativeG, in rescaledNativeF, layer.Chip, layer.DetuneCents, layer.LayerVol);
+    }
+
+    /// <summary>
+    /// Backports tiers from a higher-multispeed <c>.sidfont</c> (e.g. <c>4x</c> or <c>2x</c>) into a lower-multispeed
+    /// target pack (e.g. <c>2x</c> or <c>1x</c>). Re-evaluation at <paramref name="targetFont"/>'s multispeed is mandatory,
+    /// and strict Better-Wins protection ensures existing lower-speed tiers are only replaced when the downscaled
+    /// candidate scores strictly better.
+    /// </summary>
+    public static SidFontCascadeSyncResult SyncFromHigherMultispeed(
+        SidFontFile sourceFont,
+        SidFontFile targetFont,
+        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator,
+        bool forceReimport = false,
+        Action<int, int, string>? onProgress = null)
+    {
+        ArgumentNullException.ThrowIfNull(sourceFont);
+        ArgumentNullException.ThrowIfNull(targetFont);
+        ArgumentNullException.ThrowIfNull(reevaluator);
+
+        int sourceMs = sourceFont.Manifest.Multispeed;
+        int targetMs = targetFont.Manifest.Multispeed;
+        int ratio = ValidateDownscaleRatio(sourceMs, targetMs);
+        if (ratio <= 1)
+            throw new ArgumentException(
+                $"Source multispeed ({sourceMs}x) must be strictly greater than target multispeed ({targetMs}x).");
+
+        var workingEntries = new Dictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)>(StringComparer.Ordinal);
+        var entryOrder = new List<string>(targetFont.Bank.Entries.Count + sourceFont.Bank.Entries.Count);
+
+        foreach (var entry in targetFont.Bank.Entries)
+        {
+            if (!workingEntries.ContainsKey(entry.Id))
+                entryOrder.Add(entry.Id);
+            workingEntries[entry.Id] = (entry, targetFont);
+        }
+
+        int importedNew = 0;
+        int updatedInherited = 0;
+        int replacedNative = 0;
+        int skippedUnchanged = 0;
+        int keptBetter = 0;
+        int skippedLocked = 0;
+
+        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        int totalEntries = sourceFont.Bank.Entries.Count;
+        int processed = 0;
+
+        foreach (var srcEntry in sourceFont.Bank.Entries)
+        {
+            processed++;
+            onProgress?.Invoke(processed, totalEntries, srcEntry.Name);
+
+            string? srcUpdatedUtc = string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
+                ? sourceFont.Manifest.UpdatedUtc
+                : srcEntry.UpdatedUtc;
+
+            if (!workingEntries.TryGetValue(srcEntry.Id, out var targetPair))
+            {
+                var newCells = new List<SidFontCell>(srcEntry.Cells.Count);
+                foreach (var srcCell in srcEntry.Cells)
+                {
+                    var evaluatedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
+                    foreach (var srcTier in srcCell.Tiers)
+                    {
+                        var candidate = BuildDownscaledBackportTier(
+                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
+                        if (candidate is not null)
+                        {
+                            evaluatedTiers.Add(candidate);
+                            importedNew++;
+                        }
+                    }
+
+                    if (evaluatedTiers.Count > 0)
+                    {
+                        newCells.Add(srcCell with
+                        {
+                            TotalRestarts = 0,
+                            Tiers = SidFontArchive.ParetoPruneTiers(evaluatedTiers),
+                        });
+                    }
+                }
+
+                if (newCells.Count > 0)
+                {
+                    var injected = srcEntry with
+                    {
+                        Cells = newCells,
+                        UserLocked = false,
+                        UpdatedUtc = nowUtc,
+                    };
+                    entryOrder.Add(injected.Id);
+                    workingEntries[injected.Id] = (injected, sourceFont);
+                }
+                continue;
+            }
+
+            var dstEntry = targetPair.Entry;
+            if (dstEntry.UserLocked)
+            {
+                skippedLocked++;
+                continue;
+            }
+
+            var dstCells = dstEntry.Cells.ToList();
+            bool entryChanged = false;
+
+            foreach (var srcCell in srcEntry.Cells)
+            {
+                int dstCellIdx = dstCells.FindIndex(c => CellMatches(c, srcCell));
+                if (dstCellIdx < 0)
+                {
+                    var evaluatedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
+                    foreach (var srcTier in srcCell.Tiers)
+                    {
+                        var candidate = BuildDownscaledBackportTier(
+                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
+                        if (candidate is not null)
+                        {
+                            evaluatedTiers.Add(candidate);
+                            importedNew++;
+                        }
+                    }
+
+                    if (evaluatedTiers.Count > 0)
+                    {
+                        var cellToAdd = targetPair.VisualSource == sourceFont
+                            ? srcCell
+                            : srcCell with { VisualId = null };
+                        dstCells.Add(cellToAdd with
+                        {
+                            TotalRestarts = 0,
+                            Tiers = SidFontArchive.ParetoPruneTiers(evaluatedTiers),
+                        });
+                        entryChanged = true;
+                    }
+                    continue;
+                }
+
+                var dstCell = dstCells[dstCellIdx];
+                var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in dstCell.Tiers)
+                    tierByKind[t.Kind] = t;
+
+                bool cellChanged = false;
+                foreach (var srcTier in srcCell.Tiers)
+                {
+                    tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
+
+                    if (!forceReimport
+                        && existingTier is not null
+                        && existingTier.SourceMultispeed == sourceMs
+                        && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
+                    {
+                        skippedUnchanged++;
+                        continue;
+                    }
+
+                    var candidate = BuildDownscaledBackportTier(
+                        srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
+                    if (candidate is null)
+                    {
+                        keptBetter++;
+                        continue;
+                    }
+
+                    if (existingTier is null)
+                    {
+                        tierByKind[candidate.Kind] = candidate;
+                        importedNew++;
+                        cellChanged = true;
+                    }
+                    else if (candidate.Loss < existingTier.Loss - 1e-4f)
+                    {
+                        tierByKind[candidate.Kind] = candidate;
+                        if (existingTier.IsInherited)
+                            updatedInherited++;
+                        else
+                            replacedNative++;
+                        cellChanged = true;
+                    }
+                    else
+                    {
+                        keptBetter++;
+                    }
+                }
+
+                if (cellChanged)
+                {
+                    dstCells[dstCellIdx] = dstCell with
+                    {
+                        Tiers = SidFontArchive.ParetoPruneTiers(tierByKind.Values),
+                    };
+                    entryChanged = true;
+                }
+            }
+
+            if (entryChanged)
+            {
+                workingEntries[dstEntry.Id] = (
+                    dstEntry with
+                    {
+                        Cells = dstCells,
+                        UpdatedUtc = nowUtc,
+                    },
+                    targetPair.VisualSource);
+            }
+        }
+
+        var finalEntries = new List<SidFontEntry>(entryOrder.Count);
+        var finalVisuals = new List<SidFontVisualRecord>();
+        foreach (string id in entryOrder)
+        {
+            var (entry, visualSource) = workingEntries[id];
+            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals));
+        }
+
+        var syncedFile = new SidFontFile
+        {
+            Manifest = targetFont.Manifest with
+            {
+                UpdatedUtc = nowUtc,
+                Coverage = SidFontArchive.ComputeCoverage(finalEntries),
+            },
+            Bank = new SidFontBank { Entries = finalEntries },
+            Visuals = finalVisuals,
+        };
+
+        return new SidFontCascadeSyncResult(
+            syncedFile,
+            new SidFontCascadeSyncStats(
+                sourceMs,
+                targetMs,
+                importedNew,
+                updatedInherited,
+                replacedNative,
+                skippedUnchanged,
+                keptBetter,
+                skippedLocked));
+    }
+
+    private static SidFontTier? BuildDownscaledBackportTier(
+        SidFontEntry srcEntry,
+        SidFontCell srcCell,
+        SidFontTier srcTier,
+        int sourceMs,
+        int targetMs,
+        string? srcUpdatedUtc,
+        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator)
+    {
+        var downscaledLayers = srcTier.Layers
+            .Select(l => DownscaleLayerForMultispeed(l, sourceMs, targetMs))
+            .ToList();
+
+        SidFontTableCost? tableCost = downscaledLayers.Count > 0
+            ? SumTableCost(downscaledLayers)
+            : srcTier.TableCost;
+
+        var candidate = srcTier with
+        {
+            Layers = downscaledLayers,
+            TableCost = tableCost,
+            Origin = SidFontTierOrigins.Inherited,
+            SourceMultispeed = sourceMs,
+            SourceUpdatedUtc = srcUpdatedUtc,
+        };
+
+        if (reevaluator(srcEntry, srcCell, candidate) is not { } eval)
+            return null;
+
+        return candidate with
+        {
+            Loss = eval.Loss,
+            LossBreakdown = eval.Breakdown ?? candidate.LossBreakdown,
+        };
+    }
+
     private static SidFontTableCost SumTableCost(IReadOnlyList<SidFontLayer> layers)
     {
         int wt = 0;
@@ -462,12 +849,55 @@ public static class SidFontCascadeSync
         return (stretched, mappedLoop);
     }
 
+    private static (List<SidFontWtRow> Rows, sbyte Loop) DownscaleWavetable(
+        IReadOnlyList<SidFontWtRow> srcRows,
+        sbyte srcLoop,
+        int ratio)
+    {
+        int n = srcRows.Count;
+        if (n == 0 || ratio <= 1)
+            return (srcRows.ToList(), srcLoop);
+
+        var dst = new List<SidFontWtRow>(Math.Max(1, (n + ratio - 1) / ratio));
+        for (int i = 0; i < n; i += ratio)
+        {
+            SidFontWtRow chosen = srcRows[i];
+            // Within a ratio-frame window, prefer a concrete waveform row over a hold row (0x01..0x0F).
+            if (chosen.Wave is >= 0x01 and <= 0x0F)
+            {
+                int end = Math.Min(n, i + ratio);
+                for (int j = i + 1; j < end; j++)
+                {
+                    if (srcRows[j].Wave is >= 0x10 and < 0xF0)
+                    {
+                        chosen = srcRows[j];
+                        break;
+                    }
+                }
+            }
+            dst.Add(chosen);
+        }
+
+        sbyte dstLoop = srcLoop >= 0 && srcLoop < n && dst.Count > 0
+            ? (sbyte)Math.Clamp(srcLoop / ratio, 0, dst.Count - 1)
+            : (sbyte)-1;
+        return (dst, dstLoop);
+    }
+
     private static sbyte ScaleSignedStep(sbyte value, int ratio)
     {
         if (value == 0)
             return 0;
         int mag = Math.Max(1, Math.Abs((int)value) / ratio);
         int signed = value < 0 ? -mag : mag;
+        return (sbyte)Math.Clamp(signed, sbyte.MinValue, sbyte.MaxValue);
+    }
+
+    private static sbyte ScaleSignedStepUp(sbyte value, int ratio)
+    {
+        if (value == 0)
+            return 0;
+        int signed = value * ratio;
         return (sbyte)Math.Clamp(signed, sbyte.MinValue, sbyte.MaxValue);
     }
 
@@ -479,6 +909,16 @@ public static class SidFontCascadeSync
             throw new ArgumentException(
                 $"Target multispeed ({targetMultispeed}x) must be an integer multiple >= source multispeed ({sourceMultispeed}x).");
         return targetMultispeed / sourceMultispeed;
+    }
+
+    private static int ValidateDownscaleRatio(int sourceMultispeed, int targetMultispeed)
+    {
+        if (sourceMultispeed <= 0 || targetMultispeed <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetMultispeed), "Multispeed must be positive.");
+        if (sourceMultispeed < targetMultispeed || sourceMultispeed % targetMultispeed != 0)
+            throw new ArgumentException(
+                $"Source multispeed ({sourceMultispeed}x) must be an integer multiple >= target multispeed ({targetMultispeed}x).");
+        return sourceMultispeed / targetMultispeed;
     }
 
     private static bool CellMatches(SidFontCell a, SidFontCell b) =>
