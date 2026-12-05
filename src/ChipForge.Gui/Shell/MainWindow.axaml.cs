@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         {
             ConfirmDiscardChangesAsync = ConfirmDiscardOrSaveAsync,
         };
+        _vm.ConfirmReduceSidCountAsync = ConfirmReduceSidCountAsync;
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         _vm.Forge.PropertyChanged += OnForgePropertyChanged;
         DataContext = _vm;
@@ -149,6 +150,55 @@ public partial class MainWindow : Window
         if (choice == "save")
             return await _vm.Actions.SaveProjectAsync();
         return choice == "discard";
+    }
+
+    private async Task<bool> ConfirmReduceSidCountAsync(int oldSids, int newSids)
+    {
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Title = Loc.Instance["WindowTitle"],
+            Width = 440,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+
+        var btnReduce = new Button { Content = Loc.Instance["ReduceSidsConfirmBtn"], MinWidth = 100 };
+        btnReduce.Classes.Add("accent");
+        btnReduce.Click += (_, _) => { confirmed = true; dlg.Close(); };
+
+        var btnCancel = new Button { Content = Loc.Instance["CancelBtn"], MinWidth = 90 };
+        btnCancel.Classes.Add("ghost");
+        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
+
+        dlg.Content = new Border
+        {
+            Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = Loc.Format("ReduceSidsPromptFmt", oldSids, newSids, newSids * 3 + 1, oldSids * 3),
+                        FontSize = 12.5,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnCancel, btnReduce },
+                    },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(this);
+        return confirmed;
     }
 
     private async Task PromptUnsavedAndCloseAsync()

@@ -441,9 +441,12 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             if (_f.StageMode && _f.VfdMode)
             {
                 var rh = new SKRect(rr.Left + 1f, rr.Top + 1f, rr.Right - 1f, rr.Top + 21f);
+                bool singleSid = _f.Cells.Length <= 5;
+                VfdAnnunciator[] rollAnns = singleSid
+                    ? [new("V1", true, VfdDisplayControl.VfdCyan), new("V2", true, VfdDisplayControl.VfdAmber), new("V3", true, Color.Parse("#78FF9C"))]
+                    : [new("SID1", true, VfdDisplayControl.VfdCyan), new("SID2", true, VfdDisplayControl.VfdAmber), new("SID3", true, Color.Parse("#78FF9C"))];
                 VfdDisplayControl.DrawVfdStripHeader(canvas, rh, "PIANO ROLL", VfdDisplayControl.VfdCyan,
-                    [new("SID1", true, VfdDisplayControl.VfdCyan), new("SID2", true, VfdDisplayControl.VfdAmber), new("SID3", true, Color.Parse("#78FF9C"))],
-                    fill, stroke);
+                    rollAnns, fill, stroke);
             }
         }
         if (_f.Bins is not null)
