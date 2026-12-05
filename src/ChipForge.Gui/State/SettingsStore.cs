@@ -102,32 +102,43 @@ internal static class SettingsStore
         "ChipForge",
         "settings.json");
 
+    private static readonly object s_ioLock = new();
+
     public static GuiToolSettings? Load()
     {
-        try
+        lock (s_ioLock)
         {
-            if (!File.Exists(SettingsFilePath))
-                return null;
-            return JsonSerializer.Deserialize<GuiToolSettings>(File.ReadAllText(SettingsFilePath));
-        }
-        catch
-        {
-            return null; // ignore malformed settings
+            try
+            {
+                if (!File.Exists(SettingsFilePath))
+                    return null;
+                return JsonSerializer.Deserialize<GuiToolSettings>(File.ReadAllText(SettingsFilePath));
+            }
+            catch
+            {
+                return null; // ignore malformed settings
+            }
         }
     }
 
     public static void Save(GuiToolSettings settings)
     {
-        try
+        lock (s_ioLock)
         {
-            var dir = Path.GetDirectoryName(SettingsFilePath);
-            if (!string.IsNullOrWhiteSpace(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch
-        {
-            // best effort
+            try
+            {
+                var dir = Path.GetDirectoryName(SettingsFilePath);
+                if (!string.IsNullOrWhiteSpace(dir))
+                    Directory.CreateDirectory(dir);
+                string json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+                string tmpPath = SettingsFilePath + ".tmp";
+                File.WriteAllText(tmpPath, json);
+                File.Move(tmpPath, SettingsFilePath, overwrite: true);
+            }
+            catch
+            {
+                // best effort
+            }
         }
     }
 
