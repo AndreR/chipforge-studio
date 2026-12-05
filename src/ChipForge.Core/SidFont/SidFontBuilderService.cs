@@ -47,6 +47,9 @@ public sealed record SidFontBuildOptions
     public bool DetectMelodicGhostHits { get; init; } = false;
     public bool Improve { get; init; } = false;
     public float ImproveAbove { get; init; } = 0f;
+    public float DeviationMin { get; init; } = 0f;
+    public int DeviationMetric { get; init; } = 0;
+    public bool AutoTrainer { get; init; } = false;
     public float TargetLoss { get; init; } = 0f;
     public bool Resume { get; init; } = false;
     public int Workers { get; init; } = 4;
@@ -91,6 +94,33 @@ public sealed record SidFontClusterSlot(
     float? InitialLoss,
     string? AliasReason,
     int TotalRestarts);
+
+public sealed record SidFontAutoTrainerHit(
+    string EntryId,
+    string EntryName,
+    string CellKey,
+    float OldLoss,
+    float NewLoss,
+    float Gain,
+    string Reason);
+
+public sealed record SidFontAutoTrainerStats(
+    int TotalRuns,
+    int ImprovedRuns,
+    int PoolSize,
+    float InitialMedianLoss,
+    float CurrentMedianLoss,
+    float InitialMeanLoss,
+    float CurrentMeanLoss,
+    float TotalGain,
+    int CooldownCount,
+    string? BestHitLabel,
+    float BestHitGain,
+    int AliasBreaks,
+    int Ripples,
+    int MvEscalations,
+    IReadOnlyList<SidFontAutoTrainerHit> TopGains,
+    IReadOnlyList<SidFontAutoTrainerHit> RecentGains);
 
 public sealed record SidFontBuildSummary(
     string OutputPath,
@@ -163,6 +193,8 @@ public sealed class SidFontBuilderService : IDisposable
     public event Action<int, int, string, string, SidFontClusterState, float?, string?, bool, int>? OnCellCompleted;
     public event Action<string, string, float, int, string>? OnInstrumentCompleted;
     public event Action<SidFontProgressSnapshot>? OnProgress;
+    public event Action<SidFontAutoTrainerStats>? OnAutoTrainerStats;
+    public event Action<int, string>? OnAutoTrainerWorkerAssigned;
     public event Action<string>? OnLog;
 
     public void Pause()
@@ -683,6 +715,11 @@ public sealed class SidFontBuilderService : IDisposable
                 seedCandidates.Add(new SeedCandidate("mapped", fallbackId, fbGenome));
             }
 
+            float? entryMedian = existingEntry is not null
+                ? SidFontDeviationHelper.ComputeEntryMedianLoss(existingEntry)
+                : null;
+            float deviationMin = Math.Max(0f, options.DeviationMin);
+
             foreach (string reg in regs)
             {
                 var (regOrder, pitches) = RegisterSpecs[reg];
@@ -717,14 +754,24 @@ public sealed class SidFontBuilderService : IDisposable
                         SidFontCellAlias? existingAlias = null;
                         existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
 
+                        float cellDeviation = existingEntry is not null
+                            ? SidFontDeviationHelper.ComputeCellDeviation(
+                                existingEntry, existingCell, existingAlias, options.DeviationMetric, entryMedian, cellKey)
+                            : 0f;
+                        bool deviationFiltered = deviationMin > 0f;
+                        bool forceNative = false;
+
                         if (existingCell is not null)
                         {
                             float oldBest = existingCell.Tiers.Min(t => t.Loss);
                             bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                            bool skipCell = !improve
-                                ? resume
-                                : ((!hasInheritedTier && oldBest <= improveAbove)
-                                    || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts));
+                            bool skipCell = options.AutoTrainer
+                                ? (deviationFiltered && cellDeviation <= deviationMin)
+                                : (!improve
+                                    ? resume
+                                    : ((!hasInheritedTier && oldBest <= improveAbove)
+                                        || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
+                                        || (deviationFiltered && cellDeviation <= deviationMin)));
 
                             if (skipCell)
                             {
@@ -739,12 +786,17 @@ public sealed class SidFontBuilderService : IDisposable
                                 slotIdx, entryId, entryName, false, category, cellKey,
                                 SidFontClusterState.Queued, oldBest, null, existingCell.TotalRestarts));
                         }
-                        else if ((improve || resume) && existingAlias is not null)
+                        else if ((improve || resume || options.AutoTrainer) && existingAlias is not null)
                         {
-                            bool shouldRetryAlias = improve
-                                && !string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase)
-                                && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
-                                && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts);
+                            bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
+                            bool shouldRetryAlias = deviationFiltered
+                                ? (cellDeviation > deviationMin)
+                                : (options.AutoTrainer
+                                    ? !percussive
+                                    : (improve
+                                        && !percussive
+                                        && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
+                                        && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts)));
 
                             if (!shouldRetryAlias)
                             {
@@ -755,12 +807,22 @@ public sealed class SidFontBuilderService : IDisposable
                                 continue;
                             }
 
+                            forceNative = deviationFiltered || options.AutoTrainer;
                             planSlots.Add(new SidFontClusterSlot(
                                 slotIdx, entryId, entryName, false, category, cellKey,
                                 SidFontClusterState.Queued, existingAlias.EvalLoss, existingAlias.Reason, existingAlias.TotalRestarts));
                         }
                         else
                         {
+                            if (deviationFiltered && cellDeviation <= deviationMin)
+                            {
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Skipped, null, null, 0));
+                                skipped++;
+                                continue;
+                            }
+                            forceNative = deviationFiltered || options.AutoTrainer;
                             planSlots.Add(new SidFontClusterSlot(
                                 slotIdx, entryId, entryName, false, category, cellKey,
                                 SidFontClusterState.Queued, null, null, 0));
@@ -774,7 +836,8 @@ public sealed class SidFontBuilderService : IDisposable
 
                         melodicWork.Add(new MelodicWorkItem(
                             slotIdx, prog, entryId, entryName, reg, dur, vel, cellKey,
-                            pitches, gateSec, baseSeed, seedCandidates, existingCell));
+                            pitches, gateSec, baseSeed, seedCandidates, existingCell,
+                            ForceNative: forceNative, DeviationDelta: cellDeviation, ExistingAlias: existingAlias));
                         pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
                     }
                 }
@@ -806,10 +869,12 @@ public sealed class SidFontBuilderService : IDisposable
                 if (existingDrumCell is not null)
                 {
                     bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
-                    bool skipDrum = !improve
-                        ? resume
-                        : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)
-                            || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts));
+                    bool skipDrum = options.AutoTrainer
+                        ? (options.DeviationMin > 0f && existingLoss!.Value <= options.DeviationMin)
+                        : (!improve
+                            ? resume
+                            : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)
+                                || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts)));
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -826,14 +891,29 @@ public sealed class SidFontBuilderService : IDisposable
             }
             else
             {
+                if (options.DeviationMin > 0f)
+                {
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Skipped, null, null, 0));
+                    skipped++;
+                    continue;
+                }
                 planSlots.Add(new SidFontClusterSlot(
                     slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
                     SidFontClusterState.Queued, null, null, 0));
             }
 
             ulong drumSeed = (ulong)(10000 + note * 131);
-            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell));
+            float drumDev = existingDrumCell is { Tiers.Count: > 0 } ? existingDrumCell.Tiers.Min(t => t.Loss) : 0f;
+            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell, drumDev));
             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
+        }
+
+        if (options.DeviationMin > 0f && !options.AutoTrainer)
+        {
+            melodicWork.Sort((a, b) => b.DeviationDelta.CompareTo(a.DeviationDelta));
+            drumWork.Sort((a, b) => b.DeviationDelta.CompareTo(a.DeviationDelta));
         }
 
         OnPlanReady?.Invoke(planSlots);
@@ -970,8 +1050,15 @@ public sealed class SidFontBuilderService : IDisposable
             //    Priority 1: remaining "mid" durations once their (reg, "long", "mid") finished
             //    Priority 2: "soft" / "hard" velocities once their (reg, dur, "mid") (or long/mid) finished
             //    Priority 3: "short/mid" fallback if workers would otherwise sit idle (only uses long/mid as optional warm seed)
-            void ProcessMelodicItem(MelodicWorkItem item, int workerId)
+            void ProcessMelodicItem(
+                MelodicWorkItem item,
+                int workerId,
+                bool forceNativeOverride = false,
+                bool mvOnlyOverride = false,
+                bool ignoreWarmSeedOverride = false)
             {
+                    bool forceNative = item.ForceNative || forceNativeOverride;
+                    bool onlyMv = options.OnlyMultiVoiceCandidates || mvOnlyOverride;
                     if (ct.IsCancellationRequested) return;
                     try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { return; }
                     if (ct.IsCancellationRequested) return;
@@ -994,7 +1081,7 @@ public sealed class SidFontBuilderService : IDisposable
                         tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
                         int[] progsArr = [item.Program];
 
-                        if (string.Equals(item.Dur, "sustained", StringComparison.OrdinalIgnoreCase))
+                        if (!forceNative && string.Equals(item.Dur, "sustained", StringComparison.OrdinalIgnoreCase))
                         {
                             int sustainedProbePitch = item.Pitches[item.Pitches.Length / 2];
                             float[] probe1s = RenderSf2Probe(sf2Path, progsArr, sustainedProbePitch, 1.00f, 1.25f, sampleRate, isPerc: false, midiVel);
@@ -1144,7 +1231,7 @@ public sealed class SidFontBuilderService : IDisposable
                         int centerPitch = item.Pitches[centerIdx];
                         float[]? precomputedCenterRef = null;
 
-                        if (!string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase))
+                        if (!forceNative && !string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase))
                         {
                             float[] probeVel = RenderSf2Probe(sf2Path, progsArr, centerPitch, item.GateSec, totalSec, sampleRate, isPerc: false, midiVel);
                             float[] probeMid = RenderSf2Probe(sf2Path, progsArr, centerPitch, item.GateSec, totalSec, sampleRate, isPerc: false, 96);
@@ -1312,7 +1399,7 @@ public sealed class SidFontBuilderService : IDisposable
                         // if an already-solved anchor cell of the same instrument approximates this cell
                         // within tight tolerance (delta <= 0.04 and loss <= 0.35), alias directly for
                         // timbre consistency across registers/durations and zero optimization cost.
-                        if (!options.OnlyMultiVoiceCandidates && !improve && item.ExistingCell is null)
+                        if (!forceNative && !onlyMv && !improve && item.ExistingCell is null)
                         {
                             SidFontCell? anchorCell = null;
                             SidFontTier? anchorTier = null;
@@ -1437,19 +1524,22 @@ public sealed class SidFontBuilderService : IDisposable
                         }
 
                         (NativeSidGenome Genome, NativeFilterSpec Filter)? warmSeed = null;
-                        lock (sync)
+                        if (!ignoreWarmSeedOverride)
                         {
-                            if (entryMap.TryGetValue(item.EntryId, out var curEntry) && curEntry.Cells.Count > 0)
-                                warmSeed = SelectCrossCellSeed(curEntry.Cells, item.Reg, item.Dur, item.Vel);
-                            else if (item.ExistingCell is not null)
-                                warmSeed = SelectCrossCellSeed([item.ExistingCell], item.Reg, item.Dur, item.Vel);
+                            lock (sync)
+                            {
+                                if (entryMap.TryGetValue(item.EntryId, out var curEntry) && curEntry.Cells.Count > 0)
+                                    warmSeed = SelectCrossCellSeed(curEntry.Cells, item.Reg, item.Dur, item.Vel);
+                                else if (item.ExistingCell is not null)
+                                    warmSeed = SelectCrossCellSeed([item.ExistingCell], item.Reg, item.Dur, item.Vel);
+                            }
                         }
 
                         // SF2 neighbor similarity warm-start: reuse solved genome from a near-identical timbre
                         float[] specSig = ComputeFastSpectrumSig(refs[centerIdx]);
                         string sigBucket = $"{item.Reg}|{item.Dur}|{item.Vel}";
                         (NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)? neighborSeed = null;
-                        if (warmSeed is null && !options.OnlyMultiVoiceCandidates && neighborCache.TryGetValue(sigBucket, out var nList))
+                        if (!ignoreWarmSeedOverride && warmSeed is null && !onlyMv && neighborCache.TryGetValue(sigBucket, out var nList))
                         {
                             lock (nList)
                             {
@@ -1467,7 +1557,7 @@ public sealed class SidFontBuilderService : IDisposable
                         }
 
                         // Fast path for targeted 2V/3V pass when 1V genome already exists
-                        if (options.OnlyMultiVoiceCandidates && warmSeed is { } existingWarm && item.ExistingCell is not null)
+                        if (onlyMv && warmSeed is { } existingWarm && item.ExistingCell is not null)
                         {
                             hasBest = true;
                             bestGenome = existingWarm.Genome;
@@ -1579,6 +1669,63 @@ public sealed class SidFontBuilderService : IDisposable
                                         TableCost = wfLayer.ComputeTableCost(),
                                         Layers = [wfLayer],
                                     };
+                                }
+                            }
+                        }
+
+                        // Layer-2/3 -> 1V Seed-Backflow: test secondary layers from existing 2V/3V tiers
+                        // as 1V seeds against the SF2 reference in case a secondary layer found a better base timbre.
+                        if (!onlyMv && item.ExistingCell is not null && !(targetLoss > 0f && hasBest && bestLoss <= targetLoss))
+                        {
+                            SidFontTier? bestMvTier = item.ExistingCell.Tiers
+                                .Where(t => t.Voices >= 2 && t.Layers.Count >= 2)
+                                .OrderBy(t => t.Loss)
+                                .FirstOrDefault();
+                            if (bestMvTier is not null)
+                            {
+                                var bfOpts = searchOpts;
+                                bfOpts.Restarts = 1;
+                                bfOpts.ParallelRestarts = 0;
+                                uint bfIters = (uint)Math.Clamp(iters / 2, 120, 500);
+                                for (int li = 1; li < bestMvTier.Layers.Count; li++)
+                                {
+                                    var secLayer = bestMvTier.Layers[li];
+                                    NativeSidGenome secG = secLayer.ResolveGenome();
+                                    NativeFilterSpec secF = secLayer.ResolveFilter();
+                                    var (bfDryG, _, bfDryLoss) = OptimizeInstrumentEx(
+                                        refs, samples, secG, sectionFilter,
+                                        bfIters, item.BaseSeed ^ (0x4C32_0000_0000_0000UL + (ulong)li), sampleRate, is6581,
+                                        in bfOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
+                                    if (float.IsFinite(bfDryLoss) && (!hasBest || bfDryLoss < bestLoss))
+                                    {
+                                        hasBest = true;
+                                        bestGenome = bfDryG;
+                                        bestLoss = bfDryLoss;
+                                        tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
+                                    }
+                                    if (secF.FiltEnabled != 0)
+                                    {
+                                        var (bfFiltG, _, bfFiltLoss) = OptimizeInstrumentEx(
+                                            refs, samples, secG, secF,
+                                            bfIters, item.BaseSeed ^ (0x4C33_0000_0000_0000UL + (ulong)li), sampleRate, is6581,
+                                            in bfOpts, multispeed: multispeed, voicesMode: 1, brightness: 0f);
+                                        if (float.IsFinite(bfFiltLoss) && (warmFilteredTier is null || bfFiltLoss < warmFilteredTier.Loss))
+                                        {
+                                            warmFilteredGenome = bfFiltG;
+                                            warmFilteredFilter = secF;
+                                            var bfLayer = SidFontLayer.FromNative(in bfFiltG, in secF, modelNorm);
+                                            warmFilteredTier = new SidFontTier
+                                            {
+                                                Kind = SidFontTierKinds.Filtered1v,
+                                                Voices = 1,
+                                                Chips = [modelNorm],
+                                                NeedsFilter = true,
+                                                Loss = bfFiltLoss,
+                                                TableCost = bfLayer.ComputeTableCost(),
+                                                Layers = [bfLayer],
+                                            };
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2125,7 +2272,40 @@ public sealed class SidFontBuilderService : IDisposable
                         bool wasImproved = false;
                         bool wasTierImproved = false;
                         string improveNote = "";
-                        if (improve && item.ExistingCell is not null)
+                        if (item.ExistingCell is null && item.ExistingAlias is { EvalLoss: { } oldAliasLoss })
+                        {
+                            if (prunedBestLoss >= oldAliasLoss - 1e-4f)
+                            {
+                                int aliasRestarts = item.ExistingAlias.TotalRestarts + effectiveRestarts;
+                                bool entryDoneKeepAlias;
+                                lock (sync)
+                                {
+                                    if (entryMap.TryGetValue(item.EntryId, out var curE) && curE.Aliases is { } alMap)
+                                    {
+                                        alMap[item.CellKey] = item.ExistingAlias with { TotalRestarts = aliasRestarts };
+                                    }
+                                    entryDoneKeepAlias = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                                    if (!entryDoneKeepAlias)
+                                        checkpointWriter.RequestSave();
+                                }
+                                string keepAliasName = item.EntryName;
+                                float keepAliasBest = oldAliasLoss;
+                                int keepAliasCount = 0;
+                                FinalizeAndSaveEntryIfDone(item.EntryId, ref keepAliasName, ref keepAliasBest, ref keepAliasCount, entryDoneKeepAlias);
+                                var keepSnap = tracker.MarkCompleted(workerId, label, oldAliasLoss);
+                                EmitProgress(keepSnap);
+                                OnLog?.Invoke(FormatCompletedLine(keepSnap, $"{label} ({item.EntryName}) [kept alias {oldAliasLoss:F4} vs {prunedBestLoss:F4}]", oldAliasLoss, "alias"));
+                                OnCellCompleted?.Invoke(
+                                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                                    SidFontClusterState.Aliased, oldAliasLoss, item.ExistingAlias.Reason, false, aliasRestarts);
+                                if (entryDoneKeepAlias)
+                                    OnInstrumentCompleted?.Invoke(item.EntryId, keepAliasName, keepAliasBest, keepAliasCount, outPath);
+                                return;
+                            }
+                            wasImproved = true;
+                            improveNote = $" [alias-broken {oldAliasLoss:F4}->{prunedBestLoss:F4}]";
+                        }
+                        else if (improve && item.ExistingCell is not null)
                         {
                             float oldBest = item.ExistingCell.Tiers.Min(t => t.Loss);
                             wasImproved = prunedBestLoss < oldBest - 1e-4f;
@@ -2317,7 +2497,7 @@ public sealed class SidFontBuilderService : IDisposable
                     }
             }
 
-            if (melodicWork.Count > 0)
+            if (!options.AutoTrainer && melodicWork.Count > 0)
             {
                 static (string EntryId, string Reg, string Dur, string Vel) KeyOf(MelodicWorkItem m)
                     => (m.EntryId, m.Reg.ToLowerInvariant(), m.Dur.ToLowerInvariant(), m.Vel.ToLowerInvariant());
@@ -2445,25 +2625,8 @@ public sealed class SidFontBuilderService : IDisposable
             }
 
             // 2. Percussion optimization
-            if (stoppedByTimeLimit == 0 && drumWork.Count > 0)
+            void ProcessDrumItem(DrumWorkItem item, int workerId)
             {
-                var drumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
-                int drumWorkerCount = Math.Min(workers, drumWork.Count);
-                var drumTasks = new Task[drumWorkerCount];
-                for (int dw = 0; dw < drumWorkerCount; dw++)
-                {
-                    int workerId = dw;
-                    drumTasks[dw] = Task.Run(() =>
-                    {
-                        while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
-                        {
-                            if (drumQueue.IsEmpty)
-                            {
-                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
-                                return;
-                            }
-                            if (options.DynamicWorkers)
-                                WaitForDynamicWorkerGate(workerId, ct, () => !drumQueue.IsEmpty);
                             if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
                                 return;
 
@@ -2473,12 +2636,6 @@ public sealed class SidFontBuilderService : IDisposable
                             if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
                             {
                                 Interlocked.Exchange(ref stoppedByTimeLimit, 1);
-                                return;
-                            }
-
-                            if (!drumQueue.TryDequeue(out var item))
-                            {
-                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
                                 return;
                             }
 
@@ -2514,7 +2671,14 @@ public sealed class SidFontBuilderService : IDisposable
                                 : null;
 
                             var sample = new NativeNoteSample { MidiPitch = item.Note, GateSec = 0.14f, VelocityDyn = 1.0f };
-                            NativeSidGenome seedP = CreateDrumSeedGenome();
+                            NativeSidGenome defaultDrumSeed = CreateDrumSeedGenome();
+                            List<NativeSidGenome>? drumMvSecondarySeeds = item.ExistingCell?.Tiers
+                                .Where(t => t.Voices >= 2 && t.Layers.Count >= 2)
+                                .OrderBy(t => t.Loss)
+                                .FirstOrDefault()
+                                ?.Layers.Skip(1)
+                                .Select(l => l.ResolveGenome())
+                                .ToList();
 
                             // Rust drum optimizer already executes deterministic screening (Stage 1/2/4/5) plus
                             // up to 8 internal SA restarts per FFI call; cap outer passes to avoid 12x redundant screening
@@ -2534,6 +2698,9 @@ public sealed class SidFontBuilderService : IDisposable
 
                             for (int pass = 0; pass < outerDrumPasses; pass++)
                             {
+                                NativeSidGenome seedP = (pass >= 1 && drumMvSecondarySeeds is not null && pass - 1 < drumMvSecondarySeeds.Count)
+                                    ? drumMvSecondarySeeds[pass - 1]
+                                    : defaultDrumSeed;
                                 if (ct.IsCancellationRequested) break;
                                 try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { break; }
                                 if (ct.IsCancellationRequested) break;
@@ -2954,13 +3121,436 @@ public sealed class SidFontBuilderService : IDisposable
                             {
                                 NativeDsp.chipforge_set_worker_slot(-1);
                             }
+            }
+
+            if (options.AutoTrainer && (melodicWork.Count > 0 || drumWork.Count > 0))
+            {
+                var schedLock = new object();
+                long trainerSeq = 0;
+                int statsTotalRuns = 0;
+                int statsImprovedRuns = 0;
+                float statsTotalGain = 0f;
+                string? statsBestLabel = null;
+                float statsBestGain = 0f;
+                int statsAliasBreaks = 0;
+                int statsRipples = 0;
+                int statsMvEscalations = 0;
+                var recentGains = new List<SidFontAutoTrainerHit>(8);
+                var bestGainByCell = new Dictionary<(string EntryId, string CellKey), SidFontAutoTrainerHit>();
+                var jobs = new List<AutoTrainerJob>(melodicWork.Count + drumWork.Count);
+
+                lock (sync)
+                {
+                    foreach (var m in melodicWork)
+                    {
+                        entryMap.TryGetValue(m.EntryId, out var e);
+                        float? med = e is not null ? SidFontDeviationHelper.ComputeEntryMedianLoss(e) : null;
+                        float dev = e is not null
+                            ? SidFontDeviationHelper.ComputeCellDeviation(e, m.ExistingCell, m.ExistingAlias, options.DeviationMetric, med, m.CellKey)
+                            : m.DeviationDelta;
+                        SidFontTier? bt = m.ExistingCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                        float? crossEstimate = (bt is null && m.ExistingAlias is null && e is not null)
+                            ? SidFontDeviationHelper.ComputeCrossMatrixForTarget(e, m.CellKey, med).BestCrossLoss
+                            : null;
+                        float bestLoss = bt?.Loss ?? m.ExistingAlias?.EvalLoss ?? crossEstimate ?? 4.0f;
+                        jobs.Add(new AutoTrainerJob
+                        {
+                            Melodic = m,
+                            EntryId = m.EntryId,
+                            EntryName = m.EntryName,
+                            CellKey = m.CellKey,
+                            SlotIndex = m.SlotIndex,
+                            BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
+                            SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
+                            SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
+                            DeviationDelta = dev,
+                            HasMultiVoice = m.ExistingCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
+                            IsAlias = m.ExistingCell is null && m.ExistingAlias is not null,
+                            HistoricalRestarts = m.ExistingCell?.TotalRestarts ?? m.ExistingAlias?.TotalRestarts ?? 0,
+                        });
+                    }
+                    foreach (var d in drumWork)
+                    {
+                        SidFontTier? bt = d.ExistingCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                        float bestLoss = bt?.Loss ?? 4.0f;
+                        jobs.Add(new AutoTrainerJob
+                        {
+                            Drum = d,
+                            EntryId = d.EntryId,
+                            EntryName = d.EntryName,
+                            CellKey = d.CellKey,
+                            SlotIndex = d.SlotIndex,
+                            BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
+                            SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
+                            SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
+                            DeviationDelta = d.DeviationDelta,
+                            HasMultiVoice = d.ExistingCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
+                            IsAlias = false,
+                            HistoricalRestarts = d.ExistingCell?.TotalRestarts ?? 0,
+                        });
+                    }
+                }
+
+                static (float Mean, float Median) ComputePoolStats(List<AutoTrainerJob> pool)
+                {
+                    if (pool.Count == 0) return (0f, 0f);
+                    var vals = new List<float>(pool.Count);
+                    double sum = 0.0;
+                    foreach (var j in pool)
+                    {
+                        if (float.IsFinite(j.BestLoss))
+                        {
+                            vals.Add(j.BestLoss);
+                            sum += j.BestLoss;
+                        }
+                    }
+                    if (vals.Count == 0) return (0f, 0f);
+                    vals.Sort();
+                    int m = vals.Count / 2;
+                    float median = (vals.Count & 1) == 1 ? vals[m] : 0.5f * (vals[m - 1] + vals[m]);
+                    return ((float)(sum / vals.Count), median);
+                }
+
+                var (initialPoolMean, initialPoolMedian) = ComputePoolStats(jobs);
+                OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
+                    0, 0, jobs.Count, initialPoolMedian, initialPoolMedian, initialPoolMean, initialPoolMean, 0f, 0, null, 0f, 0, 0, 0, [], []));
+
+                int trainerWorkers = Math.Min(workers, jobs.Count);
+                var trainerTasks = new Task[trainerWorkers];
+                for (int tw = 0; tw < trainerWorkers; tw++)
+                {
+                    int workerId = tw;
+                    trainerTasks[tw] = Task.Run(() =>
+                    {
+                        while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
+                        {
+                            if (options.DynamicWorkers)
+                                WaitForDynamicWorkerGate(workerId, ct, () => !ct.IsCancellationRequested);
+                            if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                                break;
+
+                            try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { break; }
+                            if (ct.IsCancellationRequested) break;
+
+                            if (options.LimitMinutes > 0.0 && swTotal.Elapsed.TotalMinutes >= options.LimitMinutes)
+                            {
+                                Interlocked.Exchange(ref stoppedByTimeLimit, 1);
+                                break;
+                            }
+
+                            AutoTrainerJob? chosen = null;
+                            float chosenScore = float.NegativeInfinity;
+                            long seqSnap;
+                            lock (schedLock)
+                            {
+                                seqSnap = ++trainerSeq;
+                                foreach (var job in jobs)
+                                {
+                                    if (job.InFlight) continue;
+                                    bool isDrum = job.Drum is not null;
+                                    float veryCloseMax = isDrum ? 1.00f : 0.15f;
+                                    float goodMax = isDrum ? 1.50f : 0.28f;
+                                    float compromiseMax = isDrum ? 2.20f : 0.48f;
+                                    float excessLoss = Math.Max(0f, job.BestLoss - veryCloseMax);
+                                    float baseScore = job.BestLoss
+                                        + excessLoss * excessLoss * 0.5f
+                                        + (1f - Math.Clamp(job.SpecCorr2D, 0f, 1f)) * 1.5f
+                                        + Math.Max(0f, job.SpecDeltaDb - 3f) * 0.05f
+                                        + job.DeviationDelta * 1.2f;
+                                    float mvBonus = (options.SameChipMultiVoice || options.CrossSid) && !job.HasMultiVoice ? 0.35f : 0f;
+                                    float aliasBonus = job.IsAlias && job.DeviationDelta > 0.15f ? 0.50f : 0f;
+                                    float greenSuppression = !job.IsAlias && job.BestLoss <= veryCloseMax
+                                        ? 0.06f
+                                        : (!job.IsAlias && job.BestLoss <= goodMax ? 0.14f : 1f);
+                                    float redPriority = job.BestLoss > compromiseMax
+                                        ? 1.6f
+                                        : (job.BestLoss > goodMax ? 1.15f : 1.0f);
+                                    float damping = 1f + 0.35f * job.SessionAttempts + 0.06f * Math.Min(job.HistoricalRestarts, 30)
+                                        + (job.ConsecutiveNoGain >= 2 ? 1.5f * (job.ConsecutiveNoGain - 1) : 0f);
+                                    float cooldownPenalty = job.CooldownUntilSeq > seqSnap ? 0.50f : 1f;
+                                    float score = ((baseScore + mvBonus + aliasBonus) * greenSuppression * redPriority + job.RippleBoost) * cooldownPenalty / damping;
+                                    if (score > chosenScore)
+                                    {
+                                        chosenScore = score;
+                                        chosen = job;
+                                    }
+                                }
+                                if (chosen is not null)
+                                    chosen.InFlight = true;
+                            }
+
+                            if (chosen is null)
+                            {
+                                Thread.Sleep(100);
+                                continue;
+                            }
+
+                            bool coldStart = chosen.Melodic is not null && chosen.EscalationStage == 1 && !chosen.IsAlias;
+                            string reason = chosen.IsAlias
+                                ? "Alias-Break"
+                                : (chosen.RippleBoost > 0.1f
+                                    ? "Ripple"
+                                    : (coldStart
+                                        ? "Kaltstart"
+                                        : (chosen.EscalationStage >= 2 && !chosen.HasMultiVoice && (options.SameChipMultiVoice || options.CrossSid)
+                                            ? "2V-Eskal."
+                                            : (chosen.DeviationDelta >= 0.20f ? $"Δ+{chosen.DeviationDelta:F2}" : "Schwachstelle"))));
+                            OnAutoTrainerWorkerAssigned?.Invoke(workerId, reason);
+                            OnLog?.Invoke(string.Create(CultureInfo.InvariantCulture,
+                                $"[AutoTrainer] W{workerId + 1} -> {chosen.EntryName} [{chosen.CellKey}] ({reason}, score={chosenScore:F2})"));
+
+                            float oldLoss = chosen.BestLoss;
+                            SidFontCell? prevCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
+                            try
+                            {
+                                if (chosen.Melodic is { } m)
+                                {
+                                    bool mvOnly = chosen.EscalationStage >= 2
+                                        && !chosen.IsAlias
+                                        && !chosen.HasMultiVoice
+                                        && m.ExistingCell is not null
+                                        && (options.SameChipMultiVoice || options.CrossSid);
+                                    var updatedM = m with
+                                    {
+                                        BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(m.BaseSeed, chosen.SessionAttempts),
+                                        ForceNative = chosen.IsAlias || coldStart || m.ForceNative,
+                                    };
+                                    ProcessMelodicItem(
+                                        updatedM,
+                                        workerId,
+                                        forceNativeOverride: chosen.IsAlias || coldStart,
+                                        mvOnlyOverride: mvOnly,
+                                        ignoreWarmSeedOverride: coldStart);
+                                }
+                                else if (chosen.Drum is { } d)
+                                {
+                                    var updatedD = d with
+                                    {
+                                        BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(d.BaseSeed, chosen.SessionAttempts),
+                                    };
+                                    ProcessDrumItem(updatedD, workerId);
+                                }
+                            }
+                            finally
+                            {
+                                lock (schedLock)
+                                {
+                                    float newLoss = oldLoss;
+                                    lock (sync)
+                                    {
+                                        if (entryMap.TryGetValue(chosen.EntryId, out var curE))
+                                        {
+                                            SidFontCell? curC = curE.Cells.FirstOrDefault(c =>
+                                                string.Equals(
+                                                    SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                                                    chosen.CellKey,
+                                                    StringComparison.OrdinalIgnoreCase)
+                                                && c.Tiers.Count > 0);
+                                            SidFontCellAlias? curA = null;
+                                            curE.Aliases?.TryGetValue(chosen.CellKey, out curA);
+
+                                            if (curC is not null)
+                                            {
+                                                SidFontTier? bt = curC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                                                newLoss = bt?.Loss ?? oldLoss;
+                                                chosen.BestLoss = newLoss;
+                                                chosen.SpecCorr2D = bt?.SpecCorr2D ?? chosen.SpecCorr2D;
+                                                chosen.SpecDeltaDb = bt?.SpecDeltaDb ?? chosen.SpecDeltaDb;
+                                                chosen.HasMultiVoice = curC.Tiers.Any(t => t.Voices >= 2);
+                                                chosen.IsAlias = false;
+                                                chosen.HistoricalRestarts = curC.TotalRestarts;
+                                                if (chosen.Melodic is not null)
+                                                    chosen.Melodic = chosen.Melodic with { ExistingCell = curC, ExistingAlias = null };
+                                                else if (chosen.Drum is not null)
+                                                    chosen.Drum = chosen.Drum with { ExistingCell = curC };
+                                            }
+                                            else if (curA is not null)
+                                            {
+                                                newLoss = curA.EvalLoss ?? oldLoss;
+                                                chosen.BestLoss = newLoss;
+                                                if (chosen.Melodic is not null)
+                                                    chosen.Melodic = chosen.Melodic with { ExistingAlias = curA };
+                                            }
+                                            float? med = SidFontDeviationHelper.ComputeEntryMedianLoss(curE);
+                                            chosen.DeviationDelta = SidFontDeviationHelper.ComputeCellDeviation(
+                                                curE, curC, curA, options.DeviationMetric, med, chosen.CellKey);
+                                        }
+                                    }
+
+                                    float gain = oldLoss - newLoss;
+                                    bool anyTierImproved = false;
+                                    float bestTierGain = 0f;
+                                    if (gain < 0.0005f && prevCellSnap is not null)
+                                    {
+                                        SidFontCell? updatedCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
+                                        if (updatedCellSnap is not null && AnyTierImproved(prevCellSnap.Tiers, updatedCellSnap.Tiers))
+                                        {
+                                            anyTierImproved = true;
+                                            var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+                                            foreach (var pt in prevCellSnap.Tiers)
+                                                prevByKind[pt.Kind] = prevByKind.TryGetValue(pt.Kind, out float cur) ? Math.Min(cur, pt.Loss) : pt.Loss;
+                                            foreach (var nt in updatedCellSnap.Tiers)
+                                            {
+                                                if (prevByKind.TryGetValue(nt.Kind, out float oldTl) && nt.Loss < oldTl - 1e-4f)
+                                                    bestTierGain = Math.Max(bestTierGain, oldTl - nt.Loss);
+                                            }
+                                        }
+                                    }
+
+                                    chosen.SessionAttempts++;
+                                    chosen.LastGain = Math.Max(gain, bestTierGain);
+                                    chosen.RippleBoost = 0f;
+                                    chosen.InFlight = false;
+
+                                    statsTotalRuns++;
+                                    if (reason == "Alias-Break") statsAliasBreaks++;
+                                    else if (reason == "Ripple") statsRipples++;
+                                    else if (reason == "2V-Eskal.") statsMvEscalations++;
+
+                                    if (gain >= 0.0005f || anyTierImproved)
+                                    {
+                                        float effectiveGain = gain >= 0.0005f ? gain : bestTierGain;
+                                        string hitReason = gain >= 0.0005f ? reason : $"{reason}·Tier";
+                                        statsImprovedRuns++;
+                                        if (gain >= 0.0005f)
+                                        {
+                                            statsTotalGain += gain;
+                                            if (gain > statsBestGain)
+                                            {
+                                                statsBestGain = gain;
+                                                statsBestLabel = chosen.EntryName;
+                                            }
+                                        }
+                                        var hit = new SidFontAutoTrainerHit(
+                                            chosen.EntryId,
+                                            chosen.EntryName,
+                                            chosen.CellKey,
+                                            oldLoss,
+                                            newLoss,
+                                            effectiveGain,
+                                            hitReason);
+                                        recentGains.Insert(0, hit);
+                                        if (recentGains.Count > 30)
+                                            recentGains.RemoveAt(recentGains.Count - 1);
+                                        if (gain >= 0.0005f)
+                                        {
+                                            var cellTuple = (chosen.EntryId, chosen.CellKey);
+                                            if (bestGainByCell.TryGetValue(cellTuple, out var prevBestHit))
+                                            {
+                                                bestGainByCell[cellTuple] = prevBestHit with
+                                                {
+                                                    NewLoss = newLoss,
+                                                    Gain = prevBestHit.Gain + gain,
+                                                    Reason = reason,
+                                                };
+                                            }
+                                            else
+                                            {
+                                                bestGainByCell[cellTuple] = hit;
+                                            }
+                                        }
+                                        chosen.ConsecutiveNoGain = 0;
+                                        chosen.CooldownUntilSeq = 0;
+                                        if (gain >= 0.005f)
+                                        {
+                                            foreach (var sib in jobs)
+                                            {
+                                                if (!ReferenceEquals(sib, chosen) && string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal))
+                                                {
+                                                    sib.RippleBoost = Math.Min(2.0f, sib.RippleBoost + 0.8f);
+                                                    sib.CooldownUntilSeq = 0;
+                                                }
+                                            }
+                                        }
+                                        checkpointWriter.RequestSave();
+                                    }
+                                    else
+                                    {
+                                        chosen.ConsecutiveNoGain++;
+                                        if (chosen.ConsecutiveNoGain >= 2)
+                                            chosen.CooldownUntilSeq = trainerSeq + Math.Max(2, trainerWorkers * 2);
+                                        chosen.EscalationStage = Math.Min(2, chosen.EscalationStage + 1);
+                                    }
+
+                                    int cooldownCount = 0;
+                                    foreach (var j in jobs)
+                                        if (j.CooldownUntilSeq > trainerSeq)
+                                            cooldownCount++;
+                                    var (curPoolMean, curPoolMedian) = ComputePoolStats(jobs);
+                                    var topGainsSnap = bestGainByCell.Values
+                                        .OrderByDescending(x => x.Gain)
+                                        .ToList();
+                                    var recentGainsSnap = recentGains.ToList();
+                                    OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
+                                        statsTotalRuns,
+                                        statsImprovedRuns,
+                                        jobs.Count,
+                                        initialPoolMedian,
+                                        curPoolMedian,
+                                        initialPoolMean,
+                                        curPoolMean,
+                                        statsTotalGain,
+                                        cooldownCount,
+                                        statsBestLabel,
+                                        statsBestGain,
+                                        statsAliasBreaks,
+                                        statsRipples,
+                                        statsMvEscalations,
+                                        topGainsSnap,
+                                        recentGainsSnap));
+                                }
+                            }
                         }
                     }, ct);
                 }
-                Task.WaitAll(drumTasks, ct);
+                Task.WaitAll(trainerTasks);
+            }
+            else if (stoppedByTimeLimit == 0 && drumWork.Count > 0)
+            {
+                var drumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
+                int drumWorkerCount = Math.Min(workers, drumWork.Count);
+                var drumTasks = new Task[drumWorkerCount];
+                for (int dw = 0; dw < drumWorkerCount; dw++)
+                {
+                    int workerId = dw;
+                    drumTasks[dw] = Task.Run(() =>
+                    {
+                        while (!ct.IsCancellationRequested && Volatile.Read(ref stoppedByTimeLimit) == 0)
+                        {
+                            if (drumQueue.IsEmpty)
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+                            if (options.DynamicWorkers)
+                                WaitForDynamicWorkerGate(workerId, ct, () => !drumQueue.IsEmpty);
+                            if (ct.IsCancellationRequested || Volatile.Read(ref stoppedByTimeLimit) != 0)
+                                return;
+
+                            if (!drumQueue.TryDequeue(out var item))
+                            {
+                                lock (_dynamicWorkerLock) Monitor.PulseAll(_dynamicWorkerLock);
+                                return;
+                            }
+
+                            ProcessDrumItem(item, workerId);
+                        }
+                    }, ct);
+                }
+                Task.WaitAll(drumTasks);
+            }
+            if (ct.IsCancellationRequested)
+            {
+                cancelled = true;
+                OnLog?.Invoke("[sidfont-build] Build cancelled cleanly; latest checkpoint preserved.");
             }
         }
         catch (OperationCanceledException)
+        {
+            cancelled = true;
+            OnLog?.Invoke("[sidfont-build] Build cancelled cleanly; latest checkpoint preserved.");
+        }
+        catch (AggregateException ae) when (ae.InnerExceptions.All(e => e is OperationCanceledException))
         {
             cancelled = true;
             OnLog?.Invoke("[sidfont-build] Build cancelled cleanly; latest checkpoint preserved.");
@@ -4555,7 +5145,10 @@ public sealed class SidFontBuilderService : IDisposable
         float GateSec,
         ulong BaseSeed,
         List<SeedCandidate> SeedCandidates,
-        SidFontCell? ExistingCell = null);
+        SidFontCell? ExistingCell = null,
+        bool ForceNative = false,
+        float DeviationDelta = 0f,
+        SidFontCellAlias? ExistingAlias = null);
 
     private sealed record DrumWorkItem(
         int SlotIndex,
@@ -4564,7 +5157,8 @@ public sealed class SidFontBuilderService : IDisposable
         string EntryName,
         string CellKey,
         ulong BaseSeed,
-        SidFontCell? ExistingCell = null);
+        SidFontCell? ExistingCell = null,
+        float DeviationDelta = 0f);
 
     private static float[] ComputeFastSpectrumSig(float[] wav)
     {
@@ -4792,6 +5386,7 @@ public sealed class SidFontBuilderService : IDisposable
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _writerTask;
         private int _dirty;
+        private int _disposed;
 
         public AsyncCheckpointWriter(string outPath, Func<SidFontFile> snapshotBuilder, TimeSpan? interval = null)
         {
@@ -4803,9 +5398,13 @@ public sealed class SidFontBuilderService : IDisposable
 
         public void RequestSave()
         {
+            if (Volatile.Read(ref _disposed) != 0 || _cts.IsCancellationRequested)
+                return;
             if (Interlocked.Exchange(ref _dirty, 1) == 0)
             {
-                try { _signal.Release(); } catch (SemaphoreFullException) { }
+                try { _signal.Release(); }
+                catch (SemaphoreFullException) { }
+                catch (ObjectDisposedException) { }
             }
         }
 
@@ -4838,6 +5437,8 @@ public sealed class SidFontBuilderService : IDisposable
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
             FlushAndStop();
             _signal.Dispose();
             _cts.Dispose();
@@ -4852,4 +5453,28 @@ public sealed class SidFontBuilderService : IDisposable
         int ProgramOrNote,
         string CellKey,
         SidFontCell Cell);
+
+    private sealed class AutoTrainerJob
+    {
+        public MelodicWorkItem? Melodic { get; set; }
+        public DrumWorkItem? Drum { get; set; }
+        public string EntryId { get; init; } = "";
+        public string EntryName { get; init; } = "";
+        public string CellKey { get; init; } = "";
+        public int SlotIndex { get; init; }
+        public float BestLoss { get; set; }
+        public float SpecCorr2D { get; set; }
+        public float SpecDeltaDb { get; set; }
+        public float DeviationDelta { get; set; }
+        public bool HasMultiVoice { get; set; }
+        public bool IsAlias { get; set; }
+        public int HistoricalRestarts { get; set; }
+        public int SessionAttempts { get; set; }
+        public int ConsecutiveNoGain { get; set; }
+        public float LastGain { get; set; }
+        public long CooldownUntilSeq { get; set; }
+        public float RippleBoost { get; set; }
+        public int EscalationStage { get; set; }
+        public bool InFlight { get; set; }
+    }
 }

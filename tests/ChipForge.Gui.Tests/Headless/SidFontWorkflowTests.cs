@@ -455,4 +455,125 @@ public sealed class SidFontWorkflowTests : IDisposable
             Visuals = [],
         };
     }
+
+    [AvaloniaFact]
+    public void DeviationHelperAndForgeAutoTrainerMode_WorkAndFilterCorrectly()
+    {
+        var entry = new SidFontEntry
+        {
+            Id = "gm_000",
+            Name = "Acoustic Grand Piano",
+            Category = "Piano",
+            GmProgram = 0,
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger",
+                    Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.40f }],
+                },
+                new SidFontCell
+                {
+                    Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger",
+                    Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.50f }],
+                },
+                new SidFontCell
+                {
+                    Register = "high", Duration = "long", VelocityBand = "mid", Articulation = "retrigger",
+                    Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 1.30f }],
+                },
+            ],
+            Aliases = new Dictionary<string, SidFontCellAlias>
+            {
+                ["mid/sustained/mid/retrigger"] = new SidFontCellAlias
+                {
+                    Target = "mid/long/mid/retrigger",
+                    Reason = "non_sustaining",
+                    EvalLoss = 1.15f,
+                    DeltaLoss = 0.75f,
+                },
+            },
+        };
+
+        float? median = SidFontDeviationHelper.ComputeEntryMedianLoss(entry);
+        Assert.NotNull(median);
+        Assert.Equal(0.50f, median!.Value, 3);
+
+        float highOutlier = SidFontDeviationHelper.ComputeOutlierDeviation(entry, entry.Cells[2], median);
+        Assert.Equal(0.80f, highOutlier, 3);
+
+        float aliasDev = SidFontDeviationHelper.ComputeAliasDeviation(entry, entry.Aliases!["mid/sustained/mid/retrigger"]);
+        Assert.Equal(0.75f, aliasDev, 3);
+
+        var entryWithMatrix = entry with
+        {
+            CrossEvalMatrix = new Dictionary<string, Dictionary<string, float>>
+            {
+                ["mid/long/mid/retrigger"] = new Dictionary<string, float>
+                {
+                    ["mid/long/mid/retrigger"] = 0.40f,
+                    ["low/long/mid/retrigger"] = 1.45f,
+                },
+            },
+        };
+        var (crossLoss, crossDelta) = SidFontDeviationHelper.ComputeCrossMatrixForTarget(entryWithMatrix, "low/long/mid/retrigger", median);
+        Assert.NotNull(crossLoss);
+        Assert.Equal(1.45f, crossLoss!.Value, 3);
+        Assert.Equal(0.95f, crossDelta, 3);
+        float missingDev = SidFontDeviationHelper.ComputeCellDeviation(
+            entryWithMatrix, null, null, SidFontDeviationHelper.MetricMax, median, "low/long/mid/retrigger");
+        Assert.Equal(0.95f, missingDev, 3);
+
+        using var _ = new SettingsBackupScope();
+        string sidFontPath = Path.Combine(_tempDir, "dev_test.sidfont");
+        SidFontArchive.Save(sidFontPath, new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "dev_test",
+                Name = "Deviation Test",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+                SupportedChipProfiles = [["8580"]],
+            },
+            Bank = new SidFontBank { Entries = [entry] },
+            Visuals = [],
+        });
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.SidFont;
+            vm.SidFont.LoadPackFile(sidFontPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+
+            var forge = vm.Forge;
+            forge.ShowFullBankCommand.Execute(null);
+            forge.ProgramFilterText = "";
+            forge.IncludeMelodic = true;
+            forge.RegMid = true;
+            forge.RegHigh = true;
+            forge.DurLong = true;
+            forge.DurSustained = true;
+            forge.VelMid = true;
+            forge.IsAutoTrainerMode = true;
+            Assert.True(forge.ShowDeviationFilter);
+            forge.DeviationMinText = "0.60";
+            forge.DeviationMetricIndex = SidFontDeviationHelper.MetricMax;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Contains("2 / 4", forge.FilterMatchSummary);
+
+            forge.DeviationMetricIndex = SidFontDeviationHelper.MetricAliasOnly;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("1 / 4", forge.FilterMatchSummary);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
 }
