@@ -879,5 +879,13 @@
   "StageVfdTipFmt": "{0}\nSzűrő: {1} (Cutoff \\, Res {3}/15){4}\nLED-ek: FLT (Szűrő aktív / Piros = ütközés) · CUT (Cutoff) · RES (Rezonancia) · 1 2 3 (Aktív hangok)",
   "StageVfdConflict": " [ÜTKÖZÉS: 2+ hang eltérő szűrőt kér ezen a chipen]",
   "MonitorStageVfd": "VFD",
-  "MonitorStageVfdTip": "Szimulált vákuumfluoreszcens kijelző (VFD) kibontása minden SID chip felett"
+  "MonitorStageVfdTip": "Szimulált vákuumfluoreszcens kijelző (VFD) kibontása minden SID chip felett",
+  "MonitorStageVfdL10n": "Szűrő szöveg",
+  "MonitorStageVfdL10nTip": "Szűrőmódok fordítása a VFD-kijelzőn",
+  "VfdFilterLp": "ALULÁTERESZTŐ",
+  "VfdFilterBp": "SÁVSZŰRŐ",
+  "VfdFilterHp": "FELÜLÁTERESZTŐ",
+  "VfdFilterOff": "KI",
+  "VfdFilterBypass": "SZŰRŐ KI",
+  "VfdFilterConflict": "SZŰRŐÜTKÖZÉS!"
 }

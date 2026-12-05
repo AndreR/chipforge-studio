@@ -879,5 +879,13 @@
   "StageVfdTipFmt": "{0}\nFilter: {1} (Cutoff \\, Res {3}/15){4}\nLED: FLT (Filter aktivt / Röd = konflikt) · CUT (Cutoff) · RES (Resonans) · 1 2 3 (Aktiva röster)",
   "StageVfdConflict": " [KONFLIKT: 2+ röster begär olika filter på detta chip]",
   "MonitorStageVfd": "VFD",
-  "MonitorStageVfdTip": "Expandera simulerad vakuumfluorescensdisplay (VFD) ovanför varje SID-chip"
+  "MonitorStageVfdTip": "Expandera simulerad vakuumfluorescensdisplay (VFD) ovanför varje SID-chip",
+  "MonitorStageVfdL10n": "Filtertext",
+  "MonitorStageVfdL10nTip": "Översätt filterlägen i VFD-displayen",
+  "VfdFilterLp": "LÅGPASS",
+  "VfdFilterBp": "BANDPASS",
+  "VfdFilterHp": "HÖGPASS",
+  "VfdFilterOff": "AV",
+  "VfdFilterBypass": "FILTER AV",
+  "VfdFilterConflict": "FILTERKONFLIKT!"
 }

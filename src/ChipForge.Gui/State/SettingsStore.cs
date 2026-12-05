@@ -57,6 +57,7 @@ internal sealed class GuiToolSettings
     public bool? StageRoll { get; set; }
     public bool? StageSpectrum { get; set; }
     public bool? StageSwapSid23 { get; set; }
+    public bool? StageVfdLocalizeFilters { get; set; }
     public ForgeToolSettings? Forge { get; set; }
 }
 

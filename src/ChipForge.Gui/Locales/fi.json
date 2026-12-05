@@ -879,5 +879,13 @@
   "StageVfdTipFmt": "{0}\nSuodin: {1} (Cutoff \\, Res {3}/15){4}\nLEDit: FLT (Suodin päällä / Punainen = ristiriita) · CUT (Cutoff) · RES (Resonanssi) · 1 2 3 (Aktiiviset äänet)",
   "StageVfdConflict": " [RISTIRIITA: 2+ ääntä vaatii eri suodinta tällä piirillä]",
   "MonitorStageVfd": "VFD",
-  "MonitorStageVfdTip": "Laajenna simuloitu tyhjiöfluoresenssinäyttö (VFD) jokaisen SID-piirin yläpuolella"
+  "MonitorStageVfdTip": "Laajenna simuloitu tyhjiöfluoresenssinäyttö (VFD) jokaisen SID-piirin yläpuolella",
+  "MonitorStageVfdL10n": "Suodin-teksti",
+  "MonitorStageVfdL10nTip": "Käännä suodattimen tekstit VFD-näytössä",
+  "VfdFilterLp": "ALIPÄÄSTÖ",
+  "VfdFilterBp": "KAISTANPÄÄSTÖ",
+  "VfdFilterHp": "YLIPÄÄSTÖ",
+  "VfdFilterOff": "POIS",
+  "VfdFilterBypass": "SUODIN POIS",
+  "VfdFilterConflict": "SUODINRISTIRIITA!"
 }
