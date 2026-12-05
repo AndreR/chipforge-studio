@@ -1,7 +1,7 @@
 namespace ChipForge.Core;
 
 /// <summary>Live SID chip filter state at a given song row.</summary>
-public sealed record ChipFilterState(string Mode, byte Cutoff, byte Resonance, int FilterPtr, bool HasConflict);
+public sealed record ChipFilterState(string Mode, byte Cutoff, byte Resonance, int FilterPtr, bool HasConflict, byte FilteredVoiceMask = 0);
 
 /// <summary>Estimated C64 raster-time budget per video frame for the GoatTracker 2 player.</summary>
 public sealed record C64RasterEstimate(int EstimatedLines, int FrameLines, double CpuPct, int CallsPerFrame);
@@ -268,7 +268,7 @@ public sealed class PreviewTrackerSnapshot
         // Typical relocated GT2 player code footprint (1-SID ~1.3 KB, 2-SID ~1.9 KB, 3-SID ~2.4 KB)
         int playerOverhead = NumSids switch { 1 => 1320, 2 => 1900, _ => 2420 };
         int totalRam = playerOverhead + patBytes + orderTotal + instBytes + tableBytes;
-        int targetRam = maxRamBytes is > 0 ? maxRamBytes.Value : Gt2Constants.MaxRelocatedRamForE800;
+        int targetRam = maxRamBytes is > 0 ? maxRamBytes.Value : Gt2Constants.DefaultStandaloneC64RamBytes;
 
         return new TrackerBudgetMetrics(
             PatternCount: Patterns.Count,
@@ -301,6 +301,7 @@ public sealed class PreviewTrackerSnapshot
 
         int clampedRow = Math.Clamp(row, 0, TotalRows - 1);
         int activePtr = 0;
+        byte voiceMask = 0;
         var rowPtrs = new HashSet<int>();
 
         // Scan backwards up to 32 rows to find the most recent filter activation on this chip
@@ -315,16 +316,25 @@ public sealed class PreviewTrackerSnapshot
                 if (cell.Cmd == Gt2Constants.CmdStopFilter && cell.Data == 0)
                 {
                     cellPtr = 0;
+                    voiceMask &= (byte)~(1 << v);
                 }
                 else if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
                 {
                     cellPtr = cell.Data;
+                    voiceMask |= (byte)(1 << v);
                 }
                 else if (cell.Inst > 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
                 {
                     var ins = FindInstrument(cell.Inst);
                     if (ins is { FtPtr: > 0 })
+                    {
                         cellPtr = ins.FtPtr;
+                        voiceMask |= (byte)(1 << v);
+                    }
+                    else if (ins is not null)
+                    {
+                        voiceMask &= (byte)~(1 << v);
+                    }
                 }
 
                 if (cellPtr >= 0)
@@ -363,7 +373,7 @@ public sealed class PreviewTrackerSnapshot
             idx++;
         }
 
-        return new ChipFilterState(mode, cutoff, res, activePtr, conflict);
+        return new ChipFilterState(mode, cutoff, res, activePtr, conflict, voiceMask);
     }
 
     /// <summary>Counts rows where 2+ voices on the same SID chip simultaneously trigger different filter pointers.</summary>
