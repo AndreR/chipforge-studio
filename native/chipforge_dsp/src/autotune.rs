@@ -1497,6 +1497,28 @@ pub fn mutate_genome_ex(
             g.pt_lfo_ticks = ((g.pt_lfo_ticks as i32) + lstep).clamp(min_lt, max_lt) as u8;
             g.pt_lfo_speed = ((g.pt_lfo_speed as i32) + rng.random_range(-lfo_step_lim..=lfo_step_lim)).clamp(0, lfo_s_cap) as u8;
         }
+        if rng.random::<f64>() < 0.15 {
+            // Multi-stage Pulsetable: hard PW jump or 2-stage envelope
+            let pw0 = g.pt_init.clamp(0x0040, 0x0FC0);
+            let pw1 = ((pw0 as i32) + rng.random_range(-0x0600..=0x0600)).clamp(0x0040, 0x0FC0) as u16;
+            let t1 = ((rng.random_range(2..=8) as f64 * ms_scale).round() as i32).clamp(1, 32) as u8;
+            let d1 = rng.random_range(-32i8..=32i8);
+            let t2 = ((rng.random_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 32) as u8;
+            let d2 = rng.random_range(-24i8..=24i8);
+            g.pt_len = 4;
+            g.pt_loop = if rng.random_bool(0.30) { 2 } else { -1 };
+            g.pt_l[0] = 0x80 | (((pw0 >> 8) & 0x0F) as u8);
+            g.pt_r[0] = (pw0 & 0xFF) as u8;
+            g.pt_l[1] = t1;
+            g.pt_r[1] = d1 as u8;
+            g.pt_l[2] = 0x80 | (((pw1 >> 8) & 0x0F) as u8);
+            g.pt_r[2] = (pw1 & 0xFF) as u8;
+            g.pt_l[3] = t2;
+            g.pt_r[3] = d2 as u8;
+        } else if g.pt_len > 0 && rng.random::<f64>() < 0.25 {
+            g.pt_len = 0;
+            g.pt_loop = -1;
+        }
         sanitize_pulsetable(&mut g);
     } else {
         let cur_vd = g.vibdelay as i32;
@@ -5696,8 +5718,8 @@ pub fn refine_instrument_variants_ex(
             if rng_f1.random_bool(0.55) {
                 tg = mutate_genome_ex(&tg, &mut rng_f1, 0.40, ms, opts);
             } else {
-                match rng_f1.random_range(0..6) {
-                    0 => tf.filt_mode = f_modes[rng_f1.random_range(0..f_modes.len())],
+                match rng_f1.random_range(0..7) {
+                    0 => { tf.ft_len = 0; tf.filt_mode = f_modes[rng_f1.random_range(0..f_modes.len())]; }
                     1 => tf.filt_res = ((tf.filt_res as i32) + rng_f1.random_range(-3..=3)).clamp(0, 15) as u8,
                     2 => {
                         if tf.filt_lfo_speed > 0 {
@@ -5736,8 +5758,28 @@ pub fn refine_instrument_variants_ex(
                             tf.filt_env_step = if st == 0 { -6 } else { st };
                         }
                     }
-                    _ => {
+                    5 => {
+                        tf.ft_len = 0;
                         tf.filt_cutoff = ((tf.filt_cutoff as i32) + rng_f1.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
+                    }
+                    _ => {
+                        // Multi-stage Filtertable: cutoff sweep + mid-note mode & resonance switch
+                        let m0 = 0x80 | (f_modes[rng_f1.random_range(0..f_modes.len())] & 0x70);
+                        let m1 = 0x80 | (f_modes[rng_f1.random_range(0..f_modes.len())] & 0x70);
+                        let r0 = (rng_f1.random_range(1u8..=14u8) << 4) | 0x07;
+                        let r1 = (rng_f1.random_range(1u8..=14u8) << 4) | 0x07;
+                        let c0 = rng_f1.random_range(0x18u8..=0xE0u8);
+                        let c1 = rng_f1.random_range(0x18u8..=0xE0u8);
+                        let t_sw = rng_f1.random_range(2u8..=10u8);
+                        let d_sw = rng_f1.random_range(-16i8..=16i8);
+                        tf.filt_enabled = 1;
+                        tf.ft_len = 5;
+                        tf.ft_loop = -1;
+                        tf.ft_l[0] = m0; tf.ft_r[0] = r0;
+                        tf.ft_l[1] = 0x00; tf.ft_r[1] = c0;
+                        tf.ft_l[2] = t_sw; tf.ft_r[2] = d_sw as u8;
+                        tf.ft_l[3] = m1; tf.ft_r[3] = r1;
+                        tf.ft_l[4] = 0x00; tf.ft_r[4] = c1;
                     }
                 }
                 crate::shared_opt::sanitize_filter_spec(&mut tf);
@@ -6001,6 +6043,15 @@ pub fn refine_instrument_variants_ex(
                     rm_refined_cands.push((c, fs));
                 }
             }
+        }
+        // Also explore dynamic Voice-3 modulator sweeps from top_rm
+        for &(end_mult, ticks) in &[(0.75f32, 10u8), (1.33f32, 10u8), (0.50f32, 16u8)] {
+            let mut c = top_rm;
+            c.mod_ratio_end = (c.ring_mod_ratio * end_mult).clamp(0.35, 6.0);
+            c.mod_sweep_ticks = ((ticks as f64 * (ms.max(1) as f64)).round() as i32).clamp(2, 64) as u8;
+            sanitize_pulsetable(&mut c);
+            enforce_nohr_noise_invariant(&mut c, ms);
+            rm_refined_cands.push((c, FilterSpec::default()));
         }
     }
     let rm_ref_losses = eval_genome_filter_pairs_ex(
@@ -6593,7 +6644,7 @@ pub struct CrossSidVariantsResult {
     pub _pad_vol: [u8; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<CrossSidVariantsResult>() == 440);
+const _: () = assert!(std::mem::size_of::<CrossSidVariantsResult>() == 828);
 
 impl Default for CrossSidVariantsResult {
     fn default() -> Self {
@@ -11383,9 +11434,9 @@ mod tests {
 
     #[test]
     fn test_cross_sid_variants_layout_and_invariants() {
-        assert_eq!(std::mem::size_of::<SidGenome>(), 64);
-        assert_eq!(std::mem::size_of::<FilterSpec>(), 15);
-        assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 440);
+        assert_eq!(std::mem::size_of::<SidGenome>(), 108);
+        assert_eq!(std::mem::size_of::<FilterSpec>(), 49);
+        assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 828);
 
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);

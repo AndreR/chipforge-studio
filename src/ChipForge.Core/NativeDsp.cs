@@ -29,10 +29,18 @@ public unsafe struct NativeSidGenome
     public float RingModRatio;
     public float MaxGateSec;
     public int DurRows;
+    public byte PtLen;
+    public sbyte PtLoop;
+    public ushort Pad2;
+    public fixed byte PtL[16];
+    public fixed byte PtR[16];
+    public float ModRatioEnd;
+    public byte ModSweepTicks;
+    public fixed byte Pad3[3];
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NativeFilterSpec
+public unsafe struct NativeFilterSpec
 {
     public byte FiltEnabled;
     public byte FiltMode;
@@ -49,6 +57,10 @@ public struct NativeFilterSpec
     public byte FiltStage2Mode;
     public byte FiltStage2Cutoff;
     public byte FiltStage2ResMask;
+    public byte FtLen;
+    public sbyte FtLoop;
+    public fixed byte FtL[16];
+    public fixed byte FtR[16];
 }
 
 [StructLayout(LayoutKind.Sequential)]

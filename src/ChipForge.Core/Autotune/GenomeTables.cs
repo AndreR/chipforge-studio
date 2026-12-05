@@ -75,31 +75,44 @@ public sealed class TableEmitter
     /// (initial PW row, optional attack ramp, optional full-tick symmetric LFO + loop target),
     /// returning the 1-based PTBL pointer.
     /// </summary>
-    public int AppendPulseTable(SongTables tables, in NativeSidGenome g)
+    public unsafe int AppendPulseTable(SongTables tables, in NativeSidGenome g)
     {
-        ushort pwInit = (ushort)(g.PtInit & 0x0FFF);
-        var rows = new List<(byte L, byte R)>(4)
-        {
-            ((byte)(0x80 | ((pwInit >> 8) & 0x0F)), (byte)(pwInit & 0xFF))
-        };
-
+        List<(byte L, byte R)> rows;
         int? loopOffset = null;
-        int lfoTargetOffset = 1; // 0-based index of first LFO row (1 without attack, 2 with attack)
-        if (g.PtAttTicks > 0 && g.PtAttDelta != 0)
+        if (g.PtLen > 0)
         {
-            byte attTicks = Math.Clamp(g.PtAttTicks, (byte)1, (byte)127);
-            byte attDelta = unchecked((byte)g.PtAttDelta);
-            rows.Add((attTicks, attDelta));
-            lfoTargetOffset = 2;
+            int len = Math.Clamp((int)g.PtLen, 1, 16);
+            rows = new List<(byte L, byte R)>(len);
+            for (int i = 0; i < len; i++)
+                rows.Add((g.PtL[i], g.PtR[i]));
+            if (g.PtLoop >= 0 && g.PtLoop < len)
+                loopOffset = g.PtLoop;
         }
-
-        byte lfoSpeed = Math.Min(g.PtLfoSpeed, (byte)127);
-        byte lfoTicks = Math.Min(g.PtLfoTicks, (byte)127);
-        if (lfoSpeed > 0 && lfoTicks >= 2)
+        else
         {
-            rows.Add((lfoTicks, lfoSpeed));
-            rows.Add((lfoTicks, (byte)((256 - lfoSpeed) & 0xFF)));
-            loopOffset = lfoTargetOffset;
+            ushort pwInit = (ushort)(g.PtInit & 0x0FFF);
+            rows = new List<(byte L, byte R)>(4)
+            {
+                ((byte)(0x80 | ((pwInit >> 8) & 0x0F)), (byte)(pwInit & 0xFF))
+            };
+
+            int lfoTargetOffset = 1; // 0-based index of first LFO row (1 without attack, 2 with attack)
+            if (g.PtAttTicks > 0 && g.PtAttDelta != 0)
+            {
+                byte attTicks = Math.Clamp(g.PtAttTicks, (byte)1, (byte)127);
+                byte attDelta = unchecked((byte)g.PtAttDelta);
+                rows.Add((attTicks, attDelta));
+                lfoTargetOffset = 2;
+            }
+
+            byte lfoSpeed = Math.Min(g.PtLfoSpeed, (byte)127);
+            byte lfoTicks = Math.Min(g.PtLfoTicks, (byte)127);
+            if (lfoSpeed > 0 && lfoTicks >= 2)
+            {
+                rows.Add((lfoTicks, lfoSpeed));
+                rows.Add((lfoTicks, (byte)((256 - lfoSpeed) & 0xFF)));
+                loopOffset = lfoTargetOffset;
+            }
         }
 
         string key = BuildTableKey(rows, loopOffset);
@@ -126,10 +139,32 @@ public sealed class TableEmitter
     /// (mode/res/mask header, initial cutoff, optional env start/ticks/step or env_delta, optional LFO + loop target).
     /// Returns 0 when <paramref name="f"/> is disabled.
     /// </summary>
-    public int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, bool is6581 = false)
+    public unsafe int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, bool is6581 = false)
     {
         if (f.FiltEnabled == 0)
             return 0;
+
+        if (f.FtLen > 0)
+        {
+            int len = Math.Clamp((int)f.FtLen, 1, 16);
+            var rawRows = new List<(byte L, byte R)>(len);
+            for (int i = 0; i < len; i++)
+                rawRows.Add((f.FtL[i], f.FtR[i]));
+            int? rawLoop = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
+            string rawKey = BuildTableKey(rawRows, rawLoop);
+            if (_ftCache.TryGetValue(rawKey, out int rawCached))
+                return rawCached;
+            int rawStart = tables.FtL.Count + 1;
+            foreach (var (l, r) in rawRows)
+            {
+                tables.FtL.Add(l);
+                tables.FtR.Add(r);
+            }
+            tables.FtL.Add(Gt2Constants.TableEndJump);
+            tables.FtR.Add(rawLoop is { } rlo ? (byte)((rawStart + rlo) & 0xFF) : (byte)0x00);
+            _ftCache[rawKey] = rawStart;
+            return rawStart;
+        }
 
         byte fMode = (byte)(f.FiltMode & 0xF0);
         if ((fMode & 0x70) == 0)
@@ -142,7 +177,7 @@ public sealed class TableEmitter
         if (fMask == 0)
             fMask = 0x03;
 
-        byte cutFloor = is6581 ? (byte)0x34 : (byte)0x0C;
+        byte cutFloor = is6581 ? (byte)0x34 : (byte)0x04;
         byte fCut = Math.Clamp(f.FiltCutoff, cutFloor, (byte)0xFF);
         byte resMask = (byte)((fRes << 4) | fMask);
 
@@ -439,12 +474,20 @@ public static class GenomeTables
                 }
                 else
                 {
-                    approximate = true;
-                    notes.Add($"Unrecognized PT shape (rows={ptRows.Count}, jump={ptJumpTarget})");
-                    if (ptRows.Count >= 2 && ptRows[1].L is >= 1 and < 0x80)
+                    int ptCount = Math.Min(ptRows.Count, 16);
+                    g.PtLen = (byte)ptCount;
+                    g.PtLoop = ptJumpTarget >= ins.PtPtr && ptJumpTarget < ins.PtPtr + ptCount
+                        ? (sbyte)(ptJumpTarget - ins.PtPtr)
+                        : (sbyte)-1;
+                    for (int i = 0; i < ptCount; i++)
                     {
-                        g.PtAttTicks = ptRows[1].L;
-                        g.PtAttDelta = unchecked((sbyte)ptRows[1].R);
+                        g.PtL[i] = ptRows[i].L;
+                        g.PtR[i] = ptRows[i].R;
+                    }
+                    if (ptRows.Count > 16)
+                    {
+                        approximate = true;
+                        notes.Add($"PT truncated from {ptRows.Count} to 16 rows");
                     }
                 }
             }
@@ -560,8 +603,21 @@ public static class GenomeTables
                 else
                 {
                     filter.FiltCutoff = ftRows[1].R;
-                    approximate = true;
-                    notes.Add($"Unrecognized FT shape (rows={ftRows.Count}, jump={ftJumpTarget})");
+                    int ftCount = Math.Min(ftRows.Count, 16);
+                    filter.FtLen = (byte)ftCount;
+                    filter.FtLoop = ftJumpTarget >= ins.FtPtr && ftJumpTarget < ins.FtPtr + ftCount
+                        ? (sbyte)(ftJumpTarget - ins.FtPtr)
+                        : (sbyte)-1;
+                    for (int i = 0; i < ftCount; i++)
+                    {
+                        filter.FtL[i] = ftRows[i].L;
+                        filter.FtR[i] = ftRows[i].R;
+                    }
+                    if (ftRows.Count > 16)
+                    {
+                        approximate = true;
+                        notes.Add($"FT truncated from {ftRows.Count} to 16 rows");
+                    }
                 }
             }
             else
