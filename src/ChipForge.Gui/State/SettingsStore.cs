@@ -56,6 +56,7 @@ internal sealed class GuiToolSettings
     public bool? StageChipBus { get; set; }
     public bool? StageRoll { get; set; }
     public bool? StageSpectrum { get; set; }
+    public bool? StageSwapSid23 { get; set; }
     public ForgeToolSettings? Forge { get; set; }
 }
 

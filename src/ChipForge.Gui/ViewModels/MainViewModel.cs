@@ -131,6 +131,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stageChipBus = true;
     [ObservableProperty] private bool _stageRoll = true;
     [ObservableProperty] private bool _stageSpectrum = true;
+    [ObservableProperty] private bool _stageSwapSid23;
     [ObservableProperty] private string _cliPreview = "";
     [ObservableProperty] private string _toastMessage = "";
     [ObservableProperty] private bool _isToastVisible;
@@ -172,6 +173,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnStageChipBusChanged(bool value) => ScheduleSave();
     partial void OnStageRollChanged(bool value) => ScheduleSave();
     partial void OnStageSpectrumChanged(bool value) => ScheduleSave();
+    partial void OnStageSwapSid23Changed(bool value) => ScheduleSave();
     [ObservableProperty] private string _themeMode = "System";
     [ObservableProperty] private int _languageIndex;
     [ObservableProperty] private int _presetIndex;
@@ -378,6 +380,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.StageChipBus is bool scb) StageChipBus = scb;
                 if (s.StageRoll is bool sr) StageRoll = sr;
                 if (s.StageSpectrum is bool ss) StageSpectrum = ss;
+                if (s.StageSwapSid23 is bool s23) StageSwapSid23 = s23;
                 RecentFiles.Clear();
                 if (s.RecentFiles is { Count: > 0 })
                 {
@@ -437,6 +440,7 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.StageChipBus = StageChipBus;
         _settings.StageRoll = StageRoll;
         _settings.StageSpectrum = StageSpectrum;
+        _settings.StageSwapSid23 = StageSwapSid23;
         _settings.RecentFiles = RecentFiles.ToList();
         _settings.SidFontPaths = SidFont.LoadedPacks
             .Select(p => p.Path)

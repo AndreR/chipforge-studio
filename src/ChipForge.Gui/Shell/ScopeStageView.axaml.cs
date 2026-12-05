@@ -74,9 +74,11 @@ public partial class ScopeStageView : UserControl
         VfdDisplayControl[] tubes = [VfdChip0, VfdChip1, VfdChip2];
         int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(p.PositionSec) : 0;
 
-        for (int c = 0; c < cols; c++)
+        bool swap23 = _vm?.StageSwapSid23 == true && cols == 3;
+        for (int visCol = 0; visCol < cols; visCol++)
         {
-            var vfd = tubes[c];
+            int c = swap23 ? (visCol == 1 ? 2 : visCol == 2 ? 1 : 0) : visCol;
+            var vfd = tubes[visCol];
             string addr = c switch { 0 => "$D400", 1 => s.Sid2Address, _ => "$D440" };
             bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
