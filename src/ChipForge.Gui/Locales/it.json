@@ -393,7 +393,7 @@
   "SidFontExpandedBtn": "🔍 Vista dettagliata",
   "SidFontExpandedTip": "Espandi spettrogrammi con assi Hz/dB, profilo ERB a 24 bande e registri di livello affiancati",
   "AboutTip": "Informazioni su ChipForge Studio",
-  "AboutSubtitle": "Workstation Chiptune Multi-SID · FM · PSG",
+  "AboutSubtitle": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "AboutKeyFile": "Apri MIDI / Salva progetto",
   "AboutKeyPlay": "Converti brano / Riproduci-Pausa",
   "AboutKeyStage": "Palco oscilloscopio a schermo intero / Esci",
@@ -548,7 +548,7 @@
   "ToastUnsupportedFile": "Tipo di file non supportato: {0}",
   "SynthEmptyTitle": "Nessuno strumento SID selezionato",
   "SynthEmptyHint": "Seleziona uno strumento dall'elenco a sinistra, crea una nuova patch libera o generane una da un SoundFont.",
-  "SplashTagline": "Workstation Chiptune Multi-SID · FM · PSG",
+  "SplashTagline": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "SplashStarting": "Avvio di ChipForge Studio…",
   "DlgSelectStemsFolder": "Seleziona cartella di uscita per gli stem SID (WAV)",
   "StatusForgeTip": "SidFont Forge — Apri ottimizzatore in background e mappa cluster",
@@ -905,5 +905,6 @@
   "SidFontReplaceMultiPackPrompt": "Sono caricati {0} SidFont. Sostituirli tutti o impilare sopra?",
   "SidFontReplaceAllBtn": "Sostituisci tutto",
   "SidFontStackInsteadBtn": "Impila (+)",
-  "SidFontCancelBtn": "Annulla"
+  "SidFontCancelBtn": "Annulla",
+  "AboutCredits": "Crediti: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP"
 }
