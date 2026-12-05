@@ -49,10 +49,16 @@ description: >-
 
 ## 3. Quick Audit & SID Physics Reference
 - **Inspect Archive:** `ChipForge.Tools.exe sidfont-info "<pack>.sidfont"` or inspect `manifest.json` + `bank.json` inside the ZIP.
+- **Safe Single-Instrument Re-Eval (no live pack mutation):** Copy the `.sidfont` to `$env:TEMP\test.sidfont` and run:
+  `ChipForge.Tools.exe sidfont-build --out $env:TEMP\test.sidfont --sf2 "C:\C64\SoundFonts\MuseScore_General.sf2" --programs <N> --drums none --reevaluate --workers 4`.
 - **HVSC / GT2 Classics Extraction:** `ChipForge.Tools.exe hvsc-extract --out sidfonts/HVSC_Classics_8580_1x.sidfont [--hvsc-dir C:\C64\C64Music\MUSICIANS] [--gt2-dir C:\C64\goattracker2] [--model 8580|6581] [--max-sids 14] [--max-instruments 200]`.
-- **Calibrated Loss Thresholds:**
-  - Melodic: `<= 0.20` (green), `<= 0.45` (yellow), `> 0.45` (red)
-  - Drums: `<= 1.30` (green), `<= 2.20` (yellow), `> 2.20` (red)
+- **Calibrated Loss Thresholds (4-Tier Cluster-Map & Auto-Trainer):**
+  - Melodic: `<= 0.15` (Sehr nah / deep green), `<= 0.28` (Gut / lime), `<= 0.48` (Kompromiss / yellow), `> 0.48` (Schwach / red)
+  - Drums: `<= 1.00` (Sehr nah / deep green), `<= 1.50` (Gut / lime), `<= 2.20` (Kompromiss / yellow), `> 2.20` (Schwach / red)
+- **Loss & Matrix Invariants:**
+  - Melodic (`loss.rs`): includes 48-bin narrowband `sust_fine_spec` peak excess, `sust_h_invented_max` (`H2..H16`), `sust_invented_max`, `16x24` `sust_band_ex_max`, and `corr_2d`.
+  - Drums (`drums.rs`): includes `d_corr_erb`, `d_corr_fine`, `max_missing_band`, `max_band_dev²`, and symmetric `d_am_missing` (ratchets).
+  - `ProcessMelodicItem` populates 54-cell `CrossEvalMatrix` automatically for newly created/updated tiers (`BuildCrossEvalTargets` + `ComputeTierCrossEvalMatrix`).
 - **Wavetable & Hardware Facts:**
   - `0xF5` = `SETAD`, `0xF6` = `SETSR` (GT2 ADSR commands, not pitch slides).
   - `same_chip_2v` / `same_chip_3v` are the only tiers where hardware RingMod (`0x04`) / Hard-Sync (`0x02`) exist (`ring_mod_ratio = 1.498` is merely a struct default when those wave bits are unset).
