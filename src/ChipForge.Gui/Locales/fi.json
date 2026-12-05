@@ -393,7 +393,7 @@
   "SidFontExpandedBtn": "🔍 Yksityiskohtanäkymä",
   "SidFontExpandedTip": "Laajenna spektrogrammit Hz/dB-akseleilla, 24-kaistaisella ERB-profiililla & rinnakkaisilla kerrosrekistereillä",
   "AboutTip": "Tietoja ChipForge Studiosta",
-  "AboutSubtitle": "Multi-SID · FM · PSG Chiptune-työasema",
+  "AboutSubtitle": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "AboutKeyFile": "Avaa MIDI / Tallenna projekti",
   "AboutKeyPlay": "Muunna kappale / Toista-Tauko",
   "AboutKeyStage": "Koko näytön oskilloskooppinäyttämö / Poistu",
@@ -548,7 +548,7 @@
   "ToastUnsupportedFile": "Tiedostotyyppiä ei tueta: {0}",
   "SynthEmptyTitle": "Ei valittua SID-instrumenttia",
   "SynthEmptyHint": "Valitse instrumentti vasemmasta luettelosta, luo uusi vapaa patch tai rakenna SoundFontista.",
-  "SplashTagline": "Multi-SID · FM · PSG Chiptune-työasema",
+  "SplashTagline": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "SplashStarting": "Käynnistetään ChipForge Studio…",
   "DlgSelectStemsFolder": "Valitse kohdekansio SID-stemeille (WAV)",
   "StatusForgeTip": "SidFont Forge — Avaa taustaoptimoija & klusterikartta",
@@ -905,5 +905,6 @@
   "SidFontReplaceMultiPackPrompt": "{0} SidFontia ladattu. Korvataanko kaikki vai pinotaanko päälle?",
   "SidFontReplaceAllBtn": "Korvaa kaikki",
   "SidFontStackInsteadBtn": "Pinoa (+)",
-  "SidFontCancelBtn": "Peruuta"
+  "SidFontCancelBtn": "Peruuta",
+  "AboutCredits": "Kiitokset: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP"
 }

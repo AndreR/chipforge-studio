@@ -393,7 +393,7 @@
   "SidFontExpandedBtn": "🔍 Részletes nézet",
   "SidFontExpandedTip": "Spektrogramok kibontása Hz/dB tengelyekkel, 24-sávos ERB profillal és egymás melletti réteg-regiszterekkel",
   "AboutTip": "A ChipForge Studio névjegye",
-  "AboutSubtitle": "Multi-SID · FM · PSG Chiptune munkaállomás",
+  "AboutSubtitle": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "AboutKeyFile": "MIDI megnyitása / Projekt mentése",
   "AboutKeyPlay": "Dal konvertálása / Lejátszás-Szünet",
   "AboutKeyStage": "Teljes képernyős oszcilloszkóp színpad / Kilépés",
@@ -548,7 +548,7 @@
   "ToastUnsupportedFile": "Nem támogatott fájltípus: {0}",
   "SynthEmptyTitle": "Nincs kiválasztott SID hangszer",
   "SynthEmptyHint": "Válassz egy hangszert a bal oldali listából, hozz létre egy új szabad patchet, vagy építs egyet SoundFontból.",
-  "SplashTagline": "Multi-SID · FM · PSG Chiptune munkaállomás",
+  "SplashTagline": "C64 Multi-SID · .sidfont · GTS5 Workstation",
   "SplashStarting": "ChipForge Studio indítása…",
   "DlgSelectStemsFolder": "Kimeneti mappa kiválasztása a SID stemekhez (WAV)",
   "StatusForgeTip": "SidFont Forge — Háttéroptimalizáló és klasztertérkép megnyitása",
@@ -905,5 +905,6 @@
   "SidFontReplaceMultiPackPrompt": "{0} SidFont van betöltve. Lecseréled az összeset vagy egymásra helyezed?",
   "SidFontReplaceAllBtn": "Összes cseréje",
   "SidFontStackInsteadBtn": "Egymásra (+)",
-  "SidFontCancelBtn": "Mégse"
+  "SidFontCancelBtn": "Mégse",
+  "AboutCredits": "Készítők és alapok: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP"
 }

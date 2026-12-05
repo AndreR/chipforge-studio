@@ -4,19 +4,27 @@
         x:Class="ChipForge.Gui.Shell.AboutDialog"
         Title="ChipForge Studio"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
-        Width="480" Height="450"
+        Width="500" Height="515"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource BgBaseBrush}">
-  <Border Padding="24,22" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
-    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="14">
+  <Border Padding="24,20" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
 
-      <!-- Anvil Emblem + Title -->
-      <StackPanel Grid.Row="0" Spacing="10" HorizontalAlignment="Center">
+      <!-- Anvil Emblem + Title + Version -->
+      <StackPanel Grid.Row="0" Spacing="8" HorizontalAlignment="Center">
         <Image Source="avares://ChipForge.Gui/Assets/chipforge_forge.png"
-               Width="112" Height="112" HorizontalAlignment="Center" />
-        <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
-                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />
+               Width="96" Height="96" HorizontalAlignment="Center"
+               RenderOptions.BitmapInterpolationMode="HighQuality" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                  BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+            <TextBlock Name="VersionBadgeText" Classes="mono" FontSize="10" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentBrush}" Text="v1.0.0" />
+          </Border>
+        </StackPanel>
         <TextBlock Text="{l:T AboutSubtitle}" FontSize="12"
                    Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
       </StackPanel>
@@ -35,8 +43,8 @@
       </WrapPanel>
 
       <!-- Quick Shortcuts Reference -->
-      <Border Grid.Row="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,10">
-        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="5">
+      <Border Grid.Row="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,9">
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="4">
           <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+O / Ctrl+S" />
           <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyFile}" />
 
@@ -51,10 +59,27 @@
         </Grid>
       </Border>
 
-      <TextBlock Grid.Row="3" Classes="muted" FontSize="10.5" TextAlignment="Center" VerticalAlignment="Center"
-                 Text=".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP" />
+      <!-- Author (von Blankenburg) + License -->
+      <Border Grid.Row="3" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+          <Image Grid.Column="0" Source="avares://ChipForge.Gui/Assets/von_blankenburg_logo.png"
+                 Width="30" Height="30" VerticalAlignment="Center"
+                 RenderOptions.BitmapInterpolationMode="HighQuality" />
+          <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+            <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                       Text="Andre R. (von Blankenburg)" />
+            <TextBlock Classes="muted" FontSize="10" Text="© 2026 · MIT License" />
+          </StackPanel>
+          <Button Grid.Column="2" Classes="ghost dense" Padding="8,4" FontSize="10.5"
+                  Content="Twitch" Click="OnTwitchClick" VerticalAlignment="Center"
+                  ToolTip.Tip="https://www.twitch.tv/von_blankenburg" />
+        </Grid>
+      </Border>
 
-      <Button Grid.Row="4" Classes="accent" HorizontalAlignment="Center" Padding="24,6"
+      <TextBlock Grid.Row="4" Classes="muted" FontSize="9.5" TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+                 Text="{l:T AboutCredits}" />
+
+      <Button Grid.Row="5" Classes="accent" HorizontalAlignment="Center" Padding="24,6"
               Content="{l:T AboutClose}" Click="OnCloseClick" />
     </Grid>
   </Border>
