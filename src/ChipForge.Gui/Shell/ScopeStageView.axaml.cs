@@ -130,7 +130,7 @@ public partial class ScopeStageView : UserControl
                 new("RES", resHex, VfdDisplayControl.VfdAmber, 1),
                 new("VOL", s.NoMasterVol ? "-" : "F", VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
             ];
-            vfd.DotMatrixText = FormatVfdFilterReadout(filt, fltOn, is6581);
+            vfd.DotMatrixText = FormatVfdFilterReadout(filt, fltOn, is6581, _vm?.StageVfdLocalizeFilters == true);
             vfd.DotMatrixColor = filt.HasConflict ? VfdDisplayControl.VfdRed : (fltOn ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan);
 
             float rawBus = Math.Clamp(StageScope.GetChipBusLevel(c) * 1.7f, 0f, 1f);
@@ -159,10 +159,10 @@ public partial class ScopeStageView : UserControl
         }
     }
 
-    private static string FormatVfdFilterReadout(ChipFilterState filt, bool fltOn, bool is6581)
+    private static string FormatVfdFilterReadout(ChipFilterState filt, bool fltOn, bool is6581, bool localize)
     {
-        if (filt.HasConflict) return "FILTER CONFLICT!";
-        if (!fltOn) return "FILTER BYPASS";
+        if (filt.HasConflict) return localize ? Loc.Instance["VfdFilterConflict"] : "FILTER CONFLICT!";
+        if (!fltOn) return localize ? Loc.Instance["VfdFilterBypass"] : "FILTER BYPASS";
 
         double norm = filt.Cutoff / 255.0;
         double hz = is6581
@@ -171,9 +171,10 @@ public partial class ScopeStageView : UserControl
         string hzStr = hz >= 1000.0 ? $"~{hz / 1000.0:F1}kHz" : $"~{hz:F0}Hz";
         string modeFull = filt.Mode switch
         {
-            "LP" => "LOWPASS",
-            "BP" => "BANDPASS",
-            "HP" => "HIGHPASS",
+            "LP" => localize ? Loc.Instance["VfdFilterLp"] : "LOWPASS",
+            "BP" => localize ? Loc.Instance["VfdFilterBp"] : "BANDPASS",
+            "HP" => localize ? Loc.Instance["VfdFilterHp"] : "HIGHPASS",
+            "OFF" => localize ? Loc.Instance["VfdFilterOff"] : "OFF",
             _ => filt.Mode,
         };
         return $"{modeFull} {hzStr}";

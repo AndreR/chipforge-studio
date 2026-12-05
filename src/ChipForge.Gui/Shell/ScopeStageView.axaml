@@ -84,6 +84,10 @@
             <ToggleButton Classes="chip" Name="VfdToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="{Binding StageVfdMode}" Content="{l:T MonitorStageVfd}"
                           ToolTip.Tip="{l:T MonitorStageVfdTip}" />
+            <ToggleButton Classes="chip" Name="VfdL10nToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsVisible="{Binding StageVfdMode}"
+                          IsChecked="{Binding StageVfdLocalizeFilters}" Content="{l:T MonitorStageVfdL10n}"
+                          ToolTip.Tip="{l:T MonitorStageVfdL10nTip}" />
             <ToggleButton Classes="chip" Name="ChipBusToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="{Binding StageChipBus}" Content="{l:T MonitorChipBus}"
                           ToolTip.Tip="{l:T MonitorChipBusTip}" />

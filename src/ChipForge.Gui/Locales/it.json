@@ -879,5 +879,13 @@
   "StageVfdTipFmt": "{0}\nFiltro: {1} (Cutoff \\, Res {3}/15){4}\nLED: FLT (Filtro attivo / Rosso = conflitto) · CUT (Cutoff) · RES (Risonanza) · 1 2 3 (Voci attive)",
   "StageVfdConflict": " [CONFLITTO: 2+ voci richiedono filtri diversi su questo chip]",
   "MonitorStageVfd": "VFD",
-  "MonitorStageVfdTip": "Espandi il display fluorescente a vuoto (VFD) simulato sopra ogni chip SID"
+  "MonitorStageVfdTip": "Espandi il display fluorescente a vuoto (VFD) simulato sopra ogni chip SID",
+  "MonitorStageVfdL10n": "Testo filtro",
+  "MonitorStageVfdL10nTip": "Traduci i modi filtro nel display VFD",
+  "VfdFilterLp": "PASSA-BASSO",
+  "VfdFilterBp": "PASSA-BANDA",
+  "VfdFilterHp": "PASSA-ALTO",
+  "VfdFilterOff": "OFF",
+  "VfdFilterBypass": "FILTRO OFF",
+  "VfdFilterConflict": "CONFLITTO FILTRO!"
 }

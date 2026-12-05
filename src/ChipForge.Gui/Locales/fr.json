@@ -879,5 +879,13 @@
   "StageVfdTipFmt": "{0}\nFiltre : {1} (Cutoff \\, Res {3}/15){4}\nLEDs : FLT (Filtre actif / Rouge = conflit) · CUT (Cutoff) · RES (Résonance) · 1 2 3 (Voix actives)",
   "StageVfdConflict": " [CONFLIT : 2+ voix demandent des filtres différents sur cette puce]",
   "MonitorStageVfd": "VFD",
-  "MonitorStageVfdTip": "Déplier l’afficheur fluorescent à vide (VFD) simulé au-dessus de chaque puce SID"
+  "MonitorStageVfdTip": "Déplier l’afficheur fluorescent à vide (VFD) simulé au-dessus de chaque puce SID",
+  "MonitorStageVfdL10n": "Texte filtre",
+  "MonitorStageVfdL10nTip": "Traduire les modes de filtre sur VFD",
+  "VfdFilterLp": "PASSE-BAS",
+  "VfdFilterBp": "PASSE-BANDE",
+  "VfdFilterHp": "PASSE-HAUT",
+  "VfdFilterOff": "OFF",
+  "VfdFilterBypass": "FILTRE OFF",
+  "VfdFilterConflict": "CONFLIT FILTRE!"
 }
