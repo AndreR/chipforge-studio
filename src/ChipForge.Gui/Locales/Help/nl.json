@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Snelstart",
+      "subtitle": "Van MIDI of .sng naar C64 SID in 3 stappen",
+      "sections": [
+        {
+          "heading": "1. Bestand openen of slepen",
+          "body": "Sleep een .mid-, .sng-, .chipforge.json- of .sidfont-bestand in het venster of gebruik het menu linksboven (Ctrl+O voor MIDI, '.sng openen' voor GoatTracker 2)."
+        },
+        {
+          "heading": "2. Converteren & beluisteren",
+          "body": "Druk op F5 (of Converteren). Onderin schakel je tussen MIDI en live reSIDfp-emulatie, stel je A/B-loops in en mute/solo je stemmen V1–V9."
+        },
+        {
+          "heading": "3. Exporteren & streamen",
+          "body": "Exporteer rechtsboven naar .prg, .sid, .sng (GTS5), stereo WAV, losse WAV-stems of oscilloscoop-MP4. Stream direct naar een Ultimate 64."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Hardware & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & RAM-budget",
+      "sections": [
+        {
+          "heading": "SID-chips & adressering",
+          "body": "Ondersteunt 1-SID ($D400, 3 stemmen), 2-SID ($D400/$D420, 6 stemmen) en 3-SID ($D400/$D420/$D440, 9 stemmen), elk als MOS 8580 of MOS 6581."
+        },
+        {
+          "heading": "Videonorm & Multispeed",
+          "body": "PAL draait op 50 Hz, NTSC op 60 Hz. Multispeed (2× = 100 Hz, 4× = 200 Hz) verhoogt precisie maar gebruikt meer C64-rasterlijnen."
+        },
+        {
+          "heading": "VICE Stereo & RAM-budget",
+          "body": "Bij Multi-SID verdeelt VICE Stereo de chips over L / R / C. Stel 'Max. RAM (bytes)' in om de uiteindelijke C64-player te begrenzen."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Arrangement & Timeline",
+      "subtitle": "Strofen, begeleiding, Piano Roll & automation",
+      "sections": [
+        {
+          "heading": "Strofen & begeleiding",
+          "body": "Verdeel het nummer in strofen (Intro, Kamer, Tutti, Interlude) en voeg begeleidingsstemmen toe met eigen octaaf, dynamiek en SID-instrument."
+        },
+        {
+          "heading": "Timeline & Piano Roll",
+          "body": "Klik op een maat voor lokale overrides. Rechtsklik dempt, Shift+klik selecteert bereiken, dubbelklik opent het pattern."
+        },
+        {
+          "heading": "Roll-Edit & automation",
+          "body": "Gebruik 'Roll-Edit' om toonhoogte en lengte te slepen en 'Automation' voor filter- en dynamiekcurves."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "SID Tracker",
+      "subtitle": "3/6/9-kanaals pattern-editor, blokken, drums & MIDI-In",
+      "sections": [
+        {
+          "heading": "Weergaven & hardwarebudget",
+          "body": "Wissel tussen Patterns, Enkel pattern en Song-verloop. De budgetbalk toont live RAM, deduplicatie, WT/PT/FT-gebruik en rasterlijnen."
+        },
+        {
+          "heading": "Bewerkmodus & live invoer",
+          "body": "Schakel '● Bewerken' in voor invoer via toetsenbord of USB MIDI-In. 'Poly' verdeelt akkoorden; 'Capture' haalt gespeelde noten terug."
+        },
+        {
+          "heading": "Blokbewerking & tools",
+          "body": "Selecteer blokken met Shift+Pijlen of muis:",
+          "rows": [
+            {
+              "key": "Ctrl+C / X / V / I",
+              "description": "Kopiëren, knippen, plakken, mix-plakken"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Selectie ±1 halve toon transponeren"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Selectie ±1 octaaf transponeren"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Command Palette / Zoeken & vervangen openen"
+            },
+            {
+              "key": "Drums / Chords",
+              "description": "16-staps C64 drumsequencer & akkoordenspoor"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "GT2 FX-referentie",
+      "subtitle": "Alle GoatTracker 2-commando's (0xy–Fxy)",
+      "sections": [
+        {
+          "heading": "FX-kolomcommando's",
+          "body": "Elke cel ondersteunt een 3-cijferig hex-commando (cmd + parameter):",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Geen effect"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento omhoog (speedtable xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento omlaag (speedtable xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone portamento naar doelnoot (speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (speedtable xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Attack/Decay (AD) overschrijven"
+            },
+            {
+              "key": "6xy",
+              "description": "Sustain/Release (SR) overschrijven"
+            },
+            {
+              "key": "7xy",
+              "description": "Wavetable-pointer naar xy"
+            },
+            {
+              "key": "8xy",
+              "description": "Pulsetable-pointer naar xy"
+            },
+            {
+              "key": "9xy",
+              "description": "Filtertable-pointer naar xy"
+            },
+            {
+              "key": "Axy",
+              "description": "Filterrouting & resonantie instellen"
+            },
+            {
+              "key": "Bxy",
+              "description": "Filter-cutoff instellen ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Globaal mastervolume ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo uit speedtable xy (L/R afwisselend)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Globaal songtempo (ticks per rij)"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Kanaal-lokaal tempo (F80 = lokaal funktempo)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Synth-editor & SID",
+      "subtitle": "ADSR-tijden, golfvormen, filter, wavetable & SF2 Autotune",
+      "sections": [
+        {
+          "heading": "ADSR & golfvormen",
+          "body": "Sleep ADSR-knooppunten of gebruik de knoppen. Combineer Driehoek ($11), Zaagtand ($21), Puls ($41) en Ruis ($81) met arpeggio's."
+        },
+        {
+          "heading": "SID hardware ADSR-tijden (PAL)",
+          "body": "De 16 stappen ($0–$F) komen overeen met vaste hardwaretijden:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Song Autotune (SF2-match)",
+          "body": "Kies een SoundFont (.sf2) en laat de Rust/CUDA DSP-engine de SID-instrumenten afstemmen."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "SidFont Visualizer & Forge",
+      "subtitle": ".sidfont-banken, Speed A/B, spectrogrammen & Backport",
+      "sections": [
+        {
+          "heading": "Packs stapelen, Drag & Drop & Combo",
+          "body": "Open of sleep een .sidfont-archief. '+ Pack stapelen' legt meerdere banken over elkaar (herschikbaar via Drag & Drop of ↑/↓). 🔒 (user_locked) beschermt items; dubbele instrumenten staan onder 'Combo'."
+        },
+        {
+          "heading": "Speed A/B (1× / 2× / 4×) & 8 Pareto-tiers",
+          "body": "Bij meerdere snelheden verschijnen Speed A/B-knoppen (1×, 2×, 4×) met loss-tooltip; '⇄' speelt alle varianten na elkaar door de oscilloscopen."
+        },
+        {
+          "heading": "Detailweergave, A/B SF2 ↔ SID & Backport",
+          "body": "Schakel '🔍 Detailweergave' in voor 128×96 ERB-spectrogrammen, 24-bands profiel en registertabellen. In Forge synchroniseren 'Cascade Sync' (1× → 2×/4×) en 'Backport' (4×/2× → 2×/1× met SF2-herbeoordeling)."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Sneltoetsen",
+      "subtitle": "Globale en werkruimte-sneltoetsen",
+      "sections": [
+        {
+          "heading": "Globale sneltoetsen",
+          "body": "Overal beschikbaar:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Dit helphandboek openen"
+            },
+            {
+              "key": "F5",
+              "description": "Nummer converteren (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Volledig scherm oscilloscoop aan/uit"
+            },
+            {
+              "key": "Esc",
+              "description": "Volledig scherm sluiten / conversie annuleren"
+            },
+            {
+              "key": "Ctrl+O",
+              "description": "MIDI-bestand openen"
+            },
+            {
+              "key": "Ctrl+Shift+O",
+              "description": "Project laden (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+S",
+              "description": "Project opslaan (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+Space",
+              "description": "Afspelen / pauzeren"
+            },
+            {
+              "key": "Ctrl+1 .. 8",
+              "description": "Werkruimte wisselen"
+            },
+            {
+              "key": "Ctrl+~",
+              "description": "Diagnoseconsole tonen/verbergen"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

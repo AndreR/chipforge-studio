@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Avvio rapido",
+      "subtitle": "Da MIDI o .sng a C64 SID in 3 passaggi",
+      "sections": [
+        {
+          "heading": "1. Apri o trascina un file",
+          "body": "Trascina un file .mid, .sng, .chipforge.json o .sidfont nella finestra o usa il menu File in alto a sinistra (Ctrl+O per MIDI, «Apri .sng» per GoatTracker 2)."
+        },
+        {
+          "heading": "2. Converti e ascolta",
+          "body": "Premi F5 (o Converti) per avviare la conversione. Nella barra inferiore puoi alternare MIDI ed emulazione reSIDfp, impostare loop A/B e silenziare/isolare V1–V9."
+        },
+        {
+          "heading": "3. Esporta e trasmetti",
+          "body": "Il menu Esporta in alto a destra salva .prg, .sid, .sng (GTS5), WAV stereo, stem WAV o video MP4 oscilloscopio. Trasmetti direttamente a un Ultimate 64."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Hardware & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & budget RAM",
+      "sections": [
+        {
+          "heading": "Chip SID e indirizzi",
+          "body": "Supporta 1-SID ($D400, 3 voci), 2-SID ($D400/$D420, 6 voci) e 3-SID ($D400/$D420/$D440, 9 voci). Ogni chip può essere MOS 8580 o MOS 6581."
+        },
+        {
+          "heading": "Standard video e Multispeed",
+          "body": "PAL gira a 50 Hz, NTSC a 60 Hz. Multispeed (2× = 100 Hz, 4× = 200 Hz) aumenta la precisione di inviluppi e arpeggi a fronte di più rasterline C64."
+        },
+        {
+          "heading": "VICE Stereo e budget RAM",
+          "body": "In Multi-SID, VICE Stereo distribuisce i chip su L / R / C. Imposta «RAM max (byte)» in Progetto per limitare la dimensione del player."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Arrangiamento & Timeline",
+      "subtitle": "Strofe, accompagnamento, Piano Roll & automazione",
+      "sections": [
+        {
+          "heading": "Strofe e accompagnamento",
+          "body": "Dividi il brano in strofe (Intro, Camera, Tutti, Interludio) e aggiungi voci di accompagnamento con ottava, dinamica e strumento SID."
+        },
+        {
+          "heading": "Timeline e Piano Roll",
+          "body": "Clicca una battuta per impostare override locali. Tasto destro silenzia, Shift+Clic seleziona intervalli, doppio clic apre il pattern."
+        },
+        {
+          "heading": "Roll-Edit e automazione",
+          "body": "Attiva «Roll-Edit» per trascinare altezza e durata. Attiva «Automazione» per disegnare curve di filtro e dinamica."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "Tracker SID",
+      "subtitle": "Editor pattern 3/6/9 canali, blocchi, drum & MIDI-In",
+      "sections": [
+        {
+          "heading": "Viste e budget hardware",
+          "body": "Passa tra Pattern, Pattern singolo e Flusso brano. La barra budget mostra RAM, deduplicazione, tabelle WT/PT/FT e rasterline stimate."
+        },
+        {
+          "heading": "Modalità Modifica & live input",
+          "body": "Attiva «● Modifica» per inserire note da tastiera PC o MIDI-In USB. «Poly» distribuisce accordi; «Capture» recupera note recenti."
+        },
+        {
+          "heading": "Modifica blocchi e strumenti",
+          "body": "Seleziona blocchi con Shift+Frecce o mouse:",
+          "rows": [
+            {
+              "key": "Ctrl+C / X / V / I",
+              "description": "Copia, taglia, incolla, incolla mixato"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Trasponi selezione di ±1 semitono"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Trasponi selezione di ±1 ottava"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Apri Command Palette / Trova e sostituisci"
+            },
+            {
+              "key": "Drums / Chords",
+              "description": "Drum sequencer C64 a 16 step e traccia accordi"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "Riferimento FX GT2",
+      "subtitle": "Tutti i comandi GoatTracker 2 (0xy–Fxy)",
+      "sections": [
+        {
+          "heading": "Comandi colonna FX",
+          "body": "Ogni cella supporta un comando esadecimale a 3 cifre (cmd + argomento):",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Nessun effetto"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento su (indice speedtable xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento giù (indice speedtable xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone portamento alla nota target (speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (indice speedtable xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Sovrascrivi Attack/Decay (AD)"
+            },
+            {
+              "key": "6xy",
+              "description": "Sovrascrivi Sustain/Release (SR)"
+            },
+            {
+              "key": "7xy",
+              "description": "Puntatore Wavetable a xy"
+            },
+            {
+              "key": "8xy",
+              "description": "Puntatore Pulsetable a xy"
+            },
+            {
+              "key": "9xy",
+              "description": "Puntatore Filtertable a xy"
+            },
+            {
+              "key": "Axy",
+              "description": "Routing filtro e risonanza"
+            },
+            {
+              "key": "Bxy",
+              "description": "Cutoff filtro ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Master Volume globale ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo da speedtable xy (alternato L/R)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Tempo globale brano (tick per riga)"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Tempo locale canale (F80 = funktempo locale)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Editor Synth & SID",
+      "subtitle": "Tempi ADSR, forme d'onda, filtro, wavetable & SF2 Autotune",
+      "sections": [
+        {
+          "heading": "ADSR e forme d'onda",
+          "body": "Trascina i nodi ADSR o usa i controlli. Combina Triangolo ($11), Dente di sega ($21), Pulse ($41) e Rumore ($81) con passi arpeggio."
+        },
+        {
+          "heading": "Tempi ADSR hardware SID (PAL)",
+          "body": "I 16 step ($0–$F) corrispondono a tempi hardware fissi:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Autotune brano (SF2)",
+          "body": "Seleziona un SoundFont (.sf2) e lascia che il motore Rust/CUDA ottimizzi gli strumenti SID."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "Visualizzatore SidFont & Forge",
+      "subtitle": "Banche .sidfont, Speed A/B, spettrogrammi & Backport",
+      "sections": [
+        {
+          "heading": "Impilamento, Drag & Drop & gruppo Combo",
+          "body": "Apri o trascina un archivio .sidfont. «+ Impila» sovrappone più banche (riordinabili con Drag & Drop o ↑/↓). 🔒 (user_locked) protegge le voci; i doppi strumenti sono in «Combo»."
+        },
+        {
+          "heading": "Speed A/B (1× / 2× / 4×) & 8 livelli Pareto",
+          "body": "Con più velocità caricate compaiono i pulsanti Speed A/B (1×, 2×, 4×) con loss nel tooltip; «⇄» riproduce tutte le velocità in sequenza sugli oscilloscopi."
+        },
+        {
+          "heading": "Vista dettaglio, A/B SF2 ↔ SID & Backport",
+          "body": "Attiva «🔍 Dettagli» per spettrogrammi ERB 128×96, profilo 24 bande e tabelle registri. In Forge, «Cascade Sync» (1× → 2×/4×) e «Backport» (4×/2× → 2×/1× con rivalutazione SF2) sincronizzano gli archivi."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Scorciatoie da tastiera",
+      "subtitle": "Scorciatoie globali e per area di lavoro",
+      "sections": [
+        {
+          "heading": "Scorciatoie globali",
+          "body": "Disponibili ovunque:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Apri questo manuale"
+            },
+            {
+              "key": "F5",
+              "description": "Converti brano (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Attiva/disattiva oscilloscopio a schermo intero"
+            },
+            {
+              "key": "Esc",
+              "description": "Esci da schermo intero / annulla conversione"
+            },
+            {
+              "key": "Ctrl+O",
+              "description": "Apri file MIDI"
+            },
+            {
+              "key": "Ctrl+Shift+O",
+              "description": "Carica progetto (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+S",
+              "description": "Salva progetto (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+Space",
+              "description": "Riproduci / Pausa anteprima"
+            },
+            {
+              "key": "Ctrl+1 .. 8",
+              "description": "Cambia area di lavoro"
+            },
+            {
+              "key": "Ctrl+~",
+              "description": "Mostra/nascondi console diagnostica"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
