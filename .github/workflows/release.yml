@@ -9,7 +9,30 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust DSP
+        run: cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
+
+      - name: Run Core & GUI Tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/ChipForge.Tests/ChipForge.Tests.csproj -c Release
+          dotnet test tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj -c Release
+
   package:
+    needs: verify
     strategy:
       matrix:
         include:
@@ -105,14 +128,21 @@ jobs:
           Copy-Item "LICENSE" "dist/${{ matrix.rid }}/LICENSE" -Force
           Copy-Item "README.md" "dist/${{ matrix.rid }}/README.md" -Force
 
-      - name: Create Archive (ZIP)
+      - name: Create Archive (ZIP) + SHA-256
         if: matrix.archive == 'zip'
         shell: pwsh
-        run: Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath "chipforge-${{ github.ref_name }}-${{ matrix.rid }}.zip"
+        run: |
+          $arc = "chipforge-${{ github.ref_name }}-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath $arc
+          $hash = (Get-FileHash $arc -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $arc" | Out-File -FilePath "$arc.sha256" -Encoding ascii -NoNewline
 
-      - name: Create Archive (tar.gz)
+      - name: Create Archive (tar.gz) + SHA-256
         if: matrix.archive == 'tar.gz'
-        run: tar -czf "chipforge-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
+        run: |
+          arc="chipforge-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz"
+          tar -czf "$arc" -C "dist/${{ matrix.rid }}" .
+          sha256sum "$arc" > "$arc.sha256"
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
