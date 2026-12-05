@@ -125,6 +125,12 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private double _consoleHeight = 200;
     [ObservableProperty] private bool _monitorOpen = true;
     [ObservableProperty] private bool _monitorStageOpen;
+    [ObservableProperty] private bool _stageHud = true;
+    [ObservableProperty] private bool _stageGlow = true;
+    [ObservableProperty] private bool _stageVfdMode;
+    [ObservableProperty] private bool _stageChipBus = true;
+    [ObservableProperty] private bool _stageRoll = true;
+    [ObservableProperty] private bool _stageSpectrum = true;
     [ObservableProperty] private string _cliPreview = "";
     [ObservableProperty] private string _toastMessage = "";
     [ObservableProperty] private bool _isToastVisible;
@@ -160,6 +166,12 @@ public sealed partial class MainViewModel : ObservableObject
     public bool ShowCompactMonitor => MonitorOpen && !MonitorStageOpen;
 
     partial void OnMonitorStageOpenChanged(bool value) => OnPropertyChanged(nameof(ShowCompactMonitor));
+    partial void OnStageHudChanged(bool value) => ScheduleSave();
+    partial void OnStageGlowChanged(bool value) => ScheduleSave();
+    partial void OnStageVfdModeChanged(bool value) => ScheduleSave();
+    partial void OnStageChipBusChanged(bool value) => ScheduleSave();
+    partial void OnStageRollChanged(bool value) => ScheduleSave();
+    partial void OnStageSpectrumChanged(bool value) => ScheduleSave();
     [ObservableProperty] private string _themeMode = "System";
     [ObservableProperty] private int _languageIndex;
     [ObservableProperty] private int _presetIndex;
@@ -360,6 +372,12 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.ConsoleOpen is bool co) ConsoleOpen = co;
                 if (s.ConsoleHeight is double ch and >= 80 and <= 900) ConsoleHeight = ch;
                 if (s.MonitorOpen is bool mo) MonitorOpen = mo;
+                if (s.StageHud is bool sh) StageHud = sh;
+                if (s.StageGlow is bool sg) StageGlow = sg;
+                if (s.StageVfdMode is bool sv) StageVfdMode = sv;
+                if (s.StageChipBus is bool scb) StageChipBus = scb;
+                if (s.StageRoll is bool sr) StageRoll = sr;
+                if (s.StageSpectrum is bool ss) StageSpectrum = ss;
                 RecentFiles.Clear();
                 if (s.RecentFiles is { Count: > 0 })
                 {
@@ -413,6 +431,12 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.ConsoleOpen = ConsoleOpen;
         _settings.ConsoleHeight = Math.Round(ConsoleHeight);
         _settings.MonitorOpen = MonitorOpen;
+        _settings.StageHud = StageHud;
+        _settings.StageGlow = StageGlow;
+        _settings.StageVfdMode = StageVfdMode;
+        _settings.StageChipBus = StageChipBus;
+        _settings.StageRoll = StageRoll;
+        _settings.StageSpectrum = StageSpectrum;
         _settings.RecentFiles = RecentFiles.ToList();
         _settings.SidFontPaths = SidFont.LoadedPacks
             .Select(p => p.Path)
