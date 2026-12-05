@@ -12,8 +12,11 @@ public partial class AboutDialog : Window
     public AboutDialog()
     {
         InitializeComponent();
-        var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        VersionBadgeText.Text = ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v1.0.0";
+        var infoVer = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        VersionBadgeText.Text = !string.IsNullOrWhiteSpace(infoVer)
+            ? $"v{infoVer.Split('+')[0]}"
+            : "v0.1.0-beta";
         bool dsp = NativeDsp.IsAvailable();
         bool cuda = dsp && NativeDsp.chipforge_cuda_available() != 0;
         CudaBadgeText.Text = cuda ? "CUDA GPU Active" : (dsp ? "Rust CPU DSP" : "Managed Fallback");
