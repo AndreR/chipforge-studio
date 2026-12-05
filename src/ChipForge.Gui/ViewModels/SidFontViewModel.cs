@@ -336,7 +336,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public bool IsSelectedEntryPercussion => SelectedEntry is not null && IsPercussionEntry(SelectedEntry);
     public string PercussionBadgeText => SelectedEntry is { Entry.GmPercNote: { } pn } ? $"DR {pn:D2}" : "PERC";
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
-    public bool CanAuditionSf2 => SelectedEntry is not null && !string.IsNullOrWhiteSpace(ResolveSf2Path());
+    public bool HasGmReference => SelectedEntry is { Entry: var e } && (e.GmProgram is not null || e.GmPercNote is not null);
+    public bool CanAuditionSf2 => HasGmReference && !string.IsNullOrWhiteSpace(ResolveSf2Path());
+    public bool CanAuditionAb => HasActiveTier && CanAuditionSf2;
+    public string Sf2RefTooltip => !HasGmReference
+        ? Loc.Instance["SidFontNoGmRefTip"]
+        : string.IsNullOrWhiteSpace(ResolveSf2Path())
+            ? Loc.Instance["SidFontNoSf2FileTip"]
+            : Loc.Instance["SidFontPlaySf2Tip"];
+    public string AbTooltip => !HasGmReference
+        ? Loc.Instance["SidFontNoGmRefTip"]
+        : string.IsNullOrWhiteSpace(ResolveSf2Path())
+            ? Loc.Instance["SidFontNoSf2FileTip"]
+            : Loc.Instance["SidFontPlayAbTip"];
 
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
@@ -383,8 +395,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasActiveEntry));
         OnPropertyChanged(nameof(IsSelectedEntryPercussion));
         OnPropertyChanged(nameof(PercussionBadgeText));
+        OnPropertyChanged(nameof(HasGmReference));
         OnPropertyChanged(nameof(CanAuditionSf2));
+        OnPropertyChanged(nameof(CanAuditionAb));
+        OnPropertyChanged(nameof(Sf2RefTooltip));
+        OnPropertyChanged(nameof(AbTooltip));
         RefreshActiveCellAndTiers();
+    }
+
+    partial void OnActiveTierChanged(SidFontTier? value)
+    {
+        OnPropertyChanged(nameof(HasActiveTier));
+        OnPropertyChanged(nameof(CanAuditionAb));
+        OnPropertyChanged(nameof(AbTooltip));
     }
 
     partial void OnSelectedRegisterIndexChanged(int value) { if (!_suppressCellRefresh) RefreshActiveCellAndTiers(); }
@@ -1984,6 +2007,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         {
             _sf2OverridePath = sf2Path;
             OnPropertyChanged(nameof(CanAuditionSf2));
+            OnPropertyChanged(nameof(CanAuditionAb));
+            OnPropertyChanged(nameof(Sf2RefTooltip));
+            OnPropertyChanged(nameof(AbTooltip));
         }
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
         try
@@ -2009,6 +2035,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         {
             _sf2OverridePath = sf2Path;
             OnPropertyChanged(nameof(CanAuditionSf2));
+            OnPropertyChanged(nameof(CanAuditionAb));
+            OnPropertyChanged(nameof(Sf2RefTooltip));
+            OnPropertyChanged(nameof(AbTooltip));
         }
 
         if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))

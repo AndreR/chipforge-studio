@@ -382,6 +382,8 @@
   "SidFontPlaySf2Tip": "Esikuuntele alkuperäinen SoundFont (.sf2) -referenssinuotti samalla sävelkorkeudella & kestolla",
   "SidFontPlayAb": "⇄ A/B (SF2 → SID)",
   "SidFontPlayAbTip": "Toista SF2-referenssi ja heti perään aktiivinen SID-taso suoraa A/B-vertailua varten",
+  "SidFontNoGmRefTip": "Ei käytettävissä: tälle soittimelle ei ole määritetty GM/DR-viitettä (SF2-vertailu ei mahdollinen)",
+  "SidFontNoSf2FileTip": "Ei käytettävissä: SoundFont-tiedostoa (.sf2) ei ole ladattu",
   "SidFontPlayChord": "♫ Sointu / Pattern",
   "SidFontPlayMelody": "♪ Melodia (1/2/3V)",
   "SidFontPlayMelodyTip": "Toista lyhyt testimelodia valitun keston, voimakkuuden ja artikulaation mukaan",

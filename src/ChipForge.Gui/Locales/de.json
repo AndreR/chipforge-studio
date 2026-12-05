@@ -396,6 +396,8 @@
   "SidFontPlaySf2Tip": "Original-SoundFont (.sf2) mit identischer Tonhöhe & Notenlänge probehören",
   "SidFontPlayAb": "⇄ A/B (SF2 → SID)",
   "SidFontPlayAbTip": "Erst SF2-Original, dann direkt den aktiven SID-Tier zum A/B-Hörvergleich abspielen",
+  "SidFontNoGmRefTip": "Nicht verfügbar: diesem Instrument ist keine GM/DR-Referenz zugewiesen (kein SF2-Vergleich möglich)",
+  "SidFontNoSf2FileTip": "Nicht verfügbar: keine SoundFont-Datei (.sf2) geladen",
   "SidFontPlayChord": "♫ Akkord / Pattern",
   "SidFontPlayMelody": "♪ Melodie (1/2/3V)",
   "SidFontPlayMelodyTip": "Kurze Testmelodie passend zur gewählten Dauer, Velocity und Artikulation abspielen",

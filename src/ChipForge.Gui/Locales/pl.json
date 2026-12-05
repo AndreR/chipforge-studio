@@ -382,6 +382,8 @@
   "SidFontPlaySf2Tip": "Odsłuchaj oryginalną nutę referencyjną SoundFont (.sf2) o identycznej wysokości i czasie bramki",
   "SidFontPlayAb": "⇄ A/B (SF2 → SID)",
   "SidFontPlayAbTip": "Odtwórz referencję SF2, a zaraz po niej aktywny poziom SID dla bezpośredniego porównania A/B",
+  "SidFontNoGmRefTip": "Niedostępne: brak przypisanego odniesienia GM/DR dla tego instrumentu (porównanie SF2 niemożliwe)",
+  "SidFontNoSf2FileTip": "Niedostępne: nie wczytano pliku SoundFont (.sf2)",
   "SidFontPlayChord": "♫ Akord / Pattern",
   "SidFontPlayMelody": "♪ Melodia (1/2/3V)",
   "SidFontPlayMelodyTip": "Odtwórz krótką melodię testową dopasowaną do wybranego czasu trwania, dynamiki i artykulacji",

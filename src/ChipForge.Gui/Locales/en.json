@@ -396,6 +396,8 @@
   "SidFontPlaySf2Tip": "Audition original SoundFont (.sf2) reference note at identical pitch & gate",
   "SidFontPlayAb": "⇄ A/B (SF2 → SID)",
   "SidFontPlayAbTip": "Play SF2 reference immediately followed by active SID tier for direct A/B comparison",
+  "SidFontNoGmRefTip": "Unavailable: no GM/DR reference assigned to this instrument (no SF2 comparison possible)",
+  "SidFontNoSf2FileTip": "Unavailable: no SoundFont (.sf2) file loaded",
   "SidFontPlayChord": "♫ Chord / Pattern",
   "SidFontPlayMelody": "♪ Melody (1/2/3V)",
   "SidFontPlayMelodyTip": "Play a short test melody adapted to the selected duration, velocity and articulation",

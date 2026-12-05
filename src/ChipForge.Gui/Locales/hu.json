@@ -382,6 +382,8 @@
   "SidFontPlaySf2Tip": "Az eredeti SoundFont (.sf2) referenciahang meghallgatása azonos hangmagassággal és gate-tel",
   "SidFontPlayAb": "⇄ A/B (SF2 → SID)",
   "SidFontPlayAbTip": "SF2 referencia lejátszása, majd közvetlenül utána az aktív SID szint a direkt A/B összehasonlításhoz",
+  "SidFontNoGmRefTip": "Nem elérhető: ehhez a hangszerhez nincs GM/DR referencia rendelve (nincs SF2-összehasonlítás)",
+  "SidFontNoSf2FileTip": "Nem elérhető: nincs betöltve SoundFont (.sf2) fájl",
   "SidFontPlayChord": "♫ Akkord / Pattern",
   "SidFontPlayMelody": "♪ Dallam (1/2/3V)",
   "SidFontPlayMelodyTip": "Rövid tesztdallam lejátszása a választott időtartamhoz, dinamikához és artikulációhoz igazítva",
