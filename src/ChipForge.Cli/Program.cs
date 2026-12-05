@@ -1,5 +1,6 @@
 ﻿using ChipForge.Core;
 using ChipForge.Core.Accompaniment;
+using ChipForge.Core.SidFont;
 
 namespace ChipForge.Cli;
 
@@ -14,6 +15,9 @@ public static class Program
 
     public static int Main(string[] args)
     {
+        if (args.Length > 0 && string.Equals(args[0], "sidfont-backport", StringComparison.OrdinalIgnoreCase))
+            return RunSidFontBackport(args[1..]);
+
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         {
             PrintUsage();
@@ -332,5 +336,64 @@ public static class Program
         Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
         Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge.json>,");
         Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --score");
+        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+    }
+
+    private static int RunSidFontBackport(string[] args)
+    {
+        string? sourcePath = null, targetPath = null, sf2Path = null, outPath = null;
+        bool force = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--source" when i + 1 < args.Length: sourcePath = args[++i]; break;
+                case "--target" when i + 1 < args.Length: targetPath = args[++i]; break;
+                case "--sf2" when i + 1 < args.Length: sf2Path = args[++i]; break;
+                case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
+                case "--force": force = true; break;
+                default:
+                    Console.Error.WriteLine($"Unknown or incomplete option: {args[i]}");
+                    return 1;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(targetPath) || string.IsNullOrWhiteSpace(sf2Path))
+        {
+            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+            return 1;
+        }
+
+        outPath ??= targetPath;
+        var sourceFont = SidFontArchive.Load(sourcePath);
+        var targetFont = SidFontArchive.Load(targetPath);
+
+        Console.WriteLine($"[backport] Source: {Path.GetFileName(sourcePath)} ({sourceFont.Manifest.PrimaryChip} {sourceFont.Manifest.Multispeed}x, {sourceFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] Target: {Path.GetFileName(targetPath)} ({targetFont.Manifest.PrimaryChip} {targetFont.Manifest.Multispeed}x, {targetFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] SF2:    {sf2Path} (force={force})");
+
+        var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(
+            sf2Path,
+            targetFont.Manifest.PrimaryChip,
+            targetFont.Manifest.Multispeed);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var res = SidFontCascadeSync.SyncFromHigherMultispeed(
+            sourceFont,
+            targetFont,
+            reevaluator,
+            forceReimport: force,
+            onProgress: (done, total, name) =>
+            {
+                if (done % 25 == 0 || done == total)
+                    Console.WriteLine($"[backport] {done}/{total}: {name}");
+            });
+        sw.Stop();
+
+        SidFontArchive.Save(outPath, res.File);
+        var s = res.Stats;
+        Console.WriteLine($"[backport] Done in {sw.Elapsed.TotalSeconds:F1}s -> {outPath}");
+        Console.WriteLine($"[backport] Stats: {s.SourceMultispeed}x -> {s.TargetMultispeed}x | New={s.ImportedNewTiers}, UpdatedInherited={s.UpdatedInheritedTiers}, ReplacedNativeBetter={s.ReplacedNativeWithBetterTiers}, KeptBetter={s.KeptBetterExistingTiers}, SkippedUnchanged={s.SkippedUnchangedTiers}, Locked={s.SkippedLockedEntries}");
+        return 0;
     }
 }
