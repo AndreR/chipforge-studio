@@ -130,36 +130,108 @@ public sealed class SidFontStack
         }
     }
 
-    public (SidFontEntry Entry, SidFontFile Pack)? ResolveById(string id)
+    private (SidFontEntry Entry, SidFontFile Pack)? SelectWinnerWithMultispeed(
+        IEnumerable<(SidFontEntry Entry, SidFontFile Pack)> candidates,
+        int? targetMultispeed)
+    {
+        if (targetMultispeed is not { } target || target <= 0)
+        {
+            (SidFontEntry Entry, SidFontFile Pack)? winner = null;
+            foreach (var c in candidates)
+            {
+                if (winner is { } w && _respectUserLock && w.Entry.UserLocked && !c.Entry.UserLocked)
+                    continue;
+                winner = c;
+            }
+            return winner;
+        }
+
+        // Group candidates by pack Multispeed, preserving stack order + UserLocked within each speed.
+        var bySpeed = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
+        foreach (var c in candidates)
+        {
+            int ms = Math.Max(1, c.Pack.Manifest.Multispeed);
+            if (bySpeed.TryGetValue(ms, out var existing) && _respectUserLock && existing.Entry.UserLocked && !c.Entry.UserLocked)
+                continue;
+            bySpeed[ms] = c;
+        }
+
+        if (bySpeed.Count == 0)
+            return null;
+
+        if (bySpeed.TryGetValue(target, out var exact))
+            return exact;
+
+        int? bestLowerOrEqual = bySpeed.Keys.Where(ms => ms <= target).Cast<int?>().Max();
+        if (bestLowerOrEqual is { } lowerMs)
+            return bySpeed[lowerMs];
+
+        int lowestHigher = bySpeed.Keys.Min();
+        return bySpeed[lowestHigher];
+    }
+
+    public (SidFontEntry Entry, SidFontFile Pack)? ResolveById(string id, int? targetMultispeed = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        return _byId.TryGetValue(id, out var hit) ? hit : null;
+        if (targetMultispeed is null)
+            return _byId.TryGetValue(id, out var hit) ? hit : null;
+
+        return SelectWinnerWithMultispeed(
+            _packs.SelectMany(p => p.Bank.Entries
+                .Where(e => string.Equals(e.Id, id, StringComparison.Ordinal))
+                .Select(e => (e, p))),
+            targetMultispeed);
+    }
+
+    /// <summary>
+    /// Returns all available multispeed variants (1x, 2x, 4x, ...) for the given entry ID,
+    /// ordered by multispeed ascending, with stack priority + user_locked applied per speed.
+    /// </summary>
+    public IReadOnlyList<(int Multispeed, SidFontEntry Entry, SidFontFile Pack)> GetSpeedVariantsById(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return [];
+
+        var bySpeed = new SortedDictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
+        foreach (var pack in _packs)
+        {
+            int ms = Math.Max(1, pack.Manifest.Multispeed);
+            foreach (var entry in pack.Bank.Entries)
+            {
+                if (!string.Equals(entry.Id, id, StringComparison.Ordinal))
+                    continue;
+                if (bySpeed.TryGetValue(ms, out var existing) && _respectUserLock && existing.Entry.UserLocked && !entry.UserLocked)
+                    continue;
+                bySpeed[ms] = (entry, pack);
+            }
+        }
+
+        return bySpeed.Select(kv => (kv.Key, kv.Value.Entry, kv.Value.Pack)).ToList();
     }
 
     /// <summary>
     /// Resolves a Bass+Drum combo slot (e.g. 36, 38, 48, 49) from the cascading stack.
     /// Matches <c>combo:{slotId}_*</c> or <c>combo:{slotId}</c> (later packs win unless user_locked).
     /// </summary>
-    public SidFontResolvedCell? ResolveComboSlot(int slotId)
+    public SidFontResolvedCell? ResolveComboSlot(int slotId, int? targetMultispeed = null)
     {
         string comboPrefix = $"combo:{slotId}_";
         string comboExact = $"combo:{slotId}";
-        (SidFontEntry Entry, SidFontFile Pack)? winner = null;
+        var matches = new List<(SidFontEntry Entry, SidFontFile Pack)>();
 
         foreach (var pack in _packs)
         {
             foreach (var entry in pack.Bank.Entries)
             {
-                bool match = entry.Id.StartsWith(comboPrefix, StringComparison.OrdinalIgnoreCase)
-                    || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase);
-                if (!match) continue;
-                if (winner is { } w && _respectUserLock && w.Entry.UserLocked && !entry.UserLocked)
-                    continue;
-                winner = (entry, pack);
+                if (entry.Id.StartsWith(comboPrefix, StringComparison.OrdinalIgnoreCase)
+                    || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches.Add((entry, pack));
+                }
             }
         }
 
-        if (winner is not var (winEntry, winPack))
+        if (SelectWinnerWithMultispeed(matches, targetMultispeed) is not var (winEntry, winPack))
             return null;
         var res = ResolveCell(winEntry, "mid", "any", "mid", "retrigger");
         return res is { } r
@@ -172,11 +244,12 @@ public sealed class SidFontStack
         string register,
         string duration,
         string velocityBand,
-        string articulation)
+        string articulation,
+        int? targetMultispeed = null)
     {
         if (string.IsNullOrWhiteSpace(entryId))
             return null;
-        if (ResolveById(entryId) is not var (entry, pack))
+        if (ResolveById(entryId, targetMultispeed) is not var (entry, pack))
             return null;
 
         var res = ResolveCell(entry, register, duration, velocityBand, articulation);
@@ -190,29 +263,59 @@ public sealed class SidFontStack
         string reg,
         string dur,
         string vel = "mid",
-        string art = "retrigger")
+        string art = "retrigger",
+        int? targetMultispeed = null)
     {
-        if (!_byGmProgram.TryGetValue(prog, out var hit))
+        (SidFontEntry Entry, SidFontFile Pack)? hit;
+        if (targetMultispeed is null)
+        {
+            hit = _byGmProgram.TryGetValue(prog, out var h) ? h : null;
+        }
+        else
+        {
+            hit = SelectWinnerWithMultispeed(
+                _packs.SelectMany(p => p.Bank.Entries
+                    .Where(e => e.GmProgram == prog)
+                    .Select(e => (e, p))),
+                targetMultispeed);
+        }
+
+        if (hit is not var (entry, pack))
             return null;
 
-        var resolved = ResolveCell(hit.Entry, reg, dur, vel, art);
+        var resolved = ResolveCell(entry, reg, dur, vel, art);
         return resolved is null
             ? null
-            : new SidFontResolvedCell(hit.Entry, resolved.Value.Cell, hit.Pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
+            : new SidFontResolvedCell(entry, resolved.Value.Cell, pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
     }
 
     public SidFontResolvedCell? ResolveGmPercussion(
         int note,
         string vel = "mid",
-        string art = "retrigger")
+        string art = "retrigger",
+        int? targetMultispeed = null)
     {
-        if (!_byGmPercNote.TryGetValue(note, out var hit))
+        (SidFontEntry Entry, SidFontFile Pack)? hit;
+        if (targetMultispeed is null)
+        {
+            hit = _byGmPercNote.TryGetValue(note, out var h) ? h : null;
+        }
+        else
+        {
+            hit = SelectWinnerWithMultispeed(
+                _packs.SelectMany(p => p.Bank.Entries
+                    .Where(e => e.GmPercNote == note)
+                    .Select(e => (e, p))),
+                targetMultispeed);
+        }
+
+        if (hit is not var (entry, pack))
             return null;
 
-        var resolved = ResolveCell(hit.Entry, "any", "short", vel, art);
+        var resolved = ResolveCell(entry, "any", "short", vel, art);
         return resolved is null
             ? null
-            : new SidFontResolvedCell(hit.Entry, resolved.Value.Cell, hit.Pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
+            : new SidFontResolvedCell(entry, resolved.Value.Cell, pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
     }
 
     public static (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? ResolveCell(
@@ -312,10 +415,16 @@ public sealed class SidFontStack
     public IReadOnlyList<SidFontEntry> GetAllEntries() =>
         _byId.Values.Select(v => v.Entry).ToList();
 
-    public IReadOnlyDictionary<string, IReadOnlyList<SidFontEntry>> GetEntriesByCategory()
+    public IReadOnlyDictionary<string, IReadOnlyList<SidFontEntry>> GetEntriesByCategory(int? targetMultispeed = null)
     {
         var grouped = new Dictionary<string, List<SidFontEntry>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (entry, _) in _byId.Values)
+        IEnumerable<SidFontEntry> resolvedEntries = targetMultispeed is null
+            ? _byId.Values.Select(v => v.Entry)
+            : _byId.Keys
+                .Select(id => ResolveById(id, targetMultispeed)?.Entry)
+                .OfType<SidFontEntry>();
+
+        foreach (var entry in resolvedEntries)
         {
             string cat = string.IsNullOrWhiteSpace(entry.Category) ? SidFontCategories.User : entry.Category;
             if (!grouped.TryGetValue(cat, out var list))

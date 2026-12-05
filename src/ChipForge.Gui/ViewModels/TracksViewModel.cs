@@ -201,8 +201,8 @@ public sealed partial class TracksViewModel : ObservableObject
 
         int prog = t.Override.ProgramOverride ?? t.Summary.DefaultProgram;
         SidFontResolvedCell? resolved = t.IsPercussion
-            ? stack.ResolveGmPercussion(36, "mid", "retrigger")
-            : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger");
+            ? stack.ResolveGmPercussion(36, "mid", "retrigger", _session.Multispeed)
+            : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger", _session.Multispeed);
 
         if (resolved is null)
             return "Fallback → Classic GM";

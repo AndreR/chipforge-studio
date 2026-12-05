@@ -40,7 +40,7 @@ public static partial class ChannelAllocator
         if (autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
         {
             bool allowFilt = !string.Equals(filterRouting, "off", StringComparison.OrdinalIgnoreCase);
-            sfHook.ApplyComboOverrides(instruments, tables, chipModels, allowFilt);
+            sfHook.ApplyComboOverrides(instruments, tables, chipModels, allowFilt, multispeed);
         }
         if (autotune && autotuneHook is not null)
         {
