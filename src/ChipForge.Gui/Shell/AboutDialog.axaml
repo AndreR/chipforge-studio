@@ -22,7 +22,7 @@
           <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
                   BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
             <TextBlock Name="VersionBadgeText" Classes="mono" FontSize="10" FontWeight="SemiBold"
-                       Foreground="{DynamicResource AccentBrush}" Text="v1.0.0" />
+                       Foreground="{DynamicResource AccentBrush}" Text="v0.1.0-beta" />
           </Border>
         </StackPanel>
         <TextBlock Text="{l:T AboutSubtitle}" FontSize="12"
