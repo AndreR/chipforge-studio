@@ -2024,9 +2024,10 @@ fn drum_base_key(g: &SidGenome) -> DrumBaseKey {
 /// inserts/deletes/duplicates rows, inserts/edits `0xF1`/`0xF2` portamento, `0xF5`/`0xF6` ADSR knees,
 /// `0x01..0x0F` delays, and `wt_loop`.
 fn mutate_drum_wt_structural(g: &mut SidGenome, rng: &mut SmallRng, eff_pitch: i32, ms: i32) {
-    const WAVE_POOL: [u8; 16] = [
-        0x11, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81, 0x15, 0x35, 0x55, 0x75, 0x13, 0x53, 0x17,
-        0x57,
+    const WAVE_POOL: [u8; 22] = [
+        0x11, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81,
+        0x15, 0x35, 0x55, 0x75, 0x13, 0x53, 0x17, 0x57,
+        0x43, 0x83, 0x23, 0x45, 0x47, 0x65,
     ];
     let n = (g.wt_len as usize).clamp(1, 16);
     let choice = rng.random_range(0..8);
@@ -2124,10 +2125,13 @@ fn mutate_drum_wt_structural(g: &mut SidGenome, rng: &mut SmallRng, eff_pitch: i
                 g.wt_wave[row] ^= 0x01;
             }
         }
-        // 7: Toggle/tune Vibrato (Whistle, Vibraslap, Cuica) or firstwave (0x09 vs 0xFF)
+        // 7: Toggle/tune Vibrato (Whistle, Vibraslap, Cuica), Test-bit attack reset, or firstwave (0x09 vs 0xFF)
         _ => {
-            if rng.random_range(0..3) == 0 {
+            let pick = rng.random_range(0..4);
+            if pick == 0 {
                 g.firstwave = if g.firstwave == 0xFF { 0x09 } else { 0xFF };
+            } else if pick == 1 && (0x10..0xF0).contains(&g.wt_wave[0]) {
+                g.wt_wave[0] ^= 0x08;
             } else if g.vibdelay > 0 {
                 g.vibdelay = 0;
             } else {
@@ -3090,7 +3094,7 @@ fn optimize_drum_patch_internal(
                     tg.pt_att_delta = rng.random_range(-28..=28);
                 } else {
                     let pw_delta = rng.random_range(-128..=128);
-                    tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0018, 0x08C0) as u16;
+                    tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0018, 0x0FC0) as u16;
                 }
             } else if op == 3 {
                 mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
@@ -3660,7 +3664,7 @@ fn optimize_drum_patch_internal(
                     }
                     if rf.filt_env_ticks > 0 {
                         rf.filt_env_start =
-                            ((rf.filt_env_start as i32) + rng.random_range(-24..=24)).clamp(0x0C, 0xFF) as u8;
+                            ((rf.filt_env_start as i32) + rng.random_range(-24..=24)).clamp(0x04, 0xFF) as u8;
                         rf.filt_env_step =
                             ((rf.filt_env_step as i32) + rng.random_range(-4..=4)).clamp(-16, 16) as i8;
                         if rf.filt_env_step == 0 {
@@ -3668,7 +3672,7 @@ fn optimize_drum_patch_internal(
                         }
                     } else {
                         rf.filt_cutoff =
-                            ((rf.filt_cutoff as i32) + rng.random_range(-28..=28)).clamp(0x0C, 0xFF) as u8;
+                            ((rf.filt_cutoff as i32) + rng.random_range(-28..=28)).clamp(0x04, 0xFF) as u8;
                     }
                     rf.filt_res = ((rf.filt_res as i32) + rng.random_range(-4..=4)).clamp(0, 15) as u8;
                     sanitize_drum_filter(&mut rf);
@@ -3763,10 +3767,10 @@ fn optimize_drum_patch_internal(
                         }
                         if tf.filt_stage2_delay > 0 {
                             tf.filt_stage2_cutoff =
-                                ((tf.filt_stage2_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                                ((tf.filt_stage2_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                         } else if tf.filt_env_ticks > 0 {
                             tf.filt_env_start =
-                                ((tf.filt_env_start as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                                ((tf.filt_env_start as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                             tf.filt_env_step =
                                 ((tf.filt_env_step as i32) + rng.random_range(-3..=3)).clamp(-16, 16) as i8;
                             if tf.filt_env_step == 0 {
@@ -3774,7 +3778,7 @@ fn optimize_drum_patch_internal(
                             }
                         } else {
                             tf.filt_cutoff =
-                                ((tf.filt_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                                ((tf.filt_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                         }
                         tf.filt_res =
                             ((tf.filt_res as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8;
@@ -3788,7 +3792,7 @@ fn optimize_drum_patch_internal(
                         tg.pt_att_delta = rng.random_range(-30..=30);
                     } else {
                         tg.pt_init =
-                            (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
+                            (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                     }
                 } else if op == 5 && genome_uses_mod_flag(&tg) {
                     let step = rng.random_range(-6i32..=6);
@@ -3890,7 +3894,7 @@ fn compass_guided_polish_drum(
     let p_spd = |base: i32| ((base as f64 / ms_scale).round() as i32).clamp(2, 240) as u8;
     let d_hold = ((4.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
     let (gt_hr, _) = compute_physical_gatetimers(ms);
-    let cut_floor: i32 = if renderer.is_6581 { 0x34 } else { 0x0C };
+    let cut_floor: i32 = if renderer.is_6581 { 0x34 } else { 0x04 };
     let mut any_improved = false;
 
     for _iter in 0..3 {
@@ -4470,9 +4474,9 @@ fn polish_drum_filtered_pair(
                     let mut f = *best_ff;
                     if f.filt_env_ticks > 0 {
                         f.filt_env_start =
-                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                            ((f.filt_env_start as i32) + k * step).clamp(0x04, 0xFF) as u8;
                     } else {
-                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
                     }
                     sanitize_drum_filter(&mut f);
                     f
@@ -4546,7 +4550,7 @@ fn polish_drum_filtered_pair(
                     .map(|&k| {
                         let mut f = *best_ff;
                         f.filt_env_start =
-                            ((f.filt_env_start as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                            ((f.filt_env_start as i32) + k * step).clamp(0x04, 0xFF) as u8;
                         sanitize_drum_filter(&mut f);
                         f
                     })
@@ -4744,7 +4748,7 @@ fn polish_drum_filtered_pair(
                 .iter()
                 .map(|&k| {
                     let mut tg = *best_fg;
-                    tg.pt_init = ((tg.pt_init as i32) + k * step).clamp(0x0018, 0x08C0) as u16;
+                    tg.pt_init = ((tg.pt_init as i32) + k * step).clamp(0x0018, 0x0FC0) as u16;
                     sanitize_drum_genome(&mut tg, eff_pitch, ms);
                     tg
                 })
@@ -5136,7 +5140,7 @@ pub fn optimize_drum_cross_sid_2v(
     let compass_l1 = compute_drum_diff_compass(ref_wav, &y1_long, sr);
     let bi = &compass_l1.blue_island;
     if bi.deficit_db > 3.0 {
-        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
+        let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
         let (bi_note, bi_cents) = hz_to_gt2_note_and_cents(bi.f_hz);
         let bi_raw = (bi_note & 0x7F) as i32;
         let bi_cut = hz_to_gt2_cutoff_byte(bi.f_hz, is_6581);
@@ -5587,7 +5591,7 @@ pub fn optimize_drum_cross_sid_2v(
                     .iter()
                     .map(|&k| {
                         let mut f = cf2;
-                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                        f.filt_cutoff = ((f.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
                         f
                     })
                     .collect();
@@ -5852,7 +5856,7 @@ pub fn optimize_drum_cross_sid_2v(
                 for step in [16i32, 8, 4] {
                     for &k in &[-1i32, 1] {
                         let mut tf = p_f1;
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
                         sanitize_drum_filter(&mut tf);
                         let lv = eval_f1_cached(&tf);
                         if lv < p_loss { p_loss = lv; p_f1 = tf; }
@@ -5927,7 +5931,7 @@ pub fn optimize_drum_cross_sid_2v(
                 for step in [16i32, 8, 4] {
                     for &k in &[-1i32, 1] {
                         let mut tf = p_f2;
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
                         sanitize_drum_filter(&mut tf);
                         let lv = eval_f2_cached(&tf);
                         if lv < p_loss { p_loss = lv; p_f2 = tf; }
@@ -6018,7 +6022,7 @@ pub fn optimize_drum_cross_sid_2v(
                                 }
                             }
                         }
-                        f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_j.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                        f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_j.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                         f_mut.filt_res = ((f_mut.filt_res as i32) + rng_j.random_range(-3..=3)).clamp(0, 15) as u8;
                     }
                     sanitize_drum_filter(f_mut);
@@ -6027,7 +6031,7 @@ pub fn optimize_drum_cross_sid_2v(
                     nxt.5 = ((nxt.5 as i32) + rng_j.random_range(-3..=3)).clamp(1, 15) as u8;
                 }
                 4 if genome_uses_pulse(g_mut) => {
-                    g_mut.pt_init = ((g_mut.pt_init as i32) + rng_j.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
+                    g_mut.pt_init = ((g_mut.pt_init as i32) + rng_j.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                 }
                 5 if genome_uses_mod_flag(g_mut) => {
                     let step = rng_j.random_range(-5i32..=5);
@@ -6454,7 +6458,7 @@ pub fn optimize_drum_cross_sid_3v(
             for step in [16i32, 8, 4] {
                 for &k in &[-1i32, 1] {
                     let mut tf = bf3;
-                    tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x0C, 0xFF) as u8;
+                    tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
                     sanitize_drum_filter(&mut tf);
                     let lv = eval_f3_cached(&tf);
                     if lv < best_l { best_l = lv; bf3 = tf; }
@@ -6547,7 +6551,7 @@ pub fn optimize_drum_cross_sid_3v(
                                     }
                                 }
                             }
-                            f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_3.random_range(-16..=16)).clamp(0x0C, 0xFF) as u8;
+                            f_mut.filt_cutoff = ((f_mut.filt_cutoff as i32) + rng_3.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
                             f_mut.filt_res = ((f_mut.filt_res as i32) + rng_3.random_range(-3..=3)).clamp(0, 15) as u8;
                         }
                         sanitize_drum_filter(f_mut);
@@ -6556,7 +6560,7 @@ pub fn optimize_drum_cross_sid_3v(
                         *v_mut = ((*v_mut as i32) + rng_3.random_range(-3..=3)).clamp(1, 15) as u8;
                     }
                     4 if genome_uses_pulse(g_mut) => {
-                        g_mut.pt_init = ((g_mut.pt_init as i32) + rng_3.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
+                        g_mut.pt_init = ((g_mut.pt_init as i32) + rng_3.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                     }
                     5 if genome_uses_mod_flag(g_mut) => {
                         let st = rng_3.random_range(-7i32..=7);
@@ -6898,7 +6902,7 @@ pub fn optimize_drum_same_chip_2v(
                     }
                     1 => mutate_drum_wt_structural(&mut nxt.2, &mut rng_sc, eff_pitch, ms),
                     2 if genome_uses_pulse(&nxt.2) => {
-                        nxt.2.pt_init = ((nxt.2.pt_init as i32) + rng_sc.random_range(-128..=128)).clamp(0x0018, 0x08C0) as u16;
+                        nxt.2.pt_init = ((nxt.2.pt_init as i32) + rng_sc.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                     }
                     3 => {
                         nxt.4 = ((nxt.4 as i32) + rng_sc.random_range(-3..=3)).clamp(1, 15) as u8;
@@ -6941,7 +6945,7 @@ pub fn optimize_drum_same_chip_2v(
                                 }
                             }
                         }
-                        nxt.1.filt_cutoff = ((nxt.1.filt_cutoff as i32) + rng_sc.random_range(-14..=14)).clamp(0x0C, 0xFF) as u8;
+                        nxt.1.filt_cutoff = ((nxt.1.filt_cutoff as i32) + rng_sc.random_range(-14..=14)).clamp(0x04, 0xFF) as u8;
                         nxt.1.filt_res = ((nxt.1.filt_res as i32) + rng_sc.random_range(-2..=2)).clamp(0, 15) as u8;
                         sanitize_drum_filter(&mut nxt.1);
                     }

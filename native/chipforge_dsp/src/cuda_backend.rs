@@ -3899,11 +3899,29 @@ mod tests {
             ..FilterSpec::default()
         };
 
+        let f_lp_low = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x04,
+            filt_res: 12,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+
         let cases_8580 = [
             ("8580 Pulse unfiltered", 0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 60, 1.498f32, None, false),
             ("8580 Saw LP", 0x21, 0xFF, 0x18, 0xA6, 0x0800, 55, 1.498, Some(f_lp), false),
             ("8580 Sync+Ringmod BP+LP", 0x57, 0xFF, 0x0A, 0x48, 0x0480, 64, 1.498, Some(f_bp_lp), false),
             ("8580 Test-bit trim_f0", 0x61, 0x09, 0x18, 0xA6, 0x0600, 62, 1.498, Some(f_lp), true),
+            ("8580 Pulse+Sync 0x43", 0x43, 0xFF, 0x08, 0x80, 0x0800, 58, 1.498, None, false),
+            ("8580 Pulse+RM 0x45", 0x45, 0xFF, 0x08, 0x80, 0x0400, 60, 1.75, None, false),
+            ("8580 Pulse+Sync+RM 0x47", 0x47, 0xFF, 0x08, 0x80, 0x0600, 62, 1.498, None, false),
+            ("8580 Noise+Sync 0x83", 0x83, 0xFF, 0x20, 0x40, 0x0800, 60, 1.498, None, false),
+            ("8580 Saw+Sync 0x23", 0x23, 0xFF, 0x08, 0x80, 0x0500, 56, 1.498, None, false),
+            ("8580 Saw+Pulse+RM 0x65", 0x65, 0xFF, 0x08, 0x80, 0x0600, 60, 1.50, None, false),
+            ("8580 Extreme PW low 0x0040", 0x41, 0xFF, 0x09, 0x88, 0x0040, 60, 1.498, None, false),
+            ("8580 Extreme PW high 0x0FC0", 0x41, 0xFF, 0x09, 0x88, 0x0FC0, 60, 1.498, None, false),
+            ("8580 Extreme Cutoff 0x04", 0x41, 0xFF, 0x09, 0x88, 0x0580, 60, 1.498, Some(f_lp_low), false),
         ];
 
         let cpu_8580 = FastGt2SidRenderer::new(sample_rate, false, 1);
