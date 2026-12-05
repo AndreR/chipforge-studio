@@ -887,5 +887,8 @@
   "VfdFilterHp": "PASSE-HAUT",
   "VfdFilterOff": "OFF",
   "VfdFilterBypass": "FILTRE OFF",
-  "VfdFilterConflict": "CONFLIT FILTRE!"
+  "VfdFilterConflict": "CONFLIT FILTRE!",
+  "SidCountReducedToast": "Réduit à {0} SID(s) ({1} voix) — voix supérieures supprimées ; aperçu mis à jour.",
+  "ReduceSidsPromptFmt": "Réduire de {0} à {1} SID(s) supprimera les voix {2}–{3} du projet en cours. Continuer ?",
+  "ReduceSidsConfirmBtn": "Réduire"
 }

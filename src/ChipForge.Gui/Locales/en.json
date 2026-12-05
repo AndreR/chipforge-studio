@@ -887,5 +887,8 @@
   "SidFontFilterHp": "Highpass HP",
   "SidFontPackTipSource": "Source SF2: {0}",
   "SidFontPackTipCreated": "Created: {0}",
-  "SidFontPackTipUpdated": "Updated: {0}"
+  "SidFontPackTipUpdated": "Updated: {0}",
+  "SidCountReducedToast": "Reduced to {0} SID(s) ({1} voices) — higher voices dropped; updating preview.",
+  "ReduceSidsPromptFmt": "Reducing from {0} to {1} SID(s) will drop voices {2}–{3} in the current project. Continue?",
+  "ReduceSidsConfirmBtn": "Reduce SIDs"
 }

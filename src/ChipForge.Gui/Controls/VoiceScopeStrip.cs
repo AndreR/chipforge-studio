@@ -1269,7 +1269,10 @@ public partial class VoiceScopeStrip : WidgetBase
             bool muted = _muted?.Contains(ev.VoiceIdx) == true;
             var col = TraceColor(ev.VoiceIdx);
             if (muted) col = WithAlpha(col, 0.3);
-            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2)));
+            byte colorIdx = _voices <= 3
+                ? (byte)(ev.VoiceIdx % 3)
+                : (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2);
+            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, colorIdx));
         }
         return list.ToArray();
     }

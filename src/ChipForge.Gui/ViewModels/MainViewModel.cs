@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -22,6 +23,8 @@ public sealed partial class MainViewModel : ObservableObject
 {
     private readonly DispatcherTimer _settingsSaveTimer;
     private readonly DispatcherTimer _toastTimer;
+    private int _lastNumSids = 1;
+    private bool _suppressSidGuard;
     private GuiToolSettings _settings = new();
     private bool _loadingSettings;
 
@@ -100,6 +103,12 @@ public sealed partial class MainViewModel : ObservableObject
 
         Languages = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
         LoadSettings();
+        _lastNumSids = Session.NumSids;
+        Session.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
+                OnSessionNumSidsChanged();
+        };
         SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
         UpdateCliPreview();
     }
@@ -118,6 +127,48 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>Window-bound UI actions (pickers, clipboard). Set by the main window after construction.</summary>
     public ShellActions Actions { get; set; } = null!;
+
+    /// <summary>Optional confirmation prompt when reducing SID count on unsaved/standalone songs.</summary>
+    public Func<int, int, Task<bool>>? ConfirmReduceSidCountAsync { get; set; }
+
+    private void OnSessionNumSidsChanged()
+    {
+        int newSids = Session.NumSids;
+        int oldSids = _lastNumSids;
+        _lastNumSids = newSids;
+
+        if (_suppressSidGuard || newSids >= oldSids || !Session.HasActiveSong || !Tracker.HasSnapshot)
+            return;
+
+        bool destructive = Session.IsStandaloneMode || Session.HasUnsavedChanges;
+        if (destructive && ConfirmReduceSidCountAsync is { } confirm)
+        {
+            HandleDestructiveSidReductionAsync(oldSids, newSids, confirm).FireAndForget(context: "ReduceSidCount");
+            return;
+        }
+
+        ShowToast(Loc.Format("SidCountReducedToast", newSids, newSids * 3), 4200);
+    }
+
+    private async Task HandleDestructiveSidReductionAsync(int oldSids, int newSids, Func<int, int, Task<bool>> confirm)
+    {
+        bool ok = await confirm(oldSids, newSids);
+        if (!ok)
+        {
+            _suppressSidGuard = true;
+            try
+            {
+                Session.NumSidsIndex = Math.Clamp(oldSids - 1, 0, 2);
+                _lastNumSids = Session.NumSids;
+            }
+            finally
+            {
+                _suppressSidGuard = false;
+            }
+            return;
+        }
+        ShowToast(Loc.Format("SidCountReducedToast", newSids, newSids * 3), 4200);
+    }
 
     [ObservableProperty] private Workspace _activeWorkspace = Workspace.Project;
     [ObservableProperty] private bool _canReturnToTracker;

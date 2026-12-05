@@ -39,6 +39,7 @@ public sealed partial class PreviewController : ObservableObject
     private readonly DispatcherTimer _reRenderTimer;
     private readonly DispatcherTimer _prewarmTimer;
     private bool _previewDirty = true;
+    private bool _sidCountDirty;
     private bool _auditioningLead;
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
@@ -69,8 +70,20 @@ public sealed partial class PreviewController : ObservableObject
         _session.OptionsChanged += OnSessionOptionsChanged;
         _session.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(ProjectSession.NumSidsIndex) && IsSidPreview)
-                RebuildChannels();
+            if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
+            {
+                if (IsSidPreview) RebuildChannels();
+                if (_session.HasActiveSong)
+                {
+                    _sidCountDirty = true;
+                    _previewDirty = true;
+                    if (IsSidPreview && PlayingTrackIndex is null)
+                    {
+                        _reRenderTimer?.Stop();
+                        _reRenderTimer?.Start();
+                    }
+                }
+            }
         };
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _timer.Tick += (_, _) => Poll();
@@ -83,8 +96,12 @@ public sealed partial class PreviewController : ObservableObject
             try
             {
                 var st = PreviewAudioService.GetStatus();
-                if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode))
+                bool forcePausedSid = _sidCountDirty && _session.HasActiveSong;
+                if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid))
+                {
+                    _sidCountDirty = false;
                     await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
+                }
             }
             catch (Exception ex)
             {

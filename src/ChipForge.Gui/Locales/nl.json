@@ -887,5 +887,8 @@
   "VfdFilterHp": "HOOGDOORLAAT",
   "VfdFilterOff": "UIT",
   "VfdFilterBypass": "FILTER UIT",
-  "VfdFilterConflict": "FILTERCONFLICT!"
+  "VfdFilterConflict": "FILTERCONFLICT!",
+  "SidCountReducedToast": "Teruggebracht naar {0} SID(s) ({1} stemmen) — hogere stemmen vervallen; voorbeeld wordt bijgewerkt.",
+  "ReduceSidsPromptFmt": "Terugbrengen van {0} naar {1} SID(s) verwijdert stemmen {2}–{3} in het huidige project. Doorgaan?",
+  "ReduceSidsConfirmBtn": "Verkleinen"
 }

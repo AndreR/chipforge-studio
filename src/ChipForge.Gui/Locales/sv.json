@@ -887,5 +887,8 @@
   "VfdFilterHp": "HÖGPASS",
   "VfdFilterOff": "AV",
   "VfdFilterBypass": "FILTER AV",
-  "VfdFilterConflict": "FILTERKONFLIKT!"
+  "VfdFilterConflict": "FILTERKONFLIKT!",
+  "SidCountReducedToast": "Minskad till {0} SID ({1} röster) — högre röster tas bort; förhandsgranskning uppdateras.",
+  "ReduceSidsPromptFmt": "Att minska från {0} till {1} SID tar bort rösterna {2}–{3} i projektet. Fortsätta?",
+  "ReduceSidsConfirmBtn": "Minska"
 }

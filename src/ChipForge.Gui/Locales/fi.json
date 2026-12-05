@@ -887,5 +887,8 @@
   "VfdFilterHp": "YLIPÄÄSTÖ",
   "VfdFilterOff": "POIS",
   "VfdFilterBypass": "SUODIN POIS",
-  "VfdFilterConflict": "SUODINRISTIRIITA!"
+  "VfdFilterConflict": "SUODINRISTIRIITA!",
+  "SidCountReducedToast": "Vähennetty {0} SID:iin ({1} ääntä) — ylemmät äänet poistuvat; esikatselu päivitetään.",
+  "ReduceSidsPromptFmt": "Vähentäminen {0} → {1} SID:iin poistaa äänet {2}–{3} nykyisestä projektista. Jatketaanko?",
+  "ReduceSidsConfirmBtn": "Vähennä"
 }
