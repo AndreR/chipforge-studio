@@ -138,14 +138,12 @@ public sealed class SidFontStack
 
     /// <summary>
     /// Resolves a Bass+Drum combo slot (e.g. 36, 38, 48, 49) from the cascading stack.
-    /// Matches explicit <c>combo:{slotId}*</c>, <c>medieval:{slotId:D2}_*</c>, or entries tagged
-    /// <c>combo</c> whose cell <c>visual_id</c> equals <c>slotId - 1</c> (later packs win unless user_locked).
+    /// Matches <c>combo:{slotId}_*</c> or <c>combo:{slotId}</c> (later packs win unless user_locked).
     /// </summary>
     public SidFontResolvedCell? ResolveComboSlot(int slotId)
     {
         string comboPrefix = $"combo:{slotId}_";
         string comboExact = $"combo:{slotId}";
-        string medievalPrefix = $"medieval:{slotId:D2}_";
         (SidFontEntry Entry, SidFontFile Pack)? winner = null;
 
         foreach (var pack in _packs)
@@ -153,11 +151,7 @@ public sealed class SidFontStack
             foreach (var entry in pack.Bank.Entries)
             {
                 bool match = entry.Id.StartsWith(comboPrefix, StringComparison.OrdinalIgnoreCase)
-                    || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase)
-                    || entry.Id.StartsWith(medievalPrefix, StringComparison.OrdinalIgnoreCase)
-                    || (entry.Tags is { Count: > 0 }
-                        && entry.Tags.Contains("combo", StringComparer.OrdinalIgnoreCase)
-                        && entry.Cells.Any(c => c.VisualId == slotId - 1));
+                    || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase);
                 if (!match) continue;
                 if (winner is { } w && _respectUserLock && w.Entry.UserLocked && !entry.UserLocked)
                     continue;
