@@ -192,7 +192,8 @@ public sealed partial class VfdDisplayControl : Control
         float charH,
         float gap,
         SKColor onCol,
-        SKColor offCol)
+        SKColor offCol,
+        bool useBlur = true)
     {
         var (_, stroke, _, glowStroke, offPath, onPath) = GetThreadResources();
         offPath.Rewind();
@@ -218,7 +219,7 @@ public sealed partial class VfdDisplayControl : Control
             float my = topY + charH * 0.5f;
             float by = topY + charH;
 
-            if (ch == ':' || ch == '.')
+            if (ch == ':' || ch == '.' || ch == '%')
             {
                 float dotR = Math.Clamp(charH * 0.085f, 0.9f, 1.5f);
                 if (ch == ':')
@@ -226,9 +227,18 @@ public sealed partial class VfdDisplayControl : Control
                     onPath.AddOval(new SKRect(mx - dotR, ty + charH * 0.28f - dotR, mx + dotR, ty + charH * 0.28f + dotR));
                     onPath.AddOval(new SKRect(mx - dotR, ty + charH * 0.72f - dotR, mx + dotR, ty + charH * 0.72f + dotR));
                 }
-                else
+                else if (ch == '.')
                 {
                     onPath.AddOval(new SKRect(mx - dotR, by - dotR, mx + dotR, by + dotR));
+                }
+                else
+                {
+                    // '%' = diagonal slash (K+L) + upper-left & lower-right dots
+                    float tlxPct = lx + slant, trxPct = rx + slant, mmxPct = mx + slant * 0.5f;
+                    AddSeg(onPath, trxPct - 1.2f, ty + 1.2f, mmxPct + 0.8f, my - 1f);
+                    AddSeg(onPath, mmxPct - 0.8f, my + 1f, lx + 1.2f, by - 1.2f);
+                    onPath.AddOval(new SKRect(tlxPct + dotR, ty + dotR * 1.4f - dotR, tlxPct + dotR * 3f, ty + dotR * 1.4f + dotR));
+                    onPath.AddOval(new SKRect(rx - dotR * 3f, by - dotR * 1.4f - dotR, rx - dotR, by - dotR * 1.4f + dotR));
                 }
                 continue;
             }
@@ -274,10 +284,20 @@ public sealed partial class VfdDisplayControl : Control
         }
         if (!onPath.IsEmpty)
         {
-            glowStroke.StrokeWidth = sw * 1.45f;
-            glowStroke.StrokeCap = SKStrokeCap.Round;
-            glowStroke.Color = onCol.WithAlpha(135);
-            canvas.DrawPath(onPath, glowStroke);
+            if (useBlur)
+            {
+                glowStroke.StrokeWidth = sw * 1.45f;
+                glowStroke.StrokeCap = SKStrokeCap.Round;
+                glowStroke.Color = onCol.WithAlpha(135);
+                canvas.DrawPath(onPath, glowStroke);
+            }
+            else
+            {
+                stroke.StrokeWidth = sw * 2.4f;
+                stroke.StrokeCap = SKStrokeCap.Round;
+                stroke.Color = onCol.WithAlpha(65);
+                canvas.DrawPath(onPath, stroke);
+            }
 
             stroke.StrokeWidth = sw;
             stroke.StrokeCap = SKStrokeCap.Round;
@@ -287,9 +307,12 @@ public sealed partial class VfdDisplayControl : Control
     }
 
     private static readonly SKTypeface SharedTypeface = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
-    private static readonly SKMaskFilter SharedBloom = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.2f);
+    private static readonly SKMaskFilter SharedBloom = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.8f);
     private static readonly Dictionary<(int W, int H), SKImage> OverlayCache = [];
     private static readonly Dictionary<(int W, int H), SKImage> PianoRollMeshCache = [];
+    private static readonly Dictionary<(int W, int H), SKImage> HeaderMeshCache = [];
+    private static readonly Dictionary<(int Cols, int PitchQ, int DotQ, int GapQ, uint Col), SKImage> DotOffImageCache = [];
+    private static readonly Dictionary<(string Label, int SizeQ), float> AnnWidthCache = [];
     private static readonly System.Threading.Lock OverlayCacheLock = new();
 
     [ThreadStatic] private static SKPaint? t_fill;
@@ -298,6 +321,10 @@ public sealed partial class VfdDisplayControl : Control
     [ThreadStatic] private static SKPaint? t_glowStroke;
     [ThreadStatic] private static SKPath? t_offPath;
     [ThreadStatic] private static SKPath? t_onPath;
+    [ThreadStatic] private static SKPath? t_barOff;
+    [ThreadStatic] private static SKPath? t_barCyan;
+    [ThreadStatic] private static SKPath? t_barAmber;
+    [ThreadStatic] private static SKPath? t_barRed;
     [ThreadStatic] private static SKFont? t_annFont;
     [ThreadStatic] private static SKFont? t_scaleFont;
 
@@ -312,6 +339,122 @@ public sealed partial class VfdDisplayControl : Control
         return (t_fill, t_stroke, t_glow, t_glowStroke, t_offPath, t_onPath);
     }
 
+    private static (SKPath Off, SKPath Cyan, SKPath Amber, SKPath Red) GetBarBatchPaths()
+    {
+        var off = t_barOff ??= new SKPath();
+        var cyan = t_barCyan ??= new SKPath();
+        var amber = t_barAmber ??= new SKPath();
+        var red = t_barRed ??= new SKPath();
+        off.Rewind();
+        cyan.Rewind();
+        amber.Rewind();
+        red.Rewind();
+        return (off, cyan, amber, red);
+    }
+
+    private static void FlushBarBatch(
+        SKCanvas canvas,
+        SKPaint fill,
+        SKPaint glow,
+        SKColor offColor,
+        SKPath off,
+        SKPath cyan,
+        SKPath amber,
+        SKPath red,
+        SKColor cyanCol,
+        SKColor amberCol,
+        SKColor redCol,
+        byte glowAlpha = 195,
+        bool useBlur = true)
+    {
+        fill.IsAntialias = true;
+        if (!off.IsEmpty)
+        {
+            fill.Color = offColor;
+            canvas.DrawPath(off, fill);
+        }
+        static void DrawLit(SKCanvas c, SKPath p, SKPaint f, SKPaint g, SKColor col, byte a, bool blur)
+        {
+            if (p.IsEmpty) return;
+            if (blur)
+            {
+                g.Color = col.WithAlpha(a);
+                c.DrawPath(p, g);
+            }
+            else
+            {
+                g.MaskFilter = null;
+                g.Style = SKPaintStyle.Stroke;
+                g.StrokeWidth = 2.0f;
+                g.Color = col.WithAlpha((byte)(a / 3));
+                c.DrawPath(p, g);
+                g.Style = SKPaintStyle.Fill;
+                g.MaskFilter = SharedBloom;
+            }
+            f.Color = col;
+            c.DrawPath(p, f);
+        }
+        DrawLit(canvas, cyan, fill, glow, cyanCol, glowAlpha, useBlur);
+        DrawLit(canvas, amber, fill, glow, amberCol, glowAlpha, useBlur);
+        DrawLit(canvas, red, fill, glow, redCol, glowAlpha, useBlur);
+        fill.IsAntialias = true;
+    }
+
+    private static SKImage? GetCachedDotOffImage(int drawCols, float pitch, float dotSize, float charGap, SKColor offCol)
+    {
+        var key = (drawCols, (int)MathF.Round(pitch * 100f), (int)MathF.Round(dotSize * 100f), (int)MathF.Round(charGap * 100f), (uint)offCol);
+        lock (OverlayCacheLock)
+        {
+            if (DotOffImageCache.TryGetValue(key, out var cached))
+                return cached;
+            if (DotOffImageCache.Count >= 64)
+            {
+                foreach (var img in DotOffImageCache.Values) img.Dispose();
+                DotOffImageCache.Clear();
+            }
+            float charW = 5 * pitch + charGap;
+            int w = Math.Max(4, (int)MathF.Ceiling(drawCols * charW));
+            int h = Math.Max(4, (int)MathF.Ceiling(7 * pitch));
+            using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface is null) return null;
+            var c = surface.Canvas;
+            c.Clear(SKColors.Transparent);
+            using var p = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = offCol };
+            using var path = new SKPath();
+            for (int ci = 0; ci < drawCols; ci++)
+            {
+                float cx = ci * charW;
+                for (int col = 0; col < 5; col++)
+                {
+                    float dx = cx + col * pitch;
+                    for (int r = 0; r < 7; r++)
+                    {
+                        float dy = r * pitch;
+                        path.AddRect(new SKRect(dx, dy, dx + dotSize, dy + dotSize));
+                    }
+                }
+            }
+            c.DrawPath(path, p);
+            var snapshot = surface.Snapshot();
+            DotOffImageCache[key] = snapshot;
+            return snapshot;
+        }
+    }
+
+    private static float MeasureCachedAnnWidth(SKFont font, string label)
+    {
+        var key = (label, (int)MathF.Round(font.Size * 10f));
+        lock (OverlayCacheLock)
+        {
+            if (AnnWidthCache.TryGetValue(key, out float w))
+                return w;
+            if (AnnWidthCache.Count >= 256) AnnWidthCache.Clear();
+            w = font.MeasureText(label);
+            AnnWidthCache[key] = w;
+            return w;
+        }
+    }
+
     private static void DrawBatchedDotMatrix(
         SKCanvas canvas,
         string txt,
@@ -322,46 +465,61 @@ public sealed partial class VfdDisplayControl : Control
         float charGap,
         int drawCols,
         SKColor onCol,
-        SKColor offCol)
+        SKColor offCol,
+        bool useBlur = true)
     {
-        var (fill, _, glow, _, offPath, onPath) = GetThreadResources();
-        offPath.Rewind();
+        var (fill, stroke, glow, _, _, onPath) = GetThreadResources();
         onPath.Rewind();
         float charW = 5 * pitch + charGap;
 
-        for (int ci = 0; ci < drawCols; ci++)
+        if (GetCachedDotOffImage(drawCols, pitch, dotSize, charGap, offCol) is { } offImg)
+            canvas.DrawImage(offImg, startX, dotY);
+
+        fill.IsAntialias = true;
+
+        int textCols = Math.Min(drawCols, txt.Length);
+        for (int ci = 0; ci < textCols; ci++)
         {
-            char ch = ci < txt.Length ? txt[ci] : ' ';
+            char ch = txt[ci];
+            if (ch == ' ') continue;
             if (!VfdDrawOp.Font5x7Map.TryGetValue(ch, out var cols))
                 cols = VfdDrawOp.Font5x7Map[' '];
             float cx = startX + ci * charW;
             for (int c = 0; c < 5; c++)
             {
                 byte bits = cols[c];
+                if (bits == 0) continue;
                 float dx = cx + c * pitch;
                 for (int r = 0; r < 7; r++)
                 {
-                    float dy = dotY + r * pitch;
                     if (((bits >> r) & 1) != 0)
+                    {
+                        float dy = dotY + r * pitch;
                         onPath.AddRect(new SKRect(dx, dy, dx + dotSize, dy + dotSize));
-                    else
-                        offPath.AddRect(new SKRect(dx, dy, dx + dotSize, dy + dotSize));
+                    }
                 }
             }
         }
 
-        if (!offPath.IsEmpty)
-        {
-            fill.Color = offCol;
-            canvas.DrawPath(offPath, fill);
-        }
         if (!onPath.IsEmpty)
         {
-            glow.Color = onCol.WithAlpha(155);
-            canvas.DrawPath(onPath, glow);
+            if (useBlur)
+            {
+                glow.Color = onCol.WithAlpha(155);
+                canvas.DrawPath(onPath, glow);
+            }
+            else
+            {
+                stroke.StrokeWidth = Math.Max(1.6f, dotSize * 1.2f);
+                stroke.StrokeCap = SKStrokeCap.Square;
+                stroke.Color = onCol.WithAlpha(65);
+                canvas.DrawPath(onPath, stroke);
+            }
+
             fill.Color = onCol;
             canvas.DrawPath(onPath, fill);
         }
+        fill.IsAntialias = true;
     }
 
     private static SKImage? GetTubeOverlayImage(int w, int h)
@@ -423,11 +581,11 @@ public sealed partial class VfdDisplayControl : Control
                 PianoRollMeshCache.Clear();
             }
 
-            var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+            var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque);
             using var surface = SKSurface.Create(info);
             if (surface is null) return null;
             var c = surface.Canvas;
-            c.Clear(SKColors.Transparent);
+            c.Clear(new SKColor(4, 9, 12, 255));
 
             using var dotPaint = new SKPaint { IsAntialias = false, Style = SKPaintStyle.Fill, Color = new SKColor(65, 98, 92, 58) };
             using var dotPath = new SKPath();
@@ -446,6 +604,41 @@ public sealed partial class VfdDisplayControl : Control
 
             var snapshot = surface.Snapshot();
             PianoRollMeshCache[(w, h)] = snapshot;
+            return snapshot;
+        }
+    }
+
+    private static SKImage? GetHeaderMeshImage(int w, int h)
+    {
+        if (w <= 16 || h <= 8) return null;
+        lock (OverlayCacheLock)
+        {
+            if (HeaderMeshCache.TryGetValue((w, h), out var cached))
+                return cached;
+            if (HeaderMeshCache.Count >= 32)
+            {
+                foreach (var img in HeaderMeshCache.Values) img.Dispose();
+                HeaderMeshCache.Clear();
+            }
+
+            var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque);
+            using var surface = SKSurface.Create(info);
+            if (surface is null) return null;
+            var c = surface.Canvas;
+            c.Clear(new SKColor(4, 9, 12, 255));
+
+            using var meshPaint = new SKPaint { IsAntialias = false, Style = SKPaintStyle.Fill, Color = new SKColor(18, 36, 46, 40) };
+            for (float gx = 2f; gx < w - 2f; gx += 6f)
+                c.DrawRect(gx, 1f, 1f, h - 2f, meshPaint);
+
+            using var wire = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 0.7f, Color = new SKColor(170, 95, 55, 42) };
+            c.DrawLine(2f, h * 0.5f, w - 2f, h * 0.5f, wire);
+
+            using var bdr = new SKPaint { IsAntialias = false, Style = SKPaintStyle.Stroke, StrokeWidth = 1f, Color = new SKColor(22, 36, 46, 255) };
+            c.DrawLine(0f, h - 0.5f, w, h - 0.5f, bdr);
+
+            var snapshot = surface.Snapshot();
+            HeaderMeshCache[(w, h)] = snapshot;
             return snapshot;
         }
     }
@@ -469,7 +662,8 @@ public sealed partial class VfdDisplayControl : Control
         string? seg2PrefixLabel = null,
         string? seg2Text = null,
         Color? seg2Color = null,
-        float topCornerRadius = 6f)
+        float topCornerRadius = 6f,
+        float? busMeterLevel = null)
     {
         if (rect.Width < 24f || rect.Height < 12f) return;
 
@@ -479,39 +673,38 @@ public sealed partial class VfdDisplayControl : Control
         annFont.Size = Math.Clamp(rect.Height * 0.36f, 7.2f, 9.0f);
 
         canvas.Save();
-        if (topCornerRadius > 0.5f)
-        {
-            using var clipRr = new SKRoundRect();
-            clipRr.SetRectRadii(rect, [
-                new SKPoint(topCornerRadius, topCornerRadius),
-                new SKPoint(topCornerRadius, topCornerRadius),
-                SKPoint.Empty,
-                SKPoint.Empty
-            ]);
-            canvas.ClipRoundRect(clipRr, SKClipOperation.Intersect, true);
-        }
+        canvas.ClipRect(rect);
 
-        fill.Color = new SKColor(4, 9, 12, 255);
-        canvas.DrawRect(rect, fill);
-        stroke.StrokeWidth = 0.8f;
-        stroke.Color = new SKColor(22, 36, 46, 255);
-        canvas.DrawLine(rect.Left, rect.Bottom, rect.Right, rect.Bottom, stroke);
+        if (GetHeaderMeshImage((int)MathF.Ceiling(rect.Width), (int)MathF.Ceiling(rect.Height)) is { } hdrImg)
+        {
+            canvas.DrawImage(hdrImg, rect.Left, rect.Top);
+        }
+        else
+        {
+            fill.Color = new SKColor(4, 9, 12, 255);
+            canvas.DrawRect(rect, fill);
+            stroke.StrokeWidth = 0.8f;
+            stroke.Color = new SKColor(22, 36, 46, 255);
+            canvas.DrawLine(rect.Left, rect.Bottom, rect.Right, rect.Bottom, stroke);
+        }
 
         var offPhosphor = new SKColor(72, 108, 102, 84);
         float padX = 6f;
         float availW = Math.Max(16f, rect.Width - padX * 2f - rightReservedWidth);
 
-        // Right-aligned fixed etched annunciators
+        // Right-aligned fixed etched annunciators (batched box glow, no per-glyph blur)
         float annUsedW = 0f;
         if (annunciators is { Count: > 0 } && availW > 80f)
         {
+            var (_, annGlowCyan, annGlowAmber, annGlowRed) = GetBarBatchPaths();
             float ax = rect.Right - padX - rightReservedWidth;
             float ah = Math.Min(rect.Height - 5f, 13f);
             float ay = rect.MidY - ah * 0.5f;
             for (int i = annunciators.Count - 1; i >= 0; i--)
             {
                 var a = annunciators[i];
-                float aw = a.Width > 0 ? (float)a.Width : (annFont.MeasureText(a.Label) + (a.Boxed ? 7f : 3f));
+                float tw = MeasureCachedAnnWidth(annFont, a.Label);
+                float aw = a.Width > 0 ? (float)a.Width : (tw + (a.Boxed ? 7f : 3f));
                 if (annUsedW + aw + 3f > availW * 0.52f) break;
                 var ar = new SKRect(ax - aw, ay, ax, ay + ah);
                 var col = a.Active
@@ -521,26 +714,32 @@ public sealed partial class VfdDisplayControl : Control
                 {
                     if (a.Active)
                     {
-                        glowStroke.Color = col.WithAlpha(125);
-                        canvas.DrawRect(ar, glowStroke);
+                        if (a.OnColor == VfdRed) annGlowRed.AddRect(ar);
+                        else if (a.OnColor == VfdAmber) annGlowAmber.AddRect(ar);
+                        else annGlowCyan.AddRect(ar);
                     }
                     stroke.StrokeWidth = 0.8f;
                     stroke.Color = col;
                     canvas.DrawRect(ar, stroke);
                 }
-                float tw = annFont.MeasureText(a.Label);
                 float tx = ar.MidX - tw * 0.5f;
                 float ty = ar.MidY + annFont.Size * 0.36f;
-                if (a.Active)
-                {
-                    glow.Color = col.WithAlpha(135);
-                    canvas.DrawText(a.Label, tx, ty, SKTextAlign.Left, annFont, glow);
-                }
                 fill.Color = col;
                 canvas.DrawText(a.Label, tx, ty, SKTextAlign.Left, annFont, fill);
                 ax -= aw + 3f;
                 annUsedW += aw + 3f;
             }
+
+            static void FlushAnnGlow(SKCanvas c, SKPath p, SKPaint st, Color col)
+            {
+                if (p.IsEmpty) return;
+                st.StrokeWidth = 2.2f;
+                st.Color = new SKColor(col.R, col.G, col.B, 52);
+                c.DrawPath(p, st);
+            }
+            FlushAnnGlow(canvas, annGlowCyan, stroke, VfdCyan);
+            FlushAnnGlow(canvas, annGlowAmber, stroke, VfdAmber);
+            FlushAnnGlow(canvas, annGlowRed, stroke, VfdRed);
         }
 
         // Optional left-side boxed badge (e.g. "V1") + 14-segment NOTE + optional 14-segment INS ID
@@ -567,7 +766,7 @@ public sealed partial class VfdDisplayControl : Control
             float segGap = 3.2f;
             var sc = segColor ?? VfdCyan;
             var scSk = new SKColor(sc.R, sc.G, sc.B, sc.A);
-            DrawBatched14Seg(canvas, segText, 3, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, scSk, offPhosphor);
+            DrawBatched14Seg(canvas, segText, 3, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, scSk, offPhosphor, useBlur: false);
             leftCursor += 3 * (segW + segGap) + 7f;
         }
         if (!string.IsNullOrEmpty(seg2Text) && availW > 180f)
@@ -583,7 +782,7 @@ public sealed partial class VfdDisplayControl : Control
             float segGap = 3.0f;
             var sc2 = seg2Color ?? VfdAmber;
             var sc2Sk = new SKColor(sc2.R, sc2.G, sc2.B, sc2.A);
-            DrawBatched14Seg(canvas, seg2Text, 2, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, sc2Sk, offPhosphor);
+            DrawBatched14Seg(canvas, seg2Text, 2, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, sc2Sk, offPhosphor, useBlur: false);
             leftCursor += 2 * (segW + segGap) + 7f;
         }
 
@@ -592,32 +791,42 @@ public sealed partial class VfdDisplayControl : Control
         float textAvailW = Math.Max(12f, rect.Right - padX - rightReservedWidth - (annUsedW > 0 ? annUsedW + 6f : 0f) - leftCursor);
         if (textAvailW > 10f)
         {
-            float pitch = Math.Clamp((rect.Height - 6f) / 7f, 1.3f, 1.95f);
-            float dotSize = Math.Max(1.0f, pitch * 0.76f);
-            float charGap = Math.Max(1.3f, pitch * 0.95f);
+            float pitch = MathF.Round(Math.Clamp((rect.Height - 6f) / 7f, 1.3f, 1.95f) * 2f) * 0.5f;
+            float dotSize = Math.Max(1.0f, pitch - 0.45f);
+            float charGap = MathF.Round(Math.Max(1.5f, pitch * 1.1f));
             float charW = 5 * pitch + charGap;
             int maxChars = Math.Max(1, (int)(textAvailW / charW));
             float dotY = rect.MidY - (7 * pitch) * 0.5f;
             var onCol = new SKColor(dotColor.R, dotColor.G, dotColor.B, dotColor.A);
-            DrawBatchedDotMatrix(canvas, txt, leftCursor, dotY, pitch, dotSize, charGap, maxChars, onCol, offPhosphor);
+            DrawBatchedDotMatrix(canvas, txt, leftCursor, dotY, pitch, dotSize, charGap, maxChars, onCol, offPhosphor, useBlur: false);
         }
 
-        // Batched subtle anode mesh + single warm heater wire
-        offPath.Rewind();
-        for (float gx = rect.Left + 2f; gx < rect.Right - 2f; gx += 6f)
-            offPath.AddRect(new SKRect(gx, rect.Top + 1f, gx + 1f, rect.Bottom - 1f));
-        if (!offPath.IsEmpty)
+        // Optional right-side 12-segment VFD Bus VU meter (batched by color, drawn BEFORE anode mesh & heater wire!)
+        if (busMeterLevel is { } busLvl && rect.Width >= 200f)
         {
-            fill.Color = new SKColor(18, 36, 46, 40);
-            canvas.DrawPath(offPath, fill);
+            const int bSegs = 12;
+            float bSegW = 5.5f, bGap = 2.0f;
+            float bTotalW = bSegs * bSegW + (bSegs - 1) * bGap;
+            float bx0 = rect.Right - bTotalW - 7f;
+            float by0 = rect.MidY - 4.5f;
+            int litSegs = (int)Math.Round(Math.Clamp(busLvl * 1.75f, 0f, 1f) * bSegs);
+            var (bOff, bCyan, bAmber, bRed) = GetBarBatchPaths();
+            for (int si = 0; si < bSegs; si++)
+            {
+                var sr = new SKRect(bx0 + si * (bSegW + bGap), by0, bx0 + si * (bSegW + bGap) + bSegW, by0 + 9f);
+                if (si >= litSegs) bOff.AddRect(sr);
+                else if (si >= 10) bRed.AddRect(sr);
+                else if (si >= 7) bAmber.AddRect(sr);
+                else bCyan.AddRect(sr);
+            }
+            FlushBarBatch(canvas, fill, glow, offPhosphor, bOff, bCyan, bAmber, bRed,
+                new SKColor(70, 250, 224, 255), new SKColor(255, 170, 59, 255), new SKColor(255, 77, 97, 255), 130, useBlur: false);
         }
-        stroke.StrokeWidth = 0.7f;
-        stroke.Color = new SKColor(170, 95, 55, 42);
-        canvas.DrawLine(rect.Left + 2f, rect.MidY, rect.Right - 2f, rect.MidY, stroke);
+
         canvas.Restore();
     }
 
-    private sealed class VfdDrawOp(
+    internal sealed class VfdDrawOp(
         Rect bounds,
         IReadOnlyList<VfdAnnunciator> annunciators,
         IReadOnlyList<VfdSegmentField> segmentFields,
@@ -752,7 +961,11 @@ public sealed partial class VfdDisplayControl : Control
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature is null) return;
             using var lease = leaseFeature.Lease();
-            var canvas = lease.SkCanvas;
+            RenderSkia(lease.SkCanvas);
+        }
+
+        internal void RenderSkia(SKCanvas canvas)
+        {
 
             float w = (float)bounds.Width, h = (float)bounds.Height;
             var outer = new SKRect(0, 0, w, h);
@@ -897,31 +1110,41 @@ public sealed partial class VfdDisplayControl : Control
                     int segs = Math.Max(1, b.Segments);
                     float segGap = segs >= 16 ? 2.0f : 2.5f;
                     float segW = Math.Max(2.5f, (bw - segGap * (segs - 1)) / segs);
+                    var (bOff, bLow, bMid, bHigh) = GetBarBatchPaths();
                     for (int si = 0; si < segs; si++)
                     {
                         bool isPeak = b.PeakSegment >= 0 && si == b.PeakSegment;
                         bool lit = si < b.LitSegments || isPeak;
                         float sx = bx + si * (segW + segGap);
                         var sr = new SKRect(sx, barY, sx + segW, barY + barH);
-                        Color segC = si >= b.HighStart ? b.HighColor : (si >= b.MidStart ? b.MidColor : b.LowColor);
-                        if (lit)
-                        {
-                            glow.Color = Sk(segC, isPeak ? 0.78 : 0.55);
-                            canvas.DrawRect(sr, glow);
-                            fill.Color = Sk(segC);
-                            canvas.DrawRect(sr, fill);
-                        }
-                        else
-                        {
-                            fill.Color = offPhosphor;
-                            canvas.DrawRect(sr, fill);
-                        }
+                        if (!lit) bOff.AddRect(sr);
+                        else if (si >= b.HighStart) bHigh.AddRect(sr);
+                        else if (si >= b.MidStart) bMid.AddRect(sr);
+                        else bLow.AddRect(sr);
                     }
+                    FlushBarBatch(canvas, fill, glow, offPhosphor, bOff, bLow, bMid, bHigh,
+                        Sk(b.LowColor), Sk(b.MidColor), Sk(b.HighColor), 150);
 
                     if (!string.IsNullOrEmpty(b.ScaleText))
                     {
                         fill.Color = scaleColor;
-                        canvas.DrawText(b.ScaleText, bx, scaleY, SKTextAlign.Left, scaleFont, fill);
+                        if (b.ScaleText.Contains('|'))
+                        {
+                            string[] ticks = b.ScaleText.Split('|');
+                            float barDrawW = segs * segW + (segs - 1) * segGap;
+                            for (int ti = 0; ti < ticks.Length; ti++)
+                            {
+                                string tk = ticks[ti];
+                                float tw = scaleFont.MeasureText(tk);
+                                float frac = ticks.Length > 1 ? ti / (float)(ticks.Length - 1) : 0f;
+                                float tx = bx + frac * (barDrawW - tw);
+                                canvas.DrawText(tk, tx, scaleY, SKTextAlign.Left, scaleFont, fill);
+                            }
+                        }
+                        else
+                        {
+                            canvas.DrawText(b.ScaleText, bx, scaleY, SKTextAlign.Left, scaleFont, fill);
+                        }
                     }
                     bx += bw + gap;
                 }
@@ -944,6 +1167,225 @@ public sealed partial class VfdDisplayControl : Control
         SKColor onCol,
         SKColor offCol) =>
         DrawBatched14Seg(canvas, text, text.Length, startX, topY, charW, charH, gap, onCol, offCol);
+
+    internal static void DrawTelemetryBar(
+        SKCanvas canvas,
+        SKRect rect,
+        string syncText,
+        int beatState,
+        string clockText,
+        string polyText,
+        bool polyActive,
+        string peakText,
+        float peakNorm,
+        bool isClip,
+        int fps,
+        bool hasBudget,
+        string ramText,
+        int ramStatus,
+        string rasterText,
+        int rasterStatus)
+    {
+        float w = rect.Width, h = rect.Height;
+        if (w < 80f || h < 16f) return;
+
+        var (fill, stroke, glow, glowStroke, _, _) = GetThreadResources();
+        t_annFont ??= new SKFont(SharedTypeface, 8.4f);
+        var annFont = t_annFont;
+        annFont.Size = Math.Clamp(h * 0.31f, 7.6f, 8.8f);
+
+        fill.Color = new SKColor(4, 9, 12, 255);
+        canvas.DrawRect(rect, fill);
+        stroke.StrokeWidth = 1f;
+        stroke.Color = new SKColor(28, 52, 66, 255);
+        canvas.DrawLine(rect.Left, rect.Bottom - 0.5f, rect.Right, rect.Bottom - 0.5f, stroke);
+
+        var offPhosphor = new SKColor(65, 98, 92, 74);
+        var cyan = new SKColor(VfdCyan.R, VfdCyan.G, VfdCyan.B, 255);
+        var amber = new SKColor(VfdAmber.R, VfdAmber.G, VfdAmber.B, 255);
+        var red = new SKColor(VfdRed.R, VfdRed.G, VfdRed.B, 255);
+        var labelCol = new SKColor(96, 146, 158, 220);
+
+        float chH = Math.Clamp(h - 12f, 9.5f, 13f);
+        float chW = chH * 0.54f;
+        float gap = 2.6f;
+        float segY = rect.MidY - chH * 0.5f;
+        float boxH = Math.Clamp(h - 10f, 12f, 15f);
+        float boxY = rect.MidY - boxH * 0.5f;
+        float labelY = rect.MidY + annFont.Size * 0.35f;
+
+        void DrawBox(float x, float bw, string lbl, bool on, SKColor onCol)
+        {
+            var r = new SKRect(x, boxY, x + bw, boxY + boxH);
+            var col = on ? onCol : offPhosphor;
+            if (on)
+            {
+                glowStroke.Color = col.WithAlpha(120);
+                canvas.DrawRect(r, glowStroke);
+            }
+            stroke.StrokeWidth = 0.85f;
+            stroke.Color = col;
+            canvas.DrawRect(r, stroke);
+            float tw = annFont.MeasureText(lbl);
+            float tx = r.MidX - tw * 0.5f;
+            if (on)
+            {
+                glow.Color = col.WithAlpha(130);
+                canvas.DrawText(lbl, tx, labelY, SKTextAlign.Left, annFont, glow);
+            }
+            fill.Color = col;
+            canvas.DrawText(lbl, tx, labelY, SKTextAlign.Left, annFont, fill);
+        }
+
+        void DrawSep(float x)
+        {
+            stroke.StrokeWidth = 0.8f;
+            stroke.Color = new SKColor(28, 52, 66, 180);
+            canvas.DrawLine(x, rect.Top + 5f, x, rect.Bottom - 5f, stroke);
+        }
+
+        // Right-aligned C64 Hardware Budget (RAM + RASTER) first so we know remaining left width
+        float rightEdge = rect.Right - 12f;
+        if (hasBudget && w > 560f)
+        {
+            SKColor StatusCol(int st) => st switch { 2 => red, 1 => amber, _ => cyan };
+
+            string rStr = string.IsNullOrEmpty(rasterText) ? "---" : rasterText;
+            float rSegW = rStr.Length * (chW + gap);
+            float rX = rightEdge - rSegW;
+            DrawBatched14Seg(canvas, rStr, rStr.Length, rX, segY, chW, chH, gap, StatusCol(rasterStatus), offPhosphor);
+
+            float rLblW = annFont.MeasureText("RASTER");
+            float rLblX = rX - rLblW - 6f;
+            fill.Color = labelCol;
+            canvas.DrawText("RASTER", rLblX, labelY, SKTextAlign.Left, annFont, fill);
+
+            float sepX = rLblX - 10f;
+            DrawSep(sepX);
+
+            string mStr = string.IsNullOrEmpty(ramText) ? "---" : ramText;
+            float mSegW = mStr.Length * (chW + gap);
+            float mX = sepX - 10f - mSegW;
+            DrawBatched14Seg(canvas, mStr, mStr.Length, mX, segY, chW, chH, gap, StatusCol(ramStatus), offPhosphor);
+
+            float mLblW = annFont.MeasureText("SONG-RAM");
+            float mLblX = mX - mLblW - 6f;
+            fill.Color = labelCol;
+            canvas.DrawText("SONG-RAM", mLblX, labelY, SKTextAlign.Left, annFont, fill);
+
+            rightEdge = mLblX - 16f;
+        }
+
+        // Left-aligned hardware readouts: SYNC, CLOCK, POLY, PEAK + VFD Bargraph
+        float curX = rect.Left + 12f;
+
+        // 1. SYNC
+        float syncBw = annFont.MeasureText("SYNC") + 9f;
+        SKColor syncCol = beatState == 2 ? amber : cyan;
+        DrawBox(curX, syncBw, "SYNC", beatState > 0, syncCol);
+        curX += syncBw + 7f;
+        string sTxt = string.IsNullOrEmpty(syncText) ? "00:00.0" : syncText;
+        DrawBatched14Seg(canvas, sTxt, sTxt.Length, curX, segY, chW, chH, gap, cyan, offPhosphor);
+        curX += sTxt.Length * (chW + gap) + 10f;
+
+        if (curX + 90f < rightEdge)
+        {
+            DrawSep(curX);
+            curX += 10f;
+
+            // 2. CLOCK
+            fill.Color = labelCol;
+            canvas.DrawText("CLOCK", curX, labelY, SKTextAlign.Left, annFont, fill);
+            curX += annFont.MeasureText("CLOCK") + 6f;
+            string cTxt = string.IsNullOrEmpty(clockText) ? "PAL 1X" : clockText;
+            if (curX + cTxt.Length * (chW + gap) < rightEdge)
+            {
+                DrawBatched14Seg(canvas, cTxt, cTxt.Length, curX, segY, chW, chH, gap, new SKColor(159, 181, 214, 240), offPhosphor);
+                curX += cTxt.Length * (chW + gap) + 10f;
+            }
+        }
+
+        if (curX + 75f < rightEdge)
+        {
+            DrawSep(curX);
+            curX += 10f;
+
+            // 3. POLY
+            float polyBw = annFont.MeasureText("POLY") + 9f;
+            DrawBox(curX, polyBw, "POLY", polyActive, cyan);
+            curX += polyBw + 7f;
+            string pTxt = string.IsNullOrEmpty(polyText) ? "0/3" : polyText;
+            if (curX + pTxt.Length * (chW + gap) < rightEdge)
+            {
+                DrawBatched14Seg(canvas, pTxt, pTxt.Length, curX, segY, chW, chH, gap, cyan, offPhosphor);
+                curX += pTxt.Length * (chW + gap) + 10f;
+            }
+        }
+
+        if (curX + 95f < rightEdge)
+        {
+            DrawSep(curX);
+            curX += 10f;
+
+            // 4. CLIP + PEAK + compact 10-seg VFD Peak Bargraph
+            float clipBw = annFont.MeasureText("CLIP") + 9f;
+            DrawBox(curX, clipBw, "CLIP", isClip, red);
+            curX += clipBw + 7f;
+            fill.Color = labelCol;
+            canvas.DrawText("PEAK", curX, labelY, SKTextAlign.Left, annFont, fill);
+            curX += annFont.MeasureText("PEAK") + 6f;
+
+            string pkTxt = string.IsNullOrEmpty(peakText) ? "-INF DB" : peakText;
+            const int pkSlotChars = 7;
+            string pkPadded = pkTxt.Length < pkSlotChars ? pkTxt.PadLeft(pkSlotChars) : pkTxt;
+            float pkW = pkPadded.Length * (chW + gap);
+            if (curX + pkW < rightEdge)
+            {
+                DrawBatched14Seg(canvas, pkPadded, pkPadded.Length, curX, segY, chW, chH, gap, isClip ? red : amber, offPhosphor);
+                curX += pkW + 8f;
+
+                const int segs = 10;
+                const float segW = 4.5f, segGap = 1.8f;
+                float barW = segs * segW + (segs - 1) * segGap;
+                if (curX + barW < rightEdge)
+                {
+                    float barH = Math.Clamp(h - 14f, 6f, 9f);
+                    float barY = rect.MidY - barH * 0.5f;
+                    int lit = (int)Math.Round(Math.Clamp(peakNorm, 0f, 1f) * segs);
+                    var (bOff, bCyan, bAmber, bRed) = GetBarBatchPaths();
+                    for (int si = 0; si < segs; si++)
+                    {
+                        var sr = new SKRect(curX + si * (segW + segGap), barY, curX + si * (segW + segGap) + segW, barY + barH);
+                        if (si >= lit) bOff.AddRect(sr);
+                        else if (si >= 8) bRed.AddRect(sr);
+                        else if (si >= 6) bAmber.AddRect(sr);
+                        else bCyan.AddRect(sr);
+                    }
+                    FlushBarBatch(canvas, fill, glow, offPhosphor, bOff, bCyan, bAmber, bRed, cyan, amber, red, 140);
+                    curX += barW + 10f;
+                }
+            }
+        }
+
+        // 5. Live Measured FPS
+        if (curX + 60f < rightEdge)
+        {
+            DrawSep(curX);
+            curX += 10f;
+            fill.Color = labelCol;
+            canvas.DrawText("FPS", curX, labelY, SKTextAlign.Left, annFont, fill);
+            curX += annFont.MeasureText("FPS") + 6f;
+            string fpsTxt = fps > 0 ? $"{fps,2}" : "--";
+            SKColor fpsCol = fps >= 50 || fps == 0 ? cyan : (fps >= 30 ? amber : red);
+            if (curX + fpsTxt.Length * (chW + gap) < rightEdge)
+                DrawBatched14Seg(canvas, fpsTxt, fpsTxt.Length, curX, segY, chW, chH, gap, fpsCol, offPhosphor);
+        }
+
+        // Subtle VFD heater filament wire across the tube
+        stroke.StrokeWidth = 0.6f;
+        stroke.Color = new SKColor(170, 95, 55, 38);
+        canvas.DrawLine(rect.Left + 2f, rect.MidY, rect.Right - 2f, rect.MidY, stroke);
+    }
 }
 
 /// <summary>Compact 14-segment VFD timecode readout (e.g. 00:08.05 / 02:37.48) for the TransportBar.</summary>
@@ -993,7 +1435,11 @@ public sealed class VfdTimecodeControl : Control
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature is null) return;
             using var lease = leaseFeature.Lease();
-            var canvas = lease.SkCanvas;
+            RenderSkia(lease.SkCanvas);
+        }
+
+        internal void RenderSkia(SKCanvas canvas)
+        {
 
             float w = (float)bounds.Width, h = (float)bounds.Height;
             using var fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = new SKColor(4, 9, 12, 255) };
@@ -1017,6 +1463,111 @@ public sealed class VfdTimecodeControl : Control
 
             using var wire = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 0.65f, Color = new SKColor(170, 95, 55, 42) };
             canvas.DrawLine(2f, h * 0.5f, w - 2f, h * 0.5f, wire);
+        }
+    }
+}
+
+/// <summary>Full-width single-row VFD telemetry tube for ScopeStageView when VFD mode is active.</summary>
+public sealed class VfdTelemetryBarControl : Control
+{
+    private string _syncText = "00:00.0";
+    private int _beatState;
+    private string _clockText = "PAL 1X";
+    private string _polyText = "0/3";
+    private bool _polyActive;
+    private string _peakText = "-INF DB";
+    private float _peakNorm;
+    private bool _isClip;
+    private int _fps;
+    private bool _hasBudget;
+    private string _ramText = "";
+    private int _ramStatus;
+    private string _rasterText = "";
+    private int _rasterStatus;
+
+    static VfdTelemetryBarControl()
+    {
+        ClipToBoundsProperty.OverrideDefaultValue<VfdTelemetryBarControl>(true);
+    }
+
+    public void UpdateTelemetry(
+        string syncText,
+        int beatState,
+        string clockText,
+        string polyText,
+        bool polyActive,
+        string peakText,
+        float peakNorm,
+        bool isClip,
+        int fps,
+        bool hasBudget,
+        string ramText,
+        int ramStatus,
+        string rasterText,
+        int rasterStatus)
+    {
+        _syncText = syncText;
+        _beatState = beatState;
+        _clockText = clockText;
+        _polyText = polyText;
+        _polyActive = polyActive;
+        _peakText = peakText;
+        _peakNorm = peakNorm;
+        _isClip = isClip;
+        _fps = fps;
+        _hasBudget = hasBudget;
+        _ramText = ramText;
+        _ramStatus = ramStatus;
+        _rasterText = rasterText;
+        _rasterStatus = rasterStatus;
+        InvalidateVisual();
+    }
+
+    protected override Size MeasureOverride(Size availableSize) => new(600, 28);
+
+    public override void Render(DrawingContext context)
+    {
+        if (Bounds.Width < 80 || Bounds.Height < 16) return;
+        context.Custom(new DrawOp(
+            new Rect(0, 0, Bounds.Width, Bounds.Height),
+            _syncText, _beatState, _clockText, _polyText, _polyActive,
+            _peakText, _peakNorm, _isClip, _fps, _hasBudget,
+            _ramText, _ramStatus, _rasterText, _rasterStatus));
+    }
+
+    private sealed class DrawOp(
+        Rect bounds,
+        string syncText,
+        int beatState,
+        string clockText,
+        string polyText,
+        bool polyActive,
+        string peakText,
+        float peakNorm,
+        bool isClip,
+        int fps,
+        bool hasBudget,
+        string ramText,
+        int ramStatus,
+        string rasterText,
+        int rasterStatus) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+        public bool HitTest(Point p) => bounds.Contains(p);
+        public bool Equals(ICustomDrawOperation? other) => false;
+        public void Dispose() { }
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (leaseFeature is null) return;
+            using var lease = leaseFeature.Lease();
+            VfdDisplayControl.DrawTelemetryBar(
+                lease.SkCanvas,
+                new SKRect(0, 0, (float)bounds.Width, (float)bounds.Height),
+                syncText, beatState, clockText, polyText, polyActive,
+                peakText, peakNorm, isClip, fps, hasBudget,
+                ramText, ramStatus, rasterText, rasterStatus);
         }
     }
 }

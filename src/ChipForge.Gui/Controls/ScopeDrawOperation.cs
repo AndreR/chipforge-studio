@@ -118,16 +118,22 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
     // --------------------------------------------------------------------------- Skia path
     [ThreadStatic] private static SKPaint? t_fill, t_stroke, t_glow, t_stageGlow;
     [ThreadStatic] private static SKPathEffect? t_modDash;
+    [ThreadStatic] private static byte[]? t_rollGrid;
+    [ThreadStatic] private static SKPath[]? t_dimPaths, t_litPaths;
+    [ThreadStatic] private static SKPath? t_specCyanPath, t_specAmberPath, t_specRedPath;
+    private static readonly Dictionary<(int Cols, int Rows, int W, int H), SKImage> SpecGridCache = [];
+    private static readonly System.Threading.Lock SpecGridCacheLock = new();
     private static readonly SKMaskFilter GlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.4f);
     private static readonly SKMaskFilter StageGlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 5.2f);
     private static readonly SKMaskFilter LedBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.0f);
+    private static readonly SKMaskFilter VfdSpecBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 3.0f);
 
     private static SKColor Sk(Color c, double alpha = 1) =>
         new(c.R, c.G, c.B, (byte)Math.Clamp(c.A * alpha, 0, 255));
 
     private static SKRect Sk(Rect r) => new((float)r.X, (float)r.Y, (float)r.Right, (float)r.Bottom);
 
-    private void RenderSkia(SKCanvas canvas)
+    internal void RenderSkia(SKCanvas canvas)
     {
         var fill = t_fill ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
         var stroke = t_stroke ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
@@ -356,12 +362,9 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 {
                     if (_f.StageMode && _f.EnhancedGlow)
                     {
-                        stageGlow.StrokeWidth = 8.0f;
-                        stageGlow.Color = Sk(c.Color, 0.42);
+                        stageGlow.StrokeWidth = 7.0f;
+                        stageGlow.Color = Sk(c.Color, 0.50);
                         canvas.DrawPath(path, stageGlow);
-                        glow.StrokeWidth = 4.2f;
-                        glow.Color = Sk(c.Color, 0.65);
-                        canvas.DrawPath(path, glow);
                     }
                     else
                     {
@@ -408,36 +411,9 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     c.VfdSegColor,
                     c.VfdSeg2Prefix,
                     c.VfdSeg2Text,
-                    c.VfdSeg2Color);
-
-                if (c.VfdBusMeterLevel is { } busLvl && fr.Width >= 200)
-                {
-                    const int bSegs = 12;
-                    float bSegW = 5.5f, bGap = 2.0f;
-                    float bTotalW = bSegs * bSegW + (bSegs - 1) * bGap;
-                    float bx0 = fr.Right - bTotalW - 8f;
-                    float by0 = fr.Top + (hRect.Height - 9f) * 0.5f + 1f;
-                    int litSegs = (int)Math.Round(Math.Clamp(busLvl * 1.75f, 0f, 1f) * bSegs);
-                    for (int si = 0; si < bSegs; si++)
-                    {
-                        bool lit = si < litSegs;
-                        SKColor sCol = si >= 10
-                            ? new SKColor(255, 77, 97, 255)
-                            : si >= 7
-                                ? new SKColor(255, 170, 59, 255)
-                                : new SKColor(70, 250, 224, 255);
-                        var sr = new SKRect(bx0 + si * (bSegW + bGap), by0, bx0 + si * (bSegW + bGap) + bSegW, by0 + 9f);
-                        if (lit && _f.EnhancedGlow)
-                        {
-                            fill.MaskFilter = LedBlur;
-                            fill.Color = sCol.WithAlpha(110);
-                            canvas.DrawRoundRect(sr, 1f, 1f, fill);
-                            fill.MaskFilter = null;
-                        }
-                        fill.Color = lit ? sCol : new SKColor(72, 108, 102, 74);
-                        canvas.DrawRoundRect(sr, 1f, 1f, fill);
-                    }
-                }
+                    c.VfdSeg2Color,
+                    topCornerRadius: _f.StageMode ? 6f : 3f,
+                    busMeterLevel: c.VfdBusMeterLevel);
             }
             // LED (minimal mode)
             else if (c.LedPos != default)
@@ -473,6 +449,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         if (_f.Bins is not null)
         {
             var srBg = Sk(_f.SpecRect);
+            fill.Color = (_f.StageMode && _f.VfdMode) ? new SKColor(4, 9, 12, 255) : Sk(_f.CellBackground);
             canvas.DrawRoundRect(srBg, cellRadius, cellRadius, fill);
             if (_f.StageMode && _f.VfdMode)
             {
@@ -516,18 +493,44 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                                 ? new SKColor(245, 184, 76, 255) // amber hot zone
                                 : new SKColor(58, 214, 152, 255)); // emerald normal zone
                     var segR = new SKRect(sx, y0, sx + segW, y0 + segH);
-                    float radius = _f.VfdMode ? 1.0f : 1.8f;
-                    if (isLit && (_f.EnhancedGlow || isPeak))
+                    if (_f.VfdMode)
                     {
-                        fill.MaskFilter = LedBlur;
-                        fill.Color = segCol.WithAlpha(isPeak ? (byte)200 : (byte)110);
-                        canvas.DrawRoundRect(segR, radius, radius, fill);
-                        fill.MaskFilter = null;
+                        if (isLit && (_f.EnhancedGlow || isPeak))
+                        {
+                            fill.MaskFilter = LedBlur;
+                            fill.Color = segCol.WithAlpha(isPeak ? (byte)200 : (byte)115);
+                            canvas.DrawRect(segR, fill);
+                            fill.MaskFilter = null;
+                        }
+                        fill.Color = isLit ? segCol : new SKColor(72, 108, 102, 84);
+                        canvas.DrawRect(segR, fill);
                     }
-                    fill.Color = isLit
-                        ? segCol
-                        : (_f.VfdMode ? new SKColor(72, 108, 102, 74) : new SKColor(28, 36, 50, 255));
-                    canvas.DrawRoundRect(segR, radius, radius, fill);
+                    else
+                    {
+                        if (isLit && (_f.EnhancedGlow || isPeak))
+                        {
+                            fill.MaskFilter = LedBlur;
+                            fill.Color = segCol.WithAlpha(isPeak ? (byte)200 : (byte)110);
+                            canvas.DrawRoundRect(segR, 2f, 2f, fill);
+                            fill.MaskFilter = null;
+                        }
+                        fill.Color = isLit ? segCol : new SKColor(28, 36, 50, 255);
+                        canvas.DrawRoundRect(segR, 1.8f, 1.8f, fill);
+                    }
+                }
+                if (_f.VfdMode)
+                {
+                    using var vuMesh = new SKPath();
+                    for (float gx = x0; gx < x0 + totalW; gx += 6f)
+                        vuMesh.AddRect(new SKRect(gx, y0, gx + 1f, y0 + segH));
+                    if (!vuMesh.IsEmpty)
+                    {
+                        fill.Color = new SKColor(18, 36, 46, 44);
+                        canvas.DrawPath(vuMesh, fill);
+                    }
+                    stroke.StrokeWidth = 0.7f;
+                    stroke.Color = new SKColor(170, 95, 55, 42);
+                    canvas.DrawLine(x0, y0 + segH * 0.5f, x0 + totalW, y0 + segH * 0.5f, stroke);
                 }
             }
         }
@@ -554,36 +557,51 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 const float cellW = 4f, cellH = 3f;
                 int maxCols = Math.Max(1, (int)(bodyW / cellW));
                 int maxRows = Math.Max(1, (int)(bodyH / cellH));
+                int totalCells = maxCols * maxRows;
 
-                // Physical pixel ownership table: 1 phosphor dot per (col, row), playing notes win
-                var owned = new Dictionary<int, (byte Chip, bool Playing)>(notes.Length * 8);
+                // Physical pixel ownership table: 1 phosphor dot per (col, row), playing notes win (zero-alloc)
+                var grid = t_rollGrid;
+                if (grid is null || grid.Length < totalCells)
+                    grid = t_rollGrid = new byte[Math.Max(totalCells, 4096)];
+                Array.Clear(grid, 0, totalCells);
+
                 foreach (var n in notes)
                 {
                     int c0 = Math.Clamp((int)((n.X0 - bodyLeft) / cellW), 0, maxCols - 1);
                     int c1 = Math.Clamp((int)MathF.Ceiling((n.X1 - bodyLeft) / cellW), c0, maxCols - 1);
                     int r = Math.Clamp((int)((n.Y - bodyTop) / cellH), 0, maxRows - 1);
                     byte ci = (byte)(n.ChipIndex % 3);
+                    byte val = (byte)((ci + 1) | (n.Playing ? 4 : 0));
+                    int rowBase = r * maxCols;
                     for (int col = c0; col <= c1; col++)
                     {
-                        int key = (r << 16) | col;
-                        if (!owned.TryGetValue(key, out var cur) || (n.Playing && !cur.Playing))
-                            owned[key] = (ci, n.Playing);
+                        byte cur = grid[rowBase + col];
+                        if (cur == 0 || (n.Playing && (cur & 4) == 0))
+                            grid[rowBase + col] = val;
                     }
                 }
 
-                using var dimPaths = new DisposablePathTriplet();
-                using var litPaths = new DisposablePathTriplet();
-                foreach (var (key, val) in owned)
+                var dimPaths = t_dimPaths ??= [new(), new(), new()];
+                var litPaths = t_litPaths ??= [new(), new(), new()];
+                for (int i = 0; i < 3; i++) { dimPaths[i].Rewind(); litPaths[i].Rewind(); }
+
+                for (int r = 0; r < maxRows; r++)
                 {
-                    int col = key & 0xFFFF;
-                    int r = key >> 16;
-                    float px0 = bodyLeft + 1f + col * cellW;
+                    int rowBase = r * maxCols;
                     float py0 = bodyTop + 1f + r * cellH;
-                    var dotRect = new SKRect(px0, py0, px0 + 3f, py0 + 2f);
-                    (val.Playing ? litPaths[val.Chip] : dimPaths[val.Chip]).AddRect(dotRect);
+                    for (int col = 0; col < maxCols; col++)
+                    {
+                        byte val = grid[rowBase + col];
+                        if (val == 0) continue;
+                        int ci = (val & 3) - 1;
+                        bool playing = (val & 4) != 0;
+                        float px0 = bodyLeft + 1f + col * cellW;
+                        (playing ? litPaths[ci] : dimPaths[ci]).AddRect(new SKRect(px0, py0, px0 + 3f, py0 + 2f));
+                    }
                 }
 
                 SKColor[] vfdCols = [new(70, 250, 224, 255), new(255, 170, 59, 255), new(120, 255, 156, 255)];
+                fill.IsAntialias = false;
                 for (int ci = 0; ci < 3; ci++)
                 {
                     if (!dimPaths[ci].IsEmpty)
@@ -601,6 +619,8 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                         canvas.DrawPath(litPaths[ci], fill);
                     }
                 }
+                fill.IsAntialias = true;
+                fill.IsAntialias = true;
 
                 // Quantized VFD playhead column
                 int pCol = Math.Clamp((int)((_f.PlayheadX - bodyLeft) / cellW), 0, maxCols - 1);
@@ -649,6 +669,10 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             // Matching subtle dB & frequency grid
             stroke.StrokeWidth = 1f;
             stroke.Color = Sk(_f.Grid);
+            bool vfdSpec = _f.StageMode && _f.VfdMode;
+            int vfdCols = plotW >= 240f ? 32 : 16;
+            float vfdColGap = vfdCols >= 32 ? 1.8f : 2.5f;
+            float vfdColW = Math.Max(3f, (plotW - vfdColGap * (vfdCols - 1)) / vfdCols);
             for (int g = 1; g < 4; g++)
             {
                 float gy = (float)Math.Round(top + plotH * g / 4f) + 0.5f;
@@ -656,27 +680,34 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             }
             for (int g = 1; g < 5; g++)
             {
-                float gx = (float)Math.Round(left + plotW * g / 5f) + 0.5f;
+                float gx = vfdSpec
+                    ? (float)Math.Round(left + (int)Math.Round(vfdCols * g / 5f) * (vfdColW + vfdColGap) - vfdColGap * 0.5f) + 0.5f
+                    : (float)Math.Round(left + plotW * g / 5f) + 0.5f;
                 canvas.DrawLine(gx, top, gx, bottom, stroke);
             }
             stroke.Color = Sk(_f.Frame);
             canvas.DrawLine(left, (float)Math.Round(bottom) + 0.5f, right, (float)Math.Round(bottom) + 0.5f, stroke);
 
             // Subtle CRT scanlines in Stage mode (or Segmented VFD Equalizer in VfdMode!)
-            if (_f.StageMode && _f.VfdMode)
+            if (vfdSpec)
             {
-                const int cols = 20;
-                float colGap = 2.5f;
-                float colW = Math.Max(4f, (plotW - colGap * (cols - 1)) / cols);
+                int cols = vfdCols;
+                float colGap = vfdColGap;
+                float colW = vfdColW;
                 int rows = Math.Clamp((int)(plotH / 5.0f), 6, 16);
                 float segGap = 1.6f;
                 float segH = Math.Max(2.0f, (plotH - segGap * (rows - 1)) / rows);
 
-                using var offPath = new SKPath();
-                using var cyanPath = new SKPath();
-                using var amberPath = new SKPath();
-                using var redPath = new SKPath();
-                using var meshPath = new SKPath();
+                int pw = (int)MathF.Ceiling(plotW), ph = (int)MathF.Ceiling(plotH);
+                if (GetSpecGridImage(cols, rows, pw, ph, colW, colGap, segH, segGap) is { } gridImg)
+                    canvas.DrawImage(gridImg, left, top);
+
+                var cyanPath = t_specCyanPath ??= new SKPath();
+                var amberPath = t_specAmberPath ??= new SKPath();
+                var redPath = t_specRedPath ??= new SKPath();
+                cyanPath.Rewind();
+                amberPath.Rewind();
+                redPath.Rewind();
 
                 int amberRow = (int)(rows * 0.56);
                 int redRow = (int)(rows * 0.80);
@@ -702,58 +733,38 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     }
 
                     float cx = left + ci * (colW + colGap);
-                    for (int ri = 0; ri < rows; ri++)
+                    int maxRi = Math.Max(litRows - 1, peakRow);
+                    for (int ri = 0; ri <= maxRi; ri++)
                     {
-                        bool lit = ri < litRows || ri == peakRow;
+                        if (ri >= litRows && ri != peakRow) continue;
                         float ry = bottom - (ri + 1) * segH - ri * segGap;
                         var segRect = new SKRect(cx, ry, cx + colW, ry + segH);
-                        if (!lit)
-                        {
-                            offPath.AddRect(segRect);
-                        }
-                        else if (ri >= redRow)
-                        {
+                        if (ri >= redRow)
                             redPath.AddRect(segRect);
-                        }
                         else if (ri >= amberRow)
-                        {
                             amberPath.AddRect(segRect);
-                        }
                         else
-                        {
                             cyanPath.AddRect(segRect);
-                        }
                     }
-                }
-
-                if (!offPath.IsEmpty)
-                {
-                    fill.Color = new SKColor(65, 92, 88, 50);
-                    canvas.DrawPath(offPath, fill);
                 }
 
                 static void DrawBand(SKCanvas c, SKPath p, SKPaint f, SKColor col)
                 {
                     if (p.IsEmpty) return;
-                    f.MaskFilter = LedBlur;
-                    f.Color = col.WithAlpha(120);
+                    f.MaskFilter = VfdSpecBlur;
+                    f.Color = col.WithAlpha(185);
                     c.DrawPath(p, f);
                     f.MaskFilter = null;
                     f.Color = col;
                     c.DrawPath(p, f);
                 }
 
+                fill.IsAntialias = false;
                 DrawBand(canvas, cyanPath, fill, new SKColor(70, 250, 224, 255));
                 DrawBand(canvas, amberPath, fill, new SKColor(255, 170, 59, 255));
                 DrawBand(canvas, redPath, fill, new SKColor(255, 77, 97, 255));
-
-                for (float gx = left; gx < right; gx += 6f)
-                    meshPath.AddRect(new SKRect(gx, top, gx + 1f, bottom));
-                if (!meshPath.IsEmpty)
-                {
-                    fill.Color = new SKColor(18, 36, 46, 36);
-                    canvas.DrawPath(meshPath, fill);
-                }
+                fill.IsAntialias = true;
+                fill.IsAntialias = true;
             }
             else
             {
@@ -1119,6 +1130,51 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     canvas.DrawRoundRect(sr, 1.2f, 1.2f, fill);
                 }
             }
+        }
+    }
+
+    private static SKImage? GetSpecGridImage(
+        int cols, int rows, int w, int h,
+        float colW, float colGap, float segH, float segGap)
+    {
+        if (w <= 4 || h <= 4) return null;
+        var key = (cols, rows, w, h);
+        lock (SpecGridCacheLock)
+        {
+            if (SpecGridCache.TryGetValue(key, out var cached))
+                return cached;
+            if (SpecGridCache.Count >= 16)
+            {
+                foreach (var img in SpecGridCache.Values) img.Dispose();
+                SpecGridCache.Clear();
+            }
+
+            using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface is null) return null;
+            var c = surface.Canvas;
+            c.Clear(SKColors.Transparent);
+
+            using var offPaint = new SKPaint { IsAntialias = false, Style = SKPaintStyle.Fill, Color = new SKColor(65, 92, 88, 50) };
+            using var offPath = new SKPath();
+            for (int ci = 0; ci < cols; ci++)
+            {
+                float cx = ci * (colW + colGap);
+                for (int ri = 0; ri < rows; ri++)
+                {
+                    float ry = h - (ri + 1) * segH - ri * segGap;
+                    offPath.AddRect(new SKRect(cx, ry, cx + colW, ry + segH));
+                }
+            }
+            if (!offPath.IsEmpty)
+                c.DrawPath(offPath, offPaint);
+
+            using var meshPaint = new SKPaint { IsAntialias = false, Style = SKPaintStyle.Fill, Color = new SKColor(18, 36, 46, 36) };
+            for (float gx = 0; gx < w; gx += 6f)
+                c.DrawRect(new SKRect(gx, 0, gx + 1f, h), meshPaint);
+
+            var snapshot = surface.Snapshot();
+            SpecGridCache[key] = snapshot;
+            return snapshot;
         }
     }
 }

@@ -24,6 +24,14 @@
     <Style Selector="Ellipse.stageLed.clip">
       <Setter Property="Fill" Value="#FF5252" />
     </Style>
+    <Style Selector="Border.stageHud">
+      <Setter Property="Background" Value="#0B0F17" />
+      <Setter Property="BorderBrush" Value="#1A2231" />
+    </Style>
+    <Style Selector="Border.stageHud.vfd">
+      <Setter Property="Background" Value="#04090C" />
+      <Setter Property="BorderBrush" Value="#1C3442" />
+    </Style>
   </UserControl.Styles>
 
   <ThemeVariantScope RequestedThemeVariant="Dark">
@@ -64,21 +72,21 @@
                     Content="{Binding Session.ViceStereoLabel}"
                     ToolTip.Tip="{l:T ViceStereoTip}" />
             <ToggleButton Classes="chip" Name="HudToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="True" Content="{l:T MonitorStageHud}"
+                          IsChecked="{Binding StageHud}" Content="{l:T MonitorStageHud}"
                           ToolTip.Tip="{l:T MonitorStageHudTip}" />
             <ToggleButton Classes="chip" Name="GlowToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="True" Content="{l:T MonitorStageGlow}"
+                          IsChecked="{Binding StageGlow}" Content="{l:T MonitorStageGlow}"
                           ToolTip.Tip="{l:T MonitorStageGlowTip}" />
             <ToggleButton Classes="chip" Name="VfdToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="False" Content="{l:T MonitorStageVfd}"
+                          IsChecked="{Binding StageVfdMode}" Content="{l:T MonitorStageVfd}"
                           ToolTip.Tip="{l:T MonitorStageVfdTip}" />
             <ToggleButton Classes="chip" Name="ChipBusToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="True" Content="{l:T MonitorChipBus}"
+                          IsChecked="{Binding StageChipBus}" Content="{l:T MonitorChipBus}"
                           ToolTip.Tip="{l:T MonitorChipBusTip}" />
             <ToggleButton Classes="chip" Name="RollToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="True" Content="{l:T MonitorRoll}" />
+                          IsChecked="{Binding StageRoll}" Content="{l:T MonitorRoll}" />
             <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="True" Content="{l:T MonitorSpectrum}" />
+                          IsChecked="{Binding StageSpectrum}" Content="{l:T MonitorSpectrum}" />
             <Button Classes="ghost dense" MinHeight="22" Padding="9,0" FontSize="10.5"
                     Foreground="#DCE5F3" Background="#161D2B" BorderBrush="#2A364F" BorderThickness="1"
                     Content="{l:T MonitorStageExit}"
@@ -88,71 +96,83 @@
         </FlexPanel>
       </Border>
 
-      <!-- Global Hardware Telemetry Strip (DAW / Analyzer Style) -->
-      <Border Grid.Row="1" Background="#0B0F17" BorderBrush="#1A2231" BorderThickness="0,0,0,1" Padding="14,5"
-              IsVisible="{Binding #HudToggle.IsChecked}">
-        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="14" RowSpacing="4">
-          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">
-            <!-- Beat Sync LED + Position -->
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <Ellipse Name="BeatLed" Classes="stageLed" VerticalAlignment="Center" />
-              <TextBlock Text="SYNC" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Name="PosReadout" Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3"
-                         Text="T001 · $000" VerticalAlignment="Center" />
-            </StackPanel>
+      <!-- Global Hardware Telemetry Strip (DAW / VFD Style) -->
+      <Panel Grid.Row="1" IsVisible="{Binding #HudToggle.IsChecked}">
+        <Border Classes="stageHud" BorderThickness="0,0,0,1" Padding="14,5"
+                IsVisible="{Binding !StageVfdMode}">
+          <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="14" RowSpacing="4">
+            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">
+              <!-- Beat Sync LED + Position -->
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Ellipse Name="BeatLed" Classes="stageLed" VerticalAlignment="Center" />
+                <TextBlock Text="SYNC" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Name="PosReadout" Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3"
+                           Text="T001 · $000" VerticalAlignment="Center" />
+              </StackPanel>
 
-            <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="#232D42" />
 
-            <!-- Clock & Engine Rate -->
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Name="ClockReadout" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
-                         Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" />
-            </StackPanel>
+              <!-- Clock & Engine Rate -->
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Name="ClockReadout" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+                           Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" />
+              </StackPanel>
 
-            <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="#232D42" />
 
-            <!-- Polyphony Activity LED -->
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <Ellipse Name="PolyLed" Classes="stageLed" VerticalAlignment="Center" />
-              <TextBlock Text="POLY" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Name="PolyReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
-                         Text="0 / 3" VerticalAlignment="Center" />
-            </StackPanel>
+              <!-- Polyphony Activity LED -->
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Ellipse Name="PolyLed" Classes="stageLed" VerticalAlignment="Center" />
+                <TextBlock Text="POLY" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Name="PolyReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                           Text="0 / 3" VerticalAlignment="Center" />
+              </StackPanel>
 
-            <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="#232D42" />
 
-            <!-- Master Peak dB + Clip LED -->
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <Ellipse Name="ClipLed" Classes="stageLed" VerticalAlignment="Center" />
-              <TextBlock Text="PEAK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="#FFB257"
-                         Text="-∞ dB" VerticalAlignment="Center" />
-            </StackPanel>
+              <!-- Master Peak dB + Clip LED -->
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Ellipse Name="ClipLed" Classes="stageLed" VerticalAlignment="Center" />
+                <TextBlock Text="PEAK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="#FFB257"
+                           Text="-∞ dB" VerticalAlignment="Center" />
+              </StackPanel>
+
+              <Border Width="1" Height="12" Background="#232D42" />
+
+              <!-- Live Measured FPS -->
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Text="FPS" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Name="FpsReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                           Text="--" VerticalAlignment="Center" />
+              </StackPanel>
+            </FlexPanel>
+
+            <!-- Right: C64 Hardware Budget (RAM & Raster) -->
+            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4"
+                       IsVisible="{Binding Tracker.HasSnapshot}">
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{Binding Tracker.RamStatusBrush}"
+                           Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
+              </StackPanel>
+
+              <Border Width="1" Height="12" Background="#232D42" />
+
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                          ToolTip.Tip="{l:T TrackerRasterTip}">
+                <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{Binding Tracker.RasterStatusBrush}"
+                           Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </FlexPanel>
           </FlexPanel>
-
-          <!-- Right: C64 Hardware Budget (RAM & Raster) -->
-          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4"
-                     IsVisible="{Binding Tracker.HasSnapshot}">
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
-                         Foreground="{Binding Tracker.RamStatusBrush}"
-                         Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
-            </StackPanel>
-
-            <Border Width="1" Height="12" Background="#232D42" />
-
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
-                        ToolTip.Tip="{l:T TrackerRasterTip}">
-              <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-              <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
-                         Foreground="{Binding Tracker.RasterStatusBrush}"
-                         Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
-            </StackPanel>
-          </FlexPanel>
-        </FlexPanel>
-      </Border>
+        </Border>
+        <c:VfdTelemetryBarControl x:Name="VfdTelemetryBar" Height="28" IsVisible="{Binding StageVfdMode}" />
+      </Panel>
 
       <!-- Expandable Hardware VFD Display Strip (1..3 SID Tubes) -->
       <Grid Grid.Row="2" x:Name="VfdStripGrid" Background="#090B0F"
