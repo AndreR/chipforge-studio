@@ -16,11 +16,19 @@ using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
-public sealed record SidFontSpeedOption(
-    int Multispeed,
-    string Label,
-    bool IsSelected,
-    string Tooltip);
+public sealed partial class SidFontSpeedOption(
+    int multispeed,
+    string label,
+    bool isSelected,
+    string tooltip) : ObservableObject
+{
+    public int Multispeed { get; } = multispeed;
+    public string Label { get; } = label;
+    public bool IsSelected { get; } = isSelected;
+    public string Tooltip { get; } = tooltip;
+
+    [ObservableProperty] private bool _isPlaying;
+}
 
 public sealed record SidFontPackItem(
     string Path,
@@ -260,6 +268,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private readonly List<string> _loadedPaths = [];
     private readonly HashSet<string> _collapsedCategories = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _liveVisualCts;
+    private CancellationTokenSource? _speedCompareCts;
 
     public ObservableCollection<SidFontPackItem> LoadedPacks { get; } = [];
     public ObservableCollection<SidFontSpeedOption> AvailableSpeedVariants { get; } = [];
@@ -308,6 +317,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private readonly Stopwatch _showcaseClock = new();
     private DispatcherTimer? _showcaseTimer;
     private List<ShowcaseSpan> _showcaseSpans = [];
+    private readonly List<(float StartSec, float EndSec, int Multispeed)> _speedCompareSpans = [];
     private float _showcaseTotalSec;
 
     public bool IsShowcasePlaying => !string.IsNullOrEmpty(ShowcaseStatusText);
@@ -665,7 +675,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         PlayAudition(ab);
     }
 
-    public void AuditionSpeedCompare()
+    public async void AuditionSpeedCompare()
     {
         if (SelectedEntry is not { } item) return;
         var variants = _stack.GetSpeedVariantsById(item.Id);
@@ -679,22 +689,61 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int pitch = ResolveAuditPitch();
         float gate = ResolveAuditGateSec();
         float auditVel = ResolveAuditVelocity();
+        float totalSec = MathF.Max(0.35f, gate + 0.65f);
+        int stereoMode = _session.ViceStereoModeIndex;
+        int centerChip = _session.NumSids >= 3 ? 2 : 0;
 
-        float[]? combined = null;
-        foreach (var (ms, entry, pack) in variants)
+        ClearShowcaseHighlight();
+        var cts = new CancellationTokenSource();
+        _speedCompareCts = cts;
+        var ct = cts.Token;
+
+        try
         {
-            var res = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
-            if (res is null) continue;
-            string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
-            var tier = ResolveEffectiveTierForCell(res.Value.Cell, primaryChip, SelectedTierKind);
-            if (tier is null) continue;
+            foreach (var (ms, entry, pack) in variants)
+            {
+                if (ct.IsCancellationRequested) break;
+                var res = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
+                if (res is null) continue;
+                string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
+                var tier = ResolveEffectiveTierForCell(res.Value.Cell, primaryChip, SelectedTierKind);
+                if (tier is null) continue;
 
-            var buf = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, auditVel, ms);
-            combined = combined is null ? buf : SidFontRenderer.ConcatStereoWithGap(combined, buf, gapSec: 0.22f);
+                foreach (var opt in AvailableSpeedVariants)
+                    opt.IsPlaying = opt.Multispeed == ms;
+
+                await Task.Run(() => SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
+                    [tier],
+                    [new SidSequenceNoteInput(0f, gate, pitch, auditVel, Channel: 0)],
+                    totalSec: totalSec,
+                    multispeed: ms,
+                    sampleRate: (int)SidFontAuditionService.SampleRate,
+                    aaDecimation: true,
+                    viceStereoMode: stereoMode,
+                    centerChipIndex: centerChip), ct);
+
+                if (ct.IsCancellationRequested) break;
+                await Task.Delay(TimeSpan.FromSeconds(totalSec + 0.14f), ct);
+            }
         }
-
-        if (combined is { Length: > 0 })
-            PlayAudition(combined);
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = Loc.Format("SidFontLoadError", ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_speedCompareCts, cts))
+            {
+                _speedCompareCts = null;
+                foreach (var opt in AvailableSpeedVariants)
+                    if (opt.IsPlaying)
+                        opt.IsPlaying = false;
+            }
+            cts.Dispose();
+        }
     }
 
     public void AuditionChordOrPattern()
@@ -1119,15 +1168,28 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     q.IsPlayingCell = hit;
             }
         }
+        foreach (var opt in AvailableSpeedVariants)
+        {
+            bool playing = _speedCompareSpans.Any(s => s.Multispeed == opt.Multispeed && sec >= s.StartSec && sec <= s.EndSec);
+            if (opt.IsPlaying != playing)
+                opt.IsPlaying = playing;
+        }
+
         ShowcaseStatusText = activeLabel;
     }
 
     private void ClearShowcaseHighlight()
     {
+        _speedCompareCts?.Cancel();
+        _speedCompareCts = null;
         _showcaseTimer?.Stop();
         _showcaseClock.Reset();
         _showcaseSpans.Clear();
+        _speedCompareSpans.Clear();
         ShowcaseStatusText = "";
+        foreach (var opt in AvailableSpeedVariants)
+            if (opt.IsPlaying)
+                opt.IsPlaying = false;
         foreach (var cell in SamplerMatrixCells)
             foreach (var q in cell.Quads)
                 if (q.IsPlayingCell)
