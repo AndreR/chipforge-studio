@@ -760,6 +760,12 @@ public static unsafe partial class NativeDsp
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_audio_get_chip_scope(
+        uint chipIdx,
+        float* outScope,
+        nuint scopeLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_set_vice_stereo(byte mode);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

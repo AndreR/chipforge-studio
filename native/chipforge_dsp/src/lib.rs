@@ -223,6 +223,27 @@ pub unsafe extern "C" fn chipforge_audio_get_voice_scope(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_get_chip_scope(
+    chip_idx: u32,
+    out_scope: *mut f32,
+    scope_len: usize,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(dst) = slice_from_raw_mut_checked(out_scope, scope_len) else {
+                return 0;
+            };
+            if audio_player::get_chip_scope(chip_idx as usize, dst) {
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+#[no_mangle]
 pub extern "C" fn chipforge_audio_set_vice_stereo(mode: u8) {
     ffi_guard(
         (),

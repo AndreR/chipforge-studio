@@ -1027,6 +1027,81 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
     true
 }
 
+/// Extracts a zero-crossing-aligned post-filter mono scope window for a SID chip (voices chip*3..chip*3+3).
+pub fn get_chip_scope(chip_idx: usize, out_scope: &mut [f32]) -> bool {
+    out_scope.fill(0.0);
+    if out_scope.is_empty() || chip_idx >= MAX_SCOPE_VOICES / 3 {
+        return false;
+    }
+
+    let (voice_mono, total) = match PLAYER.buffer.lock() {
+        Ok(g) => (Arc::clone(&g.voice_mono), g.total_frames),
+        Err(_) => return false,
+    };
+    let base_v = chip_idx * 3;
+    if total == 0 || base_v >= voice_mono.len() {
+        return false;
+    }
+    let mut active: [&[i16]; 3] = [&[], &[], &[]];
+    let mut active_cnt = 0usize;
+    let mut max_len = 0usize;
+    for k in 0..3 {
+        if base_v + k < voice_mono.len() && !voice_mono[base_v + k].is_empty() {
+            active[active_cnt] = &voice_mono[base_v + k];
+            max_len = max_len.max(active[active_cnt].len());
+            active_cnt += 1;
+        }
+    }
+    if active_cnt == 0 || max_len == 0 {
+        return true;
+    }
+
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(max_len);
+    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= total) {
+        return true;
+    }
+
+    const STRIDE: usize = 4;
+    const INV_I16: f32 = 1.0 / 32767.0;
+    let chip_gain = 1.0 / (active_cnt as f32).sqrt();
+    let sample_chip = |f: usize| -> f32 {
+        let mut sum = 0.0_f32;
+        for buf in active.iter().take(active_cnt) {
+            if f < buf.len() {
+                sum += buf[f] as f32 * INV_I16;
+            }
+        }
+        sum * chip_gain
+    };
+
+    let half_win = (out_scope.len() * STRIDE) / 2;
+    let search_half = half_win.min(512);
+    let mut center = pos;
+    let max_idx = max_len.saturating_sub(2);
+    for d in 0..=search_half {
+        if pos >= d {
+            let f = pos - d;
+            if f < max_idx && sample_chip(f) <= 0.0 && sample_chip(f + 1) > 0.0 {
+                center = f;
+                break;
+            }
+        }
+        let f2 = pos + d;
+        if d > 0 && f2 < max_idx && sample_chip(f2) <= 0.0 && sample_chip(f2 + 1) > 0.0 {
+            center = f2;
+            break;
+        }
+    }
+    let start = center.saturating_sub(half_win);
+    for (i, dst) in out_scope.iter_mut().enumerate() {
+        let f = start + i * STRIDE;
+        if f < max_len {
+            *dst = sample_chip(f).clamp(-1.0, 1.0);
+        }
+    }
+    true
+}
+
 fn fill_scope_and_fft_from_mono(mono: &[f32], sr: u32, out_scope: &mut [f32], out_bins: &mut [f32]) {
     out_scope.fill(0.0);
     out_bins.fill(0.0);
@@ -1095,7 +1170,8 @@ fn compute_log_spectrum_bins(input: &mut [f32], sr: u32, out_bins: &mut [f32]) {
     let f_min = 55.0_f32;
     let f_max = 10000.0_f32.min(nyq);
     let bin_hz = sr as f32 / fft_n as f32;
-    let norm_div = fft_n as f32 * 0.25;
+    // Compensate Hann window coherent gain (~0.5) so full-scale sine yields ~1.0 magnitude
+    let norm_div = fft_n as f32 * 0.125;
     let max_k = spectrum.len().saturating_sub(1);
 
     for (b, dst) in out_bins.iter_mut().enumerate() {
@@ -1127,7 +1203,8 @@ fn compute_log_spectrum_bins(input: &mut [f32], sr: u32, out_bins: &mut [f32]) {
             }
             peak
         };
-        *dst = ((1.0 + mag * 18.0).ln() / (1.0 + 18.0_f32).ln()).clamp(0.0, 1.0);
+        let db = 20.0 * (mag + 1e-6).log10();
+        *dst = ((db + 50.0) / 46.0).clamp(0.0, 1.0);
     }
 }
 
@@ -1154,7 +1231,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
             let idx = f * 2;
             let l = samples.get(idx).copied().unwrap_or(0.0);
             let r = samples.get(idx + 1).copied().unwrap_or(l);
-            0.5 * (l + r)
+            0.65 * (l + r)
         };
         let mut center = pos;
         let max_idx = total.saturating_sub(2);
@@ -1176,7 +1253,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
         for (i, dst) in out_scope.iter_mut().enumerate() {
             let f = start + i * STRIDE;
             if f < total {
-                *dst = sample_mono(f).clamp(-1.0, 1.0);
+                *dst = (sample_mono(f) * 1.65).clamp(-1.0, 1.0);
             }
         }
     }
@@ -1193,7 +1270,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
                 let l = samples.get(idx).copied().unwrap_or(0.0);
                 let r = samples.get(idx + 1).copied().unwrap_or(l);
                 let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
-                *dst = 0.5 * (l + r) * win;
+                *dst = 0.65 * (l + r) * win;
             }
         }
         compute_log_spectrum_bins(&mut input, sr, out_bins);

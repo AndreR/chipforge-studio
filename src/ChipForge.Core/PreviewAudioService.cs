@@ -876,6 +876,23 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static bool TryGetChipScope(int chipIdx, float[] outScope)
+    {
+        if (chipIdx < 0 || outScope.Length == 0)
+            return false;
+        try
+        {
+            fixed (float* pScope = outScope)
+            {
+                return NativeDsp.chipforge_audio_get_chip_scope((uint)chipIdx, pScope, (nuint)outScope.Length) != 0;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     public static bool Play() => NativeDsp.chipforge_audio_play() != 0;
     public static void Pause() => NativeDsp.chipforge_audio_pause();
     public static void Stop() => NativeDsp.chipforge_audio_stop();
