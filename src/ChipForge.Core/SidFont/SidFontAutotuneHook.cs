@@ -141,14 +141,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         List<InstrumentDef> instruments,
         SongTables tables,
         string[] chipModels,
-        bool filterAllowed)
+        bool filterAllowed,
+        int multispeed = 1)
     {
         var emitter = new TableEmitter();
         foreach (int slotId in ComboSlotIds)
         {
             if (slotId < 1 || slotId > instruments.Count)
                 continue;
-            SidFontResolvedCell? resolved = _stack.ResolveComboSlot(slotId);
+            SidFontResolvedCell? resolved = _stack.ResolveComboSlot(slotId, multispeed);
             if (resolved is null)
                 continue;
             SidFontTierSelection? sel = SidFontStack.SelectBestTier(
@@ -352,8 +353,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
                 SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
-                    ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art)
-                    : _stack.ResolveGmProgram(prog, reg, dur, vel, art);
+                    ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed)
+                    : _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
                     ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                     : null;
@@ -406,8 +407,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                     _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
                     SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
-                        ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art)
-                        : _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art);
+                        ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed)
+                        : _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art, request.Multispeed);
                     SidFontTierSelection? sel = resolved is not null
                         ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                         : null;
@@ -448,7 +449,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
                 string velBand = ClassifyVelocity(medVel, medDyn);
 
-                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger");
+                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
                     ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
                     : null;

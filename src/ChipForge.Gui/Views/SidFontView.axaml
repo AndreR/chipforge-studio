@@ -25,6 +25,22 @@
       <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
     </Style>
+    <Style Selector="Button.sfSpeedPill">
+      <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="7,3" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sfSpeedPill.selected">
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentLineBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
   </UserControl.Styles>
   <UserControl.Resources>
     <DataTemplate x:Key="TierCardTemplate" x:DataType="vm:SidFontTierCardItem">
@@ -614,13 +630,33 @@
                     </Border>
                   </FlexPanel>
 
-                  <StackPanel Orientation="Horizontal" Spacing="4">
-                    <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                    <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
-                  </StackPanel>
+                  <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding SidFont.HasMultipleSpeedVariants}">
+                      <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontSpeedAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
+                      <ItemsControl ItemsSource="{Binding SidFont.AvailableSpeedVariants}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="3" />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:SidFontSpeedOption">
+                            <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}"
+                                    Content="{Binding Label}" Tag="{Binding Multispeed}"
+                                    ToolTip.Tip="{Binding Tooltip}" Click="OnSelectSpeedVariantClick" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                      <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
+                      <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
+                      <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
+                      <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                      <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+                    </StackPanel>
+                  </FlexPanel>
                 </FlexPanel>
               </Border>
             </Grid>
@@ -845,13 +881,33 @@
                   </Border>
                 </FlexPanel>
 
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                  <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
-                </StackPanel>
+                <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+                  <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding SidFont.HasMultipleSpeedVariants}">
+                    <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontSpeedAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
+                    <ItemsControl ItemsSource="{Binding SidFont.AvailableSpeedVariants}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <StackPanel Orientation="Horizontal" Spacing="3" />
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SidFontSpeedOption">
+                          <Button Classes="sfSpeedPill" Classes.selected="{Binding IsSelected}"
+                                  Content="{Binding Label}" Tag="{Binding Multispeed}"
+                                  ToolTip.Tip="{Binding Tooltip}" Click="OnSelectSpeedVariantClick" />
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+
+                  <StackPanel Orientation="Horizontal" Spacing="4">
+                    <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+                  </StackPanel>
+                </FlexPanel>
               </FlexPanel>
             </Border>
           </Grid>

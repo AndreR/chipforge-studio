@@ -149,5 +149,11 @@ public partial class SidFontView : UserControl
             _vm.SidFont.QuickSwitchAndAudition(kind);
     }
 
+    private void OnSelectSpeedVariantClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: int ms })
+            _vm.SidFont.SelectSpeedVariant(ms);
+    }
+
     private void OnOptimizeInForgeClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestOptimizeInForge();
 }

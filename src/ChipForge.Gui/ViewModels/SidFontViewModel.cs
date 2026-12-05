@@ -16,6 +16,12 @@ using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
+public sealed record SidFontSpeedOption(
+    int Multispeed,
+    string Label,
+    bool IsSelected,
+    string Tooltip);
+
 public sealed record SidFontPackItem(
     string Path,
     string Name,
@@ -256,6 +262,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _liveVisualCts;
 
     public ObservableCollection<SidFontPackItem> LoadedPacks { get; } = [];
+    public ObservableCollection<SidFontSpeedOption> AvailableSpeedVariants { get; } = [];
     public ObservableCollection<SidFontCategoryGroup> CategoryGroups { get; } = [];
     public ObservableCollection<SidFontMatrixCell> SamplerMatrixCells { get; } = [];
     public ObservableCollection<SidFontMatrixCell> CrossEvalMatrixCells { get; } = [];
@@ -271,6 +278,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public string[] VelocityOptions { get; } = ["soft", "mid", "hard"];
     public string[] ArticulationOptions { get; } = ["retrigger", "legato"];
     private (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? _lastResolvedCell;
+    private int? _speedOverride;
+
+    public int EffectiveMultispeed => _speedOverride ?? Math.Max(1, _session.Multispeed);
+    public bool HasMultipleSpeedVariants => AvailableSpeedVariants.Count > 1;
 
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private bool _hasPacks;
@@ -400,6 +411,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanAuditionAb));
         OnPropertyChanged(nameof(Sf2RefTooltip));
         OnPropertyChanged(nameof(AbTooltip));
+        RefreshAvailableSpeedVariants();
         RefreshActiveCellAndTiers();
     }
 
@@ -1149,11 +1161,38 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void SelectSpeedVariant(int multispeed)
+    {
+        if (multispeed <= 0 || EffectiveMultispeed == multispeed)
+            return;
+        _speedOverride = multispeed;
+        RebuildCategoryBrowser();
+    }
+
+    private void RefreshAvailableSpeedVariants()
+    {
+        AvailableSpeedVariants.Clear();
+        if (SelectedEntry is { } entryItem)
+        {
+            int activeMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
+            foreach (var (ms, _, pack) in _stack.GetSpeedVariantsById(entryItem.Id))
+            {
+                AvailableSpeedVariants.Add(new SidFontSpeedOption(
+                    ms,
+                    $"{ms}×",
+                    ms == activeMs,
+                    $"{pack.Manifest.Name} ({pack.Manifest.PrimaryChip} · {ms}×)"));
+            }
+        }
+        OnPropertyChanged(nameof(HasMultipleSpeedVariants));
+    }
+
     private void RebuildCategoryBrowser()
     {
         string prevId = SelectedEntry?.Id ?? "";
         CategoryGroups.Clear();
-        var byCat = _stack.GetEntriesByCategory();
+        int targetMs = EffectiveMultispeed;
+        var byCat = _stack.GetEntriesByCategory(targetMs);
         string q = (SearchQuery ?? "").Trim();
 
         var orderedCats = new List<string>();
@@ -1176,7 +1215,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     !(e.Tags?.Any(t => t.Contains(q, StringComparison.OrdinalIgnoreCase)) ?? false))
                     continue;
 
-                var resolved = _stack.ResolveById(e.Id);
+                var resolved = _stack.ResolveById(e.Id, targetMs);
                 if (resolved is null) continue;
                 string badge = e.GmProgram is { } gp ? $"GM {gp:D3}"
                     : e.GmPercNote is { } pn ? $"DR {pn:D2}"
@@ -1884,22 +1923,33 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public void SyncDefaultPackForMultispeed(int multispeed)
     {
-        if (_loadedPaths.Count != 1) return;
-        string currentPath = _loadedPaths[0];
-        string fileName = Path.GetFileName(currentPath);
-        bool isDefault1x = string.Equals(fileName, "Default_GM_8580_1x.sidfont", StringComparison.OrdinalIgnoreCase);
-        bool isDefault2x = string.Equals(fileName, "Default_GM_8580_2x.sidfont", StringComparison.OrdinalIgnoreCase);
-        if (!isDefault1x && !isDefault2x) return;
+        _speedOverride = null;
+        if (_loadedPaths.Count == 1)
+        {
+            string currentPath = _loadedPaths[0];
+            string fileName = Path.GetFileName(currentPath);
+            bool isDefault1x = string.Equals(fileName, "Default_GM_8580_1x.sidfont", StringComparison.OrdinalIgnoreCase);
+            bool isDefault2x = string.Equals(fileName, "Default_GM_8580_2x.sidfont", StringComparison.OrdinalIgnoreCase);
+            if (isDefault1x || isDefault2x)
+            {
+                string targetName = multispeed >= 2 ? "Default_GM_8580_2x.sidfont" : "Default_GM_8580_1x.sidfont";
+                if (!string.Equals(fileName, targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    string? dir = Path.GetDirectoryName(currentPath);
+                    string candidate1 = string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, targetName);
+                    string candidate2 = Path.Combine(AppContext.BaseDirectory, "sidfonts", targetName);
+                    string? targetPath = File.Exists(candidate1) ? candidate1 : (File.Exists(candidate2) ? candidate2 : null);
+                    if (targetPath is not null)
+                    {
+                        LoadPackFile(targetPath, append: false);
+                        return;
+                    }
+                }
+            }
+        }
 
-        string targetName = multispeed >= 2 ? "Default_GM_8580_2x.sidfont" : "Default_GM_8580_1x.sidfont";
-        if (string.Equals(fileName, targetName, StringComparison.OrdinalIgnoreCase)) return;
-
-        string? dir = Path.GetDirectoryName(currentPath);
-        string candidate1 = string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, targetName);
-        string candidate2 = Path.Combine(AppContext.BaseDirectory, "sidfonts", targetName);
-        string? targetPath = File.Exists(candidate1) ? candidate1 : (File.Exists(candidate2) ? candidate2 : null);
-        if (targetPath is not null)
-            LoadPackFile(targetPath, append: false);
+        if (HasPacks)
+            RebuildCategoryBrowser();
     }
 
     public async Task AutoLoadKnownSidFontsAsync()
