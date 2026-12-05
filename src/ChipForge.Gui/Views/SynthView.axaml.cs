@@ -31,6 +31,15 @@ public partial class SynthView : UserControl
 
     private SynthViewModel? _visualsVm;
 
+    private void OnToggleGroupClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: InstrumentItem item })
+        {
+            Vm?.Synth.ToggleGroupCollapse(item);
+            e.Handled = true;
+        }
+    }
+
     private void HookSynthVisuals()
     {
         if (_visualsVm is not null)
