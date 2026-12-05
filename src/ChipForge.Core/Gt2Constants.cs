@@ -39,6 +39,7 @@ public static class Gt2Constants
     public const int MaxTableRows = 255;
     public const int MaxOrderBytes = 254;
     public const int MaxRelocatedRamForE800 = 6138; // $E800..$FFF9 before $FFFA-$FFFF vectors
+    public const int DefaultStandaloneC64RamBytes = 32768; // 32 KB standalone C64 SID tune budget ($1000..$8FFF)
 
     // SID control register ($D404) waveform/control bits
     public const byte WaveGate = 0x01;
