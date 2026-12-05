@@ -50,6 +50,12 @@ internal sealed class GuiToolSettings
     public bool? UseSidFont { get; set; }
     public List<string>? SidFontPaths { get; set; }
     public List<string>? CollapsedSidFontCategories { get; set; }
+    public bool? StageHud { get; set; }
+    public bool? StageGlow { get; set; }
+    public bool? StageVfdMode { get; set; }
+    public bool? StageChipBus { get; set; }
+    public bool? StageRoll { get; set; }
+    public bool? StageSpectrum { get; set; }
     public ForgeToolSettings? Forge { get; set; }
 }
 
@@ -61,6 +67,8 @@ internal sealed class ForgeToolSettings
     public int? Restarts { get; set; }
     public int? MaxRestarts { get; set; }
     public int? Workers { get; set; }
+    public string? SelectedWorkerChoice { get; set; }
+    public bool? DetectMelodicGhostHits { get; set; }
     public int? ChipIndex { get; set; }
     public int? MultispeedIndex { get; set; }
     public bool? CrossSid { get; set; }
@@ -201,7 +209,11 @@ internal static class SettingsStore
         if (f.EffortIndex is >= 0 and <= 3) vm.EffortIndex = f.EffortIndex.Value;
         if (f.Restarts is int rpr and >= 1 and <= 128) vm.Restarts = rpr;
         if (f.MaxRestarts is int mr and >= 0 and <= 256) vm.MaxRestarts = mr;
-        if (f.Workers is int w and >= 1 and <= 4) vm.Workers = w;
+        if (!string.IsNullOrWhiteSpace(f.SelectedWorkerChoice))
+            vm.SelectedWorkerChoice = f.SelectedWorkerChoice!;
+        if (f.Workers is int w and >= 1 and <= 24)
+            vm.Workers = w;
+        if (f.DetectMelodicGhostHits is bool dmgh) vm.DetectMelodicGhostHits = dmgh;
         if (f.ChipIndex is >= 0 and <= 1) vm.ChipIndex = f.ChipIndex.Value;
         if (f.MultispeedIndex is >= 0 and <= 3) vm.MultispeedIndex = f.MultispeedIndex.Value;
         if (f.CrossSid is bool cs) vm.CrossSid = cs;
@@ -233,6 +245,8 @@ internal static class SettingsStore
         Restarts = vm.Restarts,
         MaxRestarts = vm.MaxRestarts,
         Workers = vm.Workers,
+        SelectedWorkerChoice = vm.SelectedWorkerChoice,
+        DetectMelodicGhostHits = vm.DetectMelodicGhostHits,
         ChipIndex = vm.ChipIndex,
         MultispeedIndex = vm.MultispeedIndex,
         CrossSid = vm.CrossSid,
