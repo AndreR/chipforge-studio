@@ -258,6 +258,8 @@
                           Cursor="Hand" Tag="{Binding}" ToolTip.Tip="{Binding Tooltip}"
                           DragDrop.AllowDrop="True"
                           PointerPressed="OnPackCardPointerPressed"
+                          PointerMoved="OnPackCardPointerMoved"
+                          PointerReleased="OnPackCardPointerReleased"
                           DragDrop.DragOver="OnPackCardDragOver"
                           DragDrop.Drop="OnPackCardDrop">
                     <StackPanel Spacing="1">

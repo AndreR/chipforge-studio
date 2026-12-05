@@ -16,6 +16,9 @@ namespace ChipForge.Gui.Views;
 public partial class SidFontView : UserControl
 {
     private MainViewModel? _vm;
+    private SidFontPackItem? _dragCandidate;
+    private PointerPressedEventArgs? _dragPressArgs;
+    private Point _dragStartPoint;
     private SidFontPackItem? _draggedPack;
 
     public SidFontView()
@@ -65,17 +68,47 @@ public partial class SidFontView : UserControl
             _vm?.SidFont.RemovePack(item);
     }
 
-    private async void OnPackCardPointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnPackCardPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (sender is not Border { Tag: SidFontPackItem item } || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
         if (e.Source is Visual v && FindAncestorButton(v) is not null)
             return;
+        _dragCandidate = item;
+        _dragPressArgs = e;
+        _dragStartPoint = e.GetPosition(this);
+    }
+
+    private async void OnPackCardPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_dragCandidate is not { } item || _dragPressArgs is not { } pressArgs || _draggedPack is not null)
+            return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            _dragCandidate = null;
+            _dragPressArgs = null;
+            return;
+        }
+
+        Point pos = e.GetPosition(this);
+        double dx = pos.X - _dragStartPoint.X;
+        double dy = pos.Y - _dragStartPoint.Y;
+        if (dx * dx + dy * dy < 16.0)
+            return;
+
         _draggedPack = item;
+        _dragCandidate = null;
+        _dragPressArgs = null;
         var data = new DataTransfer();
         data.Add(DataTransferItem.CreateText(item.Path));
-        await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
+        await DragDrop.DoDragDropAsync(pressArgs, data, DragDropEffects.Move);
         _draggedPack = null;
+    }
+
+    private void OnPackCardPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        _dragCandidate = null;
+        _dragPressArgs = null;
     }
 
     private static Button? FindAncestorButton(Visual? v) => v?.FindAncestorOfType<Button>(includeSelf: true);
@@ -86,6 +119,7 @@ public partial class SidFontView : UserControl
             e.DragEffects = DragDropEffects.Move;
         else
             e.DragEffects = DragDropEffects.None;
+        e.Handled = true;
     }
 
     private void OnPackCardDrop(object? sender, DragEventArgs e)
@@ -93,6 +127,8 @@ public partial class SidFontView : UserControl
         if (_vm is not null && _draggedPack is not null && sender is Border { Tag: SidFontPackItem target } && !ReferenceEquals(_draggedPack, target))
             _vm.SidFont.MovePackTo(_draggedPack, target);
         _draggedPack = null;
+        _dragCandidate = null;
+        e.Handled = true;
     }
 
     private async Task PickAndLoadPackAsync(bool append)
