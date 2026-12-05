@@ -800,16 +800,6 @@ public static unsafe partial class NativeDsp
     public static extern void chipforge_audio_live_all_notes_off();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint chipforge_audio_load_sid_audition(
-        in NativeSidPreviewNote note,
-        uint sampleRate,
-        byte is6581,
-        int multispeed);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void chipforge_audio_release_audition();
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte chipforge_audio_play();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
