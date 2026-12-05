@@ -15,7 +15,9 @@ public sealed record InstrumentItem(
     InstrumentDef Def,
     InstrumentVariantRule? Rule = null,
     bool IsGroupChild = false,
-    bool IsGroupHeader = false)
+    bool IsGroupHeader = false,
+    int GroupVariantCount = 1,
+    bool IsCollapsed = false)
 {
     public int Id => Def.Id;
     public string IdText => IsGroupChild ? $"↳ #{Def.Id:D2}" : $"#{Def.Id:D2}";
@@ -24,6 +26,9 @@ public sealed record InstrumentItem(
     public string VariantBadge => Rule is { } r && (IsGroupChild || IsGroupHeader) ? r.FormatBadge() : "";
     public bool HasVariantBadge => !string.IsNullOrEmpty(VariantBadge);
     public double LeftIndent => IsGroupChild ? 14.0 : 0.0;
+    public Avalonia.Thickness LeftIndentMargin => new(LeftIndent, 0, 0, 0);
+    public bool ShowGroupExpander => IsGroupHeader && GroupVariantCount > 1;
+    public string GroupExpanderLabel => $"{(IsCollapsed ? "▸" : "▾")} {GroupVariantCount}×";
 }
 
 /// <summary>One row of the wavetable / arpeggio sequencer.</summary>
@@ -205,6 +210,18 @@ public sealed partial class SynthViewModel : ObservableObject
 
     // ───────────────────────────── Instrument list ─────────────────────────────
 
+    private readonly HashSet<int> _collapsedGroups = [];
+    private readonly HashSet<int> _knownGroups = [];
+
+    public void ToggleGroupCollapse(InstrumentItem? item)
+    {
+        if (item?.Rule is not { GroupId: > 0 } r) return;
+        int gid = r.GroupId;
+        if (!_collapsedGroups.Add(gid))
+            _collapsedGroups.Remove(gid);
+        RefreshInstruments();
+    }
+
     public void RefreshInstruments()
     {
         var insts = PreviewAudioService.LastSidInstruments;
@@ -223,12 +240,15 @@ public sealed partial class SynthViewModel : ObservableObject
             {
                 var members = insts.Where(x => rules.TryGetValue(x.Id, out var xr) && xr.GroupId == gid).ToList();
                 bool isMulti = members.Count > 1;
-                Instruments.Add(new InstrumentItem(i, r, IsGroupChild: isMulti && i.Id != gid, IsGroupHeader: isMulti && i.Id == gid));
+                if (isMulti && _knownGroups.Add(gid))
+                    _collapsedGroups.Add(gid);
+                bool collapsed = isMulti && _collapsedGroups.Contains(gid);
+                Instruments.Add(new InstrumentItem(i, r, IsGroupChild: isMulti && i.Id != gid, IsGroupHeader: isMulti && i.Id == gid, GroupVariantCount: members.Count, IsCollapsed: collapsed));
                 foreach (var m in members)
                 {
                     if (!emitted.Add(m.Id)) continue;
                     rules.TryGetValue(m.Id, out var mr);
-                    Instruments.Add(new InstrumentItem(m, mr, IsGroupChild: isMulti && m.Id != gid, IsGroupHeader: false));
+                    Instruments.Add(new InstrumentItem(m, mr, IsGroupChild: isMulti && m.Id != gid, IsGroupHeader: false, GroupVariantCount: members.Count, IsCollapsed: collapsed));
                 }
             }
             else
@@ -258,8 +278,16 @@ public sealed partial class SynthViewModel : ObservableObject
         string q = SearchText?.Trim() ?? "";
         foreach (var i in Instruments)
         {
-            if (q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || i.IdText.Contains(q, StringComparison.OrdinalIgnoreCase))
+            if (q.Length == 0)
+            {
+                if (i.IsGroupChild && i.Rule is { GroupId: > 0 } r && _collapsedGroups.Contains(r.GroupId))
+                    continue;
                 FilteredInstruments.Add(i);
+            }
+            else if (i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || i.IdText.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredInstruments.Add(i);
+            }
         }
         if (sel is not null && FilteredInstruments.Contains(sel))
             Selected = sel;

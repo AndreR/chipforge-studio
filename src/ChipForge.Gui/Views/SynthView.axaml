@@ -105,11 +105,17 @@
                    SelectedItem="{Binding Synth.Selected}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:InstrumentItem">
-                <StackPanel Spacing="2">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                    <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}" Text="{Binding IdText}" />
-                    <TextBlock Grid.Column="1" FontSize="11.5" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="2" Classes="mono muted" FontSize="10" Text="{Binding AdsrText}" />
+                <StackPanel Spacing="2" Margin="{Binding LeftIndentMargin}">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="5">
+                    <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}" Text="{Binding IdText}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" FontSize="11.5" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" Classes="ghost dense" Padding="4,1" MinHeight="18" FontSize="9.5"
+                            IsVisible="{Binding ShowGroupExpander}"
+                            Content="{Binding GroupExpanderLabel}"
+                            Click="OnToggleGroupClick"
+                            Tag="{Binding}"
+                            VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Classes="mono muted" FontSize="10" Text="{Binding AdsrText}" VerticalAlignment="Center" />
                   </Grid>
                   <Border IsVisible="{Binding HasVariantBadge}" Background="{DynamicResource BgPanelBrush}"
                           BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3"
