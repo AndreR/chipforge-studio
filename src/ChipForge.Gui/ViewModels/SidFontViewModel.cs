@@ -681,12 +681,12 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float auditVel = ResolveAuditVelocity();
 
         float[]? combined = null;
-        foreach (var (ms, entry, _) in variants)
+        foreach (var (ms, entry, pack) in variants)
         {
             var res = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
             if (res is null) continue;
-            var tier = res.Value.Cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SelectedTierKind, StringComparison.Ordinal))
-                       ?? res.Value.Cell.Tiers.FirstOrDefault();
+            string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
+            var tier = ResolveEffectiveTierForCell(res.Value.Cell, primaryChip, SelectedTierKind);
             if (tier is null) continue;
 
             var buf = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, auditVel, ms);
@@ -1201,6 +1201,29 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RebuildCategoryBrowser();
     }
 
+    private static SidFontTier? ResolveEffectiveTierForCell(SidFontCell cell, string primaryChip, string tierKind)
+    {
+        var exact = cell.Tiers
+            .Where(t => string.Equals(t.Kind, tierKind, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(t => t.Chips.Any(c => string.Equals(c, primaryChip, StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(t => t.Loss)
+            .FirstOrDefault();
+        if (exact is not null)
+            return exact;
+
+        foreach (var spec in AllTierSpecs)
+        {
+            if (!string.Equals(spec.Kind, tierKind, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string[] availChips = Enumerable.Repeat(primaryChip, spec.Chips).ToArray();
+            if (SidFontStack.SelectBestTier(cell, spec.Voices, availChips, spec.Filter, spec.MaxWt)?.Tier is { } best)
+                return best;
+            break;
+        }
+
+        return cell.Tiers.FirstOrDefault();
+    }
+
     private void RefreshAvailableSpeedVariants()
     {
         AvailableSpeedVariants.Clear();
@@ -1218,8 +1241,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string lossPart = "";
                 if (SidFontStack.ResolveCell(entry, reg, dur, vel, art) is { } res)
                 {
-                    var tier = res.Cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SelectedTierKind, StringComparison.Ordinal))
-                               ?? res.Cell.Tiers.FirstOrDefault();
+                    string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
+                    var tier = ResolveEffectiveTierForCell(res.Cell, primaryChip, SelectedTierKind);
                     if (tier is not null)
                         lossPart = $" · Loss {tier.Loss:F3}";
                 }
