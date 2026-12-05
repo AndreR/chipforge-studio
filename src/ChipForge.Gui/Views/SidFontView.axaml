@@ -221,7 +221,20 @@
                 <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,3"
                         ToolTip.Tip="{Binding Tooltip}">
                   <StackPanel Spacing="1">
-                    <TextBlock Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                      <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="3,0" VerticalAlignment="Center">
+                        <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource AccentBrush}" Text="{Binding OrderBadge}" />
+                      </Border>
+                      <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↑"
+                                IsEnabled="{Binding CanMoveUp}" Tag="{Binding}" Click="OnMovePackUpClick" />
+                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="↓"
+                                IsEnabled="{Binding CanMoveDown}" Tag="{Binding}" Click="OnMovePackDownClick" />
+                        <Button Classes="ghost dense" Padding="3,0" MinHeight="16" FontSize="9" Content="✕"
+                                Tag="{Binding}" Click="OnRemovePackClick" />
+                      </StackPanel>
+                    </Grid>
                     <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Summary}" />
                     <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{Binding MetaLine}"
                                IsVisible="{Binding MetaLine, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"

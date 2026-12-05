@@ -37,6 +37,11 @@ public static partial class ChannelAllocator
         AutotuneResult? autotuneCache)
     {
         AutotuneResult? autotuneRes = null;
+        if (autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
+        {
+            bool allowFilt = !string.Equals(filterRouting, "off", StringComparison.OrdinalIgnoreCase);
+            sfHook.ApplyComboOverrides(instruments, tables, chipModels, allowFilt);
+        }
         if (autotune && autotuneHook is not null)
         {
             var extraRmProgs = percEvents.Select(ev => ev.Prog).ToHashSet();
