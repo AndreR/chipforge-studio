@@ -1044,6 +1044,7 @@ public sealed class SidFontBuilderService : IDisposable
                 MaxDegreeOfParallelism = workers,
                 CancellationToken = ct,
             };
+            var crossEvalTargetsCache = new ConcurrentDictionary<int, Lazy<List<CrossEvalTarget>>>();
 
             // 1. Melodic optimization with per-(EntryId, Reg) dependency scheduling:
             //    Priority 0: (reg, "long", "mid") — canonical base voice
@@ -2319,6 +2320,36 @@ public sealed class SidFontBuilderService : IDisposable
                         int entryCellsCountSnap;
                         bool entryDone;
 
+                        if (pruned.Any(t => t.CrossEvalMatrix is null) || (legatoTier is not null && legatoTier.CrossEvalMatrix is null))
+                        {
+                            var ceTargets = crossEvalTargetsCache.GetOrAdd(
+                                item.Program,
+                                p => new Lazy<List<CrossEvalTarget>>(
+                                    () => BuildCrossEvalTargets(p, sf2Path, sampleRate, sharedProbeCache: null),
+                                    LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                            if (ceTargets.Count > 0)
+                            {
+                                string srcRetrigKey = item.CellKey;
+                                for (int ti = 0; ti < pruned.Count; ti++)
+                                {
+                                    if (pruned[ti].CrossEvalMatrix is null)
+                                    {
+                                        var row = ComputeTierCrossEvalMatrix(pruned[ti], srcRetrigKey, ceTargets, sampleRate, is6581, multispeed);
+                                        if (row.Count > 0)
+                                            pruned[ti] = pruned[ti] with { CrossEvalMatrix = row };
+                                    }
+                                }
+                                bestTier = pruned.OrderBy(t => t.Loss).First();
+                                if (legatoTier is not null && legatoTier.CrossEvalMatrix is null)
+                                {
+                                    string srcLegKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
+                                    var legRow = ComputeTierCrossEvalMatrix(legatoTier, srcLegKey, ceTargets, sampleRate, is6581, multispeed);
+                                    if (legRow.Count > 0)
+                                        legatoTier = legatoTier with { CrossEvalMatrix = legRow };
+                                }
+                            }
+                        }
+
                         lock (sync)
                         {
                             int? visualId = null;
@@ -2394,6 +2425,17 @@ public sealed class SidFontBuilderService : IDisposable
                                     };
                                 }
 
+                                Dictionary<string, Dictionary<string, float>>? initMatrix = null;
+                                if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                                {
+                                    initMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
+                                    {
+                                        [retriggerKey] = bestCe,
+                                    };
+                                    if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                                        initMatrix[legatoKey] = legCe;
+                                }
+
                                 entry = new SidFontEntry
                                 {
                                     Id = item.EntryId,
@@ -2403,6 +2445,7 @@ public sealed class SidFontBuilderService : IDisposable
                                     PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
                                     Cells = initialCells,
                                     Aliases = initAliases,
+                                    CrossEvalMatrix = initMatrix,
                                     UpdatedUtc = entryUpdatedUtc,
                                 };
                             }
@@ -2440,10 +2483,25 @@ public sealed class SidFontBuilderService : IDisposable
                                     };
                                 }
 
+                                Dictionary<string, Dictionary<string, float>>? updatedMatrix = entry.CrossEvalMatrix is not null
+                                    ? new Dictionary<string, Dictionary<string, float>>(entry.CrossEvalMatrix, StringComparer.OrdinalIgnoreCase)
+                                    : null;
+                                if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                                {
+                                    updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                                    updatedMatrix[retriggerKey] = bestCe;
+                                }
+                                if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                                {
+                                    updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                                    updatedMatrix[legatoKey] = legCe;
+                                }
+
                                 entry = entry with
                                 {
                                     Cells = updatedCells,
                                     Aliases = aliasMap.Count > 0 ? aliasMap : null,
+                                    CrossEvalMatrix = updatedMatrix,
                                     UpdatedUtc = entryUpdatedUtc,
                                 };
                             }
@@ -4862,22 +4920,19 @@ public sealed class SidFontBuilderService : IDisposable
         };
     }
 
-    private static SidFontEntry? ComputeCrossEvalMatrixCore(
-        SidFontEntry entry,
+    private sealed record CrossEvalTarget(
+        string RetrigKey,
+        string LegatoKey,
+        NativeNoteSample[] Samples,
+        float[][] Refs);
+
+    private static List<CrossEvalTarget> BuildCrossEvalTargets(
         int prog,
         string sf2Path,
         uint sampleRate,
-        bool is6581,
-        int multispeed,
-        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null,
-        bool forceRecompute = false)
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache)
     {
-        if (entry.Cells.Count == 0)
-            return null;
-
-        // Render SF2 references for all 27 (register x duration x velocity) combinations
-        // so every tier gets a complete 54-cell CrossEvalMatrix (retrigger + legato share the same SF2 reference).
-        var baseTargets = new List<(string RetrigKey, string LegatoKey, NativeNoteSample[] Samples, float[][] Refs)>(27);
+        var baseTargets = new List<CrossEvalTarget>(27);
         foreach (string reg in new[] { "low", "mid", "high" })
         {
             if (!RegisterSpecs.TryGetValue(reg, out var regSpec))
@@ -4915,7 +4970,7 @@ public sealed class SidFontBuilderService : IDisposable
                                 sharedProbeCache[pk] = refs[k];
                         }
                     }
-                    baseTargets.Add((
+                    baseTargets.Add(new CrossEvalTarget(
                         SidFontCellKey.Format(reg, dur, vel, "retrigger"),
                         SidFontCellKey.Format(reg, dur, vel, "legato"),
                         samples,
@@ -4923,7 +4978,50 @@ public sealed class SidFontBuilderService : IDisposable
                 }
             }
         }
+        return baseTargets;
+    }
 
+    private static Dictionary<string, float> ComputeTierCrossEvalMatrix(
+        SidFontTier tier,
+        string srcKey,
+        IReadOnlyList<CrossEvalTarget> baseTargets,
+        uint sampleRate,
+        bool is6581,
+        int multispeed)
+    {
+        var tierRow = new Dictionary<string, float>(54, StringComparer.OrdinalIgnoreCase);
+        int vMode = ResolveTierVoicesMode(tier.Kind);
+        foreach (var dst in baseTargets)
+        {
+            float crossLoss = EvalMelodicTierLossEx(
+                dst.Refs, dst.Samples, tier, sampleRate, is6581, multispeed, vMode,
+                enableAaDecimation: 1, enableOnsetAlign: 1);
+            if (float.IsFinite(crossLoss) && crossLoss >= 0f)
+            {
+                tierRow[dst.RetrigKey] = crossLoss;
+                tierRow[dst.LegatoKey] = crossLoss;
+            }
+        }
+        tierRow[srcKey] = tier.Loss;
+        return tierRow;
+    }
+
+    private static SidFontEntry? ComputeCrossEvalMatrixCore(
+        SidFontEntry entry,
+        int prog,
+        string sf2Path,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache = null,
+        bool forceRecompute = false)
+    {
+        if (entry.Cells.Count == 0)
+            return null;
+
+        // Render SF2 references for all 27 (register x duration x velocity) combinations
+        // so every tier gets a complete 54-cell CrossEvalMatrix (retrigger + legato share the same SF2 reference).
+        var baseTargets = BuildCrossEvalTargets(prog, sf2Path, sampleRate, sharedProbeCache);
         if (baseTargets.Count == 0)
             return null;
 
@@ -4960,21 +5058,7 @@ public sealed class SidFontBuilderService : IDisposable
                     continue;
                 }
 
-                var tierRow = new Dictionary<string, float>(54, StringComparer.OrdinalIgnoreCase);
-                int vMode = ResolveTierVoicesMode(tier.Kind);
-                foreach (var dst in baseTargets)
-                {
-                    float crossLoss = EvalMelodicTierLossEx(
-                        dst.Refs, dst.Samples, tier, sampleRate, is6581, multispeed, vMode,
-                        enableAaDecimation: 1, enableOnsetAlign: 1);
-                    if (float.IsFinite(crossLoss) && crossLoss >= 0f)
-                    {
-                        tierRow[dst.RetrigKey] = crossLoss;
-                        tierRow[dst.LegatoKey] = crossLoss;
-                    }
-                }
-                // Keep exact stored loss on self-cell
-                tierRow[srcKey] = tier.Loss;
+                var tierRow = ComputeTierCrossEvalMatrix(tier, srcKey, baseTargets, sampleRate, is6581, multispeed);
 
                 if (tierRow.Count > 0)
                 {
