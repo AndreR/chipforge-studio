@@ -146,16 +146,23 @@ public partial class SidFontView : UserControl
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance[effectiveAppend ? "SidFontStackBtn" : "SidFontOpenBtn"],
-            AllowMultiple = false,
+            AllowMultiple = true,
             FileTypeFilter =
             [
                 new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
                 FilePickerFileTypes.All,
             ],
         });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-            _vm.SidFont.LoadPackFile(path, effectiveAppend);
+        bool nextAppend = effectiveAppend;
+        foreach (var file in files)
+        {
+            var path = file.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                _vm.SidFont.LoadPackFile(path, nextAppend);
+                nextAppend = true;
+            }
+        }
     }
 
     private static async Task<bool?> ConfirmReplaceMultiPackAsync(Window owner, int count)
