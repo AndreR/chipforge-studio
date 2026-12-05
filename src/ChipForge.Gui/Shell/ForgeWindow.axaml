@@ -87,16 +87,22 @@
             <TextBlock Classes="section" Text="{l:T ForgeSectionModeScope}" />
 
             <Border Classes="segGroup" HorizontalAlignment="Stretch" IsEnabled="{Binding CanStart}">
-              <UniformGrid Rows="1" Columns="4">
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeBuild}" IsChecked="{Binding IsBuildMode}"
-                             ToolTip.Tip="{l:T ForgeModeBuildTip}" />
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeImprove}" IsChecked="{Binding IsImproveMode}"
-                             ToolTip.Tip="{l:T ForgeModeImproveTip}" />
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeMultiVoice}" IsChecked="{Binding IsMultiVoiceMode}"
-                             ToolTip.Tip="{l:T ForgeModeMultiVoiceTip}" />
-                <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeReevaluate}" IsChecked="{Binding IsReevaluateMode}"
-                             ToolTip.Tip="{l:T ForgeModeReevaluateTip}" />
-              </UniformGrid>
+              <StackPanel Spacing="2">
+                <UniformGrid Rows="1" Columns="3">
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeBuild}" IsChecked="{Binding IsBuildMode}"
+                               ToolTip.Tip="{l:T ForgeModeBuildTip}" />
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeImprove}" IsChecked="{Binding IsImproveMode}"
+                               ToolTip.Tip="{l:T ForgeModeImproveTip}" />
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeAutoTrainer}" IsChecked="{Binding IsAutoTrainerMode}"
+                               ToolTip.Tip="{l:T ForgeModeAutoTrainerTip}" />
+                </UniformGrid>
+                <UniformGrid Rows="1" Columns="2">
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeMultiVoice}" IsChecked="{Binding IsMultiVoiceMode}"
+                               ToolTip.Tip="{l:T ForgeModeMultiVoiceTip}" />
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeReevaluate}" IsChecked="{Binding IsReevaluateMode}"
+                               ToolTip.Tip="{l:T ForgeModeReevaluateTip}" />
+                </UniformGrid>
+              </StackPanel>
             </Border>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsImproveMode}">
@@ -108,6 +114,18 @@
                           ToolTip.Tip="{l:T ForgeMaxRestartsTip}">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeMaxRestartsLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding SelectedMaxRestartChoice}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+            </Grid>
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowDeviationFilter}">
+              <StackPanel Grid.Column="0" Spacing="2" ToolTip.Tip="{l:T ForgeDeviationTip}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeDeviationMinLbl}" />
+                <TextBox Classes="dense mono" Text="{Binding DeviationMinText}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="2" ToolTip.Tip="{l:T ForgeDeviationMetricTip}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeDeviationMetricLbl}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding DeviationMetricOptions}" SelectedIndex="{Binding DeviationMetricIndex}" IsEnabled="{Binding CanStart}"
+                          ToolTip.Tip="{l:T ForgeDeviationMetricTip}" />
               </StackPanel>
             </Grid>
 
@@ -289,6 +307,75 @@
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
                 </StackPanel>
               </DockPanel>
+              <StackPanel Spacing="6" IsVisible="{Binding ShowAutoTrainerStats}">
+                <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4">
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding AutoTrainerStatsText}" TextTrimming="CharacterEllipsis" />
+                </Border>
+                <Grid ColumnDefinitions="192,*,*" ColumnSpacing="8">
+                  <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
+                    <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="3">
+                      <DockPanel Grid.Row="0">
+                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="Ø-Loss-Verlauf" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9" Foreground="#10B981" Text="{Binding AutoTrainerMedianRangeText}" HorizontalAlignment="Right" />
+                      </DockPanel>
+                      <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" CornerRadius="3" Padding="4,3" MinHeight="38">
+                        <Viewbox Stretch="Fill">
+                          <Canvas Width="174" Height="32" ClipToBounds="True">
+                            <Polyline Points="{Binding AutoTrainerMedianPoints}" Stroke="#10B981" StrokeThickness="1.6" />
+                          </Canvas>
+                        </Viewbox>
+                      </Border>
+                      <DockPanel Grid.Row="2">
+                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="Trefferquote" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="9" Text="{Binding AutoTrainerHitRateText}" HorizontalAlignment="Right" />
+                      </DockPanel>
+                      <ProgressBar Grid.Row="3" Minimum="0" Maximum="100" Value="{Binding AutoTrainerHitRatePct}" MinWidth="0" HorizontalAlignment="Stretch" Height="4" Foreground="#10B981" />
+                    </Grid>
+                  </Border>
+
+                  <Border Grid.Column="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
+                    <StackPanel Spacing="2">
+                      <TextBlock Classes="muted" FontSize="9" Text="Beste Verbesserungen (Live-Ranking)" />
+                      <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding AutoTrainerTopGains}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
+                              <Button Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      Tag="{Binding}" Click="OnSummaryCellClick">
+                                <DockPanel>
+                                  <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#10B981" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Border>
+
+                  <Border Grid.Column="2" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
+                    <StackPanel Spacing="2">
+                      <TextBlock Classes="muted" FontSize="9" Text="Letzte Erfolge" />
+                      <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding AutoTrainerRecentGains}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
+                              <Button Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      Tag="{Binding}" Click="OnSummaryCellClick">
+                                <DockPanel>
+                                  <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#38BDF8" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Border>
+                </Grid>
+              </StackPanel>
               <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding ActiveWorkers}">
                   <ItemsControl.ItemTemplate>
@@ -301,8 +388,19 @@
                         <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding StageText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         <c:ForgeStageBarControl Grid.Column="3" StageIndex="{Binding StageIndex}" StageFill="{Binding StageFill}" IsActive="{Binding IsActive}" Height="7" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="4" Classes="mono muted" FontSize="9.5" Text="{Binding ElapsedText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="5" Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding LossText}"
-                                   ToolTip.Tip="{Binding LossTooltip}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <Border Grid.Column="5" CornerRadius="3" Padding="4,1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Background="{Binding LossFlashBackground}"
+                                BorderBrush="{Binding LossFlashBorderBrush}"
+                                BorderThickness="1">
+                          <Border.Transitions>
+                            <Transitions>
+                              <BrushTransition Property="Background" Duration="0:0:0.45" />
+                              <BrushTransition Property="BorderBrush" Duration="0:0:0.45" />
+                            </Transitions>
+                          </Border.Transitions>
+                          <TextBlock Classes="mono" FontSize="10" Foreground="{Binding LossForeground}" Text="{Binding LossText}"
+                                     ToolTip.Tip="{Binding LossTooltip}" />
+                        </Border>
                       </Grid>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>

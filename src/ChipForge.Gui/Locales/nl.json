@@ -906,5 +906,16 @@
   "SidFontReplaceAllBtn": "Alles vervangen",
   "SidFontStackInsteadBtn": "Stapelen (+)",
   "SidFontCancelBtn": "Annuleren",
-  "AboutCredits": "Credits: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP"
+  "AboutCredits": "Credits: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP",
+  "ForgeModeAutoTrainer": "Trainer",
+  "ForgeModeAutoTrainerTip": "Auto-Trainer: continuously trains the worst weak spots & Δ-outliers until you stop.",
+  "ForgeDeviationMinLbl": "Only Δ > (0 = off)",
+  "ForgeDeviationMetricLbl": "Δ Basis",
+  "ForgeDeviationTip": "Deviation threshold in loss points (e.g. 0.30; 0 = filter off).\nTargets cells that strongly diverge from the rest of their instrument or alias anchor.",
+  "ForgeAutoTrainerSuffix": " (Auto-Trainer)",
+  "ForgeAutoTrainerProgress": "Auto-Trainer: {0} runs · {1} improved ({2} in pool)",
+  "ForgeDeviationOptAll": "All (Alias + Outliers)",
+  "ForgeDeviationOptAlias": "Inherited only (Aliases)",
+  "ForgeDeviationOptOutlier": "Native outliers only",
+  "ForgeDeviationMetricTip": "Chooses which deviations are matched:\n• All (Alias + Outliers): both ill-fitting aliases and weak native cells.\n• Inherited only (Aliases): breaks derived cells (e.g. Sustain ← Long) into native patches.\n• Native outliers only: finds native cells much worse than their instrument median."
 }

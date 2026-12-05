@@ -906,5 +906,16 @@
   "SidFontReplaceAllBtn": "Alle ersetzen",
   "SidFontStackInsteadBtn": "Stapeln (+)",
   "SidFontCancelBtn": "Abbrechen",
-  "AboutCredits": "Credits: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP"
+  "AboutCredits": "Credits: reSIDfp (Dag Lem, Antti S. Lankila) · GoatTracker 2 (Lasse Öörni) · .NET 10 · Avalonia 12 · Rust DSP",
+  "ForgeModeAutoTrainer": "Trainer",
+  "ForgeModeAutoTrainerTip": "Auto-Trainer: arbeitet kontinuierlich die größten Schwachstellen & Δ-Ausreißer ab, bis du stoppst.",
+  "ForgeDeviationMinLbl": "Nur Δ > (0 = aus)",
+  "ForgeDeviationMetricLbl": "Δ-Bezug",
+  "ForgeDeviationTip": "Abweichungs-Schwelle in Loss-Punkten (z. B. 0,30; 0 = Filter aus).\nWählt nur Zellen, die stark vom Rest ihres Instruments oder ihrem Alias abweichen.",
+  "ForgeAutoTrainerSuffix": " (Auto-Trainer)",
+  "ForgeAutoTrainerProgress": "Auto-Trainer: {0} Läufe · {1} verbessert ({2} im Pool)",
+  "ForgeDeviationOptAll": "Alle (Alias + Ausreißer)",
+  "ForgeDeviationOptAlias": "Nur geerbte (Aliases)",
+  "ForgeDeviationOptOutlier": "Nur eigene Ausreißer",
+  "ForgeDeviationMetricTip": "Bestimmt, welche Abweichungen gezählt werden:\n• Alle (Alias + Ausreißer): sowohl unpassende Aliases als auch schwache Einzelzellen.\n• Nur geerbte (Aliases): bricht gezielt übernommene Zellen auf (z. B. Sustain ← Long).\n• Nur eigene Ausreißer: findet native Zellen, die deutlich schlechter als der Instrument-Median sind."
 }
