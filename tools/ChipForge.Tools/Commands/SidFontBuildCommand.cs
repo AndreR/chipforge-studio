@@ -212,6 +212,22 @@ public static class SidFontBuildCommand
             cov.MedianLoss1v.HasValue ? cov.MedianLoss1v.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a",
             cov.MedianLossBest.HasValue ? cov.MedianLossBest.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a"));
 
+        var bestTierDeltas = file.Bank.Entries
+            .SelectMany(e => e.Cells)
+            .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+            .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+            .ToList();
+        if (bestTierDeltas.Count > 0)
+        {
+            var sortedDb = bestTierDeltas.Select(t => t!.SpecDeltaDb!.Value).OrderBy(v => v).ToList();
+            var sortedCorr = bestTierDeltas.Select(t => t!.SpecCorr2D!.Value).OrderBy(v => v).ToList();
+            float medDb = sortedDb[sortedDb.Count / 2];
+            float medCorr = sortedCorr[sortedCorr.Count / 2];
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "  Median SpecΔ  : Δ={0:F2} dB, 2D-Corr={1:F1}% ({2} cells)",
+                medDb, medCorr * 100f, bestTierDeltas.Count));
+        }
+
         var catCounts = file.Bank.Entries
             .GroupBy(e => string.IsNullOrWhiteSpace(e.Category) ? SidFontCategories.User : e.Category)
             .OrderByDescending(g => g.Count())
@@ -228,6 +244,50 @@ public static class SidFontBuildCommand
         if (totalTiers > 0)
             Console.WriteLine($"  Tier Kinds    : {string.Join(", ", tierCounts)}");
 
+        return 0;
+    }
+
+    public static int RunRefreshVisuals(string[] args)
+    {
+        if (args.Length == 0)
+            throw new ArgumentException("Usage: sidfont-refresh-visuals <file.sidfont>");
+
+        string path = Path.GetFullPath(args[0]);
+        if (!File.Exists(path))
+            throw new FileNotFoundException($"SidFont archive not found: '{path}'", path);
+
+        SidFontFile file = SidFontArchive.Load(path);
+        int ms = Math.Max(1, file.Manifest.Multispeed);
+        var refreshedVisuals = file.Visuals.Select(v => v.Clone()).ToList();
+        int updated = 0;
+
+        foreach (var entry in file.Bank.Entries)
+        {
+            foreach (var cell in entry.Cells)
+            {
+                if (cell.VisualId is not int vi || vi < 0 || vi >= refreshedVisuals.Count)
+                    continue;
+                var best = cell.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                if (best is null || best.Layers.Count == 0)
+                    continue;
+
+                int pitch = entry.GmPercNote ?? 60;
+                float gateSec = entry.GmPercNote.HasValue ? 0.14f : 0.70f;
+                var (_, vis) = SidFontRenderer.RenderTierMonoAndVisual(
+                    best, pitch, gateSec, 0.85f, ms, SidFontRenderer.DefaultSampleRate, aaDecimation: true);
+                refreshedVisuals[vi] = vis;
+                updated++;
+            }
+        }
+
+        var updatedFile = new SidFontFile
+        {
+            Manifest = file.Manifest with { UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+            Bank = file.Bank,
+            Visuals = refreshedVisuals,
+        };
+        SidFontArchive.Save(path, updatedFile);
+        Console.WriteLine($"[sidfont-refresh-visuals] Refreshed {updated}/{refreshedVisuals.Count} visuals to SDFV v{SidFontVisuals.FormatVersion} ({SidFontVisualRecord.ErbTimeFrames}x{SidFontVisualRecord.ErbBands}) in {Path.GetFileName(path)}");
         return 0;
     }
 

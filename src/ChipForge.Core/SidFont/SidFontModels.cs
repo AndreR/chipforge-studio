@@ -504,6 +504,14 @@ public sealed record SidFontTier
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? LoudnessDb { get; init; }
 
+    [JsonPropertyName("spec_delta_db")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? SpecDeltaDb { get; init; }
+
+    [JsonPropertyName("spec_corr_2d")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? SpecCorr2D { get; init; }
+
     /// <summary>
     /// Optional per-tier cross-evaluation loss map (<c>targetRefCellKey -> loss</c>)
     /// measuring how well this specific tier approximates the SF2 reference of each cell in the entry.

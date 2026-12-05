@@ -3,18 +3,24 @@ using System.Buffers.Binary;
 namespace ChipForge.Core.SidFont;
 
 /// <summary>
-/// Fixed-size 12,352-byte SF2 reference visual record stored in <c>visuals.bin</c>:
-/// 64-point RMS envelope curve + 128x96 log-frequency spectrogram (-60..0 dB quantized to 0..255).
+/// Fixed-size 36,992-byte SF2 reference visual record stored in <c>visuals.bin</c> (<c>SDFV</c> v2):
+/// 128-point RMS envelope curve + 256x144 log-frequency spectrogram (-60..0 dB quantized to 0..255).
 /// </summary>
 public sealed class SidFontVisualRecord
 {
-    public const int RmsLength = 64;
+    public const int RmsLength = 128;
     public const int RmsCount = RmsLength;
-    public const int ErbTimeFrames = 128;
+    public const int ErbTimeFrames = 256;
     public const int ErbFrames = ErbTimeFrames;
-    public const int ErbBands = 96;
-    public const int ErbLength = ErbTimeFrames * ErbBands; // 12,288
-    public const int RecordSize = RmsLength + ErbLength;  // 12,352
+    public const int ErbBands = 144;
+    public const int ErbLength = ErbTimeFrames * ErbBands; // 36,864
+    public const int RecordSize = RmsLength + ErbLength;  // 36,992
+
+    public const int LegacyV1RmsLength = 64;
+    public const int LegacyV1ErbTimeFrames = 128;
+    public const int LegacyV1ErbBands = 96;
+    public const int LegacyV1ErbLength = LegacyV1ErbTimeFrames * LegacyV1ErbBands; // 12,288
+    public const int LegacyV1RecordSize = LegacyV1RmsLength + LegacyV1ErbLength;  // 12,352
 
     public byte[] RefRmsCurve { get; }
     public byte[] RefErbThumb { get; }
@@ -42,15 +48,18 @@ public sealed class SidFontVisualRecord
         new((byte[])RefRmsCurve.Clone(), (byte[])RefErbThumb.Clone());
 }
 
+public readonly record struct SidFontVisualMetrics(float SpecDeltaDb, float SpecCorr2D);
+
 /// <summary>
-/// Binary codec and audio feature extractor for <c>visuals.bin</c> (<c>SDFV</c> v1 format).
+/// Binary codec and audio feature extractor for <c>visuals.bin</c> (<c>SDFV</c> v2 format, with v1 backwards-compatible read).
 /// </summary>
 public static class SidFontVisuals
 {
     public static ReadOnlySpan<byte> Magic => "SDFV"u8;
-    public const ushort FormatVersion = 1;
+    public const ushort FormatVersion = 2;
+    public const ushort LegacyV1FormatVersion = 1;
     public const int HeaderSize = 12; // 4 magic + 2 version + 2 recordSize + 4 count
-    public const int FftSize = 2048;
+    public const int FftSize = 1024;
     public const double MinFreqHz = 30.0;
     public const double MaxFreqHz = 10800.0;
 
@@ -104,18 +113,18 @@ public static class SidFontVisuals
             throw new InvalidDataException("Invalid visuals.bin magic (expected 'SDFV').");
 
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(header[4..6]);
-        if (version != FormatVersion)
-            throw new InvalidDataException($"Unsupported visuals.bin version {version} (expected {FormatVersion}).");
-
         ushort recordSize = BinaryPrimitives.ReadUInt16LittleEndian(header[6..8]);
-        if (recordSize != SidFontVisualRecord.RecordSize)
-            throw new InvalidDataException($"Unsupported visuals.bin record size {recordSize} (expected {SidFontVisualRecord.RecordSize}).");
+        bool isV1 = version == LegacyV1FormatVersion && recordSize == SidFontVisualRecord.LegacyV1RecordSize;
+        bool isV2 = version == FormatVersion && recordSize == SidFontVisualRecord.RecordSize;
+        if (!isV1 && !isV2)
+            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}).");
 
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
+        int diskRecSize = isV1 ? SidFontVisualRecord.LegacyV1RecordSize : SidFontVisualRecord.RecordSize;
         if (stream.CanSeek)
         {
             long remaining = stream.Length - stream.Position;
-            long needed = (long)count * SidFontVisualRecord.RecordSize;
+            long needed = (long)count * diskRecSize;
             if (needed > remaining)
                 throw new InvalidDataException($"Truncated visuals.bin: header declares {count} records ({needed} bytes), only {remaining} bytes available.");
         }
@@ -123,11 +132,22 @@ public static class SidFontVisuals
         var records = new List<SidFontVisualRecord>((int)Math.Min(count, 4096));
         for (uint i = 0; i < count; i++)
         {
-            var rms = new byte[SidFontVisualRecord.RmsLength];
-            var erb = new byte[SidFontVisualRecord.ErbLength];
-            ReadExact(stream, rms, "visuals.bin RMS curve");
-            ReadExact(stream, erb, "visuals.bin spectrogram");
-            records.Add(new SidFontVisualRecord(rms, erb));
+            if (isV2)
+            {
+                var rms = new byte[SidFontVisualRecord.RmsLength];
+                var erb = new byte[SidFontVisualRecord.ErbLength];
+                ReadExact(stream, rms, "visuals.bin RMS curve");
+                ReadExact(stream, erb, "visuals.bin spectrogram");
+                records.Add(new SidFontVisualRecord(rms, erb));
+            }
+            else
+            {
+                var rmsV1 = new byte[SidFontVisualRecord.LegacyV1RmsLength];
+                var erbV1 = new byte[SidFontVisualRecord.LegacyV1ErbLength];
+                ReadExact(stream, rmsV1, "visuals.bin v1 RMS curve");
+                ReadExact(stream, erbV1, "visuals.bin v1 spectrogram");
+                records.Add(UpgradeV1Record(rmsV1, erbV1));
+            }
         }
         return records;
     }
@@ -140,15 +160,15 @@ public static class SidFontVisuals
             throw new InvalidDataException("Invalid visuals.bin magic (expected 'SDFV').");
 
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(data[4..6]);
-        if (version != FormatVersion)
-            throw new InvalidDataException($"Unsupported visuals.bin version {version} (expected {FormatVersion}).");
-
         ushort recordSize = BinaryPrimitives.ReadUInt16LittleEndian(data[6..8]);
-        if (recordSize != SidFontVisualRecord.RecordSize)
-            throw new InvalidDataException($"Unsupported visuals.bin record size {recordSize} (expected {SidFontVisualRecord.RecordSize}).");
+        bool isV1 = version == LegacyV1FormatVersion && recordSize == SidFontVisualRecord.LegacyV1RecordSize;
+        bool isV2 = version == FormatVersion && recordSize == SidFontVisualRecord.RecordSize;
+        if (!isV1 && !isV2)
+            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}).");
 
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(data[8..12]);
-        long needed = HeaderSize + (long)count * SidFontVisualRecord.RecordSize;
+        int diskRecSize = isV1 ? SidFontVisualRecord.LegacyV1RecordSize : SidFontVisualRecord.RecordSize;
+        long needed = HeaderSize + (long)count * diskRecSize;
         if (data.Length < needed)
             throw new InvalidDataException($"Truncated visuals.bin: expected {needed} bytes for {count} records, got {data.Length}.");
 
@@ -156,13 +176,119 @@ public static class SidFontVisuals
         int pos = HeaderSize;
         for (uint i = 0; i < count; i++)
         {
-            byte[] rms = data.Slice(pos, SidFontVisualRecord.RmsLength).ToArray();
-            pos += SidFontVisualRecord.RmsLength;
-            byte[] erb = data.Slice(pos, SidFontVisualRecord.ErbLength).ToArray();
-            pos += SidFontVisualRecord.ErbLength;
-            records.Add(new SidFontVisualRecord(rms, erb));
+            if (isV2)
+            {
+                byte[] rms = data.Slice(pos, SidFontVisualRecord.RmsLength).ToArray();
+                pos += SidFontVisualRecord.RmsLength;
+                byte[] erb = data.Slice(pos, SidFontVisualRecord.ErbLength).ToArray();
+                pos += SidFontVisualRecord.ErbLength;
+                records.Add(new SidFontVisualRecord(rms, erb));
+            }
+            else
+            {
+                var rmsV1 = data.Slice(pos, SidFontVisualRecord.LegacyV1RmsLength);
+                pos += SidFontVisualRecord.LegacyV1RmsLength;
+                var erbV1 = data.Slice(pos, SidFontVisualRecord.LegacyV1ErbLength);
+                pos += SidFontVisualRecord.LegacyV1ErbLength;
+                records.Add(UpgradeV1Record(rmsV1, erbV1));
+            }
         }
         return records;
+    }
+
+    private static SidFontVisualRecord UpgradeV1Record(ReadOnlySpan<byte> rmsV1, ReadOnlySpan<byte> erbV1)
+    {
+        var rms = new byte[SidFontVisualRecord.RmsLength];
+        for (int i = 0; i < SidFontVisualRecord.RmsLength; i++)
+        {
+            double srcPos = i * (SidFontVisualRecord.LegacyV1RmsLength - 1.0) / (SidFontVisualRecord.RmsLength - 1.0);
+            int i0 = (int)Math.Floor(srcPos);
+            int i1 = Math.Min(SidFontVisualRecord.LegacyV1RmsLength - 1, i0 + 1);
+            double frac = srcPos - i0;
+            rms[i] = (byte)Math.Clamp((int)Math.Round(rmsV1[i0] * (1.0 - frac) + rmsV1[i1] * frac), 0, 255);
+        }
+
+        var erb = new byte[SidFontVisualRecord.ErbLength];
+        const int srcT = SidFontVisualRecord.LegacyV1ErbTimeFrames;
+        const int srcB = SidFontVisualRecord.LegacyV1ErbBands;
+        const int dstT = SidFontVisualRecord.ErbTimeFrames;
+        const int dstB = SidFontVisualRecord.ErbBands;
+        for (int t = 0; t < dstT; t++)
+        {
+            double st = t * (srcT - 1.0) / (dstT - 1.0);
+            int t0 = (int)Math.Floor(st);
+            int t1 = Math.Min(srcT - 1, t0 + 1);
+            double ft = st - t0;
+            int rowOut = t * dstB;
+            for (int b = 0; b < dstB; b++)
+            {
+                double sb = b * (srcB - 1.0) / (dstB - 1.0);
+                int b0 = (int)Math.Floor(sb);
+                int b1 = Math.Min(srcB - 1, b0 + 1);
+                double fb = sb - b0;
+                double v00 = erbV1[t0 * srcB + b0];
+                double v10 = erbV1[t1 * srcB + b0];
+                double v01 = erbV1[t0 * srcB + b1];
+                double v11 = erbV1[t1 * srcB + b1];
+                double v0 = v00 * (1.0 - ft) + v10 * ft;
+                double v1 = v01 * (1.0 - ft) + v11 * ft;
+                erb[rowOut + b] = (byte)Math.Clamp((int)Math.Round(v0 * (1.0 - fb) + v1 * fb), 0, 255);
+            }
+        }
+        return new SidFontVisualRecord(rms, erb);
+    }
+
+    /// <summary>
+    /// Computes active Log-Spectral Distance (in dB) and 2D Pearson structural correlation
+    /// between an SF2 reference visual record and a rendered SID visual record.
+    /// </summary>
+    public static SidFontVisualMetrics ComputeSpectrogramMetrics(SidFontVisualRecord sf2, SidFontVisualRecord sid)
+    {
+        ArgumentNullException.ThrowIfNull(sf2);
+        ArgumentNullException.ThrowIfNull(sid);
+
+        int len = Math.Min(sf2.RefErbThumb.Length, sid.RefErbThumb.Length);
+        if (len == 0)
+            return new SidFontVisualMetrics(0f, 0f);
+
+        const double dbScale = 60.0 / 255.0;
+        double activeSqSum = 0.0;
+        int activeCount = 0;
+
+        double sumX = 0.0, sumY = 0.0;
+        for (int i = 0; i < len; i++)
+        {
+            byte a = sf2.RefErbThumb[i];
+            byte b = sid.RefErbThumb[i];
+            sumX += a;
+            sumY += b;
+            if (a > 25 || b > 25)
+            {
+                double diffDb = (b - a) * dbScale;
+                activeSqSum += diffDb * diffDb;
+                activeCount++;
+            }
+        }
+
+        float specDeltaDb = activeCount > 0
+            ? (float)Math.Clamp(Math.Sqrt(activeSqSum / activeCount), 0.0, 60.0)
+            : 0f;
+
+        double meanX = sumX / len;
+        double meanY = sumY / len;
+        double cov = 0.0, varX = 0.0, varY = 0.0;
+        for (int i = 0; i < len; i++)
+        {
+            double dx = sf2.RefErbThumb[i] - meanX;
+            double dy = sid.RefErbThumb[i] - meanY;
+            cov += dx * dy;
+            varX += dx * dx;
+            varY += dy * dy;
+        }
+        double denom = Math.Sqrt(varX * varY);
+        float corr2D = denom > 1e-9 ? (float)Math.Clamp(cov / denom, -1.0, 1.0) : 0f;
+
+        return new SidFontVisualMetrics(specDeltaDb, corr2D);
     }
 
     /// <summary>
