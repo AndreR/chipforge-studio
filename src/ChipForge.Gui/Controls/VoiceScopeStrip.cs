@@ -599,11 +599,25 @@ public partial class VoiceScopeStrip : WidgetBase
         _pitchHi = hi + 2;
     }
 
+    private long _fpsWindowStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    private int _fpsFrameCount;
+    public double MeasuredFps { get; private set; }
+
     /// <inheritdoc />
     public override void Render(DrawingContext context)
     {
         double w = Bounds.Width, h = Bounds.Height;
         if (w < 60 || h < 40) return;
+
+        _fpsFrameCount++;
+        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_fpsWindowStart).TotalSeconds;
+        if (elapsed >= 0.5)
+        {
+            MeasuredFps = _fpsFrameCount / elapsed;
+            _fpsFrameCount = 0;
+            _fpsWindowStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
         if (StageMode)
         {
             RenderStage(context, w, h);
@@ -1187,9 +1201,14 @@ public partial class VoiceScopeStrip : WidgetBase
             string[] freqLabels = ["120Hz", "500Hz", "2kHz", "8kHz"];
             double plotW = specRect.Width - 8;
             double fy = specRect.Bottom - 13.5;
+            int vfdCols = plotW >= 240 ? 32 : 16;
+            double vfdColGap = vfdCols >= 32 ? 1.8 : 2.5;
+            double vfdColW = Math.Max(3.0, (plotW - vfdColGap * (vfdCols - 1)) / vfdCols);
             for (int fi = 0; fi < freqLabels.Length; fi++)
             {
-                double fx = specRect.X + 4 + plotW * ((fi + 1) / 5.0);
+                double fx = vfdMode
+                    ? specRect.X + 4 + (int)Math.Round(vfdCols * (fi + 1) / 5.0) * (vfdColW + vfdColGap) - vfdColGap * 0.5
+                    : specRect.X + 4 + plotW * ((fi + 1) / 5.0);
                 var fft = GetText(freqLabels[fi], label, 9.0, mono: true);
                 context.DrawText(fft, new Point(fx - fft.Width * 0.5, fy));
             }
@@ -1207,17 +1226,22 @@ public partial class VoiceScopeStrip : WidgetBase
         bool noi = active && ((wm & 0x80) != 0 || w.Contains("NOI", StringComparison.OrdinalIgnoreCase) || w.Contains("NSE", StringComparison.OrdinalIgnoreCase));
         bool syn = active && ((st.ModFlags & 0x02) != 0 || (wm & 0x02) != 0 || w.Contains("SYN", StringComparison.OrdinalIgnoreCase));
         bool rng = active && ((st.ModFlags & 0x04) != 0 || (wm & 0x04) != 0 || w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase));
-        return
-        [
-            new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber),
-            new("TRI", tri, VfdDisplayControl.VfdCyan),
-            new("SAW", saw, VfdDisplayControl.VfdCyan),
-            new("PLS", pls, VfdDisplayControl.VfdCyan),
-            new("NOI", noi, VfdDisplayControl.VfdAmber),
-            new("SYN", syn, VfdDisplayControl.VfdAmber),
-            new("RNG", rng, VfdDisplayControl.VfdAmber),
-            new("MUTE", st.Muted, VfdDisplayControl.VfdRed),
-        ];
+        var list = new List<VfdAnnunciator>(9);
+        if (active && st.InstId > 0)
+        {
+            var vr = PreviewAudioService.GetVariantRule(st.InstId);
+            if (vr is { GroupId: > 0 } && vr.GroupId != st.InstId)
+                list.Add(new($"GRP{vr.GroupId:D2}", true, VfdDisplayControl.VfdCyan));
+        }
+        list.Add(new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber));
+        list.Add(new("TRI", tri, VfdDisplayControl.VfdCyan));
+        list.Add(new("SAW", saw, VfdDisplayControl.VfdCyan));
+        list.Add(new("PLS", pls, VfdDisplayControl.VfdCyan));
+        list.Add(new("NOI", noi, VfdDisplayControl.VfdAmber));
+        list.Add(new("SYN", syn, VfdDisplayControl.VfdAmber));
+        list.Add(new("RNG", rng, VfdDisplayControl.VfdAmber));
+        list.Add(new("MUTE", st.Muted, VfdDisplayControl.VfdRed));
+        return list;
     }
 
     private RollNote[] BuildRoll(Rect r, out double playX)

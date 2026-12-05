@@ -140,9 +140,9 @@ public partial class ScopeStageView : UserControl
 
             vfd.Bargraphs =
             [
-                new("CUTOFF", "$00   $40   $80   $C0   $FF", 16, cutSegs, -1, cutCol, cutCol, cutCol, 16, 16, 1.0),
-                new("RES 0-F", "0..7..F", 8, resSegs, -1, VfdDisplayControl.VfdAmber, VfdDisplayControl.VfdAmber, VfdDisplayControl.VfdRed, 4, 6, 0.50),
-                new("CHIP BUS OUT (POST-FLT)", "-36  -24  -18  -12   -6  -3  0dB", 20, busLit, busPeak,
+                new("CUTOFF", "$00|$40|$80|$C0|$FF", 16, cutSegs, -1, cutCol, cutCol, cutCol, 16, 16, 1.0),
+                new("RES 0-F", "0|7|F", 8, resSegs, -1, VfdDisplayControl.VfdAmber, VfdDisplayControl.VfdAmber, VfdDisplayControl.VfdRed, 4, 6, 0.50),
+                new("CHIP BUS OUT (POST-FLT)", "-36|-24|-18|-12|-6|-3|0dB", 20, busLit, busPeak,
                     VfdDisplayControl.VfdCyan, VfdDisplayControl.VfdAmber, VfdDisplayControl.VfdRed, 12, 16, 1.25),
             ];
 
@@ -184,43 +184,89 @@ public partial class ScopeStageView : UserControl
             : Math.Clamp(p.MonitorVoiceCount, 1, 9);
         int active = StageScope.ActiveVoiceCount;
 
-        PolyReadout.Text = $"{active} / {totalVoices}";
-        PolyLed.Classes.Set("active", active > 0);
-
         float peak = StageScope.MasterPeakLevel;
-        if (peak <= 0.0005f)
-        {
-            PeakReadout.Text = "-∞ dB";
-            ClipLed.Classes.Set("clip", false);
-        }
-        else
-        {
-            double db = 20.0 * Math.Log10(peak);
-            PeakReadout.Text = $"{db:+0.0;-0.0;0.0} dB";
-            ClipLed.Classes.Set("clip", db >= -0.35);
-        }
+        bool hasPeak = peak > 0.0005f;
+        double db = hasPeak ? 20.0 * Math.Log10(peak) : -96.0;
+        bool isClip = hasPeak && db >= -0.35;
 
         string tv = s.VideoStandardIndex == 1 ? "NTSC" : "PAL";
-        ClockReadout.Text = $"{tv} · {s.MultispeedLabel}";
-
+        string posText;
+        bool isBarDownbeat = false;
+        bool isBeat = false;
         if (snap is not null && snap.TotalRows > 0)
         {
             int row = snap.RowForTime(p.PositionSec);
             int barRows = Math.Max(1, snap.BarRows);
             int beatRows = Math.Max(1, snap.BeatRows);
             int bar = row / barRows + 1;
-            PosReadout.Text = $"T{bar:D3} · ${row:X3}";
+            posText = $"T{bar:D3} · ${row:X3}";
 
-            bool isBarDownbeat = p.IsPlaying && (row % barRows) == 0;
-            bool isBeat = p.IsPlaying && (row % beatRows) == 0;
-            BeatLed.Classes.Set("bar", isBarDownbeat);
-            BeatLed.Classes.Set("beat", isBeat && !isBarDownbeat);
+            isBarDownbeat = p.IsPlaying && (row % barRows) == 0;
+            isBeat = p.IsPlaying && (row % beatRows) == 0;
         }
         else
         {
-            PosReadout.Text = $"{TimeSpan.FromSeconds(Math.Max(0, p.PositionSec)):mm\\:ss\\.f}";
-            BeatLed.Classes.Set("bar", false);
-            BeatLed.Classes.Set("beat", false);
+            posText = $"{TimeSpan.FromSeconds(Math.Max(0, p.PositionSec)):mm\\:ss\\.f}";
         }
+
+        if (_vm is not null && _vm.StageVfdMode)
+        {
+            if (!VfdTelemetryBar.IsVisible) return;
+            string vfdSync = snap is not null && snap.TotalRows > 0 ? posText.Replace(" · ", " ") : posText;
+            string vfdClock = $"{tv} {s.MultispeedLabel.Replace("·", " ").Replace("  ", " ").Trim()}".ToUpperInvariant();
+            string vfdPeak = hasPeak
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{db:+0.0;-0.0;0.0}DB")
+                : "-INF DB";
+            float peakNorm = hasPeak ? Math.Clamp((float)((db + 36.0) / 36.0), 0f, 1f) : 0f;
+
+            string ramText = "";
+            int ramStatus = 0;
+            string rasterText = "";
+            int rasterStatus = 0;
+            if (snap is not null)
+            {
+                int? maxRam = int.TryParse(s.MaxRamBytesText?.Trim(), out int parsedRam) && parsedRam > 0 ? parsedRam : null;
+                var m = snap.ComputeBudgetMetrics(maxRam);
+                ramText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{m.EstimatedTotalRamBytes / 1024.0:F1}/{m.TargetRamBytes / 1024.0:F1}K");
+                ramStatus = m.RamRatio > 1.0 ? 2 : (m.RamRatio >= 0.80 ? 1 : 0);
+
+                var r = snap.EstimateRasterTime(s.Multispeed, s.VideoStandardIndex == 1);
+                rasterText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{r.EstimatedLines}/{r.FrameLines} {r.CpuPct:F0}%");
+                rasterStatus = r.CpuPct > 70.0 ? 2 : (r.CpuPct >= 40.0 ? 1 : 0);
+            }
+
+            int fps = (int)Math.Round(StageScope.MeasuredFps);
+            VfdTelemetryBar.UpdateTelemetry(
+                vfdSync,
+                isBarDownbeat ? 2 : (isBeat ? 1 : 0),
+                vfdClock,
+                $"{active}/{totalVoices}",
+                active > 0,
+                vfdPeak,
+                peakNorm,
+                isClip,
+                fps,
+                snap is not null,
+                ramText,
+                ramStatus,
+                rasterText,
+                rasterStatus);
+            return;
+        }
+
+        int stdFps = (int)Math.Round(StageScope.MeasuredFps);
+        FpsReadout.Text = stdFps > 0 ? $"{stdFps}" : "--";
+        PolyReadout.Text = $"{active} / {totalVoices}";
+        PolyLed.Classes.Set("active", active > 0);
+
+        PeakReadout.Text = hasPeak ? $"{db:+0.0;-0.0;0.0} dB" : "-∞ dB";
+        ClipLed.Classes.Set("clip", isClip);
+
+        ClockReadout.Text = $"{tv} · {s.MultispeedLabel}";
+        PosReadout.Text = posText;
+        BeatLed.Classes.Set("bar", isBarDownbeat);
+        BeatLed.Classes.Set("beat", isBeat && !isBarDownbeat);
     }
 }

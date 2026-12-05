@@ -72,7 +72,7 @@ public sealed partial class PreviewController : ObservableObject
             if (e.PropertyName == nameof(ProjectSession.NumSidsIndex) && IsSidPreview)
                 RebuildChannels();
         };
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _timer.Tick += (_, _) => Poll();
         _reRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _reRenderTimer.Tick += async (_, _) =>
