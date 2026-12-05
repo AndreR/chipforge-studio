@@ -130,6 +130,59 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         return (g, f);
     }
 
+    private static readonly int[] ComboSlotIds = [36, 38, 48, 49];
+
+    /// <summary>
+    /// Overrides the built-in Bass+Drum combo slots (36, 38, 48, 49) from the cascading
+    /// <see cref="SidFontStack"/> when provided by a loaded pack (e.g. <c>medieval:36_tamb_bass</c>
+    /// or <c>combo:36_*</c>), avoiding duplication with <see cref="SidTables"/>.
+    /// </summary>
+    public void ApplyComboOverrides(
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        string[] chipModels,
+        bool filterAllowed)
+    {
+        var emitter = new TableEmitter();
+        foreach (int slotId in ComboSlotIds)
+        {
+            if (slotId < 1 || slotId > instruments.Count)
+                continue;
+            SidFontResolvedCell? resolved = _stack.ResolveComboSlot(slotId);
+            if (resolved is null)
+                continue;
+            SidFontTierSelection? sel = SidFontStack.SelectBestTier(
+                resolved.Cell,
+                availableVoices: 1,
+                availableChips: chipModels,
+                filterAllowed: filterAllowed,
+                maxWtRows: 16);
+            if (sel is null || sel.Tier.Layers.Count == 0)
+                continue;
+
+            SidFontLayer layer0 = sel.Tier.Layers[0];
+            NativeSidGenome g = layer0.ResolveGenome();
+            bool is6581 = string.Equals(layer0.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+            NativeFilterSpec? pnf = filterAllowed ? layer0.ResolveFilter() : null;
+            int? appendedId = GenomeTables.ExportGenomeAsInstrument(
+                instruments, tables, emitter, in g,
+                resolved.Entry.Name,
+                baseProg: null,
+                isPerc: false,
+                perNoteFilter: pnf,
+                is6581: is6581);
+            if (appendedId is { } tmpId && tmpId == instruments.Count)
+            {
+                var exported = instruments[^1];
+                instruments.RemoveAt(instruments.Count - 1);
+                exported.Id = slotId;
+                exported.IsAutotunedMelodic = false;
+                exported.IsAutotunedPerc = false;
+                instruments[slotId - 1] = exported;
+            }
+        }
+    }
+
     public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
     {
         if (request.ActiveCleanEvents.Count == 0 && request.PercEvents.Count == 0)

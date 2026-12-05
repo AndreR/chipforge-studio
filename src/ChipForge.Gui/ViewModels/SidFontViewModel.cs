@@ -25,7 +25,10 @@ public sealed record SidFontPackItem(
     int EntryCount,
     string Summary,
     string MetaLine = "",
-    string Tooltip = "");
+    string Tooltip = "",
+    string OrderBadge = "#1",
+    bool CanMoveUp = false,
+    bool CanMoveDown = false);
 
 public sealed partial class SidFontCategoryGroup : ObservableObject
 {
@@ -418,6 +421,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             _loadedPaths.Add(path);
             _stack.AddPack(pack);
             LoadedPacks.Add(BuildPackItem(path, pack));
+            RefreshPackOrderMetadata();
 
             HasPacks = LoadedPacks.Count > 0;
             OnPropertyChanged(nameof(ActiveStackBadgeText));
@@ -452,6 +456,76 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         StatusMessage = "";
         VisualsUpdated?.Invoke();
         StackChanged?.Invoke();
+    }
+
+    public void MovePackUp(SidFontPackItem? item) => MovePack(item, -1);
+    public void MovePackDown(SidFontPackItem? item) => MovePack(item, +1);
+
+    private void MovePack(SidFontPackItem? item, int delta)
+    {
+        if (item is null) return;
+        int idx = LoadedPacks.IndexOf(item);
+        int target = idx + delta;
+        if (idx < 0 || target < 0 || target >= LoadedPacks.Count) return;
+
+        var tmpPath = _loadedPaths[idx];
+        _loadedPaths[idx] = _loadedPaths[target];
+        _loadedPaths[target] = tmpPath;
+
+        RebuildStackFromLoadedPaths();
+    }
+
+    public void RemovePack(SidFontPackItem? item)
+    {
+        if (item is null) return;
+        int idx = LoadedPacks.IndexOf(item);
+        if (idx < 0) return;
+
+        _loadedPaths.RemoveAt(idx);
+        if (_loadedPaths.Count == 0)
+        {
+            ClearPacks();
+            return;
+        }
+        RebuildStackFromLoadedPaths();
+    }
+
+    private void RebuildStackFromLoadedPaths()
+    {
+        var newStack = new SidFontStack();
+        var newItems = new List<SidFontPackItem>(_loadedPaths.Count);
+        foreach (string p in _loadedPaths)
+        {
+            if (!File.Exists(p)) continue;
+            var pack = SidFontArchive.Load(p);
+            newStack.AddPack(pack);
+            newItems.Add(BuildPackItem(p, pack));
+        }
+
+        _stack = newStack;
+        LoadedPacks.Clear();
+        foreach (var it in newItems)
+            LoadedPacks.Add(it);
+        RefreshPackOrderMetadata();
+        HasPacks = LoadedPacks.Count > 0;
+        OnPropertyChanged(nameof(ActiveStackBadgeText));
+        RebuildCategoryBrowser();
+        StackChanged?.Invoke();
+    }
+
+    private void RefreshPackOrderMetadata()
+    {
+        int n = LoadedPacks.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var cur = LoadedPacks[i];
+            LoadedPacks[i] = cur with
+            {
+                OrderBadge = $"#{i + 1}",
+                CanMoveUp = i > 0,
+                CanMoveDown = i < n - 1,
+            };
+        }
     }
 
     public void SelectEntry(SidFontEntryItem? item)
@@ -1844,6 +1918,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _lastLoadedPackPath = Path.GetFullPath(path);
         _lastLoadedWriteUtc = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
         LoadedPacks.Add(BuildPackItem(path, pack));
+        RefreshPackOrderMetadata();
         HasPacks = true;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
         ErrorMessage = "";

@@ -41,6 +41,24 @@ public partial class SidFontView : UserControl
     private async void OnOpenPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: false);
     private async void OnStackPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: true);
 
+    private void OnMovePackUpClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SidFontPackItem item })
+            _vm?.SidFont.MovePackUp(item);
+    }
+
+    private void OnMovePackDownClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SidFontPackItem item })
+            _vm?.SidFont.MovePackDown(item);
+    }
+
+    private void OnRemovePackClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: SidFontPackItem item })
+            _vm?.SidFont.RemovePack(item);
+    }
+
     private async Task PickAndLoadPackAsync(bool append)
     {
         if (_vm is null || TopLevel.GetTopLevel(this) is not { } top) return;
