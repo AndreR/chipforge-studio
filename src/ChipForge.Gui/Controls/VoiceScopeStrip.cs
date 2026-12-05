@@ -117,6 +117,10 @@ public partial class VoiceScopeStrip : WidgetBase
     [GeneratedStyledProperty(DefaultValue = false)]
     public partial bool VfdMode { get; set; }
 
+    /// <summary>When true in 3-SID mode, swaps visual columns of SID 2 and SID 3 so Center sits in the middle.</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool SwapSid23 { get; set; }
+
     private static readonly Color ChipBusColor = Color.Parse("#56E0FF");
 
     private double _busyPhase;
@@ -232,7 +236,7 @@ public partial class VoiceScopeStrip : WidgetBase
         ClipToBoundsProperty.OverrideDefaultValue<VoiceScopeStrip>(true);
         AffectsRender<VoiceScopeStrip>(TraceColorsProperty, ScopeBackgroundProperty, GridColorProperty, FrameColorProperty,
             MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty,
-            ViceStereoProperty, StageModeProperty, StageGlowProperty, ShowChipBusProperty, HideGroupHeadersProperty, VfdModeProperty);
+            ViceStereoProperty, StageModeProperty, StageGlowProperty, ShowChipBusProperty, HideGroupHeadersProperty, VfdModeProperty, SwapSid23Property);
     }
 
     public VoiceScopeStrip()
@@ -842,7 +846,8 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             for (int c = 0; c < cols; c++)
             {
-                double gx = pad + c * (cellW + colGap);
+                int visCol = (_sid && SwapSid23 && cols == 3) ? (c == 1 ? 2 : c == 2 ? 1 : 0) : c;
+                double gx = pad + visCol * (cellW + colGap);
                 var hr = new Rect(gx, pad, cellW, groupH);
                 string stereoTag = ViceStereo && cols >= 2
                     ? c switch { 0 => " · L", 1 => " · R", _ => " · C" }
@@ -914,7 +919,8 @@ public partial class VoiceScopeStrip : WidgetBase
         }
         for (int v = 0; v < n; v++)
         {
-            int col = _sid ? v / 3 : v % cols;
+            int rawCol = _sid ? v / 3 : v % cols;
+            int col = (_sid && SwapSid23 && cols == 3) ? (rawCol == 1 ? 2 : rawCol == 2 ? 1 : 0) : rawCol;
             int row = _sid ? v % 3 : v / cols;
             double x = pad + col * (cellW + colGap);
             double y = top + row * (cellH + gap);
@@ -958,7 +964,8 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             for (int c = 0; c < cols; c++)
             {
-                double x = pad + c * (cellW + colGap);
+                int visCol = (_sid && SwapSid23 && cols == 3) ? (c == 1 ? 2 : c == 2 ? 1 : 0) : c;
+                double x = pad + visCol * (cellW + colGap);
                 double y = top + 3 * (cellH + gap);
                 var fr = new Rect(x, y, cellW, cellH);
                 float[]? chipSmp = c < 3 && _hasChipScopes[c] ? _chipScopes[c] : null;

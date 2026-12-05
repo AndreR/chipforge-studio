@@ -71,6 +71,10 @@
                     IsVisible="{Binding Session.IsMultiSid}"
                     Content="{Binding Session.ViceStereoLabel}"
                     ToolTip.Tip="{l:T ViceStereoTip}" />
+            <ToggleButton Classes="chip" Name="SwapSid23Toggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsVisible="{Binding Session.IsTripleSid}"
+                          IsChecked="{Binding StageSwapSid23}" Content="SID 2↔3"
+                          ToolTip.Tip="SID 2 und SID 3 visuell tauschen (L / C / R im 3-SID-Modus)" />
             <ToggleButton Classes="chip" Name="HudToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="{Binding StageHud}" Content="{l:T MonitorStageHud}"
                           ToolTip.Tip="{l:T MonitorStageHudTip}" />
@@ -194,6 +198,7 @@
                          IsBusy="{Binding Preview.IsBusy}"
                          HideGroupHeaders="{Binding #VfdToggle.IsChecked}"
                          VfdMode="{Binding #VfdToggle.IsChecked}"
+                         SwapSid23="{Binding StageSwapSid23}"
                          ShowChipBus="{Binding #ChipBusToggle.IsChecked}"
                          StageGlow="{Binding #GlowToggle.IsChecked}"
                          ViceStereo="{Binding Session.IsViceStereoActive}"
