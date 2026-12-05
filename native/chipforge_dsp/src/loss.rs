@@ -2678,7 +2678,7 @@ pub fn compute_patch_loss(
             + 0.14 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
-            + 0.02 * c_drop_loss
+            + 0.04 * c_drop_loss
             + smoothness_guard_loss;
 
         total_loss += sample_loss * dur_weight;
@@ -2729,7 +2729,7 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
         }
         let denom = (var_x * var_y).sqrt();
         let corr_2d = if denom > 1e-9 { (cov / denom).clamp(-1.0, 1.0) } else { 0.0 };
-        s_pen += 0.25 * (1.0 - corr_2d).max(0.0) + 0.60 * spec_delta * spec_delta;
+        s_pen += 0.35 * (1.0 - corr_2d).max(0.0) + 0.60 * spec_delta * spec_delta;
 
         sum += s_pen;
         cnt += 1;

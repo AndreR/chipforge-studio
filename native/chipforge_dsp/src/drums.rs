@@ -1315,7 +1315,14 @@ pub fn compute_drum_patch_loss(
         .iter()
         .copied()
         .fold(0.0f32, f32::max);
+    let ref_trans_peak = ref_feat
+        .erb_trans
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
     let mut max_invented_band = 0.0f32;
+    let mut max_missing_band = 0.0f32;
+    let mut max_band_dev = 0.0f32;
     for b in 0..24 {
         let rl = ref_feat.erb_body[b];
         let cl = cand_feat.erb_body[b];
@@ -1325,10 +1332,80 @@ pub fn compute_drum_patch_loss(
             if ex > max_invented_band {
                 max_invented_band = ex;
             }
+        } else if rl > cl && ref_body_peak > 1e-3 {
+            let prom_w = (1.0 - (ref_body_peak - rl) / 14.0).clamp(0.0, 1.0);
+            let miss = ((rl - cl) / 16.0) * prom_w;
+            if miss > max_missing_band {
+                max_missing_band = miss;
+            }
+        }
+        let body_dev = (rl - cl).abs() / 16.0;
+        if body_dev > max_band_dev {
+            max_band_dev = body_dev;
+        }
+
+        let rlt = ref_feat.erb_trans[b];
+        let clt = cand_feat.erb_trans[b];
+        if rlt > clt && ref_trans_peak > 1e-3 {
+            let prom_wt = (1.0 - (ref_trans_peak - rlt) / 14.0).clamp(0.0, 1.0);
+            let miss_t = ((rlt - clt) / 16.0) * prom_wt;
+            if miss_t > max_missing_band {
+                max_missing_band = miss_t;
+            }
+        }
+        let trans_dev = (rlt - clt).abs() / 16.0;
+        if trans_dev > max_band_dev {
+            max_band_dev = trans_dev;
         }
     }
 
     let tonal_f0_w = ((0.22 - ref_flat_b) / 0.07).clamp(0.0, 1.0);
+
+    #[inline]
+    fn pearson_corr_slices(a_slices: &[&[f32]], b_slices: &[&[f32]]) -> f32 {
+        let mut sum_a = 0.0f32;
+        let mut sum_b = 0.0f32;
+        let mut n = 0usize;
+        for (sa, sb) in a_slices.iter().zip(b_slices.iter()) {
+            for (&va, &vb) in sa.iter().zip(sb.iter()) {
+                sum_a += va;
+                sum_b += vb;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return 1.0;
+        }
+        let inv_n = 1.0 / (n as f32);
+        let mean_a = sum_a * inv_n;
+        let mean_b = sum_b * inv_n;
+        let mut cov = 0.0f32;
+        let mut var_a = 0.0f32;
+        let mut var_b = 0.0f32;
+        for (sa, sb) in a_slices.iter().zip(b_slices.iter()) {
+            for (&va, &vb) in sa.iter().zip(sb.iter()) {
+                let da = va - mean_a;
+                let db = vb - mean_b;
+                cov += da * db;
+                var_a += da * da;
+                var_b += db * db;
+            }
+        }
+        let denom = (var_a * var_b).sqrt();
+        if denom > 1e-6 {
+            (cov / denom).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    let r_erb = pearson_corr_slices(
+        &[&ref_feat.erb_trans, &ref_feat.erb_body, &ref_feat.erb_tail],
+        &[&cand_feat.erb_trans, &cand_feat.erb_body, &cand_feat.erb_tail],
+    );
+    let r_fine = pearson_corr_slices(&[&ref_feat.fine_spec_db], &[&cand_feat.fine_spec_db]);
+    let d_corr_erb = 1.0 - r_erb.max(0.0);
+    let d_corr_fine = 1.0 - r_fine.max(0.0);
 
     1.25 * d_trans
         + 1.35 * d_body
@@ -1351,6 +1428,10 @@ pub fn compute_drum_patch_loss(
         + 0.85 * d_cent_slope
         + tonal_f0_w * (0.90 * d_f0_traj + 1.25 * d_f0_slope)
         + 1.80 * max_invented_band
+        + 1.40 * max_missing_band
+        + 0.45 * max_band_dev * max_band_dev
+        + 1.35 * d_corr_erb
+        + 0.75 * d_corr_fine
         + tonal_noise_pen
 }
 
@@ -1530,6 +1611,7 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
         (vec![(0x81, 0xC6), (0x41, 0xA6), (0x81, 0xB4)], 0x0500, -1),
         // 4. Cymbal / Hi-Hat / Tambourine / Shaker (clean noise + noise-shimmer)
         (vec![(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1),
+        (vec![(0x81, 0xE2), (0x81, 0xDA), (0x81, 0xDF)], 0x0400, 0),
         (vec![(0x81, 0xDF), (0x81, 0xD6), (0x81, 0xDC), (0x81, 0xD2)], 0x0400, 1),
         (vec![(0x81, 0xDC), (0x81, 0xD2), (0x81, 0xD8), (0x81, 0xCE)], 0x0400, 1),
         (vec![(0x81, 0xDE), (0x51, 0xD4), (0x81, 0xDA), (0x81, 0xD4)], 0x0380, 2),
@@ -1543,6 +1625,17 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
         (vec![(0x11, 0xD8), (0x11, 0xD2)], 0x0400, -1),
         (vec![(0x81, 0xD8), (0x51, 0xCE), (0x11, 0xC8)], 0x0380, -1),
         (vec![(0x51, 0xBC), (0x11, 0xB4)], 0x0480, -1),
+        // 6. Rising Pitch-Sweep (0xF1 Portamento Up: Cuica / Timbale / Agogo / Whistle / Rising Tom)
+        (vec![(0x11, 0xB0), (0xF1, p_spd(0x38))], 0x0500, -1),
+        (vec![(0x11, 0xB8), (0xF1, p_spd(0x48)), (d4, 0x80), (0xF1, p_spd(0x10))], 0x0500, -1),
+        (vec![(0x81, 0xCC), (0x11, 0xB6), (0xF1, p_spd(0x30))], 0x0500, -1),
+        (vec![(0x21, 0xB4), (0xF1, p_spd(0x28))], 0x0500, -1),
+        (vec![(0x51, 0xBC), (0xF1, p_spd(0x24))], 0x0400, -1),
+        (vec![(0x11, 0xC4), (d2, 0x80), (0xF1, p_spd(0x34))], 0x0400, -1),
+        // 7. Ratchet / Scrape / Rattle (Guiro / Vibraslap / Tambourine)
+        (vec![(0x81, 0xD8), (d1, 0x80), (0x80, 0x00), (d1, 0x80), (0x81, 0xDE), (d1, 0x80), (0x80, 0x00), (d1, 0x80)], 0x0400, 0),
+        (vec![(0x81, 0xD4), (d1, 0x80), (0x41, 0xC8), (d1, 0x80), (0x80, 0x00), (d1, 0x80)], 0x0500, 0),
+        (vec![(0x81, 0xDC), (0xF1, p_spd(0x20)), (d2, 0x80), (0x80, 0x00), (d1, 0x80)], 0x0400, 0),
     ];
 
     if ms >= 2 {
@@ -1576,7 +1669,7 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
     ];
 
     let rm_waves: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
-    let rm_notes: [u8; 6] = [0xB4, 0xBA, 0xC0, 0xC6, 0xCE, 0xD6];
+    let rm_notes: [u8; 8] = [0xB4, 0xBA, 0xC0, 0xC6, 0xCE, 0xD6, 0xDC, 0xE2];
     let rm_ratios: [f32; 13] = [0.55, 0.667, 0.707, 0.85, 1.26, 1.414, 1.587, 1.85, 2.24, 2.756, 3.45, 4.30, 5.12];
     let rm_envs: [(u8, u8); 3] = [(0x06, 0x06), (0x08, 0x08), (0x0A, 0x2A)];
 
@@ -1595,6 +1688,20 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
     }
 
     // 5c. Mid-WT Gate-Off (Bit 0 = 0) & Re-Gating (1 -> 0 -> 1) archetypes for transient shaping & Guiro/Vibraslap/Clap
+    // 5d. High-Metallic 0x81-Strike + RingMod Sustain (Open Triangle / Ride Bell / Ride Cymbal)
+    for &w_rm in &[0x15u8, 0x55u8, 0x35u8] {
+        for &n_rm in &[0xCEu8, 0xD6u8, 0xDCu8, 0xE2u8] {
+            for &ratio in &[1.414f32, 2.24f32, 2.756f32, 3.45f32] {
+                for &(ad_v, sr_v) in &[(0x07u8, 0x07u8), (0x0Au8, 0x0Au8)] {
+                    cands.push(make_drum_genome(
+                        &[(0x81, 0xDF), (d1, 0x80), (w_rm, n_rm)],
+                        0x0400, -1, ad_v, sr_v, gt_hr, ratio, eff_pitch, ms,
+                    ));
+                }
+            }
+        }
+    }
+
     for &(w_on, w_off, n_g) in &[
         (0x81u8, 0x80u8, 0xD2u8),
         (0x41, 0x40, 0xBC),

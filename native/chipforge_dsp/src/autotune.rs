@@ -397,6 +397,16 @@ pub fn generate_coarse_sweep_candidates_ex(
         wt_archetypes.push(vec![(0x81, 0xDA), (0x41, 0x00)]);
         wt_archetypes.push(vec![(0x81, 0xD8), (0x11, 0x00), (d3, 0x80), (0x21, 0x00)]);
     }
+    // Continuous pitch-glide archetypes (Bird Tweet / synth FX / scoops)
+    let glide_spd = ((24.0 / ms_scale).round() as i32).clamp(2, 120) as u8;
+    wt_archetypes.push(vec![(0x11, 0x00), (0xF1, glide_spd)]);
+    wt_archetypes.push(vec![(0x21, 0x00), (0xF2, glide_spd)]);
+    if opts.enable_wave_alternation != 0 {
+        // Octave/fifth shimmer for Drawbar/Rock Organ & metallic bells
+        wt_archetypes.push(vec![(0x11, 0x00), (0x41, 12)]);
+        wt_archetypes.push(vec![(0x21, 0x00), (0x11, 7)]);
+        wt_archetypes.push(vec![(0x15, 0x00), (0x11, 12)]);
+    }
 
     let pw_archetypes: [(u16, u8, i8, u8, u8); 5] = [
         (0x0740, 0, 0, ((32.0 * ms_scale).round() as i32).clamp(2, 127) as u8, ((6.0 / ms_scale).round() as i32).max(1) as u8),
@@ -1366,12 +1376,14 @@ pub fn mutate_genome_ex(
                 }
             }
         } else if sub_op == 13 && max_wt_cap >= 3 {
-            // Portamento 0xF1/0xF2 pitch-scoop or percussive drop + stop
+            // Portamento 0xF1/0xF2 pitch-scoop, percussive drop, or continuous glide
             let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
             let cmd = if rng.random_bool(0.55) { 0xF2u8 } else { 0xF1u8 };
             let spd = rng.random_range(6u8..=80u8);
             let d_row = ((1.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
-            if max_wt_cap >= 4 {
+            if rng.random_bool(0.35) {
+                wt = vec![(base_w, 0x00), (cmd, spd)];
+            } else if max_wt_cap >= 4 {
                 wt = vec![(base_w, 0x00), (cmd, spd), (d_row, 0x80), (0xF1, 0x00)];
             } else {
                 wt = vec![(base_w, 0x00), (cmd, spd), (0xF1, 0x00)];
