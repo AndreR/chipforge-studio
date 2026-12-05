@@ -360,8 +360,47 @@ public static unsafe class PreviewAudioService
             sidModels: chipModels,
             stereoStage: opts.StereoStage.ToCliString());
 
+        CompactUsedInstruments(alloc.ChRows, alloc.Instruments);
         TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
         return new PreparedSidAllocation(alloc, totRows, secPerRow, meter, stropheStrideRows, origTotalRows, numSids, chipModels, ms);
+    }
+
+    private static void CompactUsedInstruments(TrackerRow[][] chRows, List<InstrumentDef> instruments)
+    {
+        var usedIds = new SortedSet<int>();
+        for (int ch = 0; ch < chRows.Length; ch++)
+            foreach (var row in chRows[ch])
+                if (row.Inst > 0) usedIds.Add(row.Inst);
+        if (usedIds.Count == 0)
+            return;
+
+        var idMap = new Dictionary<int, int>(usedIds.Count);
+        int nextId = 1;
+        foreach (int oldId in usedIds)
+            idMap[oldId] = nextId++;
+
+        for (int ch = 0; ch < chRows.Length; ch++)
+        {
+            var rows = chRows[ch];
+            for (int r = 0; r < rows.Length; r++)
+            {
+                if (rows[r].Inst > 0 && idMap.TryGetValue(rows[r].Inst, out int mapped))
+                    rows[r].Inst = (byte)mapped;
+            }
+        }
+
+        var compacted = new List<InstrumentDef>(usedIds.Count);
+        foreach (var ins in instruments)
+        {
+            if (!idMap.TryGetValue(ins.Id, out int newId))
+                continue;
+            ins.Id = newId;
+            if (ins.AutoVariantRule is { GroupId: > 0 } ar && idMap.TryGetValue(ar.GroupId, out int newGid))
+                ins.AutoVariantRule = ar with { GroupId = newGid };
+            compacted.Add(ins);
+        }
+        instruments.Clear();
+        instruments.AddRange(compacted);
     }
 
     private static void PublishSidSnapshotState(ConversionOptions opts, PreparedSidAllocation prep)
