@@ -286,9 +286,11 @@ public sealed partial class PreviewController : ObservableObject
     public async Task PlayAsync()
     {
         var st = PreviewAudioService.GetStatus();
-        // Resume a paused buffer only if options/arrangement haven't changed since last render.
-        if (!_previewDirty && st.TotalFrames > 0 && !st.IsPlaying && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
+        // Resume a paused or stopped buffer only if options/arrangement haven't changed since last render.
+        if (!_previewDirty && st.TotalFrames > 0 && !st.IsPlaying && PlayingTrackIndex is null)
         {
+            if (st.CurrentFrame >= st.TotalFrames)
+                PreviewAudioService.Seek(0);
             PreviewAudioService.Play();
             return;
         }
