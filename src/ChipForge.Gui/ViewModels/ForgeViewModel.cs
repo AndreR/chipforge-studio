@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -33,7 +35,40 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     [ObservableProperty] private string _lossTooltip = "";
     [ObservableProperty] private string _elapsedText = "—";
     [ObservableProperty] private bool _hasImprovedLive;
+    [ObservableProperty] private bool _isLossFlashing;
 
+    private static readonly IBrush FlashBgActive = new SolidColorBrush(Color.Parse("#4410B981"));
+    private static readonly IBrush FlashBorderActive = new SolidColorBrush(Color.Parse("#9934D399"));
+    private static readonly IBrush FlashFgActive = new SolidColorBrush(Color.Parse("#ECFDF5"));
+    private static readonly IBrush NormalFg = new SolidColorBrush(Color.Parse("#10B981"));
+
+    public IBrush LossFlashBackground => IsLossFlashing ? FlashBgActive : Brushes.Transparent;
+    public IBrush LossFlashBorderBrush => IsLossFlashing ? FlashBorderActive : Brushes.Transparent;
+    public IBrush LossForeground => IsLossFlashing ? FlashFgActive : NormalFg;
+
+    partial void OnIsLossFlashingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(LossFlashBackground));
+        OnPropertyChanged(nameof(LossFlashBorderBrush));
+        OnPropertyChanged(nameof(LossForeground));
+    }
+
+    private int _lossFlashGen;
+
+    private void TriggerLossFlash()
+    {
+        int gen = ++_lossFlashGen;
+        IsLossFlashing = true;
+        if (Application.Current is null)
+            return;
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_lossFlashGen == gen)
+                IsLossFlashing = false;
+        }, TimeSpan.FromMilliseconds(260));
+    }
+
+    public string? AutoTrainerReason { get; set; }
     public DateTime StartedUtc { get; set; }
     public float? BaselineLoss { get; set; }
     public float? BestRunLoss { get; set; }
@@ -43,6 +78,7 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 
     public void UpdateLiveLoss(float? candidateLoss)
     {
+        string prevText = LossText;
         if (candidateLoss is { } c && float.IsFinite(c))
         {
             if (BestRunLoss is not { } cur || c < cur)
@@ -83,6 +119,9 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
             LossText = "—";
             LossTooltip = "";
         }
+
+        if (IsActive && LossText != "—" && !string.Equals(prevText, LossText, StringComparison.Ordinal))
+            TriggerLossFlash();
     }
 
     public int CurrentPass { get; set; } = 1;
@@ -245,7 +284,28 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isImproveMode;
     [ObservableProperty] private bool _isReevaluateMode;
     [ObservableProperty] private bool _isMultiVoiceMode;
+    [ObservableProperty] private bool _isAutoTrainerMode;
     [ObservableProperty] private string _improveAboveText = "0.30";
+    [ObservableProperty] private string _deviationMinText = "0";
+    [ObservableProperty] private int _deviationMetricIndex;
+    public IReadOnlyList<string> DeviationMetricOptions { get; } =
+    [
+        Loc.Instance["ForgeDeviationOptAll"],
+        Loc.Instance["ForgeDeviationOptAlias"],
+        Loc.Instance["ForgeDeviationOptOutlier"],
+    ];
+    public bool ShowDeviationFilter => IsImproveMode || IsAutoTrainerMode;
+    public bool ShowAutoTrainerStats => IsAutoTrainerMode && IsRunning;
+    [ObservableProperty] private string _autoTrainerStatsText = "";
+    [ObservableProperty] private double _autoTrainerHitRatePct;
+    [ObservableProperty] private string _autoTrainerHitRateText = "0 %";
+    [ObservableProperty] private string _autoTrainerMedianRangeText = "—";
+    [ObservableProperty] private Avalonia.Collections.AvaloniaList<Avalonia.Point> _autoTrainerMedianPoints = [];
+    public ObservableCollection<ForgeSummaryCellItem> AutoTrainerTopGains { get; } = [];
+    public ObservableCollection<ForgeSummaryCellItem> AutoTrainerRecentGains { get; } = [];
+    private readonly List<float> _autoTrainerMedianHistory = [];
+    private int _autoTrainerRuns;
+    private int _autoTrainerImproved;
     [ObservableProperty] private int _maxRestarts = 24;
     public ForgeMaxRestartChoice SelectedMaxRestartChoice
     {
@@ -437,7 +497,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         : Loc.Instance["ForgeFilterDrumsHint"];
     public bool IsBuildMode
     {
-        get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode;
+        get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode;
         set
         {
             if (value)
@@ -445,6 +505,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 IsImproveMode = false;
                 IsReevaluateMode = false;
                 IsMultiVoiceMode = false;
+                IsAutoTrainerMode = false;
             }
         }
     }
@@ -456,8 +517,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             IsReevaluateMode = false;
             IsMultiVoiceMode = false;
+            IsAutoTrainerMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowDeviationFilter));
         UpdateFilterPreview();
     }
     partial void OnIsReevaluateModeChanged(bool value)
@@ -466,9 +529,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             IsImproveMode = false;
             IsMultiVoiceMode = false;
+            IsAutoTrainerMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowDeviationFilter));
         UpdateFilterPreview();
     }
     partial void OnIsMultiVoiceModeChanged(bool value)
@@ -477,12 +542,30 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             IsImproveMode = false;
             IsReevaluateMode = false;
+            IsAutoTrainerMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowDeviationFilter));
+        UpdateFilterPreview();
+    }
+    partial void OnIsAutoTrainerModeChanged(bool value)
+    {
+        if (value)
+        {
+            IsImproveMode = false;
+            IsReevaluateMode = false;
+            IsMultiVoiceMode = false;
+        }
+        OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowAutoTrainerStats));
         UpdateFilterPreview();
     }
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
+    partial void OnDeviationMinTextChanged(string value) => UpdateFilterPreview();
+    partial void OnDeviationMetricIndexChanged(int value) => UpdateFilterPreview();
     public string GmPickerTitle => (!IncludeMelodic && IncludeDrums)
         ? Loc.Instance["ForgeGmPickerDrumsTitle"]
         : Loc.Instance["ForgeGmPickerMelodicTitle"];
@@ -683,9 +766,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             {
                 bool isDrum = item.Entry.GmPercNote is not null || string.Equals(item.Category, "Drums", StringComparison.OrdinalIgnoreCase);
                 int? gmNum = isDrum ? item.Entry.GmPercNote : item.Entry.GmProgram;
+                float? entryMedian = SidFontDeviationHelper.ComputeEntryMedianLoss(item.Entry);
                 foreach (var cell in item.Entry.Cells)
                 {
                     float? bestLoss = cell.Tiers.Count > 0 ? cell.Tiers.Min(t => t.Loss) : null;
+                    float outlierDev = SidFontDeviationHelper.ComputeOutlierDeviation(item.Entry, cell, entryMedian);
                     _tiles.Add(new ForgeClusterTile
                     {
                         Index = idx++,
@@ -697,6 +782,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         CellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation),
                         State = ForgeTileVisualState.Done,
                         BestLoss = bestLoss,
+                        DeviationMaxDelta = outlierDev,
+                        DeviationAliasDelta = 0f,
+                        DeviationOutlierDelta = outlierDev,
                         TotalRestarts = cell.TotalRestarts,
                     });
                 }
@@ -704,6 +792,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 {
                     foreach (var kv in item.Entry.Aliases)
                     {
+                        float aliasDev = SidFontDeviationHelper.ComputeAliasDeviation(item.Entry, kv.Value);
                         _tiles.Add(new ForgeClusterTile
                         {
                             Index = idx++,
@@ -715,6 +804,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                             CellKey = kv.Key,
                             State = ForgeTileVisualState.Aliased,
                             BestLoss = kv.Value.EvalLoss,
+                            DeviationMaxDelta = aliasDev,
+                            DeviationAliasDelta = aliasDev,
+                            DeviationOutlierDelta = 0f,
                             AliasReason = kv.Value.Reason,
                             TotalRestarts = kv.Value.TotalRestarts,
                         });
@@ -755,6 +847,20 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         ShowRunSummary = false;
         UpdateFilterPreview();
     }
+
+    private float ParseDeviationMin()
+    {
+        return float.TryParse(DeviationMinText?.Replace(',', '.'),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dm)
+            ? Math.Max(0f, dm) : 0f;
+    }
+
+    private float? GetTileDeviation(ForgeClusterTile t) => DeviationMetricIndex switch
+    {
+        SidFontDeviationHelper.MetricAliasOnly => t.DeviationAliasDelta,
+        SidFontDeviationHelper.MetricOutlierOnly => t.DeviationOutlierDelta,
+        _ => t.DeviationMaxDelta,
+    };
 
     private (List<string> Regs, List<string> Durs, List<string> Vels, int[]? Progs, int[]? Drums, float ImproveAbove, float TargetLoss) ResolveScopeFilters()
     {
@@ -806,8 +912,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         var matchedMelodicIds = new HashSet<string>(StringComparer.Ordinal);
         var matchedDrumIds = new HashSet<string>(StringComparer.Ordinal);
         int maxR = IsImproveMode ? Math.Max(0, MaxRestarts) : 0;
+        float deviationMin = ShowDeviationFilter ? ParseDeviationMin() : 0f;
 
         bool isNarrowingFilter = IsImproveMode
+            || IsAutoTrainerMode
             || !IncludeMelodic
             || !IncludeDrums
             || !string.IsNullOrWhiteSpace(ProgramFilterText)
@@ -836,8 +944,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
             bool improveMatch = !IsImproveMode
                 || ((!t.BestLoss.HasValue || t.BestLoss.Value > improveAbove) && (maxR <= 0 || t.TotalRestarts < maxR));
+            bool deviationMatch = deviationMin <= 0f
+                || (GetTileDeviation(t) is { } td && td > deviationMin);
 
-            bool matched = typeMatch && gmMatch && dimMatch && improveMatch;
+            bool matched = typeMatch && gmMatch && dimMatch && improveMatch && deviationMatch;
             bool keepBrightResult = ShowRunSummary;
             t.IsFilterMatched = keepBrightResult || matched;
             t.IsFilterPreviewHighlighted = !keepBrightResult && matched && isNarrowingFilter;
@@ -849,9 +959,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (IsImproveMode || IsReevaluateMode)
+        if (IsImproveMode || IsReevaluateMode || IsAutoTrainerMode)
         {
-            string suffix = IsReevaluateMode ? Loc.Instance["ForgeReevalSuffix"] : "";
+            string suffix = IsReevaluateMode
+                ? Loc.Instance["ForgeReevalSuffix"]
+                : (IsAutoTrainerMode ? Loc.Instance["ForgeAutoTrainerSuffix"] : "");
             FilterMatchSummary = _tiles.Count == 0
                 ? Loc.Instance["ForgeMatchesNoBank"]
                 : Loc.Format("ForgeMatchesSummary", matchedCells, _tiles.Count, matchedMelodicIds.Count, matchedDrumIds.Count, suffix);
@@ -919,11 +1031,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             OnlyMultiVoiceCandidates = IsMultiVoiceMode,
             Compact = Compact,
             DetectMelodicGhostHits = DetectMelodicGhostHits,
-            Improve = IsImproveMode || IsMultiVoiceMode,
+            Improve = IsImproveMode || IsMultiVoiceMode || IsAutoTrainerMode,
             Reevaluate = IsReevaluateMode,
             ImproveAbove = IsImproveMode ? improveAbove : 0f,
+            DeviationMin = ShowDeviationFilter ? ParseDeviationMin() : 0f,
+            DeviationMetric = Math.Clamp(DeviationMetricIndex, 0, 2),
+            AutoTrainer = IsAutoTrainerMode,
             TargetLoss = targetLoss,
-            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode,
+            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode,
             Workers = Math.Clamp(Workers, 1, 24),
             DynamicWorkers = IsAutoWorkers,
             MaxDynamicWorkers = Math.Clamp(Environment.ProcessorCount, 4, 24),
@@ -943,7 +1058,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _runPeakGpuTemp = 0;
         _runPeakGpuWatts = 0;
         _runHadGpu = false;
+        _autoTrainerRuns = 0;
+        _autoTrainerImproved = 0;
+        AutoTrainerStatsText = "";
+        AutoTrainerHitRatePct = 0;
+        AutoTrainerHitRateText = "0 %";
+        AutoTrainerMedianRangeText = "—";
+        _autoTrainerMedianHistory.Clear();
+        AutoTrainerMedianPoints = [];
+        AutoTrainerTopGains.Clear();
+        AutoTrainerRecentGains.Clear();
         ShowRunSummary = false;
+        OnPropertyChanged(nameof(ShowAutoTrainerStats));
         CompletedCount = 0;
         TotalCount = 0;
         ProgressPercent = 0;
@@ -966,6 +1092,57 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 InstrumentFinished?.Invoke(toast, path, sf2);
             });
         builder.OnLog += line => Dispatcher.UIThread.Post(() => { if (!_disposed) LastLogLine = line; });
+        builder.OnAutoTrainerWorkerAssigned += (workerId, reason) =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || workerId < 0 || workerId >= ActiveWorkers.Count) return;
+                ActiveWorkers[workerId].AutoTrainerReason = reason;
+            });
+        builder.OnAutoTrainerStats += st =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                OnPropertyChanged(nameof(ShowAutoTrainerStats));
+                int hitPct = st.TotalRuns > 0 ? (int)Math.Round(100.0 * st.ImprovedRuns / st.TotalRuns) : 0;
+                AutoTrainerHitRatePct = hitPct;
+                AutoTrainerHitRateText = $"{st.ImprovedRuns}/{st.TotalRuns} ({hitPct} %)";
+                float meanDelta = st.CurrentMeanLoss - st.InitialMeanLoss;
+                AutoTrainerMedianRangeText = $"{st.InitialMeanLoss:F2} → {st.CurrentMeanLoss:F2} ({meanDelta:+0.00;-0.00;0.00})";
+                string topStr = st.BestHitLabel is { Length: > 0 }
+                    ? $" · Top: {st.BestHitLabel} (-{st.BestHitGain:F2})"
+                    : "";
+                AutoTrainerStatsText =
+                    $"Läufe: {st.TotalRuns} · Verb.: {st.ImprovedRuns} ({hitPct}%) · Ø-Loss: {st.InitialMeanLoss:F2}→{st.CurrentMeanLoss:F2} ({meanDelta:+0.00;-0.00;0.00}) · Med: {st.CurrentMedianLoss:F2} · ΔΣ: -{st.TotalGain:F2} · Cooldown: {st.CooldownCount} · Alias:{st.AliasBreaks} Ripple:{st.Ripples} 2V:{st.MvEscalations}{topStr}";
+
+                if (float.IsFinite(st.CurrentMeanLoss))
+                {
+                    _autoTrainerMedianHistory.Add(st.CurrentMeanLoss);
+                    if (_autoTrainerMedianHistory.Count > 48)
+                        _autoTrainerMedianHistory.RemoveAt(0);
+                    AutoTrainerMedianPoints = BuildSparklinePoints(_autoTrainerMedianHistory, 174.0, 32.0);
+                }
+
+                AutoTrainerTopGains.Clear();
+                foreach (var h in st.TopGains)
+                {
+                    string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
+                        ? h.EntryName
+                        : $"{h.EntryName} · {h.CellKey}";
+                    AutoTrainerTopGains.Add(new ForgeSummaryCellItem(
+                        h.EntryId, h.CellKey, lbl, $"-{h.Gain:F2} ({h.NewLoss:F2})"));
+                }
+
+                AutoTrainerRecentGains.Clear();
+                foreach (var h in st.RecentGains)
+                {
+                    string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
+                        ? $"{h.EntryName} [{h.Reason}]"
+                        : $"{h.EntryName} · {h.CellKey} [{h.Reason}]";
+                    string gainTxt = h.Gain >= 0.005f ? $"-{h.Gain:F2}" : (h.Gain > 0f ? $"-{h.Gain:F3}" : "Tier ▲");
+                    AutoTrainerRecentGains.Add(new ForgeSummaryCellItem(
+                        h.EntryId, h.CellKey, lbl, gainTxt));
+                }
+            });
 
         try
         {
@@ -995,6 +1172,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             {
                 IsRunning = false;
                 IsPaused = false;
+                OnPropertyChanged(nameof(ShowAutoTrainerStats));
                 foreach (var w in ActiveWorkers)
                 {
                     w.IsActive = false;
@@ -1287,7 +1465,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         _tiles.Clear();
         _slotToTileIndex.Clear();
-        bool onlyQueued = IsImproveMode && slots.Any(s => s.InitialState == SidFontClusterState.Queued);
+        bool onlyQueued = (IsImproveMode || IsAutoTrainerMode) && slots.Any(s => s.InitialState == SidFontClusterState.Queued);
         if (IsAutoWorkers)
         {
             int queued = slots.Count(s => s.InitialState == SidFontClusterState.Queued);
@@ -1354,7 +1532,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.StartedUtc = DateTime.UtcNow;
                 w.ElapsedText = "0:00";
                 string rTag = t.TotalRestarts > 0 ? $" ({t.TotalRestarts}R)" : "";
-                w.CellLabel = t.IsDrum ? $"{t.EntryName}{rTag}" : $"{t.EntryName} · {cellKey}{rTag}";
+                string reasonTag = !string.IsNullOrWhiteSpace(w.AutoTrainerReason) ? $" [{w.AutoTrainerReason}]" : "";
+                w.CellLabel = t.IsDrum ? $"{t.EntryName}{rTag}{reasonTag}" : $"{t.EntryName} · {cellKey}{rTag}{reasonTag}";
                 w.StageText = Loc.Instance["ForgeWorkerStarting"];
                 w.SubPercent = 0;
                 w.StageIndex = 0;
@@ -1396,6 +1575,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (workerId >= 0 && workerId < ActiveWorkers.Count)
         {
             var w = ActiveWorkers[workerId];
+            w.AutoTrainerReason = null;
             w.IsActive = false;
             w.StageText = "—";
             w.SubPercent = 0;
@@ -1409,6 +1589,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         _workerToSlot.Remove(workerId);
 
+        if (IsAutoTrainerMode)
+        {
+            _autoTrainerRuns++;
+            if (wasImproved || state == SidFontClusterState.TierImproved)
+                _autoTrainerImproved++;
+        }
         CompletedCount = _tiles.Count(x => x.State is ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened or ForgeTileVisualState.Aliased or ForgeTileVisualState.Skipped or ForgeTileVisualState.Failed);
         RecomputeEffectiveProgress();
         TilesUpdated?.Invoke();
@@ -1470,7 +1656,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         double effective = Math.Min(TotalCount, CompletedCount + inFlight);
         ProgressPercent = Math.Clamp(effective * 100.0 / TotalCount, 0.0, 100.0);
         if (IsRunning)
-            SummaryText = Loc.Format("ForgeProgressCells", CompletedCount, TotalCount);
+            SummaryText = IsAutoTrainerMode
+                ? Loc.Format("ForgeAutoTrainerProgress", _autoTrainerRuns, _autoTrainerImproved, TotalCount)
+                : Loc.Format("ForgeProgressCells", CompletedCount, TotalCount);
     }
 
     private static string FormatSubStage(string subStage, int active, int total)
@@ -1848,6 +2036,40 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (string.IsNullOrWhiteSpace(baseDir))
             baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(baseDir, "ChipForgeStudio", "SidFonts", "Default_GM_8580_1x.sidfont");
+    }
+
+    private static Avalonia.Collections.AvaloniaList<Avalonia.Point> BuildSparklinePoints(
+        IReadOnlyList<float> values,
+        double width,
+        double height)
+    {
+        var pts = new Avalonia.Collections.AvaloniaList<Avalonia.Point>();
+        if (values.Count == 0)
+            return pts;
+        if (values.Count == 1)
+        {
+            pts.Add(new Avalonia.Point(0, height * 0.5));
+            pts.Add(new Avalonia.Point(width, height * 0.5));
+            return pts;
+        }
+        float min = float.PositiveInfinity;
+        float max = float.NegativeInfinity;
+        foreach (float v in values)
+        {
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        float span = Math.Max(0.001f, max - min);
+        double pad = 2.0;
+        double innerH = Math.Max(2.0, height - pad * 2.0);
+        for (int i = 0; i < values.Count; i++)
+        {
+            double x = width * i / (values.Count - 1);
+            double norm = (values[i] - min) / span;
+            double y = pad + innerH * (1.0 - norm);
+            pts.Add(new Avalonia.Point(x, y));
+        }
+        return pts;
     }
 
     public void Dispose()

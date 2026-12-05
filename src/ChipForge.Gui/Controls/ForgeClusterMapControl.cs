@@ -36,6 +36,9 @@ public sealed class ForgeClusterTile
     public ForgeTileVisualState State { get; set; }
     public float? PreviousLoss { get; set; }
     public float? BestLoss { get; set; }
+    public float? DeviationMaxDelta { get; init; }
+    public float? DeviationAliasDelta { get; init; }
+    public float? DeviationOutlierDelta { get; init; }
     public string? AliasReason { get; set; }
     public int TotalRestarts { get; set; }
     public int ActiveWorkerId { get; set; } = -1;
