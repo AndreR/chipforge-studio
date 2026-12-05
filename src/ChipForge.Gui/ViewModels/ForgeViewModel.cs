@@ -225,6 +225,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     // ── Configuration ──
     [ObservableProperty] private string _sf2Path = "";
     [ObservableProperty] private string _outputPath = "";
+    [ObservableProperty] private bool _isTargetArchiveExisting;
     [ObservableProperty] private int _chipIndex; // 0=8580, 1=6581
     [ObservableProperty] private int _multispeedIndex; // 0=1x
     [ObservableProperty] private bool _isImproveMode;
@@ -356,7 +357,39 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnShowRunSummaryChanged(bool value) => OnPropertyChanged(nameof(ShowWorkerPanel));
 
     public bool CanStart => !IsRunning;
+    public bool CanEditMultispeed => CanStart && !IsTargetArchiveExisting;
     public bool CanEditMelodicDims => CanStart && IncludeMelodic;
+
+    partial void OnIsTargetArchiveExistingChanged(bool value) => OnPropertyChanged(nameof(CanEditMultispeed));
+
+    partial void OnOutputPathChanged(string value)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && File.Exists(value))
+        {
+            try
+            {
+                using var zip = System.IO.Compression.ZipFile.OpenRead(value);
+                var entry = zip.GetEntry("manifest.json");
+                if (entry is not null)
+                {
+                    using var s = entry.Open();
+                    var manifest = System.Text.Json.JsonSerializer.Deserialize<SidFontManifest>(s, SidFontJson.Options);
+                    if (manifest is not null)
+                    {
+                        MultispeedIndex = Math.Clamp(manifest.Multispeed - 1, 0, MultispeedOptions.Length - 1);
+                        ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                        IsTargetArchiveExisting = true;
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore malformed archive metadata while typing path
+            }
+        }
+        IsTargetArchiveExisting = false;
+    }
     public bool ShowOptimizationOptions => !IsReevaluateMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
     public string ProgramFilterPlaceholder => IncludeMelodic
@@ -477,6 +510,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnIsRunningChanged(bool value)
     {
         OnPropertyChanged(nameof(CanStart));
+        OnPropertyChanged(nameof(CanEditMultispeed));
         OnPropertyChanged(nameof(CanEditMelodicDims));
         UpdateTimerState();
         UpdateStatusBarText();
@@ -582,9 +616,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void SyncOutputPathFromLoadedSidFont()
     {
-        if (_sidFont.LoadedPacks.Count == 0 || string.IsNullOrWhiteSpace(_sidFont.LoadedPacks[0].Path))
+        if (_sidFont.LoadedPacks.Count == 0)
             return;
-        string loadedPath = _sidFont.LoadedPacks[0].Path;
+        int desiredMs = _sidFont.EffectiveMultispeed;
+        var matched = _sidFont.LoadedPacks.FirstOrDefault(p => p.Multispeed == desiredMs && !string.IsNullOrWhiteSpace(p.Path))
+                      ?? _sidFont.LoadedPacks.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.Path));
+        if (matched is null)
+            return;
+        string loadedPath = matched.Path;
         if (string.IsNullOrWhiteSpace(OutputPath) || string.Equals(OutputPath, _lastAutoOutputPath, StringComparison.OrdinalIgnoreCase))
         {
             OutputPath = loadedPath;
@@ -1024,6 +1063,118 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 s.ReplacedNativeWithBetterTiers,
                 s.SkippedUnchangedTiers);
             LastLogLine = $"{Path.GetFileName(basePath)} → {Path.GetFileName(outPath)}";
+            PopulatePreviewFromLoadedSidFont();
+        }
+        catch (Exception ex)
+        {
+            SummaryText = Loc.Format("ForgeErrorPrefix", ex.Message);
+            LastLogLine = ex.Message;
+        }
+        finally
+        {
+            IsRunning = false;
+        }
+    }
+
+    public async Task BackportFromHigherAsync(string sourcePath)
+    {
+        if (IsRunning || string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            return;
+
+        string sf2 = (Sf2Path ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+        {
+            SummaryText = Loc.Instance["ForgeBackportNeedsSf2"];
+            return;
+        }
+
+        string outPath = (OutputPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            outPath = ResolveInitialOutputPath();
+            OutputPath = outPath;
+        }
+
+        string selectedChip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)];
+        int selectedMs = Math.Clamp(MultispeedIndex + 1, 1, 4);
+
+        IsRunning = true;
+        ShowRunSummary = false;
+        ProgressPercent = 0;
+        SummaryText = Loc.Instance["ForgeBackportRunning"];
+        LastLogLine = Path.GetFileName(sourcePath);
+
+        try
+        {
+            int effectiveTargetMs = selectedMs;
+            var result = await Task.Run(() =>
+            {
+                SidFontFile sourceFont = SidFontArchive.Load(sourcePath);
+                if (!File.Exists(outPath) && effectiveTargetMs >= sourceFont.Manifest.Multispeed)
+                {
+                    effectiveTargetMs = sourceFont.Manifest.Multispeed >= 4 ? 2 : 1;
+                }
+
+                SidFontFile targetFont = File.Exists(outPath)
+                    ? SidFontArchive.Load(outPath)
+                    : new SidFontFile
+                    {
+                        Manifest = new SidFontManifest
+                        {
+                            Id = Path.GetFileNameWithoutExtension(outPath),
+                            Name = Path.GetFileNameWithoutExtension(outPath),
+                            PrimaryChip = selectedChip,
+                            Multispeed = effectiveTargetMs,
+                            Author = "ChipForge",
+                        },
+                        Bank = new SidFontBank(),
+                    };
+
+                if (sourceFont.Manifest.Multispeed <= targetFont.Manifest.Multispeed ||
+                    sourceFont.Manifest.Multispeed % targetFont.Manifest.Multispeed != 0)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: $"Quell-Multispeed ({sourceFont.Manifest.Multispeed}×) muss ein ganzzahliges Vielfaches > Ziel-Multispeed ({targetFont.Manifest.Multispeed}×) sein.");
+
+                var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(
+                    sf2,
+                    targetFont.Manifest.PrimaryChip,
+                    targetFont.Manifest.Multispeed);
+
+                var syncResult = SidFontCascadeSync.SyncFromHigherMultispeed(
+                    sourceFont,
+                    targetFont,
+                    reevaluator,
+                    onProgress: (done, total, entryName) => Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_disposed) return;
+                        ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
+                        LastLogLine = $"{done}/{total} · {entryName}";
+                    }));
+                SidFontArchive.Save(outPath, syncResult.File);
+                return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
+            });
+
+            if (result.Error is not null || result.SyncResult is null)
+            {
+                SummaryText = Loc.Format("ForgeErrorPrefix", result.Error ?? "Backport failed.");
+                LastLogLine = result.Error ?? "";
+                return;
+            }
+
+            if (MultispeedIndex != result.SyncResult.Stats.TargetMultispeed - 1)
+                MultispeedIndex = Math.Clamp(result.SyncResult.Stats.TargetMultispeed - 1, 0, MultispeedOptions.Length - 1);
+
+            var s = result.SyncResult.Stats;
+            ProgressPercent = 100;
+            SummaryText = Loc.Format(
+                "ForgeSyncDoneSummary",
+                s.SourceMultispeed,
+                s.TargetMultispeed,
+                s.ImportedNewTiers,
+                s.UpdatedInheritedTiers,
+                s.ReplacedNativeWithBetterTiers,
+                s.SkippedUnchangedTiers);
+            LastLogLine = $"{Path.GetFileName(sourcePath)} → {Path.GetFileName(outPath)}";
+            IsTargetArchiveExisting = File.Exists(outPath);
             PopulatePreviewFromLoadedSidFont();
         }
         catch (Exception ex)

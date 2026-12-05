@@ -309,6 +309,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _lossBreakdownText = "";
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _isExpandedDiagnostics;
+    [ObservableProperty] private bool _isPackListExpanded;
     [ObservableProperty] private SidFontVisualRecord? _referenceVisual;
     [ObservableProperty] private SidFontVisualRecord? _liveSidVisual;
     [ObservableProperty] private string _showcaseStatusText = "";
@@ -346,6 +347,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public SidFontStack ActiveStack => _stack;
     public string ActiveStackBadgeText => HasPacks ? $"✦ SidFont ({LoadedPacks.Sum(p => p.EntryCount)})" : "";
+    public string PackStackSummaryText => HasPacks
+        ? $"{Loc.Format("SidFontPackStackHeader", LoadedPacks.Count)} · {string.Join(" / ", LoadedPacks.Select(p => $"{p.Multispeed}×").Distinct())}"
+        : "";
 
     public SidFontViewModel(ProjectSession session)
     {
@@ -470,6 +474,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
             HasPacks = LoadedPacks.Count > 0;
             OnPropertyChanged(nameof(ActiveStackBadgeText));
+            OnPropertyChanged(nameof(PackStackSummaryText));
             ErrorMessage = "";
             StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(path), pack.Bank.Entries.Count, pack.Visuals.Count);
             RebuildCategoryBrowser();
@@ -493,6 +498,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _stack = new SidFontStack();
         HasPacks = false;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
+        OnPropertyChanged(nameof(PackStackSummaryText));
         SelectedEntry = null;
         ActiveCell = null;
         ActiveTier = null;
@@ -517,6 +523,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _loadedPaths[idx] = _loadedPaths[target];
         _loadedPaths[target] = tmpPath;
 
+        RebuildStackFromLoadedPaths();
+    }
+
+    public void MovePackTo(SidFontPackItem source, SidFontPackItem target)
+    {
+        int srcIdx = LoadedPacks.IndexOf(source);
+        int dstIdx = LoadedPacks.IndexOf(target);
+        if (srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx || srcIdx >= _loadedPaths.Count || dstIdx >= _loadedPaths.Count)
+            return;
+
+        string path = _loadedPaths[srcIdx];
+        _loadedPaths.RemoveAt(srcIdx);
+        _loadedPaths.Insert(dstIdx, path);
         RebuildStackFromLoadedPaths();
     }
 

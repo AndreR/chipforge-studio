@@ -894,5 +894,16 @@
   "VfdFilterConflict": "SZŰRŐÜTKÖZÉS!",
   "SidCountReducedToast": "{0} SID-re ({1} hang) csökkentve — a felső hangok elmaradnak; előnézet frissítése.",
   "ReduceSidsPromptFmt": "A {0} → {1} SID-re csökkentés törli a(z) {2}–{3} hangokat a projektből. Folytatja?",
-  "ReduceSidsConfirmBtn": "Csökkentés"
+  "ReduceSidsConfirmBtn": "Csökkentés",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Nagyobb sebességű .sidfont visszaméretezése, újraértékelés SF2-vel és csere csak jobb eredmény esetén",
+  "ForgePickBackportSourceTitle": "Válassz nagyobb sebességű .sidfont forrást",
+  "ForgeBackportNeedsSf2": "A backporthoz érvényes SF2 fájl szükséges az újraértékeléshez.",
+  "ForgeBackportRunning": "Backport és újraértékelés folyamatban…",
+  "ForgeMultispeedLockedTip": "A meglévő cél .sidfont fájl sebességéhez rögzítve",
+  "SidFontPackStackHeader": "{0} csomag",
+  "SidFontReplaceMultiPackPrompt": "{0} SidFont van betöltve. Lecseréled az összeset vagy egymásra helyezed?",
+  "SidFontReplaceAllBtn": "Összes cseréje",
+  "SidFontStackInsteadBtn": "Egymásra (+)",
+  "SidFontCancelBtn": "Mégse"
 }

@@ -894,5 +894,16 @@
   "VfdFilterConflict": "FILTERKONFLIKT!",
   "SidCountReducedToast": "Minskad till {0} SID ({1} röster) — högre röster tas bort; förhandsgranskning uppdateras.",
   "ReduceSidsPromptFmt": "Att minska från {0} till {1} SID tar bort rösterna {2}–{3} i projektet. Fortsätta?",
-  "ReduceSidsConfirmBtn": "Minska"
+  "ReduceSidsConfirmBtn": "Minska",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Skala ned tiers från en högre .sidfont (4x→2x/1x eller 2x→1x), omvärdera mot SF2 och ersätt bara om bättre",
+  "ForgePickBackportSourceTitle": "Välj högre multispeed .sidfont-källa för backport",
+  "ForgeBackportNeedsSf2": "Backport kräver en giltig SF2-fil för omvärdering.",
+  "ForgeBackportRunning": "Backport & omvärdering pågår…",
+  "ForgeMultispeedLockedTip": "Låst till målfilens .sidfont-multispeed",
+  "SidFontPackStackHeader": "{0} Pack",
+  "SidFontReplaceMultiPackPrompt": "{0} SidFonts är laddade. Ersätta alla eller stapla ovanpå?",
+  "SidFontReplaceAllBtn": "Ersätt alla",
+  "SidFontStackInsteadBtn": "Stapla (+)",
+  "SidFontCancelBtn": "Avbryt"
 }

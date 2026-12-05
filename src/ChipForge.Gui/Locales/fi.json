@@ -894,5 +894,16 @@
   "VfdFilterConflict": "SUODINRISTIRIITA!",
   "SidCountReducedToast": "Vähennetty {0} SID:iin ({1} ääntä) — ylemmät äänet poistuvat; esikatselu päivitetään.",
   "ReduceSidsPromptFmt": "Vähentäminen {0} → {1} SID:iin poistaa äänet {2}–{3} nykyisestä projektista. Jatketaanko?",
-  "ReduceSidsConfirmBtn": "Vähennä"
+  "ReduceSidsConfirmBtn": "Vähennä",
+  "ForgeBackportBtn": "↙ Backport 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Skaalaa tasot suuremmasta .sidfont-tiedostosta alaspäin, arvioi uudelleen SF2:lla ja korvaa vain jos parempi",
+  "ForgePickBackportSourceTitle": "Valitse korkeamman nopeuden .sidfont-lähde",
+  "ForgeBackportNeedsSf2": "Backport vaatii kelvollisen SF2-tiedoston uudelleenarviointiin.",
+  "ForgeBackportRunning": "Suoritetaan backportia ja uudelleenarviointia…",
+  "ForgeMultispeedLockedTip": "Lukittu olemassa olevan kohde-.sidfont-tiedoston nopeuteen",
+  "SidFontPackStackHeader": "{0} pakettia",
+  "SidFontReplaceMultiPackPrompt": "{0} SidFontia ladattu. Korvataanko kaikki vai pinotaanko päälle?",
+  "SidFontReplaceAllBtn": "Korvaa kaikki",
+  "SidFontStackInsteadBtn": "Pinoa (+)",
+  "SidFontCancelBtn": "Peruuta"
 }

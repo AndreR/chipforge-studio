@@ -894,5 +894,16 @@
   "VfdFilterConflict": "CONFLIT FILTRE!",
   "SidCountReducedToast": "Réduit à {0} SID(s) ({1} voix) — voix supérieures supprimées ; aperçu mis à jour.",
   "ReduceSidsPromptFmt": "Réduire de {0} à {1} SID(s) supprimera les voix {2}–{3} du projet en cours. Continuer ?",
-  "ReduceSidsConfirmBtn": "Réduire"
+  "ReduceSidsConfirmBtn": "Réduire",
+  "ForgeBackportBtn": "↙ Rétroportage 4x/2x → 2x/1x",
+  "ForgeBackportTip": "Réduire les paliers d'un .sidfont multispeed supérieur (4x→2x/1x ou 2x→1x), réévaluer sur SF2 et remplacer si meilleur",
+  "ForgePickBackportSourceTitle": "Choisir le .sidfont source supérieur pour le rétroportage",
+  "ForgeBackportNeedsSf2": "Le rétroportage nécessite un fichier SoundFont (.sf2) valide pour la réévaluation.",
+  "ForgeBackportRunning": "Rétroportage et réévaluation…",
+  "ForgeMultispeedLockedTip": "Verrouillé sur la vitesse du .sidfont cible existant",
+  "SidFontPackStackHeader": "{0} Packs",
+  "SidFontReplaceMultiPackPrompt": "{0} SidFonts sont actuellement chargés. Tout remplacer ou empiler par-dessus ?",
+  "SidFontReplaceAllBtn": "Tout remplacer",
+  "SidFontStackInsteadBtn": "Empiler (+)",
+  "SidFontCancelBtn": "Annuler"
 }
