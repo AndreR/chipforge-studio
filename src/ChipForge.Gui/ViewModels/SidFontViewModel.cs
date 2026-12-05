@@ -1340,8 +1340,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             return;
         }
 
-        // Load SF2 Reference Visual from visuals.bin if present
-        ReferenceVisual = cell.VisualId is { } vid && vid >= 0 && vid < item.Pack.Visuals.Count
+        // Load SF2 Reference Visual from visuals.bin only when the entry actually has a GM/DR reference
+        ReferenceVisual = (item.Entry.GmProgram is not null || item.Entry.GmPercNote is not null)
+            && cell.VisualId is { } vid && vid >= 0 && vid < item.Pack.Visuals.Count
             ? item.Pack.Visuals[vid]
             : null;
 
