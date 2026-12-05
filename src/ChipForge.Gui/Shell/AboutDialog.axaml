@@ -67,7 +67,7 @@
                  RenderOptions.BitmapInterpolationMode="HighQuality" />
           <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
             <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
-                       Text="Andre R. (von Blankenburg)" />
+                       Text="André Reichelt (von Blankenburg)" />
             <TextBlock Classes="muted" FontSize="10" Text="© 2026 · MIT License" />
           </StackPanel>
           <Button Grid.Column="2" Classes="ghost dense" Padding="8,4" FontSize="10.5"

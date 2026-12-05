@@ -83,6 +83,6 @@ git push origin v0.1.0
 
 ## License & Credits
 
-- **ChipForge Studio (.NET / C# GUI, CLI, `.sidfont` format & tools):** [MIT License](LICENSE) — Copyright © 2026 Andre R. (von Blankenburg).
+- **ChipForge Studio (.NET / C# GUI, CLI, `.sidfont` format & tools):** [MIT License](LICENSE) — Copyright © 2026 André Reichelt (von Blankenburg).
 - **Native SID emulation (`native/chipforge_dsp/src/resid_fp.rs` & wavetables):** Based on **reSIDfp** (Dag Lem, Antti S. Lankila) and **GoatTracker 2** (Lasse Öörni) under **GPLv2+**. Compiled binary releases that bundle `chipforge_dsp` are therefore distributed under the terms of **GPLv2+**.
 - **Third-party crates & packages:** `Avalonia`, `CommunityToolkit.Mvvm`, `SkiaSharp`, `rayon`, `realfft`, `rand`, `once_cell`, `rustysynth`, `cpal` (MIT / Apache-2.0 / BSD).
