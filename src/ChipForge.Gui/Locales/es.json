@@ -873,5 +873,11 @@
   "TrackPickerCancel": "Cancelar",
   "TrackPickerTitle": "Elegir patch SidFont para {0}",
   "TrackResetSidFontTip": "Restablecer a sugerencia automática",
-  "ArrangeMidiLoadedHint": "MIDI cargado — haz clic en \"Auto-Plan\" para generar una sugerencia o añade una estrofa manualmente."
+  "ArrangeMidiLoadedHint": "MIDI cargado — haz clic en \"Auto-Plan\" para generar una sugerencia o añade una estrofa manualmente.",
+  "MonitorChipBus": "Bus Chip",
+  "MonitorChipBusTip": "Mostrar osciloscopio de bus maestro post-filtro por chip SID",
+  "StageVfdTipFmt": "{0}\nFiltro: {1} (Cutoff \\, Res {3}/15){4}\nLEDs: FLT (Filtro activo / Rojo = conflicto) · CUT (Cutoff) · RES (Resonancia) · 1 2 3 (Voces activas)",
+  "StageVfdConflict": " [CONFLICTO: 2+ voces piden filtros distintos en este chip]",
+  "MonitorStageVfd": "VFD",
+  "MonitorStageVfdTip": "Expandir pantalla fluorescente de vacío (VFD) simulada sobre cada chip SID"
 }

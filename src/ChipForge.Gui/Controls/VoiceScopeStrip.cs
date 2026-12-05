@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using ChipForge.Core;
@@ -104,7 +105,25 @@ public partial class VoiceScopeStrip : WidgetBase
     [GeneratedStyledProperty(DefaultValue = false)]
     public partial bool IsBusy { get; set; }
 
+    /// <summary>When true in StageMode, show a post-filter Master Bus oscilloscope row per SID chip.</summary>
+    [GeneratedStyledProperty(DefaultValue = true)]
+    public partial bool ShowChipBus { get; set; }
+
+    /// <summary>When true in StageMode, hide the compact chip headers (e.g. when external VFD tubes are shown).</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool HideGroupHeaders { get; set; }
+
+    /// <summary>When true in StageMode, render integrated VFD headers and segmented VFD spectrum.</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool VfdMode { get; set; }
+
+    private static readonly Color ChipBusColor = Color.Parse("#56E0FF");
+
     private double _busyPhase;
+    private readonly float[][] _chipScopes = [new float[SampleCount], new float[SampleCount], new float[SampleCount]];
+    private readonly bool[] _hasChipScopes = new bool[3];
+    private StageChipTelemetry[] _lastChipTelemetry = [];
+    private int _hoveredChipIdx = -1;
 
     /// <summary>When true, renders a full-screen adaptive 1×3 / 2×3 / 3×3 oscilloscope stage layout.</summary>
     [GeneratedStyledProperty(DefaultValue = false)]
@@ -157,6 +176,26 @@ public partial class VoiceScopeStrip : WidgetBase
         }
     }
 
+    /// <summary>Returns the current voice note label (e.g. "F-5" or "---") for external VFD telemetry.</summary>
+    public string GetVoiceNote(int voiceIdx) =>
+        voiceIdx >= 0 && voiceIdx < _voiceStates.Length && !string.IsNullOrWhiteSpace(_voiceStates[voiceIdx].Note)
+            ? _voiceStates[voiceIdx].Note
+            : "---";
+
+    /// <summary>Returns whether a voice is currently sounding and unmuted.</summary>
+    public bool IsVoiceActive(int voiceIdx) =>
+        voiceIdx >= 0 && voiceIdx < _voiceStates.Length && _voiceStates[voiceIdx].Sounding && !_voiceStates[voiceIdx].Muted;
+
+    /// <summary>Returns the live RMS level (0..1) of the specified chip's post-filter bus.</summary>
+    public float GetChipBusLevel(int chipIdx)
+    {
+        if (chipIdx < 0 || chipIdx >= 3 || !_hasChipScopes[chipIdx]) return 0f;
+        var cs = _chipScopes[chipIdx];
+        float sumSq = 0f;
+        for (int k = 0; k < cs.Length; k++) sumSq += cs[k] * cs[k];
+        return cs.Length > 0 ? MathF.Sqrt(sumSq / cs.Length) : 0f;
+    }
+
     /// <summary>Provides optional tracker snapshot + chip addressing for rich StageMode chip headers.</summary>
     public void UpdateStageTelemetry(PreviewTrackerSnapshot? snapshot, string? sid2Address, bool noMasterVol)
     {
@@ -182,7 +221,10 @@ public partial class VoiceScopeStrip : WidgetBase
         bool Muted,
         bool Sounding,
         int ModTargetVoice = -1,
-        byte ModFlags = 0);
+        byte ModFlags = 0,
+        byte WaveMask = 0,
+        int InstId = 0,
+        string InstName = "");
 
     static VoiceScopeStrip()
     {
@@ -190,7 +232,53 @@ public partial class VoiceScopeStrip : WidgetBase
         ClipToBoundsProperty.OverrideDefaultValue<VoiceScopeStrip>(true);
         AffectsRender<VoiceScopeStrip>(TraceColorsProperty, ScopeBackgroundProperty, GridColorProperty, FrameColorProperty,
             MasterColorProperty, PlayheadColorProperty, MuteBrushProperty, ShowRollProperty, ShowSpectrumProperty,
-            ViceStereoProperty, StageModeProperty, StageGlowProperty);
+            ViceStereoProperty, StageModeProperty, StageGlowProperty, ShowChipBusProperty, HideGroupHeadersProperty, VfdModeProperty);
+    }
+
+    public VoiceScopeStrip()
+    {
+        PointerMoved += OnStripPointerMoved;
+        PointerExited += (_, _) =>
+        {
+            _hoveredChipIdx = -1;
+            ToolTip.SetTip(this, null);
+        };
+    }
+
+    private void OnStripPointerMoved(object? sender, Avalonia.Input.PointerEventArgs e)
+    {
+        if (!StageMode || _lastChipTelemetry.Length == 0)
+        {
+            if (_hoveredChipIdx >= 0)
+            {
+                _hoveredChipIdx = -1;
+                ToolTip.SetTip(this, null);
+            }
+            return;
+        }
+        var pt = e.GetPosition(this);
+        int hit = -1;
+        for (int i = 0; i < _lastChipTelemetry.Length; i++)
+        {
+            if (_lastChipTelemetry[i].Rect.Contains(pt))
+            {
+                hit = i;
+                break;
+            }
+        }
+        if (hit >= 0)
+        {
+            var ch = _lastChipTelemetry[hit];
+            string conflict = ch.FilterConflict ? Loc.Instance["StageVfdConflict"] : "";
+            string tip = Loc.Format("StageVfdTipFmt", ch.ChipTitle, ch.FilterMode, ch.Cutoff, ch.Resonance, conflict);
+            ToolTip.SetTip(this, tip);
+            _hoveredChipIdx = hit;
+        }
+        else if (_hoveredChipIdx >= 0)
+        {
+            _hoveredChipIdx = -1;
+            ToolTip.SetTip(this, null);
+        }
     }
 
     /// <inheritdoc />
@@ -270,8 +358,18 @@ public partial class VoiceScopeStrip : WidgetBase
             sumSq += master[i] * master[i];
         }
         float rms = master.Length > 0 ? MathF.Sqrt((float)(sumSq / master.Length)) : 0f;
-        _masterRms = _masterRms * 0.55f + rms * 0.45f;
-        _masterPeakHold = masterPeak >= _masterPeakHold ? masterPeak : MathF.Max(0f, _masterPeakHold - 0.022f);
+        // Compensate 1.65x Master scope display gain so Peak dB readout stays referenced to 0 dBFS
+        float truePeak = Math.Clamp(masterPeak / 1.65f, 0f, 1f);
+        float trueRms = Math.Clamp(rms / 1.65f, 0f, 1f);
+        _masterRms = _masterRms * 0.55f + trueRms * 0.45f;
+        _masterPeakHold = truePeak >= _masterPeakHold ? truePeak : MathF.Max(0f, _masterPeakHold - 0.022f);
+
+        if (StageMode && _sid && ShowChipBus)
+        {
+            int chipLim = Math.Min(3, _chips);
+            for (int c = 0; c < chipLim; c++)
+                _hasChipScopes[c] = PreviewAudioService.TryGetChipScope(c, _chipScopes[c]);
+        }
 
         // Active/releasing note per voice (latest start wins)
         var best = new PreviewNoteEvent?[_voices];
@@ -318,7 +416,8 @@ public partial class VoiceScopeStrip : WidgetBase
                         string noteLbl = ev is not null ? FormatTrackerNote(ev.Pitch) : "---";
                         string tag = ev is not null ? FormatSidInstTag(ev) : "SID";
                         float led = Math.Clamp(peak * 1.4f, 0f, 1f);
-                        states[v] = new VoiceState(hasAudio ? realSamples : null, noteLbl, tag, led, muted, sounding || hasAudio);
+                        states[v] = new VoiceState(hasAudio ? realSamples : null, noteLbl, tag, led, muted, sounding || hasAudio,
+                            WaveMask: ev?.WaveMask ?? 0, InstId: ev?.SidInstId ?? 0, InstName: (ev?.SidInstName ?? "").Trim());
                     }
                     continue;
                 }
@@ -347,7 +446,8 @@ public partial class VoiceScopeStrip : WidgetBase
                 SynthesizeMidi(samples, ev.Prog, isDrum, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
                 wtag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
             }
-            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), wtag, (float)amp, muted, isSounding);
+            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), wtag, (float)amp, muted, isSounding,
+                WaveMask: ev.WaveMask, InstId: ev.SidInstId, InstName: (ev.SidInstName ?? "").Trim());
         }
 
         // Annotate silent SID Ring-Mod / Hard-Sync modulator voices (V3->V1, V1->V2, V2->V3)
@@ -607,6 +707,7 @@ public partial class VoiceScopeStrip : WidgetBase
             SpecLow = TraceColor(5),
             SpecHigh = TraceColor(1),
         };
+        _lastChipTelemetry = [];
         context.Custom(new ScopeDrawOperation(frame));
 
         // Roll/spectrum frames (drawn as cells too for consistent look)
@@ -699,16 +800,18 @@ public partial class VoiceScopeStrip : WidgetBase
         const double pad = 12, gap = 8, colGap = 12;
         double fs = Math.Clamp(h * 0.020, 11.5, 14.5);
         double headerH = Math.Round(fs + 11);
-        double groupH = _sid ? 38 : 0;
+        bool showGroupHeader = _sid && !HideGroupHeaders;
+        double groupH = showGroupHeader ? 38 : 0;
 
         int n = Math.Max(1, _voices);
         int cols = _sid ? Math.Clamp((n + 2) / 3, 1, 3) : (n <= 3 ? 1 : n <= 6 ? 2 : 3);
-        int rows = _sid ? Math.Min(3, n) : (n + cols - 1) / cols;
+        bool showChipBus = _sid && ShowChipBus;
+        int rows = _sid ? (showChipBus ? 4 : Math.Min(3, n)) : (n + cols - 1) / cols;
 
         bool showRoll = ShowRoll;
         bool showSpec = ShowSpectrum;
         double bottomH = Math.Clamp(h * 0.25, 96, 210);
-        double top = pad + groupH + (_sid ? 6 : 0);
+        double top = pad + groupH + (showGroupHeader ? 6 : 0);
         double voiceAreaH = Math.Max(60, h - pad - bottomH - colGap - top);
         double cellW = Math.Max(40, (w - pad * 2 - (cols - 1) * colGap) / cols);
         double cellH = Math.Max(36, (voiceAreaH - (rows - 1) * gap) / rows);
@@ -721,7 +824,7 @@ public partial class VoiceScopeStrip : WidgetBase
         var snap = _stageSnapshot;
         int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(_t) : 0;
 
-        if (_sid)
+        if (showGroupHeader)
         {
             for (int c = 0; c < cols; c++)
             {
@@ -747,11 +850,25 @@ public partial class VoiceScopeStrip : WidgetBase
                     : new ChipFilterState("OFF", 0, 0, 0, false);
 
                 byte activeMask = 0;
+                var vNotes = new string[3];
                 for (int vi = 0; vi < 3; vi++)
                 {
                     int vIdx = c * 3 + vi;
                     if (vIdx < states.Length && states[vIdx].Sounding && !states[vIdx].Muted)
                         activeMask |= (byte)(1 << vi);
+                    vNotes[vi] = vIdx < states.Length && !string.IsNullOrWhiteSpace(states[vIdx].Note)
+                        ? states[vIdx].Note
+                        : "---";
+                }
+
+                float busLevel = 0f;
+                if (c < 3 && _hasChipScopes[c])
+                {
+                    var cs = _chipScopes[c];
+                    float sumSqBus = 0f;
+                    for (int k = 0; k < cs.Length; k++)
+                        sumSqBus += cs[k] * cs[k];
+                    busLevel = cs.Length > 0 ? MathF.Sqrt(sumSqBus / cs.Length) : 0f;
                 }
 
                 chipTelemetry.Add(new StageChipTelemetry(
@@ -767,10 +884,20 @@ public partial class VoiceScopeStrip : WidgetBase
                     TraceColor(c * 3),
                     TraceColor(c * 3 + 1),
                     TraceColor(c * 3 + 2),
-                    _stageNoMasterVol ? "VOL —" : "VOL $F"));
+                    _stageNoMasterVol ? "VOL —" : "VOL $F",
+                    vNotes,
+                    busLevel));
             }
         }
 
+        bool vfdMode = _sid && VfdMode;
+        byte[] chipFilterVoiceMasks = new byte[3];
+        if (vfdMode && _stageSnapshot is { TotalRows: > 0 } fSnap)
+        {
+            int fRow = fSnap.RowForTime(_t);
+            for (int c = 0; c < Math.Min(3, cols); c++)
+                chipFilterVoiceMasks[c] = fSnap.GetChipFilterStateAt(c, fRow).FilteredVoiceMask;
+        }
         for (int v = 0; v < n; v++)
         {
             int col = _sid ? v / 3 : v % cols;
@@ -780,6 +907,16 @@ public partial class VoiceScopeStrip : WidgetBase
             var fr = new Rect(x, y, cellW, cellH);
             var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
             bool isModOnly = st.ModTargetVoice >= 0;
+            string vName = _sid ? $"V{v + 1}" : $"T{v + 1}";
+            string vfdNote = st.Samples is not null ? st.Note : "---";
+            string vfdInstName = vfdMode && st.Samples is not null
+                ? (!string.IsNullOrEmpty(st.InstName) ? st.InstName : st.Wave)
+                : "";
+            string vfdInstId = st.Samples is not null && st.InstId > 0 ? $"{st.InstId:D2}" : "--";
+            bool isFiltered = _sid && (chipFilterVoiceMasks[Math.Clamp(v / 3, 0, 2)] & (1 << (v % 3))) != 0;
+            IReadOnlyList<VfdAnnunciator>? vfdAnns = vfdMode
+                ? BuildVoiceVfdAnnunciators(st, isFiltered)
+                : null;
             cells.Add(new ScopeCell
             {
                 Frame = fr,
@@ -791,7 +928,45 @@ public partial class VoiceScopeStrip : WidgetBase
                 Muted = st.Muted,
                 Highlight = st.Sounding || isModOnly,
                 IsModulatorOnly = isModOnly,
+                VfdHeaderText = vfdMode ? vfdInstName : null,
+                VfdHeaderColor = st.Muted ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan,
+                VfdHeaderAnnunciators = vfdAnns,
+                VfdSegPrefix = vfdMode ? vName : null,
+                VfdSegText = vfdMode ? vfdNote : null,
+                VfdSegColor = st.Muted ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan,
+                VfdSeg2Prefix = vfdMode ? "INS" : null,
+                VfdSeg2Text = vfdMode ? vfdInstId : null,
+                VfdSeg2Color = VfdDisplayControl.VfdAmber,
             });
+        }
+
+        if (showChipBus)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double x = pad + c * (cellW + colGap);
+                double y = top + 3 * (cellH + gap);
+                var fr = new Rect(x, y, cellW, cellH);
+                float[]? chipSmp = c < 3 && _hasChipScopes[c] ? _chipScopes[c] : null;
+                float chipBusLvl = chipSmp is not null ? GetChipBusLevel(c) : 0f;
+                cells.Add(new ScopeCell
+                {
+                    Frame = fr,
+                    Body = new Rect(fr.X + 2, fr.Y + headerH, fr.Width - 4, Math.Max(8, fr.Height - headerH - 3)),
+                    Color = ChipBusColor,
+                    Samples = chipSmp,
+                    Led = chipSmp is not null ? 0.85f : 0f,
+                    LedPos = new Point(fr.X + 13, fr.Y + headerH / 2 + 0.5),
+                    Highlight = chipSmp is not null,
+                    VfdHeaderText = vfdMode ? $"SID {c + 1} BUS" : null,
+                    VfdHeaderColor = VfdDisplayControl.VfdCyan,
+                    VfdHeaderAnnunciators = vfdMode
+                        ? [new("POST-FLT", chipSmp is not null, VfdDisplayControl.VfdAmber)]
+                        : null,
+                    VfdRightReserved = vfdMode ? 98f : 0f,
+                    VfdBusMeterLevel = vfdMode ? chipBusLvl : null,
+                });
+            }
         }
 
         // Bottom Visualizer Strip: MASTER + optional ROLL + optional SPECTRUM
@@ -807,12 +982,16 @@ public partial class VoiceScopeStrip : WidgetBase
         double bx = pad;
         double masterW = availBottomW * (masterWeight / totalWeight);
         var masterRect = new Rect(bx, by, masterW, bottomH);
+        float masterVuReserve = masterW >= 420 ? 256f : (masterW >= 230 ? 156f : 0f);
         cells.Add(new ScopeCell
         {
             Frame = masterRect,
             Body = new Rect(masterRect.X + 2, masterRect.Y + headerH, masterRect.Width - 4, Math.Max(8, masterRect.Height - headerH - 3)),
             Color = MasterColor,
             Samples = _master,
+            VfdHeaderText = vfdMode ? "MASTER OUT" : null,
+            VfdHeaderColor = VfdDisplayControl.VfdAmber,
+            VfdRightReserved = masterVuReserve,
         });
         bx += masterW + gap;
 
@@ -850,10 +1029,13 @@ public partial class VoiceScopeStrip : WidgetBase
             SpecHigh = TraceColor(1),
             StageMode = true,
             EnhancedGlow = StageGlow,
+            ExpandedVfd = false,
+            VfdMode = vfdMode,
             ChipTelemetry = chipTelemetry.Count > 0 ? chipTelemetry.ToArray() : null,
             MasterRms = _masterRms,
             MasterPeak = _masterPeakHold,
         };
+        _lastChipTelemetry = chipTelemetry.ToArray();
         context.Custom(new ScopeDrawOperation(frame));
 
         var label = LabelFg;
@@ -888,109 +1070,154 @@ public partial class VoiceScopeStrip : WidgetBase
                 context.DrawText(GetText(s, label, fs * 0.92, mono: true, bold: true), new Point(r.X + 4, r.Y + 1));
         }
 
-        for (int v = 0; v < n; v++)
+        if (!vfdMode)
         {
-            var c = cells[v];
-            var st = v < states.Length ? states[v] : default;
-            var fr = c.Frame;
-            double ty = fr.Y + (headerH - fs * 1.25) / 2;
-            string name = _sid ? $"V{v + 1}" : $"T{v + 1}";
-            IBrush nameBrush = st.Sounding && !c.Muted ? Brush(c.Color) : label;
-            var nameFt = GetText(name, nameBrush, fs, mono: true, bold: true);
-            context.DrawText(nameFt, new Point(fr.X + 24, ty));
-
-            double right = fr.Right - 8;
-            if (c.Muted)
+            for (int v = 0; v < n; v++)
             {
-                var mft = GetText("MUTE", OnBadge, fs * 0.78, mono: true, bold: true);
-                var br = new Rect(right - mft.Width - 8, ty + 1, mft.Width + 8, mft.Height);
-                context.DrawRectangle(MuteBrush ?? FallbackMute, null, new RoundedRect(br, 3));
-                context.DrawText(mft, new Point(br.X + 4, ty + 1));
-                right = br.X - 6;
-            }
-            if (st.Samples is not null)
-            {
-                var noteFt = GetText(st.Note ?? "", c.Muted ? label : text, fs, mono: true, bold: true);
-                double nx = fr.X + 24 + nameFt.Width + 10;
-                double tagLeft = nx + noteFt.Width + 10;
-                if (nx + noteFt.Width <= right)
-                    context.DrawText(noteFt, new Point(nx, ty));
+                var c = cells[v];
+                var st = v < states.Length ? states[v] : default;
+                var fr = c.Frame;
+                double ty = fr.Y + (headerH - fs * 1.25) / 2;
+                string name = _sid ? $"V{v + 1}" : $"T{v + 1}";
+                IBrush nameBrush = st.Sounding && !c.Muted ? Brush(c.Color) : label;
+                var nameFt = GetText(name, nameBrush, fs, mono: true, bold: true);
+                context.DrawText(nameFt, new Point(fr.X + 24, ty));
 
-                string rawTag = st.Wave ?? "";
-                if (rawTag.Length > 0 && right > tagLeft + 16)
+                double right = fr.Right - 8;
+                if (c.Muted)
                 {
-                    double maxW = right - tagLeft;
-                    IBrush tagBrush = st.ModTargetVoice >= 0 ? ModulatorBadgeFg : label;
-                    var wft = GetText(rawTag, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
-                    if (wft.Width > maxW)
+                    var mft = GetText("MUTE", OnBadge, fs * 0.78, mono: true, bold: true);
+                    var br = new Rect(right - mft.Width - 8, ty + 1, mft.Width + 8, mft.Height);
+                    context.DrawRectangle(MuteBrush ?? FallbackMute, null, new RoundedRect(br, 3));
+                    context.DrawText(mft, new Point(br.X + 4, ty + 1));
+                    right = br.X - 6;
+                }
+                if (st.Samples is not null)
+                {
+                    var noteFt = GetText(st.Note ?? "", c.Muted ? label : text, fs, mono: true, bold: true);
+                    double nx = fr.X + 24 + nameFt.Width + 10;
+                    double tagLeft = nx + noteFt.Width + 10;
+                    if (nx + noteFt.Width <= right)
+                        context.DrawText(noteFt, new Point(nx, ty));
+
+                    string rawTag = st.Wave ?? "";
+                    if (rawTag.Length > 0 && right > tagLeft + 16)
                     {
-                        int keep = rawTag.Length - 1;
-                        while (keep >= 3)
+                        double maxW = right - tagLeft;
+                        IBrush tagBrush = st.ModTargetVoice >= 0 ? ModulatorBadgeFg : label;
+                        var wft = GetText(rawTag, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
+                        if (wft.Width > maxW)
                         {
-                            string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
-                            wft = GetText(cand, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
-                            if (wft.Width <= maxW) break;
-                            keep--;
+                            int keep = rawTag.Length - 1;
+                            while (keep >= 3)
+                            {
+                                string cand = keep <= 3 ? rawTag[..keep] : rawTag[..keep].TrimEnd() + "…";
+                                wft = GetText(cand, tagBrush, fs * 0.9, mono: true, bold: st.ModTargetVoice >= 0);
+                                if (wft.Width <= maxW) break;
+                                keep--;
+                            }
+                        }
+                        if (wft.Width <= maxW)
+                        {
+                            if (st.ModTargetVoice >= 0)
+                            {
+                                var br = new Rect(right - wft.Width - 6, ty + 0.5, wft.Width + 6, wft.Height);
+                                context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 2));
+                                context.DrawText(wft, new Point(br.X + 3, ty + 0.5));
+                            }
+                            else
+                            {
+                                context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
+                            }
                         }
                     }
-                    if (wft.Width <= maxW)
+                }
+                if (st.ModTargetVoice >= 0 && c.Body.Height >= 34)
+                {
+                    string modKind = st.ModFlags switch
                     {
-                        if (st.ModTargetVoice >= 0)
-                        {
-                            var br = new Rect(right - wft.Width - 6, ty + 0.5, wft.Width + 6, wft.Height);
-                            context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 2));
-                            context.DrawText(wft, new Point(br.X + 3, ty + 0.5));
-                        }
-                        else
-                        {
-                            context.DrawText(wft, new Point(right - wft.Width, ty + 0.5));
-                        }
+                        0x06 => "RM+SYNC",
+                        0x04 => "RING-MOD",
+                        _ => "HARD-SYNC",
+                    };
+                    string banner = Loc.Format("ScopeModInaudibleBanner", modKind, (st.ModTargetVoice % 3) + 1);
+                    var bft = GetText(banner, ModulatorBadgeFg, fs * 0.76, mono: true, bold: true);
+                    if (bft.Width + 12 <= c.Body.Width)
+                    {
+                        var br = new Rect(c.Body.X + (c.Body.Width - bft.Width - 10) / 2, c.Body.Bottom - bft.Height - 5, bft.Width + 10, bft.Height + 2);
+                        context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 3));
+                        context.DrawText(bft, new Point(br.X + 5, br.Y + 1));
                     }
                 }
             }
-            if (st.ModTargetVoice >= 0 && c.Body.Height >= 34)
+
+            if (showChipBus)
             {
-                string modKind = st.ModFlags switch
+                for (int c = 0; c < cols; c++)
                 {
-                    0x06 => "RM+SYNC",
-                    0x04 => "RING-MOD",
-                    _ => "HARD-SYNC",
-                };
-                string banner = Loc.Format("ScopeModInaudibleBanner", modKind, (st.ModTargetVoice % 3) + 1);
-                var bft = GetText(banner, ModulatorBadgeFg, fs * 0.76, mono: true, bold: true);
-                if (bft.Width + 12 <= c.Body.Width)
-                {
-                    var br = new Rect(c.Body.X + (c.Body.Width - bft.Width - 10) / 2, c.Body.Bottom - bft.Height - 5, bft.Width + 10, bft.Height + 2);
-                    context.DrawRectangle(ModulatorBadgeBg, null, new RoundedRect(br, 3));
-                    context.DrawText(bft, new Point(br.X + 5, br.Y + 1));
+                    var cell = cells[n + c];
+                    var fr = cell.Frame;
+                    double ty = fr.Y + (headerH - fs * 1.25) / 2;
+                    var busFt = GetText($"SID {c + 1} BUS · POST-FLT", Brush(ChipBusColor), fs * 0.92, mono: true, bold: true);
+                    context.DrawText(busFt, new Point(fr.X + 24, ty));
                 }
             }
+
+            double bty = by + (headerH - fs * 1.25) / 2;
+            context.DrawText(GetText("MASTER OUT", Brush(MasterColor), fs * 0.92, mono: true, bold: true), new Point(masterRect.X + 10, bty));
+            if (showRoll)
+            {
+                context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(rollRect.Deflate(0.5), 7));
+                context.DrawText(GetText("PIANO ROLL", label, fs * 0.92, mono: true, bold: true), new Point(rollRect.X + 10, bty));
+            }
+            if (showSpec)
+            {
+                context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 7));
+                context.DrawText(GetText("SPECTRUM", label, fs * 0.92, mono: true, bold: true), new Point(specRect.X + 10, bty));
+            }
+        }
+        else
+        {
+            if (showRoll) context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(rollRect.Deflate(0.5), 7));
+            if (showSpec) context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 7));
         }
 
-        double bty = by + (headerH - fs * 1.25) / 2;
-        context.DrawText(GetText("MASTER OUT", Brush(MasterColor), fs * 0.92, mono: true, bold: true), new Point(masterRect.X + 10, bty));
-        if (showRoll)
+        if (showSpec && specRect.Width >= 180)
         {
-            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(rollRect.Deflate(0.5), 7));
-            context.DrawText(GetText("PIANO ROLL", label, fs * 0.92, mono: true, bold: true), new Point(rollRect.X + 10, bty));
-        }
-        if (showSpec)
-        {
-            context.DrawRectangle(null, Pen(Brush(FrameColor), 1), new RoundedRect(specRect.Deflate(0.5), 7));
-            context.DrawText(GetText("SPECTRUM", label, fs * 0.92, mono: true, bold: true), new Point(specRect.X + 10, bty));
-            if (specRect.Width >= 180)
+            string[] freqLabels = ["120Hz", "500Hz", "2kHz", "8kHz"];
+            double plotW = specRect.Width - 8;
+            double fy = specRect.Bottom - 13.5;
+            for (int fi = 0; fi < freqLabels.Length; fi++)
             {
-                string[] freqLabels = ["120Hz", "500Hz", "2kHz", "8kHz"];
-                double plotW = specRect.Width - 8;
-                double fy = specRect.Bottom - 13.5;
-                for (int fi = 0; fi < freqLabels.Length; fi++)
-                {
-                    double fx = specRect.X + 4 + plotW * ((fi + 1) / 5.0);
-                    var fft = GetText(freqLabels[fi], label, 9.0, mono: true);
-                    context.DrawText(fft, new Point(fx - fft.Width * 0.5, fy));
-                }
+                double fx = specRect.X + 4 + plotW * ((fi + 1) / 5.0);
+                var fft = GetText(freqLabels[fi], label, 9.0, mono: true);
+                context.DrawText(fft, new Point(fx - fft.Width * 0.5, fy));
             }
         }
+    }
+
+    private static IReadOnlyList<VfdAnnunciator> BuildVoiceVfdAnnunciators(VoiceState st, bool isFiltered)
+    {
+        bool active = st.Samples is not null && !st.Muted;
+        byte wm = st.WaveMask;
+        string w = st.Wave ?? "";
+        bool tri = active && ((wm & 0x10) != 0 || w.Contains("TRI", StringComparison.OrdinalIgnoreCase));
+        bool saw = active && ((wm & 0x20) != 0 || w.Contains("SAW", StringComparison.OrdinalIgnoreCase));
+        bool pls = active && ((wm & 0x40) != 0 || w.Contains("PLS", StringComparison.OrdinalIgnoreCase) || w.Contains("PUL", StringComparison.OrdinalIgnoreCase));
+        bool noi = active && ((wm & 0x80) != 0 || w.Contains("NOI", StringComparison.OrdinalIgnoreCase) || w.Contains("NSE", StringComparison.OrdinalIgnoreCase));
+        bool syn = active && ((st.ModFlags & 0x02) != 0 || (wm & 0x02) != 0 || w.Contains("SYN", StringComparison.OrdinalIgnoreCase));
+        bool rng = active && ((st.ModFlags & 0x04) != 0 || (wm & 0x04) != 0 || w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase));
+        return
+        [
+            new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber),
+            new("TRI", tri, VfdDisplayControl.VfdCyan),
+            new("SAW", saw, VfdDisplayControl.VfdCyan),
+            new("PLS", pls, VfdDisplayControl.VfdCyan),
+            new("NOI", noi, VfdDisplayControl.VfdAmber),
+            new("SYN", syn, VfdDisplayControl.VfdAmber),
+            new("RNG", rng, VfdDisplayControl.VfdAmber),
+            new("MUTE", st.Muted, VfdDisplayControl.VfdRed),
+        ];
     }
 
     private RollNote[] BuildRoll(Rect r, out double playX)
@@ -1011,7 +1238,7 @@ public partial class VoiceScopeStrip : WidgetBase
             bool muted = _muted?.Contains(ev.VoiceIdx) == true;
             var col = TraceColor(ev.VoiceIdx);
             if (muted) col = WithAlpha(col, 0.3);
-            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted));
+            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2)));
         }
         return list.ToArray();
     }
