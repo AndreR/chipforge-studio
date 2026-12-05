@@ -27,6 +27,7 @@ public static class Program
                 "roundtrip" => RoundtripCommand.Run(rest),
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "sidfont-refresh-visuals" => SidFontBuildCommand.RunRefreshVisuals(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
                 "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
                 "hvsc-extract" => HvscExtractCommand.Run(rest),

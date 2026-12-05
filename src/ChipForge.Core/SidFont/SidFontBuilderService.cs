@@ -889,6 +889,11 @@ public sealed class SidFontBuilderService : IDisposable
         }, monitorCts.Token);
 
         var sync = new object();
+        using var checkpointWriter = new AsyncCheckpointWriter(outPath, () =>
+        {
+            lock (sync)
+                return BuildSnapshot();
+        });
         int newlyComputed = 0;
         int stoppedByTimeLimit = 0;
         bool cancelled = false;
@@ -944,7 +949,7 @@ public sealed class SidFontBuilderService : IDisposable
                             .Min();
                     }
                 }
-                SidFontArchive.Save(outPath, BuildSnapshot());
+                checkpointWriter.RequestSave();
             }
         }
 
@@ -1101,7 +1106,7 @@ public sealed class SidFontBuilderService : IDisposable
                                     Interlocked.Increment(ref skipped);
                                     sustEntryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                                     if (!sustEntryDone)
-                                        SidFontArchive.Save(outPath, BuildSnapshot());
+                                        checkpointWriter.RequestSave();
                                 }
 
                                 FinalizeAndSaveEntryIfDone(
@@ -1251,7 +1256,7 @@ public sealed class SidFontBuilderService : IDisposable
                                     Interlocked.Increment(ref skipped);
                                     velEntryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                                     if (!velEntryDone)
-                                        SidFontArchive.Save(outPath, BuildSnapshot());
+                                        checkpointWriter.RequestSave();
                                 }
 
                                 FinalizeAndSaveEntryIfDone(
@@ -1362,7 +1367,7 @@ public sealed class SidFontBuilderService : IDisposable
                                         Interlocked.Increment(ref skipped);
                                         ccDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                                         if (!ccDone)
-                                            SidFontArchive.Save(outPath, BuildSnapshot());
+                                            checkpointWriter.RequestSave();
                                     }
                                     FinalizeAndSaveEntryIfDone(item.EntryId, ref ccNameSnap, ref ccBestSnap, ref ccCountSnap, ccDone);
                                     tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
@@ -2022,16 +2027,25 @@ public sealed class SidFontBuilderService : IDisposable
 
                         float[] centerRef = refs[centerIdx];
                         bool aaDecimation = preset.Options.EnableAaDecimation != 0;
+                        SidFontVisualRecord? centerRefVis = null;
 
                         List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
                             .Select(t =>
                             {
-                                if (t.LoudnessDb.HasValue)
+                                if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                                     return t;
                                 float[] tWav = RenderTierMonoForLoudness(
                                     t, centerPitch, item.GateSec, velDyn,
                                     multispeed, sampleRate, is6581, aaDecimation);
-                                return t with { LoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, tWav) };
+                                centerRefVis ??= SidFontVisuals.ComputeVisualRecord(centerRef, (int)sampleRate);
+                                var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)sampleRate);
+                                var metrics = SidFontVisuals.ComputeSpectrogramMetrics(centerRefVis, sidVis);
+                                return t with
+                                {
+                                    LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(centerRef, tWav),
+                                    SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                                    SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                                };
                             })
                             .ToList();
 
@@ -2256,7 +2270,7 @@ public sealed class SidFontBuilderService : IDisposable
                             entryBestLossSnap = entry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(prunedBestLoss).Min();
                             entryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                             if (!entryDone)
-                                SidFontArchive.Save(outPath, BuildSnapshot());
+                                checkpointWriter.RequestSave();
                         }
 
                         string entryNameFinal = item.EntryName;
@@ -2816,15 +2830,24 @@ public sealed class SidFontBuilderService : IDisposable
                                 drumCandidates.AddRange(item.ExistingCell.Tiers);
 
                             bool drumAaDecimation = preset.Options.EnableAaDecimation != 0;
+                            SidFontVisualRecord? drumRefVis = null;
                             List<SidFontTier> drumPruned = SidFontArchive.ParetoPruneTiers(drumCandidates)
                                 .Select(t =>
                                 {
-                                    if (t.LoudnessDb.HasValue)
+                                    if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                                         return t;
                                     float[] tWav = RenderTierMonoForLoudness(
                                         t, item.Note, 0.14f, 1.0f,
                                         multispeed, sampleRate, is6581, drumAaDecimation);
-                                    return t with { LoudnessDb = SidFontVisuals.ComputeGainDb(wav, tWav) };
+                                    drumRefVis ??= SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
+                                    var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)sampleRate);
+                                    var metrics = SidFontVisuals.ComputeSpectrogramMetrics(drumRefVis, sidVis);
+                                    return t with
+                                    {
+                                        LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(wav, tWav),
+                                        SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                                        SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                                    };
                                 })
                                 .ToList();
 
@@ -2893,7 +2916,7 @@ public sealed class SidFontBuilderService : IDisposable
                                 entryMap[item.EntryId] = entry;
                                 newlyComputed++;
                                 entryCellsCountSnap = entry.Cells.Count;
-                                SidFontArchive.Save(outPath, BuildSnapshot());
+                                checkpointWriter.RequestSave();
                                 entryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                             }
 
@@ -2950,6 +2973,7 @@ public sealed class SidFontBuilderService : IDisposable
             }
         }
 
+        checkpointWriter.FlushAndStop();
         EmitProgress(tracker.GetSnapshot());
 
         if (!cancelled)
@@ -3736,6 +3760,11 @@ public sealed class SidFontBuilderService : IDisposable
         }, monitorCts.Token);
 
         var sync = new object();
+        using var reevalCheckpointWriter = new AsyncCheckpointWriter(outPath, () =>
+        {
+            lock (sync)
+                return BuildReevalSnapshot();
+        });
         int evaluatedCount = 0;
         int stoppedByTimeLimit = 0;
         bool cancelled = false;
@@ -3790,11 +3819,13 @@ public sealed class SidFontBuilderService : IDisposable
 
                         float oldBestLoss = item.Cell.Tiers.Min(t => t.Loss);
                         var updatedTiers = new List<SidFontTier>(item.Cell.Tiers.Count);
+                        SidFontVisualRecord? cellRefVisual = null;
 
                         if (item.IsDrum)
                         {
                             float[] wav = RenderSf2Probe(sf2Path, [0], item.ProgramOrNote, 0.14f, 0.32f, sampleRate, isPerc: true);
                             var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = 0.14f, VelocityDyn = 1.0f };
+                            cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
 
                             foreach (var tier in item.Cell.Tiers)
@@ -3811,7 +3842,15 @@ public sealed class SidFontBuilderService : IDisposable
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
                                     tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true);
                                 float gainDb = SidFontVisuals.ComputeGainDb(wav, tierMonoWav);
-                                updatedTiers.Add(tier with { Loss = finalLoss, LoudnessDb = gainDb });
+                                var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
+                                var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
+                                updatedTiers.Add(tier with
+                                {
+                                    Loss = finalLoss,
+                                    LoudnessDb = gainDb,
+                                    SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                                    SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                                });
                             }
                         }
                         else
@@ -3835,6 +3874,7 @@ public sealed class SidFontBuilderService : IDisposable
                             }
 
                             int centerIdx = pitches.Length / 2;
+                            cellRefVisual = SidFontVisuals.ComputeVisualRecord(refs[centerIdx], (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, oldBestLoss);
 
                             foreach (var tier in item.Cell.Tiers)
@@ -3853,7 +3893,15 @@ public sealed class SidFontBuilderService : IDisposable
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
                                     tier, pitches[centerIdx], gateSec, velDyn, multispeed, sampleRate, is6581, aaDecimation: true);
                                 float gainDb = SidFontVisuals.ComputeGainDb(refs[centerIdx], tierMonoWav);
-                                updatedTiers.Add(tier with { Loss = finalLoss, LoudnessDb = gainDb });
+                                var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
+                                var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
+                                updatedTiers.Add(tier with
+                                {
+                                    Loss = finalLoss,
+                                    LoudnessDb = gainDb,
+                                    SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                                    SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                                });
                             }
                         }
 
@@ -3876,6 +3924,9 @@ public sealed class SidFontBuilderService : IDisposable
 
                         lock (sync)
                         {
+                            if (cellRefVisual is not null && item.Cell.VisualId is int vi && vi >= 0 && vi < visuals.Count)
+                                visuals[vi] = cellRefVisual;
+
                             SidFontEntry entry = entryMap[item.EntryId];
                             var updatedCells = new List<SidFontCell>(entry.Cells.Count);
                             bool replaced = false;
@@ -3956,7 +4007,7 @@ public sealed class SidFontBuilderService : IDisposable
                                             .Min();
                                     }
                                 }
-                                SidFontArchive.Save(outPath, BuildReevalSnapshot());
+                                reevalCheckpointWriter.RequestSave();
                             }
                         }
 
@@ -4014,6 +4065,7 @@ public sealed class SidFontBuilderService : IDisposable
             }
         }
 
+        reevalCheckpointWriter.FlushAndStop();
         EmitProgress(tracker.GetSnapshot());
 
         SidFontFile finalFile = BuildReevalSnapshot();
@@ -4684,6 +4736,67 @@ public sealed class SidFontBuilderService : IDisposable
                 return true;
         }
         return false;
+    }
+
+    private sealed class AsyncCheckpointWriter : IDisposable
+    {
+        private readonly string _outPath;
+        private readonly Func<SidFontFile> _snapshotBuilder;
+        private readonly TimeSpan _interval;
+        private readonly SemaphoreSlim _signal = new(0, 1);
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _writerTask;
+        private int _dirty;
+
+        public AsyncCheckpointWriter(string outPath, Func<SidFontFile> snapshotBuilder, TimeSpan? interval = null)
+        {
+            _outPath = outPath;
+            _snapshotBuilder = snapshotBuilder;
+            _interval = interval ?? TimeSpan.FromSeconds(10);
+            _writerTask = Task.Run(RunLoopAsync);
+        }
+
+        public void RequestSave()
+        {
+            if (Interlocked.Exchange(ref _dirty, 1) == 0)
+            {
+                try { _signal.Release(); } catch (SemaphoreFullException) { }
+            }
+        }
+
+        private async Task RunLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                try
+                {
+                    await _signal.WaitAsync(_cts.Token).ConfigureAwait(false);
+                    await Task.Delay(_interval, _cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                if (Interlocked.Exchange(ref _dirty, 0) != 0)
+                    SidFontArchive.Save(_outPath, _snapshotBuilder());
+            }
+        }
+
+        public void FlushAndStop()
+        {
+            _cts.Cancel();
+            try { _writerTask.GetAwaiter().GetResult(); } catch { }
+            if (Interlocked.Exchange(ref _dirty, 0) != 0)
+                SidFontArchive.Save(_outPath, _snapshotBuilder());
+        }
+
+        public void Dispose()
+        {
+            FlushAndStop();
+            _signal.Dispose();
+            _cts.Dispose();
+        }
     }
 
     private sealed record ReevalWorkItem(

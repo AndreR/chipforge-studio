@@ -172,12 +172,12 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips12352Bytes()
+    public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips36992Bytes()
     {
-        Assert.Equal(64, SidFontVisualRecord.RmsCount);
-        Assert.Equal(128, SidFontVisualRecord.ErbFrames);
-        Assert.Equal(96, SidFontVisualRecord.ErbBands);
-        Assert.Equal(12_352, SidFontVisualRecord.RecordSize);
+        Assert.Equal(128, SidFontVisualRecord.RmsCount);
+        Assert.Equal(256, SidFontVisualRecord.ErbFrames);
+        Assert.Equal(144, SidFontVisualRecord.ErbBands);
+        Assert.Equal(36_992, SidFontVisualRecord.RecordSize);
 
         const int sr = 48000;
         int len = sr / 2; // 0.5 s
@@ -196,7 +196,7 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(SidFontVisualRecord.ErbLength, rec1.RefErbThumb.Length);
         Assert.Equal(255, rec1.RefRmsCurve.Max());
         Assert.True(rec1.RefRmsCurve[0] > rec1.RefRmsCurve[20]); // Decaying envelope
-        Assert.Equal(0, rec1.RefRmsCurve[63]); // Beyond 0.5 s -> silent tail
+        Assert.Equal(0, rec1.RefRmsCurve[SidFontVisualRecord.RmsLength - 1]); // Beyond 0.5 s -> silent tail
         Assert.Equal(255, rec1.RefErbThumb.Max());
         Assert.All(recSilent.RefRmsCurve, b => Assert.Equal(0, b));
         Assert.All(recSilent.RefErbThumb, b => Assert.Equal(0, b));
@@ -206,6 +206,13 @@ public sealed class SidFontTests : IDisposable
         Assert.All(avg24, v => Assert.InRange(v, 0f, 1f));
         Assert.True(avg24.Max() > 0f);
         Assert.All(SidFontVisuals.Compute24BandErbAverage(recSilent), v => Assert.Equal(0f, v));
+
+        var selfMetrics = SidFontVisuals.ComputeSpectrogramMetrics(rec1, rec1);
+        Assert.Equal(0f, selfMetrics.SpecDeltaDb, 3);
+        Assert.InRange(selfMetrics.SpecCorr2D, 0.999f, 1.001f);
+
+        var diffMetrics = SidFontVisuals.ComputeSpectrogramMetrics(rec1, recSilent);
+        Assert.True(diffMetrics.SpecDeltaDb > 10f);
 
         byte[] bin = SidFontVisuals.ToBytes([rec1, recSilent]);
         Assert.Equal(SidFontVisuals.HeaderSize + 2 * SidFontVisualRecord.RecordSize, bin.Length);
@@ -220,6 +227,21 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(rec1.RefErbThumb, decoded[0].RefErbThumb);
         Assert.Equal(recSilent.RefRmsCurve, decoded[1].RefRmsCurve);
         Assert.Equal(recSilent.RefErbThumb, decoded[1].RefErbThumb);
+
+        // Legacy SDFV v1 (12,352 bytes) must decode & upsample cleanly
+        var v1 = new byte[SidFontVisuals.HeaderSize + SidFontVisualRecord.LegacyV1RecordSize];
+        v1[0] = (byte)'S'; v1[1] = (byte)'D'; v1[2] = (byte)'F'; v1[3] = (byte)'V';
+        v1[4] = 1; v1[5] = 0; // version 1
+        v1[6] = unchecked((byte)(SidFontVisualRecord.LegacyV1RecordSize & 0xFF));
+        v1[7] = unchecked((byte)((SidFontVisualRecord.LegacyV1RecordSize >> 8) & 0xFF));
+        v1[8] = 1; // count = 1
+        Array.Fill(v1, (byte)200, SidFontVisuals.HeaderSize, SidFontVisualRecord.LegacyV1RecordSize);
+        List<SidFontVisualRecord> decodedV1 = SidFontVisuals.FromBytes(v1);
+        Assert.Single(decodedV1);
+        Assert.Equal(SidFontVisualRecord.RmsLength, decodedV1[0].RefRmsCurve.Length);
+        Assert.Equal(SidFontVisualRecord.ErbLength, decodedV1[0].RefErbThumb.Length);
+        Assert.Equal((byte)200, decodedV1[0].RefRmsCurve[0]);
+        Assert.Equal((byte)200, decodedV1[0].RefErbThumb[0]);
 
         // Corrupt magic must throw
         byte[] bad = (byte[])bin.Clone();

@@ -406,9 +406,11 @@ pub struct AudioFeatures {
     pub sust_erb_early: [f32; 24],
     pub sust_erb_late: [f32; 24],
     pub rel_erb: [f32; 24],
+    pub erb_grid_16x24: [f32; 16 * 24],
     pub spec_roughness: f32,
     pub amp_roughness: f32,
     pub am_mod_fast: f32,
+    pub fine_am_ring: f32,
     pub tick_spec_flux: f32,
     pub sust_vib_cents: f32,
     pub max_win_vib_cents: f32,
@@ -698,6 +700,23 @@ pub fn compute_audio_features(
         sust_erb_late
     };
 
+    let mut erb_grid_16x24 = [0.0f32; 16 * 24];
+    let grid_frames = rel_end.max(1).min(n_frames);
+    for t in 0..16 {
+        let f0 = (t * grid_frames) / 16;
+        let f1 = (((t + 1) * grid_frames) / 16).max(f0 + 1).min(grid_frames);
+        let cnt = (f1 - f0) as f32;
+        let row_off = t * 24;
+        for f in f0..f1 {
+            for b in 0..24 {
+                erb_grid_16x24[row_off + b] += norm_erb_mat[f][b];
+            }
+        }
+        for b in 0..24 {
+            erb_grid_16x24[row_off + b] /= cnt;
+        }
+    }
+
     // 2b. Pitch-Adaptive Multi-Resolution Onset Analysis
     let gs_val = gate_sec.unwrap_or(0.220);
     let onset_sec_cap = gs_val.min(0.220);
@@ -738,6 +757,47 @@ pub fn compute_audio_features(
     }
     let glob_rms_peak = max_rms.max(e_rms_max).max(1e-6);
     let onset_rms_fine: Vec<f32> = e_rms_full[..n_eframes].iter().map(|&r| r / glob_rms_peak).collect();
+
+    // Fine sub-frame AM ringing energy (12..42 Hz) on 1.45 ms RMS (avoids 40 ms window smearing)
+    let mut fine_am_ring = 0.0f32;
+    if e_rms_full.len() >= 32 {
+        let e_fps = sr as f32 / e_hop as f32;
+        let skip_att = (e_rms_full.len() / 8).min((0.04 * e_fps) as usize);
+        let sl = &e_rms_full[skip_att..];
+        let n_sl = sl.len();
+        if n_sl >= 24 {
+            let n_f = n_sl as f64;
+            let mean_t = 0.5 * (n_f - 1.0);
+            let mean_y = sl.iter().map(|&v| (v / glob_rms_peak) as f64).sum::<f64>() / n_f;
+            let (mut num, mut den) = (0.0f64, 0.0f64);
+            for (i, &v) in sl.iter().enumerate() {
+                let dt = (i as f64) - mean_t;
+                num += dt * (((v / glob_rms_peak) as f64) - mean_y);
+                den += dt * dt;
+            }
+            let slope = if den > 1e-12 { num / den } else { 0.0 };
+            let intercept = mean_y - slope * mean_t;
+            let f_win = get_tls_hanning(n_sl);
+            let fft_f = get_tls_real_fft(n_sl);
+            let mut f_in = fft_f.make_input_vec();
+            let mut f_out = fft_f.make_output_vec();
+            let mut f_scr = fft_f.make_scratch_vec();
+            for i in 0..n_sl {
+                let y = (sl[i] / glob_rms_peak) as f64;
+                f_in[i] = ((y - (intercept + slope * (i as f64))) as f32) * f_win[i];
+            }
+            let _ = fft_f.process_with_scratch(&mut f_in, &mut f_out, &mut f_scr);
+            let f_df = e_fps / n_sl as f32;
+            let mut sum_r2 = 0.0f32;
+            for (b, c) in f_out.iter().enumerate() {
+                let rf = b as f32 * f_df;
+                if (12.0..=42.0).contains(&rf) {
+                    sum_r2 += c.re * c.re + c.im * c.im;
+                }
+            }
+            fine_am_ring = ((sum_r2 * 2.0).sqrt() / ((n_sl as f32) * 0.612).max(1.0)).min(1.0);
+        }
+    }
 
     let early_cap = gs_val.min(0.250);
     let early_win_n = ((early_cap * sr as f64 / e_hop as f64).round() as usize)
@@ -1918,9 +1978,11 @@ pub fn compute_audio_features(
         sust_erb_early,
         sust_erb_late,
         rel_erb,
+        erb_grid_16x24,
         spec_roughness,
         amp_roughness,
         am_mod_fast,
+        fine_am_ring,
         tick_spec_flux,
         sust_vib_cents,
         max_win_vib_cents,
@@ -2454,14 +2516,33 @@ pub fn compute_patch_loss(
         // 5. Roughness, AM-Flutter, 1-Tick Spectral Alternation, Sub-rumble, Interharmonics, Vibrato, Chroma
         let spec_rough_diff = (cand_f.spec_roughness as f64 - ref_f.spec_roughness as f64 * 1.12 - 0.012).max(0.0);
         let amp_rough_diff = (cand_f.amp_roughness as f64 - ref_f.amp_roughness as f64 * 1.12 - 0.008).max(0.0);
+        let amp_rough_def = if ref_f.amp_roughness > 0.03 {
+            (ref_f.amp_roughness as f64 * 0.75 - cand_f.amp_roughness as f64).max(0.0)
+        } else {
+            0.0
+        };
         let am_fast_ex = (cand_f.am_mod_fast as f64 - ref_f.am_mod_fast as f64 * 1.15 - 0.015).max(0.0);
+        let am_fast_def = if ref_f.am_mod_fast > 0.04 {
+            (ref_f.am_mod_fast as f64 * 0.80 - cand_f.am_mod_fast as f64).max(0.0)
+        } else {
+            0.0
+        };
         let tick_flux_ex = (cand_f.tick_spec_flux as f64 - ref_f.tick_spec_flux as f64 * 1.15 - 0.04).max(0.0);
+        let tick_flux_def = if ref_f.tick_spec_flux > 0.08 {
+            (ref_f.tick_spec_flux as f64 * 0.75 - cand_f.tick_spec_flux as f64).max(0.0)
+        } else {
+            0.0
+        };
         let roughness_loss = 1.5 * spec_rough_diff
             + 16.0 * spec_rough_diff * spec_rough_diff
             + 1.5 * amp_rough_diff
-            + 16.0 * amp_rough_diff * amp_rough_diff;
-        let am_fast_loss = 0.75 * am_fast_ex + 6.5 * am_fast_ex * am_fast_ex;
-        let tick_flux_loss = 1.8 * tick_flux_ex + 5.5 * tick_flux_ex * tick_flux_ex;
+            + 16.0 * amp_rough_diff * amp_rough_diff
+            + 1.5 * amp_rough_def
+            + 12.0 * amp_rough_def * amp_rough_def;
+        let am_fast_loss = 0.75 * am_fast_ex + 6.5 * am_fast_ex * am_fast_ex
+            + 1.8 * am_fast_def + 10.0 * am_fast_def * am_fast_def;
+        let tick_flux_loss = 1.8 * tick_flux_ex + 5.5 * tick_flux_ex * tick_flux_ex
+            + 1.6 * tick_flux_def + 6.0 * tick_flux_def * tick_flux_def;
 
         let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.006).max(0.0);
         let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.025).max(0.0);
@@ -2605,4 +2686,53 @@ pub fn compute_patch_loss(
     }
 
     (total_loss / total_weight.max(1e-6)) as f32
+}
+
+/// Stage-2 Coarse-to-Fine Top-K rescore penalty:
+/// combines fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS) and 16x24 2D-ERB structural match (SpecDelta + 2D-Corr).
+pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_list: &[AudioFeatures]) -> f32 {
+    let mut sum = 0.0f64;
+    let mut cnt = 0usize;
+    for (rf, cf) in ref_feats_list.iter().zip(cand_feats_list.iter()) {
+        let mut s_pen = 0.0f64;
+        if rf.fine_am_ring > 0.06 {
+            let def = ((rf.fine_am_ring as f64) * 0.78 - (cf.fine_am_ring as f64)).max(0.0);
+            let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
+            s_pen += 1.4 * def + 8.0 * def * def + 0.8 * ex + 4.0 * ex * ex;
+        }
+
+        // 16x24 2D-ERB SpecDelta + Pearson 2D-Correlation
+        let n = rf.erb_grid_16x24.len();
+        let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
+        let (mut act_sq, mut act_cnt) = (0.0f64, 0usize);
+        for i in 0..n {
+            let x = rf.erb_grid_16x24[i] as f64;
+            let y = cf.erb_grid_16x24[i] as f64;
+            sum_x += x;
+            sum_y += y;
+            if x > 0.10 || y > 0.10 {
+                let d = y - x;
+                act_sq += d * d;
+                act_cnt += 1;
+            }
+        }
+        let spec_delta = if act_cnt > 0 { (act_sq / act_cnt as f64).sqrt() } else { 0.0 };
+        let mean_x = sum_x / n as f64;
+        let mean_y = sum_y / n as f64;
+        let (mut cov, mut var_x, mut var_y) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n {
+            let dx = rf.erb_grid_16x24[i] as f64 - mean_x;
+            let dy = cf.erb_grid_16x24[i] as f64 - mean_y;
+            cov += dx * dy;
+            var_x += dx * dx;
+            var_y += dy * dy;
+        }
+        let denom = (var_x * var_y).sqrt();
+        let corr_2d = if denom > 1e-9 { (cov / denom).clamp(-1.0, 1.0) } else { 0.0 };
+        s_pen += 0.25 * (1.0 - corr_2d).max(0.0) + 0.60 * spec_delta * spec_delta;
+
+        sum += s_pen;
+        cnt += 1;
+    }
+    if cnt > 0 { (sum / cnt as f64) as f32 } else { 0.0 }
 }

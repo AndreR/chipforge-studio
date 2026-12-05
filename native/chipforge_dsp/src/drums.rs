@@ -6765,22 +6765,23 @@ pub fn optimize_drum_same_chip_2v(
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
 
-    // Direct case: already valid on 1 SID chip (L2 is DRY or both share identical filter)
-    let already_same_chip = res2.f2.filt_enabled == 0
-        || (res2.f1.filt_enabled != 0
-            && res2.f1.filt_mode == res2.f2.filt_mode
-            && res2.f1.filt_cutoff == res2.f2.filt_cutoff
-            && res2.f1.filt_res == res2.f2.filt_res
-            && res2.f1.filt_env_ticks == res2.f2.filt_env_ticks
-            && res2.f1.filt_stage2_delay == res2.f2.filt_stage2_delay);
+    // Direct case: already valid on 1 SID chip (same $D418 volume AND L2 is DRY or shares identical filter)
+    let already_same_chip = res2.vol2 == 15
+        && (res2.f2.filt_enabled == 0
+            || (res2.f1.filt_enabled != 0
+                && res2.f1.filt_mode == res2.f2.filt_mode
+                && res2.f1.filt_cutoff == res2.f2.filt_cutoff
+                && res2.f1.filt_res == res2.f2.filt_res
+                && res2.f1.filt_env_ticks == res2.f2.filt_env_ticks
+                && res2.f1.filt_stage2_delay == res2.f2.filt_stage2_delay));
     if already_same_chip {
         return *res2;
     }
 
     let dry_f = FilterSpec::default();
     let routings: [(SidGenome, FilterSpec, SidGenome, f32, u8, u64); 2] = [
-        (res2.g1, res2.f1, res2.g2, res2.detune2_cents, res2.vol2.clamp(1, 15), 0x5C01_A001),
-        (res2.g2, res2.f2, res2.g1, -res2.detune2_cents, 12, 0x5C02_B002),
+        (res2.g1, res2.f1, res2.g2, res2.detune2_cents, 15, 0x5C01_A001),
+        (res2.g2, res2.f2, res2.g1, -res2.detune2_cents, 15, 0x5C02_B002),
     ];
 
     let mut best_sc_loss = f32::INFINITY;
@@ -6805,14 +6806,13 @@ pub fn optimize_drum_same_chip_2v(
             (dl, nfl, ds, nfs)
         };
 
-        // True MOS 8580 / 6581 single-SID shared-filter evaluation (B2): voice 0 routed through `cf` (mask 0x01), voice 1 DRY
-        let eval_shared_dry = |d1: &(Vec<f32>, usize, Vec<f32>, usize), d2: &(Vec<f32>, usize, Vec<f32>, usize), cf: &FilterSpec, cv: u8| -> f32 {
-            let g2 = layer_vol_to_gain(cv.clamp(1, 15));
+        // True MOS 8580 / 6581 single-SID shared-filter & shared-$D418 evaluation (both voices at 1.0)
+        let eval_shared_dry = |d1: &(Vec<f32>, usize, Vec<f32>, usize), d2: &(Vec<f32>, usize, Vec<f32>, usize), cf: &FilterSpec, _cv: u8| -> f32 {
             let f_opt = active_filter_opt(cf);
             let vmask = if f_opt.is_some() { 0x01u8 } else { 0x00u8 };
-            let mut mix_l = renderer.apply_shared_single_sid_filter_ex(&[(&d1.0, 1.0f32), (&d2.0, g2)], d1.1.max(d2.1), f_opt, vmask, aa_sc);
+            let mut mix_l = renderer.apply_shared_single_sid_filter_ex(&[(&d1.0, 1.0f32), (&d2.0, 1.0f32)], d1.1.max(d2.1), f_opt, vmask, aa_sc);
             if mix_l.len() > n_target { mix_l.truncate(n_target); } else if mix_l.len() < n_target { mix_l.resize(n_target, 0.0); }
-            let mut mix_s = renderer.apply_shared_single_sid_filter_ex(&[(&d1.2, 1.0f32), (&d2.2, g2)], d1.3.max(d2.3), f_opt, vmask, aa_sc);
+            let mut mix_s = renderer.apply_shared_single_sid_filter_ex(&[(&d1.2, 1.0f32), (&d2.2, 1.0f32)], d1.3.max(d2.3), f_opt, vmask, aa_sc);
             if mix_s.len() > n_target { mix_s.truncate(n_target); } else if mix_s.len() < n_target { mix_s.resize(n_target, 0.0); }
             DRUM_GATE_LONG_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None)
                 + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
@@ -6834,12 +6834,7 @@ pub fn optimize_drum_same_chip_2v(
         };
 
         let mut cur_l = eval_shared_dry(&d1_cur, &d2_cur, &ff, vol);
-        // 1. Volume sweep for DRY layer without re-synthesizing oscillators (A2: 15x faster!)
-        for v in 1u8..=15u8 {
-            let lv = eval_shared_dry(&d1_cur, &d2_cur, &ff, v);
-            if lv < cur_l { cur_l = lv; vol = v; }
-        }
-        // 2. ADSR polish for DRY layer
+        // 1. ADSR polish for DRY layer (shared $D418 volume stays 15)
         let d_now = gd.ad & 0x0F;
         let a_cands: Vec<SidGenome> = (0..=8u8).map(|a| { let mut t = gd; t.ad = (a << 4) | d_now; t }).collect();
         for (lv, tg) in eval_dry_cands(&a_cands, det, vol).into_iter().zip(a_cands) {
@@ -6905,7 +6900,10 @@ pub fn optimize_drum_same_chip_2v(
                         nxt.2.pt_init = ((nxt.2.pt_init as i32) + rng_sc.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                     }
                     3 => {
-                        nxt.4 = ((nxt.4 as i32) + rng_sc.random_range(-3..=3)).clamp(1, 15) as u8;
+                        let d = ((nxt.2.ad & 0x0F) as i32 + rng_sc.random_range(-3..=3)).clamp(0, 15) as u8;
+                        let s = (((nxt.2.sr >> 4) & 0x0F) as i32 + rng_sc.random_range(-3..=3)).clamp(0, 15) as u8;
+                        nxt.2.ad = (nxt.2.ad & 0xF0) | d;
+                        nxt.2.sr = (s << 4) | (nxt.2.sr & 0x0F);
                     }
                     _ => {
                         nxt.3 = (nxt.3 + rng_sc.random_range(-10.0f32..=10.0f32)).clamp(-50.0, 50.0);
