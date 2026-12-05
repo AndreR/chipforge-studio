@@ -1,57 +1,75 @@
 # ChipForge Studio
 
-MIDI-to-SID / GoatTracker 2 (`.sng`, `.sid`, `.zx02`) converter built with .NET 10, Avalonia, and a native Rust DSP/autotuner library (`chipforge_dsp`).
+C64 Multi-SID / GoatTracker 2 (`.sng`, `.sid`, `.prg`, `.zx02`) workstation and MIDI-to-SID converter built with .NET 10, Avalonia, SkiaSharp, and a native Rust DSP/autotuner library (`chipforge_dsp`).
 
-## What it does
+## Quick Start (Prebuilt Releases)
 
-- Parses Standard MIDI Files (Format 0/1), detects grid/tempo changes, and maps tracks onto 1–3 SID chips (3–9 voices, PSID v2/v3/v4).
-- Includes 71 built-in SID instruments with embedded VICE ReSID BS.1770 loudness profiles for both MOS 8580 and MOS 6581.
-- Optional per-section filter and patch autotuning (`--autotune`) using a native Rust SID renderer, `realfft` ERB/MR-STFT loss, `rayon` Simulated Annealing, and direct in-memory `.sf2` playback via `rustysynth` (no external `fluidsynth` process needed).
-- Modular accompaniment system (`IAccompanimentStyle`) with `none`, `bordun`, `discantus`, `estampie`, `organum`, and `arpeggio`.
-- Optional C64 RAM compaction (`--max-ram-bytes`) and `0x06`/`0x0D`/`0x0E`/`0x0F` tracker FX handling.
+1. Download the archive for your platform (`win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`) from [Releases](../../releases).
+2. Extract the archive (includes `gui/`, `cli/`, `sidfonts/`, `LICENSE`, and `README.md`).
+3. Run `ChipForge.Gui` (`ChipForge.Gui.exe` on Windows), drop a `.mid` or `.sng` file into the window, and press **F5** to convert or **Ctrl+Space** to audition.
 
-## Build and test
+### Included `.sidfont` Packs (`sidfonts/`)
 
-Requires .NET 10 SDK and Rust (`cargo`).
+- `Default_GM_8580_1x.sidfont` / `Default_GM_8580_2x.sidfont` — General MIDI + Drum banks optimized for MOS 8580 (`1×` and `2×`).
+- `Medieval_Classics_8580_1x.sidfont` — Classic & medieval presets including Bass+Drum `combo:` instruments.
+- `HVSC_Classics_8580_1x.sidfont` — Curated C64 instruments extracted from HVSC SID register traces and GoatTracker 2 presets.
+
+You can stack multiple `.sidfont` packs in the SidFont workspace (`+ Stack Pack`), reorder priority via Drag & Drop, compare `1×` / `2×` / `4×` variants side-by-side (`Speed A/B`), and resync tiers across speeds in Forge (`Cascade Sync` `1× → 2×/4×` and `Backport` `4×/2× → 2×/1×`).
+
+## Features
+
+- **MIDI & `.sng` Conversion:** Parses Standard MIDI Files (Format 0/1), detects grid/tempo changes, and maps tracks onto 1–3 SID chips (3–9 voices, PSID v2/v3/v4, PAL 50 Hz / NTSC 60 Hz, multispeed `1×`–`4×`).
+- **Native SID Engine (`chipforge_dsp`):** Cycle-accurate MOS 6581 / 8580 emulation, `realfft` ERB/MR-STFT perceptual loss, `rayon` Simulated Annealing autotuner (plus optional CUDA acceleration), and direct in-memory `.sf2` playback via `rustysynth` (no external `fluidsynth` required).
+- **Interactive Tracker, Piano Roll & Scope Stage:** 3/6/9-channel GoatTracker 2 pattern editor, live USB MIDI input, 8-tier `.sidfont` inspector with `128×96` ERB spectrograms, fullscreen oscilloscope stage (`F11`), and Ultimate 64 LAN streaming.
+- **Modular Accompaniment (`IAccompanimentStyle`):** `none`, `bordun`, `discantus`, `estampie`, `organum`, and `arpeggio`.
+- **C64 Export & Compaction:** Exports `.sng` (GTS5), `.sid`, `.prg` (via `gt2reloc`), stereo WAV, per-voice WAV stems, and oscilloscope MP4 videos; optional RAM budget compaction (`--max-ram-bytes`).
+
+## Build and Test from Source
+
+Requires **.NET 10 SDK** and **Rust (`cargo`)** (plus `libasound2-dev pkg-config` on Linux).
 
 ```pwsh
 # Native DSP library
-cargo test --manifest-path native/chipforge_dsp/Cargo.toml
+cargo test --manifest-path native/chipforge_dsp/Cargo.toml --release
 cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
 # .NET solution & tests
-dotnet build ChipForge.sln
-dotnet test --project tests/ChipForge.Tests/ChipForge.Tests.csproj
+dotnet build ChipForge.sln -c Release
+dotnet run --project tests/ChipForge.Tests/ChipForge.Tests.csproj -c Release
+dotnet test tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj -c Release
 
 # Desktop UI
-dotnet run --project src/ChipForge.Gui/ChipForge.Gui.csproj
+dotnet run --project src/ChipForge.Gui/ChipForge.Gui.csproj -c Release
 ```
 
-## CLI examples
+## CLI Examples
 
 ```pwsh
 # Single-SID (MOS 8580) with quality score
-dotnet run --project src/ChipForge.Cli -- song.mid -o song.sng --score
+dotnet run --project src/ChipForge.Cli -c Release -- song.mid -o song.sng --score
 
 # Autotune against a SoundFont
-dotnet run --project src/ChipForge.Cli -- song.mid --autotune --sf2 FluidR3_GM.sf2
+dotnet run --project src/ChipForge.Cli -c Release -- song.mid --autotune --sf2 MuseScore_General.sf2
 
 # Dual-SID (8580 + 6581)
-dotnet run --project src/ChipForge.Cli -- song.mid --num-sids 2 --sid-models 8580,6581
+dotnet run --project src/ChipForge.Cli -c Release -- song.mid --num-sids 2 --sid-models 8580,6581
 
 # Fit within a 5120-byte C64 RAM budget
-dotnet run --project src/ChipForge.Cli -- song.mid --max-ram-bytes 5120 --no-master-vol
+dotnet run --project src/ChipForge.Cli -c Release -- song.mid --max-ram-bytes 5120 --no-master-vol
+
+# Backport higher-speed .sidfont tiers (4x/2x -> 2x/1x) with SF2 re-evaluation
+dotnet run --project src/ChipForge.Cli -c Release -- sidfont-backport --source sidfonts/Default_GM_8580_2x.sidfont --target sidfonts/Default_GM_8580_1x.sidfont --sf2 MuseScore_General.sf2
 ```
 
 Common flags:
 - `--sid-model 8580|6581`, `--sid-models 8580,6581,...`
 - `--num-sids 1|2|3`, `--sid2-addr 0xD420`, `--stereo-stage orchestral|spectral`
 - `--accompany`, `--no-accompany`, `--accompany-style auto|none|bordun|discantus|estampie|organum|arpeggio`
-- `--autotune`, `--sf2 <path>`, `--brightness <float>`, `--filter-routing auto|separate|all`
+- `--autotune`, `--sf2 <path>`, `--sidfont <pack.sidfont>`, `--brightness <float>`, `--filter-routing auto|separate|all`
 - `--max-ram-bytes <N>`, `--no-master-vol`, `--multispeed 1..16`, `--score`
 - `--gt2reloc <path>`, `--zx02 <path>` (optional; searched on `PATH` by default)
 
-## Adding accompaniment styles
+## Adding Accompaniment Styles
 
 Implement `IAccompanimentStyle` in `ChipForge.Core.Accompaniment` and register it in `AccompanimentStyleRegistry`:
 
@@ -68,18 +86,23 @@ public sealed class MyCustomStyle : IAccompanimentStyle
 
 The GUI picks up registered styles automatically.
 
-## UI translations
+## UI Translations
 
-Built-in UI languages are `en` and `de` (`src/ChipForge.Gui/Loc.cs`). To add another language, place a `<lang>.json` file in `Locales/` next to the GUI binary using the same keys.
+ChipForge Studio ships with 10 UI languages in `src/ChipForge.Gui/Locales/` (`de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `sv`).
+To add or update a translation, keep all keys aligned with `en.json` (`LocaleParityTests` enforces full key parity across all locale files). The offline `F1` manual (`HelpCatalog.cs`) currently supports `de` and `en`.
 
 ## Releases
 
-Pushing a version tag (`v*`) on `main` triggers `.github/workflows/release.yml` to build and attach `win-x64`, `linux-x64`, and `osx-arm64` packages to a GitHub Release:
+Pushing a version tag (`v*`) on `main` triggers `.github/workflows/release.yml`, which runs `ChipForge.Tests` and `ChipForge.Gui.Tests`, builds all 5 platform targets, bundles `sidfonts/`, `LICENSE`, `README.md`, and `.sha256` checksums, and publishes the GitHub Release (tags containing `-` such as `v0.1.0-beta` are marked as Pre-release automatically):
 
 ```pwsh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.0-beta
+git push origin v0.1.0-beta
 ```
+
+## Contributing
+
+Bug reports, `.sidfont` improvements, locale updates, and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License & Credits
 

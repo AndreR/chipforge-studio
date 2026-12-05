@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an improvement, new SID/tracker feature, or .sidfont workflow
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature or workflow improvement and why it would help.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / Examples
+      description: Optional mockups, C64/GoatTracker2 references, or CLI flag ideas.
