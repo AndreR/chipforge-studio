@@ -272,8 +272,10 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     {
         try
         {
+            await _preview.WaitForPrewarmAsync();
             while (_preview.IsRendering)
                 await Task.Delay(15);
+            RefreshFromPreview();
             if (HasSnapshot || !_session.HasActiveSong)
                 return;
             if (!_preview.IsSidPreview)

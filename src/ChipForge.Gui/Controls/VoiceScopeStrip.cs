@@ -100,6 +100,12 @@ public partial class VoiceScopeStrip : WidgetBase
     [GeneratedStyledProperty(DefaultValue = false)]
     public partial bool ViceStereo { get; set; }
 
+    /// <summary>When true, animate the spectrum bars in classic car-radio equalizer style while prewarming/rendering.</summary>
+    [GeneratedStyledProperty(DefaultValue = false)]
+    public partial bool IsBusy { get; set; }
+
+    private double _busyPhase;
+
     /// <summary>When true, renders a full-screen adaptive 1×3 / 2×3 / 3×3 oscilloscope stage layout.</summary>
     [GeneratedStyledProperty(DefaultValue = false)]
     public partial bool StageMode { get; set; }
@@ -214,6 +220,29 @@ public partial class VoiceScopeStrip : WidgetBase
 
         // Master scope + spectrum (fresh arrays → immutable snapshot for the render thread)
         PreviewAudioService.GetScopeAndSpectrum(_scopeBuf, _binBuf);
+        if (IsBusy)
+        {
+            float maxLive = 0f;
+            for (int i = 0; i < _binBuf.Length; i++)
+                if (_binBuf[i] > maxLive) maxLive = _binBuf[i];
+            if (maxLive < 0.02f)
+            {
+                _busyPhase += 0.14;
+                int nBins = _binBuf.Length;
+                // Classic car-radio bouncing equalizer scanner across the spectrum bands
+                double center = (Math.Sin(_busyPhase) * 0.5 + 0.5) * (nBins - 1);
+                double secondary = (Math.Sin(_busyPhase * 1.7 + 1.8) * 0.5 + 0.5) * (nBins - 1);
+                for (int i = 0; i < nBins; i++)
+                {
+                    double d1 = Math.Abs(i - center);
+                    double d2 = Math.Abs(i - secondary);
+                    float v1 = MathF.Exp(-(float)(d1 * d1) / 7.5f) * 0.85f;
+                    float v2 = MathF.Exp(-(float)(d2 * d2) / 14.0f) * 0.45f;
+                    float baseWave = 0.10f + 0.08f * MathF.Sin((float)_busyPhase * 2.3f + i * 0.45f);
+                    _binBuf[i] = Math.Clamp(MathF.Max(v1, v2) + baseWave, 0f, 1f);
+                }
+            }
+        }
         var master = new float[_scopeBuf.Length];
         Array.Copy(_scopeBuf, master, master.Length);
         var bins = new float[_smooth.Length];

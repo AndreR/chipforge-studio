@@ -1864,7 +1864,9 @@ pub struct SidSequenceTier {
     pub layer_offset: u32,
     pub layer_count: u32,
     pub voices_per_chip: u8,
-    pub _pad: [u8; 3],
+    pub target_chip: u8,
+    pub is_same_chip: u8,
+    pub _pad: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2132,8 +2134,11 @@ pub fn render_sidfont_sequence_stereo_with_voices(
         if lo + lc > layers.len() {
             continue;
         }
-        if lc > num_chips {
-            num_chips = lc;
+        let same_chip = tier.is_same_chip != 0 || lc == 1;
+        let tc = (tier.target_chip as usize).min(2);
+        let needed_chips = if same_chip { tc + 1 } else { lc };
+        if needed_chips > num_chips {
+            num_chips = needed_chips;
         }
         let start_f = ((n.start_sec.max(0.0) as f64) * eff_fps).round() as isize;
         if start_f < 0 || (start_f as usize) >= n_ticks {
@@ -2154,6 +2159,8 @@ pub fn render_sidfont_sequence_stereo_with_voices(
         tier_idx: usize,
         layer_count: usize,
         voices_per_chip: usize,
+        target_chip: usize,
+        same_chip: bool,
         primary_voice: usize,
         steal_end_f: [usize; 3], // per logical voice slot end (normally next note's start_f)
         next_hr_len: [usize; 3], // HR frames needed before next note on that slot
@@ -2173,10 +2180,12 @@ pub fn render_sidfont_sequence_stereo_with_voices(
     for &(start_f, _, t_idx, n) in &valid_notes {
         let tier = &tiers[t_idx];
         let lc = (tier.layer_count as usize).clamp(1, 3);
-        let vp = if lc == 1 {
-            (tier.voices_per_chip as usize).clamp(1, 3)
+        let vp = (tier.voices_per_chip as usize).clamp(1, 3);
+        let same_chip = tier.is_same_chip != 0 || lc == 1;
+        let tc = if same_chip {
+            (tier.target_chip as usize).min(2)
         } else {
-            1
+            0
         };
 
         let primary_v = if vp >= 2 {
@@ -2250,6 +2259,8 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             tier_idx: t_idx,
             layer_count: lc,
             voices_per_chip: vp,
+            target_chip: tc,
+            same_chip,
             primary_voice: primary_v,
             steal_end_f: [n_ticks, n_ticks, n_ticks],
             next_hr_len: [0, 0, 0],
@@ -2330,11 +2341,17 @@ pub fn render_sidfont_sequence_stereo_with_voices(
     let mut chip_bufs: Vec<Vec<f32>> = vec![vec![0.0f32; out_frames]; num_chips];
     let mut voice_bufs: Vec<Vec<i16>> = vec![vec![0i16; out_frames]; num_chips * 3];
     let mut chip_vols: Vec<u8> = vec![15; num_chips];
+    let mut chip_active: Vec<bool> = vec![false; num_chips];
     // Initialize chip_vols from the first note's layers so idle levels match
     if let Some(first_an) = assigned.first() {
         let lo = tiers[first_an.tier_idx].layer_offset as usize;
-        for k in 0..first_an.layer_count.min(num_chips) {
-            chip_vols[k] = layers[lo + k].vol.clamp(1, 15);
+        if first_an.same_chip {
+            let c = first_an.target_chip.min(num_chips - 1);
+            chip_vols[c] = layers[lo].vol.clamp(1, 15);
+        } else {
+            for k in 0..first_an.layer_count.min(num_chips) {
+                chip_vols[k] = layers[lo + k].vol.clamp(1, 15);
+            }
         }
     }
 
@@ -2359,35 +2376,48 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             }
             for k in 0..an.layer_count {
                 let uses_mod = note_layers[n_idx][k].uses_mod;
-                if an.voices_per_chip >= 2 && an.layer_count >= 2 {
+                let tc = an.target_chip.min(num_chips - 1);
+                if an.same_chip && an.voices_per_chip >= 2 && an.layer_count >= 2 {
                     let slot_v = k.min(2);
-                    chip_slots[0][slot_v] = Some(ActiveSlotRef {
+                    chip_active[tc] = true;
+                    chip_slots[tc][slot_v] = Some(ActiveSlotRef {
                         note_idx: n_idx,
                         layer_idx: k,
                         unison_role: 0,
                     });
                     if k == 0 {
-                        chip_vols[0] = note_layers[n_idx][0].vol;
+                        chip_vols[tc] = note_layers[n_idx][0].vol;
                     }
-                } else if an.voices_per_chip >= 2 && k == 0 {
-                    chip_vols[k] = note_layers[n_idx][k].vol;
+                } else if an.same_chip && an.voices_per_chip >= 2 && k == 0 {
+                    chip_active[tc] = true;
+                    chip_vols[tc] = note_layers[n_idx][k].vol;
                     if uses_mod {
-                        chip_slots[0][0] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 0 });
+                        chip_slots[tc][0] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 0 });
                         for sv in 1..an.voices_per_chip.min(3) {
-                            chip_slots[0][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 3 });
+                            chip_slots[tc][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: 3 });
                         }
                     } else {
                         for sv in 0..an.voices_per_chip.min(3) {
-                            chip_slots[0][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: sv as u8 });
+                            chip_slots[tc][sv] = Some(ActiveSlotRef { note_idx: n_idx, layer_idx: 0, unison_role: sv as u8 });
                         }
                     }
                 } else {
-                    chip_vols[k] = note_layers[n_idx][k].vol;
-                    chip_slots[k][an.primary_voice] = Some(ActiveSlotRef {
+                    let c = if an.same_chip { tc } else { k.min(num_chips - 1) };
+                    chip_active[c] = true;
+                    chip_vols[c] = note_layers[n_idx][k].vol;
+                    chip_slots[c][an.primary_voice] = Some(ActiveSlotRef {
                         note_idx: n_idx,
                         layer_idx: k,
                         unison_role: 0,
                     });
+                    if !an.same_chip && an.voices_per_chip >= 2 && uses_mod {
+                        let mod_sv = (an.primary_voice + 2) % 3;
+                        chip_slots[c][mod_sv] = Some(ActiveSlotRef {
+                            note_idx: n_idx,
+                            layer_idx: k,
+                            unison_role: 3,
+                        });
+                    }
                 }
             }
         }
@@ -2543,32 +2573,45 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             }
         }
         3 => {
-            let acc = [is_accent(0), is_accent(1), is_accent(2)];
-            let n_acc = acc.iter().filter(|&&x| x).count();
-            if n_acc == 1 {
-                let c_idx = acc.iter().position(|&x| x).unwrap_or(1);
-                pans[c_idx] = 0.0;
-                let mut side = -0.70f32;
-                for (i, p) in pans.iter_mut().enumerate() {
-                    if i != c_idx {
-                        *p = side;
-                        side = 0.70;
-                    }
+            let active_count = chip_active.iter().filter(|&&a| a).count();
+            if active_count <= 1 {
+                // Single active SID in a 3-SID layout (e.g. SID 3 Center): keep exact mono center
+                for p in pans.iter_mut() {
+                    *p = 0.0;
                 }
-            } else if n_acc == 2 {
-                let m_idx = acc.iter().position(|&x| !x).unwrap_or(0);
-                pans[m_idx] = 0.0;
-                let mut side = -0.45f32;
-                for (i, p) in pans.iter_mut().enumerate() {
-                    if i != m_idx {
-                        *p = side;
-                        side = 0.45;
-                    }
-                }
+            } else if chip_active[0] && chip_active[1] && !chip_active[2] {
+                pans[0] = -0.65;
+                pans[1] = 0.65;
+                pans[2] = 0.0;
             } else {
-                pans[0] = -0.70;
-                pans[1] = 0.0;
-                pans[2] = 0.70;
+                let acc = [is_accent(0), is_accent(1), is_accent(2)];
+                let n_acc = acc.iter().filter(|&&x| x).count();
+                if n_acc == 1 {
+                    let c_idx = acc.iter().position(|&x| x).unwrap_or(2);
+                    pans[c_idx] = 0.0;
+                    let mut side = -0.70f32;
+                    for (i, p) in pans.iter_mut().enumerate() {
+                        if i != c_idx {
+                            *p = side;
+                            side = 0.70;
+                        }
+                    }
+                } else if n_acc == 2 {
+                    let m_idx = acc.iter().position(|&x| !x).unwrap_or(2);
+                    pans[m_idx] = 0.0;
+                    let mut side = -0.45f32;
+                    for (i, p) in pans.iter_mut().enumerate() {
+                        if i != m_idx {
+                            *p = side;
+                            side = 0.45;
+                        }
+                    }
+                } else {
+                    // Matches VoiceScopeStrip 3-SID layout: SID 1 = Left, SID 2 = Right, SID 3 = Center
+                    pans[0] = -0.70;
+                    pans[1] = 0.70;
+                    pans[2] = 0.0;
+                }
             }
         }
         _ => {}
@@ -2576,7 +2619,9 @@ pub fn render_sidfont_sequence_stereo_with_voices(
 
     let total_gain: f32 = chip_vols
         .iter()
-        .map(|&v| layer_vol_to_gain(v))
+        .enumerate()
+        .filter(|&(k, _)| chip_active[k])
+        .map(|(_, &v)| layer_vol_to_gain(v))
         .sum::<f32>()
         .max(1e-6);
     let inv_gain = 1.0f32 / total_gain;

@@ -225,6 +225,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async System.Threading.Tasks.Task EnsureTimelinePreviewAsync()
     {
+        await Preview.WaitForPrewarmAsync();
+        Timeline.Rebuild();
+        if (ChipForge.Core.PreviewAudioService.LastPreviewTimeline.Count > 0 || !Session.HasActiveSong)
+            return;
         if (!Preview.IsSidPreview)
             await Preview.SetSourceAsync(true, triggerRender: false);
         await Preview.RenderAndLoadAsync(0.0, autoPlay: false);

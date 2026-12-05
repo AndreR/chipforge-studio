@@ -2215,4 +2215,187 @@ public sealed class SidFontTests : IDisposable
         FiltRes = res,
         FiltVoiceMask = mask,
     };
+
+    [Fact]
+    public void MigrateIllegalRingModTiers_StripsModBitsFromMultiLayerSameChip2v()
+    {
+        var modLayer0 = new SidFontLayer
+        {
+            Chip = "8580",
+            Genome = new SidFontGenomeData
+            {
+                Ad = 0x09,
+                Sr = 0x00,
+                FirstWave = 0x09,
+                GateTimer = 0x02,
+                WtRows = [new SidFontWtRow(0x15, 0x00)],
+            },
+        };
+        var dryLayer1 = new SidFontLayer
+        {
+            Chip = "8580",
+            Genome = new SidFontGenomeData
+            {
+                Ad = 0x09,
+                Sr = 0x00,
+                FirstWave = 0x09,
+                GateTimer = 0x02,
+                WtRows = [new SidFontWtRow(0x41, 0x00)],
+            },
+        };
+        var singleLayerRm = new SidFontLayer
+        {
+            Chip = "8580",
+            Genome = new SidFontGenomeData
+            {
+                Ad = 0x09,
+                Sr = 0x00,
+                FirstWave = 0x09,
+                GateTimer = 0x02,
+                WtRows = [new SidFontWtRow(0x15, 0x00)],
+            },
+        };
+
+        var font = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                FormatVersion = 1,
+                Id = "rm_test",
+                Name = "RM Test",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+                SupportedChipProfiles = [["8580"]],
+            },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "drum:36",
+                        Name = "Test Drum",
+                        Category = "Drums",
+                        GmPercNote = 36,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.SameChip2v,
+                                        Voices = 2,
+                                        Chips = ["8580"],
+                                        Loss = 0.5f,
+                                        Layers = [modLayer0, dryLayer1],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "gm:0",
+                        Name = "Test Piano",
+                        Category = "Piano",
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.SameChip2v,
+                                        Voices = 2,
+                                        Chips = ["8580"],
+                                        Loss = 0.4f,
+                                        Layers = [singleLayerRm],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var (migrated, _, _, stripped) = SidFontArchive.MigrateIllegalRingModTiers(font);
+        Assert.Equal(1, stripped);
+        var drumTier = migrated.Bank.Entries[0].Cells[0].Tiers[0];
+        Assert.False(drumTier.Layers[0].HasModBits());
+        var pianoTier = migrated.Bank.Entries[1].Cells[0].Tiers[0];
+        Assert.True(pianoTier.Layers[0].HasModBits());
+    }
+
+    [Fact]
+    public void VirtualComboInstrument_ImportCloneAndVariantRouting_WorksEndToEnd()
+    {
+        PreviewAudioService.ClearSidInstruments();
+        var tier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Filtered1v,
+            Voices = 1,
+            Chips = ["8580"],
+            NeedsFilter = true,
+            Loss = 0.14f,
+            Layers =
+            [
+                new SidFontLayer
+                {
+                    Chip = "8580",
+                    Genome = new SidFontGenomeData
+                    {
+                        Ad = 0x1A,
+                        Sr = 0x86,
+                        FirstWave = 0x09,
+                        GateTimer = 0x02,
+                        WtRows = [new SidFontWtRow(0x41, 0x00)],
+                    },
+                    Filter = new SidFontFilterData { Enabled = 1, Mode = 0x90, Cutoff = 0x42, Res = 6 },
+                },
+            ],
+        };
+
+        var soft = PreviewAudioService.ImportOrReplaceFromSidFontTier(
+            tier,
+            "Piano",
+            variantRule: new InstrumentVariantRule { MinVelocity = 1, MaxVelocity = 63 });
+        Assert.NotNull(soft);
+
+        var hard = PreviewAudioService.CloneAsVariant(
+            soft!.Id,
+            new InstrumentVariantRule { MinVelocity = 100, MaxVelocity = 127 });
+        Assert.NotNull(hard);
+
+        var high = PreviewAudioService.ImportOrReplaceFromSidFontTier(
+            tier,
+            "Piano",
+            variantRule: new InstrumentVariantRule { MinPitch = 73, MaxPitch = 127 },
+            attachToGroupId: soft.Id);
+        Assert.NotNull(high);
+
+        Assert.Equal(soft.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 40, 0.5f, false));
+        Assert.Equal(hard!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 115, 0.5f, false));
+        Assert.Equal(high!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 80, 80, 0.5f, false));
+
+        var snapshot = PreviewAudioService.GetAllVariantRules();
+        PreviewAudioService.ClearSidInstruments();
+        Assert.Empty(PreviewAudioService.GetAllVariantRules());
+        PreviewAudioService.RestoreVariantRules(snapshot);
+        Assert.Equal(3, PreviewAudioService.GetAllVariantRules().Count);
+
+        PreviewAudioService.ClearSidInstruments();
+    }
 }

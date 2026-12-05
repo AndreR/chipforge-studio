@@ -135,6 +135,7 @@ public sealed partial class ProjectSession : ObservableObject
     // ───────────────────────────── Autotune / DSP / SidFont ─────────────────────────────
     [ObservableProperty] private bool _autotune;
     [ObservableProperty] private bool _useSidFont = true;
+    [ObservableProperty] private bool _autoGenerateArrangementOnLoad;
     [ObservableProperty] private bool _autotuneAlways;
     [ObservableProperty] private string _soundFontPath = "";
     [ObservableProperty] private double _brightness;
@@ -340,7 +341,7 @@ public sealed partial class ProjectSession : ObservableObject
         if (!_applyingPreset && !PresetNeutralProps.Contains(name))
             ActivePresetKey = null;
 
-        if (PlanAffectingProps.Contains(name) && !_arrangementEdited)
+        if (PlanAffectingProps.Contains(name) && !_arrangementEdited && AutoGenerateArrangementOnLoad)
             RegenerateDefaultPlanAsync(markEdited: false).FireAndForget(context: "Session");
 
         OptionsChanged?.Invoke();
@@ -505,7 +506,7 @@ public sealed partial class ProjectSession : ObservableObject
         ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 
-        PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
+        PreviewAudioService.ClearSidInstruments();
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(HasMidi));
         OnPropertyChanged(nameof(IsStandaloneMode));
@@ -613,7 +614,7 @@ public sealed partial class ProjectSession : ObservableObject
         ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
 
-        PreviewAudioService.EnsureDefaultSidInstrumentsLoaded(Is6581, Multispeed);
+        PreviewAudioService.ClearSidInstruments();
 
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(IsStandaloneMode));
@@ -621,9 +622,69 @@ public sealed partial class ProjectSession : ObservableObject
         OnPropertyChanged(nameof(MidiFileName));
         MidiLoaded?.Invoke();
         TracksChanged?.Invoke();
-        StrophePlanReplaced?.Invoke();
-        if (hasMidi)
+        if (hasMidi && AutoGenerateArrangementOnLoad)
+        {
+            StrophePlanReplaced?.Invoke();
             RegenerateDefaultPlanAsync(markEdited: false).FireAndForget(context: "Session");
+        }
+        else if (hasMidi)
+        {
+            StrophePlan = BuildNeutralMidiStrophePlan();
+            StrophePlanReplaced?.Invoke();
+        }
+        else
+        {
+            StrophePlanReplaced?.Invoke();
+        }
+    }
+
+    public List<StrophePlanEntry> BuildNeutralMidiStrophePlan()
+    {
+        var enabled = TrackSummaries
+            .Where(s => TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)?.Enabled ?? true)
+            .ToList();
+        if (enabled.Count == 0)
+            return [];
+
+        int maxNotes = enabled.Max(s => s.NoteCount);
+        var mel = enabled.Where(s => !s.IsPercussion && TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)?.Role != TrackRoleOverride.Percussion).ToList();
+        int? leadTrk = mel.Count > 0
+            ? mel.MaxBy(s =>
+            {
+                var ov = TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex);
+                return (ov?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+                    + s.AvgPitch
+                    + (s.NoteCount >= 0.4 * maxNotes ? 12.0 : -24.0);
+            })?.TrackIndex
+            : null;
+
+        var slots = new List<StropheAccompanimentSlot>();
+        foreach (var s in enabled)
+        {
+            if (s.TrackIndex == leadTrk)
+                continue;
+            var ov = TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex);
+            bool isPerc = s.IsPercussion || ov?.Role == TrackRoleOverride.Percussion;
+            string roleId = isPerc ? "percussion" : (ov?.Role == TrackRoleOverride.Bass ? "bass" : "discantus");
+            slots.Add(new StropheAccompanimentSlot
+            {
+                RoleId = roleId,
+                SourceTrackIndex = s.TrackIndex,
+                ProgramOverride = ov?.ProgramOverride,
+                DynamicsScale = 1.0,
+                Muted = false,
+            });
+        }
+
+        return
+        [
+            new StrophePlanEntry
+            {
+                StropheIndex = 1,
+                LeadOrnamentLevel = 0,
+                AccompanimentSlots = slots,
+            },
+        ];
     }
 
     private static List<MidiTrackSummary> SafeInspect(string path)
@@ -678,7 +739,11 @@ public sealed partial class ProjectSession : ObservableObject
     }
 
     public bool HasCustomTrackOverrides =>
-        TrackOverrides.Any(o => !o.Enabled || o.ProgramOverride.HasValue || o.Role != TrackRoleOverride.Auto);
+        TrackOverrides.Any(o => !o.Enabled
+            || o.ProgramOverride.HasValue
+            || o.Role != TrackRoleOverride.Auto
+            || !string.IsNullOrWhiteSpace(o.SidFontEntryId)
+            || !string.IsNullOrWhiteSpace(o.SidFontTierKind));
 
     // ───────────────────────────── Project files (.chipforge.json) ─────────────────────────────
 
@@ -749,6 +814,9 @@ public sealed partial class ProjectSession : ObservableObject
                 ov.Enabled = loaded.Enabled;
                 ov.ProgramOverride = loaded.ProgramOverride;
                 ov.Role = loaded.Role;
+                ov.SidFontEntryId = loaded.SidFontEntryId;
+                ov.SidFontEntryName = loaded.SidFontEntryName;
+                ov.SidFontTierKind = loaded.SidFontTierKind;
             }
         }
         if (proj.StrophePlan is { Count: > 0 })
@@ -774,6 +842,7 @@ public sealed partial class ProjectSession : ObservableObject
             OnPropertyChanged(nameof(HasActiveSong));
             OnPropertyChanged(nameof(MidiFileName));
         }
+        PreviewAudioService.RestoreVariantRules(proj.VariantRules);
         TracksChanged?.Invoke();
         OptionsChanged?.Invoke();
     }
@@ -793,6 +862,9 @@ public sealed partial class ProjectSession : ObservableObject
             ChordTrack = ChordTrack.Count > 0 ? ChordTrack.Select(c => c.Clone()).ToList() : null,
             Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
+            VariantRules = PreviewAudioService.GetAllVariantRules() is { Count: > 0 } vr
+                ? new Dictionary<int, InstrumentVariantRule>(vr)
+                : null,
         };
         ArrangementProjectSerializer.Save(path, proj);
     }
@@ -888,7 +960,7 @@ public sealed partial class ProjectSession : ObservableObject
             Strophes = StrophesValue,
             VideoStandard = VideoStandardIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
             TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
-            StrophePlan = _arrangementEdited && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
+            StrophePlan = StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
             TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
             Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),

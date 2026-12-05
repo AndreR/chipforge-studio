@@ -98,6 +98,7 @@ public sealed class SidFontAuditionService : IDisposable
     public void PlayStereoPcm(float[] interleavedStereo)
     {
         if (!OperatingSystem.IsWindows() || interleavedStereo.Length < 2) return;
+        if (Environment.GetEnvironmentVariable("CHIPFORGE_HEADLESS_AUDIO") == "1") return;
         byte[] wav = EncodeStereoWav16(interleavedStereo, (int)SampleRate);
 
         lock (_playLock)

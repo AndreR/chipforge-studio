@@ -26,6 +26,27 @@ public partial class SynthView : UserControl
 
         AttachedToVisualTree += (_, _) => HookTopLevel();
         DetachedFromVisualTree += (_, _) => UnhookTopLevel();
+        DataContextChanged += (_, _) => HookSynthVisuals();
+    }
+
+    private SynthViewModel? _visualsVm;
+
+    private void HookSynthVisuals()
+    {
+        if (_visualsVm is not null)
+            _visualsVm.VisualsUpdated -= OnSynthVisualsUpdated;
+        _visualsVm = Vm?.Synth;
+        if (_visualsVm is not null)
+        {
+            _visualsVm.VisualsUpdated += OnSynthVisualsUpdated;
+            OnSynthVisualsUpdated();
+        }
+    }
+
+    private void OnSynthVisualsUpdated()
+    {
+        if (Vm is null) return;
+        SynthSpectrogram.SidVisual = Vm.Synth.LiveSpecVisual;
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;
@@ -152,5 +173,45 @@ public partial class SynthView : UserControl
     private void OnDeleteStepClick(object? sender, RoutedEventArgs e)
     {
         if (Vm is not null && sender is Button { Tag: WtStepVm s }) Vm.Synth.DeleteStep(s);
+    }
+
+    private void OnModeRackClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.WorkspaceModeIndex = 0;
+    }
+
+    private void OnModeSpecClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.WorkspaceModeIndex = 1;
+    }
+
+    private void OnModeSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.WorkspaceModeIndex = 2;
+    }
+
+    private void OnOpenSidFontImportClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.WorkspaceModeIndex = 2;
+    }
+
+    private void OnReplaceSlotFromSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.ImportFromSidFont(Vm.SidFont, replaceSelected: true);
+    }
+
+    private void OnImportNewFromSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.ImportFromSidFont(Vm.SidFont, replaceSelected: false, asVariant: false);
+    }
+
+    private void OnAddVariantFromSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.ImportFromSidFont(Vm.SidFont, replaceSelected: false, asVariant: true);
+    }
+
+    private void OnCloneVariantClick(object? sender, RoutedEventArgs e)
+    {
+        Vm?.Synth.CloneCurrentAsVariant();
     }
 }

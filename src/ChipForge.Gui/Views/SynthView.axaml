@@ -3,6 +3,7 @@
              xmlns:l="using:ChipForge.Gui"
              xmlns:vm="using:ChipForge.Gui.ViewModels"
              xmlns:c="using:ChipForge.Gui.Controls"
+             xmlns:views="using:ChipForge.Gui.Views"
              x:Class="ChipForge.Gui.Views.SynthView"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
@@ -49,13 +50,25 @@
           <CheckBox Classes="switch" Content="{l:T SynthAutotune}" IsChecked="{Binding Session.Autotune}" />
         </FlexPanel>
 
-        <Button Classes="primary dense" Name="AutotuneAllBtn" Click="OnAutotuneAllClick"
-                IsEnabled="{Binding Session.HasMidi}">
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <PathIcon Classes="sm" Data="{StaticResource IconSparkle}" />
-            <TextBlock Text="{l:T SynthAutotuneAll}" VerticalAlignment="Center" />
-          </StackPanel>
-        </Button>
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+          <Border Classes="segGroup" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <RadioButton Classes="seg" Content="{l:T SynthModeRack}" GroupName="SynthWsMode"
+                           IsChecked="{Binding Synth.IsRackMode, Mode=OneWay}" Click="OnModeRackClick" />
+              <RadioButton Classes="seg" Content="{l:T SynthModeSpec}" GroupName="SynthWsMode"
+                           IsChecked="{Binding Synth.IsSpectrogramMode, Mode=OneWay}" Click="OnModeSpecClick" />
+              <RadioButton Classes="seg" Content="{l:T SynthModeSidFont}" GroupName="SynthWsMode"
+                           IsChecked="{Binding Synth.IsSidFontImportMode, Mode=OneWay}" Click="OnModeSidFontClick" />
+            </StackPanel>
+          </Border>
+          <Button Classes="primary dense" Name="AutotuneAllBtn" Click="OnAutotuneAllClick"
+                  IsEnabled="{Binding Session.HasMidi}">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <PathIcon Classes="sm" Data="{StaticResource IconSparkle}" />
+              <TextBlock Text="{l:T SynthAutotuneAll}" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </FlexPanel>
       </FlexPanel>
     </Border>
 
@@ -65,12 +78,12 @@
       <!-- Left: Instrument Browser -->
       <Border Grid.Column="0" Classes="card" Padding="8">
         <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
-          <Grid Grid.Row="0" ColumnDefinitions="*,*" ColumnSpacing="5">
-            <Button Grid.Column="0" Classes="dense" Content="{l:T SynthNewFree}" HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Center" Click="OnNewFreeClick" />
-            <ToggleButton Grid.Column="1" Name="Sf2BuilderToggle" Classes="chip" CornerRadius="4" MinHeight="24"
-                          Content="{l:T SynthNewFromSf2}" HorizontalAlignment="Stretch" />
-          </Grid>
+          <FlexPanel Grid.Row="0" Wrap="Wrap" ColumnSpacing="5" RowSpacing="4">
+            <Button Classes="dense" Content="{l:T SynthNewFree}" Click="OnNewFreeClick" />
+            <Button Classes="primary dense" Content="{l:T SynthAddFromSidFont}" Click="OnOpenSidFontImportClick" />
+            <ToggleButton Name="Sf2BuilderToggle" Classes="chip" CornerRadius="4" MinHeight="24"
+                          Content="{l:T SynthNewFromSf2}" />
+          </FlexPanel>
 
           <!-- Collapsible 1-3 Layer SF2 Builder -->
           <Border Grid.Row="1" Classes="inset" Padding="8" IsVisible="{Binding #Sf2BuilderToggle.IsChecked}">
@@ -92,28 +105,36 @@
                    SelectedItem="{Binding Synth.Selected}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:InstrumentItem">
-                <Grid ColumnDefinitions="30,*,Auto" ColumnSpacing="6">
-                  <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}" Text="{Binding IdText}" />
-                  <TextBlock Grid.Column="1" FontSize="11.5" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Grid.Column="2" Classes="mono muted" FontSize="10" Text="{Binding AdsrText}" />
-                </Grid>
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                    <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}" Text="{Binding IdText}" />
+                    <TextBlock Grid.Column="1" FontSize="11.5" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="2" Classes="mono muted" FontSize="10" Text="{Binding AdsrText}" />
+                  </Grid>
+                  <Border IsVisible="{Binding HasVariantBadge}" Background="{DynamicResource BgPanelBrush}"
+                          BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3"
+                          Padding="5,1" HorizontalAlignment="Left">
+                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource AccentBrush}" Text="{Binding VariantBadge}" />
+                  </Border>
+                </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
         </Grid>
       </Border>
 
-      <!-- Right: Soft-Synth Rack (or Empty-State) -->
+      <!-- Right: Soft-Synth Rack / Live Spectrogram / Shared SidFont Explorer -->
       <Grid Grid.Column="1">
-        <Border Classes="card" IsVisible="{Binding !Synth.HasSelection}" Padding="28">
-          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="360">
+        <Border Classes="card" IsVisible="{Binding Synth.ShowEmptyState}" Padding="28">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="380">
             <PathIcon Classes="lg" Data="{StaticResource IconChip}" HorizontalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}" />
             <TextBlock FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Text="{l:T SynthEmptyTitle}" />
             <TextBlock Classes="hint" TextAlignment="Center" HorizontalAlignment="Center" Text="{l:T SynthEmptyHint}" />
+            <Button Classes="primary" Content="{l:T SynthAddFromSidFont}" HorizontalAlignment="Center" Click="OnOpenSidFontImportClick" />
           </StackPanel>
         </Border>
-        <ScrollViewer Padding="0,0,4,0" IsVisible="{Binding Synth.HasSelection}">
-          <StackPanel Spacing="10">
+        <ScrollViewer Padding="0,0,4,0" IsVisible="{Binding Synth.IsRackMode}">
+          <StackPanel Spacing="10" IsVisible="{Binding Synth.HasSelection}">
 
           <!-- Patch Header + Compact Piano Keyboard -->
           <Border Classes="rackModule">
@@ -151,6 +172,75 @@
               <Border Padding="8,6">
                 <c:PianoKeyboard Name="Keyboard" Height="84" ShowKeyHints="True" />
               </Border>
+            </StackPanel>
+          </Border>
+
+          <!-- Virtual Combo-Instrument Variant Routing (Opt-in + Pro MIDI Mode) -->
+          <Border Classes="rackModule">
+            <StackPanel>
+              <Border Classes="rackHeader">
+                <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="{l:T SynthRoutingTitle}" VerticalAlignment="Center" />
+                    <Border IsVisible="{Binding Synth.HasVariantRouting}" Background="{DynamicResource AccentSoftBrush}"
+                            BorderBrush="{DynamicResource AccentLineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1">
+                      <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource AccentBrush}"
+                                 Text="{Binding Synth.Selected.VariantBadge}" />
+                    </Border>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button Classes="dense" Content="{l:T SynthCloneVariant}" Click="OnCloneVariantClick" />
+                    <ToggleButton Classes="chip" MinHeight="22" Padding="8,2" Content="{l:T SynthProMode}"
+                                  IsChecked="{Binding Synth.ProRoutingMode}" />
+                  </StackPanel>
+                </FlexPanel>
+              </Border>
+              <StackPanel Margin="10,8" Spacing="8">
+                <FlexPanel Wrap="Wrap" ColumnSpacing="10" RowSpacing="6" AlignItems="Center">
+                  <StackPanel Spacing="2" Width="130">
+                    <TextBlock Classes="label" Text="{l:T SynthRegLabel}" />
+                    <ComboBox Classes="dense" ItemsSource="{Binding Synth.RuleRegisterOptions}" SelectedIndex="{Binding Synth.RuleRegisterIndex}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                  <StackPanel Spacing="2" Width="130">
+                    <TextBlock Classes="label" Text="{l:T SynthVelLabel}" />
+                    <ComboBox Classes="dense" ItemsSource="{Binding Synth.RuleVelocityOptions}" SelectedIndex="{Binding Synth.RuleVelocityIndex}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                  <StackPanel Spacing="2" Width="140">
+                    <TextBlock Classes="label" Text="{l:T SynthDurLabel}" />
+                    <ComboBox Classes="dense" ItemsSource="{Binding Synth.RuleDurationOptions}" SelectedIndex="{Binding Synth.RuleDurationIndex}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                  <StackPanel Spacing="2" Width="115">
+                    <TextBlock Classes="label" Text="{l:T SynthArtLabel}" />
+                    <ComboBox Classes="dense" ItemsSource="{Binding Synth.RuleArticulationOptions}" SelectedIndex="{Binding Synth.RuleArticulationIndex}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </FlexPanel>
+
+                <!-- Pro-Mode: Exact MIDI Numeric Ranges (bidirectional with presets) -->
+                <FlexPanel Wrap="Wrap" ColumnSpacing="12" RowSpacing="6" AlignItems="Center" IsVisible="{Binding Synth.ProRoutingMode}">
+                  <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Classes="mono muted" FontSize="10.5" Text="Pitch:" VerticalAlignment="Center" />
+                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMinPitch}" FormatString="0" />
+                    <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
+                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMaxPitch}" FormatString="0" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Classes="mono muted" FontSize="10.5" Text="Vel:" VerticalAlignment="Center" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMinVel}" FormatString="0" />
+                    <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMaxVel}" FormatString="0" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Classes="mono muted" FontSize="10.5" Text="Dur(s):" VerticalAlignment="Center" />
+                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMinDurSec}" FormatString="0.##" />
+                    <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
+                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMaxDurSec}" FormatString="0.##" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Classes="mono muted" FontSize="10.5" Text="Key-Vel:" VerticalAlignment="Center" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.AuditionVelocity}" FormatString="0" />
+                  </StackPanel>
+                </FlexPanel>
+              </StackPanel>
             </StackPanel>
           </Border>
 
@@ -362,6 +452,59 @@
           </FlexPanel>
         </StackPanel>
       </ScrollViewer>
+
+        <!-- Mode 1: Live Patch Spectrogram -->
+        <Border Classes="card" Padding="12" IsVisible="{Binding Synth.IsSpectrogramMode}">
+          <Grid RowDefinitions="Auto,*" RowSpacing="10" IsVisible="{Binding Synth.HasSelection}">
+            <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Classes="mono" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Text="{Binding Synth.IdText}" VerticalAlignment="Center" />
+                <TextBlock FontSize="13" FontWeight="SemiBold" Text="{Binding Synth.InstName}" VerticalAlignment="Center" />
+                <TextBlock Classes="muted" FontSize="11.5" Text="{l:T SynthSpecTitle}" VerticalAlignment="Center" />
+              </StackPanel>
+              <Button Classes="dense" Click="OnAuditionC4Click" ToolTip.Tip="{l:T AuditionTip}">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <PathIcon Classes="sm" Data="{StaticResource IconHeadphones}" />
+                  <TextBlock Text="C4" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </FlexPanel>
+            <Grid Grid.Row="1">
+              <c:SidFontSpectrogramControl Name="SynthSpectrogram" ExpandedMode="True" />
+              <Border IsVisible="{Binding Synth.IsRenderingVisuals}" IsHitTestVisible="False"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                      BorderThickness="1" CornerRadius="6" Padding="14,10">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                  <ProgressBar IsIndeterminate="True" Width="160" Height="6" />
+                  <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="Rendering…" />
+                </StackPanel>
+              </Border>
+            </Grid>
+          </Grid>
+        </Border>
+
+        <!-- Mode 2: Shared SidFont Explorer + Import / Replace Bar -->
+        <Grid Grid.Column="0" RowDefinitions="*,Auto" RowSpacing="8" IsVisible="{Binding Synth.IsSidFontImportMode}">
+          <views:SidFontView Grid.Row="0" />
+          <Border Grid.Row="1" Classes="card" Padding="10,6">
+            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="6">
+              <TextBlock Classes="muted" FontSize="11.5" Text="{Binding SidFont.ActiveCellSummary}" VerticalAlignment="Center" />
+              <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                <Button Classes="dense" Content="{Binding Synth.ReplaceSlotLabel}"
+                        IsEnabled="{Binding Synth.HasSelection}"
+                        Click="OnReplaceSlotFromSidFontClick" />
+                <Button Classes="dense" Content="{Binding Synth.AddVariantLabel}"
+                        IsVisible="{Binding Synth.HasSelection}"
+                        IsEnabled="{Binding SidFont.HasActiveTier}"
+                        Click="OnAddVariantFromSidFontClick" />
+                <Button Classes="primary dense" Content="{l:T SynthImportNew}"
+                        IsEnabled="{Binding SidFont.HasActiveTier}"
+                        Click="OnImportNewFromSidFontClick" />
+              </FlexPanel>
+            </FlexPanel>
+          </Border>
+        </Grid>
       </Grid>
     </Grid>
   </Grid>

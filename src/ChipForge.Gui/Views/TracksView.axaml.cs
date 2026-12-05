@@ -26,4 +26,26 @@ public partial class TracksView : UserControl
         if (Vm is not null && sender is Button { Tag: TrackVm track })
             Vm.Tracks.Audition(track);
     }
+
+    private void OnPickSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: TrackVm track })
+            Vm.Tracks.PickingForTrack = track;
+    }
+
+    private void OnClearSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: TrackVm track })
+            Vm.Tracks.ClearTrackSidFont(track);
+    }
+
+    private void OnCancelSidFontPickerClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Tracks.PickingForTrack = null;
+    }
+
+    private void OnAssignSidFontPickerClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Tracks.AssignSidFontToPickingTrack(Vm.SidFont);
+    }
 }

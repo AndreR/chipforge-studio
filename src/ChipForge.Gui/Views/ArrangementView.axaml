@@ -120,12 +120,24 @@
         </FlexPanel>
       </FlexPanel>
 
-      <!-- Empty state -->
-      <Border Classes="card" Padding="24" IsVisible="{Binding !Arrangement.HasPlan}">
+      <!-- Empty state: No MIDI loaded -->
+      <Border Classes="card" Padding="24" IsVisible="{Binding !Session.HasMidi}">
         <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="440">
           <PathIcon Classes="lg" Data="{StaticResource IconArrange}" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
           <TextBlock Classes="hint" Text="{l:T NoArrangementHint}" TextAlignment="Center" />
           <Button Classes="primary" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Empty state: MIDI loaded, no strophe plan generated yet -->
+      <Border Classes="card" Padding="24" IsVisible="{Binding Arrangement.ShowMidiLoadedNoPlan}">
+        <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="460">
+          <PathIcon Classes="lg" Data="{StaticResource IconArrange}" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" />
+          <TextBlock Classes="hint" Text="{l:T ArrangeMidiLoadedHint}" TextAlignment="Center" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+            <Button Classes="primary" Content="{l:T RegenerateAutoPlan}" Click="OnRegenerateClick" />
+            <Button Content="{l:T AddStrophe}" Click="OnAddStropheClick" />
+          </StackPanel>
         </StackPanel>
       </Border>
 
@@ -265,8 +277,12 @@
                           </Border>
                         </StackPanel>
 
-                        <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                  ItemsSource="{Binding InstrumentItems}" SelectedIndex="{Binding InstrumentIndex}" />
+                        <StackPanel Grid.Column="4" Spacing="2" VerticalAlignment="Center">
+                          <ComboBox Classes="dense" HorizontalAlignment="Stretch"
+                                    ItemsSource="{Binding InstrumentItems}" SelectedIndex="{Binding InstrumentIndex}" />
+                          <TextBlock Classes="mono muted" FontSize="10" Text="{Binding SidFontProposalText}"
+                                     TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
 
                         <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center"
                                 Click="OnEditMidiVoiceInstClick" Tag="{Binding}" ToolTip.Tip="{l:T EditSidInstTip}">

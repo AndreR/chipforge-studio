@@ -3,6 +3,7 @@
              xmlns:l="using:ChipForge.Gui"
              xmlns:vm="using:ChipForge.Gui.ViewModels"
              xmlns:c="using:ChipForge.Gui.Controls"
+             xmlns:views="using:ChipForge.Gui.Views"
              x:Class="ChipForge.Gui.Views.TracksView"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
@@ -86,9 +87,30 @@
                     <c:RangeBar Low="{Binding Low}" High="{Binding High}" BarBrush="{Binding ColorBrush}" Height="8" />
                   </StackPanel>
 
-                  <!-- GM instrument override -->
-                  <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                            ItemsSource="{Binding GmItems}" SelectedIndex="{Binding ProgramIndex}" />
+                  <!-- GM instrument override + transparent SidFont proposal / manual picker -->
+                  <StackPanel Grid.Column="4" Spacing="3" VerticalAlignment="Center">
+                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
+                              ItemsSource="{Binding GmItems}" SelectedIndex="{Binding ProgramIndex}" />
+                    <DockPanel>
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                        <Button Classes="dense" Padding="6,1" MinHeight="20" FontSize="10.5"
+                                Content="{l:T TrackPickSidFont}" Click="OnPickSidFontClick" Tag="{Binding}" />
+                        <Button Classes="icon small" Width="20" Height="20" IsVisible="{Binding HasManualSidFont}"
+                                Click="OnClearSidFontClick" Tag="{Binding}" ToolTip.Tip="{l:T TrackResetSidFontTip}">
+                          <TextBlock Text="×" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        </Button>
+                      </StackPanel>
+                      <TextBlock Classes="mono" FontSize="10"
+                                 Foreground="{DynamicResource AccentBrush}"
+                                 IsVisible="{Binding HasManualSidFont}"
+                                 Text="{Binding SidFontProposalText}"
+                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                      <TextBlock Classes="mono muted" FontSize="10"
+                                 IsVisible="{Binding !HasManualSidFont}"
+                                 Text="{Binding SidFontProposalText}"
+                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    </DockPanel>
+                  </StackPanel>
 
                   <!-- Single-track audition -->
                   <Button Grid.Column="5" Classes="icon small" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -99,10 +121,14 @@
                     </Panel>
                   </Button>
 
-                  <!-- Role override -->
-                  <ComboBox Grid.Column="6" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                            ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Tracks.RoleNames}"
-                            SelectedIndex="{Binding RoleIndex}" />
+                  <!-- Role override + resolved Auto target -->
+                  <StackPanel Grid.Column="6" Spacing="3" VerticalAlignment="Center">
+                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
+                              ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).Tracks.RoleNames}"
+                              SelectedIndex="{Binding RoleIndex}" />
+                    <TextBlock Classes="mono muted" FontSize="10" Text="{Binding TargetBadgeText}"
+                               TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
                 </Grid>
               </Border>
             </DataTemplate>
@@ -160,6 +186,24 @@
 
           <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}" />
         </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Inline SidFont Patch Picker Overlay for a MIDI Track (reuses SidFontView) -->
+    <Border Grid.Column="0" Grid.ColumnSpan="2" Classes="card" IsVisible="{Binding Tracks.IsPickingSidFont}">
+      <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8" Margin="8">
+        <Border Grid.Row="0" Classes="cardHeader" Padding="10,6">
+          <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+            <TextBlock Classes="section" Text="{Binding Tracks.PickerTitle}" VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button Classes="dense" Content="{l:T TrackPickerCancel}" Click="OnCancelSidFontPickerClick" />
+              <Button Classes="primary dense" Content="{Binding Tracks.AssignButtonText}"
+                      IsEnabled="{Binding SidFont.HasActiveEntry}"
+                      Click="OnAssignSidFontPickerClick" />
+            </StackPanel>
+          </FlexPanel>
+        </Border>
+        <views:SidFontView Grid.Row="1" />
       </Grid>
     </Border>
   </Grid>

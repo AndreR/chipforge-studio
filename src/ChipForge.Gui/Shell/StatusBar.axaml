@@ -21,6 +21,9 @@
         <ProgressBar Width="64" IsVisible="{Binding Preview.IsExporting}"
                      IsIndeterminate="True"
                      VerticalAlignment="Center" Margin="4,0,0,0" />
+        <ProgressBar Width="64" IsVisible="{Binding Preview.IsBusy}"
+                     IsIndeterminate="True"
+                     VerticalAlignment="Center" Margin="4,0,0,0" />
       </StackPanel>
 
       <!-- Console toggle + warn/error badges -->

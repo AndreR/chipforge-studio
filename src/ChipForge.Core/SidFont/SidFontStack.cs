@@ -136,6 +136,24 @@ public sealed class SidFontStack
         return _byId.TryGetValue(id, out var hit) ? hit : null;
     }
 
+    public SidFontResolvedCell? ResolveEntryCell(
+        string entryId,
+        string register,
+        string duration,
+        string velocityBand,
+        string articulation)
+    {
+        if (string.IsNullOrWhiteSpace(entryId))
+            return null;
+        if (ResolveById(entryId) is not var (entry, pack))
+            return null;
+
+        var res = ResolveCell(entry, register, duration, velocityBand, articulation);
+        return res is { } r
+            ? new SidFontResolvedCell(entry, r.Cell, pack, r.IsExactMatch, r.ResolvedAlias)
+            : null;
+    }
+
     public SidFontResolvedCell? ResolveGmProgram(
         int prog,
         string reg,
@@ -296,7 +314,8 @@ public sealed class SidFontStack
         int availableVoices,
         string[] availableChips,
         bool filterAllowed,
-        int maxWtRows)
+        int maxWtRows,
+        string? preferredTierKind = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
         ArgumentNullException.ThrowIfNull(availableChips);
@@ -342,6 +361,13 @@ public sealed class SidFontStack
             .ThenBy(t => t.NeedsFilter ? 1 : 0)
             .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
             .First();
+
+        if (!string.IsNullOrWhiteSpace(preferredTierKind))
+        {
+            var pref = feasible.FirstOrDefault(t => string.Equals(t.Kind, preferredTierKind, StringComparison.OrdinalIgnoreCase));
+            if (pref is not null)
+                best = pref;
+        }
 
         float deltaLoss = Math.Max(0f, baseline.Loss - best.Loss);
         return new SidFontTierSelection(best, baseline, deltaLoss);

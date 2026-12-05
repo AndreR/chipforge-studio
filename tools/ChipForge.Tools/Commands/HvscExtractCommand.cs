@@ -193,6 +193,102 @@ public static class HvscExtractCommand
         return 0;
     }
 
+    public static int RunMedievalExport(string[] args)
+    {
+        string outPath = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])
+            ? args[0]
+            : @"sidfonts\Medieval_Classics_8580_1x.sidfont";
+        const string model = "8580";
+        const uint sampleRate = 48000;
+
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), model, multispeed: 1);
+        var entries = new List<SidFontEntry>(built.Instruments.Count);
+        var visuals = new List<SidFontVisualRecord>(built.Instruments.Count);
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ins in built.Instruments)
+        {
+            var (g, f, _, _) = GenomeTables.ReadGenomeDetailed(ins, built.Tables, multispeed: 1);
+            string cat = InferCategoryFromGenome(g, f);
+            int probePitch = cat == "Bass" ? 45 : 60;
+            var layer = SidFontLayer.FromNative(in g, in f, model);
+            var tier = new SidFontTier
+            {
+                Kind = f.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                Voices = 1,
+                Chips = [model],
+                NeedsFilter = f.FiltEnabled != 0,
+                Loss = 0.25f,
+                LoudnessDb = 0f,
+                TableCost = layer.ComputeTableCost(),
+                Layers = [layer],
+            };
+            float gateSec = cat == "Drums" ? 0.14f : 0.45f;
+            var (wav, visRec) = SidFontRenderer.RenderTierMonoAndVisual(tier, probePitch, gateSec, 0.85f, 1, sampleRate, aaDecimation: true);
+            double sumSq = 0.0;
+            for (int i = 0; i < wav.Length; i++) sumSq += wav[i] * wav[i];
+            float rms = wav.Length > 0 ? (float)Math.Sqrt(sumSq / wav.Length) : 0.01f;
+            float gainDb = (float)(20.0 * Math.Log10(Math.Max(rms, 1e-6)));
+
+            int visId = visuals.Count;
+            visuals.Add(visRec);
+            tier = tier with { LoudnessDb = gainDb };
+            string insName = string.IsNullOrWhiteSpace(ins.Name) ? $"Inst{ins.Id:D2}" : ins.Name.Trim();
+            string entryId = MakeUniqueId($"medieval:{ins.Id:D2}_{Slug(insName)}", seenIds);
+            entries.Add(new SidFontEntry
+            {
+                Id = entryId,
+                Name = insName,
+                Category = cat,
+                Tags = ["medieval", "preset"],
+                PreviewPattern = cat == "Bass" ? "bass_octave" : "lead_phrase",
+                Cells =
+                [
+                    new SidFontCell
+                    {
+                        Register = cat == "Bass" ? "low" : "mid",
+                        Duration = "any",
+                        VelocityBand = "mid",
+                        Articulation = "retrigger",
+                        LoudnessDb = gainDb,
+                        VisualId = visId,
+                        Effort = "preset",
+                        Tiers = [tier],
+                    }
+                ],
+                UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            });
+        }
+
+        string? parentDir = Path.GetDirectoryName(Path.GetFullPath(outPath));
+        if (!string.IsNullOrEmpty(parentDir))
+            Directory.CreateDirectory(parentDir);
+
+        SidFontArchive.Save(outPath, new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                FormatVersion = 1,
+                Id = "medieval_classics_8580_1x",
+                Name = "Medieval Classics Preset Collection (MOS 8580, 1x)",
+                Author = "ChipForge Studio",
+                Description = "The 38 classic medieval SID instruments preserved as an optional .sidfont preset pack.",
+                License = "MIT",
+                PrimaryChip = model,
+                Multispeed = 1,
+                SupportedChipProfiles = [[model]],
+                CreatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                Coverage = SidFontArchive.ComputeCoverage(entries),
+            },
+            Bank = new SidFontBank { Entries = entries },
+            Visuals = visuals,
+        });
+
+        Console.WriteLine($"[medieval-export] Saved {entries.Count} preset instruments -> {outPath}");
+        return 0;
+    }
+
     private static void ImportGt2Directory(
         string gt2Dir,
         string model,

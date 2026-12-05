@@ -512,7 +512,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             multispeed: ms,
             sampleRate: (int)SidFontAuditionService.SampleRate,
             aaDecimation: true,
-            viceStereoMode: _session.ViceStereoModeIndex);
+            viceStereoMode: _session.ViceStereoModeIndex,
+            centerChipIndex: _session.NumSids >= 3 ? 2 : 0);
     }
 
     public void AuditionSf2Reference()
@@ -563,6 +564,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
         bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
 
+        bool monoOnly = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+            or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v;
         List<SidSequenceNoteInput> notes = isPerc
             ? [
                 new(0.00f, 0.18f, root, vel,        Channel: 0),
@@ -570,15 +573,23 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 new(0.50f, 0.18f, root, vel,        Channel: 0),
                 new(0.75f, 0.22f, root, vel * 0.9f, Channel: 0),
               ]
-            : [
-                // 3-note arpeggio on channels 0..2 followed by a 3-voice chord re-triggering channels 0..2
-                new(0.00f, 0.35f, root,     vel,         Channel: 0),
-                new(0.22f, 0.35f, root + 4, vel * 0.90f, Channel: 1),
-                new(0.44f, 0.40f, root + 7, vel * 0.95f, Channel: 2),
-                new(0.86f, 0.85f, root,     vel * 0.85f, Channel: 0),
-                new(0.86f, 0.85f, root + 4, vel * 0.80f, Channel: 1),
-                new(0.86f, 0.85f, root + 7, vel * 0.85f, Channel: 2),
-              ];
+            : monoOnly
+                ? [
+                    // Multi-voice-per-chip tier (Same-Chip 2V/3V or Cross-SID 4V/6V): play monophonic on Channel 0
+                    new(0.00f, 0.20f, root,     vel,         Channel: 0),
+                    new(0.22f, 0.20f, root + 4, vel * 0.90f, Channel: 0),
+                    new(0.44f, 0.35f, root + 7, vel * 0.95f, Channel: 0),
+                    new(0.86f, 0.85f, root,     vel * 0.85f, Channel: 0),
+                  ]
+                : [
+                    // 3-note arpeggio on channels 0..2 followed by a 3-voice chord re-triggering channels 0..2
+                    new(0.00f, 0.35f, root,     vel,         Channel: 0),
+                    new(0.22f, 0.35f, root + 4, vel * 0.90f, Channel: 1),
+                    new(0.44f, 0.40f, root + 7, vel * 0.95f, Channel: 2),
+                    new(0.86f, 0.85f, root,     vel * 0.85f, Channel: 0),
+                    new(0.86f, 0.85f, root + 4, vel * 0.80f, Channel: 1),
+                    new(0.86f, 0.85f, root + 7, vel * 0.85f, Channel: 2),
+                  ];
 
         float maxEnd = notes.Count > 0 ? notes.Max(n => n.StartSec + n.GateSec + 0.65f) : 0.35f;
         SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
@@ -588,7 +599,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             multispeed: ms,
             sampleRate: (int)SidFontAuditionService.SampleRate,
             aaDecimation: true,
-            viceStereoMode: _session.ViceStereoModeIndex);
+            viceStereoMode: _session.ViceStereoModeIndex,
+            centerChipIndex: _session.NumSids >= 3 ? 2 : 0);
     }
 
     public async void AuditionTestMelody()
@@ -654,32 +666,54 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             float p2End = p2Start + step2 * 3f + step2 * 1.20f;
             float p3Start = p2End + partGap;
 
-            notes =
-            [
-                // Part 1: 1-voice solo phrase on Channel 0 (true monophonic cutoff / hard-restart)
-                new(0.00f,       g1,            root,     vel,         Channel: 0),
-                new(step1,       g1,            root + 2, vel * 0.92f, Channel: 0),
-                new(step1 * 2f,  g1,            root + 4, vel * 0.95f, Channel: 0),
-                new(step1 * 3f,  step1 * 1.25f, root + 7, vel,         Channel: 0),
+            bool monoOnly = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
+                or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v;
+            notes = monoOnly
+                ? [
+                    // Part 1: 1-voice solo phrase on Channel 0
+                    new(0.00f,       g1,            root,     vel,         Channel: 0),
+                    new(step1,       g1,            root + 2, vel * 0.92f, Channel: 0),
+                    new(step1 * 2f,  g1,            root + 4, vel * 0.95f, Channel: 0),
+                    new(step1 * 3f,  step1 * 1.25f, root + 7, vel,         Channel: 0),
 
-                // Part 2: 2-voice harmony on Channels 0 & 1
-                new(p2Start,              g2,            root + 7, vel,         Channel: 0), new(p2Start,              g2,            root + 4, vel * 0.82f, Channel: 1),
-                new(p2Start + step2,      g2,            root + 5, vel * 0.95f, Channel: 0), new(p2Start + step2,      g2,            root + 2, vel * 0.80f, Channel: 1),
-                new(p2Start + step2 * 2f, g2,            root + 4, vel * 0.95f, Channel: 0), new(p2Start + step2 * 2f, g2,            root,     vel * 0.82f, Channel: 1),
-                new(p2Start + step2 * 3f, step2 * 1.20f, root + 2, vel * 0.92f, Channel: 0), new(p2Start + step2 * 3f, step2 * 1.20f, root - 3, vel * 0.78f, Channel: 1),
+                    // Part 2: Suppress harmony Channel 1 (multi-voice-per-chip tier is monophonic per chip)
+                    new(p2Start,              g2,            root + 7, vel,         Channel: 0),
+                    new(p2Start + step2,      g2,            root + 5, vel * 0.95f, Channel: 0),
+                    new(p2Start + step2 * 2f, g2,            root + 4, vel * 0.95f, Channel: 0),
+                    new(p2Start + step2 * 3f, step2 * 1.20f, root + 2, vel * 0.92f, Channel: 0),
 
-                // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I on Channels 0, 1, 2
-                new(p3Start,              g3,        root - 12, vel * 0.82f, Channel: 0), new(p3Start,              g3,        root + 4,  vel * 0.80f, Channel: 1), new(p3Start,              g3,        root + 7,  vel * 0.95f, Channel: 2),
-                new(p3Start + step3,      g3,        root - 7,  vel * 0.82f, Channel: 0), new(p3Start + step3,      g3,        root + 5,  vel * 0.80f, Channel: 1), new(p3Start + step3,      g3,        root + 9,  vel * 0.95f, Channel: 2),
-                new(p3Start + step3 * 2f, g3,        root - 5,  vel * 0.84f, Channel: 0), new(p3Start + step3 * 2f, g3,        root + 2,  vel * 0.80f, Channel: 1), new(p3Start + step3 * 2f, g3,        root + 7,  vel * 0.96f, Channel: 2),
-                new(p3Start + step3 * 3f, finalGate, root - 12, vel * 0.85f, Channel: 0), new(p3Start + step3 * 3f, finalGate, root + 4,  vel * 0.82f, Channel: 1), new(p3Start + step3 * 3f, finalGate, root + 12, vel,         Channel: 2),
-            ];
+                    // Part 3: Suppress lower chord voices; keep lead melody on Channel 0
+                    new(p3Start,              g3,        root + 7,  vel * 0.95f, Channel: 0),
+                    new(p3Start + step3,      g3,        root + 9,  vel * 0.95f, Channel: 0),
+                    new(p3Start + step3 * 2f, g3,        root + 7,  vel * 0.96f, Channel: 0),
+                    new(p3Start + step3 * 3f, finalGate, root + 12, vel,         Channel: 0),
+                  ]
+                : [
+                    // Part 1: 1-voice solo phrase on Channel 0 (true monophonic cutoff / hard-restart)
+                    new(0.00f,       g1,            root,     vel,         Channel: 0),
+                    new(step1,       g1,            root + 2, vel * 0.92f, Channel: 0),
+                    new(step1 * 2f,  g1,            root + 4, vel * 0.95f, Channel: 0),
+                    new(step1 * 3f,  step1 * 1.25f, root + 7, vel,         Channel: 0),
+
+                    // Part 2: 2-voice harmony on Channels 0 & 1
+                    new(p2Start,              g2,            root + 7, vel,         Channel: 0), new(p2Start,              g2,            root + 4, vel * 0.82f, Channel: 1),
+                    new(p2Start + step2,      g2,            root + 5, vel * 0.95f, Channel: 0), new(p2Start + step2,      g2,            root + 2, vel * 0.80f, Channel: 1),
+                    new(p2Start + step2 * 2f, g2,            root + 4, vel * 0.95f, Channel: 0), new(p2Start + step2 * 2f, g2,            root,     vel * 0.82f, Channel: 1),
+                    new(p2Start + step2 * 3f, step2 * 1.20f, root + 2, vel * 0.92f, Channel: 0), new(p2Start + step2 * 3f, step2 * 1.20f, root - 3, vel * 0.78f, Channel: 1),
+
+                    // Part 3: 3-voice polyphonic cadence I -> IV -> V -> I on Channels 0, 1, 2
+                    new(p3Start,              g3,        root - 12, vel * 0.82f, Channel: 0), new(p3Start,              g3,        root + 4,  vel * 0.80f, Channel: 1), new(p3Start,              g3,        root + 7,  vel * 0.95f, Channel: 2),
+                    new(p3Start + step3,      g3,        root - 7,  vel * 0.82f, Channel: 0), new(p3Start + step3,      g3,        root + 5,  vel * 0.80f, Channel: 1), new(p3Start + step3,      g3,        root + 9,  vel * 0.95f, Channel: 2),
+                    new(p3Start + step3 * 2f, g3,        root - 5,  vel * 0.84f, Channel: 0), new(p3Start + step3 * 2f, g3,        root + 2,  vel * 0.80f, Channel: 1), new(p3Start + step3 * 2f, g3,        root + 7,  vel * 0.96f, Channel: 2),
+                    new(p3Start + step3 * 3f, finalGate, root - 12, vel * 0.85f, Channel: 0), new(p3Start + step3 * 3f, finalGate, root + 4,  vel * 0.82f, Channel: 1), new(p3Start + step3 * 3f, finalGate, root + 12, vel,         Channel: 2),
+                  ];
         }
 
         if (notes.Count > 0 && ReferenceEquals(ActiveTier, tier))
         {
             float maxEnd = notes.Max(n => n.StartSec + n.GateSec + 0.65f);
             int mode = _session.ViceStereoModeIndex;
+            int centerChip = _session.NumSids >= 3 ? 2 : 0;
             await Task.Run(() => SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
                 [tier],
                 notes,
@@ -687,7 +721,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 multispeed: ms,
                 sampleRate: (int)SidFontAuditionService.SampleRate,
                 aaDecimation: true,
-                viceStereoMode: mode));
+                viceStereoMode: mode,
+                centerChipIndex: centerChip));
         }
         }
         catch (Exception ex)
@@ -881,6 +916,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         float maxEnd = notes.Max(n => n.StartSec + n.GateSec + 0.65f);
         int mode = _session.ViceStereoModeIndex;
+        int centerChip = _session.NumSids >= 3 ? 2 : 0;
         await Task.Run(() => SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
             tiers,
             notes,
@@ -888,7 +924,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             multispeed: ms,
             sampleRate: (int)SidFontAuditionService.SampleRate,
             aaDecimation: true,
-            viceStereoMode: mode));
+            viceStereoMode: mode,
+            centerChipIndex: centerChip));
         if (!ReferenceEquals(SelectedEntry, item))
             return;
 

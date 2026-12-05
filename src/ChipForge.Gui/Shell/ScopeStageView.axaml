@@ -151,6 +151,7 @@
       <!-- Full-Size Adaptive SID Oscilloscope Stage -->
       <c:VoiceScopeStrip Grid.Row="2" Name="StageScope"
                          StageMode="True"
+                         IsBusy="{Binding Preview.IsBusy}"
                          StageGlow="{Binding #GlowToggle.IsChecked}"
                          ViceStereo="{Binding Session.IsViceStereoActive}"
                          ShowRoll="{Binding #RollToggle.IsChecked}"

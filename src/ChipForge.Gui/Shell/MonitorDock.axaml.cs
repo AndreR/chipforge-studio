@@ -30,10 +30,16 @@ public partial class MonitorDock : UserControl
     {
         if (_vm is null || !IsVisible) return;
         var p = _vm.Preview;
+        int chipCount = p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+            ? System.Math.Max(_vm.Session.NumSids, PreviewAudioService.LastSidPreviewChipCount)
+            : _vm.Session.NumSids;
+        int voiceCount = p.IsSidPreview
+            ? System.Math.Max(p.MonitorVoiceCount, chipCount * 3)
+            : p.MonitorVoiceCount;
         ScopeStrip.Update(
             p.PositionSec,
-            p.MonitorVoiceCount,
-            _vm.Session.NumSids,
+            voiceCount,
+            chipCount,
             PreviewAudioService.LastPreviewTimeline,
             p.IsSidPreview,
             p.MutedChannelPositions);
