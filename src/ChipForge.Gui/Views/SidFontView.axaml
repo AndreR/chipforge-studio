@@ -647,6 +647,9 @@
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
+                      <Button Classes="ghost dense" Padding="7,3" FontSize="10"
+                              Content="⇄" ToolTip.Tip="{l:T SidFontSpeedCompareTip}"
+                              Click="OnAuditionSpeedCompareClick" />
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Spacing="4">
@@ -898,6 +901,9 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5"
+                            Content="⇄" ToolTip.Tip="{l:T SidFontSpeedCompareTip}"
+                            Click="OnAuditionSpeedCompareClick" />
                   </StackPanel>
 
                   <StackPanel Orientation="Horizontal" Spacing="4">

@@ -665,6 +665,38 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         PlayAudition(ab);
     }
 
+    public void AuditionSpeedCompare()
+    {
+        if (SelectedEntry is not { } item) return;
+        var variants = _stack.GetSpeedVariantsById(item.Id);
+        if (variants.Count < 2) return;
+
+        bool isPerc = IsPercussionEntry(item);
+        string reg = isPerc ? "any" : RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
+        string dur = isPerc ? "short" : DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
+        string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
+        string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
+        int pitch = ResolveAuditPitch();
+        float gate = ResolveAuditGateSec();
+        float auditVel = ResolveAuditVelocity();
+
+        float[]? combined = null;
+        foreach (var (ms, entry, _) in variants)
+        {
+            var res = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
+            if (res is null) continue;
+            var tier = res.Value.Cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SelectedTierKind, StringComparison.Ordinal))
+                       ?? res.Value.Cell.Tiers.FirstOrDefault();
+            if (tier is null) continue;
+
+            var buf = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, auditVel, ms);
+            combined = combined is null ? buf : SidFontRenderer.ConcatStereoWithGap(combined, buf, gapSec: 0.22f);
+        }
+
+        if (combined is { Length: > 0 })
+            PlayAudition(combined);
+    }
+
     public void AuditionChordOrPattern()
     {
         if (ActiveTier is not { } tier) return;
@@ -1175,13 +1207,27 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (SelectedEntry is { } entryItem)
         {
             int activeMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
-            foreach (var (ms, _, pack) in _stack.GetSpeedVariantsById(entryItem.Id))
+            bool isPerc = IsPercussionEntry(entryItem);
+            string reg = isPerc ? "any" : RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
+            string dur = isPerc ? "short" : DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
+            string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
+            string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
+
+            foreach (var (ms, entry, pack) in _stack.GetSpeedVariantsById(entryItem.Id))
             {
+                string lossPart = "";
+                if (SidFontStack.ResolveCell(entry, reg, dur, vel, art) is { } res)
+                {
+                    var tier = res.Cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SelectedTierKind, StringComparison.Ordinal))
+                               ?? res.Cell.Tiers.FirstOrDefault();
+                    if (tier is not null)
+                        lossPart = $" · Loss {tier.Loss:F3}";
+                }
                 AvailableSpeedVariants.Add(new SidFontSpeedOption(
                     ms,
                     $"{ms}×",
                     ms == activeMs,
-                    $"{pack.Manifest.Name} ({pack.Manifest.PrimaryChip} · {ms}×)"));
+                    $"{pack.Manifest.Name} ({pack.Manifest.PrimaryChip} · {ms}×{lossPart})"));
             }
         }
         OnPropertyChanged(nameof(HasMultipleSpeedVariants));

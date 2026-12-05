@@ -155,5 +155,7 @@ public partial class SidFontView : UserControl
             _vm.SidFont.SelectSpeedVariant(ms);
     }
 
+    private void OnAuditionSpeedCompareClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSpeedCompare();
+
     private void OnOptimizeInForgeClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestOptimizeInForge();
 }

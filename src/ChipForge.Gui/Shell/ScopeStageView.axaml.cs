@@ -42,7 +42,7 @@ public partial class ScopeStageView : UserControl
         var s = _vm.Session;
         var snap = _vm.Tracker.Snapshot;
 
-        int chipCount = p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+        int chipCount = p.IsPlaying && p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
             ? Math.Max(s.NumSids, PreviewAudioService.LastSidPreviewChipCount)
             : s.NumSids;
         int voiceCount = p.IsSidPreview

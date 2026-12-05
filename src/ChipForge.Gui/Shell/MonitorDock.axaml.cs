@@ -30,7 +30,7 @@ public partial class MonitorDock : UserControl
     {
         if (_vm is null || !IsVisible) return;
         var p = _vm.Preview;
-        int chipCount = p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+        int chipCount = p.IsPlaying && p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
             ? System.Math.Max(_vm.Session.NumSids, PreviewAudioService.LastSidPreviewChipCount)
             : _vm.Session.NumSids;
         int voiceCount = p.IsSidPreview
