@@ -613,15 +613,24 @@ public static unsafe class PreviewAudioService
         {
             try
             {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices_progressive(
                     pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
             catch (EntryPointNotFoundException)
             {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
-                    pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                return (frames, totalVoices);
+                try
+                {
+                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
+                        pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                    return (frames, totalVoices);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
+                        pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                    return (frames, totalVoices);
+                }
             }
         }
     }
@@ -797,15 +806,24 @@ public static unsafe class PreviewAudioService
         {
             try
             {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
+                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices_progressive(
                     pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
                 return (frames, totalVoices);
             }
             catch (EntryPointNotFoundException)
             {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
-                    pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                return (frames, totalVoices);
+                try
+                {
+                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
+                        pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                    return (frames, totalVoices);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
+                        pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
+                    return (frames, totalVoices);
+                }
             }
         }
     }
@@ -904,6 +922,18 @@ public static unsafe class PreviewAudioService
     {
         NativeDsp.chipforge_audio_status(out var frame, out var total, out var sr, out var playing);
         return new AudioPlayerStatus(frame, total, sr, playing != 0);
+    }
+
+    public static ulong GetBufferedFrames()
+    {
+        try
+        {
+            return (ulong)NativeDsp.chipforge_audio_buffered_frames();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return GetStatus().TotalFrames;
+        }
     }
 
     public static void GetScopeAndSpectrum(float[] scopeBuf, float[] spectrumBins)

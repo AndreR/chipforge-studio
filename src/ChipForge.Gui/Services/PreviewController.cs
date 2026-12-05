@@ -138,6 +138,7 @@ public sealed partial class PreviewController : ObservableObject
     partial void OnIsPrewarmingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
     partial void OnIsImportingAudioChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
     [ObservableProperty] private double _positionSec;
+    [ObservableProperty] private double _bufferedSec;
     [ObservableProperty] private double _durationSec;
     [ObservableProperty] private string _timeText = "00:00.00";
     [ObservableProperty] private string _durationText = "00:00.00";
@@ -650,6 +651,7 @@ public sealed partial class PreviewController : ObservableObject
         if (st.TotalFrames > 0)
         {
             DurationSec = st.TotalSec;
+            BufferedSec = st.SampleRate > 0 ? PreviewAudioService.GetBufferedFrames() / (double)st.SampleRate : 0;
             PositionSec = st.CurrentSec;
             TimeText = FormatTime(st.CurrentSec, true);
             DurationText = FormatTime(st.TotalSec, true);
@@ -657,6 +659,7 @@ public sealed partial class PreviewController : ObservableObject
         else
         {
             DurationSec = 0;
+            BufferedSec = 0;
             PositionSec = 0;
             TimeText = "00:00.00";
             DurationText = "00:00.00";

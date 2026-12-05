@@ -63,6 +63,7 @@
       <!-- Scrubber -->
       <c:TransportScrubber Grid.Column="3" Name="Scrubber" Height="28" VerticalAlignment="Center"
                            Duration="{Binding Preview.DurationSec}"
+                           BufferedDuration="{Binding Preview.BufferedSec}"
                            Position="{Binding Preview.PositionSec, Mode=OneWay}"
                            LoopStart="{Binding Preview.LoopStartSec}"
                            LoopEnd="{Binding Preview.LoopEndSec}"

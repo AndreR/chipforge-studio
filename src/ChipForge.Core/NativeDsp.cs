@@ -754,6 +754,18 @@ public static unsafe partial class NativeDsp
         int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_audio_load_sid_preview_voices_progressive(
+        NativeSidPreviewNote* notes,
+        byte* voiceIndices,
+        nuint numNotes,
+        uint sampleRate,
+        byte is6581,
+        int multispeed);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_audio_buffered_frames();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte chipforge_audio_get_voice_scope(
         uint voiceIdx,
         float* outScope,

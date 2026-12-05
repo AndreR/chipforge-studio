@@ -202,6 +202,34 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices_progressive(
+    notes: *const SidPreviewNote,
+    voice_indices: *const u8,
+    num_notes: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let sr = sample_rate.max(22050);
+            let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
+                return audio_player::load_pcm_buffer(Vec::new(), sr);
+            };
+            let v_slice = slice_from_raw_checked(voice_indices, num_notes).unwrap_or(&[]);
+            audio_player::load_sid_preview_voices_progressive(
+                note_slice,
+                v_slice,
+                sr,
+                is_6581 != 0,
+                multispeed,
+            )
+        }),
+    )
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_voice_scope(
     voice_idx: u32,
     out_scope: *mut f32,
@@ -389,6 +417,11 @@ pub unsafe extern "C" fn chipforge_audio_status(
             }
         }),
     );
+}
+
+#[no_mangle]
+pub extern "C" fn chipforge_audio_buffered_frames() -> usize {
+    ffi_guard(0, AssertUnwindSafe(|| audio_player::buffered_audio_frames()))
 }
 
 #[no_mangle]
