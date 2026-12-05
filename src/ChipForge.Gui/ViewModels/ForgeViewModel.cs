@@ -1010,6 +1010,23 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static string BuildDerivedPackName(
+        string sf2Path,
+        SidFontManifest sourceManifest,
+        string chip,
+        int multispeed,
+        string fallbackOutPath)
+    {
+        string sf2Stem = !string.IsNullOrWhiteSpace(sf2Path)
+            ? Path.GetFileNameWithoutExtension(sf2Path)
+            : !string.IsNullOrWhiteSpace(sourceManifest.SourceSf2?.FileName)
+                ? Path.GetFileNameWithoutExtension(sourceManifest.SourceSf2.FileName)
+                : "";
+        if (!string.IsNullOrWhiteSpace(sf2Stem))
+            return $"ChipForge {sf2Stem} (MOS {chip}, {multispeed}x)";
+        return Path.GetFileNameWithoutExtension(fallbackOutPath);
+    }
+
     public async Task SyncFromBaseAsync(string basePath)
     {
         if (IsRunning || string.IsNullOrWhiteSpace(basePath) || !File.Exists(basePath))
@@ -1052,7 +1069,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         Manifest = new SidFontManifest
                         {
                             Id = Path.GetFileNameWithoutExtension(outPath),
-                            Name = Path.GetFileNameWithoutExtension(outPath),
+                            Name = BuildDerivedPackName(sf2, baseFont.Manifest, selectedChip, effectiveTargetMs, outPath),
                             PrimaryChip = selectedChip,
                             Multispeed = effectiveTargetMs,
                             Author = "ChipForge",
@@ -1169,7 +1186,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         Manifest = new SidFontManifest
                         {
                             Id = Path.GetFileNameWithoutExtension(outPath),
-                            Name = Path.GetFileNameWithoutExtension(outPath),
+                            Name = BuildDerivedPackName(sf2, sourceFont.Manifest, selectedChip, effectiveTargetMs, outPath),
                             PrimaryChip = selectedChip,
                             Multispeed = effectiveTargetMs,
                             Author = "ChipForge",
