@@ -16,6 +16,7 @@ namespace ChipForge.Gui.Controls;
 public partial class TransportScrubber : WidgetBase
 {
     private static readonly IImmutableSolidColorBrush FallbackGroove = new ImmutableSolidColorBrush(Color.Parse("#0B0D11"));
+    private static readonly IImmutableSolidColorBrush FallbackBuffered = new ImmutableSolidColorBrush(Color.Parse("#38DCE5F3"));
     private static readonly IImmutableSolidColorBrush FallbackPlayed = new ImmutableSolidColorBrush(Color.Parse("#59FF9F2E"));
     private static readonly IImmutableSolidColorBrush FallbackLoop = new ImmutableSolidColorBrush(Color.Parse("#2EFF9F2E"));
     private static readonly IImmutableSolidColorBrush FallbackPlayhead = new ImmutableSolidColorBrush(Color.Parse("#E6E9EF"));
@@ -29,6 +30,10 @@ public partial class TransportScrubber : WidgetBase
     /// <summary>Playback position in seconds (two-way). Visual updates from outside are ignored while scrubbing.</summary>
     [GeneratedStyledProperty(DefaultValue = 0.0, DefaultBindingMode = BindingMode.TwoWay)]
     public partial double Position { get; set; }
+
+    /// <summary>Buffered / pre-rendered duration in seconds (YouTube-style progress bar).</summary>
+    [GeneratedStyledProperty(DefaultValue = 0.0)]
+    public partial double BufferedDuration { get; set; }
 
     /// <summary>Loop start in seconds (LoopStart = LoopEnd = 0 → no loop).</summary>
     [GeneratedStyledProperty(DefaultValue = 0.0)]
@@ -49,6 +54,10 @@ public partial class TransportScrubber : WidgetBase
     /// <summary>Groove fill.</summary>
     [GeneratedStyledProperty]
     public partial IBrush? GrooveBrush { get; set; }
+
+    /// <summary>Buffered-portion tint.</summary>
+    [GeneratedStyledProperty]
+    public partial IBrush? BufferedBrush { get; set; }
 
     /// <summary>Played-portion tint.</summary>
     [GeneratedStyledProperty]
@@ -104,8 +113,8 @@ public partial class TransportScrubber : WidgetBase
     {
         FocusableProperty.OverrideDefaultValue<TransportScrubber>(true);
         FontSizeProperty.OverrideDefaultValue<TransportScrubber>(9.0);
-        AffectsRender<TransportScrubber>(DurationProperty, PositionProperty, LoopStartProperty, LoopEndProperty, SectionsProperty,
-            SectionLabelsProperty, GrooveBrushProperty, PlayedBrushProperty, LoopBrushProperty, PlayheadBrushProperty,
+        AffectsRender<TransportScrubber>(DurationProperty, PositionProperty, BufferedDurationProperty, LoopStartProperty, LoopEndProperty, SectionsProperty,
+            SectionLabelsProperty, GrooveBrushProperty, BufferedBrushProperty, PlayedBrushProperty, LoopBrushProperty, PlayheadBrushProperty,
             SectionBrushProperty, TickBrushProperty, IsPointerOverProperty);
         CursorProperty.OverrideDefaultValue<TransportScrubber>(new Cursor(StandardCursorType.Hand));
     }
@@ -287,8 +296,14 @@ public partial class TransportScrubber : WidgetBase
             }
         }
 
-        // Groove + played
+        // Groove + buffered + played
         context.DrawRectangle(GrooveBrush ?? FallbackGroove, Pen(Track, 1), new RoundedRect(grooveRect, 3));
+        if (Duration > 0 && BufferedDuration > 0)
+        {
+            double bx = XOf(BufferedDuration);
+            if (bx > PadX + 0.5)
+                context.DrawRectangle(BufferedBrush ?? FallbackBuffered, null, new RoundedRect(new Rect(PadX, gy - gh / 2, bx - PadX, gh), 3));
+        }
         double px = XOf(ShownPos);
         if (px > PadX + 0.5)
             context.DrawRectangle(PlayedBrush ?? FallbackPlayed, null, new RoundedRect(new Rect(PadX, gy - gh / 2, px - PadX, gh), 3));
