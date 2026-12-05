@@ -64,6 +64,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
+        Session.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ProjectSession.Multispeed))
+                SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
+        };
         Session.StrophePlanReplaced += Preview.NotifySectionsChanged;
         Synth.InstrumentsChanged += Arrangement.RefreshInstrumentItems;
         Preview.SidInstrumentsRefreshed += Synth.RefreshInstruments;
@@ -95,6 +100,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         Languages = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
         LoadSettings();
+        SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
         UpdateCliPreview();
     }
 

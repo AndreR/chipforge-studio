@@ -1785,6 +1785,26 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             .First();
     }
 
+    public void SyncDefaultPackForMultispeed(int multispeed)
+    {
+        if (_loadedPaths.Count != 1) return;
+        string currentPath = _loadedPaths[0];
+        string fileName = Path.GetFileName(currentPath);
+        bool isDefault1x = string.Equals(fileName, "Default_GM_8580_1x.sidfont", StringComparison.OrdinalIgnoreCase);
+        bool isDefault2x = string.Equals(fileName, "Default_GM_8580_2x.sidfont", StringComparison.OrdinalIgnoreCase);
+        if (!isDefault1x && !isDefault2x) return;
+
+        string targetName = multispeed >= 2 ? "Default_GM_8580_2x.sidfont" : "Default_GM_8580_1x.sidfont";
+        if (string.Equals(fileName, targetName, StringComparison.OrdinalIgnoreCase)) return;
+
+        string? dir = Path.GetDirectoryName(currentPath);
+        string candidate1 = string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, targetName);
+        string candidate2 = Path.Combine(AppContext.BaseDirectory, "sidfonts", targetName);
+        string? targetPath = File.Exists(candidate1) ? candidate1 : (File.Exists(candidate2) ? candidate2 : null);
+        if (targetPath is not null)
+            LoadPackFile(targetPath, append: false);
+    }
+
     public async Task AutoLoadKnownSidFontsAsync()
     {
         if (HasPacks) return;

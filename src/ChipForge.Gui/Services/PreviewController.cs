@@ -114,9 +114,12 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isRendering;
     [ObservableProperty] private bool _isPrewarming;
-    public bool IsBusy => IsRendering || IsPrewarming;
+    [ObservableProperty] private bool _isImportingAudio;
+    [ObservableProperty] private string _audioImportStatus = "";
+    public bool IsBusy => IsRendering || IsPrewarming || IsImportingAudio;
     partial void OnIsRenderingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
     partial void OnIsPrewarmingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
+    partial void OnIsImportingAudioChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
     [ObservableProperty] private double _positionSec;
     [ObservableProperty] private double _durationSec;
     [ObservableProperty] private string _timeText = "00:00.00";

@@ -72,13 +72,19 @@ public sealed class ShellActions
     {
         if (string.IsNullOrWhiteSpace(audioPath) || !File.Exists(audioPath)) return;
         string name = Path.GetFileName(audioPath);
+        _vm.Preview.IsImportingAudio = true;
+        _vm.Preview.AudioImportStatus = $"Audio2Sid: {name}";
         _vm.ShowToast(Loc.Format("ToastAudio2SidSeparating", name));
         _vm.Log.Append($"[Audio2Sid] Import started: {audioPath}");
         try
         {
             var res = await ChipForge.Core.Audio2Sid.Audio2SidService.ExtractMidiAndRefsAsync(
                 audioPath,
-                onStatus: stage => Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.ShowToast($"Audio2Sid: {stage}")),
+                onStatus: stage => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    _vm.Preview.AudioImportStatus = $"Audio2Sid: {stage}";
+                    _vm.ShowToast($"Audio2Sid: {stage}");
+                }),
                 onLog: line => Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.Log.Append(line)));
 
             Session.SetAudioExtractedInput(audioPath, res.TranscribedMidiPath, res.RefMap, res.AudioRefsPath);
@@ -91,6 +97,11 @@ public sealed class ShellActions
         {
             _vm.Log.Append($"[Audio2Sid] ERROR: {ex.Message}");
             _vm.ShowToast(Loc.Format("ToastAudio2SidError", ex.Message));
+        }
+        finally
+        {
+            _vm.Preview.IsImportingAudio = false;
+            _vm.Preview.AudioImportStatus = "";
         }
     }
 
