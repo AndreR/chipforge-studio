@@ -276,9 +276,9 @@
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:SidFontEntryItem">
                             <Button Classes="sfEntry" Classes.selected="{Binding IsSelected}" Tag="{Binding}" Click="OnSelectEntryClick">
-                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                                <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1" VerticalAlignment="Center">
-                                  <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding BadgeText}" />
+                              <Grid ColumnDefinitions="54,*,Auto" ColumnSpacing="8">
+                                <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1" HorizontalAlignment="Stretch" VerticalAlignment="Center">
+                                  <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding BadgeText}" HorizontalAlignment="Center" />
                                 </Border>
                                 <TextBlock Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Name}"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -586,11 +586,13 @@
                     <Button Classes="ghost dense" Padding="9,4" FontSize="11"
                             Content="{l:T SidFontPlaySf2}" Click="OnAuditionSf2Click"
                             IsEnabled="{Binding SidFont.CanAuditionSf2}"
-                            ToolTip.Tip="{l:T SidFontPlaySf2Tip}" />
+                            ToolTip.Tip="{Binding SidFont.Sf2RefTooltip}"
+                            ToolTip.ShowOnDisabled="True" />
                     <Button Classes="ghost dense" Padding="9,4" FontSize="11"
                             Content="{l:T SidFontPlayAb}" Click="OnAuditionAbClick"
-                            IsEnabled="{Binding SidFont.HasActiveTier}"
-                            ToolTip.Tip="{l:T SidFontPlayAbTip}" />
+                            IsEnabled="{Binding SidFont.CanAuditionAb}"
+                            ToolTip.Tip="{Binding SidFont.AbTooltip}"
+                            ToolTip.ShowOnDisabled="True" />
                     <Button Classes="ghost dense" Padding="9,4" FontSize="11"
                             Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
                             IsEnabled="{Binding SidFont.HasActiveTier}" />
@@ -815,11 +817,13 @@
                   <Button Classes="ghost dense" Padding="10,4" FontSize="11"
                           Content="{l:T SidFontPlaySf2}" Click="OnAuditionSf2Click"
                           IsEnabled="{Binding SidFont.CanAuditionSf2}"
-                          ToolTip.Tip="{l:T SidFontPlaySf2Tip}" />
+                          ToolTip.Tip="{Binding SidFont.Sf2RefTooltip}"
+                          ToolTip.ShowOnDisabled="True" />
                   <Button Classes="ghost dense" Padding="10,4" FontSize="11"
                           Content="{l:T SidFontPlayAb}" Click="OnAuditionAbClick"
-                          IsEnabled="{Binding SidFont.HasActiveTier}"
-                          ToolTip.Tip="{l:T SidFontPlayAbTip}" />
+                          IsEnabled="{Binding SidFont.CanAuditionAb}"
+                          ToolTip.Tip="{Binding SidFont.AbTooltip}"
+                          ToolTip.ShowOnDisabled="True" />
                   <Button Classes="ghost dense" Padding="10,4" FontSize="11"
                           Content="{l:T SidFontPlayChord}" Click="OnAuditionChordClick"
                           IsEnabled="{Binding SidFont.HasActiveTier}" />

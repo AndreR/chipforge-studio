@@ -160,6 +160,7 @@ public static class SidFontDurationSpecs
 public static class SidFontCategories
 {
     public const string Drums = "Drums";
+    public const string Combo = "Combo";
     public const string C64Classics = "C64 Classics";
     public const string User = "User";
 
@@ -194,6 +195,7 @@ public static class SidFontCategories
     [
         .. GmFamilyCategories,
         Drums,
+        Combo,
         C64Classics,
         User,
     ];
