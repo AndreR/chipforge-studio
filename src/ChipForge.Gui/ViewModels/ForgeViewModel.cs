@@ -16,6 +16,8 @@ using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
+public sealed record ForgeTargetPackOption(string Path, string Label);
+
 public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 {
     public int WorkerId { get; } = workerId;
@@ -182,6 +184,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         Sf2Path = ResolveInitialSf2Path();
         OutputPath = ResolveInitialOutputPath();
         _lastAutoOutputPath = OutputPath;
+        RefreshTargetPackOptions();
 
         SyncWorkerRows(Workers);
         UpdateFilterPreview();
@@ -226,6 +229,17 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _sf2Path = "";
     [ObservableProperty] private string _outputPath = "";
     [ObservableProperty] private bool _isTargetArchiveExisting;
+    public ObservableCollection<ForgeTargetPackOption> TargetPackOptions { get; } = [];
+
+    public ForgeTargetPackOption? SelectedTargetPackOption
+    {
+        get => TargetPackOptions.FirstOrDefault(o => string.Equals(o.Path, OutputPath, StringComparison.OrdinalIgnoreCase));
+        set
+        {
+            if (value is not null && !string.Equals(OutputPath, value.Path, StringComparison.OrdinalIgnoreCase))
+                OutputPath = value.Path;
+        }
+    }
     [ObservableProperty] private int _chipIndex; // 0=8580, 1=6581
     [ObservableProperty] private int _multispeedIndex; // 0=1x
     [ObservableProperty] private bool _isImproveMode;
@@ -379,6 +393,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         MultispeedIndex = Math.Clamp(manifest.Multispeed - 1, 0, MultispeedOptions.Length - 1);
                         ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                         IsTargetArchiveExisting = true;
+                        RefreshTargetPackOptions();
                         return;
                     }
                 }
@@ -389,6 +404,24 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
         }
         IsTargetArchiveExisting = false;
+        RefreshTargetPackOptions();
+    }
+
+    private void RefreshTargetPackOptions()
+    {
+        TargetPackOptions.Clear();
+        foreach (var p in _sidFont.LoadedPacks)
+        {
+            if (string.IsNullOrWhiteSpace(p.Path)) continue;
+            TargetPackOptions.Add(new ForgeTargetPackOption(p.Path, $"{p.OrderBadge} {p.Name} ({p.Chip} · {p.Multispeed}×)"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(OutputPath)
+            && !TargetPackOptions.Any(o => string.Equals(o.Path, OutputPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            TargetPackOptions.Add(new ForgeTargetPackOption(OutputPath, Path.GetFileName(OutputPath)));
+        }
+        OnPropertyChanged(nameof(SelectedTargetPackOption));
     }
     public bool ShowOptimizationOptions => !IsReevaluateMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
@@ -612,6 +645,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (!IsRunning)
             SyncOutputPathFromLoadedSidFont();
+        RefreshTargetPackOptions();
     }
 
     private void SyncOutputPathFromLoadedSidFont()

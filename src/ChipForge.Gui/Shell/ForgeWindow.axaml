@@ -66,8 +66,11 @@
                        PlaceholderText="{l:T ForgeSf2Placeholder}" ToolTip.Tip="{Binding Sf2Path}" IsEnabled="{Binding CanStart}" />
               <Button Grid.Row="0" Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeBrowseSf2Btn}" Click="OnBrowseSf2Click" IsEnabled="{Binding CanStart}" />
 
-              <TextBox Grid.Row="1" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding OutputPath}"
-                       PlaceholderText="{l:T ForgeOutputPlaceholder}" ToolTip.Tip="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
+              <ComboBox Grid.Row="1" Grid.Column="0" Classes="dense" HorizontalAlignment="Stretch"
+                        ItemsSource="{Binding TargetPackOptions}"
+                        SelectedItem="{Binding SelectedTargetPackOption}"
+                        DisplayMemberBinding="{Binding Label}"
+                        ToolTip.Tip="{Binding OutputPath}" IsEnabled="{Binding CanStart}" />
               <Button Grid.Row="1" Grid.Column="1" Classes="dense" Padding="7,2" Content="{l:T ForgeBrowseOutputBtn}" Click="OnBrowseOutputClick" IsEnabled="{Binding CanStart}" />
             </Grid>
 
