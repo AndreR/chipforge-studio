@@ -69,7 +69,7 @@ public sealed partial class MainViewModel : ObservableObject
         Session.OptionsChanged += OnOptionsChanged;
         Session.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(ProjectSession.Multispeed))
+            if (e.PropertyName == nameof(ProjectSession.Multispeed) && !_loadingSettings)
                 SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
         };
         Session.StrophePlanReplaced += Preview.NotifySectionsChanged;
@@ -508,14 +508,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     public void Shutdown()
     {
+        _toastTimer.Stop();
+        _settingsSaveTimer.Stop();
+        SaveSettings();
         Conversion.Cancel();
         Preview.Shutdown();
         (Tracker as IDisposable)?.Dispose();
         Forge.Dispose();
         SidFont.Dispose();
         Session.Shutdown();
-        _toastTimer.Stop();
-        _settingsSaveTimer.Stop();
-        SaveSettings();
     }
 }
