@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Gyorsindítás",
+      "subtitle": "MIDI-ből vagy .sng-ből C64 SID 3 lépésben",
+      "sections": [
+        {
+          "heading": "1. Fájl megnyitása vagy behúzása",
+          "body": "Húzz egy .mid, .sng, .chipforge.json vagy .sidfont fájlt az ablakba, vagy használd a bal felső Fájl menüt (Ctrl+O MIDI-hez, '.sng megnyitása' GoatTracker 2-höz)."
+        },
+        {
+          "heading": "2. Konvertálás és meghallgatás",
+          "body": "Nyomd meg az F5-öt (vagy Konvertálás). Az alsó sávban válthatsz a MIDI és a reSIDfp emuláció között, A/B loopot állíthatsz be és némíthatod/szólózhatod a V1–V9 sávokat."
+        },
+        {
+          "heading": "3. Exportálás és streamelés",
+          "body": "A jobb felső Export menüvel .prg, .sid, .sng (GTS5), sztereó WAV, sávonkénti WAV vagy oszcilloszkópos MP4 videó menthető. Streamelj közvetlenül Ultimate 64-re."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Hardver & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & RAM-keret",
+      "sections": [
+        {
+          "heading": "SID chipek és címzés",
+          "body": "Támogatja az 1-SID ($D400, 3 hang), 2-SID ($D400/$D420, 6 hang) és 3-SID ($D400/$D420/$D440, 9 hang) módot MOS 8580 vagy MOS 6581 chipként."
+        },
+        {
+          "heading": "Videószabvány és Multispeed",
+          "body": "A PAL 50 Hz-en, az NTSC 60 Hz-en fut. A Multispeed (2× = 100 Hz, 4× = 200 Hz) pontosabb burkológörbéket ad nagyobb C64 raszterterhelés mellett."
+        },
+        {
+          "heading": "VICE Sztereó és RAM-keret",
+          "body": "Multi-SID módban a VICE Sztereó elosztja a chipeket (L / R / C). A 'Max. RAM (bájt)' beállítással korlátozható a lejátszó mérete."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Hangszerelés & Idővonal",
+      "subtitle": "Strófák, kíséret, Piano Roll & automatizálás",
+      "sections": [
+        {
+          "heading": "Strófák és kíséret",
+          "body": "Tagold a dalt strófákra (Intro, Kamara, Tutti, Interlude) és adj hozzá kísérő sávokat saját oktávval, dinamikával és SID hangszerrel."
+        },
+        {
+          "heading": "Idővonal és Piano Roll",
+          "body": "Kattints egy ütemre helyi felülbíráshoz. Jobb klikk némít, Shift+Klik tartományt jelöl, dupla klikk megnyitja a pattert."
+        },
+        {
+          "heading": "Roll-Edit és automatizálás",
+          "body": "A 'Roll-Edit' módban hangmagasság és hossz húzható; az 'Automatizálás' szűrő- és dinamikagörbéket rajzol."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "SID Tracker",
+      "subtitle": "3/6/9 csatornás pattern szerkesztő, blokkok, dob & MIDI-In",
+      "sections": [
+        {
+          "heading": "Nézetek és hardverkeret",
+          "body": "Válts a Patternek, Egyetlen pattern és Dalmenet között. A keretsáv mutatja a RAM-ot, deduplikációt, WT/PT/FT táblákat és a becsült rasztersorokat."
+        },
+        {
+          "heading": "Szerkesztő mód és élő bevitel",
+          "body": "Kapcsold be a '● Szerkesztés' módot billentyűzetes vagy USB MIDI-In bevitelhez. A 'Poly' szétosztja az akkordokat; a 'Capture' rögzíti a játszott hangokat."
+        },
+        {
+          "heading": "Blokkszerkesztés és eszközök",
+          "body": "Jelölj ki blokkot Shift+Nyilakkal vagy egérrel:",
+          "rows": [
+            {
+              "key": "Ctrl+C / X / V / I",
+              "description": "Másolás, kivágás, beillesztés, keverő beillesztés"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Kijelölés transzponálása ±1 félhanggal"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Kijelölés transzponálása ±1 oktávval"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Parancspaletta / Keresés és csere megnyitása"
+            },
+            {
+              "key": "Drums / Chords",
+              "description": "16 lépéses C64 dobszekvenszer és akkordsáv"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "GT2 FX referencia",
+      "subtitle": "Minden GoatTracker 2 parancs (0xy–Fxy)",
+      "sections": [
+        {
+          "heading": "FX oszlop parancsok",
+          "body": "Minden cella 3 hexadecimális karakteres parancsot fogad (parancs + paraméter):",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Nincs effekt"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento fel (speedtable index xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento le (speedtable index xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone portamento célhangra (speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (speedtable index xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Attack/Decay (AD) felülírása"
+            },
+            {
+              "key": "6xy",
+              "description": "Sustain/Release (SR) felülírása"
+            },
+            {
+              "key": "7xy",
+              "description": "Wavetable mutató beállítása: xy"
+            },
+            {
+              "key": "8xy",
+              "description": "Pulsetable mutató beállítása: xy"
+            },
+            {
+              "key": "9xy",
+              "description": "Filtertable mutató beállítása: xy"
+            },
+            {
+              "key": "Axy",
+              "description": "Szűrő útvonal és rezonancia"
+            },
+            {
+              "key": "Bxy",
+              "description": "Szűrő vágási frekvencia ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Globális fő hangerő ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo speedtable xy-ból (L/R váltakozva)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Globális daltempó (tick/sor)"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Csatorna-helyi tempó (F80 = helyi funktempo)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Synth szerkesztő & SID",
+      "subtitle": "ADSR idők, hullámformák, szűrő, wavetable & SF2 Autotune",
+      "sections": [
+        {
+          "heading": "ADSR és hullámformák",
+          "body": "Húzd az ADSR pontokat vagy használd a gombokat. Kombináld a Háromszög ($11), Fűrészfog ($21), Pulzus ($41) és Zaj ($81) hullámokat arpeggióval."
+        },
+        {
+          "heading": "SID hardver ADSR idők (PAL)",
+          "body": "A 16 fokozat ($0–$F) fix SID hardveridőknek felel meg:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Dal Autotune (SF2 illesztés)",
+          "body": "Válassz egy SoundFont (.sf2) fájlt, és a Rust/CUDA DSP motor automatikusan hozzáhangolja a SID hangszereket."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "SidFont Visualizer & Forge",
+      "subtitle": ".sidfont bankok, Speed A/B, spektrogramok & Backport",
+      "sections": [
+        {
+          "heading": "Csomagok egymásra helyezése, Drag & Drop & Combo",
+          "body": "Nyiss meg vagy húzz be egy .sidfont archívumot. A '+ Csomag hozzáadása' rétegezi a bankokat (átrendezés Drag & Droppal vagy ↑/↓). A 🔒 (user_locked) véd; a kettős hangszerek a 'Combo' csoportban vannak."
+        },
+        {
+          "heading": "Speed A/B (1× / 2× / 4×) & 8 Pareto szint",
+          "body": "Több betöltött sebességnél megjelennek a Speed A/B gombok (1×, 2×, 4×) veszteség-tippel; a '⇄' egymás után játssza le mindet az oszcilloszkópokon."
+        },
+        {
+          "heading": "Részletes nézet, A/B SF2 ↔ SID & Backport",
+          "body": "A '🔍 Részletek' 128×96 ERB spektrogramot, 24 sávos profilt és regisztertáblát mutat. A Forge-ban a 'Cascade Sync' (1× → 2×/4×) és a 'Backport' (4×/2× → 2×/1× SF2 újraértékeléssel) szinkronizálja a bankokat."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Billentyűparancsok",
+      "subtitle": "Globális és munkaterület-parancsok",
+      "sections": [
+        {
+          "heading": "Globális gyorsbillentyűk",
+          "body": "Minden nézetben működnek:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Súgó kézikönyv megnyitása"
+            },
+            {
+              "key": "F5",
+              "description": "Dal konvertálása (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Teljes képernyős oszcilloszkóp be/ki"
+            },
+            {
+              "key": "Esc",
+              "description": "Kilépés / konvertálás megszakítása"
+            },
+            {
+              "key": "Ctrl+O",
+              "description": "MIDI fájl megnyitása"
+            },
+            {
+              "key": "Ctrl+Shift+O",
+              "description": "Projekt betöltése (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+S",
+              "description": "Projekt mentése (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+Space",
+              "description": "Lejátszás / szünet"
+            },
+            {
+              "key": "Ctrl+1 .. 8",
+              "description": "Munkaterület váltása"
+            },
+            {
+              "key": "Ctrl+~",
+              "description": "Diagnosztikai konzol megjelenítése/elrejtése"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

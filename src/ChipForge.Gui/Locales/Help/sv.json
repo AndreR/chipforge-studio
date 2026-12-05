@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Snabbstart",
+      "subtitle": "Från MIDI eller .sng till C64 SID i 3 steg",
+      "sections": [
+        {
+          "heading": "1. Öppna eller släpp en fil",
+          "body": "Dra och släpp en .mid-, .sng-, .chipforge.json- eller .sidfont-fil i fönstret, eller använd Arkiv-menyn uppe till vänster (Ctrl+O för MIDI, 'Öppna .sng' för GoatTracker 2)."
+        },
+        {
+          "heading": "2. Konvertera & provlyssna",
+          "body": "Tryck F5 (eller Konvertera). Längst ned kan du växla mellan MIDI och reSIDfp-emulering, sätta A/B-loop och muta/soloa rösterna V1–V9."
+        },
+        {
+          "heading": "3. Exportera & streama",
+          "body": "Exportera uppe till höger till .prg, .sid, .sng (GTS5), stereo-WAV, separata WAV-stems eller oscilloskop-MP4. Streama direkt till en Ultimate 64."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Hårdvara & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & RAM-budget",
+      "sections": [
+        {
+          "heading": "SID-chip & adressering",
+          "body": "Stöder 1-SID ($D400, 3 röster), 2-SID ($D400/$D420, 6 röster) och 3-SID ($D400/$D420/$D440, 9 röster), individuellt som MOS 8580 eller MOS 6581."
+        },
+        {
+          "heading": "Videonorm & Multispeed",
+          "body": "PAL körs i 50 Hz, NTSC i 60 Hz. Multispeed (2× = 100 Hz, 4× = 200 Hz) ger finare enveloper och arpeggion till priset av fler C64-rasterlinjer."
+        },
+        {
+          "heading": "VICE Stereo & RAM-budget",
+          "body": "Vid Multi-SID sprider VICE Stereo chipen över L / R / C. Ange 'Max RAM (bytes)' i Projekt för att begränsa spelarens storlek."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Arrangemang & Tidslinje",
+      "subtitle": "Strofer, ackompanjemang, Piano Roll & automation",
+      "sections": [
+        {
+          "heading": "Strofer & ackompanjemang",
+          "body": "Dela upp låten i strofer (Intro, Kammare, Tutti, Interludium) och lägg till ackompanjemang med egen oktav, dynamik och SID-instrument."
+        },
+        {
+          "heading": "Tidslinje & Piano Roll",
+          "body": "Klicka på en takt för lokala överskrivningar. Högerklick mutar, Shift+klick markerar intervall, dubbelklick öppnar mönstret."
+        },
+        {
+          "heading": "Roll-Edit & automation",
+          "body": "Aktivera 'Roll-Edit' för att dra tonhöjd och längd. Aktivera 'Automation' för att rita filter- och dynamikkurvor."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "SID Tracker",
+      "subtitle": "3/6/9-kanals mönstereditor, block, trummor & MIDI-In",
+      "sections": [
+        {
+          "heading": "Vylägen & hårdvarubudget",
+          "body": "Växla mellan Mönster, Enskilt mönster och Låtflöde. Budgetraden visar RAM, deduplicering, WT/PT/FT-tabeller och uppskattade rasterlinjer."
+        },
+        {
+          "heading": "Redigeringsläge & live-inmatning",
+          "body": "Aktivera '● Redigera' för att mata in toner via tangentbord eller USB MIDI-In. 'Poly' fördelar ackord; 'Capture' hämtar nyligen spelade toner."
+        },
+        {
+          "heading": "Blockredigering & verktyg",
+          "body": "Markera block med Shift+Pilar eller mus:",
+          "rows": [
+            {
+              "key": "Ctrl+C / X / V / I",
+              "description": "Kopiera, klipp ut, klistra in, mix-klistra"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Transponera markering ±1 halvton"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Transponera markering ±1 oktav"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Öppna kommandopalett / Sök & ersätt"
+            },
+            {
+              "key": "Drums / Chords",
+              "description": "16-stegs C64-trumsequencer & ackordspår"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "GT2 FX-referens",
+      "subtitle": "Komplett GoatTracker 2-kommandoreferens (0xy–Fxy)",
+      "sections": [
+        {
+          "heading": "FX-kolumnkommandon",
+          "body": "Varje cell tar ett 3-siffrigt hex-kommando (cmd + argument):",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Ingen effekt"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento upp (speedtable-index xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento ned (speedtable-index xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone portamento till målton (speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (speedtable-index xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Skriv över Attack/Decay (AD)"
+            },
+            {
+              "key": "6xy",
+              "description": "Skriv över Sustain/Release (SR)"
+            },
+            {
+              "key": "7xy",
+              "description": "Sätt Wavetable-pekare till xy"
+            },
+            {
+              "key": "8xy",
+              "description": "Sätt Pulsetable-pekare till xy"
+            },
+            {
+              "key": "9xy",
+              "description": "Sätt Filtertable-pekare till xy"
+            },
+            {
+              "key": "Axy",
+              "description": "Filterrouting & resonans"
+            },
+            {
+              "key": "Bxy",
+              "description": "Filter-cutoff ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Global mastervolym ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo från speedtable xy (växlande L/R)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Globalt låttempo (ticks per rad)"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Kanallokalt tempo (F80 = lokalt funktempo)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Synth-editor & SID",
+      "subtitle": "ADSR-tider, vågformer, filter, wavetable & SF2 Autotune",
+      "sections": [
+        {
+          "heading": "ADSR & vågformer",
+          "body": "Dra ADSR-noder direkt eller justera rattar. Kombinera Triangel ($11), Sågtand ($21), Puls ($41) och Brus ($81) med arpeggion."
+        },
+        {
+          "heading": "SID hårdvaru-ADSR-tider (PAL)",
+          "body": "De 16 stegen ($0–$F) motsvarar fasta tider i SID-chipet:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Låt-Autotune (SF2-matchning)",
+          "body": "Välj en SoundFont (.sf2) och låt Rust/CUDA DSP-motorn optimera SID-instrumenten."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "SidFont Visualizer & Forge",
+      "subtitle": ".sidfont-banker, Speed A/B, spektrogram & Backport",
+      "sections": [
+        {
+          "heading": "Stapla pack, Drag & Drop & Combo",
+          "body": "Öppna eller släpp en .sidfont-fil. '+ Stapla pack' lägger flera banker ovanpå varandra (ordna om med Drag & Drop eller ↑/↓). 🔒 (user_locked) skyddar poster; kombinationsinstrument finns under 'Combo'."
+        },
+        {
+          "heading": "Speed A/B (1× / 2× / 4×) & 8 Pareto-tiers",
+          "body": "När flera hastigheter laddats visas Speed A/B-knappar (1×, 2×, 4×) med loss-tooltip; '⇄' spelar alla hastigheter i följd genom oscilloskopen."
+        },
+        {
+          "heading": "Detaljvy, A/B SF2 ↔ SID & Forge Backport",
+          "body": "Aktivera '🔍 Detaljvy' för 128×96 ERB-spektrogram, 24-bandsprofil och registertabeller. I Forge synkar 'Cascade Sync' (1× → 2×/4×) och 'Backport' (4×/2× → 2×/1× med SF2-omvärdering) bankerna."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Kortkommandon",
+      "subtitle": "Globala och arbetsyte-genvägar",
+      "sections": [
+        {
+          "heading": "Globala kortkommandon",
+          "body": "Tillgängliga överallt:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Öppna denna handbok"
+            },
+            {
+              "key": "F5",
+              "description": "Konvertera låt (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Växla helskärms-oscilloskop"
+            },
+            {
+              "key": "Esc",
+              "description": "Avsluta helskärm / avbryt konvertering"
+            },
+            {
+              "key": "Ctrl+O",
+              "description": "Öppna MIDI-fil"
+            },
+            {
+              "key": "Ctrl+Shift+O",
+              "description": "Ladda projekt (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+S",
+              "description": "Spara projekt (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+Space",
+              "description": "Spela / pausa förhandsvisning"
+            },
+            {
+              "key": "Ctrl+1 .. 8",
+              "description": "Byt arbetsyta"
+            },
+            {
+              "key": "Ctrl+~",
+              "description": "Visa/dölj diagnoskonsol"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

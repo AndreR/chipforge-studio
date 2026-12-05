@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Pika-aloitus",
+      "subtitle": "MIDI- tai .sng-tiedostosta C64 SID:ksi 3 vaiheessa",
+      "sections": [
+        {
+          "heading": "1. Avaa tai pudota tiedosto",
+          "body": "Vedä .mid-, .sng-, .chipforge.json- tai .sidfont-tiedosto ikkunaan tai käytä vasemman yläkulman Tiedosto-valikkoa (Ctrl+O MIDI:lle, 'Avaa .sng' GoatTracker 2:lle)."
+        },
+        {
+          "heading": "2. Muunna ja kuuntele",
+          "body": "Paina F5 (tai Muunna). Alapalkista voit vaihtaa MIDI:n ja reSIDfp-emulaation välillä, asettaa A/B-silmukan ja mykistää/soolota äänet V1–V9."
+        },
+        {
+          "heading": "3. Vie ja suoratoista",
+          "body": "Vie oikean yläkulman valikosta .prg-, .sid-, .sng- (GTS5), stereo-WAV-, raita-WAV- tai oskilloskooppi-MP4-muotoon. Striimaa suoraan Ultimate 64:ään."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Laitteisto & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & RAM-budjetti",
+      "sections": [
+        {
+          "heading": "SID-piirit ja osoitus",
+          "body": "Tukee 1-SID ($D400, 3 ääntä), 2-SID ($D400/$D420, 6 ääntä) ja 3-SID ($D400/$D420/$D440, 9 ääntä) MOS 8580- tai MOS 6581 -piireinä."
+        },
+        {
+          "heading": "Videostandardi & Multispeed",
+          "body": "PAL toimii 50 Hz:llä, NTSC 60 Hz:llä. Multispeed (2× = 100 Hz, 4× = 200 Hz) tarkentaa verhokäyriä ja arpeggioita, mutta kuluttaa enemmän C64-rasteriaikaa."
+        },
+        {
+          "heading": "VICE Stereo & RAM-budjetti",
+          "body": "Multi-SID-tilassa VICE Stereo jakaa piirit L / R / C -kanaviin. Aseta 'Max. RAM (tavua)' rajoittaaksesi soittimen kokoa."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Sovitus & Aikajana",
+      "subtitle": "Säkeistöt, säestys, Piano Roll & automaatio",
+      "sections": [
+        {
+          "heading": "Säkeistöt ja säestys",
+          "body": "Jaa kappale säkeistöihin (Intro, Kamari, Tutti, Välisoitto) ja lisää säestysääniä oktaavi-, dynamiikka- ja soitinasetuksilla."
+        },
+        {
+          "heading": "Aikajana & Piano Roll",
+          "body": "Klikkaa tahtia asettaaksesi paikallisia ohituksia. Oikea klikkaus mykistää, Shift+Klik valitsee alueen, kaksoisklikkaus avaa kuvion."
+        },
+        {
+          "heading": "Roll-Edit & automaatio",
+          "body": "Käytä 'Roll-Edit'-tilaa nuottien siirtoon ja 'Automaatio'-tilaa suodin- ja dynamiikkakäyrien piirtämiseen."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "SID Tracker",
+      "subtitle": "3/6/9-kanavainen kuvioeditori, lohkot, rummut & MIDI-In",
+      "sections": [
+        {
+          "heading": "Näkymät & laitebudjetti",
+          "body": "Vaihda Kuviot-, Yksittäinen kuvio- ja Kappalevirta-näkymien välillä. Budjettipalkki näyttää RAM:n, deduplikoinnin, WT/PT/FT-taulukot ja rasteriarvion."
+        },
+        {
+          "heading": "Muokkaustila & live-syöttö",
+          "body": "Ota '● Muokkaa' käyttöön syöttääksesi nuotteja näppäimistöllä tai USB MIDI-Inillä. 'Poly' jakaa soinnut; 'Capture' tallentaa soitetut nuotit."
+        },
+        {
+          "heading": "Lohkomuokkaus & työkalut",
+          "body": "Valitse lohko Shift+Nuolilla tai hiirellä:",
+          "rows": [
+            {
+              "key": "Ctrl+C / X / V / I",
+              "description": "Kopioi, leikkaa, liitä, sekoitusliitä"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Transponoi valintaa ±1 puolisävelaskel"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Transponoi valintaa ±1 oktaavi"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Avaa komentopaletti / Etsi ja korvaa"
+            },
+            {
+              "key": "Drums / Chords",
+              "description": "16-askeleen C64-rumpusekvensseri & sointuraita"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "GT2 FX-viite",
+      "subtitle": "Kaikki GoatTracker 2 -komennot (0xy–Fxy)",
+      "sections": [
+        {
+          "heading": "FX-sarakkeen komennot",
+          "body": "Jokainen solu tukee 3-numeroista heksakomentoa (komento + parametri):",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Ei efektiä"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento ylös (speedtable-indeksi xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento alas (speedtable-indeksi xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone portamento kohdesäveleen (speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (speedtable-indeksi xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Ohita Attack/Decay (AD)"
+            },
+            {
+              "key": "6xy",
+              "description": "Ohita Sustain/Release (SR)"
+            },
+            {
+              "key": "7xy",
+              "description": "Aseta Wavetable-osoitin kohtaan xy"
+            },
+            {
+              "key": "8xy",
+              "description": "Aseta Pulsetable-osoitin kohtaan xy"
+            },
+            {
+              "key": "9xy",
+              "description": "Aseta Filtertable-osoitin kohtaan xy"
+            },
+            {
+              "key": "Axy",
+              "description": "Suotimen reititys & resonanssi"
+            },
+            {
+              "key": "Bxy",
+              "description": "Suotimen rajataajuus ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Globaali päävoimakkuus ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo speedtablesta xy (vuorotellen L/R)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Globaali tempo (tickiä per rivi)"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Kanavakohtainen tempo (F80 = paikallinen funktempo)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Synth-editori & SID",
+      "subtitle": "ADSR-ajat, aaltomuodot, suodin, wavetable & SF2 Autotune",
+      "sections": [
+        {
+          "heading": "ADSR & aaltomuodot",
+          "body": "Vedä ADSR-solmuja tai säädä nuppeja. Yhdistä Kolmio ($11), Saha ($21), Pulssi ($41) ja Kohina ($81) arpeggio-askeliin."
+        },
+        {
+          "heading": "SID-laitteiston ADSR-ajat (PAL)",
+          "body": "16 tasoa ($0–$F) vastaavat kiinteitä piiriaikoja:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Kappaleen Autotune (SF2)",
+          "body": "Valitse SoundFont (.sf2) ja anna Rust/CUDA-moottorin sovittaa SID-soittimet."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "SidFont Visualizer & Forge",
+      "subtitle": ".sidfont-pankit, Speed A/B, spektrogrammit & Backport",
+      "sections": [
+        {
+          "heading": "Pinoaminen, Drag & Drop & Combo-ryhmä",
+          "body": "Avaa tai pudota .sidfont-arkisto. '+ Pinoa paketti' kerrostaa pankkeja (järjestettävissä Drag & Dropilla tai ↑/↓). 🔒 (user_locked) suojaa; yhdistelmäsoittimet ovat 'Combo'-ryhmässä."
+        },
+        {
+          "heading": "Speed A/B (1× / 2× / 4×) & 8 Pareto-tasoa",
+          "body": "Kun soittimelle on ladattu useita nopeuksia, Speed A/B -painikkeet (1×, 2×, 4×) näyttävät häviön vihjeessä; '⇄' toistaa kaikki peräkkäin oskilloskooppien läpi."
+        },
+        {
+          "heading": "Yksityiskohdat, A/B SF2 ↔ SID & Backport",
+          "body": "Avaa '🔍 Yksityiskohdat' nähdäksesi 128×96 ERB-spektrogrammit, 24-kaistaprofiilin ja rekisteritaulukot. Forgessa 'Cascade Sync' (1× → 2×/4×) ja 'Backport' (4×/2× → 2×/1× SF2-arvioinnilla) synkronoivat pankit."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Pikanäppäimet",
+      "subtitle": "Globaalit ja näkymäkohtaiset pikanäppäimet",
+      "sections": [
+        {
+          "heading": "Globaalit pikanäppäimet",
+          "body": "Käytettävissä kaikkialla:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Avaa tämä ohjekirja"
+            },
+            {
+              "key": "F5",
+              "description": "Muunna kappale (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Koko näytön oskilloskooppinäkymä"
+            },
+            {
+              "key": "Esc",
+              "description": "Poistu koko näytöstä / peruuta muunnos"
+            },
+            {
+              "key": "Ctrl+O",
+              "description": "Avaa MIDI-tiedosto"
+            },
+            {
+              "key": "Ctrl+Shift+O",
+              "description": "Lataa projekti (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+S",
+              "description": "Tallenna projekti (.chipforge.json)"
+            },
+            {
+              "key": "Ctrl+Space",
+              "description": "Toista / keskeytä esikatselu"
+            },
+            {
+              "key": "Ctrl+1 .. 8",
+              "description": "Vaihda työtilaa"
+            },
+            {
+              "key": "Ctrl+~",
+              "description": "Näytä/piilota diagnostiikkakonsoli"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

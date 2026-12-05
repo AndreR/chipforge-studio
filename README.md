@@ -89,7 +89,7 @@ The GUI picks up registered styles automatically.
 ## UI Translations
 
 ChipForge Studio ships with 10 UI languages in `src/ChipForge.Gui/Locales/` (`de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `sv`).
-To add or update a translation, keep all keys aligned with `en.json` (`LocaleParityTests` enforces full key parity across all locale files). The offline `F1` manual (`HelpCatalog.cs`) currently supports `de` and `en`.
+To add or update a translation, keep all keys aligned with `en.json` (`LocaleParityTests` enforces full key parity across all locale files). The offline `F1` manual (`src/ChipForge.Gui/Locales/Help/*.json`) also ships in all 10 languages.
 
 ## Releases
 

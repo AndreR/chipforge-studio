@@ -1,0 +1,293 @@
+{
+  "articles": [
+    {
+      "id": "quickstart",
+      "title": "Schnellstart",
+      "subtitle": "MIDI oder .sng laden, konvertieren und exportieren",
+      "sections": [
+        {
+          "heading": "1. Datei öffnen",
+          "body": "Eine .mid-, .sng-, .chipforge.json- oder .sidfont-Datei per Drag & Drop ins Fenster ziehen oder oben links im Dateimenü öffnen (Strg+O für MIDI, '.sng öffnen' für GoatTracker-2-Songs, 'Zuletzt geöffnet' für letzte Dateien)."
+        },
+        {
+          "heading": "2. Konvertieren & Probehören",
+          "body": "F5 (oder 'Konvertieren') startet die Konvertierung. In der Transportleiste unten lässt sich zwischen MIDI und reSIDfp-SID-Wiedergabe umschalten, ein A/B-Loop setzen und jede Stimme V1–V9 einzeln stumm- oder soloschalten."
+        },
+        {
+          "heading": "3. Exportieren & Streamen",
+          "body": "Das Export-Menü oben rechts schreibt C64-PRG (.prg), .sid, .sng (GTS5), Stereo-WAV, Einzelspur-WAV-Stems oder MP4-Oszilloskop-Videos. Mit einem Ultimate 64 im Netzwerk wird der Song direkt über die U64-Funktion gestreamt."
+        }
+      ],
+      "workspace": "Project"
+    },
+    {
+      "id": "hardware",
+      "title": "Hardware & Multi-SID",
+      "subtitle": "1/2/3-SID, 6581 vs. 8580, Multispeed & RAM-Budget",
+      "sections": [
+        {
+          "heading": "SID-Chips & Adressen",
+          "body": "Unterstützt werden 1-SID ($D400, 3 Stimmen), 2-SID ($D400/$D420, 6 Stimmen) und 3-SID ($D400/$D420/$D440, 9 Stimmen). Jeder Chip ist einzeln als MOS 8580 (linearer Filter) oder MOS 6581 (nichtlinearer Filter) wählbar."
+        },
+        {
+          "heading": "TV-Norm & Multispeed",
+          "body": "PAL läuft mit 50 Hz, NTSC mit 60 Hz. Multispeed (2× = 100 Hz, 4× = 200 Hz) erhöht die zeitliche Auflösung für Arpeggios und Hüllkurven, verbraucht auf dem C64 aber entsprechend mehr Rasterzeilen pro Frame."
+        },
+        {
+          "heading": "VICE Stereo & RAM-Budget",
+          "body": "Bei Multi-SID verteilt 'VICE Stereo' die Chips im Panorama (L / R / C). 'Max. RAM (Bytes)' im Projekt-Tab begrenzt die Größe des relozierten C64-Players (z. B. 5120 Bytes)."
+        }
+      ]
+    },
+    {
+      "id": "timeline",
+      "title": "Arrangement & Timeline",
+      "subtitle": "Strophen, Begleitstimmen, Piano Roll & Automation",
+      "sections": [
+        {
+          "heading": "Strophen & Begleitung (Arrange-Tab)",
+          "body": "Teilt den Song in Strophen (Intro, Kammer, Tutti, Interlude) und ergänzt Begleitstimmen (Bordun, Discantus, Bass, Percussion) mit eigener Oktave, Dynamik, Aktivität und SID-Instrument."
+        },
+        {
+          "heading": "Timeline & Piano Roll",
+          "body": "Linksklick auf einen Takt setzt lokale Overrides (Instrument, Oktave, Dynamik, Ornament, Panning). Rechtsklick schaltet Takte stumm, Shift+Klick markiert Bereiche, Doppelklick springt ins Pattern."
+        },
+        {
+          "heading": "Roll-Edit & Automation",
+          "body": "Im Modus 'Roll-Edit' werden Noten direkt in Tonhöhe und Länge gezogen. Über 'Automation' lassen sich Filter-Cutoff- und Dynamik-Kurven unter der Piano Roll bearbeiten."
+        }
+      ],
+      "workspace": "Timeline"
+    },
+    {
+      "id": "tracker",
+      "title": "SID Tracker",
+      "subtitle": "3/6/9-Kanal Pattern-Editor, Block-Edits, Drums & MIDI-In",
+      "sections": [
+        {
+          "heading": "Ansichtsmodi & Hardware-Budget",
+          "body": "Wechsle zwischen 'Patterns', 'Einzel' (Fokus auf ein Pattern) und 'Song-Fluss'. Der Budget-Streifen zeigt live Song-RAM, Pattern-Deduplizierung, Tabellen-Füllstand (WT/PT/FT) und die geschätzte C64-Rasterlast."
+        },
+        {
+          "heading": "Edit-Modus & Live-Einspielen",
+          "body": "Aktiviere '● Edit' (oder drücke Space), um Noten direkt per PC-Tastatur oder über ein angeschlossenes USB-MIDI-Keyboard ('MIDI-In') einzuspielen. 'Poly' verteilt Akkorde automatisch über freie Stimmen; 'Capture' holt gerade gespielte Noten nachträglich ins Pattern."
+        },
+        {
+          "heading": "Block-Bearbeitung & Werkzeuge",
+          "body": "Markiere Bereiche mit Shift+Pfeilen oder Maus-Drag:",
+          "rows": [
+            {
+              "key": "Strg+C / X / V / I",
+              "description": "Kopieren, Ausschneiden, Einfügen, Misch-Einfügen"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Markierten Block um ±1 Halbton transponieren"
+            },
+            {
+              "key": "Umschalt+Alt+↑ / ↓",
+              "description": "Markierten Block um ±1 Oktave transponieren"
+            },
+            {
+              "key": "Strg+K / Strg+H",
+              "description": "Command Palette / Suchen & Ersetzen öffnen"
+            },
+            {
+              "key": "Drums / Akkord",
+              "description": "16-Step C64 Drum-Sequencer & Akkord-Spur"
+            }
+          ]
+        }
+      ],
+      "workspace": "Tracker"
+    },
+    {
+      "id": "gt2fx",
+      "title": "GT2 FX-Referenz",
+      "subtitle": "Alle GoatTracker-2-Kommandos (0xy–Fxy) im Überblick",
+      "sections": [
+        {
+          "heading": "Effekt-Kommandos in der FX-Spalte",
+          "body": "Jede Tracker-Zelle kann einen 3-stelligen Hex-Befehl (Kommando + 2-stelliger Parameter) tragen:",
+          "rows": [
+            {
+              "key": "000",
+              "description": "Kein Effekt (leer)"
+            },
+            {
+              "key": "1xy",
+              "description": "Portamento hoch (Speedtable-Index xy)"
+            },
+            {
+              "key": "2xy",
+              "description": "Portamento runter (Speedtable-Index xy)"
+            },
+            {
+              "key": "3xy",
+              "description": "Tone Portamento zur Zielnote (Speedtable xy)"
+            },
+            {
+              "key": "4xy",
+              "description": "Vibrato (Speedtable-Index xy)"
+            },
+            {
+              "key": "5xy",
+              "description": "Attack/Decay (AD) überschreiben (x=A, y=D)"
+            },
+            {
+              "key": "6xy",
+              "description": "Sustain/Release (SR) überschreiben (x=S, y=R)"
+            },
+            {
+              "key": "7xy",
+              "description": "Wavetable-Zeiger ab Position xy setzen"
+            },
+            {
+              "key": "8xy",
+              "description": "Pulsetable-Zeiger ab Position xy setzen"
+            },
+            {
+              "key": "9xy",
+              "description": "Filtertable-Zeiger ab Position xy setzen"
+            },
+            {
+              "key": "Axy",
+              "description": "Filter-Routing & Resonanz setzen"
+            },
+            {
+              "key": "Bxy",
+              "description": "Filter-Cutoff direkt setzen ($00–$FF)"
+            },
+            {
+              "key": "Dxy",
+              "description": "Globale Master-Lautstärke ($00–$0F)"
+            },
+            {
+              "key": "Exy",
+              "description": "Funktempo aus Speedtable xy (abwechselnd L/R)"
+            },
+            {
+              "key": "F02–F7F",
+              "description": "Globales Song-Tempo in Ticks pro Zeile"
+            },
+            {
+              "key": "F80–FFF",
+              "description": "Kanal-lokales Tempo (F80 = lokales Funktempo)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synth",
+      "title": "Synth-Editor & SID",
+      "subtitle": "ADSR-Zeiten, Wellenformen, Filter, Wavetable & SF2-Autotune",
+      "sections": [
+        {
+          "heading": "ADSR & Wellenformen",
+          "body": "Ziehe die Knoten der ADSR-Hüllkurve direkt mit der Maus oder nutze die Regler. Im Wavetable-Sequencer kombinierst du Dreieck (TRI $11), Sägezahn (SAW $21), Puls (PUL $41) und Rauschen (NOI $81) inklusive Arpeggio-Halbtonschritten."
+        },
+        {
+          "heading": "SID Hardware-ADSR-Zeiten (PAL)",
+          "body": "Die 16 Stufen ($0–$F) entsprechen festen Hardware-Zeiten des SID-Chips:",
+          "rows": [
+            {
+              "key": "Attack $0–$7",
+              "description": "2ms · 8ms · 16ms · 24ms · 38ms · 56ms · 68ms · 80ms"
+            },
+            {
+              "key": "Attack $8–$F",
+              "description": "100ms · 250ms · 500ms · 800ms · 1s · 3s · 5s · 8s"
+            },
+            {
+              "key": "Decay/Rel $0–$7",
+              "description": "6ms · 24ms · 48ms · 72ms · 114ms · 168ms · 204ms · 240ms"
+            },
+            {
+              "key": "Decay/Rel $8–$F",
+              "description": "300ms · 750ms · 1.5s · 2.4s · 3s · 9s · 15s · 24s"
+            }
+          ]
+        },
+        {
+          "heading": "Song-Autotune (SF2 Match)",
+          "body": "Wähle ein SoundFont (.sf2) und lasse die Rust/CUDA-DSP-Engine alle Instrumente automatisch klanglich an das SF2-Vorbild anpassen."
+        }
+      ],
+      "workspace": "Synth"
+    },
+    {
+      "id": "sidfont",
+      "title": "SidFont Visualizer & Forge",
+      "subtitle": ".sidfont-Bänke, Speed-A/B, Spektrogramme & Backport",
+      "sections": [
+        {
+          "heading": "Packs stapeln, Drag & Drop & Combo-Gruppe",
+          "body": "Öffne eine .sidfont-Datei oder ziehe sie ins Fenster. Mit '+ Pack stapeln' überlagerst du mehrere Bänke (z. B. Default_GM 1×/2× + Medieval_Classics + HVSC_Classics + User) und sortierst sie in der klappbaren Pack-Leiste per Drag & Drop oder ↑/↓. Einträge mit 🔒 (user_locked) sind geschützt; Kombiinstrumente erscheinen in der eigenen Gruppe 'Combo'."
+        },
+        {
+          "heading": "Speed-A/B (1× / 2× / 4×) & 8 Pareto-Tiers",
+          "body": "Sind für ein Instrument mehrere Geschwindigkeiten geladen, erscheinen die Speed-A/B-Buttons (1×, 2×, 4×) samt Tooltip-Loss; ein Klick auf '⇄' spielt alle Varianten nacheinander (mit Phosphor-Grün-Anzeige) direkt durch die Oszilloskope. Jede Zelle zeigt alle 8 Tiers von 'Minimal' bis 'Cross-SID 3V' inkl. Fallback-Hinweis."
+        },
+        {
+          "heading": "Detail-Modus, SF2 ↔ SID A/B & Forge-Backport",
+          "body": "Im '🔍 Detail-Modus' werden 128×96 ERB-Spektrogramme (SF2 Ref, Live SID, RdBu_r Diff — ohne GM-Referenz nur Live SID), 24-Band-Profil und Registertabellen angezeigt. In Forge hält die Multispeed-Kopplung bestehende Ziel-Archive konsistent; 'Cascade Sync' (1× → 2×/4×) und 'Backport' (4×/2× → 2×/1× mit SF2-Neubewertung) gleichen Speed-Bänke nach dem Better-Wins-Prinzip ab."
+        }
+      ],
+      "workspace": "SidFont"
+    },
+    {
+      "id": "shortcuts",
+      "title": "Tastenkürzel",
+      "subtitle": "Alle globalen und modulbezogenen Shortcuts",
+      "sections": [
+        {
+          "heading": "Globale Shortcuts",
+          "body": "Funktionieren in jedem Arbeitsbereich:",
+          "rows": [
+            {
+              "key": "F1",
+              "description": "Dieses Hilfe-Handbuch öffnen"
+            },
+            {
+              "key": "F5",
+              "description": "Song konvertieren (.sng / .sid)"
+            },
+            {
+              "key": "F11",
+              "description": "Vollbild-Oszilloskop-Bühne ein-/ausschalten"
+            },
+            {
+              "key": "Esc",
+              "description": "Vollbild-Bühne / laufende Konvertierung beenden"
+            },
+            {
+              "key": "Strg+O",
+              "description": "MIDI-Datei öffnen"
+            },
+            {
+              "key": "Strg+Umschalt+O",
+              "description": "Projekt (.chipforge.json) laden"
+            },
+            {
+              "key": "Strg+S",
+              "description": "Projekt (.chipforge.json) speichern"
+            },
+            {
+              "key": "Strg+Leertaste",
+              "description": "Wiedergabe starten / pausieren"
+            },
+            {
+              "key": "Strg+1 .. 8",
+              "description": "Schnellwechsel zwischen Workspaces"
+            },
+            {
+              "key": "Strg+~",
+              "description": "Diagnose-Konsole ein-/ausblenden"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
