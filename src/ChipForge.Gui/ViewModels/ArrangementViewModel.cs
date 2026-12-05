@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
@@ -39,6 +41,7 @@ public sealed partial class MidiVoiceVm : ObservableObject
     public string MetaBadge { get; }
     public IBrush ColorBrush { get; }
     public List<string> InstrumentItems => _owner.InstrumentItems;
+    public string SidFontProposalText => _owner.GetMidiVoiceSidFontProposalText(this);
     public int? SidInstrumentId => IsLead ? _entry.LeadSidInstrumentId : Slot?.SidInstrumentId;
 
     public bool IsMuted
@@ -176,6 +179,7 @@ public sealed partial class MidiVoiceVm : ObservableObject
     internal void RefreshLists()
     {
         OnPropertyChanged(nameof(InstrumentItems));
+        OnPropertyChanged(nameof(SidFontProposalText));
         OnPropertyChanged(nameof(InstrumentIndex));
         OnPropertyChanged(nameof(OrnamentTooltip));
         OnPropertyChanged(nameof(PanTooltip));
@@ -552,7 +556,11 @@ public sealed partial class ArrangementViewModel : ObservableObject
     {
         _session = session;
         _session.StrophePlanReplaced += Rebuild;
-        _session.MidiLoaded += RefreshSources;
+        _session.MidiLoaded += () =>
+        {
+            RefreshSources();
+            OnPropertyChanged(nameof(ShowMidiLoadedNoPlan));
+        };
         _session.TracksChanged += RefreshLeadSourceSummary;
         _session.PropertyChanged += (_, e) =>
         {
@@ -598,6 +606,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
         _ => Loc.Instance["PanAuto"]
     };
     public bool HasPlan => Strophes.Count > 0;
+    public bool ShowMidiLoadedNoPlan => _session.HasMidi && !HasPlan;
     public bool CanDeleteStrophe => Strophes.Count > 1;
     public bool CanMoveLeft => Selected is { Position: > 0 };
     public bool CanMoveRight => Selected is not null && Selected.Position < Strophes.Count - 1;
@@ -626,6 +635,59 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     internal static string InstrumentName(int id) =>
         PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == id)?.Name ?? $"#{id:D2}";
+
+    internal string GetMidiVoiceSidFontProposalText(MidiVoiceVm m)
+    {
+        if (m.InstrumentIndex > 0 && m.InstrumentIndex < InstrumentItems.Count)
+            return $"SID → {InstrumentItems[m.InstrumentIndex]}";
+
+        int? trkIdx = m.Slot?.SourceTrackIndex;
+        if (!trkIdx.HasValue && m.IsLead && _session.TrackSummaries.Count > 0)
+        {
+            var mel = _session.TrackSummaries
+                .Where(s => !s.IsPercussion && (_session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)?.Enabled ?? true))
+                .ToList();
+            if (mel.Count > 0)
+            {
+                int maxNotes = mel.Max(s => s.NoteCount);
+                trkIdx = mel.MaxBy(s =>
+                {
+                    var ov = _session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex);
+                    return (ov?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+                        + s.AvgPitch
+                        + (s.NoteCount >= 0.4 * maxNotes ? 12.0 : -24.0);
+                })?.TrackIndex;
+            }
+        }
+
+        var trkOv = trkIdx.HasValue ? _session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == trkIdx.Value) : null;
+        if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
+        {
+            string name = trkOv.SidFontEntryName ?? trkOv.SidFontEntryId!;
+            string tier = string.IsNullOrWhiteSpace(trkOv.SidFontTierKind) ? "" : $" ({trkOv.SidFontTierKind})";
+            return $"Manuell → {name}{tier}";
+        }
+
+        if (!_session.UseSidFont || _session.ActiveSidFontStack is not { Packs.Count: > 0 } stack)
+            return "Fallback → Classic GM";
+
+        var summary = trkIdx.HasValue ? _session.TrackSummaries.FirstOrDefault(s => s.TrackIndex == trkIdx.Value) : null;
+        if (summary is null)
+            return "Auto → SidFont";
+
+        int prog = trkOv?.ProgramOverride ?? summary.DefaultProgram;
+        SidFontResolvedCell? resolved = summary.IsPercussion
+            ? stack.ResolveGmPercussion(36, "mid", "retrigger")
+            : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger");
+        if (resolved is null)
+            return "Fallback → Classic GM";
+
+        var chipModels = Enumerable.Repeat(_session.Is6581 ? "6581" : "8580", Math.Max(1, _session.NumSids)).ToArray();
+        var sel = SidFontStack.SelectBestTier(resolved.Cell, _session.VoiceCount, chipModels, filterAllowed: true, maxWtRows: 16);
+        string packName = Path.GetFileNameWithoutExtension(resolved.SourcePack.Manifest.Name ?? resolved.SourcePack.Manifest.Id ?? "SidFont");
+        string tierPart = sel is not null ? $" ({sel.Tier.Kind})" : "";
+        return $"Auto → {packName} · {resolved.Entry.Name}{tierPart}";
+    }
 
     public void RefreshInstrumentItems()
     {
@@ -680,6 +742,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
             Strophes.Add(new StropheVm(this, _session.StrophePlan[i], i));
         }
         OnPropertyChanged(nameof(HasPlan));
+        OnPropertyChanged(nameof(ShowMidiLoadedNoPlan));
         OnPropertyChanged(nameof(CanDeleteStrophe));
         Selected = Strophes.Count == 0 ? null : Strophes[Math.Clamp(prevSel, 0, Strophes.Count - 1)];
     }
@@ -913,7 +976,9 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     public void AddStrophe()
     {
-        var template = _session.StrophePlan.LastOrDefault()?.Clone() ?? new StrophePlanEntry();
+        var template = _session.StrophePlan.LastOrDefault()?.Clone()
+            ?? _session.BuildNeutralMidiStrophePlan().FirstOrDefault()
+            ?? new StrophePlanEntry();
         _session.StrophePlan.Add(template);
         RenumberStrophePlan();
         _session.MarkArrangementEdited();

@@ -183,6 +183,7 @@ public sealed class InstrumentDef
     public int DrumLayerInstId { get; set; }
     public int DualLayerInstId { get; set; }
     public List<ExtraVoiceLayerSpec>? ExtraLayers { get; set; }
+    public InstrumentVariantRule? AutoVariantRule { get; set; }
     public AutotuneRmVariant? AutotuneRmVariant { get; set; }
     public LoudnessProfileEntry? LufsProfile { get; set; }
     public int BaseS => (Sr >> 4) & 0x0F;
@@ -351,13 +352,19 @@ public sealed class TrackOverride
     public bool Enabled { get; set; } = true;
     public int? ProgramOverride { get; set; }
     public TrackRoleOverride Role { get; set; } = TrackRoleOverride.Auto;
+    public string? SidFontEntryId { get; set; }
+    public string? SidFontEntryName { get; set; }
+    public string? SidFontTierKind { get; set; }
 
     public TrackOverride Clone() => new()
     {
         TrackIndex = TrackIndex,
         Enabled = Enabled,
         ProgramOverride = ProgramOverride,
-        Role = Role
+        Role = Role,
+        SidFontEntryId = SidFontEntryId,
+        SidFontEntryName = SidFontEntryName,
+        SidFontTierKind = SidFontTierKind,
     };
 }
 
@@ -603,6 +610,7 @@ public sealed class ArrangementProject
     public List<ChordTrackEntry>? ChordTrack { get; set; }
     public List<SubtuneEntry>? Subtunes { get; set; }
     public StandaloneSongSpec? StandaloneSong { get; set; }
+    public Dictionary<int, InstrumentVariantRule>? VariantRules { get; set; }
 }
 
 public sealed class ConversionOptions
@@ -685,4 +693,108 @@ public sealed class ConversionResult
     public int RelocatedBytes { get; init; }
     public int Zx02Bytes { get; init; }
     public QualityScoreReport? ScoreReport { get; init; }
+}
+
+/// <summary>
+/// Routing rule for a virtual combo-instrument variant slot (maps MIDI pitch, velocity,
+/// duration, and articulation ranges onto a concrete GT2 <see cref="InstrumentDef"/> slot).
+/// </summary>
+public sealed record InstrumentVariantRule
+{
+    public int GroupId { get; init; }
+    public string GroupName { get; init; } = "";
+    public int MinPitch { get; init; } = 0;
+    public int MaxPitch { get; init; } = 127;
+    public int MinVelocity { get; init; } = 1;
+    public int MaxVelocity { get; init; } = 127;
+    public float MinDurationSec { get; init; } = 0f;
+    public float MaxDurationSec { get; init; } = 99f;
+    public string Articulation { get; init; } = "any"; // "any" | "retrigger" | "legato"
+
+    public string RegisterPreset => (MinPitch, MaxPitch) switch
+    {
+        (0, 127) => "any",
+        (0, 54) => "low",
+        (55, 72) => "mid",
+        (73, 127) => "high",
+        _ => "custom",
+    };
+
+    public string VelocityPreset => (MinVelocity, MaxVelocity) switch
+    {
+        (1, 127) => "any",
+        (1, 63) => "soft",
+        (64, 99) => "mid",
+        (100, 127) => "hard",
+        _ => "custom",
+    };
+
+    public string DurationPreset
+    {
+        get
+        {
+            if (MinDurationSec <= 0.01f && MaxDurationSec >= 90f) return "any";
+            if (MinDurationSec <= 0.01f && MathF.Abs(MaxDurationSec - 0.35f) < 0.02f) return "short";
+            if (MathF.Abs(MinDurationSec - 0.35f) < 0.02f && MathF.Abs(MaxDurationSec - 1.50f) < 0.02f) return "long";
+            if (MathF.Abs(MinDurationSec - 1.50f) < 0.02f && MaxDurationSec >= 90f) return "sustained";
+            return "custom";
+        }
+    }
+
+    public static (int Min, int Max) RegisterBounds(string preset) => preset switch
+    {
+        "low" => (0, 54),
+        "mid" => (55, 72),
+        "high" => (73, 127),
+        _ => (0, 127),
+    };
+
+    public static (int Min, int Max) VelocityBounds(string preset) => preset switch
+    {
+        "soft" => (1, 63),
+        "mid" => (64, 99),
+        "hard" => (100, 127),
+        _ => (1, 127),
+    };
+
+    public static (float Min, float Max) DurationBounds(string preset) => preset switch
+    {
+        "short" => (0f, 0.35f),
+        "long" => (0.35f, 1.50f),
+        "sustained" => (1.50f, 99f),
+        _ => (0f, 99f),
+    };
+
+    public bool Matches(int pitch, int velocity, float durationSec, bool isLegato)
+    {
+        if (pitch < MinPitch || pitch > MaxPitch) return false;
+        if (velocity < MinVelocity || velocity > MaxVelocity) return false;
+        if (durationSec < MinDurationSec || durationSec > MaxDurationSec) return false;
+        if (string.Equals(Articulation, "legato", StringComparison.OrdinalIgnoreCase) && !isLegato) return false;
+        if (string.Equals(Articulation, "retrigger", StringComparison.OrdinalIgnoreCase) && isLegato) return false;
+        return true;
+    }
+
+    public double SpecificityScore()
+    {
+        double pSpan = Math.Max(1, MaxPitch - MinPitch + 1) / 128.0;
+        double vSpan = Math.Max(1, MaxVelocity - MinVelocity + 1) / 127.0;
+        double dSpan = Math.Clamp((MaxDurationSec - MinDurationSec) / 99.0, 0.001, 1.0);
+        double aFactor = string.Equals(Articulation, "any", StringComparison.OrdinalIgnoreCase) ? 1.0 : 0.5;
+        return pSpan * vSpan * dSpan * aFactor;
+    }
+
+    public string FormatBadge()
+    {
+        var parts = new List<string>(4);
+        string rp = RegisterPreset;
+        if (rp != "any") parts.Add(rp == "custom" ? $"P{MinPitch}-{MaxPitch}" : rp.ToUpperInvariant());
+        string vp = VelocityPreset;
+        if (vp != "any") parts.Add(vp == "custom" ? $"V{MinVelocity}-{MaxVelocity}" : vp.ToUpperInvariant());
+        string dp = DurationPreset;
+        if (dp != "any") parts.Add(dp == "custom" ? $"{MinDurationSec:0.##}-{MaxDurationSec:0.#}s" : dp.ToUpperInvariant());
+        if (!string.Equals(Articulation, "any", StringComparison.OrdinalIgnoreCase))
+            parts.Add(Articulation == "legato" ? "LEG" : "RTR");
+        return parts.Count > 0 ? string.Join(" · ", parts) : "ALL";
+    }
 }

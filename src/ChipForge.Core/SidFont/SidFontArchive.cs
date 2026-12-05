@@ -435,8 +435,10 @@ public static class SidFontArchive
                         reclassified6v++;
                         cellChanged = true;
                     }
-                    else if (tier.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
-                        or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                    else if ((tier.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                            or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                        || (tier.Kind == SidFontTierKinds.SameChip2v && tier.Layers.Count >= 2)
+                        || (tier.Kind == SidFontTierKinds.SameChip3v && tier.Layers.Count >= 3))
                         && tier.Layers.Any(l => l.HasModBits()))
                     {
                         updatedTiers.Add(tier with { Layers = [.. tier.Layers.Select(l => l.WithoutModBits())] });

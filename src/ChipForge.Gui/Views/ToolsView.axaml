@@ -24,6 +24,8 @@
             </Border>
             <StackPanel Grid.Row="1" Spacing="12" Margin="12">
               <TextBlock Classes="hint" Text="{l:T AutotuneHint}" />
+              <CheckBox Classes="switch" Content="{l:T AutoArrangeOnLoad}"
+                        IsChecked="{Binding Session.AutoGenerateArrangementOnLoad}" />
 
               <StackPanel Spacing="4">
                 <TextBlock Classes="label" Text="{l:T SoundFontLabel}" />

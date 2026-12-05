@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Gui.Services;
 using ChipForge.Gui.State;
 
@@ -41,6 +43,8 @@ public sealed partial class TrackVm : ObservableObject
     public bool IsPartialCoverage => Summary.StartFrac > 0.05 || Summary.EndFrac < 0.90;
     public string TargetBadgeText => _owner.GetTargetBadgeText(this);
     public bool IsDetectedLead => _owner.DetectedLeadTrackIndex == TrackIndex && !IsMuted;
+    public bool HasManualSidFont => !string.IsNullOrWhiteSpace(Override.SidFontEntryId);
+    public string SidFontProposalText => _owner.GetSidFontProposalText(this);
 
     public bool IsMuted
     {
@@ -70,6 +74,7 @@ public sealed partial class TrackVm : ObservableObject
             if (Override.ProgramOverride == prog) return;
             Override.ProgramOverride = prog;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(SidFontProposalText));
             _owner.OnTrackEdited();
         }
     }
@@ -94,6 +99,8 @@ public sealed partial class TrackVm : ObservableObject
         OnPropertyChanged(nameof(IsSolo));
         OnPropertyChanged(nameof(TargetBadgeText));
         OnPropertyChanged(nameof(IsDetectedLead));
+        OnPropertyChanged(nameof(HasManualSidFont));
+        OnPropertyChanged(nameof(SidFontProposalText));
     }
 }
 
@@ -108,6 +115,7 @@ public sealed partial class TracksViewModel : ObservableObject
         _session = session;
         _preview = preview;
         _session.MidiLoaded += Rebuild;
+        _session.OptionsChanged += () => { foreach (var t in Tracks) t.RefreshState(); };
         _session.TracksChanged += () =>
         {
             if (!_editing) Rebuild();
@@ -126,6 +134,17 @@ public sealed partial class TracksViewModel : ObservableObject
 
     public ObservableCollection<TrackVm> Tracks { get; } = [];
     [ObservableProperty] private List<string> _roleNames = [];
+    [ObservableProperty] private TrackVm? _pickingForTrack;
+    public bool IsPickingSidFont => PickingForTrack is not null;
+    public string PickerTitle => PickingForTrack is { } t ? Loc.Format("TrackPickerTitle", t.Name) : "";
+    public string AssignButtonText => PickingForTrack is { } t ? Loc.Format("TrackAssignSidFont", t.Name) : "";
+
+    partial void OnPickingForTrackChanged(TrackVm? value)
+    {
+        OnPropertyChanged(nameof(IsPickingSidFont));
+        OnPropertyChanged(nameof(PickerTitle));
+        OnPropertyChanged(nameof(AssignButtonText));
+    }
     public bool HasTracks => Tracks.Count > 0;
     public int? DetectedLeadTrackIndex { get; private set; }
     public int? DetectedBassTrackIndex { get; private set; }
@@ -166,6 +185,59 @@ public sealed partial class TracksViewModel : ObservableObject
         {
             DetectedBassTrackIndex = null;
         }
+    }
+
+    internal string GetSidFontProposalText(TrackVm t)
+    {
+        if (!string.IsNullOrWhiteSpace(t.Override.SidFontEntryId))
+        {
+            string name = t.Override.SidFontEntryName ?? t.Override.SidFontEntryId!;
+            string tier = string.IsNullOrWhiteSpace(t.Override.SidFontTierKind) ? "" : $" ({t.Override.SidFontTierKind})";
+            return $"Manuell → {name}{tier}";
+        }
+
+        if (!_session.UseSidFont || _session.ActiveSidFontStack is not { Packs.Count: > 0 } stack)
+            return "Fallback → Classic GM";
+
+        int prog = t.Override.ProgramOverride ?? t.Summary.DefaultProgram;
+        SidFontResolvedCell? resolved = t.IsPercussion
+            ? stack.ResolveGmPercussion(36, "mid", "retrigger")
+            : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger");
+
+        if (resolved is null)
+            return "Fallback → Classic GM";
+
+        var chipModels = Enumerable.Repeat(_session.Is6581 ? "6581" : "8580", Math.Max(1, _session.NumSids)).ToArray();
+        var sel = SidFontStack.SelectBestTier(
+            resolved.Cell,
+            _session.VoiceCount,
+            chipModels,
+            filterAllowed: true,
+            maxWtRows: 16);
+        string packName = Path.GetFileNameWithoutExtension(resolved.SourcePack.Manifest.Name ?? resolved.SourcePack.Manifest.Id ?? "SidFont");
+        string tierPart = sel is not null ? $" ({sel.Tier.Kind})" : "";
+        return $"Auto → {packName} · {resolved.Entry.Name}{tierPart}";
+    }
+
+    public void AssignSidFontToPickingTrack(SidFontViewModel sidFontVm)
+    {
+        if (PickingForTrack is not { } t || sidFontVm.SelectedEntry is not { } entryItem)
+            return;
+        t.Override.SidFontEntryId = entryItem.Entry.Id;
+        t.Override.SidFontEntryName = entryItem.Entry.Name;
+        t.Override.SidFontTierKind = sidFontVm.ActiveTier?.Kind;
+        t.RefreshState();
+        PickingForTrack = null;
+        OnTrackEdited();
+    }
+
+    public void ClearTrackSidFont(TrackVm t)
+    {
+        t.Override.SidFontEntryId = null;
+        t.Override.SidFontEntryName = null;
+        t.Override.SidFontTierKind = null;
+        t.RefreshState();
+        OnTrackEdited();
     }
 
     internal string GetTargetBadgeText(TrackVm t)

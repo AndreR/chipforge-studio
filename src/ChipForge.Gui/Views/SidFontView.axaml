@@ -614,7 +614,18 @@
           <!-- Right Pane: Compact Spectrograms & Register Inspector -->
           <Border Grid.Column="1" Classes="card" Padding="8">
             <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
-              <c:SidFontSpectrogramControl Grid.Row="0" Name="SpecControl" Height="270" />
+              <Grid Grid.Row="0">
+                <c:SidFontSpectrogramControl Name="SpecControl" Height="270" />
+                <Border IsVisible="{Binding SidFont.IsRenderingVisuals}" IsHitTestVisible="False"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                        BorderThickness="1" CornerRadius="6" Padding="14,10">
+                  <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <ProgressBar IsIndeterminate="True" Width="140" Height="6" />
+                    <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="Rendering…" />
+                  </StackPanel>
+                </Border>
+              </Grid>
 
               <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4"
                       ToolTip.Tip="{l:T SidFontLossInfoTip}">
@@ -704,7 +715,18 @@
             </FlexPanel>
 
             <!-- Full-Width High-Res 5-Panel Diagnostics Control -->
-            <c:SidFontSpectrogramControl Grid.Row="1" Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="300" />
+            <Grid Grid.Row="1">
+              <c:SidFontSpectrogramControl Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="300" />
+              <Border IsVisible="{Binding SidFont.IsRenderingVisuals}" IsHitTestVisible="False"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                      BorderThickness="1" CornerRadius="6" Padding="14,10">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                  <ProgressBar IsIndeterminate="True" Width="160" Height="6" />
+                  <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="Rendering…" />
+                </StackPanel>
+              </Border>
+            </Grid>
 
             <!-- Loss Breakdown & Cell Summary -->
             <Border Grid.Row="2" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5">

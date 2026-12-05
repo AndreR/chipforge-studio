@@ -1171,7 +1171,7 @@ public sealed class ConversionPipeline
                     seed: (ulong)opts.AutotuneSeed,
                     effort: opts.AutotuneEffort)
                 : null;
-            return new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log);
+            return new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log, trackOverrides: opts.TrackOverrides);
         }
         if (opts.Autotune)
         {

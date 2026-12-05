@@ -102,6 +102,17 @@
           <c:AutomationLaneControl x:Name="AutomationLane" />
         </ScrollViewer>
       </Grid>
+
+      <Border Grid.Row="0" Grid.RowSpan="3"
+              IsVisible="{Binding Preview.IsBusy}" IsHitTestVisible="False"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+              BorderThickness="1" CornerRadius="6" Padding="14,10">
+        <StackPanel Spacing="6" HorizontalAlignment="Center">
+          <ProgressBar IsIndeterminate="True" Width="140" Height="6" />
+          <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="Rendering…" />
+        </StackPanel>
+      </Border>
     </Grid>
 
     <!-- ═════════════ Compact Clip Inspector (for selected bar(s)) ═════════════ -->

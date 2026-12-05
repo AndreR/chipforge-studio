@@ -30,6 +30,7 @@ public static class Program
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
                 "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
                 "hvsc-extract" => HvscExtractCommand.Run(rest),
+                "medieval-export" => HvscExtractCommand.RunMedievalExport(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),

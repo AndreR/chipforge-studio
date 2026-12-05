@@ -15,16 +15,27 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
     private readonly SidFontStack _stack;
     private readonly IAutotuneHook? _fallbackHook;
     private readonly Action<string>? _log;
+    private readonly Dictionary<int, TrackOverride> _trackOverrides;
 
     public SidFontAutotuneHook(
         SidFontStack stack,
         IAutotuneHook? fallbackHook = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        IReadOnlyList<TrackOverride>? trackOverrides = null)
     {
         ArgumentNullException.ThrowIfNull(stack);
         _stack = stack;
         _fallbackHook = fallbackHook;
         _log = log;
+        _trackOverrides = [];
+        if (trackOverrides is not null)
+        {
+            foreach (var ov in trackOverrides)
+            {
+                if (!string.IsNullOrWhiteSpace(ov.SidFontEntryId) || !string.IsNullOrWhiteSpace(ov.SidFontTierKind))
+                    _trackOverrides[ov.TrackIndex] = ov;
+            }
+        }
     }
 
     public static string ClassifyRegister(int midiPitch) => midiPitch switch
@@ -172,6 +183,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var matchedEventIds = new HashSet<int>();
         var matchedPercNotes = new HashSet<int>();
         var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier), int>();
+        var groupPrimaryByEntry = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var tierKindsUsed = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         bool canMeasureNativeLufs = NativeDsp.IsAvailable();
 
@@ -199,7 +211,29 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 return null;
 
             tierKindsUsed.Add(selection.Tier.Kind);
+            if (!groupPrimaryByEntry.TryGetValue(resolved.Entry.Id, out int groupPrimaryId))
+            {
+                groupPrimaryId = primaryId;
+                groupPrimaryByEntry[resolved.Entry.Id] = primaryId;
+            }
+            var (minP, maxP) = InstrumentVariantRule.RegisterBounds(resolved.Cell.Register);
+            var (minV, maxV) = InstrumentVariantRule.VelocityBounds(resolved.Cell.VelocityBand);
+            var (minD, maxD) = InstrumentVariantRule.DurationBounds(resolved.Cell.Duration);
+            var cellRule = new InstrumentVariantRule
+            {
+                GroupId = groupPrimaryId,
+                GroupName = shortTitle,
+                MinPitch = minP,
+                MaxPitch = maxP,
+                MinVelocity = minV,
+                MaxVelocity = maxV,
+                MinDurationSec = minD,
+                MaxDurationSec = maxD,
+                Articulation = resolved.Cell.Articulation is "legato" or "retrigger" ? resolved.Cell.Articulation : "any",
+            };
+
             InstrumentDef primaryInst = instruments[primaryId - 1];
+            primaryInst.AutoVariantRule = cellRule;
             float? loudnessDb = selection.Tier.LoudnessDb ?? resolved.Cell.LoudnessDb;
             LoudnessProfileEntry primaryLufs = ComputeLayerLufsProfile(layer0, request.Multispeed, loudnessDb, canMeasureNativeLufs);
             primaryInst.LufsProfile = primaryLufs;
@@ -223,6 +257,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                     LoudnessProfileEntry subLufs = ComputeLayerLufsProfile(subLayer, request.Multispeed, loudnessDb, canMeasureNativeLufs);
                     instruments[subId - 1].LufsProfile = subLufs;
+                    instruments[subId - 1].AutoVariantRule = cellRule;
                     lufsProfiles[subId.ToString()] = subLufs;
 
                     extraSpecs.Add(new ExtraVoiceLayerSpec(
@@ -262,9 +297,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 string vel = ClassifyVelocity(ev.Vel, ev.Dyn);
                 string art = legatoIds.Contains(ev.Id) ? "legato" : "retrigger";
 
-                SidFontResolvedCell? resolved = _stack.ResolveGmProgram(prog, reg, dur, vel, art);
+                _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
+                SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
+                    ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art)
+                    : _stack.ResolveGmProgram(prog, reg, dur, vel, art);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
+                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                     : null;
 
                 if (resolved is not null && sel is not null)
@@ -313,9 +351,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     string vel = ClassifyVelocity(medVel, medDyn);
                     string art = domLegato ? "legato" : "retrigger";
 
-                    SidFontResolvedCell? resolved = _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art);
+                    _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
+                    SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
+                        ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art)
+                        : _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art);
                     SidFontTierSelection? sel = resolved is not null
-                        ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
+                        ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                         : null;
                     if (resolved is null || sel is null)
                         continue;

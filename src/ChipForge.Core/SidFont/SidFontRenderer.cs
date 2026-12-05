@@ -176,13 +176,22 @@ public static class SidFontRenderer
         int multispeed = 1,
         int sampleRate = (int)DefaultSampleRate,
         bool aaDecimation = true,
-        int viceStereoMode = 1)
+        int viceStereoMode = 1,
+        int centerChipIndex = 0)
     {
-        if (!TryPrepareSequenceArrays(tiers, notes, totalSec, out var prep))
+        if (!TryPrepareSequenceArrays(tiers, notes, totalSec, out var prep, centerChipIndex))
             return;
 
-        var timeline = BuildPreviewTimeline(tiers, notes);
-        PreviewAudioService.SetPreviewTimeline(timeline);
+        var timeline = BuildPreviewTimeline(tiers, notes, centerChipIndex);
+        int usedChips = 1;
+        foreach (var nt in prep.NativeTiers)
+        {
+            int chips = nt.IsSameChip != 0 || nt.LayerCount <= 1
+                ? nt.TargetChip + 1
+                : (int)Math.Clamp(nt.LayerCount, 1, 3);
+            if (chips > usedChips) usedChips = chips;
+        }
+        PreviewAudioService.SetPreviewTimeline(timeline, usedChips);
         uint sr = (uint)Math.Max(8000, sampleRate);
         fixed (NativeSidSequenceTier* pTiers = prep.NativeTiers)
         fixed (NativeSidGenome* pGenomes = prep.Genomes)
@@ -212,7 +221,8 @@ public static class SidFontRenderer
 
     private static List<PreviewNoteEvent> BuildPreviewTimeline(
         IReadOnlyList<SidFontTier> tiers,
-        IReadOnlyList<SidSequenceNoteInput> notes)
+        IReadOnlyList<SidSequenceNoteInput> notes,
+        int centerChipIndex = 0)
     {
         var timeline = new List<PreviewNoteEvent>(notes.Count * 2);
         foreach (var n in notes)
@@ -250,7 +260,8 @@ public static class SidFontRenderer
                     if (!allowMod)
                         waveMask &= 0xF9; // strip Ring-Mod/Sync bits on 1V / Cross-SID tiers
                 }
-                int voiceIdx = sameChipMultiLayer ? li : li * 3 + ch;
+                int chipIdx = (isSameChip || lc == 1) ? Math.Clamp(centerChipIndex, 0, 2) : li;
+                int voiceIdx = sameChipMultiLayer ? chipIdx * 3 + li : chipIdx * 3 + ch;
                 timeline.Add(new PreviewNoteEvent(
                     n.StartSec,
                     n.StartSec + n.GateSec + 0.65f,
@@ -278,7 +289,8 @@ public static class SidFontRenderer
         IReadOnlyList<SidFontTier> tiers,
         IReadOnlyList<SidSequenceNoteInput> notes,
         float totalSec,
-        out PreparedSequenceArrays prepared)
+        out PreparedSequenceArrays prepared,
+        int centerChipIndex = 0)
     {
         prepared = default;
         if (tiers.Count == 0 || notes.Count == 0 || totalSec <= 0f || !NativeDsp.IsAvailable())
@@ -302,14 +314,21 @@ public static class SidFontRenderer
             int lc = Math.Clamp(t.Layers.Count, 1, 3);
             bool isSameChip = t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
                 || t.Chips.Count <= 1;
-            byte vp = (isSameChip && lc >= 2) || lc == 1
+            bool isCrossMod = t.Kind is SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v;
+            byte vp = (isSameChip || lc == 1)
                 ? (byte)Math.Clamp(t.Voices, 1, 3)
-                : (byte)1;
+                : (isCrossMod ? (byte)2 : (byte)1);
+            byte targetChip = (isSameChip || lc == 1)
+                ? (byte)Math.Clamp(centerChipIndex, 0, 2)
+                : (byte)0;
+            byte sameChipFlag = (isSameChip || lc == 1) ? (byte)1 : (byte)0;
             nativeTiers[ti] = new NativeSidSequenceTier
             {
                 LayerOffset = (uint)genomeList.Count,
                 LayerCount = (uint)lc,
                 VoicesPerChip = vp,
+                TargetChip = targetChip,
+                IsSameChip = sameChipFlag,
             };
             for (int li = 0; li < lc; li++)
             {

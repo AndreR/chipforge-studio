@@ -87,7 +87,9 @@ public unsafe struct NativeSidSequenceTier
     public uint LayerOffset;
     public uint LayerCount;
     public byte VoicesPerChip;
-    public fixed byte Pad[3];
+    public byte TargetChip;
+    public byte IsSameChip;
+    public byte Pad;
 }
 
 [StructLayout(LayoutKind.Sequential)]

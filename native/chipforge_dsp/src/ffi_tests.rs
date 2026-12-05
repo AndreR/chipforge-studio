@@ -2075,7 +2075,9 @@ mod tests {
             layer_offset: 0,
             layer_count: 1,
             voices_per_chip: 1,
-            _pad: [0; 3],
+            target_chip: 0,
+            is_same_chip: 1,
+            _pad: 0,
         }];
 
         // (a) Channel 0 voice stealing / hard-restart cut-off test:
@@ -2202,7 +2204,9 @@ mod tests {
                 layer_offset: 0,
                 layer_count: n_chips as u32,
                 voices_per_chip: 1,
-                _pad: [0; 3],
+                target_chip: 0,
+                is_same_chip: 0,
+                _pad: 0,
             }];
             let mut lspecs = Vec::with_capacity(n_chips);
             for k in 0..n_chips {
@@ -2219,6 +2223,50 @@ mod tests {
             let diff_lr: f32 = seq_wav.chunks_exact(2).map(|lr| (lr[0] - lr[1]).abs()).sum();
             assert!(rms_l > 0.02, "{n_chips}-SID sequence must be non-silent (rms={rms_l:.4})");
             assert!(diff_lr > 1.0, "{n_chips}-SID sequence must have stereo spread (diff_lr={diff_lr:.3})");
+        }
+
+        // (d) Same-Chip 2V/3V multi-layer tiers route all layers onto target_chip voices V1..V2/V3 (never spread across SIDs)
+        for vp in [2u8, 3u8] {
+            let tier_sc = [SidSequenceTier {
+                layer_offset: 0,
+                layer_count: vp as u32,
+                voices_per_chip: vp,
+                target_chip: 2,
+                is_same_chip: 1,
+                _pad: 0,
+            }];
+            let mut lspecs = Vec::with_capacity(vp as usize);
+            for k in 0..vp as usize {
+                lspecs.push(SequenceLayerSpec {
+                    genome: g_solo,
+                    filter: f_lp,
+                    detune_cents: (k as f32) * 5.0,
+                    vol: 15,
+                });
+            }
+            let (wav, vbufs) = crate::sid_model::render_sidfont_sequence_stereo_with_voices(
+                &tier_sc,
+                &lspecs,
+                &solo_note,
+                0.55,
+                false,
+                1,
+                true,
+                sr,
+            );
+            assert_eq!(vbufs.len(), 9, "target_chip=2 must allocate 3-SID voice buffers");
+            let max_abs = |buf: &[i16]| buf.iter().map(|&x| x.unsigned_abs()).max().unwrap_or(0);
+            for v in 0..6 {
+                assert_eq!(max_abs(&vbufs[v]), 0, "Same-Chip {vp}V on Center SID must leave SID1/SID2 voice {v} silent");
+            }
+            for v in 0..(vp as usize) {
+                assert!(max_abs(&vbufs[6 + v]) > 100, "Same-Chip {vp}V on Center SID must produce audio on SID3 V{}", v + 1);
+            }
+            if vp == 2 {
+                assert_eq!(max_abs(&vbufs[8]), 0, "Same-Chip 2V must leave SID3 V3 silent");
+            }
+            let diff_lr: f32 = wav.chunks_exact(2).map(|lr| (lr[0] - lr[1]).abs()).sum();
+            assert!(diff_lr < 1e-3, "Same-Chip {vp}V on Center SID must be mono-centered (diff_lr={diff_lr})");
         }
     }
 

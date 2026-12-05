@@ -39,22 +39,29 @@ public partial class ScopeStageView : UserControl
         var s = _vm.Session;
         var snap = _vm.Tracker.Snapshot;
 
+        int chipCount = p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+            ? Math.Max(s.NumSids, PreviewAudioService.LastSidPreviewChipCount)
+            : s.NumSids;
+        int voiceCount = p.IsSidPreview
+            ? Math.Max(p.MonitorVoiceCount, chipCount * 3)
+            : p.MonitorVoiceCount;
+
         StageScope.UpdateStageTelemetry(snap, s.Sid2Address, s.NoMasterVol);
         StageScope.Update(
             p.PositionSec,
-            p.MonitorVoiceCount,
-            s.NumSids,
+            voiceCount,
+            chipCount,
             PreviewAudioService.LastPreviewTimeline,
             p.IsSidPreview,
             p.MutedChannelPositions);
 
-        UpdateTelemetryHud(p, s, snap);
+        UpdateTelemetryHud(p, s, snap, chipCount);
     }
 
-    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap)
+    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount)
     {
         int totalVoices = p.IsSidPreview
-            ? Math.Clamp(Math.Max(p.MonitorVoiceCount, s.NumSids * 3), 1, 9)
+            ? Math.Clamp(Math.Max(p.MonitorVoiceCount, chipCount * 3), 1, 9)
             : Math.Clamp(p.MonitorVoiceCount, 1, 9);
         int active = StageScope.ActiveVoiceCount;
 

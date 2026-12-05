@@ -117,7 +117,7 @@
     <shell:StatusBar Grid.Row="5" />
 
     <!-- ═════════════ Floating Toast Notification Pill ═════════════ -->
-    <Border Grid.Row="1" Grid.RowSpan="4"
+    <Border Grid.Row="1"
             IsVisible="{Binding IsToastVisible}"
             IsHitTestVisible="False"
             HorizontalAlignment="Right" VerticalAlignment="Bottom"

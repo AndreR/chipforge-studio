@@ -49,6 +49,7 @@ public static unsafe class PreviewAudioService
 {
     public const uint DefaultSampleRate = 44100;
     public static IReadOnlyList<PreviewNoteEvent> LastPreviewTimeline { get; private set; } = [];
+    public static int LastSidPreviewChipCount { get; private set; }
     public static PreviewTimelineMeta? LastTimelineMeta { get; private set; }
     public static PreviewTrackerSnapshot? LastTrackerSnapshot { get; private set; }
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
@@ -58,6 +59,7 @@ public static unsafe class PreviewAudioService
     private static readonly Dictionary<int, NativeSidGenome> _customGenomes = [];
     private static readonly Dictionary<int, NativeFilterSpec> _customFilters = [];
     private static readonly Dictionary<int, string> _customRegressionInfo = [];
+    private static readonly Dictionary<int, InstrumentVariantRule> _variantRules = [];
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
@@ -233,6 +235,7 @@ public static unsafe class PreviewAudioService
             }
         }
 
+        LastSidPreviewChipCount = 0;
         LastPreviewTimeline = timeline;
         if (notes.Count == 0)
         {
@@ -251,18 +254,23 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static (ulong TotalFrames, int VoiceCount) LoadSidPreview(
-        ConversionOptions opts,
-        IReadOnlySet<int>? activeVoices = null)
-    {
-        if (opts.StandaloneSong is { } standalone)
-            return LoadStandaloneSidPreview(opts, standalone, activeVoices);
+    private readonly record struct PreparedSidAllocation(
+        AllocationResult Alloc,
+        int TotRows,
+        double SecPerRow,
+        MeterAndKeyInfo Meter,
+        int? StropheStrideRows,
+        int OrigTotalRows,
+        int NumSids,
+        string[] ChipModels,
+        int Ms);
 
+    private static PreparedSidAllocation PrepareSidAllocation(ConversionOptions opts)
+    {
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
         var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
         int ms = Math.Clamp(opts.Multispeed, 0, 16);
         int numSids = Math.Clamp(opts.NumSids, 1, 3);
-        int totalVoices = numSids * 3;
 
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 6000);
         var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
@@ -353,43 +361,88 @@ public static unsafe class PreviewAudioService
             stereoStage: opts.StereoStage.ToCliString());
 
         TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
-        LastSidInstruments = alloc.Instruments;
+        return new PreparedSidAllocation(alloc, totRows, secPerRow, meter, stropheStrideRows, origTotalRows, numSids, chipModels, ms);
+    }
+
+    private static void PublishSidSnapshotState(ConversionOptions opts, PreparedSidAllocation prep)
+    {
+        var alloc = prep.Alloc;
+        var usedIds = new HashSet<int>();
+        for (int ch = 0; ch < alloc.ChRows.Length; ch++)
+            foreach (var row in alloc.ChRows[ch])
+                if (row.Inst > 0) usedIds.Add(row.Inst);
+        LastSidInstruments = usedIds.Count > 0
+            ? alloc.Instruments.Where(ins => usedIds.Contains(ins.Id)).ToList()
+            : alloc.Instruments;
+        lock (_stateLock)
+        {
+            foreach (var ins in LastSidInstruments)
+            {
+                if (ins.AutoVariantRule is { } ar)
+                    _variantRules.TryAdd(ins.Id, ar);
+            }
+        }
         _lastTables = alloc.Tables;
 
-        int barRowsEff = Math.Max(4, meter.BarRows);
-        int stropheCountEff = Math.Max(1, opts.StrophePlan?.Count ?? (opts.Strophes is >= 1 ? opts.Strophes.Value : (origTotalRows <= 330 ? 3 : 2)));
-        int strideEff = stropheStrideRows is > 0 ? stropheStrideRows.Value : origTotalRows;
+        int barRowsEff = Math.Max(4, prep.Meter.BarRows);
+        int stropheCountEff = Math.Max(1, opts.StrophePlan?.Count ?? (opts.Strophes is >= 1 ? opts.Strophes.Value : (prep.OrigTotalRows <= 330 ? 3 : 2)));
+        int strideEff = prep.StropheStrideRows is > 0 ? prep.StropheStrideRows.Value : prep.OrigTotalRows;
         int barsPerStrophe = Math.Max(1, (int)Math.Round(strideEff / (double)barRowsEff));
         int totalBarsEff = Math.Max(barsPerStrophe, barsPerStrophe * stropheCountEff);
-        double barDurSec = (strideEff / (double)barsPerStrophe) * secPerRow;
+        double barDurSec = (strideEff / (double)barsPerStrophe) * prep.SecPerRow;
         LastTimelineMeta = new PreviewTimelineMeta(
             barsPerStrophe,
             stropheCountEff,
             totalBarsEff,
             totalBarsEff * barDurSec,
             barDurSec,
-            meter.TsNum,
-            meter.TsDen);
+            prep.Meter.TsNum,
+            prep.Meter.TsDen);
 
-        var chipModelEnums = chipModels
+        var chipModelEnums = prep.ChipModels
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
         LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
             alloc.ChRows,
-            totRows,
-            secPerRow,
+            prep.TotRows,
+            prep.SecPerRow,
             barRowsEff,
-            meter.BeatRows,
+            prep.Meter.BeatRows,
             strideEff,
             stropheCountEff,
-            meter.TsNum,
-            meter.TsDen,
-            numSids,
+            prep.Meter.TsNum,
+            prep.Meter.TsDen,
+            prep.NumSids,
             chipModelEnums,
             alloc.Instruments,
             alloc.Tables,
             opts.PatternLen);
+    }
 
+    /// <summary>
+    /// Pre-computes <see cref="LastTrackerSnapshot"/>, <see cref="LastSidInstruments"/>, and
+    /// <see cref="LastTimelineMeta"/> in the background without touching audio playback.
+    /// </summary>
+    public static void PrewarmSidSnapshot(ConversionOptions opts)
+    {
+        if (opts.StandaloneSong is not null || string.IsNullOrWhiteSpace(opts.MidiPath))
+            return;
+        var prep = PrepareSidAllocation(opts);
+        PublishSidSnapshotState(opts, prep);
+        var (_, _, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices: null);
+        LastSidPreviewChipCount = 0;
+        LastPreviewTimeline = timeline;
+    }
+
+    private static (List<NativeSidPreviewNote> Notes, List<byte> Voices, List<PreviewNoteEvent> Timeline)
+        BuildSidPreviewEvents(
+            ConversionOptions opts,
+            PreparedSidAllocation prep,
+            IReadOnlySet<int>? activeVoices)
+    {
+        var alloc = prep.Alloc;
+        double secPerRow = prep.SecPerRow;
+        int totalVoices = prep.NumSids * 3;
         var sounding = alloc.SoundingEvents ?? [];
         var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
         var voiceIndices = new List<byte>(sounding.Count);
@@ -425,8 +478,6 @@ public static unsafe class PreviewAudioService
             if (overriddenCells.Contains((ev.Ch, ev.R0)))
                 continue;
 
-            // In GoatTracker, Inst == 0 on a row means "keep the active instrument on this channel"
-            // (used for legato/slur notes), NOT "switch to instrument #1"!
             int instId = ResolveActiveInstAt(alloc.ChRows, ev.Ch, ev.R0);
             var ins = alloc.Instruments.FirstOrDefault(x => x.Id == instId) ?? alloc.Instruments.FirstOrDefault();
             if (ins is null)
@@ -468,8 +519,6 @@ public static unsafe class PreviewAudioService
             timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name));
         }
 
-        // Include tracker-level notes not represented in chActiveEv (especially Stage 2 percussion,
-        // reverb echoes and layering voices written directly to alloc.ChRows).
         int chLimit = Math.Min(totalVoices, alloc.ChRows.Length);
         for (int ch = 0; ch < chLimit; ch++)
         {
@@ -529,6 +578,24 @@ public static unsafe class PreviewAudioService
         }
 
         timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+        return (previewNotes, voiceIndices, timeline);
+    }
+
+    public static (ulong TotalFrames, int VoiceCount) LoadSidPreview(
+        ConversionOptions opts,
+        IReadOnlySet<int>? activeVoices = null)
+    {
+        if (opts.StandaloneSong is { } standalone)
+            return LoadStandaloneSidPreview(opts, standalone, activeVoices);
+
+        var prep = PrepareSidAllocation(opts);
+        PublishSidSnapshotState(opts, prep);
+        int numSids = prep.NumSids;
+        int totalVoices = numSids * 3;
+        int ms = prep.Ms;
+        var (previewNotes, voiceIndices, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices);
+
+        LastSidPreviewChipCount = 0;
         LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
@@ -712,6 +779,7 @@ public static unsafe class PreviewAudioService
         }
 
         timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+        LastSidPreviewChipCount = 0;
         LastPreviewTimeline = timeline;
         if (previewNotes.Count == 0)
         {
@@ -755,12 +823,20 @@ public static unsafe class PreviewAudioService
 
     public static void ClearPreviewTimeline()
     {
-        lock (_stateLock) LastPreviewTimeline = [];
+        lock (_stateLock)
+        {
+            LastPreviewTimeline = [];
+            LastSidPreviewChipCount = 0;
+        }
     }
 
-    public static void SetPreviewTimeline(IReadOnlyList<PreviewNoteEvent> events)
+    public static void SetPreviewTimeline(IReadOnlyList<PreviewNoteEvent> events, int sidChipCount = 0)
     {
-        lock (_stateLock) LastPreviewTimeline = events ?? [];
+        lock (_stateLock)
+        {
+            LastPreviewTimeline = events ?? [];
+            LastSidPreviewChipCount = Math.Clamp(sidChipCount, 0, 3);
+        }
     }
 
     /// <summary>Loads an interleaved stereo float PCM buffer into the native audio player and starts playback (feeding scopes &amp; spectrum).</summary>
@@ -771,7 +847,11 @@ public static unsafe class PreviewAudioService
             Stop();
             return;
         }
-        lock (_stateLock) LastPreviewTimeline = [];
+        lock (_stateLock)
+        {
+            LastPreviewTimeline = [];
+            LastSidPreviewChipCount = 0;
+        }
         SetViceStereoMode((byte)Math.Clamp(viceStereoMode, 0, 2));
         nuint frames = (nuint)(interleavedStereo.Length / 2);
         fixed (float* pPcm = interleavedStereo)
@@ -866,6 +946,23 @@ public static unsafe class PreviewAudioService
     public static void ReleaseAudition() => NativeDsp.chipforge_audio_live_all_notes_off();
 
     public static void StopAudition() => NativeDsp.chipforge_audio_live_all_notes_off();
+
+    public static void ClearSidInstruments()
+    {
+        lock (_stateLock)
+        {
+            LastSidInstruments = [];
+            LastPreviewTimeline = [];
+            LastTimelineMeta = null;
+            LastTrackerSnapshot = null;
+            _lastTables = null;
+            _customWavetables.Clear();
+            _customGenomes.Clear();
+            _customFilters.Clear();
+            _customRegressionInfo.Clear();
+            _variantRules.Clear();
+        }
+    }
 
     public static void EnsureDefaultSidInstrumentsLoaded(bool is6581 = false, int multispeed = 1)
     {
@@ -1175,6 +1272,210 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static InstrumentVariantRule? GetVariantRule(int instId)
+    {
+        lock (_stateLock)
+            return _variantRules.TryGetValue(instId, out var r) ? r : null;
+    }
+
+    public static void SetVariantRule(int instId, InstrumentVariantRule? rule)
+    {
+        lock (_stateLock)
+        {
+            if (rule is null)
+                _variantRules.Remove(instId);
+            else
+                _variantRules[instId] = rule;
+        }
+    }
+
+    public static IReadOnlyDictionary<int, InstrumentVariantRule> GetAllVariantRules()
+    {
+        lock (_stateLock)
+            return new Dictionary<int, InstrumentVariantRule>(_variantRules);
+    }
+
+    public static void RestoreVariantRules(IReadOnlyDictionary<int, InstrumentVariantRule>? rules)
+    {
+        lock (_stateLock)
+        {
+            _variantRules.Clear();
+            if (rules is null) return;
+            foreach (var (id, r) in rules)
+            {
+                if (id > 0 && r is not null)
+                    _variantRules[id] = r;
+            }
+        }
+    }
+
+    public static int ResolveVariantInstrumentId(
+        int primaryOrAnyInstId,
+        int pitch,
+        int velocity,
+        float durationSec,
+        bool isLegato)
+    {
+        lock (_stateLock)
+        {
+            if (!_variantRules.TryGetValue(primaryOrAnyInstId, out var baseRule) || baseRule.GroupId <= 0)
+                return primaryOrAnyInstId;
+
+            int gid = baseRule.GroupId;
+            int bestId = primaryOrAnyInstId;
+            double bestScore = double.MaxValue;
+            foreach (var (id, rule) in _variantRules)
+            {
+                if (rule.GroupId != gid) continue;
+                if (!rule.Matches(pitch, velocity, durationSec, isLegato)) continue;
+                double sc = rule.SpecificityScore();
+                if (sc < bestScore)
+                {
+                    bestScore = sc;
+                    bestId = id;
+                }
+            }
+            return bestId;
+        }
+    }
+
+    public static InstrumentDef? CloneAsVariant(int sourceInstId, InstrumentVariantRule? rule = null)
+    {
+        lock (_stateLock)
+        {
+            var list = LastSidInstruments.ToList();
+            var src = list.FirstOrDefault(i => i.Id == sourceInstId);
+            if (src is null) return null;
+            int newId = list.Count > 0 ? list.Max(i => i.Id) + 1 : 1;
+
+            // Ensure source has a group rule pointing to itself if not already grouped
+            if (!_variantRules.TryGetValue(src.Id, out var srcRule) || srcRule.GroupId <= 0)
+            {
+                srcRule = new InstrumentVariantRule { GroupId = src.Id, GroupName = src.Name };
+                _variantRules[src.Id] = srcRule;
+            }
+
+            var clone = new InstrumentDef
+            {
+                Id = newId,
+                Name = src.Name,
+                Ad = src.Ad,
+                Sr = src.Sr,
+                GateTimer = src.GateTimer,
+                FirstWave = src.FirstWave,
+                VibDelay = src.VibDelay,
+                WtPtr = src.WtPtr,
+                PtPtr = src.PtPtr,
+                FtPtr = src.FtPtr,
+                StPtr = src.StPtr,
+            };
+
+            if (_customWavetables.TryGetValue(src.Id, out var wt))
+                _customWavetables[newId] = [.. wt];
+            if (_customGenomes.TryGetValue(src.Id, out var g))
+                _customGenomes[newId] = g;
+            if (_customFilters.TryGetValue(src.Id, out var f))
+                _customFilters[newId] = f;
+            if (_customRegressionInfo.TryGetValue(src.Id, out var info))
+                _customRegressionInfo[newId] = info;
+
+            _variantRules[newId] = (rule ?? new InstrumentVariantRule()) with
+            {
+                GroupId = srcRule.GroupId,
+                GroupName = srcRule.GroupName,
+            };
+
+            list.Add(clone);
+            LastSidInstruments = list;
+            return clone;
+        }
+    }
+
+    public static InstrumentDef? ImportOrReplaceFromSidFontTier(
+        SidFont.SidFontTier tier,
+        string name,
+        int? replaceInstrumentId = null,
+        InstrumentVariantRule? variantRule = null,
+        int? attachToGroupId = null)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        if (tier.Layers.Count == 0)
+            return null;
+
+        var layer = tier.Layers[0];
+        var genome = layer.ResolveGenome();
+        var filter = layer.ResolveFilter();
+
+        lock (_stateLock)
+        {
+            var list = LastSidInstruments.ToList();
+            int existingIdx = replaceInstrumentId is { } rid
+                ? list.FindIndex(i => i.Id == rid)
+                : -1;
+            int id = existingIdx >= 0
+                ? list[existingIdx].Id
+                : (list.Count > 0 ? list.Max(i => i.Id) + 1 : 1);
+
+            var ins = new InstrumentDef
+            {
+                Id = id,
+                Name = string.IsNullOrWhiteSpace(name) ? $"SidFont #{id:D2}" : name.Trim(),
+                Ad = genome.Ad,
+                Sr = genome.Sr,
+                GateTimer = genome.GateTimer,
+                FirstWave = genome.FirstWave,
+                VibDelay = genome.VibDelay,
+                WtPtr = 1,
+                PtPtr = genome.PtInit > 0 ? 1 : 0,
+                FtPtr = filter.FiltEnabled != 0 ? 1 : 0,
+            };
+
+            var wt = new List<(byte Wave, byte Note)>();
+            int wtLen = Math.Clamp((int)genome.WtLen, 1, 16);
+            unsafe
+            {
+                for (int i = 0; i < wtLen; i++)
+                    wt.Add((genome.WtWave[i], genome.WtNote[i]));
+            }
+            byte loopTarget = genome.WtLoop >= 0 && genome.WtLoop < wtLen ? (byte)(genome.WtLoop + 1) : (byte)0;
+            wt.Add((0xFF, loopTarget));
+
+            _customWavetables[ins.Id] = wt;
+            _customGenomes[ins.Id] = genome;
+            _customFilters[ins.Id] = filter;
+            _customRegressionInfo[ins.Id] = $"SidFont · {tier.Kind} · Loss {tier.Loss:F3}";
+
+            if (existingIdx >= 0)
+                list[existingIdx] = ins;
+            else
+                list.Add(ins);
+
+            if (attachToGroupId is { } gid && gid > 0)
+            {
+                var grpPrimary = list.FirstOrDefault(i => i.Id == gid);
+                string grpName = grpPrimary?.Name ?? ins.Name;
+                if (!_variantRules.TryGetValue(gid, out var pRule) || pRule.GroupId <= 0)
+                    _variantRules[gid] = new InstrumentVariantRule { GroupId = gid, GroupName = grpName };
+                _variantRules[ins.Id] = (variantRule ?? new InstrumentVariantRule()) with
+                {
+                    GroupId = gid,
+                    GroupName = grpName,
+                };
+            }
+            else if (variantRule is not null)
+            {
+                _variantRules[ins.Id] = variantRule with
+                {
+                    GroupId = variantRule.GroupId > 0 ? variantRule.GroupId : ins.Id,
+                    GroupName = string.IsNullOrWhiteSpace(variantRule.GroupName) ? ins.Name : variantRule.GroupName,
+                };
+            }
+
+            LastSidInstruments = list;
+            return ins;
+        }
+    }
+
     public static bool ExportWav(string path) =>
         !string.IsNullOrWhiteSpace(path) && NativeDsp.chipforge_audio_export_wav(path) != 0;
 
@@ -1230,6 +1531,7 @@ public static unsafe class PreviewAudioService
             Vel = 105,
             Prog = Math.Clamp(gmProg, 0, 127),
         };
+        LastSidPreviewChipCount = 0;
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, isPerc ? (byte)0x81 : (byte)0x21, note.Prog)];
         NativeDsp.chipforge_audio_load_midi_preview(
             string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,

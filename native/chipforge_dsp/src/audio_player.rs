@@ -523,6 +523,9 @@ pub fn live_all_notes_off() {
 }
 
 fn ensure_audio_thread_started() -> bool {
+    if std::env::var_os("CHIPFORGE_HEADLESS_AUDIO").is_some_and(|v| v == "1") {
+        return false;
+    }
     if PLAYER.stream_started.swap(true, Ordering::SeqCst) {
         return true;
     }

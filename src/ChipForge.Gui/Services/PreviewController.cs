@@ -37,6 +37,7 @@ public sealed partial class PreviewController : ObservableObject
     private readonly LogService _log;
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _reRenderTimer;
+    private readonly DispatcherTimer _prewarmTimer;
     private bool _previewDirty = true;
     private bool _auditioningLead;
     private ulong _loopStartFrame;
@@ -51,11 +52,19 @@ public sealed partial class PreviewController : ObservableObject
             _previewDirty = true;
             Stop();
             RebuildChannels();
+            SchedulePrewarmSnapshot();
+        };
+        _session.StrophePlanReplaced += () =>
+        {
+            if (_session.HasMidi && !_session.IsStandaloneMode)
+                SchedulePrewarmSnapshot();
         };
         _session.TracksChanged += () =>
         {
             _previewDirty = true;
             RebuildChannels();
+            if (_session.HasMidi && !_session.IsStandaloneMode)
+                SchedulePrewarmSnapshot();
         };
         _session.OptionsChanged += OnSessionOptionsChanged;
         _session.PropertyChanged += (_, e) =>
@@ -82,6 +91,12 @@ public sealed partial class PreviewController : ObservableObject
                 _log.Append($"ERROR re-rendering preview: {ex.Message}");
             }
         };
+        _prewarmTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _prewarmTimer.Tick += (_, _) =>
+        {
+            _prewarmTimer.Stop();
+            PrewarmSnapshotAsync().FireAndForget(context: "PreviewPrewarm");
+        };
         RebuildChannels();
     }
 
@@ -98,6 +113,10 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private bool _isSidPreview = true;
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isRendering;
+    [ObservableProperty] private bool _isPrewarming;
+    public bool IsBusy => IsRendering || IsPrewarming;
+    partial void OnIsRenderingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
+    partial void OnIsPrewarmingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
     [ObservableProperty] private double _positionSec;
     [ObservableProperty] private double _durationSec;
     [ObservableProperty] private string _timeText = "00:00.00";
@@ -117,6 +136,7 @@ public sealed partial class PreviewController : ObservableObject
     {
         get
         {
+            if (PlayingTrackIndex.HasValue) return [];
             int n = _session.StrophePlan.Count;
             if (n <= 1 || DurationSec <= 0) return [];
             return Enumerable.Range(0, n).Select(i => DurationSec * i / n).ToList();
@@ -142,6 +162,7 @@ public sealed partial class PreviewController : ObservableObject
     }
 
     partial void OnDurationSecChanged(double value) => OnPropertyChanged(nameof(Sections));
+    partial void OnPlayingTrackIndexChanged(int? value) => OnPropertyChanged(nameof(Sections));
 
     public void NotifySectionsChanged() => OnPropertyChanged(nameof(Sections));
 
@@ -182,6 +203,65 @@ public sealed partial class PreviewController : ObservableObject
     }
 
     // ───────────────────────────── Transport ─────────────────────────────
+
+    private void SchedulePrewarmSnapshot()
+    {
+        if (!_session.HasMidi || _session.IsStandaloneMode)
+            return;
+        IsPrewarming = true;
+        _prewarmTimer.Stop();
+        _prewarmTimer.Start();
+    }
+
+    private int _prewarmSeq;
+    private Task? _prewarmTask;
+
+    public Task WaitForPrewarmAsync()
+    {
+        if (_prewarmTimer.IsEnabled)
+        {
+            _prewarmTimer.Stop();
+            return PrewarmSnapshotAsync();
+        }
+        return _prewarmTask ?? Task.CompletedTask;
+    }
+
+    public Task PrewarmSnapshotAsync()
+    {
+        if (!_session.HasMidi || _session.IsStandaloneMode)
+            return Task.CompletedTask;
+        int seq = ++_prewarmSeq;
+        var opts = _session.BuildPreviewOptions(includePlan: true);
+        if (string.IsNullOrWhiteSpace(opts.MidiPath))
+        {
+            if (seq == _prewarmSeq)
+                IsPrewarming = false;
+            return Task.CompletedTask;
+        }
+        var task = PrewarmSnapshotCoreAsync(seq, opts);
+        _prewarmTask = task;
+        return task;
+    }
+
+    private async Task PrewarmSnapshotCoreAsync(int seq, ConversionOptions opts)
+    {
+        IsPrewarming = true;
+        try
+        {
+            await Task.Run(() => PreviewAudioService.PrewarmSidSnapshot(opts));
+            if (seq == _prewarmSeq)
+                SidInstrumentsRefreshed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR prewarming tracker snapshot: {ex.Message}");
+        }
+        finally
+        {
+            if (seq == _prewarmSeq)
+                IsPrewarming = false;
+        }
+    }
 
     public async Task PlayAsync()
     {

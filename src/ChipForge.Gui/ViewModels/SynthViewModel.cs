@@ -6,16 +6,24 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
-public sealed record InstrumentItem(InstrumentDef Def)
+public sealed record InstrumentItem(
+    InstrumentDef Def,
+    InstrumentVariantRule? Rule = null,
+    bool IsGroupChild = false,
+    bool IsGroupHeader = false)
 {
     public int Id => Def.Id;
-    public string IdText => $"#{Def.Id:D2}";
+    public string IdText => IsGroupChild ? $"↳ #{Def.Id:D2}" : $"#{Def.Id:D2}";
     public string Name => Def.Name;
     public string AdsrText => $"{Def.Ad:X2}·{Def.Sr:X2}";
+    public string VariantBadge => Rule is { } r && (IsGroupChild || IsGroupHeader) ? r.FormatBadge() : "";
+    public bool HasVariantBadge => !string.IsNullOrEmpty(VariantBadge);
+    public double LeftIndent => IsGroupChild ? 14.0 : 0.0;
 }
 
 /// <summary>One row of the wavetable / arpeggio sequencer.</summary>
@@ -142,6 +150,54 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private int _sf2Prog2;
     [ObservableProperty] private int _sf2Prog3;
     [ObservableProperty] private bool _isBuildingSf2;
+    [ObservableProperty] private int _workspaceModeIndex;
+    [ObservableProperty] private SidFontVisualRecord? _liveSpecVisual;
+    [ObservableProperty] private bool _isRenderingVisuals;
+    [ObservableProperty] private bool _proRoutingMode;
+    [ObservableProperty] private bool _hasVariantRouting;
+    [ObservableProperty] private int _ruleRegisterIndex;
+    [ObservableProperty] private int _ruleVelocityIndex;
+    [ObservableProperty] private int _ruleDurationIndex;
+    [ObservableProperty] private int _ruleArticulationIndex;
+    [ObservableProperty] private int _ruleMinPitch;
+    [ObservableProperty] private int _ruleMaxPitch = 127;
+    [ObservableProperty] private int _ruleMinVel = 1;
+    [ObservableProperty] private int _ruleMaxVel = 127;
+    [ObservableProperty] private double _ruleMinDurSec;
+    [ObservableProperty] private double _ruleMaxDurSec = 99.0;
+    [ObservableProperty] private int _auditionVelocity = 96;
+
+    private bool _loadingRule;
+
+    public IReadOnlyList<string> RuleRegisterOptions { get; } = ["Alle (0–127)", "Low (0–54)", "Mid (55–72)", "High (73–127)", "Custom"];
+    public IReadOnlyList<string> RuleVelocityOptions { get; } = ["Alle (1–127)", "Soft (1–63)", "Mid (64–99)", "Hard (100–127)", "Custom"];
+    public IReadOnlyList<string> RuleDurationOptions { get; } = ["Alle", "Short (<0.35s)", "Long (0.35–1.5s)", "Sustained (>1.5s)", "Custom"];
+    public IReadOnlyList<string> RuleArticulationOptions { get; } = ["Alle", "Retrigger", "Legato"];
+
+    public bool IsRackMode => WorkspaceModeIndex == 0;
+    public bool IsSpectrogramMode => WorkspaceModeIndex == 1;
+    public bool IsSidFontImportMode => WorkspaceModeIndex == 2;
+    public bool ShowRightWorkspace => HasSelection || IsSidFontImportMode;
+    public bool ShowEmptyState => !HasSelection && !IsSidFontImportMode;
+    public string ReplaceSlotLabel => Selected is { } s
+        ? Loc.Format("SynthReplaceSlot", $"#{s.Id:D2}")
+        : Loc.Instance["SynthReplaceNoSelection"];
+    public string AddVariantLabel => Selected is { } s
+        ? Loc.Format("SynthAddVariant", $"#{s.Id:D2}")
+        : "";
+
+    public event Action? VisualsUpdated;
+
+    partial void OnWorkspaceModeIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsRackMode));
+        OnPropertyChanged(nameof(IsSpectrogramMode));
+        OnPropertyChanged(nameof(IsSidFontImportMode));
+        OnPropertyChanged(nameof(ShowRightWorkspace));
+        OnPropertyChanged(nameof(ShowEmptyState));
+        if (value == 1)
+            _ = RefreshLiveSpectrogramAsync();
+    }
 
     public bool HasInstruments => Instruments.Count > 0;
     public bool CanAddStep => WtSteps.Count < 15;
@@ -152,11 +208,41 @@ public sealed partial class SynthViewModel : ObservableObject
     public void RefreshInstruments()
     {
         var insts = PreviewAudioService.LastSidInstruments;
+        var rules = PreviewAudioService.GetAllVariantRules();
         int? prevId = Selected?.Id;
         Instruments.Clear();
-        foreach (var i in insts) Instruments.Add(new InstrumentItem(i));
+
+        // Group variants next to their primary slot while preserving song order
+        var emitted = new HashSet<int>();
+        foreach (var i in insts)
+        {
+            if (!emitted.Add(i.Id)) continue;
+            rules.TryGetValue(i.Id, out var r);
+            int gid = r?.GroupId > 0 ? r.GroupId : 0;
+            if (gid > 0)
+            {
+                var members = insts.Where(x => rules.TryGetValue(x.Id, out var xr) && xr.GroupId == gid).ToList();
+                bool isMulti = members.Count > 1;
+                Instruments.Add(new InstrumentItem(i, r, IsGroupChild: isMulti && i.Id != gid, IsGroupHeader: isMulti && i.Id == gid));
+                foreach (var m in members)
+                {
+                    if (!emitted.Add(m.Id)) continue;
+                    rules.TryGetValue(m.Id, out var mr);
+                    Instruments.Add(new InstrumentItem(m, mr, IsGroupChild: isMulti && m.Id != gid, IsGroupHeader: false));
+                }
+            }
+            else
+            {
+                Instruments.Add(new InstrumentItem(i));
+            }
+        }
+
         ApplyFilter();
         OnPropertyChanged(nameof(HasInstruments));
+        OnPropertyChanged(nameof(ShowRightWorkspace));
+        OnPropertyChanged(nameof(ShowEmptyState));
+        OnPropertyChanged(nameof(ReplaceSlotLabel));
+        OnPropertyChanged(nameof(AddVariantLabel));
         var keep = Instruments.FirstOrDefault(i => i.Id == prevId) ?? Instruments.FirstOrDefault();
         Selected = null;
         Selected = keep;
@@ -191,8 +277,147 @@ public sealed partial class SynthViewModel : ObservableObject
     partial void OnSelectedChanged(InstrumentItem? value)
     {
         HasSelection = value is not null;
+        OnPropertyChanged(nameof(ShowRightWorkspace));
+        OnPropertyChanged(nameof(ShowEmptyState));
+        OnPropertyChanged(nameof(ReplaceSlotLabel));
+        OnPropertyChanged(nameof(AddVariantLabel));
         if (value is not null)
+        {
             LoadEditor(value.Def);
+            LoadVariantRule(value.Def);
+            if (IsSpectrogramMode)
+                _ = RefreshLiveSpectrogramAsync();
+        }
+        else
+        {
+            HasVariantRouting = false;
+        }
+    }
+
+    private void LoadVariantRule(InstrumentDef ins)
+    {
+        _loadingRule = true;
+        try
+        {
+            var r = PreviewAudioService.GetVariantRule(ins.Id);
+            HasVariantRouting = r is not null;
+            r ??= new InstrumentVariantRule { GroupId = ins.Id, GroupName = ins.Name };
+            RuleMinPitch = r.MinPitch;
+            RuleMaxPitch = r.MaxPitch;
+            RuleMinVel = r.MinVelocity;
+            RuleMaxVel = r.MaxVelocity;
+            RuleMinDurSec = r.MinDurationSec;
+            RuleMaxDurSec = r.MaxDurationSec;
+            RuleRegisterIndex = r.RegisterPreset switch { "low" => 1, "mid" => 2, "high" => 3, "custom" => 4, _ => 0 };
+            RuleVelocityIndex = r.VelocityPreset switch { "soft" => 1, "mid" => 2, "hard" => 3, "custom" => 4, _ => 0 };
+            RuleDurationIndex = r.DurationPreset switch { "short" => 1, "long" => 2, "sustained" => 3, "custom" => 4, _ => 0 };
+            RuleArticulationIndex = r.Articulation switch { "retrigger" => 1, "legato" => 2, _ => 0 };
+        }
+        finally
+        {
+            _loadingRule = false;
+        }
+    }
+
+    partial void OnRuleRegisterIndexChanged(int value)
+    {
+        if (_loadingRule || value == 4) return;
+        string p = value switch { 1 => "low", 2 => "mid", 3 => "high", _ => "any" };
+        var (minP, maxP) = InstrumentVariantRule.RegisterBounds(p);
+        _loadingRule = true;
+        RuleMinPitch = minP;
+        RuleMaxPitch = maxP;
+        _loadingRule = false;
+        CommitVariantRule();
+    }
+
+    partial void OnRuleVelocityIndexChanged(int value)
+    {
+        if (_loadingRule || value == 4) return;
+        string p = value switch { 1 => "soft", 2 => "mid", 3 => "hard", _ => "any" };
+        var (minV, maxV) = InstrumentVariantRule.VelocityBounds(p);
+        _loadingRule = true;
+        RuleMinVel = minV;
+        RuleMaxVel = maxV;
+        _loadingRule = false;
+        CommitVariantRule();
+    }
+
+    partial void OnRuleDurationIndexChanged(int value)
+    {
+        if (_loadingRule || value == 4) return;
+        string p = value switch { 1 => "short", 2 => "long", 3 => "sustained", _ => "any" };
+        var (minD, maxD) = InstrumentVariantRule.DurationBounds(p);
+        _loadingRule = true;
+        RuleMinDurSec = Math.Round(minD, 2);
+        RuleMaxDurSec = Math.Round(maxD, 2);
+        _loadingRule = false;
+        CommitVariantRule();
+    }
+
+    partial void OnRuleArticulationIndexChanged(int value)
+    {
+        if (!_loadingRule) CommitVariantRule();
+    }
+
+    partial void OnRuleMinPitchChanged(int value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMaxPitchChanged(int value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMinVelChanged(int value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMaxVelChanged(int value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMinDurSecChanged(double value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMaxDurSecChanged(double value) => SyncNumericRuleAndCommit();
+
+    private void SyncNumericRuleAndCommit()
+    {
+        if (_loadingRule || Current is null) return;
+        var temp = BuildRuleFromUi(Current);
+        _loadingRule = true;
+        RuleRegisterIndex = temp.RegisterPreset switch { "low" => 1, "mid" => 2, "high" => 3, "custom" => 4, _ => 0 };
+        RuleVelocityIndex = temp.VelocityPreset switch { "soft" => 1, "mid" => 2, "hard" => 3, "custom" => 4, _ => 0 };
+        RuleDurationIndex = temp.DurationPreset switch { "short" => 1, "long" => 2, "sustained" => 3, "custom" => 4, _ => 0 };
+        _loadingRule = false;
+        CommitVariantRule(temp);
+    }
+
+    private InstrumentVariantRule BuildRuleFromUi(InstrumentDef ins)
+    {
+        var existing = PreviewAudioService.GetVariantRule(ins.Id);
+        int minP = Math.Clamp(RuleMinPitch, 0, 127);
+        int maxP = Math.Clamp(RuleMaxPitch, minP, 127);
+        int minV = Math.Clamp(RuleMinVel, 1, 127);
+        int maxV = Math.Clamp(RuleMaxVel, minV, 127);
+        float minD = (float)Math.Clamp(RuleMinDurSec, 0.0, 99.0);
+        float maxD = (float)Math.Clamp(RuleMaxDurSec, minD, 99.0);
+        string art = RuleArticulationIndex switch { 1 => "retrigger", 2 => "legato", _ => "any" };
+        return new InstrumentVariantRule
+        {
+            GroupId = existing?.GroupId > 0 ? existing.GroupId : ins.Id,
+            GroupName = !string.IsNullOrWhiteSpace(existing?.GroupName) ? existing.GroupName : ins.Name,
+            MinPitch = minP,
+            MaxPitch = maxP,
+            MinVelocity = minV,
+            MaxVelocity = maxV,
+            MinDurationSec = minD,
+            MaxDurationSec = maxD,
+            Articulation = art,
+        };
+    }
+
+    private void CommitVariantRule(InstrumentVariantRule? rule = null)
+    {
+        if (Current is null) return;
+        PreviewAudioService.SetVariantRule(Current.Id, rule ?? BuildRuleFromUi(Current));
+        HasVariantRouting = true;
+        RefreshInstruments();
+    }
+
+    public void CloneCurrentAsVariant()
+    {
+        if (Current is null) return;
+        var cloned = PreviewAudioService.CloneAsVariant(Current.Id);
+        if (cloned is null) return;
+        RefreshInstruments();
+        Select(cloned.Id);
     }
 
     public void CreateFreeInstrument()
@@ -200,6 +425,86 @@ public sealed partial class SynthViewModel : ObservableObject
         var created = PreviewAudioService.CreateCustomInstrument(Loc.Format("SynthCustomInstName", PreviewAudioService.LastSidInstruments.Count + 1));
         RefreshInstruments();
         Select(created.Id);
+        WorkspaceModeIndex = 0;
+    }
+
+    public void ImportFromSidFont(SidFontViewModel sidFontVm, bool replaceSelected, bool asVariant = false)
+    {
+        if (sidFontVm.ActiveTier is not { } tier || sidFontVm.SelectedEntry is not { } entryItem)
+            return;
+        int? replaceId = replaceSelected ? Selected?.Id : null;
+        int? attachGroupId = null;
+        InstrumentVariantRule? rule = null;
+
+        if (asVariant && Selected is { } sel)
+        {
+            var existingRule = PreviewAudioService.GetVariantRule(sel.Id);
+            attachGroupId = existingRule?.GroupId > 0 ? existingRule.GroupId : sel.Id;
+        }
+        if (sidFontVm.ActiveCell is { } cell && (asVariant || PreviewAudioService.GetVariantRule(replaceId ?? 0) is not null))
+        {
+            var (minP, maxP) = InstrumentVariantRule.RegisterBounds(cell.Register);
+            var (minV, maxV) = InstrumentVariantRule.VelocityBounds(cell.VelocityBand);
+            var (minD, maxD) = InstrumentVariantRule.DurationBounds(cell.Duration);
+            rule = new InstrumentVariantRule
+            {
+                GroupId = attachGroupId ?? replaceId ?? 0,
+                GroupName = Selected?.Name ?? entryItem.Entry.Name,
+                MinPitch = minP,
+                MaxPitch = maxP,
+                MinVelocity = minV,
+                MaxVelocity = maxV,
+                MinDurationSec = minD,
+                MaxDurationSec = maxD,
+                Articulation = cell.Articulation is "legato" or "retrigger" ? cell.Articulation : "any",
+            };
+        }
+
+        var ins = PreviewAudioService.ImportOrReplaceFromSidFontTier(
+            tier, entryItem.Entry.Name, replaceId, rule, attachGroupId);
+        if (ins is null)
+            return;
+        RefreshInstruments();
+        Select(ins.Id);
+        WorkspaceModeIndex = 0;
+    }
+
+    public async Task RefreshLiveSpectrogramAsync()
+    {
+        if (Selected is not { } item)
+        {
+            LiveSpecVisual = null;
+            VisualsUpdated?.Invoke();
+            return;
+        }
+        var ins = item.Def;
+        var genome = PreviewAudioService.GetInstrumentGenome(ins.Id, ins);
+        var filter = PreviewAudioService.GetInstrumentFilter(ins.Id);
+        string chip = _session.Is6581 ? "6581" : "8580";
+        int ms = Math.Max(1, _session.Multispeed);
+        var layer = SidFontLayer.FromNative(in genome, in filter, chip);
+        var tier = new SidFontTier
+        {
+            Kind = filter.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Chips = [chip],
+            NeedsFilter = filter.FiltEnabled != 0,
+            Layers = [layer],
+        };
+        IsRenderingVisuals = true;
+        try
+        {
+            var (_, vis) = await Task.Run(() => SidFontRenderer.RenderTierMonoAndVisual(tier, 60, 0.85f, 0.85f, ms));
+            if (ReferenceEquals(Selected, item))
+            {
+                LiveSpecVisual = vis;
+                VisualsUpdated?.Invoke();
+            }
+        }
+        finally
+        {
+            IsRenderingVisuals = false;
+        }
     }
 
     public async Task BuildFromSf2Async()
@@ -516,7 +821,9 @@ public sealed partial class SynthViewModel : ObservableObject
     public void Audition(int midi, float autoReleaseSec = 0.0f)
     {
         if (Current is null) return;
-        PreviewAudioService.AuditionSidInstrument(Current, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
+        int resolvedId = PreviewAudioService.ResolveVariantInstrumentId(Current.Id, midi, AuditionVelocity, 0.75f, false);
+        var resolvedDef = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == resolvedId) ?? Current;
+        PreviewAudioService.AuditionSidInstrument(resolvedDef, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
     }
 
     public static void ReleaseAuditionNote(int midi) => PreviewAudioService.ReleaseAuditionNote(midi);
