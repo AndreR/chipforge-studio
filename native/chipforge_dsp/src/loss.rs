@@ -2426,6 +2426,7 @@ pub fn compute_patch_loss(
         let mut rel_erb_loss = 0.0f64;
         let mut att_erb_loss = 0.0f64;
         let mut max_w_abs = 0.0f64;
+        let mut sust_invented_max = 0.0f64;
         let mut pres_sum = 0.0f64;
         let mut pres_cnt = 0usize;
         let mut sust_hf_sum = 0.0f64;
@@ -2467,6 +2468,10 @@ pub fn compute_patch_loss(
             let w_abs = sd.abs() * (ERB_CONSTS.peak_weights[b] as f64).sqrt();
             if w_abs > max_w_abs {
                 max_w_abs = w_abs;
+            }
+            let inv_ex = (sd - 0.04).max(0.0);
+            if inv_ex > sust_invented_max {
+                sust_invented_max = inv_ex;
             }
             if ERB_CONSTS.presence_mask[b] {
                 pres_sum += 0.45 * sd_e * sd_e + 0.55 * sd_l * sd_l;
@@ -2598,7 +2603,7 @@ pub fn compute_patch_loss(
                 .map(|(&r, &c)| (r as f64) * (c as f64))
                 .sum();
             let chroma_dist = (1.0 - dot).clamp(0.0, 1.0);
-            0.55 * chroma_dist + 0.65 * chroma_dist * chroma_dist
+            0.85 * chroma_dist + 1.15 * chroma_dist * chroma_dist
         } else {
             0.0
         };
@@ -2666,6 +2671,7 @@ pub fn compute_patch_loss(
             + 0.05 * rel_erb_loss
             + 0.05 * att_erb_loss
             + 0.06 * erb_max_dev_loss
+            + 0.65 * sust_invented_max * sust_invented_max
             + 0.22 * presence_erb_loss
             + 0.40 * hf_harsh_loss
             + 0.16 * hf_missing_loss
@@ -2729,7 +2735,23 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
         }
         let denom = (var_x * var_y).sqrt();
         let corr_2d = if denom > 1e-9 { (cov / denom).clamp(-1.0, 1.0) } else { 0.0 };
-        s_pen += 0.35 * (1.0 - corr_2d).max(0.0) + 0.60 * spec_delta * spec_delta;
+        let mut sust_band_ex_max = 0.0f64;
+        if n == 16 * 24 {
+            for b in 0..24 {
+                let mut ex_sum = 0.0f64;
+                for t in 4..16 {
+                    let idx_2d = t * 24 + b;
+                    ex_sum += (cf.erb_grid_16x24[idx_2d] as f64) - (rf.erb_grid_16x24[idx_2d] as f64);
+                }
+                let ex_mean = (ex_sum / 12.0 - 0.05).max(0.0);
+                if ex_mean > sust_band_ex_max {
+                    sust_band_ex_max = ex_mean;
+                }
+            }
+        }
+        s_pen += 0.35 * (1.0 - corr_2d).max(0.0)
+            + 0.60 * spec_delta * spec_delta
+            + 0.80 * sust_band_ex_max * sust_band_ex_max;
 
         sum += s_pen;
         cnt += 1;
