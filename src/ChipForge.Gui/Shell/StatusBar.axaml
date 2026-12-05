@@ -24,6 +24,10 @@
         <ProgressBar Width="64" IsVisible="{Binding Preview.IsBusy}"
                      IsIndeterminate="True"
                      VerticalAlignment="Center" Margin="4,0,0,0" />
+        <TextBlock FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
+                   IsVisible="{Binding Preview.IsImportingAudio}"
+                   Text="{Binding Preview.AudioImportStatus}"
+                   VerticalAlignment="Center" Margin="2,0,0,0" />
       </StackPanel>
 
       <!-- Console toggle + warn/error badges -->
