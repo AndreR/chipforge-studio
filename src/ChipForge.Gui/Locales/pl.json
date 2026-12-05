@@ -873,5 +873,11 @@
   "TrackPickerCancel": "Anuluj",
   "TrackPickerTitle": "Wybierz brzmienie SidFont dla {0}",
   "TrackResetSidFontTip": "Przywróć automatyczną propozycję",
-  "ArrangeMidiLoadedHint": "Wczytano MIDI — kliknij „Auto-plan”, aby wygenerować propozycję, lub dodaj zwrotkę ręcznie."
+  "ArrangeMidiLoadedHint": "Wczytano MIDI — kliknij „Auto-plan”, aby wygenerować propozycję, lub dodaj zwrotkę ręcznie.",
+  "MonitorChipBus": "Szyna SID",
+  "MonitorChipBusTip": "Pokaż oscyloskop szyny głównej po filtrze dla każdego układu SID",
+  "StageVfdTipFmt": "{0}\nFiltr: {1} (Cutoff \\, Res {3}/15){4}\nDiody: FLT (Filtr aktywny / Czerwony = konflikt) · CUT (Cutoff) · RES (Rezonans) · 1 2 3 (Aktywne głosy)",
+  "StageVfdConflict": " [KONFLIKT: 2+ głosy żądają różnych filtrów na tym układzie]",
+  "MonitorStageVfd": "VFD",
+  "MonitorStageVfdTip": "Rozwiń symulowany wyświetlacz fluorescencyjny (VFD) nad każdym układem SID"
 }

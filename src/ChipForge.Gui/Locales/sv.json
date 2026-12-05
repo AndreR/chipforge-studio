@@ -873,5 +873,11 @@
   "TrackPickerCancel": "Avbryt",
   "TrackPickerTitle": "Välj SidFont-patch för {0}",
   "TrackResetSidFontTip": "Återställ till automatiskt förslag",
-  "ArrangeMidiLoadedHint": "MIDI inläst — klicka på \"Auto-förslag\" för att skapa ett strofförslag eller lägg till en strof manuellt."
+  "ArrangeMidiLoadedHint": "MIDI inläst — klicka på \"Auto-förslag\" för att skapa ett strofförslag eller lägg till en strof manuellt.",
+  "MonitorChipBus": "Chipbuss",
+  "MonitorChipBusTip": "Visa efterfiltrerat masterbuss-oscilloskop per SID-chip",
+  "StageVfdTipFmt": "{0}\nFilter: {1} (Cutoff \\, Res {3}/15){4}\nLED: FLT (Filter aktivt / Röd = konflikt) · CUT (Cutoff) · RES (Resonans) · 1 2 3 (Aktiva röster)",
+  "StageVfdConflict": " [KONFLIKT: 2+ röster begär olika filter på detta chip]",
+  "MonitorStageVfd": "VFD",
+  "MonitorStageVfdTip": "Expandera simulerad vakuumfluorescensdisplay (VFD) ovanför varje SID-chip"
 }

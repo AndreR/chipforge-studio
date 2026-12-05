@@ -873,5 +873,11 @@
   "TrackPickerCancel": "Mégse",
   "TrackPickerTitle": "SidFont-hangszín választása: {0}",
   "TrackResetSidFontTip": "Visszaállítás automatikus javaslatra",
-  "ArrangeMidiLoadedHint": "MIDI betöltve — kattints az „Automatikus terv” gombra javaslathoz, vagy adj hozzá kézzel egy versszakot."
+  "ArrangeMidiLoadedHint": "MIDI betöltve — kattints az „Automatikus terv” gombra javaslathoz, vagy adj hozzá kézzel egy versszakot.",
+  "MonitorChipBus": "Chip Busz",
+  "MonitorChipBusTip": "Szűrt mesterbusz oszcilloszkóp megjelenítése SID chipenként",
+  "StageVfdTipFmt": "{0}\nSzűrő: {1} (Cutoff \\, Res {3}/15){4}\nLED-ek: FLT (Szűrő aktív / Piros = ütközés) · CUT (Cutoff) · RES (Rezonancia) · 1 2 3 (Aktív hangok)",
+  "StageVfdConflict": " [ÜTKÖZÉS: 2+ hang eltérő szűrőt kér ezen a chipen]",
+  "MonitorStageVfd": "VFD",
+  "MonitorStageVfdTip": "Szimulált vákuumfluoreszcens kijelző (VFD) kibontása minden SID chip felett"
 }

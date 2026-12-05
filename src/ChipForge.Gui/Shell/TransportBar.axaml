@@ -52,13 +52,11 @@
         </Button>
       </StackPanel>
 
-      <!-- LCD -->
-      <Border Grid.Column="2" Classes="lcd" Height="28">
+      <!-- VFD Timecode -->
+      <Border Grid.Column="2" Classes="lcd" Height="28" Padding="4,2">
         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Border Classes="led" Name="RenderLed" />
-          <TextBlock Classes="lcd" Text="{Binding Preview.TimeText}" />
-          <TextBlock Classes="lcd" Text="/" Opacity="0.4" />
-          <TextBlock Classes="lcd" Text="{Binding Preview.DurationText}" Opacity="0.6" />
+          <c:VfdTimecodeControl TimeText="{Binding Preview.TimeText}" DurationText="{Binding Preview.DurationText}" />
         </StackPanel>
       </Border>
 

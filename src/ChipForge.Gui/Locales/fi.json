@@ -873,5 +873,11 @@
   "TrackPickerCancel": "Peruuta",
   "TrackPickerTitle": "Valitse SidFont-soundi raidalle {0}",
   "TrackResetSidFontTip": "Palauta automaattiseen ehdotukseen",
-  "ArrangeMidiLoadedHint": "MIDI ladattu — napsauta \"Automaattinen ehdotus\" luodaksesi säkeistösuunnitelman tai lisää säkeistö käsin."
+  "ArrangeMidiLoadedHint": "MIDI ladattu — napsauta \"Automaattinen ehdotus\" luodaksesi säkeistösuunnitelman tai lisää säkeistö käsin.",
+  "MonitorChipBus": "Piiriväylä",
+  "MonitorChipBusTip": "Näytä suodatettu summaväyläoskilloskooppi jokaiselle SID-piirille",
+  "StageVfdTipFmt": "{0}\nSuodin: {1} (Cutoff \\, Res {3}/15){4}\nLEDit: FLT (Suodin päällä / Punainen = ristiriita) · CUT (Cutoff) · RES (Resonanssi) · 1 2 3 (Aktiiviset äänet)",
+  "StageVfdConflict": " [RISTIRIITA: 2+ ääntä vaatii eri suodinta tällä piirillä]",
+  "MonitorStageVfd": "VFD",
+  "MonitorStageVfdTip": "Laajenna simuloitu tyhjiöfluoresenssinäyttö (VFD) jokaisen SID-piirin yläpuolella"
 }
