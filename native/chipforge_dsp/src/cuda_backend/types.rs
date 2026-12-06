@@ -1347,6 +1347,18 @@ mod win_types {
         pub(in crate::cuda_backend) out_feats: PinnedFeatureBuf,
     }
 
+    impl HostScratch {
+        pub(in crate::cuda_backend) fn trim_oversized(&mut self) {
+            const MAX_HOST_VEC_BYTES: usize = 64 * 1024 * 1024;
+            if self.out_flat.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
+                self.out_flat = Vec::new();
+            }
+            if self.dry_pad.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
+                self.dry_pad = Vec::new();
+            }
+        }
+    }
+
     pub(in crate::cuda_backend) struct DeviceScratch {
         pub(in crate::cuda_backend) ctrl: GpuBuffer,
         pub(in crate::cuda_backend) freq: GpuBuffer,
@@ -1413,6 +1425,19 @@ mod win_types {
                 stft_specs: GpuBuffer::empty(),
                 analytic_jobs: GpuBuffer::empty(),
                 drum_jobs: GpuBuffer::empty(),
+            }
+        }
+
+        pub(in crate::cuda_backend) unsafe fn trim_oversized(&mut self, api: &CudaDriverApi) {
+            const MAX_DEV_SCRATCH_BYTES: usize = 128 * 1024 * 1024;
+            if self.dry.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+                self.dry.free(api);
+            }
+            if self.out.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+                self.out.free(api);
+            }
+            if self.mix_out.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+                self.mix_out.free(api);
             }
         }
 
@@ -1556,6 +1581,7 @@ mod win_types {
         pub(in crate::cuda_backend) ref_slots: Vec<RefSlotEntry>,
         pub(in crate::cuda_backend) retired_ref_bufs: Vec<GpuBuffer>,
         pub(in crate::cuda_backend) drum_ref_slots: Vec<DrumRefSlotEntry>,
+        pub(in crate::cuda_backend) drum_ref_cursor: usize,
     }
 
     impl RefCaches {
@@ -1564,6 +1590,7 @@ mod win_types {
                 ref_slots: Vec::new(),
                 retired_ref_bufs: Vec::new(),
                 drum_ref_slots: Vec::new(),
+                drum_ref_cursor: 0,
             }
         }
 
@@ -1592,6 +1619,77 @@ mod win_types {
             Self {
                 vram_dry_slots: Vec::new(),
                 vram_stft_slots: Vec::new(),
+            }
+        }
+
+        pub(in crate::cuda_backend) unsafe fn trim_to_budget(
+            &mut self,
+            api: &CudaDriverApi,
+            recycled_stft: &std::sync::Mutex<Vec<usize>>,
+            recycled_dry: &std::sync::Mutex<Vec<usize>>,
+            budget_bytes: usize,
+            keep_stft_idx: Option<usize>,
+            keep_dry_idx: Option<usize>,
+        ) {
+            let mut total: usize = self
+                .vram_stft_slots
+                .iter()
+                .map(|(a, b, c)| a.cap_bytes + b.cap_bytes + c.cap_bytes)
+                .sum();
+            total += self
+                .vram_dry_slots
+                .iter()
+                .map(|(a, b)| a.cap_bytes + b.cap_bytes)
+                .sum::<usize>();
+            if total <= budget_bytes {
+                return;
+            }
+            if let Ok(g) = recycled_stft.lock() {
+                // Free largest idle STFT slots first while keeping indices in `recycled_stft` for reuse.
+                let mut candidates: Vec<(usize, usize)> = g
+                    .iter()
+                    .copied()
+                    .filter(|&i| Some(i) != keep_stft_idx && i < self.vram_stft_slots.len())
+                    .map(|i| {
+                        let (ref a, ref b, ref c) = self.vram_stft_slots[i];
+                        (i, a.cap_bytes + b.cap_bytes + c.cap_bytes)
+                    })
+                    .filter(|&(_, sz)| sz > 0)
+                    .collect();
+                candidates.sort_unstable_by(|x, y| y.1.cmp(&x.1));
+                for (i, sz) in candidates {
+                    if total <= budget_bytes {
+                        break;
+                    }
+                    self.vram_stft_slots[i].0.free(api);
+                    self.vram_stft_slots[i].1.free(api);
+                    self.vram_stft_slots[i].2.free(api);
+                    total = total.saturating_sub(sz);
+                }
+            }
+            if total <= budget_bytes {
+                return;
+            }
+            if let Ok(g) = recycled_dry.lock() {
+                let mut candidates: Vec<(usize, usize)> = g
+                    .iter()
+                    .copied()
+                    .filter(|&i| Some(i) != keep_dry_idx && i < self.vram_dry_slots.len())
+                    .map(|i| {
+                        let (ref a, ref b) = self.vram_dry_slots[i];
+                        (i, a.cap_bytes + b.cap_bytes)
+                    })
+                    .filter(|&(_, sz)| sz > 0)
+                    .collect();
+                candidates.sort_unstable_by(|x, y| y.1.cmp(&x.1));
+                for (i, sz) in candidates {
+                    if total <= budget_bytes {
+                        break;
+                    }
+                    self.vram_dry_slots[i].0.free(api);
+                    self.vram_dry_slots[i].1.free(api);
+                    total = total.saturating_sub(sz);
+                }
             }
         }
 

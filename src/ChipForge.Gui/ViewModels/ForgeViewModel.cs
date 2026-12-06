@@ -251,7 +251,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         4 => 2,
         _ => 0,
     };
-    public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
+    public string[] EffortOptions { get; } = ["Draft", "Normal", "Studio", "Master"];
     public string[] WorkerChoices { get; } = ["1", "2", "3", "4", "Auto"];
     public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
     public ForgeMaxRestartChoice[] MaxRestartChoices { get; } =
@@ -410,9 +410,25 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             if (ActiveWorkers[i].IsActive) activeBusy++;
         }
 
+        double vramUsedFrac = (s.HasGpu && s.VramTotalMb > 0) ? (double)s.VramUsedMb / s.VramTotalMb : 0.0;
+        int vramFreeMb = (s.HasGpu && s.VramTotalMb > 0) ? (s.VramTotalMb - s.VramUsedMb) : int.MaxValue;
+        var gcMem = GC.GetGCMemoryInfo();
+        double ramUsedFrac = gcMem.TotalAvailableMemoryBytes > 0
+            ? (double)gcMem.MemoryLoadBytes / gcMem.TotalAvailableMemoryBytes
+            : 0.0;
+
         int remaining = TotalCount > 0 ? Math.Max(1, TotalCount - CompletedCount) : 24;
         int maxDyn = Math.Min(Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 12 : 16), remaining);
-        if (activeBusy >= Workers && avgCpu < 70f && (gpuCount == 0 || (avgGpu < 72f && s.GpuPercent < 85.0)) && Workers < maxDyn)
+        bool memoryHeadroomOk = vramUsedFrac < 0.80 && vramFreeMb > 2048 && ramUsedFrac < 0.82;
+        bool memoryPressure = vramUsedFrac > 0.88 || ramUsedFrac > 0.88;
+
+        if (memoryPressure && Workers > 1)
+        {
+            Workers--;
+            b.SetTargetWorkerLimit(Workers);
+            _lastAutoScaleUtc = DateTime.UtcNow;
+        }
+        else if (activeBusy >= Workers && memoryHeadroomOk && avgCpu < 70f && (gpuCount == 0 || (avgGpu < 72f && s.GpuPercent < 85.0)) && Workers < maxDyn)
         {
             Workers++;
             b.SetTargetWorkerLimit(Workers);
@@ -1085,10 +1101,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         var effort = EffortIndex switch
         {
-            0 => AutotuneEffort.Fast,
+            0 => AutotuneEffort.Draft,
             1 => AutotuneEffort.Normal,
-            3 => AutotuneEffort.Exhaustive,
-            _ => AutotuneEffort.Thorough,
+            3 => AutotuneEffort.Master,
+            _ => AutotuneEffort.Studio,
         };
 
         var options = new SidFontBuildOptions
