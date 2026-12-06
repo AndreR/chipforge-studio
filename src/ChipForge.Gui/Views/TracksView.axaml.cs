@@ -48,4 +48,9 @@ public partial class TracksView : UserControl
     {
         if (Vm is not null) Vm.Tracks.AssignSidFontToPickingTrack(Vm.SidFont);
     }
+
+    private void OnCreateComboFromSelectionClick(object? sender, RoutedEventArgs e)
+    {
+        Vm?.Tracks.RequestComboFromSelection();
+    }
 }

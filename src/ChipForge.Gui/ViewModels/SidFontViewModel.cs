@@ -190,6 +190,87 @@ public sealed record SidFontMatrixCell(
     int VelocityIndex,
     IReadOnlyList<SidFontQuadCell> Quads);
 
+public sealed partial class ComboLayerVm : ObservableObject
+{
+    private int _program;
+    [ObservableProperty] private int _bank;
+    [ObservableProperty] private float _gain = 1.0f;
+    [ObservableProperty] private int _transpose;
+
+    public int Program
+    {
+        get => _program;
+        set
+        {
+            if (value < 0) return;
+            int clamped = Math.Clamp(value, 0, 127);
+            if (SetProperty(ref _program, clamped))
+                OnPropertyChanged(nameof(ProgramLabel));
+        }
+    }
+
+    public decimal? BankValue
+    {
+        get => Bank;
+        set => Bank = value.HasValue ? Math.Clamp((int)Math.Round(value.Value), 0, 128) : 0;
+    }
+
+    public decimal? GainValue
+    {
+        get => (decimal)Gain;
+        set => Gain = value.HasValue ? Math.Clamp((float)value.Value, 0.1f, 2.0f) : 1.0f;
+    }
+
+    public decimal? TransposeValue
+    {
+        get => Transpose;
+        set => Transpose = value.HasValue ? Math.Clamp((int)Math.Round(value.Value), -24, 24) : 0;
+    }
+
+    public string ProgramLabel => $"{Program:D3} · {SidFontGmCatalog.GetMelodicName(Program)}";
+
+    partial void OnBankChanged(int value)
+    {
+        int clamped = Math.Max(0, value);
+        if (clamped != value)
+        {
+            Bank = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(BankValue));
+    }
+
+    partial void OnGainChanged(float value)
+    {
+        float clamped = Math.Clamp(value, 0.1f, 2.0f);
+        if (Math.Abs(clamped - value) > 0.0001f)
+        {
+            Gain = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(GainValue));
+    }
+
+    partial void OnTransposeChanged(int value)
+    {
+        int clamped = Math.Clamp(value, -24, 24);
+        if (clamped != value)
+        {
+            Transpose = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(TransposeValue));
+    }
+
+    public SidFontComboLayer ToModel() => new()
+    {
+        Bank = Math.Max(0, Bank),
+        Program = Math.Clamp(Program, 0, 127),
+        Gain = Math.Clamp(Gain, 0.1f, 2.0f),
+        Transpose = Math.Clamp(Transpose, -24, 24),
+    };
+}
+
 /// <summary>ViewModel for the interactive .sidfont Visualizer &amp; Tester workspace.</summary>
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
@@ -329,7 +410,20 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public event Action? VisualsUpdated;
     public event Action? StackChanged;
     public event Action<string?, SidFontEntry>? OptimizeInForgeRequested;
+    public event Action<string?, SidFontComboSpec>? ForgeComboRequested;
     public event Action? CollapsedCategoriesChanged;
+
+    [ObservableProperty] private bool _isComboComposerOpen;
+    [ObservableProperty] private string _comboName = "";
+
+    public ObservableCollection<ComboLayerVm> ComboLayers { get; } = [];
+    public IReadOnlyList<string> GmProgramItems { get; } =
+        Enumerable.Range(0, 128)
+            .Select(p => $"{p:D3} · {SidFontGmCatalog.GetMelodicName(p)}")
+            .ToList();
+
+    public bool CanPreviewComboMix => ComboLayers.Count > 0;
+    public bool CanForgeCombo => ComboLayers.Count >= 2;
 
     public IReadOnlyCollection<string> CollapsedCategories => _collapsedCategories;
 
@@ -361,7 +455,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public bool IsSelectedEntryPercussion => SelectedEntry is not null && IsPercussionEntry(SelectedEntry);
     public string PercussionBadgeText => SelectedEntry is { Entry.GmPercNote: { } pn } ? $"DR {pn:D2}" : "PERC";
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
-    public bool HasGmReference => SelectedEntry is { Entry: var e } && (e.GmProgram is not null || e.GmPercNote is not null);
+    public bool HasGmReference => SelectedEntry is { Entry: var e }
+        && (e.GmProgram is not null || e.GmPercNote is not null || e.ComboLayers is { Count: >= 2 });
     public bool CanAuditionSf2 => HasGmReference && !string.IsNullOrWhiteSpace(ResolveSf2Path());
     public bool CanAuditionAb => HasActiveTier && CanAuditionSf2;
     public string Sf2RefTooltip => !HasGmReference
@@ -377,21 +472,111 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     partial void OnErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasError));
 
-    public void RequestOptimizeInForge()
+    private string? ResolveTargetPackPath()
     {
-        if (SelectedEntry is null) return;
         string? packPath = null;
-        for (int i = 0; i < _stack.Packs.Count && i < LoadedPacks.Count; i++)
+        if (SelectedEntry is not null)
         {
-            if (ReferenceEquals(_stack.Packs[i], SelectedEntry.Pack))
+            for (int i = 0; i < _stack.Packs.Count && i < LoadedPacks.Count; i++)
             {
-                packPath = LoadedPacks[i].Path;
-                break;
+                if (ReferenceEquals(_stack.Packs[i], SelectedEntry.Pack))
+                {
+                    packPath = LoadedPacks[i].Path;
+                    break;
+                }
             }
         }
         if (string.IsNullOrWhiteSpace(packPath))
             packPath = LoadedPacks.FirstOrDefault()?.Path;
-        OptimizeInForgeRequested?.Invoke(packPath, SelectedEntry.Entry);
+        return packPath;
+    }
+
+    public void RequestOptimizeInForge()
+    {
+        if (SelectedEntry is null) return;
+        OptimizeInForgeRequested?.Invoke(ResolveTargetPackPath(), SelectedEntry.Entry);
+    }
+
+    public void ToggleComboComposer()
+    {
+        if (!IsComboComposerOpen && ComboLayers.Count == 0)
+        {
+            AddComboLayer(0);
+            AddComboLayer(48);
+            if (string.IsNullOrWhiteSpace(ComboName))
+                ComboName = $"{Catalog.GmShortName(0)} + {Catalog.GmShortName(48)}";
+        }
+        IsComboComposerOpen = !IsComboComposerOpen;
+    }
+
+    public void OpenComboComposerWithPrograms(IEnumerable<int> gmPrograms, string? suggestedName = null)
+    {
+        ComboLayers.Clear();
+        foreach (int p in gmPrograms.Select(p => Math.Clamp(p, 0, 127)).Distinct())
+            ComboLayers.Add(new ComboLayerVm { Program = p, Bank = 0, Gain = 1.0f, Transpose = 0 });
+        if (ComboLayers.Count == 0)
+            ComboLayers.Add(new ComboLayerVm { Program = 0, Bank = 0, Gain = 1.0f, Transpose = 0 });
+
+        ComboName = !string.IsNullOrWhiteSpace(suggestedName)
+            ? suggestedName.Trim()
+            : string.Join(" + ", ComboLayers.Select(l => Catalog.GmShortName(l.Program)).Distinct());
+        IsComboComposerOpen = true;
+        NotifyComboComposerChanged();
+    }
+
+    public void AddComboLayer(int program = 0)
+    {
+        ComboLayers.Add(new ComboLayerVm { Program = Math.Clamp(program, 0, 127), Bank = 0, Gain = 1.0f, Transpose = 0 });
+        NotifyComboComposerChanged();
+    }
+
+    public void RemoveComboLayer(ComboLayerVm layer)
+    {
+        if (ComboLayers.Remove(layer))
+            NotifyComboComposerChanged();
+    }
+
+    private void NotifyComboComposerChanged()
+    {
+        OnPropertyChanged(nameof(CanPreviewComboMix));
+        OnPropertyChanged(nameof(CanForgeCombo));
+    }
+
+    public async Task AuditionComboSf2Mix()
+    {
+        if (ComboLayers.Count == 0) return;
+        string sf2 = ResolveSf2Path() ?? "";
+        int pitch = ResolveAuditPitch();
+        float gate = ResolveAuditGateSec();
+        int midiVel = ResolveAuditMidiVelocity();
+        var layers = ComboLayers.Select(l => l.ToModel()).ToList();
+        var mono = await Task.Run(() => SidFontRenderer.RenderSf2ComboReferenceMono(
+            sf2,
+            layers,
+            pitch,
+            gate,
+            MathF.Max(0.35f, gate + 0.55f),
+            SidFontAuditionService.SampleRate,
+            (byte)Math.Clamp(midiVel, 1, 127)));
+        if (mono.Length > 0)
+            await Dispatcher.UIThread.InvokeAsync(() => PlayAudition(SidFontRenderer.MonoToStereo(mono)));
+    }
+
+    public void RequestForgeCombo()
+    {
+        if (ComboLayers.Count < 2) return;
+        var layers = ComboLayers.Select(l => l.ToModel()).ToList();
+        string key = SidFontEntry.BuildComboProgramKey(layers.Select(l => l.Program));
+        string name = string.IsNullOrWhiteSpace(ComboName)
+            ? string.Join(" + ", layers.Select(l => Catalog.GmShortName(l.Program)).Distinct())
+            : ComboName.Trim();
+        var spec = new SidFontComboSpec
+        {
+            Id = $"combo:gm_{key}",
+            Name = name,
+            Layers = layers,
+        };
+        ForgeComboRequested?.Invoke(ResolveTargetPackPath(), spec);
     }
 
     private string? _sf2OverridePath;
@@ -658,13 +843,28 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         var sf2 = ResolveSf2Path();
         if (SelectedEntry is not { } item || string.IsNullOrWhiteSpace(sf2)) return;
-        bool isPerc = item.Entry.GmPercNote is not null;
-        int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
         int pitch = ResolveAuditPitch();
         float gate = ResolveAuditGateSec();
         int midiVel = ResolveAuditMidiVelocity();
-        bool isLegato = ResolveAuditIsLegato();
-        var mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
+        float[] mono;
+        if (item.Entry.ComboLayers is { Count: >= 2 } comboLayers)
+        {
+            mono = SidFontRenderer.RenderSf2ComboReferenceMono(
+                sf2,
+                comboLayers,
+                pitch,
+                gate,
+                MathF.Max(0.35f, gate + 0.55f),
+                SidFontAuditionService.SampleRate,
+                (byte)Math.Clamp(midiVel, 1, 127));
+        }
+        else
+        {
+            bool isPerc = item.Entry.GmPercNote is not null;
+            int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
+            bool isLegato = ResolveAuditIsLegato();
+            mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
+        }
         if (mono.Length > 0)
             PlayAudition(SidFontRenderer.MonoToStereo(mono));
     }
@@ -686,9 +886,24 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             PlayAudition(sidStereo);
             return;
         }
-        bool isPerc = item.Entry.GmPercNote is not null;
-        int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
-        var sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
+        float[] sf2Mono;
+        if (item.Entry.ComboLayers is { Count: >= 2 } comboLayers)
+        {
+            sf2Mono = SidFontRenderer.RenderSf2ComboReferenceMono(
+                sf2,
+                comboLayers,
+                pitch,
+                gate,
+                MathF.Max(0.35f, gate + 0.55f),
+                SidFontAuditionService.SampleRate,
+                (byte)Math.Clamp(midiVel, 1, 127));
+        }
+        else
+        {
+            bool isPerc = item.Entry.GmPercNote is not null;
+            int progOrPerc = item.Entry.GmPercNote ?? item.Entry.GmProgram ?? 0;
+            sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
+        }
         var sf2Stereo = SidFontRenderer.MonoToStereo(sf2Mono);
         var ab = SidFontRenderer.ConcatStereoWithGap(sf2Stereo, sidStereo, gapSec: 0.22f);
         PlayAudition(ab);
@@ -1367,7 +1582,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
                 var resolved = _stack.ResolveById(e.Id, targetMs);
                 if (resolved is null) continue;
-                string badge = e.GmProgram is { } gp ? $"GM {gp:D3}"
+                string badge = e.ComboLayers is { Count: >= 2 } ? "CMB"
+                    : e.GmProgram is { } gp ? $"GM {gp:D3}"
                     : e.GmPercNote is { } pn ? $"DR {pn:D2}"
                     : "C64";
                 var item = new SidFontEntryItem(e.Id, e.Name, cat, resolved.Value.Pack.Manifest.Name, badge, e.UserLocked, e.Cells.Count, e, resolved.Value.Pack);
@@ -1444,8 +1660,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             return;
         }
 
-        // Load SF2 Reference Visual from visuals.bin only when the entry actually has a GM/DR reference
-        ReferenceVisual = (item.Entry.GmProgram is not null || item.Entry.GmPercNote is not null)
+        // Load SF2 Reference Visual from visuals.bin only when the entry actually has a GM/DR/Combo reference
+        ReferenceVisual = (item.Entry.GmProgram is not null || item.Entry.GmPercNote is not null || item.Entry.ComboLayers is { Count: >= 2 })
             && cell.VisualId is { } vid && vid >= 0 && vid < item.Pack.Visuals.Count
             ? item.Pack.Visuals[vid]
             : null;

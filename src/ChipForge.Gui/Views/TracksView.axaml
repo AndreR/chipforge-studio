@@ -22,8 +22,22 @@
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <TextBlock Classes="title" Text="{l:T WsTracks}" />
           <TextBlock Classes="mono muted" Text="{Binding Tracks.Summary}" />
+          <Border Classes="badge"
+                  Classes.accent="{Binding Tracks.IsHighInstrumentPressure}"
+                  Classes.error="{Binding Tracks.IsCriticalInstrumentPressure}"
+                  Padding="6,2" IsVisible="{Binding Tracks.HasTracks}"
+                  ToolTip.Tip="{l:T TracksUniqueInstTip}">
+            <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
+                       Text="{Binding Tracks.UniqueInstrumentsText}" />
+          </Border>
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+          <Button Classes="dense" Classes.accent="{Binding Tracks.IsHighInstrumentPressure}"
+                  Content="{Binding Tracks.ComboFromSelectionButtonText}"
+                  Click="OnCreateComboFromSelectionClick"
+                  IsVisible="{Binding Tracks.HasTracks}"
+                  IsEnabled="{Binding Tracks.CanCreateComboFromSelection}"
+                  ToolTip.Tip="{l:T TracksComboFromSelectionTip}" />
           <Button Classes="dense" Content="{l:T EnableAllTracks}" Click="OnEnableAllClick" IsVisible="{Binding Tracks.HasTracks}" />
           <Button Classes="dense" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" />
         </StackPanel>
@@ -40,7 +54,7 @@
 
       <!-- Column header + strip list (SharedSizeGroup guarantees aligned columns, never clipped) -->
       <Grid Grid.Row="1" IsVisible="{Binding Tracks.HasTracks}" Grid.IsSharedSizeScope="True">
-        <Grid ColumnDefinitions="6,74,56,165,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
+        <Grid ColumnDefinitions="6,96,56,165,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
           <TextBlock Grid.Column="1" Classes="section" Text="{l:T ColTrack}" />
           <TextBlock Grid.Column="2" Classes="section" Text="{l:T ColMs}" />
           <TextBlock Grid.Column="3" Classes="section" Text="{l:T ColDetails}" />
@@ -60,12 +74,16 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:TrackVm">
               <Border Classes="strip" Classes.disabled="{Binding IsMuted}">
-                <Grid ColumnDefinitions="6,74,56,165,*,36,136" ColumnSpacing="8">
+                <Grid ColumnDefinitions="6,96,56,165,*,36,136" ColumnSpacing="8">
                   <!-- Track color stripe -->
                   <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
 
-                  <!-- Track index & percussion badge -->
+                  <!-- Track index & percussion badge + Combo selection -->
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <CheckBox IsChecked="{Binding IsSelectedForCombo}"
+                              IsVisible="{Binding CanSelectForCombo}"
+                              MinWidth="0" Padding="0" VerticalAlignment="Center"
+                              ToolTip.Tip="{l:T TracksSelectForComboTip}" />
                     <TextBlock FontWeight="SemiBold" FontSize="12" Text="{Binding Name}" VerticalAlignment="Center" />
                     <Border Classes="badge accent" Padding="4,0" IsVisible="{Binding IsPercussion}">
                       <TextBlock FontSize="9.5" FontWeight="SemiBold" Text="DR" Foreground="{DynamicResource AccentBrush}" />

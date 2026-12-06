@@ -228,7 +228,8 @@ internal static class SettingsStore
             vm.Workers = w;
         if (f.DetectMelodicGhostHits is bool dmgh) vm.DetectMelodicGhostHits = dmgh;
         if (f.ChipIndex is >= 0 and <= 1) vm.ChipIndex = f.ChipIndex.Value;
-        if (f.MultispeedIndex is >= 0 and <= 3) vm.MultispeedIndex = f.MultispeedIndex.Value;
+        if (!vm.IsTargetArchiveExisting && f.MultispeedIndex is >= 0 and <= 3)
+            vm.MultispeedIndex = Math.Min(f.MultispeedIndex.Value, 2);
         if (f.CrossSid is bool cs) vm.CrossSid = cs;
         if (f.SameChipMultiVoice is bool tv) vm.SameChipMultiVoice = tv;
         if (f.Compact is bool cmp) vm.Compact = cmp;

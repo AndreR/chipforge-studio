@@ -241,7 +241,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private static int IndexToMultispeed(int idx) => idx switch
     {
         1 => 2,
-        2 => 4,
+        >= 2 => 4,
         _ => 1,
     };
 
@@ -353,7 +353,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _sameChipMultiVoice;
     [ObservableProperty] private bool _compact = true;
     [ObservableProperty] private bool _detectMelodicGhostHits;
+    [ObservableProperty] private bool _useNeuralSeeds = true;
     [ObservableProperty] private string _selectedWorkerChoice = "2";
+
+    partial void OnUseNeuralSeedsChanged(bool value) => NativeDsp.SetNeuralSeedsEnabled(value);
     [ObservableProperty] private int _workers = 2;
 
     public bool IsAutoWorkers => string.Equals(SelectedWorkerChoice, "Auto", StringComparison.OrdinalIgnoreCase);
@@ -679,10 +682,37 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public void RequestOpenWindow() => OpenWindowRequested?.Invoke();
 
+    [ObservableProperty] private SidFontComboSpec? _pendingComboSpec;
+
+    public bool HasPendingCombo => PendingComboSpec is not null;
+    public string PendingComboBannerText => PendingComboSpec is { } c
+        ? Loc.Format("ForgePendingComboBanner", c.Name, c.Layers.Count)
+        : "";
+
+    partial void OnPendingComboSpecChanged(SidFontComboSpec? value)
+    {
+        OnPropertyChanged(nameof(HasPendingCombo));
+        OnPropertyChanged(nameof(PendingComboBannerText));
+    }
+
+    public void ClearPendingCombo() => PendingComboSpec = null;
+
     public void OpenForEntry(string? packPath, SidFontEntry entry)
     {
+        if (entry.ComboLayers is { Count: >= 2 })
+        {
+            OpenForCombo(packPath, new SidFontComboSpec
+            {
+                Id = entry.Id,
+                Name = entry.Name,
+                Layers = entry.ComboLayers.ToList(),
+            }, improve: true);
+            return;
+        }
+
         if (!IsRunning)
         {
+            PendingComboSpec = null;
             if (string.IsNullOrWhiteSpace(Sf2Path) || !File.Exists(Sf2Path))
             {
                 string resolved = ResolveInitialSf2Path();
@@ -717,6 +747,42 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 ProgramFilterText = "";
             }
 
+            UpdateFilterPreview();
+        }
+
+        RequestOpenWindow();
+    }
+
+    public void OpenForCombo(string? packPath, SidFontComboSpec comboSpec, bool improve = false)
+    {
+        if (!IsRunning)
+        {
+            if (string.IsNullOrWhiteSpace(Sf2Path) || !File.Exists(Sf2Path))
+            {
+                string resolved = ResolveInitialSf2Path();
+                if (!string.IsNullOrWhiteSpace(resolved))
+                    Sf2Path = resolved;
+            }
+            if (!string.IsNullOrWhiteSpace(packPath))
+            {
+                OutputPath = packPath;
+                _lastAutoOutputPath = packPath;
+            }
+
+            PendingComboSpec = comboSpec;
+            if (improve)
+            {
+                IsImproveMode = true;
+                ImproveAboveText = "0";
+            }
+            else
+            {
+                IsBuildMode = true;
+            }
+            IncludeMelodic = false;
+            IncludeDrums = false;
+            ProgramFilterText = "";
+            SummaryText = Loc.Format("ForgeComboReadySummary", comboSpec.Name, comboSpec.Layers.Count);
             UpdateFilterPreview();
         }
 
@@ -1000,6 +1066,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (IsRunning) return;
 
+        NativeDsp.SetNeuralSeedsEnabled(UseNeuralSeeds);
+
         string sf2 = (Sf2Path ?? "").Trim();
         string outPath = (OutputPath ?? "").Trim();
         if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
@@ -1031,6 +1099,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Multispeed = IndexToMultispeed(MultispeedIndex),
             Programs = progs,
             IncludeMelodic = IncludeMelodic,
+            Combos = PendingComboSpec is not null ? [PendingComboSpec] : null,
             Drums = drums,
             IncludeDrums = IncludeDrums,
             Registers = [.. regs],

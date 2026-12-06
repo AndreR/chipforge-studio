@@ -53,6 +53,7 @@ public sealed partial class MainViewModel : ObservableObject
             ActiveWorkspace = Workspace.SidFont;
         };
         SidFont.OptimizeInForgeRequested += (packPath, entry) => Forge.OpenForEntry(packPath, entry);
+        SidFont.ForgeComboRequested += (packPath, comboSpec) => Forge.OpenForCombo(packPath, comboSpec);
         SidFont.StackChanged += () =>
         {
             Session.ActiveSidFontStack = SidFont.HasPacks ? SidFont.ActiveStack : null;
@@ -80,6 +81,16 @@ public sealed partial class MainViewModel : ObservableObject
             CanReturnToTracker = false;
             Synth.Select(id);
             ActiveWorkspace = Workspace.Synth;
+        };
+        Tracks.OpenComboComposerRequested += (progs, name) =>
+        {
+            SidFont.OpenComboComposerWithPrograms(progs, name);
+            ActiveWorkspace = Workspace.SidFont;
+        };
+        Arrangement.OpenComboComposerRequested += (progs, name) =>
+        {
+            SidFont.OpenComboComposerWithPrograms(progs, name);
+            ActiveWorkspace = Workspace.SidFont;
         };
         Tracker.EditInstrumentRequested += id =>
         {
