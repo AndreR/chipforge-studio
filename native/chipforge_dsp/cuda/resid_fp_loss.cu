@@ -2955,6 +2955,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float sample_click_ex   = fmaxf(cf->max_interior_sample_click - rf->max_interior_sample_click - 0.35f, 0.0f);
     const float dc_thump_ex       = fmaxf(cf->max_interior_dc_thump - rf->max_interior_dc_thump - 0.015f, 0.0f);
     const float erb_notch_ex      = fmaxf(cf->max_interior_erb_notch - rf->max_interior_erb_notch - 0.025f, 0.0f);
+    const float hf_burst_scale    = fminf(fmaxf((rf->tonal_strength - 0.15f) / 0.20f, 0.0f), 1.0f);
     const float smoothness_guard_loss = 1.2f * spike_ex
         + 0.8f * step_max_ex
         + 0.35f * step_mean_ex
@@ -2965,8 +2966,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 8.0f * up_erb_jump_ex * up_erb_jump_ex
         + 4.5f * erb_notch_ex
         + 8.0f * erb_notch_ex * erb_notch_ex
-        + 0.9f * hf_burst_ex
-        + 0.45f * sample_click_ex
+        + (0.9f * hf_burst_ex + 0.45f * sample_click_ex) * hf_burst_scale
         + 8.0f * dc_thump_ex;
 
     float sample_loss = headroom_loss
