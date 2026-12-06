@@ -1,0 +1,387 @@
+use super::*;
+
+fn has_ringmod_or_sync(g: &SidGenome) -> bool {
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        let w = g.wt_wave[i];
+        if (0x10..0xF0).contains(&w) && (w & 0x06) != 0 {
+            return true;
+        }
+    }
+    g.firstwave < 0xFE && (g.firstwave & 0x06) != 0
+}
+
+#[test]
+fn test_cross_sid_variants_layout_and_invariants() {
+    assert_eq!(std::mem::size_of::<SidGenome>(), 108);
+    assert_eq!(std::mem::size_of::<FilterSpec>(), 49);
+    assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 828);
+
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // Create a rich target using two stacked SID layers (saw + detuned filtered high pulse)
+    // so cross-SID refinement runs cleanly on a non-trivial reference.
+    let mut target_g1 = SidGenome::default();
+    target_g1.ad = 0x09;
+    target_g1.sr = 0x98;
+    set_wt_rows(&mut target_g1, &[(0x21, 0x00)]);
+
+    let mut target_g2 = SidGenome::default();
+    target_g2.ad = 0x04;
+    target_g2.sr = 0x16;
+    set_wt_rows(&mut target_g2, &[(0x41, 0x0C)]);
+    let target_f2 = make_cross_filter(0xA0, 0x80, 5);
+
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.35,
+        velocity_dyn: 0.8,
+    };
+    let (ref_wav, _ep) = render_cross_sid_mix(
+        &[(&target_g1, None, 0.0, 15), (&target_g2, Some(&target_f2), 6.0, 6)],
+        &sample,
+        &renderer,
+        false,
+    );
+    let ref_feat = compute_audio_features(&ref_wav, sr, sample.midi_pitch, Some(sample.gate_sec as f64), 1.0);
+
+    let mut base_g1 = target_g1;
+    // Include a ringmod bit on Layer 1 to verify layers 2/3 strip ringmod/sync even if cloned.
+    base_g1.wt_wave[0] = 0x15;
+    let base_f1 = FilterSpec::default();
+    let mut opts = SearchOptions::default();
+    opts.max_inner_threads = 1;
+
+    let res = refine_cross_sid_variants_ex(
+        &base_g1,
+        &base_f1,
+        &[sample],
+        &[ref_feat],
+        1,
+        0.0,
+        &renderer,
+        &opts,
+    );
+
+    assert!(res.cross_2v_loss.is_finite(), "cross_2v_loss must be finite");
+    assert!(res.cross_3v_loss.is_finite(), "cross_3v_loss must be finite");
+    assert!(!has_ringmod_or_sync(&res.cross_2v_genomes[1]), "Layer 2 must not use ringmod/sync");
+    assert!(!has_ringmod_or_sync(&res.cross_3v_genomes[1]), "3v Layer 2 must not use ringmod/sync");
+    assert!(!has_ringmod_or_sync(&res.cross_3v_genomes[2]), "3v Layer 3 must not use ringmod/sync");
+    for d in res.cross_2v_detune_cents {
+        assert!(d.is_finite() && d.abs() <= 12.1);
+    }
+    for d in res.cross_3v_detune_cents {
+        assert!(d.is_finite() && d.abs() <= 12.1);
+    }
+    for v in res.cross_2v_layer_vol {
+        assert!((1..=15).contains(&v), "2v layer_vol out of 1..=15: {v}");
+    }
+    for v in res.cross_3v_layer_vol {
+        assert!((1..=15).contains(&v), "3v layer_vol out of 1..=15: {v}");
+    }
+    assert_eq!(res.cross_2v_detune_cents[0], 0.0, "2v Chip 0 detune must stay anchored at 0.0");
+    assert_eq!(res.cross_3v_detune_cents[0], 0.0, "3v Chip 0 detune must stay anchored at 0.0");
+    let cut_1k = hz_to_gt2_cutoff_byte(1000.0, false);
+    assert!((0x10..=0xF0).contains(&cut_1k));
+
+    // Verify 3-SID symmetric stereo panning: S=0 transient layer goes center (0%),
+    // while two identical sustained layers pan symmetrically (-70% / +70%) => L/R RMS balanced!
+    let mut sust_g = SidGenome::default();
+    sust_g.ad = 0x09;
+    sust_g.sr = 0xC8;
+    set_wt_rows(&mut sust_g, &[(0x21, 0x00)]);
+    let mut trans_g = SidGenome::default();
+    trans_g.ad = 0x02;
+    trans_g.sr = 0x02; // S=0 short transient
+    set_wt_rows(&mut trans_g, &[(0x81, 0x00)]);
+    let (st_wav, _) = render_cross_sid_mix_stereo(
+        &[
+            (&sust_g, None, 0.0, 15),
+            (&sust_g, None, 0.0, 15),
+            (&trans_g, None, 0.0, 15),
+        ],
+        &sample,
+        &renderer,
+        false,
+    );
+    let mut l_sq = 0.0f64;
+    let mut r_sq = 0.0f64;
+    for lr in st_wav.chunks_exact(2) {
+        l_sq += (lr[0] as f64) * (lr[0] as f64);
+        r_sq += (lr[1] as f64) * (lr[1] as f64);
+    }
+    let l_rms = (l_sq / (st_wav.len() / 2) as f64).sqrt();
+    let r_rms = (r_sq / (st_wav.len() / 2) as f64).sqrt();
+    let ratio = (l_rms / r_rms.max(1e-9)).max(r_rms / l_rms.max(1e-9));
+    assert!(ratio < 1.05, "Symmetric 3-SID stereo L/R RMS must match within 5%, got ratio={ratio}");
+}
+
+#[test]
+fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    let mut target_g = SidGenome::default();
+    target_g.ad = 0x09;
+    target_g.sr = 0x88;
+    set_wt_rows(&mut target_g, &[(0x41, 0x00)]);
+    let target_f = make_cross_filter(0x90, 0x60, 4);
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.25,
+        velocity_dyn: 0.8,
+    };
+    let (ref_wav, _) = renderer.synthesize_genome_ex(
+        &target_g,
+        sample.midi_pitch,
+        sample.gate_sec as f64,
+        sample.velocity_dyn as f64,
+        1,
+        Some(&target_f),
+        true,
+        false,
+    );
+    let ref_feat = compute_audio_features(
+        &ref_wav,
+        sr,
+        sample.midi_pitch,
+        Some(sample.gate_sec as f64),
+        1.0,
+    );
+
+    // 1. Filter grid >= 384 specs exercises CUDA apply_filter_grid_batch_ex in eval_filter_grid_ex
+    let mut filters = Vec::with_capacity(384);
+    for i in 0..384 {
+        let mode = [0x90u8, 0xA0, 0xC0][i % 3];
+        let cut = (0x18 + (i % 16) * 12).min(0xE8) as u8;
+        let res = ((i / 16) % 8) as u8;
+        filters.push(make_cross_filter(mode, cut, res));
+    }
+    let grid_losses = eval_filter_grid_ex(
+        &[sample],
+        &[ref_feat.clone()],
+        &[target_g],
+        &filters,
+        1,
+        0.0,
+        &renderer,
+        false,
+        0,
+    );
+    assert_eq!(grid_losses.len(), 384);
+    let cpu_check_0 = eval_single_genome_ex(
+        &target_g,
+        &[sample],
+        &[ref_feat.clone()],
+        Some(&filters[0]),
+        1,
+        0.0,
+        &renderer,
+        false,
+    );
+    assert!(
+        (grid_losses[0] - cpu_check_0).abs() < 1e-4,
+        "CUDA filter grid loss mismatch: gpu={} vs cpu={}",
+        grid_losses[0],
+        cpu_check_0
+    );
+
+    // 2. eval_population_cached with 384 unique genomes exercises CUDA render_fused_batch_ex
+    let mut pop = Vec::with_capacity(384);
+    for i in 0..384 {
+        let mut g = target_g;
+        g.pt_init = (0x0200 + (i * 4)) as u16;
+        pop.push(g);
+    }
+    let mut cache = HashMap::new();
+    let (best_g, best_l) = eval_population_cached(
+        &pop,
+        &mut cache,
+        None,
+        &[sample],
+        &[ref_feat.clone()],
+        Some(&target_f),
+        1,
+        1,
+        0.0,
+        &renderer,
+        false,
+        true,
+    );
+    assert_eq!(cache.len(), 384);
+    let cpu_best = eval_single_genome_ex(
+        &best_g,
+        &[sample],
+        &[ref_feat],
+        Some(&target_f),
+        1,
+        0.0,
+        &renderer,
+        false,
+    );
+    assert!(
+        (best_l - cpu_best).abs() < 1e-4,
+        "CUDA population eval mismatch: gpu={} vs cpu={}",
+        best_l,
+        cpu_best
+    );
+}
+
+#[test]
+fn test_preferred_filter_grid_140_cuda_batch_and_modes() {
+    let grid = build_preferred_filter_grid();
+    assert_eq!(grid.len(), 171, "Expected 171-point preferred filter grid");
+    assert!(grid.iter().any(|f| f.filt_mode == 0xB0), "Must include LP+BP (0xB0)");
+    assert!(grid.iter().any(|f| f.filt_mode == 0xE0), "Must include HP+BP (0xE0)");
+    assert!(grid.iter().any(|f| f.filt_env_step > 0), "Must include opening filter sweeps");
+    assert!(grid.iter().any(|f| f.filt_res >= 12), "Must include 4-bit high resonance >= 12");
+
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let mut bases = Vec::with_capacity(4);
+    for &w in &[0x11u8, 0x21, 0x41, 0x61] {
+        let mut g = SidGenome::default();
+        g.ad = 0x09;
+        g.sr = 0xA8;
+        set_wt_rows(&mut g, &[(w, 0x00)]);
+        bases.push(g);
+    }
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.25,
+        velocity_dyn: 0.8,
+    };
+    let target_f = make_cross_filter(0xB0, 0x3C, 12);
+    let (ref_wav, _) = renderer.synthesize_genome_ex(
+        &bases[1],
+        sample.midi_pitch,
+        sample.gate_sec as f64,
+        sample.velocity_dyn as f64,
+        1,
+        Some(&target_f),
+        true,
+        false,
+    );
+    let ref_feat = compute_audio_features(
+        &ref_wav,
+        sr,
+        sample.midi_pitch,
+        Some(sample.gate_sec as f64),
+        1.0,
+    );
+
+    assert!(bases.len() * grid.len() >= crate::cuda_backend::cuda_batch_threshold());
+    let scored = eval_multi_genome_filter_grid_ms_ex(
+        &[sample],
+        &[ref_feat.clone()],
+        &bases,
+        &grid,
+        1,
+        0.0,
+        &renderer,
+        false,
+        0,
+        false,
+    );
+    assert_eq!(scored.len(), bases.len() * grid.len());
+
+    let check_pair = scored
+        .iter()
+        .find(|&&(b, f_i, _)| b == 1 && grid[f_i].filt_mode == 0xB0 && grid[f_i].filt_cutoff == 0x3C && grid[f_i].filt_res == 12)
+        .copied()
+        .expect("Target (0xB0@0x3C res=12) must be in grid");
+    let cpu_check = eval_single_genome_ex(
+        &bases[1],
+        &[sample],
+        &[ref_feat],
+        Some(&target_f),
+        1,
+        0.0,
+        &renderer,
+        false,
+    );
+    assert!(
+        (check_pair.2 - cpu_check).abs() < 1e-4,
+        "Multi-genome CUDA filter grid parity mismatch: gpu={} vs cpu={}",
+        check_pair.2,
+        cpu_check
+    );
+}
+
+#[test]
+fn test_diff_spec_compass_and_blue_island_targeting() {
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    let mut g_dark = SidGenome::default();
+    g_dark.ad = 0x09;
+    g_dark.sr = 0xB8;
+    set_wt_rows(&mut g_dark, &[(0x41, 0x00)]);
+    let f_dark = make_cross_filter(0x90, 0x16, 2);
+
+    let mut g_bright = SidGenome::default();
+    g_bright.ad = 0x09;
+    g_bright.sr = 0xB8;
+    set_wt_rows(&mut g_bright, &[(0x21, 0x13)]);
+    let f_bright = make_cross_filter(0xA0, 0x70, 6);
+
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.35,
+        velocity_dyn: 0.8,
+    };
+    let (ref_wav, _) = render_cross_sid_mix(
+        &[(&g_dark, Some(&f_dark), 0.0, 15), (&g_bright, Some(&f_bright), 0.0, 12)],
+        &sample,
+        &renderer,
+        false,
+    );
+    let (cand_wav, _) = render_cross_sid_mix(
+        &[(&g_dark, Some(&f_dark), 0.0, 15)],
+        &sample,
+        &renderer,
+        false,
+    );
+    let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(0.35), 1.0);
+    let cand_feat = compute_audio_features(&cand_wav, sr, 60, Some(0.35), 1.0);
+
+    let compass = compute_tonal_diff_compass(&[ref_feat], &[cand_feat], false);
+    assert!(
+        compass.hf_bias_db < -3.0,
+        "Expected negative HF bias when missing +19 BP overtone, got {}",
+        compass.hf_bias_db
+    );
+    assert!(
+        compass.blue_island_hz >= 1000.0,
+        "Expected blue_island_hz >= 1000 Hz, got {}",
+        compass.blue_island_hz
+    );
+    let seeds = build_blue_island_layer_seeds(&compass, &g_dark, 1);
+    assert!(!seeds.is_empty(), "Blue-Island seeds must be non-empty");
+    for grp in &seeds {
+        assert!(!has_ringmod_or_sync(&grp.genome));
+        assert_eq!(grp.role, 4);
+    }
+
+    // Verify Cross-SID vibrato synchronization on Chips 1 & 2 (pitched inherits, 0x81 noise does not)
+    let mut g_vib = g_dark;
+    g_vib.has_vib = 1;
+    g_vib.vibdelay = 22;
+    g_vib.vib_cmp = 0x86;
+    g_vib.vib_shift = 4;
+    let lib_vib = build_cross_sid_candidate_library(&g_vib, 1);
+    let pitched_synced = lib_vib.iter().any(|grp| {
+        is_pitched_tonal_layer(&grp.genome)
+            && grp.genome.has_vib == 1
+            && grp.genome.vibdelay == 22
+            && grp.genome.vib_cmp == 0x86
+            && grp.genome.vib_shift == 4
+    });
+    let noise_unsynced = lib_vib.iter().all(|grp| {
+        is_pitched_tonal_layer(&grp.genome) || grp.genome.has_vib == 0
+    });
+    assert!(pitched_synced, "Pitched Cross-SID candidates should inherit Chip 0 vibrato");
+    assert!(noise_unsynced, "Noise Cross-SID candidates must not inherit Chip 0 vibrato");
+}

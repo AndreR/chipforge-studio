@@ -1,0 +1,3718 @@
+use super::*;
+
+#[inline]
+pub(super) fn cuda_sa_target_notes() -> usize {
+    static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *TARGET.get_or_init(|| {
+        std::env::var("CHIPFORGE_CUDA_SA_TARGET")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(1024)
+    })
+}
+
+#[inline]
+pub(super) fn cuda_sa_batch_params(
+    n_active: usize,
+    pop: usize,
+    n_samples: usize,
+    plateau_patience: usize,
+) -> (usize, usize) {
+    let base_pop = pop.max(8);
+    let per_step_base_notes = n_active
+        .max(1)
+        .saturating_mul(base_pop)
+        .saturating_mul(n_samples.max(1));
+    let target = cuda_sa_target_notes();
+    let max_mult = if pop <= 1 { 8usize } else { 6usize };
+    let mult = ((target + per_step_base_notes / 2) / per_step_base_notes.max(1)).clamp(1, max_mult);
+    let cands_per_restart = base_pop * mult;
+    let raw_adv = if pop <= 1 {
+        (cands_per_restart / 2).max(1)
+    } else {
+        mult
+    };
+    let max_adv = (plateau_patience / 4).max(1);
+    let step_advance = raw_adv.min(max_adv).max(1);
+    (cands_per_restart, step_advance)
+}
+
+#[inline]
+pub(super) fn record_top_candidate(
+    top: &mut Vec<(f32, SidGenome)>,
+    loss: f32,
+    genome: SidGenome,
+    cap: usize,
+    voices_mode: i32,
+    multispeed: i32,
+) {
+    let key = genome_cache_key(&genome, voices_mode, multispeed);
+    if let Some(pos) = top
+        .iter()
+        .position(|(_, g)| genome_cache_key(g, voices_mode, multispeed) == key)
+    {
+        if loss < top[pos].0 {
+            top[pos] = (loss, genome);
+        }
+    } else if top.len() < cap {
+        top.push((loss, genome));
+    } else if let Some((max_i, &(max_l, _))) = top
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+    {
+        if loss < max_l {
+            top[max_i] = (loss, genome);
+        }
+    }
+}
+
+#[inline]
+pub(super) fn crossover_genomes(
+    a: &SidGenome,
+    b: &SidGenome,
+    rng: &mut SmallRng,
+    multispeed: i32,
+) -> SidGenome {
+    let (wt_src, env_src) = if rng.random_bool(0.5) { (a, b) } else { (b, a) };
+    let mut child = *env_src;
+    child.wt_len = wt_src.wt_len;
+    child.wt_loop = wt_src.wt_loop;
+    child.wt_wave = wt_src.wt_wave;
+    child.wt_note = wt_src.wt_note;
+    child.gatetimer = wt_src.gatetimer;
+    child.firstwave = wt_src.firstwave;
+    child.ring_mod_ratio = wt_src.ring_mod_ratio;
+    sanitize_pulsetable(&mut child);
+    enforce_nohr_noise_invariant(&mut child, multispeed.max(0));
+    clamp_cmd_setsr_invariant(&mut child);
+    child
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_sa_restart(
+    r_seed_loss: f32,
+    r_seed: SidGenome,
+    seed_genome: &SidGenome,
+    steps_per_restart: usize,
+    plateau_patience: usize,
+    pop: usize,
+    p_wild: f64,
+    rng: &mut SmallRng,
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    mut new_entries: Option<&mut Vec<(GenomeCacheKey, f32)>>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    fast_samples: &[NoteSample],
+    fast_ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    aa_decimation: bool,
+    mut top_local: Option<&mut Vec<(f32, SidGenome)>>,
+) -> (f32, SidGenome) {
+    let mut cur_genome = r_seed;
+    let mut cur_loss = r_seed_loss;
+    let mut cur_f1_loss: Option<f32> = None;
+    let mut best_f1_window: Option<(f32, SidGenome)> = None;
+    let mut restart_best_loss = cur_loss;
+    let mut plateau_best_loss = cur_loss;
+    let mut sig_best_loss = cur_loss;
+    let mut restart_best_genome = cur_genome;
+    let mut no_improve = 0usize;
+    let mut no_sig_improve = 0usize;
+    let explore_steps = (steps_per_restart / 5).max(4);
+    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    if let Some(ref mut top) = top_local {
+        record_top_candidate(top, cur_loss, cur_genome, 6, voices_mode, multispeed);
+    }
+
+    let use_cuda_multi = voices_mode == 1
+        && !samples.is_empty()
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine()
+            .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
+    let (eff_pop, step_advance) = if use_cuda_multi {
+        let base_pop = pop.max(8);
+        let n_s = samples.len().max(1);
+        let target_single = (cuda_sa_target_notes() / 2).max(256);
+        let mult = ((target_single + (base_pop * n_s) / 2) / (base_pop * n_s)).clamp(1, 8);
+        let ep = base_pop * mult;
+        let raw_adv = if pop <= 1 { (ep / 2).max(1) } else { mult };
+        let sa = raw_adv.min((plateau_patience / 4).max(1)).max(1);
+        (ep, sa)
+    } else {
+        (pop, 1usize)
+    };
+    let base_one_hop = pop.max(8).min(eff_pop);
+    let mut fast_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+    let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
+
+    let mut step_i = 0usize;
+    while step_i < steps_per_restart {
+        let is_f2_step = ref_has_vib || (step_i % 6 == 0) || (step_i + step_advance >= steps_per_restart);
+        let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
+        if is_f2_step {
+            let f1_win_g = best_f1_window.take().map(|(_, g)| g);
+            let need_cur_f2 = cur_f1_loss.take().is_some();
+            let (cand_genome, loss) = if eff_pop <= 1 {
+                let mut eval_f2_one = |g: &SidGenome| -> f32 {
+                    let ck = genome_cache_key(g, voices_mode, multispeed);
+                    if let Some(&v) = eval_cache.get(&ck) {
+                        v
+                    } else {
+                        let v = eval_single_genome_ms_ex(
+                            g,
+                            samples,
+                            ref_feats,
+                            section_filter,
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            renderer,
+                            aa_decimation,
+                            false,
+                        );
+                        eval_cache.insert(ck.clone(), v);
+                        if let Some(ref mut log) = new_entries {
+                            log.push((ck, v));
+                        }
+                        v
+                    }
+                };
+                if need_cur_f2 {
+                    cur_loss = eval_f2_one(&cur_genome);
+                }
+                let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
+                    generate_random_genome(rng, seed_genome, multispeed, opts)
+                } else {
+                    mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+                };
+                let mut best_l = eval_f2_one(&cand);
+                let mut best_g = cand;
+                if let Some(fg) = f1_win_g {
+                    let fl = eval_f2_one(&fg);
+                    if fl < best_l {
+                        best_l = fl;
+                        best_g = fg;
+                    }
+                }
+                (best_g, best_l)
+            } else {
+                let mut pop_cands = Vec::with_capacity(eff_pop + 2);
+                for m_idx in 0..eff_pop {
+                    let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
+                        generate_random_genome(rng, seed_genome, multispeed, opts)
+                    } else if use_cuda_multi && m_idx >= base_one_hop && (m_idx & 1) == 1 {
+                        let parent = pop_cands[m_idx % base_one_hop];
+                        mutate_genome_ex(&parent, rng, (temp * 0.85).max(0.20), multispeed, opts)
+                    } else {
+                        mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+                    };
+                    pop_cands.push(cand);
+                }
+                if let Some(fg) = f1_win_g {
+                    pop_cands.push(fg);
+                }
+                if need_cur_f2 {
+                    pop_cands.push(cur_genome);
+                }
+                let res = eval_population_cached_ex(
+                    &pop_cands,
+                    eval_cache,
+                    new_entries.as_deref_mut(),
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decimation,
+                    should_use_rayon(opts.max_inner_threads),
+                    false,
+                );
+                if need_cur_f2 {
+                    cur_loss = eval_cache[&genome_cache_key(&cur_genome, voices_mode, multispeed)];
+                }
+                res
+            };
+
+            if let Some(ref mut top) = top_local {
+                record_top_candidate(top, loss, cand_genome, 6, voices_mode, multispeed);
+            }
+
+            if loss < restart_best_loss {
+                restart_best_loss = loss;
+                restart_best_genome = cand_genome;
+            }
+            if loss < plateau_best_loss - 1e-4 {
+                plateau_best_loss = loss;
+                no_improve = 0;
+            } else {
+                no_improve += step_advance;
+            }
+            if loss < sig_best_loss - 0.002 {
+                sig_best_loss = loss;
+                no_sig_improve = 0;
+            } else {
+                no_sig_improve += step_advance;
+            }
+
+            let diff = ((loss - cur_loss) as f64).max(0.0);
+            if loss <= cur_loss || rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
+                cur_genome = cand_genome;
+                cur_loss = loss;
+            }
+        } else {
+            let (cand_genome, f1_loss, cur_f1_l) = if eff_pop <= 1 {
+                let c_f1 = if let Some(v) = cur_f1_loss {
+                    v
+                } else {
+                    let cur_ck = genome_cache_key(&cur_genome, voices_mode, multispeed);
+                    if let Some(&v) = fast_cache.get(&cur_ck) {
+                        v
+                    } else {
+                        let v = eval_single_genome_ms_ex(
+                            &cur_genome,
+                            fast_samples,
+                            fast_ref_feats,
+                            section_filter,
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            renderer,
+                            aa_decimation,
+                            true,
+                        );
+                        fast_cache.insert(cur_ck, v);
+                        v
+                    }
+                };
+                cur_f1_loss = Some(c_f1);
+                let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
+                    generate_random_genome(rng, seed_genome, multispeed, opts)
+                } else {
+                    mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+                };
+                let ck = genome_cache_key(&cand, voices_mode, multispeed);
+                let l = if let Some(&v) = fast_cache.get(&ck) {
+                    v
+                } else {
+                    let v = eval_single_genome_ms_ex(
+                        &cand,
+                        fast_samples,
+                        fast_ref_feats,
+                        section_filter,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        renderer,
+                        aa_decimation,
+                        true,
+                    );
+                    fast_cache.insert(ck, v);
+                    v
+                };
+                (cand, l, c_f1)
+            } else {
+                let mut pop_cands = Vec::with_capacity(eff_pop + 1);
+                for m_idx in 0..eff_pop {
+                    let cand = if p_wild > 0.0 && rng.random::<f64>() < p_wild {
+                        generate_random_genome(rng, seed_genome, multispeed, opts)
+                    } else if use_cuda_multi && m_idx >= base_one_hop && (m_idx & 1) == 1 {
+                        let parent = pop_cands[m_idx % base_one_hop];
+                        mutate_genome_ex(&parent, rng, (temp * 0.85).max(0.20), multispeed, opts)
+                    } else {
+                        mutate_genome_ex(&cur_genome, rng, temp, multispeed, opts)
+                    };
+                    pop_cands.push(cand);
+                }
+                if cur_f1_loss.is_none() {
+                    pop_cands.push(cur_genome);
+                }
+                let _ = eval_population_cached_ex(
+                    &pop_cands,
+                    &mut fast_cache,
+                    None,
+                    fast_samples,
+                    fast_ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decimation,
+                    should_use_rayon(opts.max_inner_threads),
+                    true,
+                );
+                let c_f1 = if let Some(v) = cur_f1_loss {
+                    v
+                } else {
+                    let v = fast_cache[&genome_cache_key(&cur_genome, voices_mode, multispeed)];
+                    cur_f1_loss = Some(v);
+                    v
+                };
+                let mut best_g = pop_cands[0];
+                let mut best_l = fast_cache[&genome_cache_key(&best_g, voices_mode, multispeed)];
+                for &cg in &pop_cands[1..eff_pop] {
+                    let l = fast_cache[&genome_cache_key(&cg, voices_mode, multispeed)];
+                    if l < best_l {
+                        best_l = l;
+                        best_g = cg;
+                    }
+                }
+                (best_g, best_l, c_f1)
+            };
+
+            let f1_improved = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 1e-4);
+            let f1_sig = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 0.002);
+            if best_f1_window.as_ref().map_or(true, |&(bl, _)| f1_loss < bl) {
+                best_f1_window = Some((f1_loss, cand_genome));
+            }
+            let diff = ((f1_loss - cur_f1_l) as f64).max(0.0);
+            if f1_loss <= cur_f1_l || rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
+                cur_genome = cand_genome;
+                cur_f1_loss = Some(f1_loss);
+            }
+            if !f1_improved {
+                no_improve += step_advance;
+            } else {
+                no_improve = 0;
+            }
+            if !f1_sig {
+                no_sig_improve += step_advance;
+            } else {
+                no_sig_improve = 0;
+            }
+        }
+        if no_improve >= plateau_patience || (step_i >= explore_steps && no_sig_improve >= sig_patience) {
+            break;
+        }
+        step_i += step_advance;
+    }
+
+    if let Some((_, f1_g)) = best_f1_window.take() {
+        let ck = genome_cache_key(&f1_g, voices_mode, multispeed);
+        let v = if let Some(&cached) = eval_cache.get(&ck) {
+            cached
+        } else {
+            let v = eval_single_genome_ms_ex(
+                &f1_g,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decimation,
+                false,
+            );
+            eval_cache.insert(ck.clone(), v);
+            if let Some(ref mut log) = new_entries {
+                log.push((ck, v));
+            }
+            v
+        };
+        if v < restart_best_loss {
+            restart_best_genome = f1_g;
+        }
+        if let Some(ref mut top) = top_local {
+            record_top_candidate(top, v, f1_g, 6, voices_mode, multispeed);
+        }
+    }
+
+    let best_ck = genome_cache_key(&restart_best_genome, voices_mode, multispeed);
+    let restart_best_loss = if let Some(&v) = eval_cache.get(&best_ck) {
+        v
+    } else {
+        let v = eval_single_genome_ms_ex(
+            &restart_best_genome,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+            false,
+        );
+        eval_cache.insert(best_ck.clone(), v);
+        if let Some(ref mut log) = new_entries {
+            log.push((best_ck, v));
+        }
+        v
+    };
+    if let Some(top) = top_local {
+        for (tl, tg) in top.iter_mut() {
+            let ck = genome_cache_key(tg, voices_mode, multispeed);
+            if let Some(&v) = eval_cache.get(&ck) {
+                *tl = v;
+            }
+        }
+    }
+
+    (restart_best_loss, restart_best_genome)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_sa_restarts_lockstep_cuda(
+    starts: Vec<(f32, SidGenome, SmallRng)>,
+    seed_genome: &SidGenome,
+    steps_per_restart: usize,
+    plateau_patience: usize,
+    pop: usize,
+    p_wild: f64,
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    fast_samples: &[NoteSample],
+    fast_ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    aa_decimation: bool,
+    use_par: bool,
+    collect_top_k: bool,
+) -> Vec<(f32, SidGenome, Vec<(f32, SidGenome)>)> {
+    struct RestartState {
+        cur_genome: SidGenome,
+        cur_loss: f32,
+        cur_f1_loss: Option<f32>,
+        best_f1_cand: Option<(f32, SidGenome)>,
+        restart_best_loss: f32,
+        plateau_best_loss: f32,
+        sig_best_loss: f32,
+        restart_best_genome: SidGenome,
+        no_improve: usize,
+        no_sig_improve: usize,
+        active: bool,
+        rng: SmallRng,
+        top_local: Vec<(f32, SidGenome)>,
+    }
+
+    let mut states: Vec<RestartState> = starts
+        .into_iter()
+        .map(|(r_loss, r_seed, rng)| {
+            let mut top_local = if collect_top_k {
+                Vec::with_capacity(6)
+            } else {
+                Vec::new()
+            };
+            if collect_top_k {
+                record_top_candidate(&mut top_local, r_loss, r_seed, 6, voices_mode, multispeed);
+            }
+            RestartState {
+                cur_genome: r_seed,
+                cur_loss: r_loss,
+                cur_f1_loss: None,
+                best_f1_cand: None,
+                restart_best_loss: r_loss,
+                plateau_best_loss: r_loss,
+                sig_best_loss: r_loss,
+                restart_best_genome: r_seed,
+                no_improve: 0,
+                no_sig_improve: 0,
+                active: true,
+                rng,
+                top_local,
+            }
+        })
+        .collect();
+
+    let n_r = states.len();
+    let funnel_enabled = n_r >= 6;
+    let cut1 = (steps_per_restart / 4).max(1);
+    let cut2 = ((steps_per_restart * 3) / 5).max(cut1 + 1);
+    let keep1 = (n_r + 1) / 2;
+    let keep2 = ((n_r + 3) / 4).max(2).min(keep1);
+    let mut stage1_pruned = false;
+    let mut stage2_pruned = false;
+    let prune_funnel = |st_slice: &mut [RestartState], keep: usize| {
+        let mut order: Vec<(f32, usize)> = st_slice
+            .iter()
+            .enumerate()
+            .map(|(i, st)| (st.restart_best_loss, i))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for &(_, idx) in order.iter().skip(keep) {
+            st_slice[idx].active = false;
+        }
+    };
+
+    let explore_steps = (steps_per_restart / 5).max(4);
+    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    let mut conv_pruned = false;
+    let base_pop = pop.max(8);
+    let mut fast_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+    let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
+    let mut step_i = 0usize;
+    while step_i < steps_per_restart {
+        let hit_cut1 = funnel_enabled && !stage1_pruned && step_i >= cut1;
+        let hit_cut2 = funnel_enabled && !stage2_pruned && step_i >= cut2;
+        if hit_cut1 || hit_cut2 || (!conv_pruned && n_r > 2 && step_i >= explore_steps) {
+            let mut verify_bests: Vec<SidGenome> = Vec::with_capacity(states.len() * 2);
+            for s in states.iter().filter(|s| s.active) {
+                verify_bests.push(s.restart_best_genome);
+                if let Some((_, f1_g)) = s.best_f1_cand {
+                    verify_bests.push(f1_g);
+                }
+            }
+            if !verify_bests.is_empty() {
+                let _ = eval_population_cached_ex(
+                    &verify_bests,
+                    eval_cache,
+                    None,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decimation,
+                    use_par,
+                    false,
+                );
+                for st in states.iter_mut().filter(|s| s.active) {
+                    let mut best_l =
+                        eval_cache[&genome_cache_key(&st.restart_best_genome, voices_mode, multispeed)];
+                    let mut best_g = st.restart_best_genome;
+                    if let Some((_, f1_g)) = st.best_f1_cand.take() {
+                        let f1_l = eval_cache[&genome_cache_key(&f1_g, voices_mode, multispeed)];
+                        if f1_l < best_l {
+                            best_l = f1_l;
+                            best_g = f1_g;
+                        }
+                    }
+                    st.restart_best_loss = best_l;
+                    st.restart_best_genome = best_g;
+                }
+            }
+        }
+        if !conv_pruned && n_r > 2 && step_i >= explore_steps {
+            let mut top2: Vec<(f32, usize)> = states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.active)
+                .map(|(i, s)| (s.restart_best_loss, i))
+                .collect();
+            top2.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            if top2.len() >= 2 && ((top2[0].0 - top2[1].0).abs() < 0.005 || top2[0].0 < 0.03) {
+                conv_pruned = true;
+                for &(_, idx) in top2.iter().skip(2) {
+                    states[idx].active = false;
+                }
+            }
+        }
+        if hit_cut1 {
+            stage1_pruned = true;
+            prune_funnel(&mut states, keep1);
+        }
+        if hit_cut2 {
+            stage2_pruned = true;
+            prune_funnel(&mut states, keep2);
+        }
+
+        let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
+        let n_active = states.iter().filter(|s| s.active).count();
+        if n_active == 0 {
+            break;
+        }
+        let sub_stage = if !funnel_enabled || stage2_pruned {
+            SUBSTAGE_FUNNEL_S3
+        } else if stage1_pruned {
+            SUBSTAGE_FUNNEL_S2
+        } else {
+            SUBSTAGE_FUNNEL_S1
+        };
+        let sub_pct = ((step_i * 100) / steps_per_restart.max(1)).min(99) as u8;
+        let cur_best_l = states
+            .iter()
+            .map(|s| s.restart_best_loss)
+            .fold(f32::INFINITY, f32::min);
+        report_subprogress(
+            sub_stage,
+            sub_pct,
+            n_active.min(255) as u8,
+            n_r.min(255) as u8,
+            cur_best_l,
+        );
+        if opts.target_loss > 0.0 && cur_best_l.is_finite() && cur_best_l <= opts.target_loss {
+            break;
+        }
+        let (cands_per_r, step_advance) =
+            cuda_sa_batch_params(n_active, pop, samples.len(), plateau_patience);
+        let is_f2_step = ref_has_vib
+            || (step_i % 6 == 0)
+            || hit_cut1
+            || hit_cut2
+            || (step_i + step_advance >= steps_per_restart);
+
+        let donor_snapshot: Vec<(usize, f32, SidGenome)> = states
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.active)
+            .map(|(i, s)| (i, s.restart_best_loss, s.restart_best_genome))
+            .collect();
+
+        let mut active_indices: Vec<usize> = Vec::with_capacity(n_active);
+        let mut flat_cands: Vec<SidGenome> = Vec::with_capacity(n_active * cands_per_r);
+        let mut local_cands: Vec<SidGenome> = Vec::with_capacity(cands_per_r);
+        let mut extra_eval: Vec<SidGenome> = Vec::with_capacity(n_active * 2);
+
+        for (r_i, st) in states.iter_mut().enumerate() {
+            if !st.active {
+                continue;
+            }
+            active_indices.push(r_i);
+            let better_donors: Vec<SidGenome> = donor_snapshot
+                .iter()
+                .filter(|&&(di, dl, _)| di != r_i && dl <= st.restart_best_loss)
+                .map(|&(_, _, dg)| dg)
+                .collect();
+            local_cands.clear();
+            for m_idx in 0..cands_per_r {
+                let cand = if p_wild > 0.0 && st.rng.random::<f64>() < p_wild {
+                    generate_random_genome(&mut st.rng, seed_genome, multispeed, opts)
+                } else if n_active >= 2
+                    && !better_donors.is_empty()
+                    && st.rng.random::<f64>() < 0.20
+                {
+                    let donor = better_donors[st.rng.random_range(0..better_donors.len())];
+                    let child = crossover_genomes(&st.cur_genome, &donor, &mut st.rng, multispeed);
+                    if st.rng.random_bool(0.5) {
+                        mutate_genome_ex(&child, &mut st.rng, (temp * 0.65).max(0.20), multispeed, opts)
+                    } else {
+                        child
+                    }
+                } else if m_idx >= base_pop && (m_idx & 1) == 1 {
+                    let parent = local_cands[m_idx % base_pop];
+                    mutate_genome_ex(&parent, &mut st.rng, (temp * 0.85).max(0.20), multispeed, opts)
+                } else {
+                    mutate_genome_ex(&st.cur_genome, &mut st.rng, temp, multispeed, opts)
+                };
+                local_cands.push(cand);
+            }
+            flat_cands.extend_from_slice(&local_cands);
+            if is_f2_step {
+                if let Some((_, f1_g)) = st.best_f1_cand {
+                    extra_eval.push(f1_g);
+                }
+                if st.cur_f1_loss.is_some() {
+                    extra_eval.push(st.cur_genome);
+                }
+            } else if st.cur_f1_loss.is_none() {
+                extra_eval.push(st.cur_genome);
+            }
+        }
+
+        // Evaluate all active restarts' expanded proposals together in ONE micro-batched GPU launch!
+        // Inner exploration steps use fast Tier-F1 (and 1-pitch when divergence < 0.08);
+        // every K=6 steps, funnel cuts, and final step verify full Tier-F2 across all pitches
+        // without contaminating F2 best/plateau/local archives with F1 scores.
+        let mut all_batch_cands = Vec::with_capacity(flat_cands.len() + extra_eval.len());
+        all_batch_cands.extend_from_slice(&flat_cands);
+        all_batch_cands.extend_from_slice(&extra_eval);
+
+        let step_cache: &HashMap<GenomeCacheKey, f32> = if is_f2_step {
+            let _ = eval_population_cached_ex(
+                &all_batch_cands,
+                eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decimation,
+                use_par,
+                false,
+            );
+            &*eval_cache
+        } else {
+            let _ = eval_population_cached_ex(
+                &all_batch_cands,
+                &mut fast_cache,
+                None,
+                fast_samples,
+                fast_ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decimation,
+                use_par,
+                true,
+            );
+            &fast_cache
+        };
+
+        for (chunk_idx, &r_i) in active_indices.iter().enumerate() {
+            let base = chunk_idx * cands_per_r;
+            let slice = &flat_cands[base..base + cands_per_r];
+            let mut cand_genome = slice[0];
+            let mut loss = step_cache[&genome_cache_key(&cand_genome, voices_mode, multispeed)];
+            for &cg in &slice[1..] {
+                let l = step_cache[&genome_cache_key(&cg, voices_mode, multispeed)];
+                if l < loss {
+                    loss = l;
+                    cand_genome = cg;
+                }
+            }
+
+            let st = &mut states[r_i];
+            if is_f2_step {
+                if st.cur_f1_loss.take().is_some() {
+                    st.cur_loss = step_cache[&genome_cache_key(&st.cur_genome, voices_mode, multispeed)];
+                }
+                if let Some((_, f1_g)) = st.best_f1_cand.take() {
+                    let f1_f2_l = step_cache[&genome_cache_key(&f1_g, voices_mode, multispeed)];
+                    if f1_f2_l < loss {
+                        loss = f1_f2_l;
+                        cand_genome = f1_g;
+                    }
+                }
+                if collect_top_k {
+                    record_top_candidate(
+                        &mut st.top_local,
+                        loss,
+                        cand_genome,
+                        6,
+                        voices_mode,
+                        multispeed,
+                    );
+                }
+                if loss < st.restart_best_loss {
+                    st.restart_best_loss = loss;
+                    st.restart_best_genome = cand_genome;
+                }
+                if loss < st.plateau_best_loss - 1e-4 {
+                    st.plateau_best_loss = loss;
+                    st.no_improve = 0;
+                } else {
+                    st.no_improve += step_advance;
+                }
+                if loss < st.sig_best_loss - 0.002 {
+                    st.sig_best_loss = loss;
+                    st.no_sig_improve = 0;
+                } else {
+                    st.no_sig_improve += step_advance;
+                }
+
+                let diff = ((loss - st.cur_loss) as f64).max(0.0);
+                if loss <= st.cur_loss || st.rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
+                    st.cur_genome = cand_genome;
+                    st.cur_loss = loss;
+                }
+            } else {
+                let cur_f1_l = st
+                    .cur_f1_loss
+                    .unwrap_or_else(|| step_cache[&genome_cache_key(&st.cur_genome, voices_mode, multispeed)]);
+                let f1_improved = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 1e-4);
+                let f1_sig = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 0.002);
+                if st.best_f1_cand.as_ref().map_or(true, |&(bl, _)| loss < bl) {
+                    st.best_f1_cand = Some((loss, cand_genome));
+                }
+                let diff = ((loss - cur_f1_l) as f64).max(0.0);
+                if loss <= cur_f1_l || st.rng.random::<f64>() < (-diff / (0.012 * temp)).exp() {
+                    st.cur_genome = cand_genome;
+                    st.cur_f1_loss = Some(loss);
+                }
+                if !f1_improved {
+                    st.no_improve += step_advance;
+                } else {
+                    st.no_improve = 0;
+                }
+                if !f1_sig {
+                    st.no_sig_improve += step_advance;
+                } else {
+                    st.no_sig_improve = 0;
+                }
+            }
+            if st.no_improve >= plateau_patience
+                || (step_i >= explore_steps && st.no_sig_improve >= sig_patience)
+            {
+                st.active = false;
+            }
+        }
+
+        step_i += step_advance;
+    }
+
+    let mut verify_final: Vec<SidGenome> = states
+        .iter()
+        .map(|st| st.restart_best_genome)
+        .collect();
+    for st in &states {
+        if let Some((_, f1_g)) = st.best_f1_cand {
+            verify_final.push(f1_g);
+        }
+    }
+    if collect_top_k {
+        for st in &states {
+            for &(_, tg) in &st.top_local {
+                verify_final.push(tg);
+            }
+        }
+    }
+    if !verify_final.is_empty() {
+        let _ = eval_population_cached_ex(
+            &verify_final,
+            eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+            use_par,
+            false,
+        );
+    }
+
+    states
+        .into_iter()
+        .map(|mut st| {
+            let mut best_l = eval_cache
+                .get(&genome_cache_key(&st.restart_best_genome, voices_mode, multispeed))
+                .copied()
+                .unwrap_or(st.restart_best_loss);
+            if let Some((_, f1_g)) = st.best_f1_cand.take() {
+                if let Some(&v) = eval_cache.get(&genome_cache_key(&f1_g, voices_mode, multispeed)) {
+                    if v < best_l {
+                        best_l = v;
+                        st.restart_best_genome = f1_g;
+                    }
+                    if collect_top_k {
+                        record_top_candidate(&mut st.top_local, v, f1_g, 6, voices_mode, multispeed);
+                    }
+                }
+            }
+            if collect_top_k {
+                for (tl, tg) in st.top_local.iter_mut() {
+                    if let Some(&v) = eval_cache.get(&genome_cache_key(tg, voices_mode, multispeed)) {
+                        *tl = v;
+                    }
+                }
+            }
+            (best_l, st.restart_best_genome, st.top_local)
+        })
+        .collect()
+}
+
+pub fn optimize_instrument_sa(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genome: &SidGenome,
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+) -> (f32, f32, SidGenome) {
+    optimize_instrument_sa_ex(
+        samples,
+        ref_feats,
+        seed_genome,
+        section_filter,
+        iterations,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        &SearchOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_instrument_sa_ex(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genome: &SidGenome,
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, f32, SidGenome) {
+    let (init_l, best_l, best_g, _) = optimize_instrument_sa_top_k(
+        samples,
+        ref_feats,
+        seed_genome,
+        section_filter,
+        iterations,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+        1,
+    );
+    (init_l, best_l, best_g)
+}
+
+pub(super) fn cmp_genome_tiebreak(a: &SidGenome, b: &SidGenome) -> std::cmp::Ordering {
+    a.ad.cmp(&b.ad)
+        .then_with(|| a.sr.cmp(&b.sr))
+        .then_with(|| a.gatetimer.cmp(&b.gatetimer))
+        .then_with(|| a.firstwave.cmp(&b.firstwave))
+        .then_with(|| a.role_ch.cmp(&b.role_ch))
+        .then_with(|| a.has_vib.cmp(&b.has_vib))
+        .then_with(|| a.vibdelay.cmp(&b.vibdelay))
+        .then_with(|| a.vib_cmp.cmp(&b.vib_cmp))
+        .then_with(|| a.vib_shift.cmp(&b.vib_shift))
+        .then_with(|| a.wt_len.cmp(&b.wt_len))
+        .then_with(|| a.wt_loop.cmp(&b.wt_loop))
+        .then_with(|| a.wt_wave.cmp(&b.wt_wave))
+        .then_with(|| a.wt_note.cmp(&b.wt_note))
+        .then_with(|| a.pt_init.cmp(&b.pt_init))
+        .then_with(|| a.pt_att_ticks.cmp(&b.pt_att_ticks))
+        .then_with(|| a.pt_att_delta.cmp(&b.pt_att_delta))
+        .then_with(|| a.pt_lfo_ticks.cmp(&b.pt_lfo_ticks))
+        .then_with(|| a.pt_lfo_speed.cmp(&b.pt_lfo_speed))
+        .then_with(|| a.ring_mod_ratio.total_cmp(&b.ring_mod_ratio))
+        .then_with(|| a.max_gate_sec.total_cmp(&b.max_gate_sec))
+        .then_with(|| a.dur_rows.cmp(&b.dur_rows))
+}
+
+pub(crate) struct SaSearchOutput {
+    pub init_loss: f32,
+    pub best_loss: f32,
+    pub best_genome: SidGenome,
+    pub top_k: Vec<SidGenome>,
+    pub compact2: Option<(f32, SidGenome)>,
+    pub compact4: Option<(f32, SidGenome)>,
+}
+
+#[inline]
+pub(super) fn truncate_wt_compact(g: &SidGenome, max_rows: usize, multispeed: i32) -> SidGenome {
+    let cur_len = (g.wt_len as usize).clamp(1, 16);
+    if cur_len <= max_rows || max_rows == 0 {
+        return *g;
+    }
+    let mut out = *g;
+    let mut rows: Vec<(u8, u8)> = Vec::with_capacity(max_rows);
+    if max_rows == 1 {
+        rows.push((g.wt_wave[cur_len - 1], g.wt_note[cur_len - 1]));
+    } else if max_rows == 2 {
+        rows.push((g.wt_wave[0], g.wt_note[0]));
+        rows.push((g.wt_wave[cur_len - 1], g.wt_note[cur_len - 1]));
+    } else {
+        for i in 0..(max_rows - 1) {
+            rows.push((g.wt_wave[i], g.wt_note[i]));
+        }
+        rows.push((g.wt_wave[cur_len - 1], g.wt_note[cur_len - 1]));
+    }
+    let loop_idx = if g.wt_loop >= 0 && (g.wt_loop as usize) < max_rows {
+        g.wt_loop
+    } else {
+        -1
+    };
+    set_wt_rows_with_loop(&mut out, &rows, loop_idx);
+    sanitize_pulsetable(&mut out);
+    enforce_nohr_noise_invariant(&mut out, multispeed.max(0));
+    clamp_cmd_setsr_invariant(&mut out);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_instrument_sa_top_k(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genome: &SidGenome,
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    top_k: usize,
+) -> (f32, f32, SidGenome, Vec<SidGenome>) {
+    let out = optimize_instrument_sa_multi_seed_ex(
+        samples,
+        ref_feats,
+        std::slice::from_ref(seed_genome),
+        section_filter,
+        iterations,
+        task_seed,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+        top_k,
+        false,
+    );
+    (out.init_loss, out.best_loss, out.best_genome, out.top_k)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_instrument_sa_multi_seed_ex(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    seed_genomes: &[SidGenome],
+    section_filter: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    top_k: usize,
+    compute_compact: bool,
+) -> SaSearchOutput {
+    let fallback_seed = [SidGenome::default()];
+    let seeds_slice = if seed_genomes.is_empty() {
+        &fallback_seed[..]
+    } else {
+        seed_genomes
+    };
+    let aa_decimation = opts.enable_aa_decimation != 0;
+    // Speedup 2: Main coarse sweep and SA restarts run without expensive AA decimation;
+    // only CoordPolish / 48kPolish evaluate with AA decimation when enabled.
+    let search_aa_decimation = false;
+    let use_fine_rescore = !samples.is_empty() && (iterations >= 200 || ref_feats.iter().any(|rf| rf.fine_am_ring > 0.06));
+    let collect_top_k = top_k > 1 || use_fine_rescore || compute_compact;
+    let use_par = should_use_rayon(opts.max_inner_threads);
+    let mut rng = SmallRng::seed_from_u64(task_seed);
+    let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+
+    let (best_input_seed, init_loss) = eval_population_cached(
+        seeds_slice,
+        &mut eval_cache,
+        None,
+        samples,
+        ref_feats,
+        section_filter,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        search_aa_decimation,
+        use_par,
+    );
+    let seed_genome = &best_input_seed;
+
+    let mut global_best_genome = *seed_genome;
+    let mut global_best_loss = init_loss;
+    report_subprogress(
+        SUBSTAGE_COARSE_SWEEP,
+        0,
+        (opts.restarts).max(1),
+        (opts.restarts).max(1),
+        global_best_loss,
+    );
+
+    let mut sweep_candidates = generate_coarse_sweep_candidates_ex(seed_genome, multispeed, opts);
+    if seeds_slice.len() > 1 {
+        let mut seen_init: HashSet<GenomeCacheKey> = sweep_candidates
+            .iter()
+            .map(|c| genome_cache_key(c, voices_mode, multispeed))
+            .collect();
+        for &extra_g in seeds_slice {
+            let ek = genome_cache_key(&extra_g, voices_mode, multispeed);
+            if seen_init.insert(ek) {
+                sweep_candidates.push(extra_g);
+            }
+        }
+    }
+    let base_sweep_len = sweep_candidates.len();
+    if opts.wildcard_pct > 0 {
+        let n_wild = ((opts.wildcard_pct as usize) * base_sweep_len + 99) / 100;
+        let mut seen: HashSet<GenomeCacheKey> = sweep_candidates
+            .iter()
+            .map(|c| genome_cache_key(c, voices_mode, multispeed))
+            .collect();
+        let mut wild_rng = SmallRng::seed_from_u64(task_seed ^ 0x9E37_79B9_7F4A_7C15);
+        let max_attempts = n_wild.saturating_mul(4).max(n_wild);
+        let mut added = 0usize;
+        for _ in 0..max_attempts {
+            if added >= n_wild {
+                break;
+            }
+            let wg = generate_random_genome(&mut wild_rng, seed_genome, multispeed, opts);
+            let wk = genome_cache_key(&wg, voices_mode, multispeed);
+            if seen.insert(wk) {
+                sweep_candidates.push(wg);
+                added += 1;
+            }
+        }
+    }
+    if opts.enable_analytical_seeds != 0 {
+        let analytical = generate_analytical_seeds_ex(
+            seed_genome,
+            samples,
+            ref_feats,
+            renderer.sr,
+            renderer.is_6581,
+            multispeed,
+        );
+        let mut seen: HashSet<GenomeCacheKey> = sweep_candidates
+            .iter()
+            .map(|c| genome_cache_key(c, voices_mode, multispeed))
+            .collect();
+        for ag in analytical {
+            let ak = genome_cache_key(&ag, voices_mode, multispeed);
+            if seen.insert(ak) {
+                sweep_candidates.push(ag);
+            }
+        }
+    }
+
+    let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
+    let use_1pitch_screen = samples.len() >= 3 && compute_pitch_divergence(ref_feats) < 0.045;
+    let mid_idx = samples.len() / 2;
+    if !ref_feats.is_empty() {
+        let nn_seeds = crate::nn_seed::predict_seeds_for_features(
+            &ref_feats[mid_idx],
+            section_filter.is_some(),
+        );
+        if !nn_seeds.is_empty() {
+            let mut seen: HashSet<GenomeCacheKey> = sweep_candidates
+                .iter()
+                .map(|c| genome_cache_key(c, voices_mode, multispeed))
+                .collect();
+            for ng in nn_seeds {
+                let nk = genome_cache_key(&ng, voices_mode, multispeed);
+                if seen.insert(nk) {
+                    sweep_candidates.push(ng);
+                }
+            }
+        }
+    }
+    let (screen_samples, screen_ref_feats): (&[NoteSample], &[AudioFeatures]) = if use_1pitch_screen {
+        (&samples[mid_idx..mid_idx + 1], &ref_feats[mid_idx..mid_idx + 1])
+    } else {
+        (samples, ref_feats)
+    };
+
+    let req_restarts = (opts.restarts as usize).max(1);
+    let mut fast_sweep_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+    if sweep_candidates.len() > 1 {
+        let _ = eval_population_cached_ex(
+            &sweep_candidates[1..],
+            &mut fast_sweep_cache,
+            None,
+            screen_samples,
+            screen_ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            search_aa_decimation,
+            use_par,
+            !ref_has_vib,
+        );
+    }
+
+    let mut fast_ranked: Vec<(f32, usize, SidGenome)> =
+        Vec::with_capacity(sweep_candidates.len().saturating_sub(1));
+    for (idx, &sw_cand) in sweep_candidates[1..].iter().enumerate() {
+        let sw_loss = fast_sweep_cache[&genome_cache_key(&sw_cand, voices_mode, multispeed)];
+        fast_ranked.push((sw_loss, idx + 1, sw_cand));
+    }
+    fast_ranked.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let verify_n = req_restarts.max(top_k).max(16).min(fast_ranked.len());
+    if verify_n > 0 {
+        let verify_cands: Vec<SidGenome> = fast_ranked.iter().take(verify_n).map(|x| x.2).collect();
+        let _ = eval_population_cached_ex(
+            &verify_cands,
+            &mut eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            search_aa_decimation,
+            use_par,
+            false,
+        );
+    }
+
+    let mut scored_seeds: Vec<(f32, usize, SidGenome)> = Vec::with_capacity(sweep_candidates.len());
+    scored_seeds.push((init_loss, 0, *seed_genome));
+    for (idx, &sw_cand) in sweep_candidates[1..].iter().enumerate() {
+        let ck = genome_cache_key(&sw_cand, voices_mode, multispeed);
+        let sw_loss = eval_cache.get(&ck).copied().unwrap_or_else(|| fast_sweep_cache[&ck]);
+        scored_seeds.push((sw_loss, idx + 1, sw_cand));
+        if eval_cache.contains_key(&ck) && sw_loss < global_best_loss {
+            global_best_loss = sw_loss;
+            global_best_genome = sw_cand;
+        }
+    }
+
+    scored_seeds.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let n_restarts = scored_seeds.len().min(req_restarts);
+    let pop = (opts.population as usize).max(1);
+    let lockstep_cuda = voices_mode == 1
+        && !samples.is_empty()
+        && n_restarts > 1
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine().is_some_and(|cuda| {
+            cuda.has_gpu_feature_extraction()
+                && cuda_should_batch_note_jobs(
+                    cuda,
+                    n_restarts.saturating_mul(pop.max(8)).saturating_mul(samples.len()),
+                )
+        });
+
+    let rem_budget = if opts.sweep_counts_in_budget == 0 {
+        iterations.max(24)
+    } else {
+        iterations.saturating_sub(sweep_candidates.len()).max(24)
+    };
+    let polish_pct = (opts.polish_pct as usize).min(100);
+    let polish_budget = (rem_budget * polish_pct / 100).max(12);
+    let anneal_budget = rem_budget.saturating_sub(polish_budget).max(12);
+    // For >= 8 restarts under the CUDA 3-stage Successive-Halving funnel, divide budget by
+    // effective weighted active restarts (~50% of n_restarts) so finalists keep deep cooling.
+    let budget_restarts = if opts.parallel_restarts != 0 && lockstep_cuda && n_restarts >= 8 {
+        ((n_restarts + 1) / 2).max(4)
+    } else {
+        n_restarts.max(1)
+    };
+    let steps_per_restart = (anneal_budget / budget_restarts).max(10);
+    let plateau_patience = (steps_per_restart / 2).max(10);
+
+    let p_wild = if opts.wildcard_pct > 0 {
+        (opts.wildcard_pct as f64 / 100.0) * 0.25
+    } else {
+        0.0
+    };
+
+    let mut cand_pool: Vec<(f32, SidGenome)> = Vec::new();
+    if collect_top_k {
+        for &(sl, _, sg) in scored_seeds.iter().take(top_k) {
+            cand_pool.push((sl, sg));
+        }
+    }
+
+    if opts.parallel_restarts != 0 && lockstep_cuda {
+        let starts: Vec<(f32, SidGenome, SmallRng)> = (0..n_restarts)
+            .map(|r_i| {
+                let (r_loss, _, r_seed) = scored_seeds[r_i];
+                let r_rng = SmallRng::seed_from_u64(
+                    task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
+                );
+                (r_loss, r_seed, r_rng)
+            })
+            .collect();
+        let lockstep_results = run_sa_restarts_lockstep_cuda(
+            starts,
+            seed_genome,
+            steps_per_restart,
+            plateau_patience,
+            pop,
+            p_wild,
+            &mut eval_cache,
+            samples,
+            ref_feats,
+            screen_samples,
+            screen_ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+            search_aa_decimation,
+            use_par,
+            collect_top_k,
+        );
+        for (best_l, best_g, top_local) in lockstep_results {
+            if collect_top_k {
+                cand_pool.push((best_l, best_g));
+                cand_pool.extend(top_local);
+            }
+            if best_l < global_best_loss {
+                global_best_loss = best_l;
+                global_best_genome = best_g;
+            }
+        }
+    } else if opts.parallel_restarts != 0 {
+        let base_cache = &eval_cache;
+        let sa_done = std::sync::atomic::AtomicUsize::new(0);
+        let sa_best_bits = std::sync::atomic::AtomicU32::new(global_best_loss.to_bits());
+        report_subprogress(
+            SUBSTAGE_FUNNEL_S1,
+            0,
+            n_restarts.min(255) as u8,
+            n_restarts.min(255) as u8,
+            global_best_loss,
+        );
+        let run_restart = |r_i: usize| {
+            let (r_loss, _, r_seed) = scored_seeds[r_i];
+            let mut local_cache = base_cache.clone();
+            let mut new_entries = Vec::new();
+            let mut r_rng = SmallRng::seed_from_u64(
+                task_seed.wrapping_add(7919u64.wrapping_mul(r_i as u64)),
+            );
+            let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
+            let (best_l, best_g) = run_sa_restart(
+                r_loss,
+                r_seed,
+                seed_genome,
+                steps_per_restart,
+                plateau_patience,
+                pop,
+                p_wild,
+                &mut r_rng,
+                &mut local_cache,
+                Some(&mut new_entries),
+                samples,
+                ref_feats,
+                screen_samples,
+                screen_ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                search_aa_decimation,
+                top_local.as_mut(),
+            );
+            let done = sa_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let mut cur_bits = sa_best_bits.load(std::sync::atomic::Ordering::Relaxed);
+            while best_l < f32::from_bits(cur_bits) {
+                match sa_best_bits.compare_exchange_weak(
+                    cur_bits,
+                    best_l.to_bits(),
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => cur_bits = actual,
+                }
+            }
+            let best_so_far = f32::from_bits(sa_best_bits.load(std::sync::atomic::Ordering::Relaxed));
+            let pct = ((done * 100) / n_restarts.max(1)).min(99) as u8;
+            report_subprogress(
+                SUBSTAGE_FUNNEL_S1,
+                pct,
+                n_restarts.min(255) as u8,
+                n_restarts.min(255) as u8,
+                best_so_far,
+            );
+            (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
+        };
+        let first_batch_end = n_restarts.min(2);
+        let first_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+            if use_par {
+                (0..first_batch_end).into_par_iter().map(run_restart).collect()
+            } else {
+                (0..first_batch_end).map(run_restart).collect()
+            };
+
+        let mut first_losses: Vec<f32> = Vec::with_capacity(2);
+        let mut pending_entries: Vec<(GenomeCacheKey, f32)> = Vec::new();
+        for (best_l, _r_i, best_g, new_entries, top_local) in first_results {
+            first_losses.push(best_l);
+            pending_entries.extend(new_entries);
+            if collect_top_k {
+                cand_pool.push((best_l, best_g));
+                cand_pool.extend(top_local);
+            }
+            if best_l < global_best_loss {
+                global_best_loss = best_l;
+                global_best_genome = best_g;
+            }
+        }
+
+        let skip_remaining = first_losses.len() >= 2
+            && ((first_losses[0] - first_losses[1]).abs() < 0.005
+                || global_best_loss < 0.03
+                || (opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss));
+
+        if !skip_remaining && n_restarts > first_batch_end {
+            let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+                if use_par {
+                    (first_batch_end..n_restarts).into_par_iter().map(run_restart).collect()
+                } else {
+                    (first_batch_end..n_restarts).map(run_restart).collect()
+                };
+
+            // Merge deterministically by (loss, restart index)
+            for (best_l, _r_i, best_g, new_entries, top_local) in restart_results {
+                pending_entries.extend(new_entries);
+                if collect_top_k {
+                    cand_pool.push((best_l, best_g));
+                    cand_pool.extend(top_local);
+                }
+                if best_l < global_best_loss {
+                    global_best_loss = best_l;
+                    global_best_genome = best_g;
+                }
+            }
+        }
+        for (ck, v) in pending_entries {
+            eval_cache.insert(ck, v);
+        }
+    } else {
+        report_subprogress(
+            SUBSTAGE_FUNNEL_S1,
+            0,
+            n_restarts.min(255) as u8,
+            n_restarts.min(255) as u8,
+            global_best_loss,
+        );
+        let mut restart_losses: Vec<f32> = Vec::with_capacity(n_restarts);
+        for r_i in 0..n_restarts {
+            let (r_loss, _, r_seed) = scored_seeds[r_i];
+            let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
+            let (best_l, best_g) = run_sa_restart(
+                r_loss,
+                r_seed,
+                seed_genome,
+                steps_per_restart,
+                plateau_patience,
+                pop,
+                p_wild,
+                &mut rng,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                screen_samples,
+                screen_ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                search_aa_decimation,
+                top_local.as_mut(),
+            );
+            restart_losses.push(best_l);
+            if collect_top_k {
+                cand_pool.push((best_l, best_g));
+                if let Some(tl) = top_local {
+                    cand_pool.extend(tl);
+                }
+            }
+            if best_l < global_best_loss {
+                global_best_loss = best_l;
+                global_best_genome = best_g;
+            }
+            let pct = (((r_i + 1) * 100) / n_restarts.max(1)).min(99) as u8;
+            report_subprogress(
+                SUBSTAGE_FUNNEL_S1,
+                pct,
+                n_restarts.min(255) as u8,
+                n_restarts.min(255) as u8,
+                global_best_loss,
+            );
+            if opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss {
+                break;
+            }
+            if restart_losses.len() >= 2
+                && ((restart_losses[0] - restart_losses[1]).abs() < 0.005 || global_best_loss < 0.03)
+            {
+                break;
+            }
+        }
+    }
+
+    let mut polish_rng = if opts.parallel_restarts != 0 {
+        SmallRng::seed_from_u64(task_seed ^ 0xD1B5_4A32_D192_ED03)
+    } else {
+        rng
+    };
+
+    let use_cuda_polish = voices_mode == 1
+        && !samples.is_empty()
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine()
+            .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
+    let (eff_polish_pop, polish_step_adv) = if use_cuda_polish {
+        let ep = (384 / samples.len().max(1)).clamp(pop.max(16), 96);
+        let adv = (ep / pop.max(1)).clamp(1, 7);
+        (ep, adv)
+    } else {
+        (pop, 1usize)
+    };
+
+    let mut no_improve_polish = 0usize;
+    let mut polish_step = 0usize;
+    while polish_step < polish_budget {
+        let pol_pct = ((polish_step * 100) / polish_budget.max(1)).min(99) as u8;
+        report_subprogress(SUBSTAGE_LOCAL_POLISH, pol_pct, 1, 1, global_best_loss);
+        let (cand_genome, loss) = if eff_polish_pop <= 1 {
+            let cand = mutate_genome_ex(&global_best_genome, &mut polish_rng, 0.20, multispeed, opts);
+            let ck = genome_cache_key(&cand, voices_mode, multispeed);
+            let l = if let Some(&v) = eval_cache.get(&ck) {
+                v
+            } else {
+                let v = eval_single_genome_ms_ex(
+                    &cand,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    search_aa_decimation,
+                    false,
+                );
+                eval_cache.insert(ck, v);
+                v
+            };
+            (cand, l)
+        } else {
+            let mut pop_cands = Vec::with_capacity(eff_polish_pop);
+            for _ in 0..eff_polish_pop {
+                pop_cands.push(mutate_genome_ex(
+                    &global_best_genome,
+                    &mut polish_rng,
+                    0.20,
+                    multispeed,
+                    opts,
+                ));
+            }
+            eval_population_cached(
+                &pop_cands,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                search_aa_decimation,
+                use_par,
+            )
+        };
+        if collect_top_k {
+            cand_pool.push((loss, cand_genome));
+        }
+        if loss < global_best_loss {
+            global_best_loss = loss;
+            global_best_genome = cand_genome;
+            no_improve_polish = 0;
+        } else {
+            no_improve_polish += polish_step_adv;
+        }
+        if no_improve_polish >= 14 {
+            break;
+        }
+        polish_step += polish_step_adv;
+    }
+
+    let coord_aa_decimation = if opts.enable_48k_polish != 0 {
+        false
+    } else {
+        aa_decimation
+    };
+    if opts.enable_coord_polish != 0 {
+        if coord_aa_decimation {
+            eval_cache.clear();
+            global_best_loss = eval_single_genome_ms_ex(
+                &global_best_genome,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                true,
+                false,
+            );
+            eval_cache.insert(
+                genome_cache_key(&global_best_genome, voices_mode, multispeed),
+                global_best_loss,
+            );
+        }
+        let (coord_l, coord_g) = coordinate_descent_polish(
+            global_best_genome,
+            global_best_loss,
+            &mut eval_cache,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+            coord_aa_decimation,
+        );
+        if coord_l < global_best_loss {
+            global_best_loss = coord_l;
+            global_best_genome = coord_g;
+        }
+    }
+
+    // Adaptive extra-restarts for hard tonal instruments (best_loss > 0.40, restarts >= 2):
+    // launch 3 deterministic rescue restarts with wider ADSR/wave/PW/vibrato exploration.
+    if global_best_loss > 0.40 && opts.restarts >= 2 {
+        if coord_aa_decimation != search_aa_decimation {
+            eval_cache.clear();
+        }
+        let rescue_count = 3usize;
+        let rescue_steps = steps_per_restart.max(80);
+        let rescue_patience = (rescue_steps / 2).max(16);
+        let rescue_p_wild = (p_wild * 2.5).max(0.20).min(0.60);
+        let lockstep_rescue_cuda = voices_mode == 1
+            && !samples.is_empty()
+            && crate::cuda_backend::cuda_microbatch_enabled()
+            && crate::cuda_backend::global_cuda_engine().is_some_and(|cuda| {
+                cuda.has_gpu_feature_extraction()
+                    && cuda_should_batch_note_jobs(
+                        cuda,
+                        rescue_count.saturating_mul(pop.max(8)).saturating_mul(samples.len()),
+                    )
+            });
+
+        let mut rescue_improved = false;
+        if lockstep_rescue_cuda {
+            let mut rescue_rngs = Vec::with_capacity(rescue_count);
+            let mut rescue_inits = Vec::with_capacity(rescue_count);
+            for r_k in 0..rescue_count {
+                let r_seed_u64 = task_seed
+                    ^ 0xA5A5_5A5A_1364_0001u64
+                        .wrapping_add((r_k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                let mut r_rng = SmallRng::seed_from_u64(r_seed_u64);
+                let rescue_init = match r_k {
+                    0 => mutate_genome_ex(&global_best_genome, &mut r_rng, 0.65, multispeed, opts),
+                    1 => {
+                        let idx = (n_restarts + 1).min(scored_seeds.len().saturating_sub(1));
+                        mutate_genome_ex(&scored_seeds[idx].2, &mut r_rng, 0.55, multispeed, opts)
+                    }
+                    _ => generate_random_genome(&mut r_rng, seed_genome, multispeed, opts),
+                };
+                rescue_rngs.push(r_rng);
+                rescue_inits.push(rescue_init);
+            }
+            let _ = eval_population_cached(
+                &rescue_inits,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                search_aa_decimation,
+                use_par,
+            );
+            let starts: Vec<(f32, SidGenome, SmallRng)> = rescue_inits
+                .into_iter()
+                .zip(rescue_rngs.into_iter())
+                .map(|(init_g, r_rng)| {
+                    let init_l = eval_cache[&genome_cache_key(&init_g, voices_mode, multispeed)];
+                    (init_l, init_g, r_rng)
+                })
+                .collect();
+            let rescue_results = run_sa_restarts_lockstep_cuda(
+                starts,
+                seed_genome,
+                rescue_steps,
+                rescue_patience,
+                pop,
+                rescue_p_wild,
+                &mut eval_cache,
+                samples,
+                ref_feats,
+                screen_samples,
+                screen_ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                search_aa_decimation,
+                use_par,
+                collect_top_k,
+            );
+            for (rl, rg, top_local) in rescue_results {
+                if collect_top_k {
+                    cand_pool.push((rl, rg));
+                    cand_pool.extend(top_local);
+                }
+                if rl < global_best_loss {
+                    global_best_loss = rl;
+                    global_best_genome = rg;
+                    rescue_improved = true;
+                }
+            }
+        } else {
+        let base_cache = &eval_cache;
+        let run_rescue = |r_k: usize| {
+            let r_seed_u64 = task_seed
+                ^ 0xA5A5_5A5A_1364_0001u64.wrapping_add((r_k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut r_rng = SmallRng::seed_from_u64(r_seed_u64);
+            let rescue_init = match r_k {
+                0 => mutate_genome_ex(&global_best_genome, &mut r_rng, 0.65, multispeed, opts),
+                1 => {
+                    let idx = (n_restarts + 1).min(scored_seeds.len().saturating_sub(1));
+                    mutate_genome_ex(&scored_seeds[idx].2, &mut r_rng, 0.55, multispeed, opts)
+                }
+                _ => generate_random_genome(&mut r_rng, seed_genome, multispeed, opts),
+            };
+            let mut local_cache = base_cache.clone();
+            let r_init_loss = eval_single_genome_ms_ex(
+                &rescue_init,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                search_aa_decimation,
+                false,
+            );
+            local_cache.insert(
+                genome_cache_key(&rescue_init, voices_mode, multispeed),
+                r_init_loss,
+            );
+            let mut new_entries = Vec::new();
+            let mut top_local = if collect_top_k {
+                Some(Vec::with_capacity(6))
+            } else {
+                None
+            };
+            let (rl, rg) = run_sa_restart(
+                r_init_loss,
+                rescue_init,
+                seed_genome,
+                rescue_steps,
+                rescue_patience,
+                pop,
+                rescue_p_wild,
+                &mut r_rng,
+                &mut local_cache,
+                Some(&mut new_entries),
+                samples,
+                ref_feats,
+                screen_samples,
+                screen_ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                search_aa_decimation,
+                top_local.as_mut(),
+            );
+            (rl, r_k, rg, new_entries, top_local.unwrap_or_default())
+        };
+        let rescue_results: Vec<_> = if use_par {
+            (0..rescue_count).into_par_iter().map(run_rescue).collect()
+        } else {
+            (0..rescue_count).map(run_rescue).collect()
+        };
+        for (rl, _rk, rg, new_entries, top_local) in rescue_results {
+            for (ck, v) in new_entries {
+                eval_cache.insert(ck, v);
+            }
+            if collect_top_k {
+                cand_pool.push((rl, rg));
+                cand_pool.extend(top_local);
+            }
+            if rl < global_best_loss {
+                global_best_loss = rl;
+                global_best_genome = rg;
+                rescue_improved = true;
+            }
+        }
+        }
+        if rescue_improved && opts.enable_coord_polish != 0 {
+            if coord_aa_decimation != search_aa_decimation {
+                eval_cache.clear();
+                global_best_loss = eval_single_genome_ms_ex(
+                    &global_best_genome,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    coord_aa_decimation,
+                    false,
+                );
+                eval_cache.insert(
+                    genome_cache_key(&global_best_genome, voices_mode, multispeed),
+                    global_best_loss,
+                );
+            }
+            let (coord_l, coord_g) = coordinate_descent_polish(
+                global_best_genome,
+                global_best_loss,
+                &mut eval_cache,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                opts,
+                coord_aa_decimation,
+            );
+            if coord_l < global_best_loss {
+                global_best_loss = coord_l;
+                global_best_genome = coord_g;
+            }
+        }
+    }
+
+    let finalize_compact = |best_l: f32,
+                            best_g: SidGenome,
+                            pool: &[(f32, SidGenome)],
+                            seeds: &[(f32, usize, SidGenome)],
+                            cache: &mut HashMap<GenomeCacheKey, f32>|
+     -> (Option<(f32, SidGenome)>, Option<(f32, SidGenome)>) {
+        if !compute_compact {
+            return (None, None);
+        }
+        let mut c2_raw: Option<SidGenome> = None;
+        let mut c2_loss = f32::INFINITY;
+        let mut c4_raw: Option<SidGenome> = None;
+        let mut c4_loss = f32::INFINITY;
+
+        let mut consider = |g: SidGenome, approx_l: f32| {
+            let wl = g.wt_len as usize;
+            let exact_l = cache
+                .get(&genome_cache_key(&g, voices_mode, multispeed))
+                .copied()
+                .unwrap_or(approx_l);
+            if wl <= 2 && exact_l < c2_loss {
+                c2_loss = exact_l;
+                c2_raw = Some(g);
+            }
+            if wl <= 4 && exact_l < c4_loss {
+                c4_loss = exact_l;
+                c4_raw = Some(g);
+            }
+        };
+
+        consider(best_g, best_l);
+        for &(pl, pg) in pool {
+            consider(pg, pl);
+        }
+        for &(sl, _, sg) in seeds {
+            if cache.contains_key(&genome_cache_key(&sg, voices_mode, multispeed)) {
+                consider(sg, sl);
+            }
+        }
+        let trunc2 = truncate_wt_compact(&best_g, 2, multispeed);
+        let trunc4 = truncate_wt_compact(&best_g, 4, multispeed);
+        let mut extra_verify = Vec::with_capacity(4);
+        if let Some(g2) = c2_raw {
+            extra_verify.push(g2);
+        }
+        if let Some(g4) = c4_raw {
+            extra_verify.push(g4);
+        }
+        extra_verify.push(trunc2);
+        extra_verify.push(trunc4);
+        let mut local_aa_cache: Option<HashMap<GenomeCacheKey, f32>> =
+            if coord_aa_decimation != search_aa_decimation {
+                Some(HashMap::new())
+            } else {
+                None
+            };
+        {
+            let verify_cache = local_aa_cache.as_mut().unwrap_or(cache);
+            let _ = eval_population_cached(
+                &extra_verify,
+                verify_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                coord_aa_decimation,
+                use_par,
+            );
+            if coord_aa_decimation != search_aa_decimation {
+                c2_loss = f32::INFINITY;
+                c4_loss = f32::INFINITY;
+            }
+            for tg in extra_verify {
+                let l = verify_cache[&genome_cache_key(&tg, voices_mode, multispeed)];
+                if (tg.wt_len as usize) <= 2 && l < c2_loss {
+                    c2_loss = l;
+                    c2_raw = Some(tg);
+                }
+                if (tg.wt_len as usize) <= 4 && l < c4_loss {
+                    c4_loss = l;
+                    c4_raw = Some(tg);
+                }
+            }
+        }
+        let mut out_c2 = c2_raw.map(|g| {
+            if opts.enable_coord_polish != 0 && g != best_g {
+                let (init_c2_l, pol_cache) = if let Some(ref mut aa_c) = local_aa_cache {
+                    let ck = genome_cache_key(&g, voices_mode, multispeed);
+                    let l = *aa_c.entry(ck).or_insert_with(|| {
+                        eval_single_genome_ms_ex(
+                            &g,
+                            samples,
+                            ref_feats,
+                            section_filter,
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            renderer,
+                            coord_aa_decimation,
+                            false,
+                        )
+                    });
+                    (l, aa_c)
+                } else {
+                    (c2_loss, &mut *cache)
+                };
+                coordinate_descent_polish(
+                    g,
+                    init_c2_l,
+                    pol_cache,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    opts,
+                    coord_aa_decimation,
+                )
+            } else {
+                (c2_loss, g)
+            }
+        });
+        let mut out_c4 = c4_raw.map(|g| {
+            if opts.enable_coord_polish != 0 && g != best_g {
+                let (init_c4_l, pol_cache) = if let Some(ref mut aa_c) = local_aa_cache {
+                    let ck = genome_cache_key(&g, voices_mode, multispeed);
+                    let l = *aa_c.entry(ck).or_insert_with(|| {
+                        eval_single_genome_ms_ex(
+                            &g,
+                            samples,
+                            ref_feats,
+                            section_filter,
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            renderer,
+                            coord_aa_decimation,
+                            false,
+                        )
+                    });
+                    (l, aa_c)
+                } else {
+                    (c4_loss, &mut *cache)
+                };
+                coordinate_descent_polish(
+                    g,
+                    init_c4_l,
+                    pol_cache,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    opts,
+                    coord_aa_decimation,
+                )
+            } else {
+                (c4_loss, g)
+            }
+        });
+        if let Some((l2, g2)) = out_c2 {
+            if out_c4.map_or(true, |(l4, _)| l2 <= l4) {
+                out_c4 = Some((l2, g2));
+            }
+        }
+        if (best_g.wt_len as usize) <= 2 && out_c2.map_or(true, |(l2, _)| best_l <= l2) {
+            out_c2 = Some((best_l, best_g));
+        }
+        if (best_g.wt_len as usize) <= 4 && out_c4.map_or(true, |(l4, _)| best_l <= l4) {
+            out_c4 = Some((best_l, best_g));
+        }
+        (out_c2, out_c4)
+    };
+
+    if !collect_top_k {
+        return SaSearchOutput {
+            init_loss,
+            best_loss: global_best_loss,
+            best_genome: global_best_genome,
+            top_k: Vec::new(),
+            compact2: None,
+            compact4: None,
+        };
+    }
+
+    cand_pool.push((global_best_loss, global_best_genome));
+    cand_pool.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| cmp_genome_tiebreak(&a.1, &b.1))
+    });
+
+    if use_fine_rescore {
+        // Coarse-to-Fine Stage 2: rescore top 8 distinct candidates with 1.45 ms fine AM ringing check
+        let mut fine_cands: Vec<(f32, SidGenome)> = Vec::with_capacity(8);
+        let mut seen_fine: HashSet<GenomeCacheKey> = HashSet::new();
+        for (base_l, g) in cand_pool.iter().copied() {
+            if fine_cands.len() >= 8 {
+                break;
+            }
+            if seen_fine.insert(genome_cache_key(&g, voices_mode, multispeed)) {
+                fine_cands.push((base_l, g));
+            }
+        }
+        let n_s = samples.len();
+        let total_fine_jobs = fine_cands.len().saturating_mul(n_s);
+        let fine_dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+        let fine_ms = ms_u8(multispeed);
+        let use_gpu_fine = voices_mode == 1
+            && n_s > 0
+            && crate::cuda_backend::global_cuda_engine()
+                .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
+        let (gpu_fine_losses, gpu_fine_feats): (Option<Vec<f32>>, Option<Vec<AudioFeatures>>) =
+            if use_gpu_fine {
+                let mut jobs_with_idx = Vec::with_capacity(total_fine_jobs);
+                let mut job_pitches = Vec::with_capacity(total_fine_jobs);
+                let mut job_gates = Vec::with_capacity(total_fine_jobs);
+                let mut job_flags = Vec::with_capacity(total_fine_jobs);
+                let mut fine_genomes = Vec::with_capacity(fine_cands.len());
+                let exact_sec = uniform_exact_total_sec(samples, ref_feats);
+                for (g_idx, &(_, ref g)) in fine_cands.iter().enumerate() {
+                    fine_genomes.push(*g);
+                    for (s_idx, s) in samples.iter().enumerate() {
+                        let vf = renderer.build_voice_frames_ex(
+                            g,
+                            s.midi_pitch,
+                            s.gate_sec as f64,
+                            s.velocity_dyn as f64,
+                            1,
+                            true,
+                            None,
+                            exact_sec,
+                            0.0,
+                        );
+                        jobs_with_idx.push((
+                            g_idx * n_s + s_idx,
+                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true),
+                        ));
+                        job_pitches.push(s.midi_pitch);
+                        job_gates.push(Some(s.gate_sec as f64));
+                        job_flags.push(candidate_patch_flags(g, section_filter, &ref_feats[s_idx], false));
+                    }
+                }
+                if let Some(losses) = try_upload_ref_handle(ref_feats).and_then(|ref_h| {
+                    try_eval_note_losses_cuda(
+                        &jobs_with_idx,
+                        &ref_h,
+                        &fine_genomes,
+                        &job_pitches,
+                        &job_gates,
+                        &fine_dyns,
+                        Some(&job_flags),
+                        renderer,
+                        aa_decimation,
+                        brightness,
+                        fine_ms,
+                        true,
+                        false,
+                    )
+                }) {
+                    (Some(losses), None)
+                } else {
+                    (
+                        None,
+                        try_render_note_features_cuda_with_flags(
+                            &jobs_with_idx,
+                            &job_pitches,
+                            &job_gates,
+                            Some(&job_flags),
+                            renderer,
+                            aa_decimation,
+                        ),
+                    )
+                }
+            } else {
+                (None, None)
+            };
+
+        let mut fine_pool: Vec<(f32, SidGenome)> = if let Some(losses) = gpu_fine_losses {
+            fine_cands
+                .iter()
+                .zip(losses)
+                .map(|(&(_, g), total_l)| (total_l, g))
+                .collect()
+        } else if let Some(all_feats) = gpu_fine_feats {
+            fine_cands
+                .iter()
+                .enumerate()
+                .map(|(g_idx, &(base_l, g))| {
+                    let base = g_idx * n_s;
+                    let fine_pen =
+                        crate::loss::eval_fine_am_ring_penalty(ref_feats, &all_feats[base..base + n_s]);
+                    (base_l + fine_pen, g)
+                })
+                .collect()
+        } else {
+            let exact_sec = uniform_exact_total_sec(samples, ref_feats);
+            let eval_fine = |&(base_l, g): &(f32, SidGenome)| -> (f32, SidGenome) {
+                let mut cand_feats = Vec::with_capacity(samples.len());
+                for (i, s) in samples.iter().enumerate() {
+                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                        &g,
+                        s.midi_pitch,
+                        s.gate_sec as f64,
+                        s.velocity_dyn as f64,
+                        voices_mode,
+                        section_filter,
+                        true,
+                        aa_decimation,
+                        None,
+                        exact_sec,
+                    );
+                    let flags = ref_feats
+                        .get(i)
+                        .map_or(0, |rf| candidate_patch_flags(&g, section_filter, rf, false));
+                    cand_feats.push(compute_audio_features_with_flags(
+                        &wav_c,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        ep_c,
+                        flags,
+                    ));
+                }
+                let fine_pen = crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats);
+                (base_l + fine_pen, g)
+            };
+            if use_par {
+                fine_cands.par_iter().map(eval_fine).collect()
+            } else {
+                fine_cands.iter().map(eval_fine).collect()
+            }
+        };
+        if !fine_pool.is_empty() {
+            fine_pool.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| cmp_genome_tiebreak(&a.1, &b.1))
+            });
+            global_best_loss = fine_pool[0].0;
+            global_best_genome = fine_pool[0].1;
+            if !samples.is_empty() {
+                let exact_sec = uniform_exact_total_sec(samples, ref_feats);
+                let mut cand_feats = Vec::with_capacity(samples.len());
+                for (i, s) in samples.iter().enumerate() {
+                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                        &global_best_genome,
+                        s.midi_pitch,
+                        s.gate_sec as f64,
+                        s.velocity_dyn as f64,
+                        voices_mode,
+                        section_filter,
+                        true,
+                        aa_decimation,
+                        None,
+                        exact_sec,
+                    );
+                    let flags = ref_feats
+                        .get(i)
+                        .map_or(0, |rf| candidate_patch_flags(&global_best_genome, section_filter, rf, false));
+                    cand_feats.push(compute_audio_features_with_flags(
+                        &wav_c,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        ep_c,
+                        flags,
+                    ));
+                }
+                let dyns_canon: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+                let base_canon = compute_patch_loss_ms(
+                    ref_feats,
+                    &cand_feats,
+                    &global_best_genome,
+                    &dyns_canon,
+                    brightness,
+                    ms_u8(multispeed),
+                );
+                let fine_canon = crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats);
+                let tot_canon = base_canon + fine_canon;
+                if tot_canon.is_finite() {
+                    global_best_loss = tot_canon;
+                }
+            }
+            let (compact2, compact4) = finalize_compact(
+                global_best_loss,
+                global_best_genome,
+                &cand_pool,
+                &scored_seeds,
+                &mut eval_cache,
+            );
+            let mut top_unique = Vec::with_capacity(top_k.max(1));
+            if top_k > 1 {
+                let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
+                for (_, g) in fine_pool {
+                    if top_unique.len() >= top_k {
+                        break;
+                    }
+                    if seen_top.insert(genome_cache_key(&g, voices_mode, multispeed)) {
+                        top_unique.push(g);
+                    }
+                }
+                for (_, g) in cand_pool {
+                    if top_unique.len() >= top_k {
+                        break;
+                    }
+                    if seen_top.insert(genome_cache_key(&g, voices_mode, multispeed)) {
+                        top_unique.push(g);
+                    }
+                }
+            }
+            return SaSearchOutput {
+                init_loss,
+                best_loss: global_best_loss,
+                best_genome: global_best_genome,
+                top_k: top_unique,
+                compact2,
+                compact4,
+            };
+        }
+    }
+
+    let (compact2, compact4) = finalize_compact(
+        global_best_loss,
+        global_best_genome,
+        &cand_pool,
+        &scored_seeds,
+        &mut eval_cache,
+    );
+    let mut top_unique = Vec::with_capacity(top_k.max(1));
+    if top_k > 1 {
+        let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
+        // Always include the final winner first
+        if seen_top.insert(genome_cache_key(&global_best_genome, voices_mode, multispeed)) {
+            top_unique.push(global_best_genome);
+        }
+        for (_, g) in cand_pool {
+            if top_unique.len() >= top_k {
+                break;
+            }
+            let k = genome_cache_key(&g, voices_mode, multispeed);
+            if seen_top.insert(k) {
+                top_unique.push(g);
+            }
+        }
+    }
+
+    // Canonicalize final returned loss on CPU so bit-identical determinism holds across CPU/GPU batch paths.
+    if !samples.is_empty() {
+        let canon_aa = if opts.enable_coord_polish != 0 {
+            aa_decimation
+        } else {
+            search_aa_decimation
+        };
+        let canon_l = eval_single_genome_ms_ex(
+            &global_best_genome,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            canon_aa,
+            false,
+        );
+        if canon_l.is_finite() {
+            global_best_loss = canon_l;
+        }
+    }
+
+    SaSearchOutput {
+        init_loss,
+        best_loss: global_best_loss,
+        best_genome: global_best_genome,
+        top_k: top_unique,
+        compact2,
+        compact4,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn coordinate_descent_polish(
+    init_genome: SidGenome,
+    init_loss: f32,
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    aa_decimation: bool,
+) -> (f32, SidGenome) {
+    let ms = multispeed.max(0);
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let mut best = init_genome;
+    let mut best_loss = init_loss;
+    report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
+
+    let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
+        if cands.is_empty() {
+            return false;
+        }
+        let (cg, cl) = eval_population_cached(
+            &cands,
+            eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+            should_use_rayon(opts.max_inner_threads),
+        );
+        if cl < *cur_loss {
+            *cur_loss = cl;
+            *cur_best = cg;
+            true
+        } else {
+            false
+        }
+    };
+
+    let finalize_adsr = |c: &mut SidGenome| {
+        enforce_nohr_noise_invariant(c, ms);
+        clamp_cmd_setsr_invariant(c);
+    };
+
+    let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
+    let onset_modes = [(gt_hr, 0x09u8), (gt_hr, 0xFFu8), (gt_nohr, 0xFFu8)];
+    let coalesce_cuda = voices_mode == 1
+        && !samples.is_empty()
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine()
+            .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
+    let use_par = should_use_rayon(opts.max_inner_threads);
+
+    if coalesce_cuda {
+        let max_note_frames: i32 = samples
+            .iter()
+            .map(|s| (((s.gate_sec + 0.25) * 50.0) * (ms_scale.max(1.0) as f32)).ceil() as i32)
+            .max()
+            .unwrap_or(100);
+        let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
+        let pw_offsets = [
+            -384i32, -256, -192, -128, -96, -64, -48, -32, -24, -16, -8, -4, 4, 8, 16, 24, 32,
+            48, 64, 96, 128, 192, 256, 384,
+        ];
+
+        // All-Axis 1-Shot Coalesced Block-Coordinate Polish: evaluate ALL single-axis neighbors
+        // simultaneously in 1 GPU batch, then test combined non-conflicting axis improvements.
+        for _round in 0..3 {
+            let mut tagged: Vec<(usize, SidGenome)> = Vec::with_capacity(140);
+            for a in 0u8..=11u8 {
+                let mut c = best;
+                c.ad = (a << 4) | (c.ad & 0x0F);
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((0, c));
+                }
+            }
+            if ((best.sr >> 4) & 0x0F) < 15 {
+                for d in 0u8..=15u8 {
+                    let mut c = best;
+                    c.ad = (c.ad & 0xF0) | d;
+                    finalize_adsr(&mut c);
+                    if c != best {
+                        tagged.push((1, c));
+                    }
+                }
+            }
+            for s in 0u8..=15u8 {
+                let mut c = best;
+                c.sr = (s << 4) | (c.sr & 0x0F);
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((2, c));
+                }
+            }
+            for r in 0u8..=15u8 {
+                let mut c = best;
+                c.sr = (c.sr & 0xF0) | r;
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((3, c));
+                }
+            }
+            for &(gt, fw) in &onset_modes {
+                let mut c = best;
+                c.gatetimer = gt;
+                c.firstwave = fw;
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((4, c));
+                }
+            }
+            if genome_uses_pulse(&best) {
+                for &d in &pw_offsets {
+                    let mut c = best;
+                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
+                    sanitize_pulsetable(&mut c);
+                    if c != best {
+                        tagged.push((5, c));
+                    }
+                }
+                let cur_ls = best.pt_lfo_speed as i32;
+                for &v in &[
+                    0i32, cur_ls - 8, cur_ls - 4, cur_ls - 2, cur_ls - 1, cur_ls + 1, cur_ls + 2,
+                    cur_ls + 4, cur_ls + 8,
+                ] {
+                    let mut c = best;
+                    let s_new = v.clamp(0, 28) as u8;
+                    c.pt_lfo_speed = s_new;
+                    if s_new > 0 && c.pt_lfo_ticks < 2 {
+                        c.pt_lfo_ticks = default_lt;
+                    }
+                    sanitize_pulsetable(&mut c);
+                    if c != best {
+                        tagged.push((6, c));
+                    }
+                }
+                if best.pt_lfo_speed > 0 {
+                    let cur_lt = best.pt_lfo_ticks as i32;
+                    for &d in &[-16i32, -8, -4, -2, 2, 4, 8, 16] {
+                        let mut c = best;
+                        c.pt_lfo_ticks = (cur_lt + d).clamp(2, 127) as u8;
+                        sanitize_pulsetable(&mut c);
+                        if c != best {
+                            tagged.push((7, c));
+                        }
+                    }
+                }
+                if best.pt_att_ticks > 0 {
+                    let cur_at = best.pt_att_ticks as i32;
+                    for &v in &[
+                        0i32, cur_at - 8, cur_at - 4, cur_at - 2, cur_at - 1, cur_at + 1,
+                        cur_at + 2, cur_at + 4, cur_at + 8,
+                    ] {
+                        let mut c = best;
+                        c.pt_att_ticks = v.clamp(0, 127) as u8;
+                        if c.pt_att_ticks == 0 {
+                            c.pt_att_delta = 0;
+                        }
+                        sanitize_pulsetable(&mut c);
+                        if c != best {
+                            tagged.push((8, c));
+                        }
+                    }
+                    let cur_ad = best.pt_att_delta as i32;
+                    for &d in &[-12i32, -8, -4, -2, 2, 4, 8, 12] {
+                        let mut c = best;
+                        c.pt_att_delta = (cur_ad + d).clamp(-32, 32) as i8;
+                        sanitize_pulsetable(&mut c);
+                        if c != best {
+                            tagged.push((9, c));
+                        }
+                    }
+                }
+            }
+            if best.vibdelay > 0 || best.has_vib != 0 {
+                let mut c_off = best;
+                c_off.has_vib = 0;
+                c_off.vibdelay = 0;
+                if c_off != best {
+                    tagged.push((10, c_off));
+                }
+                let cur_vd = best.vibdelay as i32;
+                for &d in &[-8i32, -4, -2, 2, 4, 8] {
+                    let mut c = best;
+                    c.has_vib = 1;
+                    c.vibdelay = (cur_vd + d).clamp(1, 220) as u8;
+                    if c != best {
+                        tagged.push((10, c));
+                    }
+                }
+                if (best.vibdelay as i32) < max_note_frames {
+                    for sh in 2u8..=7u8 {
+                        let mut c = best;
+                        c.vib_shift = sh;
+                        if c != best {
+                            tagged.push((11, c));
+                        }
+                    }
+                    for &cmp in &[2u8, 4, 6, 8] {
+                        let mut c = best;
+                        c.vib_cmp = cmp;
+                        if c != best {
+                            tagged.push((12, c));
+                        }
+                    }
+                }
+            }
+            if tagged.is_empty() {
+                break;
+            }
+            let cands: Vec<SidGenome> = tagged.iter().map(|&(_, c)| c).collect();
+            let (mut round_best_g, mut round_best_l) = eval_population_cached(
+                &cands,
+                eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decimation,
+                use_par,
+            );
+            let mut axis_best: [(f32, Option<SidGenome>); 13] = [(best_loss, None); 13];
+            for &(ax, cg) in &tagged {
+                let l = eval_cache
+                    .get(&genome_cache_key(&cg, voices_mode, multispeed))
+                    .copied()
+                    .unwrap_or(f32::INFINITY);
+                if l < axis_best[ax].0 {
+                    axis_best[ax] = (l, Some(cg));
+                }
+            }
+            let n_improved_axes = axis_best.iter().filter(|x| x.1.is_some()).count();
+            if n_improved_axes >= 2 {
+                let mut combo_adsr = best;
+                if let Some(g) = axis_best[0].1 {
+                    combo_adsr.ad = (g.ad & 0xF0) | (combo_adsr.ad & 0x0F);
+                }
+                if let Some(g) = axis_best[1].1 {
+                    combo_adsr.ad = (combo_adsr.ad & 0xF0) | (g.ad & 0x0F);
+                }
+                if let Some(g) = axis_best[2].1 {
+                    combo_adsr.sr = (g.sr & 0xF0) | (combo_adsr.sr & 0x0F);
+                }
+                if let Some(g) = axis_best[3].1 {
+                    combo_adsr.sr = (combo_adsr.sr & 0xF0) | (g.sr & 0x0F);
+                }
+                if let Some(g) = axis_best[4].1 {
+                    combo_adsr.gatetimer = g.gatetimer;
+                    combo_adsr.firstwave = g.firstwave;
+                }
+                finalize_adsr(&mut combo_adsr);
+
+                let mut combo_mod = best;
+                if let Some(g) = axis_best[5].1 {
+                    combo_mod.pt_init = g.pt_init;
+                }
+                if let Some(g) = axis_best[6].1 {
+                    combo_mod.pt_lfo_speed = g.pt_lfo_speed;
+                    combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
+                }
+                if let Some(g) = axis_best[7].1 {
+                    combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
+                }
+                if let Some(g) = axis_best[8].1 {
+                    combo_mod.pt_att_ticks = g.pt_att_ticks;
+                    combo_mod.pt_att_delta = g.pt_att_delta;
+                }
+                if let Some(g) = axis_best[9].1 {
+                    combo_mod.pt_att_delta = g.pt_att_delta;
+                }
+                if let Some(g) = axis_best[10].1 {
+                    combo_mod.has_vib = g.has_vib;
+                    combo_mod.vibdelay = g.vibdelay;
+                }
+                if let Some(g) = axis_best[11].1 {
+                    combo_mod.vib_shift = g.vib_shift;
+                }
+                if let Some(g) = axis_best[12].1 {
+                    combo_mod.vib_cmp = g.vib_cmp;
+                }
+                sanitize_pulsetable(&mut combo_mod);
+
+                let mut combo_all = combo_adsr;
+                combo_all.pt_init = combo_mod.pt_init;
+                combo_all.pt_lfo_speed = combo_mod.pt_lfo_speed;
+                combo_all.pt_lfo_ticks = combo_mod.pt_lfo_ticks;
+                combo_all.pt_att_ticks = combo_mod.pt_att_ticks;
+                combo_all.pt_att_delta = combo_mod.pt_att_delta;
+                combo_all.has_vib = combo_mod.has_vib;
+                combo_all.vibdelay = combo_mod.vibdelay;
+                combo_all.vib_shift = combo_mod.vib_shift;
+                combo_all.vib_cmp = combo_mod.vib_cmp;
+                sanitize_pulsetable(&mut combo_all);
+                finalize_adsr(&mut combo_all);
+
+                let mut combos = Vec::with_capacity(3);
+                for cg in [combo_adsr, combo_mod, combo_all] {
+                    if cg != best && !combos.contains(&cg) {
+                        combos.push(cg);
+                    }
+                }
+                if !combos.is_empty() {
+                    let (cg, cl) = eval_population_cached(
+                        &combos,
+                        eval_cache,
+                        None,
+                        samples,
+                        ref_feats,
+                        section_filter,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        renderer,
+                        aa_decimation,
+                        use_par,
+                    );
+                    if cl < round_best_l {
+                        round_best_l = cl;
+                        round_best_g = cg;
+                    }
+                }
+            }
+            if round_best_l < best_loss {
+                best_loss = round_best_l;
+                best = round_best_g;
+            } else {
+                break;
+            }
+        }
+        return (best_loss, best);
+    }
+
+    // CPU fallback: Pass 1 & 2 over ADSR nibbles + onset mode (early exit if no improvement)
+    for _pass in 0..2 {
+        let mut improved = false;
+
+        // 1. Attack A (0..=11)
+        let a_cands: Vec<SidGenome> = (0u8..=11u8)
+            .map(|a| {
+                let mut c = best;
+                c.ad = (a << 4) | (c.ad & 0x0F);
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        improved |= eval_axis(a_cands, &mut best, &mut best_loss);
+
+        // 2. Decay D (0..=15) - skip when Sustain == 15 (100%), as Decay has zero physical effect
+        if ((best.sr >> 4) & 0x0F) < 15 {
+            let d_cands: Vec<SidGenome> = (0u8..=15u8)
+                .map(|d| {
+                    let mut c = best;
+                    c.ad = (c.ad & 0xF0) | d;
+                    finalize_adsr(&mut c);
+                    c
+                })
+                .collect();
+            improved |= eval_axis(d_cands, &mut best, &mut best_loss);
+        }
+
+        // 3. Sustain S (0..=15)
+        let s_cands: Vec<SidGenome> = (0u8..=15u8)
+            .map(|s| {
+                let mut c = best;
+                c.sr = (s << 4) | (c.sr & 0x0F);
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        improved |= eval_axis(s_cands, &mut best, &mut best_loss);
+
+        // 4. Release R (0..=15)
+        let r_cands: Vec<SidGenome> = (0u8..=15u8)
+            .map(|r| {
+                let mut c = best;
+                c.sr = (c.sr & 0xF0) | r;
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        improved |= eval_axis(r_cands, &mut best, &mut best_loss);
+
+        // 5. Onset mode
+        let o_cands: Vec<SidGenome> = onset_modes
+            .iter()
+            .map(|&(gt, fw)| {
+                let mut c = best;
+                c.gatetimer = gt;
+                c.firstwave = fw;
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        improved |= eval_axis(o_cands, &mut best, &mut best_loss);
+
+        if !improved {
+            break;
+        }
+    }
+
+    // Continuous PW / LFO / Vibrato polish
+    if genome_uses_pulse(&best) {
+        for step in [128i32, 32, 8] {
+            let pw_cands: Vec<SidGenome> = [-3i32, -2, -1, 1, 2, 3]
+                .iter()
+                .map(|&k| {
+                    let mut c = best;
+                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
+                    sanitize_pulsetable(&mut c);
+                    c
+                })
+                .collect();
+            eval_axis(pw_cands, &mut best, &mut best_loss);
+        }
+
+        let cur_ls = best.pt_lfo_speed as i32;
+        let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
+        let lfo_s_vals = [0i32, cur_ls - 8, cur_ls - 4, cur_ls - 2, cur_ls - 1, cur_ls + 1, cur_ls + 2, cur_ls + 4, cur_ls + 8];
+        let lfo_s_cands: Vec<SidGenome> = lfo_s_vals
+            .iter()
+            .map(|&v| {
+                let mut c = best;
+                let s_new = v.clamp(0, 28) as u8;
+                c.pt_lfo_speed = s_new;
+                if s_new > 0 && c.pt_lfo_ticks < 2 {
+                    c.pt_lfo_ticks = default_lt;
+                }
+                sanitize_pulsetable(&mut c);
+                c
+            })
+            .collect();
+        eval_axis(lfo_s_cands, &mut best, &mut best_loss);
+
+        if best.pt_lfo_speed > 0 {
+            let cur_lt = best.pt_lfo_ticks as i32;
+            let lfo_t_cands: Vec<SidGenome> = [-16i32, -8, -4, -2, 2, 4, 8, 16]
+                .iter()
+                .map(|&d| {
+                    let mut c = best;
+                    c.pt_lfo_ticks = (cur_lt + d).clamp(2, 127) as u8;
+                    sanitize_pulsetable(&mut c);
+                    c
+                })
+                .collect();
+            eval_axis(lfo_t_cands, &mut best, &mut best_loss);
+        }
+
+        if best.pt_att_ticks > 0 {
+            let cur_at = best.pt_att_ticks as i32;
+            let att_t_vals = [0i32, cur_at - 8, cur_at - 4, cur_at - 2, cur_at - 1, cur_at + 1, cur_at + 2, cur_at + 4, cur_at + 8];
+            let att_t_cands: Vec<SidGenome> = att_t_vals
+                .iter()
+                .map(|&v| {
+                    let mut c = best;
+                    c.pt_att_ticks = v.clamp(0, 127) as u8;
+                    if c.pt_att_ticks == 0 {
+                        c.pt_att_delta = 0;
+                    }
+                    sanitize_pulsetable(&mut c);
+                    c
+                })
+                .collect();
+            eval_axis(att_t_cands, &mut best, &mut best_loss);
+
+            if best.pt_att_ticks > 0 {
+                let cur_ad = best.pt_att_delta as i32;
+                let att_d_cands: Vec<SidGenome> = [-12i32, -8, -4, -2, 2, 4, 8, 12]
+                    .iter()
+                    .map(|&d| {
+                        let mut c = best;
+                        c.pt_att_delta = (cur_ad + d).clamp(-32, 32) as i8;
+                        sanitize_pulsetable(&mut c);
+                        c
+                    })
+                    .collect();
+                eval_axis(att_d_cands, &mut best, &mut best_loss);
+            }
+        }
+    }
+
+    if best.vibdelay > 0 || best.has_vib != 0 {
+        let max_note_frames: i32 = samples
+            .iter()
+            .map(|s| (((s.gate_sec + 0.25) * 50.0) * (ms_scale.max(1.0) as f32)).ceil() as i32)
+            .max()
+            .unwrap_or(100);
+        let cur_vd = best.vibdelay as i32;
+        let mut vd_cands = Vec::with_capacity(7);
+        {
+            let mut c_off = best;
+            c_off.has_vib = 0;
+            c_off.vibdelay = 0;
+            vd_cands.push(c_off);
+        }
+        for &d in &[-8i32, -4, -2, 2, 4, 8] {
+            let mut c = best;
+            c.has_vib = 1;
+            c.vibdelay = (cur_vd + d).clamp(1, 220) as u8;
+            vd_cands.push(c);
+        }
+        eval_axis(vd_cands, &mut best, &mut best_loss);
+
+        if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) < max_note_frames {
+            let vs_cands: Vec<SidGenome> = (2u8..=7u8)
+                .map(|sh| {
+                    let mut c = best;
+                    c.vib_shift = sh;
+                    c
+                })
+                .collect();
+            eval_axis(vs_cands, &mut best, &mut best_loss);
+
+            let vc_cands: Vec<SidGenome> = [2u8, 4, 6, 8]
+                .iter()
+                .map(|&cmp| {
+                    let mut c = best;
+                    c.vib_cmp = cmp;
+                    c
+                })
+                .collect();
+            eval_axis(vc_cands, &mut best, &mut best_loss);
+        }
+    }
+
+    (best_loss, best)
+}
+
+/// Focused 1-pass coordinate-descent polish at full rate (48 kHz) over base waveform `wt_w0`,
+/// `ad`, `sr`, and `pt_init` [64, 16, 4].
+#[allow(clippy::too_many_arguments)]
+pub fn focused_48k_coord_polish(
+    init_genome: SidGenome,
+    init_loss: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> (f32, SidGenome) {
+    let ms = multispeed.max(0);
+    let aa_decimation = opts.enable_aa_decimation != 0;
+    let mut eval_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+    eval_cache.insert(genome_cache_key(&init_genome, voices_mode, multispeed), init_loss);
+    let mut best = init_genome;
+    let mut best_loss = init_loss;
+    report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
+
+    let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
+        if cands.is_empty() {
+            return false;
+        }
+        let (cg, cl) = eval_population_cached(
+            &cands,
+            &mut eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+            should_use_rayon(opts.max_inner_threads),
+        );
+        if cl < *cur_loss {
+            *cur_loss = cl;
+            *cur_best = cg;
+            true
+        } else {
+            false
+        }
+    };
+
+    let finalize_adsr = |c: &mut SidGenome| {
+        enforce_nohr_noise_invariant(c, ms);
+        clamp_cmd_setsr_invariant(c);
+    };
+    let use_par = should_use_rayon(opts.max_inner_threads);
+    let coalesce_cuda = voices_mode == 1
+        && !samples.is_empty()
+        && crate::cuda_backend::cuda_microbatch_enabled()
+        && crate::cuda_backend::global_cuda_engine()
+            .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
+
+    if coalesce_cuda {
+        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
+        let pw_offsets = [
+            -192i32, -128, -64, -48, -32, -16, -12, -8, -4, 4, 8, 12, 16, 32, 48, 64, 128, 192,
+        ];
+        for _round in 0..2 {
+            let mut tagged: Vec<(usize, SidGenome)> = Vec::with_capacity(84);
+            let wt_len = (best.wt_len as usize).min(16);
+            let base_idx = if wt_len <= 1 {
+                Some(0usize)
+            } else {
+                (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
+            };
+            if let Some(bi) = base_idx {
+                for &w in &wave_pool {
+                    let mut c = best;
+                    if c.wt_len == 0 {
+                        c.wt_len = 1;
+                        c.wt_loop = -1;
+                        c.wt_note[0] = 0x00;
+                    }
+                    c.wt_wave[bi] = w;
+                    sanitize_pulsetable(&mut c);
+                    finalize_adsr(&mut c);
+                    if c != best {
+                        tagged.push((0, c));
+                    }
+                }
+            }
+            for a in 0u8..=11u8 {
+                let mut c = best;
+                c.ad = (a << 4) | (c.ad & 0x0F);
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((1, c));
+                }
+            }
+            if ((best.sr >> 4) & 0x0F) < 15 {
+                for d in 0u8..=15u8 {
+                    let mut c = best;
+                    c.ad = (c.ad & 0xF0) | d;
+                    finalize_adsr(&mut c);
+                    if c != best {
+                        tagged.push((2, c));
+                    }
+                }
+            }
+            for s in 0u8..=15u8 {
+                let mut c = best;
+                c.sr = (s << 4) | (c.sr & 0x0F);
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((3, c));
+                }
+            }
+            for r in 0u8..=15u8 {
+                let mut c = best;
+                c.sr = (c.sr & 0xF0) | r;
+                finalize_adsr(&mut c);
+                if c != best {
+                    tagged.push((4, c));
+                }
+            }
+            if genome_uses_pulse(&best) {
+                for &d in &pw_offsets {
+                    let mut c = best;
+                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
+                    sanitize_pulsetable(&mut c);
+                    if c != best {
+                        tagged.push((5, c));
+                    }
+                }
+            }
+            if tagged.is_empty() {
+                break;
+            }
+            let cands: Vec<SidGenome> = tagged.iter().map(|&(_, c)| c).collect();
+            let (mut round_best_g, mut round_best_l) = eval_population_cached(
+                &cands,
+                &mut eval_cache,
+                None,
+                samples,
+                ref_feats,
+                section_filter,
+                voices_mode,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decimation,
+                use_par,
+            );
+            let mut axis_best: [(f32, Option<SidGenome>); 6] = [(best_loss, None); 6];
+            for &(ax, cg) in &tagged {
+                let l = eval_cache
+                    .get(&genome_cache_key(&cg, voices_mode, multispeed))
+                    .copied()
+                    .unwrap_or(f32::INFINITY);
+                if l < axis_best[ax].0 {
+                    axis_best[ax] = (l, Some(cg));
+                }
+            }
+            let n_imp = axis_best.iter().filter(|x| x.1.is_some()).count();
+            if n_imp >= 2 {
+                let mut combo_adsr = best;
+                if let Some(g) = axis_best[1].1 {
+                    combo_adsr.ad = (g.ad & 0xF0) | (combo_adsr.ad & 0x0F);
+                }
+                if let Some(g) = axis_best[2].1 {
+                    combo_adsr.ad = (combo_adsr.ad & 0xF0) | (g.ad & 0x0F);
+                }
+                if let Some(g) = axis_best[3].1 {
+                    combo_adsr.sr = (g.sr & 0xF0) | (combo_adsr.sr & 0x0F);
+                }
+                if let Some(g) = axis_best[4].1 {
+                    combo_adsr.sr = (combo_adsr.sr & 0xF0) | (g.sr & 0x0F);
+                }
+                finalize_adsr(&mut combo_adsr);
+
+                let mut combo_all = combo_adsr;
+                if let (Some(bi), Some(g)) = (base_idx, axis_best[0].1) {
+                    if combo_all.wt_len == 0 {
+                        combo_all.wt_len = 1;
+                        combo_all.wt_loop = -1;
+                        combo_all.wt_note[0] = 0x00;
+                    }
+                    combo_all.wt_wave[bi] = g.wt_wave[bi.min((g.wt_len as usize).saturating_sub(1))];
+                }
+                if let Some(g) = axis_best[5].1 {
+                    combo_all.pt_init = g.pt_init;
+                }
+                sanitize_pulsetable(&mut combo_all);
+                finalize_adsr(&mut combo_all);
+
+                let mut combos = Vec::with_capacity(2);
+                for cg in [combo_adsr, combo_all] {
+                    if cg != best && !combos.contains(&cg) {
+                        combos.push(cg);
+                    }
+                }
+                if !combos.is_empty() {
+                    let (cg, cl) = eval_population_cached(
+                        &combos,
+                        &mut eval_cache,
+                        None,
+                        samples,
+                        ref_feats,
+                        section_filter,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        renderer,
+                        aa_decimation,
+                        use_par,
+                    );
+                    if cl < round_best_l {
+                        round_best_l = cl;
+                        round_best_g = cg;
+                    }
+                }
+            }
+            if round_best_l < best_loss {
+                best_loss = round_best_l;
+                best = round_best_g;
+            } else {
+                break;
+            }
+        }
+        return (best_loss, best);
+    }
+
+    // 1. Base / single-row waveform (wt_w0)
+    let wt_len = (best.wt_len as usize).min(16);
+    let base_idx = if wt_len <= 1 {
+        Some(0usize)
+    } else {
+        (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
+    };
+    if let Some(bi) = base_idx {
+        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
+        let w_cands: Vec<SidGenome> = wave_pool
+            .iter()
+            .map(|&w| {
+                let mut c = best;
+                if c.wt_len == 0 {
+                    c.wt_len = 1;
+                    c.wt_loop = -1;
+                    c.wt_note[0] = 0x00;
+                }
+                c.wt_wave[bi] = w;
+                sanitize_pulsetable(&mut c);
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        eval_axis(w_cands, &mut best, &mut best_loss);
+    }
+
+    // 2. Attack A (0..=11) & Decay D (0..=15)
+    let a_cands: Vec<SidGenome> = (0u8..=11u8)
+        .map(|a| {
+            let mut c = best;
+            c.ad = (a << 4) | (c.ad & 0x0F);
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(a_cands, &mut best, &mut best_loss);
+
+    if ((best.sr >> 4) & 0x0F) < 15 {
+        let d_cands: Vec<SidGenome> = (0u8..=15u8)
+            .map(|d| {
+                let mut c = best;
+                c.ad = (c.ad & 0xF0) | d;
+                finalize_adsr(&mut c);
+                c
+            })
+            .collect();
+        eval_axis(d_cands, &mut best, &mut best_loss);
+    }
+
+    // 3. Sustain S (0..=15) & Release R (0..=15)
+    let s_cands: Vec<SidGenome> = (0u8..=15u8)
+        .map(|s| {
+            let mut c = best;
+            c.sr = (s << 4) | (c.sr & 0x0F);
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(s_cands, &mut best, &mut best_loss);
+
+    let r_cands: Vec<SidGenome> = (0u8..=15u8)
+        .map(|r| {
+            let mut c = best;
+            c.sr = (c.sr & 0xF0) | r;
+            finalize_adsr(&mut c);
+            c
+        })
+        .collect();
+    eval_axis(r_cands, &mut best, &mut best_loss);
+
+    // 4. Pulse width pt_init (coarse-to-fine 64 / 16 / 4)
+    if genome_uses_pulse(&best) {
+        for step in [64i32, 16, 4] {
+            let pw_cands: Vec<SidGenome> = [-3i32, -2, -1, 1, 2, 3]
+                .iter()
+                .map(|&k| {
+                    let mut c = best;
+                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
+                    sanitize_pulsetable(&mut c);
+                    c
+                })
+                .collect();
+            eval_axis(pw_cands, &mut best, &mut best_loss);
+        }
+    }
+
+    (best_loss, best)
+}
+
+
+
+pub fn compute_2note_boundary_stats(
+    wav: &[f32],
+    sr: u32,
+    dur_sec: f64,
+    p2_midi: Option<i32>,
+    dc_wav: Option<&[f32]>,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let win_len = hop * 2;
+    let n_frames = if wav.len() >= win_len {
+        ((wav.len() - win_len) / hop + 1).max(4)
+    } else {
+        4
+    };
+    let req_len = (n_frames - 1) * hop + win_len;
+    let mut wav_pad;
+    let w_slice: &[f32] = if wav.len() < req_len {
+        wav_pad = Vec::with_capacity(req_len);
+        wav_pad.extend_from_slice(wav);
+        wav_pad.resize(req_len, 0.0);
+        &wav_pad
+    } else {
+        wav
+    };
+
+    let mut rms = Vec::with_capacity(n_frames);
+    for f in 0..n_frames {
+        let s0 = f * hop;
+        let mut sum_sq = 0.0f32;
+        for &v in &w_slice[s0..s0 + win_len] {
+            sum_sq += v * v;
+        }
+        rms.push((sum_sq / win_len as f32 + 1e-8).sqrt());
+    }
+
+    let b = ((dur_sec * PAL_FPS).round() as usize).clamp(2, n_frames - 2);
+    let f_n1_s = b.saturating_sub((((0.16f64).min(dur_sec * 0.45) * PAL_FPS).round() as usize).max(2));
+    let f_dip0 = b.saturating_sub(1);
+    let f_dip1 = n_frames.min(b + (((0.12f64).min(dur_sec * 0.40) * PAL_FPS).round() as usize).max(2));
+    let f_n2_e0 = b.min(n_frames - 1);
+    let f_n2_e1 = n_frames.min(b + (((0.16f64).min(dur_sec * 0.45) * PAL_FPS).round() as usize).max(2));
+    let f_n2_l0 = ((1.45 * dur_sec * PAL_FPS).round() as usize).min(n_frames - 1);
+    let f_n2_l1 = ((1.90 * dur_sec * PAL_FPS).round() as usize).min(n_frames).max(f_n2_l0 + 1);
+
+    let mut pre_rms = if b > f_n1_s {
+        rms[f_n1_s..b].iter().sum::<f32>() / (b - f_n1_s) as f32
+    } else {
+        rms[b.saturating_sub(1)]
+    };
+    let mut dip_rms = rms[f_dip0..f_dip1].iter().copied().fold(f32::INFINITY, f32::min);
+
+    let s_b_hr = ((dur_sec * sr as f64).round() as usize)
+        .clamp(32, wav.len().saturating_sub(16).max(32));
+    let w10 = ((0.010 * sr as f64).round() as usize).max(32);
+    let h5 = ((0.005 * sr as f64).round() as usize).max(16);
+    if wav.len() > w10 {
+        let d_lo = s_b_hr.saturating_sub((0.045f64.min(0.55 * dur_sec) * sr as f64).round() as usize);
+        let d_hi = (wav.len() - w10).min(s_b_hr + (0.010 * sr as f64).round() as usize);
+        if d_hi >= d_lo {
+            let mut k = d_lo;
+            while k <= d_hi {
+                let mut sum_sq = 0.0f32;
+                for &v in &wav[k..k + w10] {
+                    sum_sq += v * v;
+                }
+                let r = (sum_sq / w10 as f32 + 1e-8).sqrt();
+                if r < dip_rms {
+                    dip_rms = r;
+                }
+                k += h5;
+            }
+        }
+    }
+
+    if dur_sec < 0.12 {
+        let b1_s = s_b_hr.saturating_sub((0.90 * dur_sec * sr as f64).round() as usize);
+        let b1_e = s_b_hr
+            .saturating_sub((0.040f64.min(0.55 * dur_sec) * sr as f64).round() as usize)
+            .max(b1_s + w10);
+        if b1_e <= wav.len() && b1_e > b1_s + 16 {
+            let mut sum_sq = 0.0f32;
+            for &v in &wav[b1_s..b1_e] {
+                sum_sq += v * v;
+            }
+            let body_rms = (sum_sq / (b1_e - b1_s) as f32 + 1e-8).sqrt();
+            if body_rms > pre_rms {
+                pre_rms = body_rms;
+            }
+        }
+    }
+
+    let n2_early = if f_n2_e1 > f_n2_e0 {
+        rms[f_n2_e0..f_n2_e1].iter().sum::<f32>() / (f_n2_e1 - f_n2_e0) as f32
+    } else {
+        rms[f_n2_e0]
+    };
+    let n2_late = if f_n2_l1 > f_n2_l0 {
+        rms[f_n2_l0..f_n2_l1].iter().sum::<f32>() / (f_n2_l1 - f_n2_l0) as f32
+    } else {
+        n2_early
+    };
+    let n2_jump = rms[f_n2_e0..f_n2_e1].iter().copied().fold(0.0f32, f32::max) / pre_rms.max(1e-6);
+
+    let s_b = ((dur_sec * sr as f64).round() as usize)
+        .clamp(32, wav.len().saturating_sub(16).max(32))
+        .min(wav.len());
+    let mut pre_end = s_b.saturating_sub((0.045f64.min(0.25 * dur_sec) * sr as f64).round() as usize).max(16).min(s_b);
+    let mut pre_start = s_b.saturating_sub((0.18f64.min(0.65 * dur_sec) * sr as f64).round() as usize);
+    if pre_end <= pre_start + 16 {
+        pre_start = s_b.saturating_sub(s_b.min((0.12 * sr as f64).round() as usize));
+        pre_end = s_b;
+    }
+    let n2_end = wav.len().min(s_b + ((0.025 * sr as f64).round() as usize).max(32));
+    let n2_fast_end = wav.len().min(s_b + ((0.008 * sr as f64).round() as usize).max(32));
+
+    let mut dc_win_sec = 0.006f64;
+    if let Some(p2) = p2_midi {
+        let f_p2 = 440.0 * 2.0f64.powf((p2 as f64 - 69.0) / 12.0);
+        if f_p2 > 40.0 {
+            dc_win_sec = (1.0 / f_p2).clamp(0.006, 0.025);
+        }
+    }
+    let dc_win = ((dc_win_sec * sr as f64).round() as usize).max(32);
+
+    let slice_rms_and_hf = |sl: &[f32]| -> (f32, f32) {
+        let mut s_sq = 0.0f32;
+        for &v in sl {
+            s_sq += v * v;
+        }
+        let r = (s_sq / sl.len() as f32 + 1e-8).sqrt().max(1e-5);
+        let mut d_sq = 0.0f32;
+        for i in 0..sl.len().saturating_sub(1) {
+            let d = sl[i + 1] - sl[i];
+            d_sq += d * d;
+        }
+        let hf = (d_sq / sl.len().saturating_sub(1).max(1) as f32 + 1e-8).sqrt() / r;
+        (r, hf)
+    };
+
+    let (n2_hf_ratio, n2_fast_burst, n2_dc_step) =
+        if pre_end >= pre_start + 8 && n2_end >= s_b + 8 {
+            let (rms_pre, hf_pre) = slice_rms_and_hf(&wav[pre_start..pre_end]);
+            let (rms_n2, mut hf_n2) = slice_rms_and_hf(&wav[s_b..n2_end]);
+            let mut fast_burst = rms_n2 / rms_pre;
+            if n2_fast_end >= s_b + 8 {
+                let (rms_n2_fast, hf_n2_fast) = slice_rms_and_hf(&wav[s_b..n2_fast_end]);
+                hf_n2 = hf_n2.max(hf_n2_fast);
+                fast_burst = fast_burst.max(rms_n2_fast / rms_pre);
+            }
+            let hf_ratio = hf_n2 / hf_pre.max(1e-4);
+
+            let dc_sig = match dc_wav {
+                Some(d) if d.len() == wav.len() => d,
+                _ => wav,
+            };
+            let sl_pre_dc = &dc_sig[pre_start..pre_end];
+            let mean_pre = sl_pre_dc.iter().sum::<f32>() / sl_pre_dc.len() as f32;
+            let var_pre = sl_pre_dc
+                .iter()
+                .map(|&v| (v - mean_pre) * (v - mean_pre))
+                .sum::<f32>()
+                / sl_pre_dc.len() as f32;
+            let ac_pre = var_pre.sqrt().max(1e-5);
+
+            let mut dc_step = 0.0f32;
+            if dc_sig.len() > dc_win {
+                let dc_lo = s_b.saturating_sub((0.010 * sr as f64).round() as usize);
+                let dc_hi = (dc_sig.len() - dc_win).min(s_b + (0.010 * sr as f64).round() as usize);
+                let step_samp = ((0.001 * sr as f64).round() as usize).max(8);
+                if dc_hi >= dc_lo {
+                    let mut k = dc_lo;
+                    while k <= dc_hi {
+                        let m_k = dc_sig[k..k + dc_win].iter().sum::<f32>() / dc_win as f32;
+                        let diff = (m_k - mean_pre).abs() / ac_pre;
+                        if diff > dc_step {
+                            dc_step = diff;
+                        }
+                        k += step_samp;
+                    }
+                }
+            }
+            (hf_ratio, fast_burst, dc_step)
+        } else {
+            (1.0, 1.0, 0.0)
+        };
+
+    let n1_all = &wav[..s_b];
+    let n2_all = &wav[s_b..wav.len().min(s_b + s_b)];
+    let n1_rms_all = if n1_all.len() >= 16 {
+        (n1_all.iter().map(|&v| v * v).sum::<f32>() / n1_all.len() as f32 + 1e-8).sqrt().max(1e-5)
+    } else {
+        1.0
+    };
+    let n2_n1_rms_ratio = if n1_all.len() >= 16 && n2_all.len() >= 16 {
+        (n2_all.iter().map(|&v| v * v).sum::<f32>() / n2_all.len() as f32 + 1e-8).sqrt() / n1_rms_all
+    } else {
+        1.0
+    };
+
+    let s_b2 = wav.len().min(s_b + s_b);
+    let s_b3 = wav.len().min(s_b + s_b + s_b);
+    let n3_all = &wav[s_b2..s_b3];
+    let n3_n1_rms_ratio = if n1_all.len() >= 16 && n3_all.len() >= ((0.65 * s_b as f64).round() as usize).max(16) {
+        (n3_all.iter().map(|&v| v * v).sum::<f32>() / n3_all.len() as f32 + 1e-8).sqrt() / n1_rms_all
+    } else {
+        n2_n1_rms_ratio
+    };
+
+    (
+        dip_rms / pre_rms.max(1e-6),
+        n2_early / n2_late.max(1e-6),
+        n2_jump,
+        n2_hf_ratio,
+        n2_fast_burst,
+        n2_dc_step,
+        n2_n1_rms_ratio,
+        n3_n1_rms_ratio,
+    )
+}
+
+pub fn refine_legato_retrigger(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    genome: &SidGenome,
+    filter: Option<&FilterSpec>,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+) -> SidGenome {
+    if ref_wav.is_empty() {
+        return *genome;
+    }
+    let sr = sample_rate.max(8000);
+    let ms = multispeed.max(0);
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+    let ref_feat = compute_audio_features(
+        ref_wav,
+        sr,
+        sample.midi_pitch,
+        Some(sample.gate_sec as f64),
+        1.0,
+    );
+
+    let dur_2n = (sample.gate_sec as f64).clamp(0.12, 0.85);
+    let total_3n = (3.0 * dur_2n + 0.35).min(4.2);
+    let p1 = sample.midi_pitch;
+    let p2 = (sample.midi_pitch + 2).min(95);
+    let dyn_2n = (sample.velocity_dyn as f64).clamp(0.1, 1.0);
+
+    // Construct 3-note reference envelope from ref_wav at 0, dur_2n, 2*dur_2n
+    let n_3n = ((total_3n * sr as f64).round() as usize).max(128);
+    let mut ref_3n = vec![0.0f32; n_3n];
+    let step_samp = (dur_2n * sr as f64).round() as usize;
+    for k in 0..3usize {
+        let start = k * step_samp;
+        if start >= n_3n {
+            break;
+        }
+        let take = ref_wav.len().min(n_3n - start);
+        for i in 0..take {
+            ref_3n[start + i] += ref_wav[i];
+        }
+    }
+    let (ref_dip, ref_n2el, ref_jump, ref_hf, ref_burst, ref_dc, ref_n2n1, ref_n3n1) =
+        compute_2note_boundary_stats(&ref_3n, sr, dur_2n, Some(p2), Some(&ref_3n));
+    let ref_n3n2 = ref_n3n1 / ref_n2n1.max(1e-4);
+
+    let a_cur = (genome.ad >> 4) & 0x0F;
+    let d_cur = genome.ad & 0x0F;
+    let s_cur = (genome.sr >> 4) & 0x0F;
+    let r_cur = genome.sr & 0x0F;
+
+    let a_cands: Vec<u8> = if a_cur < 8 {
+        vec![a_cur]
+    } else {
+        let mut a_set = HashSet::new();
+        a_set.insert(a_cur);
+        a_set.insert(a_cur.saturating_sub(1));
+        a_set.insert(a_cur.saturating_sub(2));
+        if a_cur >= 9 {
+            let settled_as: Vec<u8> = (5..a_cur)
+                .filter(|&a_i| (255.0 * SID_RATE_PERIODS[a_i as usize] / 985248.4) <= 0.65 * dur_2n)
+                .collect();
+            if let Some(&last_s) = settled_as.last() {
+                a_set.insert(last_s);
+                a_set.insert(last_s.saturating_sub(1).max(5));
+            } else if a_cur >= 10 {
+                a_set.insert(a_cur.saturating_sub(3).max(5));
+                a_set.insert(a_cur.saturating_sub(4).max(5));
+            }
+        }
+        let mut v: Vec<u8> = a_set.into_iter().collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v
+    };
+
+    let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
+
+    let orig_len = (genome.wt_len as usize).min(16);
+    let orig_wt: Vec<(u8, u8)> = (0..orig_len)
+        .map(|i| (genome.wt_wave[i], genome.wt_note[i]))
+        .collect();
+    let mut wt_variants: Vec<Vec<(u8, u8)>> = Vec::new();
+    if !orig_wt.is_empty() {
+        wt_variants.push(orig_wt.clone());
+        if orig_wt.len() >= 2 && orig_wt[0].0 == 0x81 {
+            let mut start = 1usize;
+            while orig_wt.len() - start >= 2 && orig_wt[start].0 <= 0x0F {
+                start += 1;
+            }
+            if start < orig_wt.len() {
+                wt_variants.push(orig_wt[start..].to_vec());
+            }
+        }
+        if orig_wt.len() >= 2 && orig_wt[0].0 != orig_wt[orig_wt.len() - 1].0 {
+            let pure_sust = vec![orig_wt[orig_wt.len() - 1]];
+            if !wt_variants.contains(&pure_sust) {
+                wt_variants.push(pure_sust);
+            }
+        }
+    } else {
+        wt_variants.push(vec![(0x41, 0x00)]);
+    }
+
+    let sample_arr = [*sample];
+    let ref_feat_arr = [ref_feat];
+    let mut cand_genomes: Vec<SidGenome> = Vec::new();
+    let mut seen_cands: HashSet<GenomeCacheKey> = HashSet::new();
+
+    for wt_v in &wt_variants {
+        for &a_c in &a_cands {
+            let s_cands: Vec<u8> = if a_cur >= 9 && a_c < a_cur {
+                let mut s_set = vec![s_cur, (s_cur + 4).max(8).min(15), 14u8];
+                s_set.sort();
+                s_set.dedup();
+                s_set
+            } else {
+                vec![s_cur]
+            };
+            for &s_c in &s_cands {
+                let mut onset_cands: Vec<(u8, u8, u8, u8)> = vec![
+                    (gt_hr, 0xFF, d_cur, r_cur),
+                    (gt_nohr, 0xFF, d_cur, r_cur),
+                    (gt_hr, 0x09, d_cur, r_cur),
+                ];
+                let ad_orig = (a_c << 4) | d_cur;
+                let sr_orig = (s_c << 4) | r_cur;
+                if is_nohr_lfsr_safe(ad_orig, sr_orig) {
+                    onset_cands.push((0x81, 0xFF, d_cur, r_cur));
+                } else {
+                    let r_safe = r_cur.min(a_c);
+                    let d_safe = d_cur.min(r_safe);
+                    onset_cands.push((0x81, 0xFF, d_safe, r_safe));
+                    onset_cands.push((gt_nohr, 0xFF, d_safe, r_safe));
+                }
+                let mut seen_onsets = HashSet::new();
+                for (gt_c, fw_c, d_c, r_c) in onset_cands {
+                    if !seen_onsets.insert((gt_c, fw_c, d_c, r_c)) {
+                        continue;
+                    }
+                    let mut cand_g = *genome;
+                    set_wt_rows(&mut cand_g, wt_v);
+                    if genome.wt_loop >= 0 && (genome.wt_loop as usize) < (cand_g.wt_len as usize) {
+                        cand_g.wt_loop = genome.wt_loop;
+                    }
+                    cand_g.ad = (a_c << 4) | d_c;
+                    cand_g.sr = (s_c << 4) | r_c;
+                    cand_g.gatetimer = gt_c;
+                    cand_g.firstwave = fw_c;
+                    if seen_cands.insert(genome_cache_key(&cand_g, 1, ms)) {
+                        cand_genomes.push(cand_g);
+                    }
+                }
+            }
+        }
+    }
+
+    if cand_genomes.is_empty() {
+        return *genome;
+    }
+
+    let eval_legato_cand = |cand_g: &SidGenome, use_aa: bool, fast_f1: bool| -> f32 {
+        let single_l = eval_single_genome_ms_ex(
+            cand_g,
+            &sample_arr,
+            &ref_feat_arr,
+            filter,
+            1,
+            ms,
+            brightness,
+            &renderer,
+            use_aa,
+            fast_f1,
+        );
+        let dry_3n = renderer.synthesize_channel_sequence_dry(
+            &[
+                (0.0, dur_2n, cand_g, p1, dyn_2n),
+                (dur_2n, dur_2n, cand_g, p2, dyn_2n),
+                (2.0 * dur_2n, dur_2n, cand_g, p1, dyn_2n),
+            ],
+            total_3n,
+        );
+        let n_fr_3n = (dry_3n.len() / renderer.samples_per_frame).max(6);
+        let wav_3n = renderer.apply_filter_to_dry_ex(
+            &dry_3n,
+            n_fr_3n,
+            false,
+            filter,
+            cand_g.role_ch,
+            false,
+            use_aa,
+        );
+        let (c_dip, c_n2el, c_jump, c_hf, c_burst, c_dc, c_n2n1, c_n3n1) =
+            compute_2note_boundary_stats(&wav_3n, sr, dur_2n, Some(p2), Some(&dry_3n));
+        let c_n3n2 = c_n3n1 / c_n2n1.max(1e-4);
+
+        let reattack_pen = 2.0 * (ref_jump - c_jump - 0.15).max(0.0).powi(2);
+        let hf_crack_pen = 3.0 * (c_hf - ref_hf - 0.15).max(0.0).powi(2);
+        let burst_click_pen = 3.0 * (c_burst - ref_burst - 0.15).max(0.0).powi(2);
+        let dc_click_pen = 6.0 * (c_dc - ref_dc - 0.08).max(0.0).powi(2);
+        let max_lvl_dev = (c_n2n1 - ref_n2n1).abs().max((c_n3n1 - ref_n3n1).abs());
+        let step23_dev = (c_n3n2 - ref_n3n2).abs();
+        let runaway_pen = 5.0 * (max_lvl_dev - 0.10).max(0.0).powi(2)
+            + 3.0 * (step23_dev - 0.08).max(0.0).powi(2);
+        let hole_pen = 1.5 * (ref_dip - c_dip - 0.08).max(0.0).powi(2)
+            + 1.0 * (ref_n2el - c_n2el - 0.15).max(0.0).powi(2)
+            + reattack_pen
+            + hf_crack_pen
+            + burst_click_pen
+            + dc_click_pen
+            + runaway_pen;
+
+        single_l + hole_pen
+    };
+
+    let full_aa = renderer.sr >= 44100;
+    let screen_aa = cand_genomes.len() <= 8 && full_aa;
+    let screen_fast = cand_genomes.len() > 8;
+    let mut scored: Vec<(f32, usize, SidGenome)> = cand_genomes
+        .par_iter()
+        .enumerate()
+        .map(|(idx, &cand_g)| (eval_legato_cand(&cand_g, screen_aa, screen_fast), idx, cand_g))
+        .collect();
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    if screen_fast {
+        let top4: Vec<(usize, SidGenome)> = scored.iter().take(4).map(|&(_, idx, g)| (idx, g)).collect();
+        let mut verified: Vec<(f32, usize, SidGenome)> = top4
+            .par_iter()
+            .map(|&(idx, cand_g)| (eval_legato_cand(&cand_g, full_aa, false), idx, cand_g))
+            .collect();
+        verified.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        return verified.first().map_or(*genome, |x| x.2);
+    }
+
+    scored.first().map_or(*genome, |x| x.2)
+}
+
+// ============================================================================

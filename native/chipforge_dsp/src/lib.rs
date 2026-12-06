@@ -4,6 +4,7 @@ pub mod cuda_backend;
 pub mod drums;
 pub mod live_synth;
 pub mod loss;
+pub mod nn_seed;
 pub mod resid_fp;
 pub mod sf2_synth;
 pub mod shared_opt;
@@ -16,29 +17,89 @@ use audio_player::{
 };
 
 use autotune::{
-    eval_filter_grid_parallel, eval_single_genome_ex, focused_48k_coord_polish,
-    optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_top_k,
-    optimize_melodic_same_chip_ex, refine_cross_sid_variants_ex, refine_instrument_variants_ex,
-    refine_legato_retrigger, render_cross_sid_mix, render_cross_sid_mix_stereo,
-    trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
-    SearchOptions,
+    eval_cross_matrix_buckets_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel,
+    eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
+    optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_multi_seed_ex,
+    optimize_instrument_sa_top_k, optimize_melodic_same_chip_ex, refine_cross_sid_variants_ex,
+    refine_filtered_1v_ex, refine_instrument_variants_ex, refine_legato_retrigger,
+    render_cross_sid_mix, render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence,
+    CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
 };
 use drums::{
-    eval_drum_cross_sid_loss, optimize_drum_cross_sid_2v, optimize_drum_cross_sid_3v,
-    optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult, Drum3SidResult,
+    eval_drum_cross_sid_loss, optimize_drum_all_tiers_ex, optimize_drum_cross_sid_2v,
+    optimize_drum_cross_sid_3v, optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult,
+    Drum3SidResult,
 };
 use loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
+use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{render_fallback_probe, render_sf2_probe_with_vel};
+use shared_opt::active_filter_opt;
 pub use sid_model::{
     render_sidfont_sequence_stereo, FastGt2SidRenderer, FilterSpec, SequenceLayerSpec, SidGenome,
     SidSequenceNote, SidSequenceTier,
 };
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 use std::slice;
+use std::sync::Mutex;
+
+static REF_FEATS_CACHE: Lazy<Mutex<HashMap<u64, AudioFeatures>>> =
+    Lazy::new(|| Mutex::new(HashMap::with_capacity(256)));
+
+fn hash_ref_feat_key(w: &[f32], sr: u32, midi_pitch: i32, gate_sec: f64) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0100_0000_01B3);
+    };
+    mix(&mut h, sr as u64);
+    mix(&mut h, (midi_pitch as u32) as u64);
+    mix(&mut h, (gate_sec * 1000.0).round() as u64);
+    mix(&mut h, w.len() as u64);
+    let n = w.len();
+    let head = n.min(64);
+    for &s in &w[..head] {
+        mix(&mut h, s.to_bits() as u64);
+    }
+    if n > 64 {
+        let mid_start = (n / 2).saturating_sub(32);
+        let mid_end = (mid_start + 64).min(n);
+        for &s in &w[mid_start..mid_end] {
+            mix(&mut h, s.to_bits() as u64);
+        }
+        let tail_start = n.saturating_sub(64);
+        for &s in &w[tail_start..] {
+            mix(&mut h, s.to_bits() as u64);
+        }
+    }
+    h
+}
+
+fn compute_audio_features_cached(
+    w: &[f32],
+    sr: u32,
+    midi_pitch: i32,
+    eff_gate: f64,
+) -> AudioFeatures {
+    let key = hash_ref_feat_key(w, sr, midi_pitch, eff_gate);
+    if let Ok(guard) = REF_FEATS_CACHE.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+    let feat = compute_audio_features(w, sr, midi_pitch, Some(eff_gate), 1.0);
+    if let Ok(mut guard) = REF_FEATS_CACHE.lock() {
+        if guard.len() >= 2048 {
+            guard.clear();
+        }
+        guard.insert(key, feat.clone());
+    }
+    feat
+}
 
 fn ffi_guard<T>(default: T, f: impl FnOnce() -> T + UnwindSafe) -> T {
     catch_unwind(f).unwrap_or(default)
@@ -567,12 +628,11 @@ unsafe fn build_ref_feats_from_ptrs(
         } else {
             (w_raw, samp_slice[i].gate_sec as f64)
         };
-        ref_feats.push(compute_audio_features(
+        ref_feats.push(compute_audio_features_cached(
             w,
             sample_rate,
             samp_slice[i].midi_pitch,
-            Some(effective_gate),
-            1.0,
+            effective_gate,
         ));
     }
     Some(ref_feats)
@@ -921,15 +981,34 @@ unsafe fn prepare_trimmed_refs<'a>(
 
     let mut ref_feats_full: Vec<AudioFeatures> = Vec::with_capacity(n);
     for (i, &(w, eff_g)) in trimmed_refs.iter().enumerate() {
-        ref_feats_full.push(compute_audio_features(
+        ref_feats_full.push(compute_audio_features_cached(
             w,
             sample_rate,
+            samp_slice[i].midi_pitch,
+            eff_g,
+        ));
+    }
+    Some((trimmed_refs, ref_feats_full))
+}
+
+fn prepare_half_rate_refs(
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    sample_rate: u32,
+) -> (u32, Vec<AudioFeatures>) {
+    let half_sr = (sample_rate / 2).max(8000);
+    let mut ref_feats_half: Vec<AudioFeatures> = Vec::with_capacity(samp_slice.len());
+    for (i, &(w_full, eff_g)) in trimmed_refs.iter().enumerate() {
+        let w_half = downsample_2x_butterworth(w_full, sample_rate);
+        ref_feats_half.push(compute_audio_features(
+            &w_half,
+            half_sr,
             samp_slice[i].midi_pitch,
             Some(eff_g),
             1.0,
         ));
     }
-    Some((trimmed_refs, ref_feats_full))
+    (half_sr, ref_feats_half)
 }
 
 /// Evaluates and co-tunes per-instrument `preferred_filter` + optional `2v`/`3v` multi-voice
@@ -965,7 +1044,7 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 return -1;
             };
             let search_opts = decode_search_options(opts);
-            let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
                 wav_ptrs,
                 lens,
                 samp_slice,
@@ -975,24 +1054,211 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 return -1;
             };
 
-            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-            *out_result = refine_instrument_variants_ex(
-                &*dry_winner,
-                samp_slice,
-                &ref_feats,
-                multispeed,
-                brightness,
-                &renderer,
-                &search_opts,
-            );
+            let dry_g = &*dry_winner;
+            if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+                let (half_sr, ref_feats_half) =
+                    prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
+                let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+                let mut res = refine_instrument_variants_ex(
+                    dry_g,
+                    samp_slice,
+                    &ref_feats_half,
+                    multispeed,
+                    brightness,
+                    &renderer_half,
+                    &search_opts,
+                );
+
+                // Re-score all winning tiers at FULL sample_rate (48 kHz + 4x AA when enabled)
+                // against original 48 kHz reference features.
+                let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                let aa_full = search_opts.enable_aa_decimation != 0;
+                let rescore = |g: &SidGenome, f_opt: Option<&FilterSpec>, vm: i32| -> f32 {
+                    eval_single_genome_ms_ex(
+                        g,
+                        samp_slice,
+                        &ref_feats_full,
+                        f_opt,
+                        vm,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        aa_full,
+                        false,
+                    )
+                };
+                res.dry_1v_loss = rescore(dry_g, None, 1);
+                if res.has_filtered_1v != 0 {
+                    res.filtered_1v_loss = rescore(
+                        &res.filtered_1v_genome,
+                        active_filter_opt(&res.filtered_1v_filter),
+                        1,
+                    );
+                    if res.filtered_1v_loss >= res.dry_1v_loss {
+                        res.has_filtered_1v = 0;
+                        res.filtered_1v_loss = res.dry_1v_loss;
+                        res.filtered_1v_genome = *dry_g;
+                        res.filtered_1v_filter = FilterSpec::default();
+                    }
+                } else {
+                    res.filtered_1v_loss = res.dry_1v_loss;
+                }
+                let best_1v_full = res.dry_1v_loss.min(res.filtered_1v_loss);
+                if res.has_2v != 0 {
+                    let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
+                    res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
+                    if res.v2_loss >= best_1v_full {
+                        res.has_2v = 0;
+                        res.v2_loss = best_1v_full;
+                    }
+                } else {
+                    res.v2_loss = best_1v_full;
+                }
+                let best_2v_full = best_1v_full.min(res.v2_loss);
+                if res.has_3v != 0 {
+                    res.v3_loss = rescore(&res.v3_genome, active_filter_opt(&res.v3_filter), 3);
+                    if res.v3_loss >= best_2v_full {
+                        res.has_3v = 0;
+                        res.v3_loss = best_2v_full;
+                    }
+                } else {
+                    res.v3_loss = best_2v_full;
+                }
+                *out_result = res;
+            } else {
+                let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                *out_result = refine_instrument_variants_ex(
+                    dry_g,
+                    samp_slice,
+                    &ref_feats_full,
+                    multispeed,
+                    brightness,
+                    &renderer,
+                    &search_opts,
+                );
+            }
             0
         }),
     )
 }
 
-/// Optimizes Cross-SID 2-voice and 3-voice multi-filter layerings starting from the best 1v
-/// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
+/// Fast Filtered-1V refinement FFI (runs ONLY Filtered-1V filter-grid screening + Top-2 polish
+/// + joint SA at 24 kHz half-rate when enabled, then re-scores at full `sample_rate` with 4x AA).
 /// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
+    base_g1: *const SidGenome,
+    ref_wav_ptrs: *const *const f32,
+    ref_wav_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_filt_genome: *mut SidGenome,
+    out_filt_spec: *mut FilterSpec,
+    out_filt_loss: *mut f32,
+    out_has_filtered: *mut u8,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if base_g1.is_null()
+                || out_filt_genome.is_null()
+                || out_filt_spec.is_null()
+                || out_filt_loss.is_null()
+                || out_has_filtered.is_null()
+            {
+                return -1;
+            }
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wav_ptrs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_wav_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+            let dry_g = &*base_g1;
+            *out_filt_genome = *dry_g;
+            *out_filt_spec = FilterSpec::default();
+            *out_filt_loss = f32::INFINITY;
+            *out_has_filtered = 0;
+
+            let search_opts = decode_search_options(opts);
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+
+            let (has_f, fg, ff, fl) =
+                if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+                    let (half_sr, ref_feats_half) =
+                        prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
+                    let renderer_half =
+                        FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+                    let (has_half, best_fg, best_ff, _half_loss) = refine_filtered_1v_ex(
+                        dry_g,
+                        samp_slice,
+                        &ref_feats_half,
+                        multispeed,
+                        brightness,
+                        &renderer_half,
+                        &search_opts,
+                    );
+                    if has_half && best_ff.filt_enabled != 0 {
+                        let renderer_full =
+                            FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                        let aa_full = search_opts.enable_aa_decimation != 0;
+                        let full_loss = eval_single_genome_ms_ex(
+                            &best_fg,
+                            samp_slice,
+                            &ref_feats_full,
+                            active_filter_opt(&best_ff),
+                            1,
+                            multispeed,
+                            brightness,
+                            &renderer_full,
+                            aa_full,
+                            false,
+                        );
+                        (full_loss.is_finite(), best_fg, best_ff, full_loss)
+                    } else {
+                        (false, *dry_g, FilterSpec::default(), f32::INFINITY)
+                    }
+                } else {
+                    let renderer =
+                        FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                    refine_filtered_1v_ex(
+                        dry_g,
+                        samp_slice,
+                        &ref_feats_full,
+                        multispeed,
+                        brightness,
+                        &renderer,
+                        &search_opts,
+                    )
+                };
+
+            if has_f && fl.is_finite() {
+                *out_filt_genome = fg;
+                *out_filt_spec = ff;
+                *out_filt_loss = fl;
+                *out_has_filtered = 1;
+            }
+            0
+        }),
+    )
+}
+
 /// Optimizes independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
 /// with per-Voice `$D417` filter routing on top of a `CrossSidVariantsResult`.
 /// Returns `0` on success, `-1` on invalid arguments.
@@ -1052,6 +1318,9 @@ pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
     )
 }
 
+/// Optimizes Cross-SID 2-voice and 3-voice multi-filter layerings starting from the best 1v
+/// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
+/// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
     base_g1: *const SidGenome,
@@ -1083,7 +1352,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
                 return -1;
             };
             let search_opts = decode_search_options(opts);
-            let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
                 wav_ptrs,
                 lens,
                 samp_slice,
@@ -1098,17 +1367,200 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
             } else {
                 *base_f1
             };
-            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-            *out_res = refine_cross_sid_variants_ex(
-                &*base_g1,
-                &f1,
-                samp_slice,
-                &ref_feats,
-                multispeed,
-                brightness,
-                &renderer,
-                &search_opts,
-            );
+            if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+                let (half_sr, ref_feats_half) =
+                    prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
+                let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+                let mut res = refine_cross_sid_variants_ex(
+                    &*base_g1,
+                    &f1,
+                    samp_slice,
+                    &ref_feats_half,
+                    multispeed,
+                    brightness,
+                    &renderer_half,
+                    &search_opts,
+                );
+
+                // Re-score Cross-2V and Cross-3V winners at FULL sample_rate against original 48 kHz features
+                // with a fast 1-shot 48 kHz layer-volume sweep so 24kHz->48kHz AA balance shifts don't
+                // cause false rejections.
+                let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                let aa_full = search_opts.enable_aa_decimation != 0;
+                let use_par_full = should_use_rayon(search_opts.max_inner_threads);
+                let base_1v_full = eval_single_genome_ms_ex(
+                    &*base_g1,
+                    samp_slice,
+                    &ref_feats_full,
+                    active_filter_opt(&f1),
+                    1,
+                    multispeed,
+                    brightness,
+                    &renderer_full,
+                    aa_full,
+                    false,
+                );
+                if res.has_cross_2v != 0 {
+                    let cur_v1 = res.cross_2v_layer_vol[1].clamp(1, 15);
+                    let mut cand_v1s = Vec::with_capacity(5);
+                    for v in [
+                        cur_v1,
+                        (cur_v1 as i32 - 3).clamp(1, 15) as u8,
+                        (cur_v1 as i32 + 3).clamp(1, 15) as u8,
+                        15u8,
+                        8u8,
+                    ] {
+                        if !cand_v1s.contains(&v) {
+                            cand_v1s.push(v);
+                        }
+                    }
+                    let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> =
+                        cand_v1s
+                            .iter()
+                            .map(|&v1| {
+                                (
+                                    vec![
+                                        (
+                                            &res.cross_2v_genomes[0],
+                                            active_filter_opt(&res.cross_2v_filters[0]),
+                                            res.cross_2v_detune_cents[0],
+                                            res.cross_2v_layer_vol[0],
+                                        ),
+                                        (
+                                            &res.cross_2v_genomes[1],
+                                            active_filter_opt(&res.cross_2v_filters[1]),
+                                            res.cross_2v_detune_cents[1],
+                                            v1,
+                                        ),
+                                    ],
+                                    1,
+                                )
+                            })
+                            .collect();
+                    let losses2 = eval_cross_sid_tiers_batch_ms_ex(
+                        &tier_specs,
+                        samp_slice,
+                        &ref_feats_full,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        aa_full,
+                        use_par_full,
+                    );
+                    let mut best_l2 = f32::INFINITY;
+                    let mut best_v1 = cur_v1;
+                    for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
+                        if l < best_l2 {
+                            best_l2 = l;
+                            best_v1 = v1;
+                        }
+                    }
+                    res.cross_2v_loss = best_l2;
+                    res.cross_2v_layer_vol[1] = best_v1;
+                    if res.cross_2v_loss >= base_1v_full {
+                        res.has_cross_2v = 0;
+                        res.cross_2v_loss = base_1v_full;
+                    }
+                } else {
+                    res.cross_2v_loss = base_1v_full;
+                }
+                let best_pre3_full = base_1v_full.min(res.cross_2v_loss);
+                if res.has_cross_3v != 0 {
+                    let cur_v1 = res.cross_3v_layer_vol[1].clamp(1, 15);
+                    let cur_v2 = res.cross_3v_layer_vol[2].clamp(1, 15);
+                    let mut vol_pairs: Vec<(u8, u8)> = Vec::with_capacity(9);
+                    for v2 in [
+                        cur_v2,
+                        (cur_v2 as i32 - 3).clamp(1, 15) as u8,
+                        (cur_v2 as i32 + 3).clamp(1, 15) as u8,
+                        15u8,
+                        8u8,
+                    ] {
+                        if !vol_pairs.contains(&(cur_v1, v2)) {
+                            vol_pairs.push((cur_v1, v2));
+                        }
+                    }
+                    for v1 in [
+                        (cur_v1 as i32 - 3).clamp(1, 15) as u8,
+                        (cur_v1 as i32 + 3).clamp(1, 15) as u8,
+                        15u8,
+                        8u8,
+                    ] {
+                        if !vol_pairs.contains(&(v1, cur_v2)) {
+                            vol_pairs.push((v1, cur_v2));
+                        }
+                    }
+                    let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> =
+                        vol_pairs
+                            .iter()
+                            .map(|&(v1, v2)| {
+                                (
+                                    vec![
+                                        (
+                                            &res.cross_3v_genomes[0],
+                                            active_filter_opt(&res.cross_3v_filters[0]),
+                                            res.cross_3v_detune_cents[0],
+                                            res.cross_3v_layer_vol[0],
+                                        ),
+                                        (
+                                            &res.cross_3v_genomes[1],
+                                            active_filter_opt(&res.cross_3v_filters[1]),
+                                            res.cross_3v_detune_cents[1],
+                                            v1,
+                                        ),
+                                        (
+                                            &res.cross_3v_genomes[2],
+                                            active_filter_opt(&res.cross_3v_filters[2]),
+                                            res.cross_3v_detune_cents[2],
+                                            v2,
+                                        ),
+                                    ],
+                                    1,
+                                )
+                            })
+                            .collect();
+                    let losses3 = eval_cross_sid_tiers_batch_ms_ex(
+                        &tier_specs,
+                        samp_slice,
+                        &ref_feats_full,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        aa_full,
+                        use_par_full,
+                    );
+                    let mut best_l3 = f32::INFINITY;
+                    let mut best_vp = (cur_v1, cur_v2);
+                    for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
+                        if l < best_l3 {
+                            best_l3 = l;
+                            best_vp = vp;
+                        }
+                    }
+                    res.cross_3v_loss = best_l3;
+                    res.cross_3v_layer_vol[1] = best_vp.0;
+                    res.cross_3v_layer_vol[2] = best_vp.1;
+                    if res.cross_3v_loss >= best_pre3_full {
+                        res.has_cross_3v = 0;
+                        res.cross_3v_loss = best_pre3_full;
+                    }
+                } else {
+                    res.cross_3v_loss = best_pre3_full;
+                }
+                *out_res = res;
+            } else {
+                let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                *out_res = refine_cross_sid_variants_ex(
+                    &*base_g1,
+                    &f1,
+                    samp_slice,
+                    &ref_feats_full,
+                    multispeed,
+                    brightness,
+                    &renderer,
+                    &search_opts,
+                );
+            }
             0
         }),
     )
@@ -1416,20 +1868,9 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
 
             let (init_l, best_l, best_g) =
                 if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
-                    let half_sr = (sample_rate / 2).max(8000);
+                    let (half_sr, ref_feats_half) =
+                        prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
                     let aa_decim = search_opts.enable_aa_decimation != 0;
-
-                    let mut ref_feats_half: Vec<AudioFeatures> = Vec::with_capacity(num_samples);
-                    for (i, &(w_full, eff_g)) in trimmed_refs.iter().enumerate() {
-                        let w_half = downsample_2x_butterworth(w_full, sample_rate);
-                        ref_feats_half.push(compute_audio_features(
-                            &w_half,
-                            half_sr,
-                            samp_slice[i].midi_pitch,
-                            Some(eff_g),
-                            1.0,
-                        ));
-                    }
 
                     let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
                     let renderer_full =
@@ -1532,6 +1973,452 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
     )
 }
 
+/// Unified multi-seed + optional Compact-2 / Compact-4 optimizing entry point.
+/// Evaluates `seed_genomes[0..num_seeds.min(8)]` in a single search pass and optionally outputs
+/// 1-shot All-Axis polished `compact2` (`wt_len <= 2`) and `compact4` (`wt_len <= 4`) genomes.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    seed_genomes: *const SidGenome,
+    num_seeds: usize,
+    section_filter: *const FilterSpec,
+    iterations: u32,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_best_genome: *mut SidGenome,
+    out_init_loss: *mut f32,
+    out_best_loss: *mut f32,
+    out_compact2_genome: *mut SidGenome,
+    out_compact2_loss: *mut f32,
+    out_compact4_genome: *mut SidGenome,
+    out_compact4_loss: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if seed_genomes.is_null() || num_seeds == 0 || out_best_genome.is_null() {
+                return -1;
+            }
+            let Some(raw_seeds) = slice_from_raw_checked(seed_genomes, num_seeds.min(8)) else {
+                return -1;
+            };
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wavs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+            let f_opt = if section_filter.is_null() {
+                None
+            } else {
+                Some(&*section_filter)
+            };
+
+            let search_opts = decode_search_options(opts);
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+
+            let want_compact = !out_compact2_genome.is_null()
+                || !out_compact2_loss.is_null()
+                || !out_compact4_genome.is_null()
+                || !out_compact4_loss.is_null();
+
+            let (init_l, best_l, best_g, compact2_opt, compact4_opt) =
+                if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+                    let (half_sr, ref_feats_half) =
+                        prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
+                    let aa_decim = search_opts.enable_aa_decimation != 0;
+                    let use_par = should_use_rayon(search_opts.max_inner_threads);
+
+                    let renderer_half =
+                        FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+                    let renderer_full =
+                        FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+
+                    let eval_full_ms = |g: &SidGenome| -> f32 {
+                        eval_single_genome_ms_ex(
+                            g,
+                            samp_slice,
+                            &ref_feats_full,
+                            f_opt,
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            &renderer_full,
+                            aa_decim,
+                            false,
+                        )
+                    };
+
+                    let mut init_best_g = raw_seeds[0];
+                    let mut init_loss_full = f32::INFINITY;
+                    let init_scores: Vec<f32> = if use_par && raw_seeds.len() > 1 {
+                        raw_seeds.par_iter().map(eval_full_ms).collect()
+                    } else {
+                        raw_seeds.iter().map(eval_full_ms).collect()
+                    };
+                    for (&sg, sl) in raw_seeds.iter().zip(init_scores) {
+                        if sl < init_loss_full {
+                            init_loss_full = sl;
+                            init_best_g = sg;
+                        }
+                    }
+
+                    let half_out = optimize_instrument_sa_multi_seed_ex(
+                        samp_slice,
+                        &ref_feats_half,
+                        raw_seeds,
+                        f_opt,
+                        iterations as usize,
+                        task_seed,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_half,
+                        &search_opts,
+                        6,
+                        want_compact,
+                    );
+
+                    let top_scores: Vec<f32> = if use_par && half_out.top_k.len() > 1 {
+                        half_out.top_k.par_iter().map(eval_full_ms).collect()
+                    } else {
+                        half_out.top_k.iter().map(eval_full_ms).collect()
+                    };
+                    let mut best_full_loss = init_loss_full;
+                    let mut best_full_genome = init_best_g;
+                    for (&cand, l) in half_out.top_k.iter().zip(top_scores) {
+                        if l < best_full_loss {
+                            best_full_loss = l;
+                            best_full_genome = cand;
+                        }
+                    }
+                    let (polished_l, polished_g) = focused_48k_coord_polish(
+                        best_full_genome,
+                        best_full_loss,
+                        samp_slice,
+                        &ref_feats_full,
+                        f_opt,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        &search_opts,
+                    );
+
+                    let mut c2_full = if want_compact {
+                        half_out.compact2.map(|(_, g2)| {
+                            let l2 = eval_full_ms(&g2);
+                            if search_opts.enable_coord_polish != 0 && g2 != polished_g {
+                                focused_48k_coord_polish(
+                                    g2,
+                                    l2,
+                                    samp_slice,
+                                    &ref_feats_full,
+                                    f_opt,
+                                    voices_mode,
+                                    multispeed,
+                                    brightness,
+                                    &renderer_full,
+                                    &search_opts,
+                                )
+                            } else {
+                                (l2, g2)
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    let mut c4_full = if want_compact {
+                        half_out.compact4.map(|(_, g4)| {
+                            let l4 = eval_full_ms(&g4);
+                            if search_opts.enable_coord_polish != 0 && g4 != polished_g {
+                                focused_48k_coord_polish(
+                                    g4,
+                                    l4,
+                                    samp_slice,
+                                    &ref_feats_full,
+                                    f_opt,
+                                    voices_mode,
+                                    multispeed,
+                                    brightness,
+                                    &renderer_full,
+                                    &search_opts,
+                                )
+                            } else {
+                                (l4, g4)
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    if want_compact {
+                        if (polished_g.wt_len as usize) <= 2
+                            && c2_full.map_or(true, |(l2, _)| polished_l <= l2)
+                        {
+                            c2_full = Some((polished_l, polished_g));
+                        }
+                        if let Some((l2, g2)) = c2_full {
+                            if c4_full.map_or(true, |(l4, _)| l2 <= l4) {
+                                c4_full = Some((l2, g2));
+                            }
+                        }
+                        if (polished_g.wt_len as usize) <= 4
+                            && c4_full.map_or(true, |(l4, _)| polished_l <= l4)
+                        {
+                            c4_full = Some((polished_l, polished_g));
+                        }
+                    }
+                    (init_loss_full, polished_l, polished_g, c2_full, c4_full)
+                } else {
+                    let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                    let out = optimize_instrument_sa_multi_seed_ex(
+                        samp_slice,
+                        &ref_feats_full,
+                        raw_seeds,
+                        f_opt,
+                        iterations as usize,
+                        task_seed,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer,
+                        &search_opts,
+                        1,
+                        want_compact,
+                    );
+                    (out.init_loss, out.best_loss, out.best_genome, out.compact2, out.compact4)
+                };
+
+            *out_best_genome = best_g;
+            if !out_init_loss.is_null() {
+                *out_init_loss = init_l;
+            }
+            if !out_best_loss.is_null() {
+                *out_best_loss = best_l;
+            }
+            let (c2_l, c2_g) = compact2_opt.unwrap_or((best_l, best_g));
+            if !out_compact2_genome.is_null() {
+                *out_compact2_genome = c2_g;
+            }
+            if !out_compact2_loss.is_null() {
+                *out_compact2_loss = c2_l;
+            }
+            let (c4_l, c4_g) = compact4_opt.unwrap_or((best_l, best_g));
+            if !out_compact4_genome.is_null() {
+                *out_compact4_genome = c4_g;
+            }
+            if !out_compact4_loss.is_null() {
+                *out_compact4_loss = c4_l;
+            }
+            0
+        }),
+    )
+}
+
+/// Evaluates `N` (`num_tiers`) single- or multi-layer `(SidGenome, FilterSpec, detune_cents, layer_vol)`
+/// tiers against `M` (`num_targets`) target `(ref_wavs, samples)` sets in one FFI call using
+/// GPU-native scalar loss batching for 1-layer 1V tiers and Rayon parallelism for multi-layer/ensemble tiers.
+/// Output `out_losses` has row-major length `num_tiers * num_targets` (`out_losses[tier * num_targets + target]`),
+/// with `-1.0` marking any invalid tier/target entry. Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
+    target_ref_wavs: *const *const f32,
+    target_ref_lens: *const usize,
+    target_samples: *const NoteSample,
+    target_num_samples: *const usize,
+    target_brightness: *const f32,
+    num_targets: usize,
+    tier_layer_counts: *const u8,
+    tier_genomes: *const SidGenome,
+    tier_filters: *const FilterSpec,
+    tier_detunes_cents: *const f32,
+    tier_layer_vols: *const u8,
+    tier_voices_modes: *const i32,
+    num_tiers: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    enable_onset_align: u8,
+    out_losses: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if num_targets == 0 || num_tiers == 0 {
+                return -1;
+            }
+            let Some(t_counts) = slice_from_raw_checked(target_num_samples, num_targets) else {
+                return -1;
+            };
+            let total_target_samples: usize = match t_counts.iter().try_fold(0usize, |acc, &c| acc.checked_add(c)) {
+                Some(tot) if tot > 0 => tot,
+                _ => return -1,
+            };
+            let Some(all_wav_ptrs) = slice_from_raw_checked(target_ref_wavs, total_target_samples) else {
+                return -1;
+            };
+            let Some(all_lens) = slice_from_raw_checked(target_ref_lens, total_target_samples) else {
+                return -1;
+            };
+            let Some(all_samples) = slice_from_raw_checked(target_samples, total_target_samples) else {
+                return -1;
+            };
+            let bright_slice = slice_from_raw_checked(target_brightness, num_targets);
+
+            let Some(l_counts) = slice_from_raw_checked(tier_layer_counts, num_tiers) else {
+                return -1;
+            };
+            let tier_slots = match num_tiers.checked_mul(3) {
+                Some(s) => s,
+                None => return -1,
+            };
+            let Some(t_genomes) = slice_from_raw_checked(tier_genomes, tier_slots) else {
+                return -1;
+            };
+            let t_filters = slice_from_raw_checked(tier_filters, tier_slots);
+            let t_detunes = slice_from_raw_checked(tier_detunes_cents, tier_slots);
+            let t_vols = slice_from_raw_checked(tier_layer_vols, tier_slots);
+            let t_vms = slice_from_raw_checked(tier_voices_modes, num_tiers);
+
+            let out_len = match num_tiers.checked_mul(num_targets) {
+                Some(l) => l,
+                None => return -1,
+            };
+            let Some(out_slice) = slice_from_raw_mut_checked(out_losses, out_len) else {
+                return -1;
+            };
+            out_slice.fill(-1.0);
+
+            let mut target_slices: Vec<Option<(&[NoteSample], Vec<&[f32]>, f32)>> =
+                Vec::with_capacity(num_targets);
+            let mut offset = 0usize;
+            for (m_idx, &cnt) in t_counts.iter().enumerate() {
+                if cnt == 0 {
+                    target_slices.push(None);
+                    continue;
+                }
+                let samp_sub = &all_samples[offset..offset + cnt];
+                let wav_sub = &all_wav_ptrs[offset..offset + cnt];
+                let len_sub = &all_lens[offset..offset + cnt];
+                offset += cnt;
+                let b_val = bright_slice.map_or(0.25, |bs| bs[m_idx]);
+                let mut raw_wavs = Vec::with_capacity(cnt);
+                let mut valid = true;
+                for i in 0..cnt {
+                    if let Some(ws) = slice_from_raw_checked(wav_sub[i], len_sub[i]) {
+                        raw_wavs.push(ws);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    target_slices.push(Some((samp_sub, raw_wavs, b_val)));
+                } else {
+                    target_slices.push(None);
+                }
+            }
+
+            let align = enable_onset_align != 0;
+            let prepared_targets: Vec<Option<(&[NoteSample], Vec<AudioFeatures>, f32)>> =
+                target_slices
+                    .into_par_iter()
+                    .map(|opt| {
+                        let (samp_sub, raw_wavs, b_val) = opt?;
+                        let mut rf = Vec::with_capacity(samp_sub.len());
+                        for (i, w_raw) in raw_wavs.into_iter().enumerate() {
+                            let (w, eff_g) = if align {
+                                let w_trim = trim_preroll_silence(w_raw, sample_rate);
+                                let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
+                                let trim_sec = trimmed_samples as f64 / (sample_rate.max(1) as f64);
+                                let eff_g = ((samp_sub[i].gate_sec as f64) - trim_sec).max(0.05);
+                                (w_trim, eff_g)
+                            } else {
+                                (w_raw, samp_sub[i].gate_sec as f64)
+                            };
+                            rf.push(compute_audio_features_cached(
+                                w,
+                                sample_rate,
+                                samp_sub[i].midi_pitch,
+                                eff_g,
+                            ));
+                        }
+                        Some((samp_sub, rf, b_val))
+                    })
+                    .collect();
+
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let aa_decim = enable_aa_decimation != 0;
+            let use_par = autotune::use_rayon_parallel();
+
+            let all_tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> =
+                (0..num_tiers)
+                    .map(|n_idx| {
+                        let lc = l_counts[n_idx] as usize;
+                        if lc == 0 || lc > 3 {
+                            return (Vec::new(), 1);
+                        }
+                        let base = n_idx * 3;
+                        let vm = t_vms.map_or(1, |v| v[n_idx]);
+                        let mut layers = Vec::with_capacity(lc);
+                        for k in 0..lc {
+                            let idx = base + k;
+                            let f_opt =
+                                t_filters.map(|fs| &fs[idx]).filter(|f| f.filt_enabled != 0);
+                            let det = t_detunes.map_or(0.0, |ds| ds[idx]);
+                            let vol = t_vols.map_or(15, |vs| vs[idx]);
+                            layers.push((&t_genomes[idx], f_opt, det, vol));
+                        }
+                        (layers, vm)
+                    })
+                    .collect();
+
+            let valid_targets: Vec<(usize, &[NoteSample], &[AudioFeatures], f32)> =
+                prepared_targets
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(m_idx, opt)| {
+                        opt.as_ref()
+                            .map(|(samp_sub, rf, bright)| (m_idx, *samp_sub, rf.as_slice(), *bright))
+                    })
+                    .collect();
+
+            eval_cross_matrix_buckets_ms_ex(
+                &valid_targets,
+                num_targets,
+                &all_tier_specs,
+                multispeed,
+                &renderer,
+                aa_decim,
+                use_par,
+                out_slice,
+            );
+            0
+        }),
+    )
+}
+
 /// Evaluates a grid of `FilterSpec` candidates in parallel using `rayon`.
 /// `genomes` may have length `1` (shared across all samples) or `num_samples`.
 /// Returns `0` on success, `-1` on invalid arguments.
@@ -1608,6 +2495,15 @@ unsafe fn render_sf2_probe_internal(
     out_buf: *mut f32,
     out_len: usize,
 ) -> usize {
+    if out_buf.is_null() || out_len == 0 {
+        return crate::sf2_synth::sanitize_probe_durations(
+            gate_sec,
+            total_sec,
+            sample_rate.max(8000),
+        )
+        .0;
+    }
+
     let progs_slice: &[i32] = slice_from_raw_checked(progs, num_progs).unwrap_or(&[]);
 
     let sf2_str = if sf2_path.is_null() {
@@ -1942,6 +2838,102 @@ pub unsafe extern "C" fn chipforge_refine_legato_retrigger(
             );
             *out_genome = refined;
             0
+        }),
+    )
+}
+
+/// Unified single-call drum optimizer solving all requested tiers (`Dry 1V`, `Filtered 1V`,
+/// `Cross-SID 2V`, `Same-Chip 2V`, and `Cross-SID 3V`) without duplicate `ref_feat` extraction
+/// or redundant Stage 1-6 1V re-optimizations. Returns `0` on success, `-1` on invalid args.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
+    ref_wav: *const f32,
+    ref_len: usize,
+    gate_sec: f32,
+    midi_pitch: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    iterations: u32,
+    task_seed: u64,
+    enable_cross_sid: u8,
+    enable_same_chip_2v: u8,
+    enable_3sid: u8,
+    seed_genome: *const SidGenome,
+    out_dry_genome: *mut SidGenome,
+    out_dry_loss: *mut f32,
+    out_2sid_res: *mut Drum2SidResult,
+    out_same_chip_res: *mut Drum2SidResult,
+    out_3sid_res: *mut Drum3SidResult,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            let Some(wav_slice) = slice_from_raw_checked(ref_wav, ref_len) else {
+                return -1;
+            };
+            let seed = if seed_genome.is_null() {
+                SidGenome::default()
+            } else {
+                *seed_genome
+            };
+            let (dry_g, dry_loss, res2, same_chip_res, res3) = optimize_drum_all_tiers_ex(
+                wav_slice,
+                gate_sec,
+                midi_pitch,
+                sample_rate,
+                is_6581 != 0,
+                multispeed,
+                iterations,
+                task_seed,
+                enable_cross_sid != 0,
+                enable_same_chip_2v != 0,
+                enable_3sid != 0,
+                &seed,
+            );
+            if !out_dry_genome.is_null() {
+                *out_dry_genome = dry_g;
+            }
+            if !out_dry_loss.is_null() {
+                *out_dry_loss = dry_loss;
+            }
+            if !out_2sid_res.is_null() {
+                *out_2sid_res = res2;
+            }
+            if !out_same_chip_res.is_null() {
+                *out_same_chip_res = same_chip_res;
+            }
+            if !out_3sid_res.is_null() {
+                *out_3sid_res = res3;
+            }
+            0
+        }),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn chipforge_set_active_workers_hint(workers: usize) {
+    crate::cuda_backend::set_active_workers_hint(workers);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_load_neural_seed_model(
+    path_ptr: *const c_char,
+    max_seeds: u8,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if path_ptr.is_null() {
+                return -1;
+            }
+            let Ok(path_str) = CStr::from_ptr(path_ptr).to_str() else {
+                return -1;
+            };
+            match nn_seed::load_neural_seed_model(path_str, max_seeds) {
+                Ok(k) => k as i32,
+                Err(_) => -1,
+            }
         }),
     )
 }

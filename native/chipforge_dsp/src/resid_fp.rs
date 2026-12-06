@@ -1173,28 +1173,55 @@ impl SidFpSingleVoice {
         let mut acc_out = 0.0f32;
         let mut out_count = 0u32;
 
-        for _ in 0..n_cycles {
-            self.env.clock();
-            self.wave.clock();
-            if use_mod {
-                self.mod_wave.clock();
-                if self.mod_wave.msb_rising && self.wave.sync {
-                    self.wave.accumulator = 0;
+        if self.env.rate_counter + (n_cycles as i32) < self.env.rate_period {
+            self.env.clock_n(n_cycles as i32);
+            let env_val = self.env.output();
+            for _ in 0..n_cycles {
+                self.wave.clock();
+                if use_mod {
+                    self.mod_wave.clock();
+                    if self.mod_wave.msb_rising && self.wave.sync {
+                        self.wave.accumulator = 0;
+                    }
                 }
-            }
 
-            let v_out = self.wave.output(self.mod_wave.accumulator) * self.env.output() + self.voice_dc;
+                let v_out = self.wave.output(self.mod_wave.accumulator) * env_val + self.voice_dc;
 
-            let gate = self.filter_cycle_gate;
-            self.filter_cycle_gate = gate.wrapping_add(1);
-            if (gate & 1) != 0 {
-                let avg = (self.last_voice_sample + v_out) * 0.5;
-                let f_out = self.filter.clock(avg, 0.0, 0.0, 0.0);
-                self.extfilt.clock(f_out);
-                acc_out += self.extfilt.output();
-                out_count += 1;
+                let gate = self.filter_cycle_gate;
+                self.filter_cycle_gate = gate.wrapping_add(1);
+                if (gate & 1) != 0 {
+                    let avg = (self.last_voice_sample + v_out) * 0.5;
+                    let f_out = self.filter.clock(avg, 0.0, 0.0, 0.0);
+                    self.extfilt.clock(f_out);
+                    acc_out += self.extfilt.output();
+                    out_count += 1;
+                }
+                self.last_voice_sample = v_out;
             }
-            self.last_voice_sample = v_out;
+        } else {
+            for _ in 0..n_cycles {
+                self.env.clock();
+                self.wave.clock();
+                if use_mod {
+                    self.mod_wave.clock();
+                    if self.mod_wave.msb_rising && self.wave.sync {
+                        self.wave.accumulator = 0;
+                    }
+                }
+
+                let v_out = self.wave.output(self.mod_wave.accumulator) * self.env.output() + self.voice_dc;
+
+                let gate = self.filter_cycle_gate;
+                self.filter_cycle_gate = gate.wrapping_add(1);
+                if (gate & 1) != 0 {
+                    let avg = (self.last_voice_sample + v_out) * 0.5;
+                    let f_out = self.filter.clock(avg, 0.0, 0.0, 0.0);
+                    self.extfilt.clock(f_out);
+                    acc_out += self.extfilt.output();
+                    out_count += 1;
+                }
+                self.last_voice_sample = v_out;
+            }
         }
 
         if out_count > 0 {
@@ -1231,20 +1258,40 @@ impl SidFpSingleVoice {
         let mut acc_out = 0.0f32;
         let mut env_peak = 0.0f32;
 
-        for _ in 0..n_cycles {
-            self.env.clock();
-            self.wave.clock();
-            if use_mod {
-                self.mod_wave.clock();
-                if self.mod_wave.msb_rising && self.wave.sync {
-                    self.wave.accumulator = 0;
-                }
-            }
+        if self.env.rate_counter + (n_cycles as i32) < self.env.rate_period {
+            self.env.clock_n(n_cycles as i32);
             let e = self.env.output();
-            if e > env_peak {
+            if n_cycles > 0 && e > env_peak {
                 env_peak = e;
             }
-            acc_out += self.wave.output(self.mod_wave.accumulator) * e;
+            let mut wave_sum = 0.0f32;
+            for _ in 0..n_cycles {
+                self.wave.clock();
+                if use_mod {
+                    self.mod_wave.clock();
+                    if self.mod_wave.msb_rising && self.wave.sync {
+                        self.wave.accumulator = 0;
+                    }
+                }
+                wave_sum += self.wave.output(self.mod_wave.accumulator);
+            }
+            acc_out = wave_sum * e;
+        } else {
+            for _ in 0..n_cycles {
+                self.env.clock();
+                self.wave.clock();
+                if use_mod {
+                    self.mod_wave.clock();
+                    if self.mod_wave.msb_rising && self.wave.sync {
+                        self.wave.accumulator = 0;
+                    }
+                }
+                let e = self.env.output();
+                if e > env_peak {
+                    env_peak = e;
+                }
+                acc_out += self.wave.output(self.mod_wave.accumulator) * e;
+            }
         }
 
         let norm = 1.0 / (2047.0 * 255.0);
