@@ -61,29 +61,24 @@ public static class Sf2Probe
         int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
         var buf = new float[estCap];
         fixed (int* pProgs = safeProgs)
-        fixed (float* pBuf = buf)
         {
-            nuint req = NativeDsp.chipforge_render_sf2_probe_vel(
-                sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, null, 0);
-            int reqLen = Math.Max(1, (int)req);
-            if (reqLen > buf.Length)
+            nuint written;
+            fixed (float* pBuf = buf)
             {
-                buf = new float[reqLen];
+                written = NativeDsp.chipforge_render_sf2_probe_vel(
+                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
+            }
+            if (written > (nuint)buf.Length)
+            {
+                buf = new float[(int)written];
                 fixed (float* pBuf2 = buf)
                 {
-                    nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
+                    written = NativeDsp.chipforge_render_sf2_probe_vel(
                         sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
-                    int actual = Math.Clamp((int)written, 0, buf.Length);
-                    return actual == buf.Length ? buf : buf[..actual];
                 }
             }
-            else
-            {
-                nuint written = NativeDsp.chipforge_render_sf2_probe_vel(
-                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
-                int actual = Math.Clamp((int)written, 0, buf.Length);
-                return actual == buf.Length ? buf : buf[..actual];
-            }
+            int actual = Math.Clamp((int)written, 0, buf.Length);
+            return actual == buf.Length ? buf : buf[..actual];
         }
     }
 }

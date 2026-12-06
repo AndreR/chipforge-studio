@@ -509,6 +509,53 @@ public static unsafe partial class NativeDsp
         in NativeSearchOptions opts);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_optimize_instrument_multi_seed_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        NativeSidGenome* seedGenomes,
+        nuint numSeeds,
+        NativeFilterSpec* sectionFilter,
+        uint iterations,
+        ulong taskSeed,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeSidGenome outBestGenome,
+        out float outInitLoss,
+        out float outBestLoss,
+        NativeSidGenome* outCompact2Genome,
+        float* outCompact2Loss,
+        NativeSidGenome* outCompact4Genome,
+        float* outCompact4Loss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_eval_cross_matrix_batch_ex(
+        float** targetRefWavs,
+        nuint* targetRefLens,
+        NativeNoteSample* targetSamples,
+        nuint* targetNumSamples,
+        float* targetBrightness,
+        nuint numTargets,
+        byte* tierLayerCounts,
+        NativeSidGenome* tierGenomes,
+        NativeFilterSpec* tierFilters,
+        float* tierDetunesCents,
+        byte* tierLayerVols,
+        int* tierVoicesModes,
+        nuint numTiers,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        byte enableOnsetAlign,
+        float* outLosses);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_eval_filter_grid(
         float** refWavs,
         nuint* refLens,
@@ -538,6 +585,23 @@ public static unsafe partial class NativeDsp
         float brightness,
         in NativeSearchOptions opts,
         out NativeInstrumentVariantsResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_refine_filtered_1v_ex(
+        in NativeSidGenome baseG1,
+        float** refWavPtrs,
+        nuint* refWavLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeSidGenome outFiltGenome,
+        out NativeFilterSpec outFiltSpec,
+        out float outFiltLoss,
+        out byte outHasFiltered);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_optimize_melodic_same_chip_ex(
@@ -574,6 +638,9 @@ public static unsafe partial class NativeDsp
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_set_worker_slot(int slot);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void chipforge_set_active_workers_hint(nuint workers);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern ulong chipforge_get_worker_subprogress(int slot);
@@ -700,6 +767,27 @@ public static unsafe partial class NativeDsp
         byte is6581,
         int multispeed,
         out NativeDrum3SidResult outResult);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_optimize_drum_all_tiers_ex(
+        float* refWav,
+        nuint refLen,
+        float gateSec,
+        int midiPitch,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        uint iterations,
+        ulong taskSeed,
+        byte enableCrossSid,
+        byte enableSameChip2v,
+        byte enable3sid,
+        NativeSidGenome* seedGenome,
+        NativeSidGenome* outDryGenome,
+        float* outDryLoss,
+        NativeDrum2SidResult* out2sidRes,
+        NativeDrum2SidResult* outSameChipRes,
+        NativeDrum3SidResult* out3sidRes);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_refine_legato_retrigger(
@@ -854,6 +942,27 @@ public static unsafe partial class NativeDsp
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte chipforge_audio_export_wav(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_load_neural_seed_model(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        byte maxSeeds);
+
+    public static bool TryLoadNeuralSeedModel(string path, byte maxSeeds = 24)
+    {
+        try
+        {
+            return !string.IsNullOrEmpty(path) && chipforge_load_neural_seed_model(path, maxSeeds) > 0;
+        }
+        catch (DllNotFoundException)
+        {
+            return false;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
 
     public static bool IsAvailable()
     {
