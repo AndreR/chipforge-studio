@@ -25,6 +25,7 @@ public sealed class SidFontStack
     private readonly Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmProgram = [];
     private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmPercNote = [];
+    private readonly Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>> _byComboKey = new(StringComparer.Ordinal);
 
     public IReadOnlyList<SidFontFile> Packs => _packs;
 
@@ -106,6 +107,7 @@ public sealed class SidFontStack
         _byId.Clear();
         _byGmProgram.Clear();
         _byGmPercNote.Clear();
+        _byComboKey.Clear();
 
         foreach (var pack in _packs)
         {
@@ -125,6 +127,20 @@ public sealed class SidFontStack
                 {
                     if (!(_byGmPercNote.TryGetValue(perc, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
                         _byGmPercNote[perc] = (entry, pack);
+                }
+
+                if (entry.ComboLayers is { Count: >= 2 } comboLayers)
+                {
+                    string comboKey = SidFontEntry.BuildComboProgramKey(comboLayers.Select(l => l.Program));
+                    if (!string.IsNullOrEmpty(comboKey))
+                    {
+                        if (!_byComboKey.TryGetValue(comboKey, out var comboList))
+                        {
+                            comboList = [];
+                            _byComboKey[comboKey] = comboList;
+                        }
+                        comboList.Add((entry, pack));
+                    }
                 }
             }
         }
@@ -207,6 +223,16 @@ public sealed class SidFontStack
         }
 
         return bySpeed.Select(kv => (kv.Key, kv.Value.Entry, kv.Value.Pack)).ToList();
+    }
+
+    public SidFontEntry? ResolveComboPrograms(IEnumerable<int> progs, int? targetMultispeed = null)
+    {
+        ArgumentNullException.ThrowIfNull(progs);
+        string key = SidFontEntry.BuildComboProgramKey(progs);
+        if (string.IsNullOrEmpty(key) || !_byComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
+            return null;
+
+        return SelectWinnerWithMultispeed(indexed, targetMultispeed)?.Entry;
     }
 
     /// <summary>

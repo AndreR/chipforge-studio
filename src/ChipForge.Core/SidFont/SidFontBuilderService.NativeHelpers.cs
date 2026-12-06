@@ -97,6 +97,37 @@ public sealed partial class SidFontBuilderService
         return (fi.Length, hex);
     }
 
+    private static SidFontEntry CreateNewMelodicEntry(
+        MelodicWorkItem item,
+        List<SidFontCell> cells,
+        Dictionary<string, SidFontCellAlias>? aliases,
+        Dictionary<string, Dictionary<string, float>>? matrix,
+        string updatedUtc)
+    {
+        bool isCombo = item.ComboLayers is { Count: >= 2 };
+        return new SidFontEntry
+        {
+            Id = item.EntryId,
+            Name = item.EntryName,
+            Category = isCombo ? SidFontCategories.Combo : SidFontCategories.ForGmProgram(item.Program),
+            GmProgram = isCombo ? null : item.Program,
+            ComboLayers = isCombo
+                ? item.ComboLayers!.Select(l => new SidFontComboLayer
+                {
+                    Bank = l.Bank,
+                    Program = l.Program,
+                    Gain = l.Gain,
+                    Transpose = l.Transpose,
+                }).ToList()
+                : null,
+            PreviewPattern = !isCombo && GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
+            Cells = cells,
+            Aliases = aliases,
+            CrossEvalMatrix = matrix,
+            UpdatedUtc = updatedUtc,
+        };
+    }
+
     private static unsafe float[] RenderSf2Probe(
         string sf2,
         int[] progs,
@@ -158,6 +189,102 @@ public sealed partial class SidFontBuilderService
             s_sf2ProbeCache.TryAdd(cacheKey, result);
         return result;
     }
+
+    private static unsafe float[] RenderSf2ComboProbe(
+        string sf2,
+        IReadOnlyList<SidFontComboLayer> layers,
+        int pitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        int velocity = 96)
+    {
+        byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
+        string progsKey = "combo:" + string.Join('|', layers.Select(l =>
+            $"{l.Bank}:{l.Program}:{l.Gain.ToString("G9", CultureInfo.InvariantCulture)}:{l.Transpose}"));
+        var cacheKey = new Sf2ProbeCacheKey(
+            sf2,
+            progsKey,
+            pitch,
+            (int)MathF.Round(gateSec * 1000f),
+            (int)MathF.Round(totalSec * 1000f),
+            sampleRate,
+            false,
+            velClamped);
+        if (s_sf2ProbeCache.TryGetValue(cacheKey, out float[]? cached))
+            return cached;
+
+        int layerCount = layers.Count;
+        var nativeLayers = new NativeSf2MixLayer[layerCount];
+        for (int i = 0; i < layerCount; i++)
+        {
+            var l = layers[i];
+            nativeLayers[i] = new NativeSf2MixLayer
+            {
+                Bank = l.Bank,
+                Prog = l.Program,
+                Gain = l.Gain,
+                Transpose = l.Transpose,
+            };
+        }
+
+        float[] result;
+        fixed (NativeSf2MixLayer* pLayers = nativeLayers)
+        {
+            nuint needed = NativeDsp.chipforge_render_sf2_combo_probe(
+                sf2,
+                layerCount > 0 ? pLayers : null,
+                (nuint)layerCount,
+                pitch,
+                gateSec,
+                totalSec,
+                sampleRate,
+                velClamped,
+                null,
+                0);
+            if (needed == 0)
+            {
+                result = [];
+            }
+            else
+            {
+                var buf = new float[(int)needed];
+                nuint written;
+                fixed (float* pBuf = buf)
+                {
+                    written = NativeDsp.chipforge_render_sf2_combo_probe(
+                        sf2,
+                        layerCount > 0 ? pLayers : null,
+                        (nuint)layerCount,
+                        pitch,
+                        gateSec,
+                        totalSec,
+                        sampleRate,
+                        velClamped,
+                        pBuf,
+                        (nuint)buf.Length);
+                }
+                int actual = Math.Clamp((int)written, 0, buf.Length);
+                result = actual == buf.Length ? buf : buf[..actual];
+            }
+        }
+
+        if (s_sf2ProbeCache.Count < Sf2ProbeCacheMaxEntries)
+            s_sf2ProbeCache.TryAdd(cacheKey, result);
+        return result;
+    }
+
+    private static float[] RenderMelodicItemProbe(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int[] progsArr,
+        int pitch,
+        float gateSec,
+        float totalSec,
+        byte midiVel) =>
+        item.ComboLayers is { Count: >= 2 } comboLayers
+            ? RenderSf2ComboProbe(ctx.Sf2Path, comboLayers, pitch, gateSec, totalSec, ctx.SampleRate, midiVel)
+            : RenderSf2Probe(ctx.Sf2Path, progsArr, pitch, gateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel);
 
     private static unsafe (NativeSidGenome BestGenome, float InitLoss, float BestLoss) OptimizeInstrumentEx(
         IReadOnlyList<float[]> refs,

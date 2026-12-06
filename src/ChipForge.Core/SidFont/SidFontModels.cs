@@ -414,6 +414,14 @@ public static class SidFontCellKey
     }
 }
 
+public sealed record SidFontComboLayer
+{
+    public int Bank { get; init; }
+    public int Program { get; init; }
+    public float Gain { get; init; } = 1.0f;
+    public int Transpose { get; init; }
+}
+
 public sealed record SidFontEntry
 {
     public string Id { get; init; } = "";
@@ -422,6 +430,7 @@ public sealed record SidFontEntry
     public List<string>? Tags { get; init; }
     public int? GmProgram { get; init; }
     public int? GmPercNote { get; init; }
+    public IReadOnlyList<SidFontComboLayer>? ComboLayers { get; init; }
     public bool UserLocked { get; init; }
     public string VelocityMode { get; init; } = "cutoff_and_sustain";
     public string? PreviewPattern { get; init; }
@@ -443,6 +452,12 @@ public sealed record SidFontEntry
     [JsonPropertyName("updated_utc")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UpdatedUtc { get; init; }
+
+    public static string BuildComboProgramKey(IEnumerable<int> progs)
+    {
+        ArgumentNullException.ThrowIfNull(progs);
+        return string.Join('+', progs.OrderBy(p => p));
+    }
 }
 
 public sealed record SidFontCell

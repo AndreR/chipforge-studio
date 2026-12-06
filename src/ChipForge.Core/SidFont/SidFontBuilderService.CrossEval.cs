@@ -336,7 +336,7 @@ public sealed partial class SidFontBuilderService
         if (!forceNative && string.Equals(item.Dur, "sustained", StringComparison.OrdinalIgnoreCase))
         {
             int sustainedProbePitch = item.Pitches[item.Pitches.Length / 2];
-            float[] probe1s = RenderSf2Probe(ctx.Sf2Path, progsArr, sustainedProbePitch, 1.00f, 1.25f, ctx.SampleRate, isPerc: false, midiVel);
+            float[] probe1s = RenderMelodicItemProbe(ctx, item, progsArr, sustainedProbePitch, 1.00f, 1.25f, midiVel);
             float sustainRatio = SidFontDurationSpecs.ComputeSustainRatio(probe1s, (int)ctx.SampleRate);
             if (sustainRatio < SidFontDurationSpecs.SustainedMinRatio)
             {
@@ -367,9 +367,9 @@ public sealed partial class SidFontBuilderService
 
                     if (longTier is not null)
                     {
-                        float[] probeSust = RenderSf2Probe(
-                            ctx.Sf2Path, progsArr, sustainedProbePitch,
-                            item.GateSec, item.GateSec + 0.25f, ctx.SampleRate, isPerc: false, midiVel);
+                        float[] probeSust = RenderMelodicItemProbe(
+                            ctx, item, progsArr, sustainedProbePitch,
+                            item.GateSec, item.GateSec + 0.25f, midiVel);
                         var sustSample = new NativeNoteSample
                         {
                             MidiPitch = sustainedProbePitch,
@@ -409,20 +409,15 @@ public sealed partial class SidFontBuilderService
                     string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                     if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
                     {
-                        existingEntry = new SidFontEntry
-                        {
-                            Id = item.EntryId,
-                            Name = item.EntryName,
-                            Category = SidFontCategories.ForGmProgram(item.Program),
-                            GmProgram = item.Program,
-                            PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
-                            Cells = [],
-                            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                        existingEntry = CreateNewMelodicEntry(
+                            item,
+                            [],
+                            new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
                             {
                                 [sustKey] = decayAlias,
                             },
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
+                            null,
+                            entryUpdatedUtc);
                     }
                     else
                     {
@@ -496,8 +491,8 @@ public sealed partial class SidFontBuilderService
         precomputedCenterRef = null;
         if (!forceNative && !string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase))
         {
-            float[] probeVel = RenderSf2Probe(ctx.Sf2Path, progsArr, centerPitch, item.GateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel);
-            float[] probeMid = RenderSf2Probe(ctx.Sf2Path, progsArr, centerPitch, item.GateSec, totalSec, ctx.SampleRate, isPerc: false, 96);
+            float[] probeVel = RenderMelodicItemProbe(ctx, item, progsArr, centerPitch, item.GateSec, totalSec, midiVel);
+            float[] probeMid = RenderMelodicItemProbe(ctx, item, progsArr, centerPitch, item.GateSec, totalSec, 96);
             precomputedCenterRef = probeVel;
 
             if (AreVelocityTimbresEquivalent(probeVel, probeMid, (int)ctx.SampleRate, out float meanErbDbDiff, out float envCorr))
@@ -573,20 +568,15 @@ public sealed partial class SidFontBuilderService
                     string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                     if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
                     {
-                        existingEntry = new SidFontEntry
-                        {
-                            Id = item.EntryId,
-                            Name = item.EntryName,
-                            Category = SidFontCategories.ForGmProgram(item.Program),
-                            GmProgram = item.Program,
-                            PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
-                            Cells = [],
-                            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                        existingEntry = CreateNewMelodicEntry(
+                            item,
+                            [],
+                            new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
                             {
                                 [velKey] = velAlias,
                             },
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
+                            null,
+                            entryUpdatedUtc);
                     }
                     else
                     {
@@ -742,8 +732,10 @@ public sealed partial class SidFontBuilderService
         bool forceReevalAliases,
         bool useExtendedEval)
     {
-        if (snap.GmProgram is not int prog)
+        bool isCombo = snap.ComboLayers is { Count: >= 2 };
+        if (snap.GmProgram is not int && !isCombo)
             return null;
+        int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
 
         SidFontEntry working = ensureCompanionLegato
             ? EnsureCompanionPercussiveLegatoAliases(snap)
@@ -796,9 +788,13 @@ public sealed partial class SidFontBuilderService
                 var cacheKey = (aReg.ToLowerInvariant(), aDur.ToLowerInvariant(), aVel.ToLowerInvariant());
                 if (!probeCache.TryGetValue(cacheKey, out float[]? probe))
                 {
-                    probe = RenderSf2Probe(
-                        sf2Path, [prog], centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
-                        sampleRate, isPerc: false, aliasMidiVel);
+                    probe = isCombo
+                        ? RenderSf2ComboProbe(
+                            sf2Path, working.ComboLayers!, centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
+                            sampleRate, aliasMidiVel)
+                        : RenderSf2Probe(
+                            sf2Path, [prog], centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
+                            sampleRate, isPerc: false, aliasMidiVel);
                     probeCache[cacheKey] = probe;
                 }
 
@@ -869,12 +865,18 @@ public sealed partial class SidFontBuilderService
         NativeNoteSample[] Samples,
         float[][] Refs);
 
+    private static string BuildComboTargetCacheKey(IReadOnlyList<SidFontComboLayer> layers) =>
+        "combo:" + string.Join('|', layers.Select(l =>
+            $"{l.Bank}:{l.Program}:{l.Gain.ToString("G9", CultureInfo.InvariantCulture)}:{l.Transpose}"));
+
     private static List<CrossEvalTarget> BuildCrossEvalTargets(
         int prog,
+        IReadOnlyList<SidFontComboLayer>? comboLayers,
         string sf2Path,
         uint sampleRate,
         Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache)
     {
+        bool isCombo = comboLayers is { Count: >= 2 };
         var baseTargets = new List<CrossEvalTarget>(27);
         foreach (string reg in new[] { "low", "mid", "high" })
         {
@@ -906,9 +908,13 @@ public sealed partial class SidFontBuilderService
                         }
                         else
                         {
-                            refs[k] = RenderSf2Probe(
-                                sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
-                                sampleRate, isPerc: false, midiVel);
+                            refs[k] = isCombo
+                                ? RenderSf2ComboProbe(
+                                    sf2Path, comboLayers!, regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                    sampleRate, midiVel)
+                                : RenderSf2Probe(
+                                    sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                    sampleRate, isPerc: false, midiVel);
                             if (k == centerIdx && sharedProbeCache is not null)
                                 sharedProbeCache[pk] = refs[k];
                         }
@@ -1123,7 +1129,7 @@ public sealed partial class SidFontBuilderService
 
         // Render SF2 references for all 27 (register x duration x velocity) combinations
         // so every tier gets a complete 54-cell CrossEvalMatrix (retrigger + legato share the same SF2 reference).
-        var baseTargets = BuildCrossEvalTargets(prog, sf2Path, sampleRate, sharedProbeCache);
+        var baseTargets = BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache);
         if (baseTargets.Count == 0)
             return null;
 
