@@ -34,7 +34,7 @@ use loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
-use sf2_synth::{render_fallback_probe, render_sf2_probe_with_vel};
+use sf2_synth::{render_fallback_probe, render_sf2_combo_probe, render_sf2_probe_with_vel, Sf2MixLayer};
 use shared_opt::active_filter_opt;
 pub use sid_model::{
     render_sidfont_sequence_stereo, FastGt2SidRenderer, FilterSpec, SequenceLayerSpec, SidGenome,
@@ -2626,6 +2626,130 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     )
 }
 
+/// Multi-layer SF2 combo probe: renders each `Sf2MixLayer` (bank, prog, gain, transpose) on an
+/// isolated synthesizer instance, sums with layer weights, and peak-normalizes. Falls back to a
+/// weighted deterministic synthetic probe if `sf2_path` is null/empty or fails to load.
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
+    sf2_path: *const c_char,
+    layers: *const Sf2MixLayer,
+    num_layers: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    velocity: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let sr = sample_rate.max(8000);
+            if out_buf.is_null() || out_len == 0 {
+                return crate::sf2_synth::sanitize_probe_durations(gate_sec, total_sec, sr).0;
+            }
+
+            let layers_slice: &[Sf2MixLayer] =
+                slice_from_raw_checked(layers, num_layers).unwrap_or(&[]);
+
+            let sf2_str = if sf2_path.is_null() {
+                ""
+            } else {
+                CStr::from_ptr(sf2_path).to_str().unwrap_or("")
+            };
+
+            let fallback_combo = || {
+                let (total_samples, _) =
+                    crate::sf2_synth::sanitize_probe_durations(gate_sec, total_sec, sr);
+                let mut acc = vec![0.0f32; total_samples];
+                if layers_slice.is_empty() {
+                    acc = render_fallback_probe(
+                        &[0],
+                        midi_pitch,
+                        gate_sec,
+                        total_sec,
+                        sample_rate,
+                        false,
+                    );
+                } else {
+                    for layer in layers_slice {
+                        let gain = if layer.gain.is_finite() {
+                            layer.gain.max(0.0)
+                        } else {
+                            0.0
+                        };
+                        if gain <= 0.0 {
+                            continue;
+                        }
+                        let prog = layer.prog.clamp(0, 127);
+                        let pitch = midi_pitch.saturating_add(layer.transpose).clamp(0, 127);
+                        let is_perc = layer.bank == 128;
+                        let part = render_fallback_probe(
+                            &[prog],
+                            pitch,
+                            gate_sec,
+                            total_sec,
+                            sample_rate,
+                            is_perc,
+                        );
+                        let n = acc.len().min(part.len());
+                        for i in 0..n {
+                            acc[i] += part[i] * gain;
+                        }
+                    }
+                    let target_peak = if velocity == 96 {
+                        0.85
+                    } else {
+                        let vgain = ((velocity.clamp(1, 127) as f32) / 96.0)
+                            .powi(2)
+                            .clamp(0.05, 1.35);
+                        (0.85 * vgain).min(0.99)
+                    };
+                    let peak = acc.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+                    if peak > 1e-5 {
+                        let scale = target_peak / peak;
+                        for s in &mut acc {
+                            *s *= scale;
+                        }
+                    }
+                }
+                if layers_slice.is_empty() && velocity != 96 {
+                    let vgain = ((velocity.clamp(1, 127) as f32) / 96.0)
+                        .powi(2)
+                        .clamp(0.05, 1.35);
+                    let target_peak = (0.85 * vgain).min(0.99);
+                    let scale = target_peak / 0.85;
+                    for s in &mut acc {
+                        *s = (*s * scale).clamp(-0.99, 0.99);
+                    }
+                }
+                acc
+            };
+
+            let wav = if !sf2_str.trim().is_empty() {
+                match render_sf2_combo_probe(
+                    sf2_str,
+                    layers_slice,
+                    midi_pitch,
+                    gate_sec,
+                    total_sec,
+                    sample_rate,
+                    velocity,
+                ) {
+                    Ok(w) => w,
+                    Err(_) => fallback_combo(),
+                }
+            } else {
+                fallback_combo()
+            };
+
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
 /// Optimizes a single SID percussion patch (when `enable_filter != 0`, includes per-drum HP/BP/LP
 /// filter co-tuning, RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length)
 /// against `ref_wav`. Returns `0` on success, `-1` on invalid arguments.
@@ -2936,6 +3060,11 @@ pub unsafe extern "C" fn chipforge_load_neural_seed_model(
             }
         }),
     )
+}
+
+#[no_mangle]
+pub extern "C" fn chipforge_set_neural_seeds_enabled(enabled: u8) {
+    nn_seed::set_neural_seeds_enabled(enabled != 0);
 }
 
 #[cfg(test)]

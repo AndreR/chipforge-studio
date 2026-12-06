@@ -1883,6 +1883,53 @@ mod tests {
     }
 
     #[test]
+    fn test_render_sf2_combo_probe_ffi() {
+        let sr = 22050u32;
+        let layers = [
+            sf2_synth::Sf2MixLayer { bank: 0, prog: 0, gain: 1.0, transpose: 0 },
+            sf2_synth::Sf2MixLayer { bank: 0, prog: 48, gain: 0.7, transpose: 12 },
+        ];
+        // 1. Length query when out_buf is null or out_len == 0
+        let req_len = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                layers.as_ptr(),
+                layers.len(),
+                60,
+                0.20,
+                0.35,
+                sr,
+                96,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let expected_len = (0.35f32 * sr as f32).round() as usize;
+        assert_eq!(req_len, expected_len);
+
+        // 2. Fallback audio when sf2_path is null
+        let mut buf = vec![0.0f32; req_len];
+        let written = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                layers.as_ptr(),
+                layers.len(),
+                60,
+                0.20,
+                0.35,
+                sr,
+                96,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        assert_eq!(written, req_len);
+        assert!(buf.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
+        let rms = (buf.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / buf.len() as f64).sqrt();
+        assert!(rms > 0.01, "combo fallback probe should produce audible audio, got rms={rms}");
+    }
+
+    #[test]
     fn test_sync_ringmod_0x17_keeps_pitch_locked() {
         let sr = 48000u32;
         let gate = 0.80f32;

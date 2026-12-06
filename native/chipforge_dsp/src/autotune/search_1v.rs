@@ -1191,7 +1191,9 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
     if !ref_feats.is_empty() {
         let nn_seeds = crate::nn_seed::predict_seeds_for_features(
             &ref_feats[mid_idx],
+            samples[mid_idx].midi_pitch,
             section_filter.is_some(),
+            multispeed.clamp(0, 255) as u8,
         );
         if !nn_seeds.is_empty() {
             let mut seen: HashSet<GenomeCacheKey> = sweep_candidates

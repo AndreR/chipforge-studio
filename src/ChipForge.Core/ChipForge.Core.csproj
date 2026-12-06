@@ -14,6 +14,10 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\instrument_loudness_profile_8580.json" />
     <EmbeddedResource Include="Assets\instrument_loudness_profile_6581.json" />
+    <None Include="..\..\tools\ml\seed_predictor.cfnn" Condition="Exists('..\..\tools\ml\seed_predictor.cfnn')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>seed_predictor.cfnn</Link>
+    </None>
     <None Include="..\..\native\chipforge_dsp\target\release\chipforge_dsp.dll" Condition="Exists('..\..\native\chipforge_dsp\target\release\chipforge_dsp.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>chipforge_dsp.dll</Link>
