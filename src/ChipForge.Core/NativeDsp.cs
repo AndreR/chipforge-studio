@@ -64,6 +64,15 @@ public unsafe struct NativeFilterSpec
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct NativeSf2MixLayer
+{
+    public int Bank;
+    public int Prog;
+    public float Gain;
+    public int Transpose;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct NativeNoteSample
 {
     public int MidiPitch;
@@ -830,6 +839,19 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_sf2_combo_probe(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        NativeSf2MixLayer* layers,
+        nuint numLayers,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte velocity,
+        float* outBuf,
+        nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_audio_load_midi_preview(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
@@ -947,6 +969,23 @@ public static unsafe partial class NativeDsp
     public static extern int chipforge_load_neural_seed_model(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         byte maxSeeds);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void chipforge_set_neural_seeds_enabled(byte enabled);
+
+    public static void SetNeuralSeedsEnabled(bool enabled)
+    {
+        try
+        {
+            chipforge_set_neural_seeds_enabled(enabled ? (byte)1 : (byte)0);
+        }
+        catch (DllNotFoundException)
+        {
+        }
+        catch (EntryPointNotFoundException)
+        {
+        }
+    }
 
     public static bool TryLoadNeuralSeedModel(string path, byte maxSeeds = 24)
     {

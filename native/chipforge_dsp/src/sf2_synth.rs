@@ -243,14 +243,17 @@ pub fn render_sf2_combo_probe(
 
         let mut synth = Synthesizer::new(&sf2, &settings)
             .map_err(|e| format!("Failed to create rustysynth Synthesizer: {}", e))?;
-        synth.process_midi_message(0, 0xB0, 0x00, bank);
-        synth.process_midi_message(0, 0xC0, prog, 0);
-        synth.note_on(0, pitch, vel);
+        let ch = if bank == 128 { 9 } else { 0 };
+        if bank != 128 {
+            synth.process_midi_message(ch, 0xB0, 0x00, bank);
+        }
+        synth.process_midi_message(ch, 0xC0, prog, 0);
+        synth.note_on(ch, pitch, vel);
 
         if gate_samples > 0 {
             synth.render(&mut left[..gate_samples], &mut right[..gate_samples]);
         }
-        synth.note_off(0, pitch);
+        synth.note_off(ch, pitch);
         if tail_samples > 0 {
             synth.render(&mut left[gate_samples..], &mut right[gate_samples..]);
         }
