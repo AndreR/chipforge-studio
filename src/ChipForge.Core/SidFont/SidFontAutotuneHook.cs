@@ -340,10 +340,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
             var eventQueries = new List<(QuantizedEvent Ev, string ProgKey, int Prog, string Reg, string Dur, string Vel, string Art, SidFontResolvedCell? Resolved, SidFontTierSelection? Selection)>(request.ActiveCleanEvents.Count);
             var uniqueFineKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier)>();
+            var comboEntryIdCache = new Dictionary<string, string?>(StringComparer.Ordinal);
 
             foreach (QuantizedEvent ev in request.ActiveCleanEvents)
             {
-                string pk = string.Join(",", ev.Progs.OrderBy(p => p));
+                string pk = SidFontPostOptimizer.BuildProgKey(ev);
                 int prog = ev.Prog;
                 string reg = ClassifyRegister(ev.Pitch);
                 double gateSec = Math.Max(1, ev.R1 - ev.R0) * request.SecPerRow;
@@ -352,9 +353,25 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 string art = legatoIds.Contains(ev.Id) ? "legato" : "retrigger";
 
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
-                SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
-                    ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed)
-                    : _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
+                SidFontResolvedCell? resolved = null;
+                if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
+                {
+                    resolved = _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
+                }
+                else
+                {
+                    if (ev.Progs.Count >= 2)
+                    {
+                        if (!comboEntryIdCache.TryGetValue(pk, out string? comboId))
+                        {
+                            comboId = _stack.ResolveComboPrograms(ev.Progs, request.Multispeed)?.Id;
+                            comboEntryIdCache[pk] = comboId;
+                        }
+                        if (!string.IsNullOrEmpty(comboId))
+                            resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
+                    }
+                    resolved ??= _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
+                }
                 SidFontTierSelection? sel = resolved is not null
                     ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                     : null;
@@ -406,9 +423,26 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     string art = domLegato ? "legato" : "retrigger";
 
                     _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
-                    SidFontResolvedCell? resolved = !string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId)
-                        ? _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed)
-                        : _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art, request.Multispeed);
+                    SidFontResolvedCell? resolved = null;
+                    if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
+                    {
+                        resolved = _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
+                    }
+                    else
+                    {
+                        var groupProgs = items[0].Ev.Progs;
+                        if (groupProgs.Count >= 2)
+                        {
+                            if (!comboEntryIdCache.TryGetValue(trkGrp.Key.ProgKey, out string? comboId))
+                            {
+                                comboId = _stack.ResolveComboPrograms(groupProgs, request.Multispeed)?.Id;
+                                comboEntryIdCache[trkGrp.Key.ProgKey] = comboId;
+                            }
+                            if (!string.IsNullOrEmpty(comboId))
+                                resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
+                        }
+                        resolved ??= _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art, request.Multispeed);
+                    }
                     SidFontTierSelection? sel = resolved is not null
                         ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                         : null;
@@ -504,10 +538,33 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 foreach (var kv in fbRes.LufsProfiles)
                     lufsProfiles.TryAdd(kv.Key, kv.Value);
             }
-            sectionFtPtrs = fbRes.SectionFtPtrs;
-            sectionFtPtrsByChip = fbRes.SectionFtPtrsByChip;
-            chipAffinityMap = fbRes.ChipAffinityMap;
+            bool isFullFallback = matchedEventIds.Count == 0;
+            if (isFullFallback)
+            {
+                sectionFtPtrs = fbRes.SectionFtPtrs;
+                sectionFtPtrsByChip = fbRes.SectionFtPtrsByChip;
+                chipAffinityMap = fbRes.ChipAffinityMap;
+            }
         }
+
+        // 4. Post-resolution filter alignment & song-calibrated LUFS profiling
+        var postOpt = SidFontPostOptimizer.Optimize(
+            request,
+            sections,
+            eventInstMap,
+            instruments,
+            tables,
+            emitter,
+            chipModels,
+            filterAllowed,
+            canMeasureNativeLufs,
+            lufsProfiles,
+            chipAffinityMap,
+            sectionFtPtrs,
+            sectionFtPtrsByChip);
+        chipAffinityMap = postOpt.ChipAffinityMap ?? chipAffinityMap;
+        sectionFtPtrs = postOpt.SectionFtPtrs ?? sectionFtPtrs;
+        sectionFtPtrsByChip = postOpt.SectionFtPtrsByChip ?? sectionFtPtrsByChip;
 
         if (exportedTierCache.Count > 0 || percInstMap.Count > 0)
         {

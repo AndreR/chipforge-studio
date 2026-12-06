@@ -1,0 +1,609 @@
+using System.Numerics;
+
+namespace ChipForge.Core.Autotune;
+
+public sealed class ChipPartitionTask
+{
+    public required int SecId { get; init; }
+    public required string ProgKey { get; init; }
+    public int? DominantProg { get; init; }
+    public int RoleCh { get; init; } // 0 = Lead, 1 = Harmony, 2 = Bass
+    public double TotalActiveRows { get; init; } = 1.0;
+    public double CentroidHz { get; init; } = 440.0;
+    public double MeanPan { get; init; } = 64.0;
+    public bool HasExplicitPan { get; init; }
+    public int ChipIdx { get; set; }
+    public int LocalRoleCh { get; set; }
+    public object? Tag { get; init; }
+}
+
+public sealed class ChipPartitionResult
+{
+    public required Dictionary<int, Dictionary<int, List<ChipPartitionTask>>> TasksByChipSec { get; init; }
+    public required Dictionary<(int ChipIdx, int SecId), double> ChipCentroids { get; init; }
+    public required Dictionary<(int SecId, string ProgKey), int> ChipAffinity { get; init; }
+}
+
+/// <summary>
+/// Physically grounded Multi-SID chip partitioning (<c>numSids</c> in 1..3):
+/// <list type="bullet">
+///   <item><description><c>spectral</c>: Per-section optimal 1D weighted Otsu (2-means) or 3-means clustering on <c>log2(centroid_hz)</c>.</description></item>
+///   <item><description><c>orchestral</c>: Song-wide stable stereo stage with optional MIDI CC 10 panning, Center-First (SID 3) &amp; L/R symmetry.</description></item>
+/// </list>
+/// </summary>
+public static class ChipPartitioner
+{
+    private static readonly float[] Resid6581Fc =
+    [
+        0, 128, 256, 384, 512, 640, 768, 832, 896, 960, 992, 1008, 1016, 1023,
+        1024, 1032, 1056, 1088, 1120, 1152, 1280, 1408, 1536, 1664, 1792, 1920, 2047
+    ];
+
+    private static readonly float[] Resid6581Hz =
+    [
+        220, 230, 250, 300, 420, 780, 1600, 2300, 3200, 4300, 5000, 5400, 5700, 6000,
+        4600, 4800, 5300, 6000, 6600, 7200, 9500, 12000, 14500, 16000, 17100, 17700, 18000
+    ];
+
+    private static readonly float[] Resid8580Fc =
+    [
+        0, 32, 64, 96, 128, 160, 192, 256, 320, 384, 512, 640, 768, 896,
+        1024, 1152, 1280, 1408, 1536, 1664, 1792, 1920, 1984, 2040, 2047
+    ];
+
+    private static readonly float[] Resid8580Hz =
+    [
+        30, 330, 672, 920, 1218, 1486, 1753, 2246, 2694, 3178, 4141, 5220, 6261, 7266,
+        8157, 9158, 9948, 10805, 11544, 12131, 12748, 13396, 13480, 13620, 13650
+    ];
+
+    /// <summary>
+    /// Exact reSID cutoff calibration for GT2's 8-bit filter cutoff byte (11-bit SID FC = cutoffByte &lt;&lt; 3).
+    /// </summary>
+    public static double CutoffByteToHz(byte cutoffByte, bool is6581)
+    {
+        float fc11 = Math.Min(2047.0f, cutoffByte * 8.0f);
+        float[] xs = is6581 ? Resid6581Fc : Resid8580Fc;
+        float[] ys = is6581 ? Resid6581Hz : Resid8580Hz;
+        if (fc11 <= xs[0]) return ys[0];
+        if (fc11 >= xs[^1]) return ys[^1];
+        for (int i = 0; i < xs.Length - 1; i++)
+        {
+            if (fc11 <= xs[i + 1])
+            {
+                float span = Math.Max(1e-6f, xs[i + 1] - xs[i]);
+                float t = (fc11 - xs[i]) / span;
+                return ys[i] + t * (ys[i + 1] - ys[i]);
+            }
+        }
+        return ys[^1];
+    }
+
+    /// <summary>
+    /// Computes the spectral centroid in Hz from a mono waveform using a Hann-windowed radix-2 FFT
+    /// (up to 1024 samples), falling back to MIDI pitch frequency when the signal is silent or too short.
+    /// </summary>
+    public static double ComputeSpectralCentroidHz(ReadOnlySpan<float> samples, uint sampleRate, int fallbackMidiPitch = 60)
+    {
+        double fallbackHz = 440.0 * Math.Pow(2.0, (fallbackMidiPitch - 69.0) / 12.0);
+        if (samples.Length < 64 || sampleRate < 1000)
+            return fallbackHz;
+
+        const int fftSize = 1024;
+        int n = Math.Min(fftSize, samples.Length);
+        var buf = new Complex[fftSize];
+        double energy = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double win = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / Math.Max(1, n - 1)));
+            float s = float.IsFinite(samples[i]) ? samples[i] : 0.0f;
+            double v = s * win;
+            energy += v * v;
+            buf[i] = new Complex(v, 0.0);
+        }
+        if (!double.IsFinite(energy) || energy < 1e-10)
+            return fallbackHz;
+
+        Radix2Fft(buf);
+
+        double num = 0.0;
+        double den = 0.0;
+        int half = fftSize / 2;
+        double binHz = sampleRate / (double)fftSize;
+        for (int k = 1; k < half; k++)
+        {
+            double mag = buf[k].Magnitude;
+            double hz = k * binHz;
+            num += hz * mag;
+            den += mag;
+        }
+        double centroid = den > 1e-12 ? num / den : fallbackHz;
+        return double.IsFinite(centroid) ? Math.Clamp(centroid, 40.0, sampleRate * 0.45) : fallbackHz;
+    }
+
+    private static void Radix2Fft(Complex[] buffer)
+    {
+        int n = buffer.Length;
+        int j = 0;
+        for (int i = 1; i < n; i++)
+        {
+            int bit = n >> 1;
+            while ((j & bit) != 0)
+            {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if (i < j)
+                (buffer[i], buffer[j]) = (buffer[j], buffer[i]);
+        }
+
+        for (int len = 2; len <= n; len <<= 1)
+        {
+            double ang = -2.0 * Math.PI / len;
+            var wlen = new Complex(Math.Cos(ang), Math.Sin(ang));
+            for (int i = 0; i < n; i += len)
+            {
+                Complex w = Complex.One;
+                int half = len >> 1;
+                for (int k = 0; k < half; k++)
+                {
+                    Complex u = buffer[i + k];
+                    Complex v = buffer[i + k + half] * w;
+                    buffer[i + k] = u + v;
+                    buffer[i + k + half] = u - v;
+                    w *= wlen;
+                }
+            }
+        }
+    }
+
+    public static ChipPartitionResult PartitionSectionTasksByChip(
+        IReadOnlyDictionary<int, List<ChipPartitionTask>> tasksBySec,
+        int numSids = 2,
+        string stereoStage = "spectral")
+    {
+        numSids = Math.Clamp(numSids, 1, 3);
+        var tasksByChipSec = new Dictionary<int, Dictionary<int, List<ChipPartitionTask>>>();
+        for (int c = 0; c < numSids; c++)
+            tasksByChipSec[c] = [];
+
+        var chipCentroids = new Dictionary<(int ChipIdx, int SecId), double>();
+        var chipAffinity = new Dictionary<(int SecId, string ProgKey), int>();
+        string stageMode = string.IsNullOrWhiteSpace(stereoStage)
+            ? "spectral"
+            : stereoStage.Trim().ToLowerInvariant();
+
+        static string CanonInstKey(ChipPartitionTask t) =>
+            t.DominantProg is { } dp ? dp.ToString() : t.ProgKey;
+
+        Dictionary<string, int>? songWideProgsChip = null;
+        if (numSids >= 2 && stageMode == "orchestral")
+        {
+            var progStats = new Dictionary<string, (double W, double LogCSum, double[] RoleW, double PanSum, bool HasPan)>(StringComparer.Ordinal);
+            foreach (var secTasks in tasksBySec.Values)
+            {
+                foreach (var t in secTasks)
+                {
+                    string pt = CanonInstKey(t);
+                    double wt = double.IsFinite(t.TotalActiveRows) ? Math.Max(1.0, t.TotalActiveRows) : 1.0;
+                    double cHz = double.IsFinite(t.CentroidHz) ? Math.Max(40.0, t.CentroidHz) : 440.0;
+                    double lc = Math.Log2(cHz);
+                    double panVal = double.IsFinite(t.MeanPan) ? Math.Clamp(t.MeanPan, 0.0, 127.0) : 64.0;
+                    int rch = Math.Abs(t.RoleCh) % 3;
+                    if (!progStats.TryGetValue(pt, out var st))
+                    {
+                        st = (0.0, 0.0, new double[3], 0.0, false);
+                    }
+                    st.W += wt;
+                    st.LogCSum += wt * lc;
+                    st.RoleW[rch] += wt;
+                    st.PanSum += wt * panVal;
+                    st.HasPan |= t.HasExplicitPan;
+                    progStats[pt] = st;
+                }
+            }
+
+            songWideProgsChip = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (progStats.Count > 0)
+            {
+                var globalGroups = new List<(double LogC, double W, int DomRole, string Pt, double PanG, bool HasPan)>(progStats.Count);
+                foreach (var (pt, st) in progStats)
+                {
+                    double wg = st.W;
+                    double logC = st.LogCSum / Math.Max(1e-9, wg);
+                    int domRole = 0;
+                    for (int r = 1; r < 3; r++)
+                    {
+                        if (st.RoleW[r] > st.RoleW[domRole])
+                            domRole = r;
+                    }
+                    double panG = st.PanSum / Math.Max(1e-9, wg);
+                    globalGroups.Add((logC, wg, domRole, pt, panG, st.HasPan));
+                }
+                globalGroups.Sort((a, b) =>
+                {
+                    int cmp = a.LogC.CompareTo(b.LogC);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.Pt, b.Pt);
+                });
+
+                double minPan = globalGroups.Min(g => g.PanG);
+                double maxPan = globalGroups.Max(g => g.PanG);
+                bool hasGenuineCc10Pan = globalGroups.Count >= 2
+                    && globalGroups.Any(g => g.HasPan)
+                    && (maxPan - minPan) >= 24.0;
+
+                bool panAssigned = false;
+                if (hasGenuineCc10Pan)
+                {
+                    var candMap = new Dictionary<string, int>(StringComparer.Ordinal);
+                    if (numSids == 3)
+                    {
+                        foreach (var g in globalGroups)
+                        {
+                            if (g.PanG <= 47.0)
+                                candMap[g.Pt] = 0;
+                            else if (g.PanG >= 81.0)
+                                candMap[g.Pt] = 1;
+                            else
+                                candMap[g.Pt] = 2;
+                        }
+                        if (candMap.Values.Distinct().Count() >= 2)
+                        {
+                            foreach (var kv in candMap)
+                                songWideProgsChip[kv.Key] = kv.Value;
+                            panAssigned = true;
+                        }
+                    }
+                    else
+                    {
+                        double[] wSide = [0.0, 0.0];
+                        var centerCands = new List<(double W, double Pan, string Pt)>();
+                        foreach (var g in globalGroups)
+                        {
+                            if (g.PanG < 60.0)
+                            {
+                                candMap[g.Pt] = 0;
+                                wSide[0] += g.W;
+                            }
+                            else if (g.PanG > 68.0)
+                            {
+                                candMap[g.Pt] = 1;
+                                wSide[1] += g.W;
+                            }
+                            else
+                            {
+                                centerCands.Add((g.W, g.PanG, g.Pt));
+                            }
+                        }
+                        foreach (var (wg, _, pt) in centerCands.OrderByDescending(x => x.W))
+                        {
+                            int pick = wSide[0] <= wSide[1] ? 0 : 1;
+                            candMap[pt] = pick;
+                            wSide[pick] += wg;
+                        }
+                        if (candMap.Values.Distinct().Count() >= 2)
+                        {
+                            foreach (var kv in candMap)
+                                songWideProgsChip[kv.Key] = kv.Value;
+                            panAssigned = true;
+                        }
+                    }
+                }
+
+                if (!panAssigned)
+                {
+                    if (numSids == 3 && globalGroups.Count >= 3)
+                    {
+                        var leadCands = globalGroups.Where(g => g.DomRole == 0).ToList();
+                        var bassCands = globalGroups.Where(g => g.DomRole == 2).ToList();
+                        var centerPts = new HashSet<string>(StringComparer.Ordinal);
+                        string? primaryLeadPt = leadCands.Count > 0 ? leadCands.MaxBy(g => g.W).Pt : null;
+                        string? primaryBassPt = bassCands.Count > 0 ? bassCands.MaxBy(g => g.W).Pt : null;
+                        if (primaryLeadPt is not null)
+                            centerPts.Add(primaryLeadPt);
+                        if (primaryBassPt is not null)
+                            centerPts.Add(primaryBassPt);
+                        if (centerPts.Count == 0)
+                            centerPts.Add(globalGroups.MaxBy(g => g.W).Pt);
+
+                        var sideGroups = globalGroups.Where(g => !centerPts.Contains(g.Pt)).ToList();
+                        if (sideGroups.Count == 1 && centerPts.Count >= 2)
+                        {
+                            string anchorPt = primaryLeadPt ?? globalGroups.Where(g => centerPts.Contains(g.Pt)).MaxBy(g => g.W).Pt;
+                            centerPts = new HashSet<string>(StringComparer.Ordinal) { anchorPt };
+                            sideGroups = globalGroups.Where(g => !centerPts.Contains(g.Pt)).ToList();
+                        }
+
+                        foreach (string pt in centerPts)
+                            songWideProgsChip[pt] = 2;
+
+                        if (sideGroups.Count == 1)
+                        {
+                            songWideProgsChip[sideGroups[0].Pt] = 2;
+                        }
+                        else if (sideGroups.Count >= 2)
+                        {
+                            int bestK = Best2MeansSplit(
+                                sideGroups.Select(g => (g.LogC, g.W)).ToList(),
+                                sideGroups.Count >= 3 ? 0.22 : 0.0);
+                            for (int i = 0; i < sideGroups.Count; i++)
+                                songWideProgsChip[sideGroups[i].Pt] = i < bestK ? 0 : 1;
+                        }
+                    }
+                    else
+                    {
+                        if (globalGroups.Count == 1)
+                        {
+                            songWideProgsChip[globalGroups[0].Pt] = numSids == 3 ? 2 : 0;
+                        }
+                        else
+                        {
+                            int bestK = Best2MeansSplit(
+                                globalGroups.Select(g => (g.LogC, g.W)).ToList(),
+                                globalGroups.Count >= 3 ? 0.22 : 0.0);
+                            for (int i = 0; i < globalGroups.Count; i++)
+                                songWideProgsChip[globalGroups[i].Pt] = i < bestK ? 0 : 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (int secId in tasksBySec.Keys.OrderBy(k => k))
+        {
+            var secTasks = tasksBySec[secId];
+            if (secTasks.Count == 0)
+                continue;
+
+            if (numSids == 1)
+            {
+                foreach (var t in secTasks)
+                {
+                    t.ChipIdx = 0;
+                    t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                    chipAffinity[(secId, t.ProgKey)] = 0;
+                }
+                tasksByChipSec[0][secId] = [.. secTasks];
+                double totW = secTasks.Sum(t => Math.Max(1.0, t.TotalActiveRows));
+                chipCentroids[(0, secId)] = secTasks.Sum(t => t.CentroidHz * Math.Max(1.0, t.TotalActiveRows)) / Math.Max(1e-6, totW);
+                continue;
+            }
+
+            if (songWideProgsChip is not null)
+            {
+                var byChip = new Dictionary<int, List<ChipPartitionTask>>();
+                for (int c = 0; c < numSids; c++)
+                    byChip[c] = [];
+
+                foreach (var t in secTasks)
+                {
+                    int cIdx = songWideProgsChip.TryGetValue(CanonInstKey(t), out int mapped) ? mapped : 0;
+                    t.ChipIdx = cIdx;
+                    t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                    chipAffinity[(secId, t.ProgKey)] = cIdx;
+                    byChip[cIdx].Add(t);
+                }
+                for (int cIdx = 0; cIdx < numSids; cIdx++)
+                {
+                    if (byChip[cIdx].Count > 0)
+                    {
+                        tasksByChipSec[cIdx][secId] = byChip[cIdx];
+                        double wc = byChip[cIdx].Sum(t => Math.Max(1.0, t.TotalActiveRows));
+                        chipCentroids[(cIdx, secId)] = byChip[cIdx].Sum(t => t.CentroidHz * Math.Max(1.0, t.TotalActiveRows)) / Math.Max(1e-6, wc);
+                    }
+                }
+                continue;
+            }
+
+            // Spectral mode: group atomically by ProgKey within this section
+            var byProgs = new Dictionary<string, List<ChipPartitionTask>>(StringComparer.Ordinal);
+            foreach (var t in secTasks)
+            {
+                if (!byProgs.TryGetValue(t.ProgKey, out var list))
+                {
+                    list = [];
+                    byProgs[t.ProgKey] = list;
+                }
+                list.Add(t);
+            }
+
+            var atomicGroups = new List<(double LogC, double CentHz, double W, string ProgKey, List<ChipPartitionTask> Tasks)>(byProgs.Count);
+            foreach (var (pk, gTasks) in byProgs)
+            {
+                double wg = gTasks.Sum(t => Math.Max(1.0, t.TotalActiveRows));
+                double centHz = gTasks.Sum(t => t.CentroidHz * Math.Max(1.0, t.TotalActiveRows)) / Math.Max(1e-6, wg);
+                double logC = Math.Log2(Math.Max(40.0, centHz));
+                atomicGroups.Add((logC, centHz, wg, pk, gTasks));
+            }
+            atomicGroups.Sort((a, b) =>
+            {
+                int cmp = a.LogC.CompareTo(b.LogC);
+                return cmp != 0 ? cmp : string.CompareOrdinal(a.ProgKey, b.ProgKey);
+            });
+
+            var specByChip = new Dictionary<int, List<ChipPartitionTask>>();
+            for (int c = 0; c < numSids; c++)
+                specByChip[c] = [];
+
+            if (atomicGroups.Count == 1)
+            {
+                int soloChip = numSids == 3 ? 2 : 0;
+                var (_, _, _, pk, gTasks) = atomicGroups[0];
+                foreach (var t in gTasks)
+                {
+                    t.ChipIdx = soloChip;
+                    t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                    specByChip[soloChip].Add(t);
+                }
+                chipAffinity[(secId, pk)] = soloChip;
+            }
+            else if (numSids == 3 && atomicGroups.Count >= 3)
+            {
+                var (k1Best, k2Best) = Best3MeansSplit(
+                    atomicGroups.Select(g => (g.LogC, g.W)).ToList(),
+                    atomicGroups.Count >= 5 ? 0.12 : 0.0);
+
+                for (int idxG = 0; idxG < atomicGroups.Count; idxG++)
+                {
+                    int cIdx = idxG < k1Best ? 0 : (idxG < k2Best ? 1 : 2);
+                    var (_, _, _, pk, gTasks) = atomicGroups[idxG];
+                    chipAffinity[(secId, pk)] = cIdx;
+                    foreach (var t in gTasks)
+                    {
+                        t.ChipIdx = cIdx;
+                        t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                        specByChip[cIdx].Add(t);
+                    }
+                }
+            }
+            else
+            {
+                int bestK = Best2MeansSplit(
+                    atomicGroups.Select(g => (g.LogC, g.W)).ToList(),
+                    atomicGroups.Count >= 3 ? 0.18 : 0.0);
+
+                for (int idxG = 0; idxG < atomicGroups.Count; idxG++)
+                {
+                    int cIdx = idxG < bestK ? 0 : 1;
+                    var (_, _, _, pk, gTasks) = atomicGroups[idxG];
+                    chipAffinity[(secId, pk)] = cIdx;
+                    foreach (var t in gTasks)
+                    {
+                        t.ChipIdx = cIdx;
+                        t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                        specByChip[cIdx].Add(t);
+                    }
+                }
+            }
+
+            for (int cIdx = 0; cIdx < numSids; cIdx++)
+            {
+                if (specByChip[cIdx].Count > 0)
+                {
+                    tasksByChipSec[cIdx][secId] = specByChip[cIdx];
+                    double wc = specByChip[cIdx].Sum(t => Math.Max(1.0, t.TotalActiveRows));
+                    chipCentroids[(cIdx, secId)] = specByChip[cIdx].Sum(t => t.CentroidHz * Math.Max(1.0, t.TotalActiveRows)) / Math.Max(1e-6, wc);
+                }
+            }
+        }
+
+        return new ChipPartitionResult
+        {
+            TasksByChipSec = tasksByChipSec,
+            ChipCentroids = chipCentroids,
+            ChipAffinity = chipAffinity,
+        };
+    }
+
+    private static (double Var, double Share) SegmentVariance(
+        IReadOnlyList<(double LogC, double W)> items,
+        int start,
+        int end,
+        double totalW)
+    {
+        double ws = 0.0;
+        double sumWC = 0.0;
+        for (int i = start; i < end; i++)
+        {
+            ws += items[i].W;
+            sumWC += items[i].W * items[i].LogC;
+        }
+        double mu = sumWC / Math.Max(1e-9, ws);
+        double var = 0.0;
+        for (int i = start; i < end; i++)
+        {
+            double d = items[i].LogC - mu;
+            var += items[i].W * d * d;
+        }
+        return (var, ws / Math.Max(1e-9, totalW));
+    }
+
+    private static int Best2MeansSplit(IReadOnlyList<(double LogC, double W)> items, double minShare)
+    {
+        double totalW = items.Sum(x => x.W);
+        int? bestK = null;
+        double bestCost = double.PositiveInfinity;
+
+        for (int k = 1; k < items.Count; k++)
+        {
+            var (v0, s0) = SegmentVariance(items, 0, k, totalW);
+            var (v1, s1) = SegmentVariance(items, k, items.Count, totalW);
+            if (s0 >= minShare && s1 >= minShare)
+            {
+                double cost = v0 + v1;
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestK = k;
+                }
+            }
+        }
+
+        if (bestK is null)
+        {
+            for (int k = 1; k < items.Count; k++)
+            {
+                var (v0, _) = SegmentVariance(items, 0, k, totalW);
+                var (v1, _) = SegmentVariance(items, k, items.Count, totalW);
+                double cost = v0 + v1;
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestK = k;
+                }
+            }
+        }
+
+        return bestK ?? Math.Max(1, items.Count / 2);
+    }
+
+    private static (int K1, int K2) Best3MeansSplit(IReadOnlyList<(double LogC, double W)> items, double minShare)
+    {
+        double totalW = items.Sum(x => x.W);
+        (int K1, int K2)? bestPair = null;
+        double bestCost = double.PositiveInfinity;
+
+        for (int k1 = 1; k1 < items.Count - 1; k1++)
+        {
+            var (v0, s0) = SegmentVariance(items, 0, k1, totalW);
+            if (s0 < minShare)
+                continue;
+            for (int k2 = k1 + 1; k2 < items.Count; k2++)
+            {
+                var (v1, s1) = SegmentVariance(items, k1, k2, totalW);
+                var (v2, s2) = SegmentVariance(items, k2, items.Count, totalW);
+                if (s1 >= minShare && s2 >= minShare)
+                {
+                    double cost = v0 + v1 + v2;
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestPair = (k1, k2);
+                    }
+                }
+            }
+        }
+
+        if (bestPair is null)
+        {
+            for (int k1 = 1; k1 < items.Count - 1; k1++)
+            {
+                var (v0, _) = SegmentVariance(items, 0, k1, totalW);
+                for (int k2 = k1 + 1; k2 < items.Count; k2++)
+                {
+                    var (v1, _) = SegmentVariance(items, k1, k2, totalW);
+                    var (v2, _) = SegmentVariance(items, k2, items.Count, totalW);
+                    double cost = v0 + v1 + v2;
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestPair = (k1, k2);
+                    }
+                }
+            }
+        }
+
+        return bestPair ?? (1, Math.Max(2, items.Count - 1));
+    }
+}

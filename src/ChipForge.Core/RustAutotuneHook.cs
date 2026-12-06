@@ -186,7 +186,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
         float[] RenderProbeCached(int[] progs, int midiPitch, float gateSec, float totalSec, bool isPerc)
         {
-            string pk = string.Join(",", progs.OrderBy(p => p));
+            string pk = progs.Length > 0 ? string.Join(",", progs.OrderBy(p => p)) : "empty";
             int gMs = Math.Max(10, (int)Math.Round(gateSec * 1000.0f));
             int tMs = Math.Max(gMs + 40, (int)Math.Round(totalSec * 1000.0f));
             var key = new ProbeCacheKey(pk, midiPitch, gMs, tMs, isPerc);
@@ -217,7 +217,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
             return buf;
         }
 
-        // 1. Filter 1: Evaluate section filters via native parallel filter grid (kept in-memory until Filter 2 & Joint-Mix 2d)
+        // 1. Filter 1: Partition melodic tasks by chip (spectral Otsu / 3-means or orchestral stereo stage)
+        //    and evaluate section filters per chip on chip-partitioned tasks
         var sectionFiltersByChip = new Dictionary<int, Dictionary<int, NativeFilterSpec>>();
         var sectionInitialFiltersByChip = new Dictionary<int, Dictionary<int, NativeFilterSpec>>();
         for (int ci = 0; ci < numSids; ci++)
@@ -225,71 +226,6 @@ public sealed class RustAutotuneHook : IAutotuneHook
             sectionFiltersByChip[ci] = new Dictionary<int, NativeFilterSpec>();
             sectionInitialFiltersByChip[ci] = new Dictionary<int, NativeFilterSpec>();
         }
-
-        var filterGrid = BuildFilterGrid();
-        bool allowFilter = !string.Equals(request.FilterRouting, "off", StringComparison.OrdinalIgnoreCase);
-
-        if (allowFilter && filterGrid.Length > 0 && melodicEvents.Count > 0)
-        {
-            for (int secId = 0; secId < sections.Count; secId++)
-            {
-                var (r0, r1) = sections[secId];
-                var secEvs = melodicEvents
-                    .Where(e => e.R0 >= r0 && e.R0 < r1)
-                    .ToList();
-                if (secEvs.Count == 0)
-                    secEvs = melodicEvents.ToList();
-
-                var repEvs = PickRepresentativeEvents(secEvs, 3);
-                if (repEvs.Count == 0)
-                    continue;
-
-                var refWavs = new List<float[]>(repEvs.Count);
-                var samples = new NativeNoteSample[repEvs.Count];
-                var seedGenomes = new NativeSidGenome[repEvs.Count];
-
-                for (int i = 0; i < repEvs.Count; i++)
-                {
-                    var ev = repEvs[i];
-                    int[] progs = ev.Progs.Count > 0 ? [.. ev.Progs.OrderBy(p => p)] : [ev.Prog];
-                    float gateSec = (float)Math.Clamp((ev.R1 - ev.R0) * request.SecPerRow, 0.06, 1.20);
-                    float totalSec = gateSec + 0.25f;
-
-                    if (TryPickAudioRefSample(ev.Prog, progs, ev.Pitch, gateSec, out var refWav, out var refSample))
-                    {
-                        refWavs.Add(refWav);
-                        samples[i] = refSample;
-                    }
-                    else
-                    {
-                        refWavs.Add(RenderProbeCached(progs, ev.Pitch, gateSec, totalSec, isPerc: false));
-                        samples[i] = new NativeNoteSample
-                        {
-                            MidiPitch = ev.Pitch,
-                            GateSec = gateSec,
-                            VelocityDyn = (float)Math.Clamp(ev.Dyn, 0.2, 1.0),
-                        };
-                    }
-                    int baseId = SidTables.MapProgsAndRoleToInst(ev.Progs, 1, false, false, false, ev.Vel);
-                    seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, samples[i].GateSec, ev.R1 - ev.R0, request.Multispeed);
-                }
-
-                for (int ci = 0; ci < numSids; ci++)
-                {
-                    byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
-                    var bestFilt = EvalBestFilter(
-                        refWavs, samples, seedGenomes, filterGrid,
-                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness);
-
-                    sectionFiltersByChip[ci][secId] = bestFilt;
-                    sectionInitialFiltersByChip[ci][secId] = bestFilt;
-                }
-            }
-        }
-
-        // 2. Optimize melodic instrument groups (pooled by (ProgKey, ShortOrLong, FilterSig) under Filter 1)
-        int clusterBudget = request.MaxClustersOverride ?? 14;
-        byte primaryIs6581 = chipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
 
         int ResolveSectionId(int row)
         {
@@ -313,15 +249,173 @@ public sealed class RustAutotuneHook : IAutotuneHook
             FiltVoiceMask = 0x03,
         };
 
+        var secProgsByChip = new Dictionary<int, Dictionary<int, HashSet<int>>>();
+        for (int ci = 0; ci < numSids; ci++)
+            secProgsByChip[ci] = [];
+
+        Dictionary<(int SecId, string ProgKey), int>? chipAffinity = null;
+        if (melodicEvents.Count > 0)
+        {
+            var tasksBySec = new Dictionary<int, List<ChipPartitionTask>>();
+            foreach (var secGrp in melodicEvents.GroupBy(e => ResolveSectionId(e.R0)))
+            {
+                int secId = secGrp.Key;
+                var list = new List<ChipPartitionTask>();
+                foreach (var pkGrp in secGrp.GroupBy(e => (
+                    ProgKey: SidFontPostOptimizer.BuildProgKey(e),
+                    RoleCh: ResolveRoleCh(e))))
+                {
+                    var evs = pkGrp.ToList();
+                    double totalRows = evs.Sum(e => Math.Max(1, e.R1 - e.R0));
+                    var orderedPitches = evs.Select(e => e.Pitch).OrderBy(p => p).ToList();
+                    int medPitch = orderedPitches[orderedPitches.Count / 2];
+                    double meanPan = evs.Average(e => (double)e.Pan);
+                    bool hasExplicitPan = evs.Any(e => e.HasExplicitPan);
+                    int? domProg = evs[0].Progs.Count > 0 ? evs[0].Progs.OrderBy(p => p).First() : evs[0].Prog;
+
+                    double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
+                    var repEv = evs[evs.Count / 2];
+                    int[] repProgs = repEv.Progs.Count > 0 ? [.. repEv.Progs.OrderBy(p => p)] : [repEv.Prog];
+                    float repGate = (float)Math.Clamp((repEv.R1 - repEv.R0) * request.SecPerRow, 0.06, 1.20);
+                    if (TryPickAudioRefSample(repEv.Prog, repProgs, repEv.Pitch, repGate, out var cWav, out _))
+                    {
+                        centHz = ChipPartitioner.ComputeSpectralCentroidHz(cWav, _sampleRate, medPitch);
+                    }
+                    else if (_soundFontPath is not null)
+                    {
+                        var probeWav = RenderProbeCached(repProgs, repEv.Pitch, repGate, repGate + 0.25f, isPerc: false);
+                        centHz = ChipPartitioner.ComputeSpectralCentroidHz(probeWav, _sampleRate, medPitch);
+                    }
+
+                    list.Add(new ChipPartitionTask
+                    {
+                        SecId = secId,
+                        ProgKey = pkGrp.Key.ProgKey,
+                        DominantProg = domProg,
+                        RoleCh = pkGrp.Key.RoleCh,
+                        TotalActiveRows = totalRows,
+                        CentroidHz = centHz,
+                        MeanPan = meanPan,
+                        HasExplicitPan = hasExplicitPan,
+                        Tag = evs,
+                    });
+                }
+                tasksBySec[secId] = list;
+            }
+
+            var partRes = ChipPartitioner.PartitionSectionTasksByChip(tasksBySec, numSids, request.StereoStage);
+            chipAffinity = partRes.ChipAffinity;
+
+            for (int ci = 0; ci < numSids; ci++)
+            {
+                foreach (var (secId, cTasks) in partRes.TasksByChipSec[ci])
+                {
+                    var pSet = new HashSet<int>();
+                    foreach (var ct in cTasks)
+                    {
+                        if (ct.Tag is List<QuantizedEvent> evs)
+                        {
+                            foreach (var ev in evs)
+                            {
+                                if (ev.Progs.Count > 0)
+                                    foreach (int p in ev.Progs) pSet.Add(p);
+                                else
+                                    pSet.Add(ev.Prog);
+                            }
+                        }
+                    }
+                    secProgsByChip[ci][secId] = pSet;
+                }
+            }
+        }
+
+        var filterGrid = BuildFilterGrid();
+        bool allowFilter = !string.Equals(request.FilterRouting, "off", StringComparison.OrdinalIgnoreCase);
+
+        if (allowFilter && filterGrid.Length > 0 && melodicEvents.Count > 0)
+        {
+            for (int secId = 0; secId < sections.Count; secId++)
+            {
+                var (r0, r1) = sections[secId];
+                var allSecEvs = melodicEvents
+                    .Where(e => e.R0 >= r0 && e.R0 < r1)
+                    .ToList();
+                if (allSecEvs.Count == 0)
+                    continue;
+
+                for (int ci = 0; ci < numSids; ci++)
+                {
+                    var chipSecEvs = numSids > 1 && chipAffinity is not null
+                        ? allSecEvs.Where(e => chipAffinity.GetValueOrDefault((secId, SidFontPostOptimizer.BuildProgKey(e)), 0) == ci).ToList()
+                        : allSecEvs;
+                    if (chipSecEvs.Count == 0)
+                    {
+                        sectionFiltersByChip[ci][secId] = defaultFilter;
+                        sectionInitialFiltersByChip[ci][secId] = defaultFilter;
+                        continue;
+                    }
+
+                    var repEvs = PickRepresentativeEvents(chipSecEvs, 3);
+                    if (repEvs.Count == 0)
+                        continue;
+
+                    var refWavs = new List<float[]>(repEvs.Count);
+                    var samples = new NativeNoteSample[repEvs.Count];
+                    var seedGenomes = new NativeSidGenome[repEvs.Count];
+
+                    for (int i = 0; i < repEvs.Count; i++)
+                    {
+                        var ev = repEvs[i];
+                        int[] progs = ev.Progs.Count > 0 ? [.. ev.Progs.OrderBy(p => p)] : [ev.Prog];
+                        float gateSec = (float)Math.Clamp((ev.R1 - ev.R0) * request.SecPerRow, 0.06, 1.20);
+                        float totalSec = gateSec + 0.25f;
+
+                        if (TryPickAudioRefSample(ev.Prog, progs, ev.Pitch, gateSec, out var refWav, out var refSample))
+                        {
+                            refWavs.Add(refWav);
+                            samples[i] = refSample;
+                        }
+                        else
+                        {
+                            refWavs.Add(RenderProbeCached(progs, ev.Pitch, gateSec, totalSec, isPerc: false));
+                            samples[i] = new NativeNoteSample
+                            {
+                                MidiPitch = ev.Pitch,
+                                GateSec = gateSec,
+                                VelocityDyn = (float)Math.Clamp(ev.Dyn, 0.2, 1.0),
+                            };
+                        }
+                        int baseId = SidTables.MapProgsAndRoleToInst(ev.Progs, 1, false, false, false, ev.Vel);
+                        seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, samples[i].GateSec, ev.R1 - ev.R0, request.Multispeed);
+                    }
+
+                    byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                    var bestFilt = EvalBestFilter(
+                        refWavs, samples, seedGenomes, filterGrid,
+                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness);
+
+                    sectionFiltersByChip[ci][secId] = bestFilt;
+                    sectionInitialFiltersByChip[ci][secId] = bestFilt;
+                }
+            }
+        }
+
+        // 2. Optimize melodic instrument groups (pooled by (ProgKey, ShortOrLong, FilterSig, ChipIdx) under Filter 1)
+        int clusterBudget = request.MaxClustersOverride ?? 14;
+        byte primaryIs6581 = chipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+
         var melodicGroups = melodicEvents
             .GroupBy(ev =>
             {
                 int secId = ResolveSectionId(ev.R0);
-                string pk = string.Join(",", ev.Progs.OrderBy(p => p));
+                string pk = SidFontPostOptimizer.BuildProgKey(ev);
                 int durBin = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, ev.R1 - ev.R0), request.SecPerRow);
                 string shortOrLong = durBin <= 3 ? "short" : "long";
-                var fSpec = sectionFiltersByChip[0].TryGetValue(secId, out var sf) ? sf : defaultFilter;
-                return (ProgKey: pk, ShortOrLong: shortOrLong, FiltSig: FilterSig(fSpec));
+                int cIdx = numSids > 1 && chipAffinity is not null
+                    ? chipAffinity.GetValueOrDefault((secId, pk), 0)
+                    : 0;
+                var fSpec = sectionFiltersByChip[cIdx].TryGetValue(secId, out var sf) ? sf : defaultFilter;
+                return (ProgKey: pk, ShortOrLong: shortOrLong, FiltSig: FilterSig(fSpec), ChipIdx: cIdx);
             })
             .OrderByDescending(g => g.Count())
             .Take(Math.Max(clusterBudget, 48))
@@ -380,7 +474,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
 
             int repSecId = ResolveSectionId(repEvs[0].R0);
-            var usedFilter = sectionFiltersByChip[0].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
+            int entryChipIdx = grp.Key.ChipIdx;
+            byte entryIs6581 = chipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            var usedFilter = sectionFiltersByChip[entryChipIdx].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
             int baseId = SidTables.MapProgsAndRoleToInst(repEvs[0].Progs, 1, false, false, false, repEvs[0].Vel);
             var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows, request.Multispeed);
             if (_sidFontStack is not null && progs.Length > 0)
@@ -403,7 +499,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (OptimizeSingleGenome(
                 refWavs, samples, seedG, usedFilter,
                 (uint)_iterations, _seed + (ulong)(groupIdx++ * 7919),
-                1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                1, _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness,
                 _searchOptions,
                 out var bestG))
             {
@@ -411,10 +507,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 {
                     bestG = RefineLegatoRetrigger(
                         refWavs[0], samples[0], bestG, usedFilter,
-                        _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                        _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness);
                 }
 
                 var secIds = evList.Select(e => ResolveSectionId(e.R0)).Distinct().ToList();
+                int domRoleCh = evList
+                    .GroupBy(ResolveRoleCh)
+                    .OrderByDescending(rg => rg.Count())
+                    .First().Key;
                 optimizedEntries.Add(new OptimizedGroupEntry
                 {
                     ProgKey = grp.Key.ProgKey,
@@ -427,56 +527,123 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     FilterUsed = usedFilter,
                     Genome = bestG,
                     FromAudioRef = fromAudioRef,
+                    RoleCh = domRoleCh,
+                    ChipIdx = entryChipIdx,
+                    NoteCount = evList.Count,
                 });
             }
         }
 
         // 2b/2c. Filter 2: Re-evaluate section filters using the newly optimized instruments + fine local neighborhood
+        //        with Szymkiewicz-Simpson program-overlap continuity weighting, >0.65-octave cutoff-jump penalty,
+        //        Backward S0 Topology Check, and Bidirectional 3-Point Bridge Check
         if (allowFilter && filterGrid.Length > 0 && optimizedEntries.Count > 0)
         {
-            for (int secId = 0; secId < sections.Count; secId++)
+            for (int ci = 0; ci < numSids; ci++)
             {
-                var secEntries = optimizedEntries.Where(e => e.SectionIds.Contains(secId)).ToList();
-                if (secEntries.Count == 0)
-                    continue;
+                byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                int? prevActiveSec = null;
+                var activeChipSecs = new List<int>();
 
-                var f2RefWavs = new List<float[]>();
-                var f2Samples = new List<NativeNoteSample>();
-                var f2Genomes = new List<NativeSidGenome>();
-                foreach (var entry in secEntries.Take(4))
+                for (int secId = 0; secId < sections.Count; secId++)
                 {
-                    f2RefWavs.Add(entry.RefWavs[0]);
-                    f2Samples.Add(entry.Samples[0]);
-                    f2Genomes.Add(entry.Genome);
-                }
+                    var secEntries = optimizedEntries
+                        .Where(e => e.SectionIds.Contains(secId) && (numSids <= 1 || e.ChipIdx == ci))
+                        .ToList();
+                    if (secEntries.Count == 0 && numSids <= 1)
+                        secEntries = optimizedEntries.Where(e => e.SectionIds.Contains(secId)).ToList();
+                    if (secEntries.Count == 0)
+                        continue;
 
-                for (int ci = 0; ci < numSids; ci++)
-                {
-                    byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                    activeChipSecs.Add(secId);
+                    var f2RefWavs = new List<float[]>();
+                    var f2Samples = new List<NativeNoteSample>();
+                    var f2Genomes = new List<NativeSidGenome>();
+                    foreach (var entry in secEntries.Take(4))
+                    {
+                        f2RefWavs.Add(entry.RefWavs[0]);
+                        f2Samples.Add(entry.Samples[0]);
+                        f2Genomes.Add(entry.Genome);
+                    }
+
                     var curF1 = sectionFiltersByChip[ci].TryGetValue(secId, out var f1) ? f1 : defaultFilter;
-                    NativeFilterSpec? prevF = secId > 0 && sectionFiltersByChip[ci].TryGetValue(secId - 1, out var pf) ? pf : null;
+                    NativeFilterSpec? prevF = prevActiveSec is { } pSec && sectionFiltersByChip[ci].TryGetValue(pSec, out var pf) ? pf : null;
+                    float contW = 0.0f;
+                    if (prevF is not null && prevActiveSec is { } pSecId)
+                    {
+                        var curProgs = secProgsByChip[ci].TryGetValue(secId, out var cp) ? cp : new HashSet<int>();
+                        var prevProgs = secProgsByChip[ci].TryGetValue(pSecId, out var pp) ? pp : new HashSet<int>();
+                        contW = ComputeSzymkiewiczSimpsonOverlapWeight(curProgs, prevProgs);
+                    }
+
                     var fineGrid = BuildFineFilterGrid(filterGrid, curF1);
                     var bestF2 = EvalBestFilter(
                         f2RefWavs, [.. f2Samples], [.. f2Genomes], fineGrid,
-                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness, prevF);
+                        _sampleRate, is6581, request.Multispeed, (float)request.Brightness, prevF, contW);
                     sectionFiltersByChip[ci][secId] = bestF2;
+                    prevActiveSec = secId;
                 }
+
+                // Backward S0 Topology Check
+                if (activeChipSecs.Count >= 2)
+                {
+                    int s0Id = activeChipSecs[0];
+                    var s0Entries = optimizedEntries
+                        .Where(e => e.SectionIds.Contains(s0Id) && (numSids <= 1 || e.ChipIdx == ci))
+                        .Take(4)
+                        .ToList();
+                    if (s0Entries.Count > 0)
+                    {
+                        var s0Wavs = s0Entries.Select(e => e.RefWavs[0]).ToList();
+                        var s0Samples = s0Entries.Select(e => e.Samples[0]).ToArray();
+                        var s0Genomes = s0Entries.Select(e => e.Genome).ToArray();
+                        ApplyBackwardS0TopologyCheck(
+                            sectionFiltersByChip[ci],
+                            activeChipSecs,
+                            candF => EvalBestFilterSingleLoss(
+                                s0Wavs, s0Samples, s0Genomes, candF,
+                                _sampleRate, is6581, request.Multispeed, (float)request.Brightness),
+                            is6581 != 0);
+                    }
+                }
+
+                // Bidirectional 3-Point Bridge Check
+                ApplyBidirectional3PointBridgeCheck(
+                    sectionFiltersByChip[ci],
+                    activeChipSecs,
+                    sections,
+                    (midSecId, candF) =>
+                    {
+                        var mEntries = optimizedEntries
+                            .Where(e => e.SectionIds.Contains(midSecId) && (numSids <= 1 || e.ChipIdx == ci))
+                            .Take(4)
+                            .ToList();
+                        if (mEntries.Count == 0)
+                            return 0.0f;
+                        var mWavs = mEntries.Select(e => e.RefWavs[0]).ToList();
+                        var mSamples = mEntries.Select(e => e.Samples[0]).ToArray();
+                        var mGenomes = mEntries.Select(e => e.Genome).ToArray();
+                        return EvalBestFilterSingleLoss(
+                            mWavs, mSamples, mGenomes, candF,
+                            _sampleRate, is6581, request.Multispeed, (float)request.Brightness);
+                    });
             }
 
             // Polish 2b: Re-optimize any group whose primary section filter changed between Filter 1 and Filter 2
             foreach (var entry in optimizedEntries)
             {
                 int primarySec = entry.SectionIds[0];
-                if (!sectionFiltersByChip[0].TryGetValue(primarySec, out var newFilt))
+                if (!sectionFiltersByChip[entry.ChipIdx].TryGetValue(primarySec, out var newFilt))
                     continue;
                 if (FilterSig(newFilt) == FilterSig(entry.FilterUsed))
                     continue;
 
+                byte entryIs6581 = chipModels[entry.ChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
                 uint polishIters = _searchOptions.HasValue ? Math.Min(36u, (uint)_iterations) : 36u;
                 if (OptimizeSingleGenome(
                     entry.RefWavs, entry.Samples, entry.Genome, newFilt,
                     polishIters, _seed + (ulong)(groupIdx++ * 104729),
-                    1, _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                    1, _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness,
                     _searchOptions,
                     out var polishedG))
                 {
@@ -486,28 +653,31 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
-        // 2d. Joint-Mix 2d: 3-voice ensemble mix refinement per section (cutoff/resonance fine-tuning against summed polyphonic SF2 mix)
+        // 2d. Joint-Mix 2d: 3-voice ensemble mix refinement per section & chip (cutoff/resonance fine-tuning against summed polyphonic SF2 mix)
         if (allowFilter && optimizedEntries.Count > 0)
         {
             for (int secId = 0; secId < sections.Count; secId++)
             {
-                var secEntries = optimizedEntries.Where(e => e.SectionIds.Contains(secId)).Take(3).ToList();
-                if (secEntries.Count < 2)
-                    continue;
-
-                int maxLen = secEntries.Max(e => e.RefWavs[0].Length);
-                var polyRefMix = new float[maxLen];
-                foreach (var e in secEntries)
-                {
-                    var w = e.RefWavs[0];
-                    for (int i = 0; i < w.Length; i++)
-                        polyRefMix[i] += w[i] / secEntries.Count;
-                }
-
                 for (int ci = 0; ci < numSids; ci++)
                 {
                     if (!sectionFiltersByChip[ci].TryGetValue(secId, out var curF) || curF.FiltEnabled == 0)
                         continue;
+
+                    var secEntries = optimizedEntries
+                        .Where(e => e.SectionIds.Contains(secId) && (numSids <= 1 || e.ChipIdx == ci))
+                        .Take(3)
+                        .ToList();
+                    if (secEntries.Count < 2)
+                        continue;
+
+                    int maxLen = secEntries.Max(e => e.RefWavs[0].Length);
+                    var polyRefMix = new float[maxLen];
+                    foreach (var e in secEntries)
+                    {
+                        var w = e.RefWavs[0];
+                        for (int i = 0; i < w.Length; i++)
+                            polyRefMix[i] += w[i] / secEntries.Count;
+                    }
 
                     byte is6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
                     var jointCands = BuildJointMixFilterNeighborhood(curF);
@@ -529,16 +699,43 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
         }
 
+        // Propagate Joint-Mix / Filter 2 section filter updates back to each entry before Cross-Section Timbre Consistency
+        foreach (var entry in optimizedEntries)
+        {
+            if (entry.SectionIds.Count > 0
+                && sectionFiltersByChip.TryGetValue(entry.ChipIdx, out var chipSecMap)
+                && chipSecMap.TryGetValue(entry.SectionIds[0], out var updatedFilt))
+            {
+                entry.FilterUsed = updatedFilt;
+            }
+        }
+
+        // 2e-bis. Loss-Driven Cross-Section Timbre Consistency
+        if (optimizedEntries.Count >= 2)
+        {
+            ApplyCrossSectionTimbreConsistency(
+                optimizedEntries,
+                (entry, candG) =>
+                {
+                    byte eIs6581 = chipModels[entry.ChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                    return EvalGenomeLoss(
+                        entry.RefWavs, entry.Samples, candG, entry.FilterUsed,
+                        _sampleRate, eIs6581, request.Multispeed, 1, (float)request.Brightness);
+                });
+        }
+
         var emitter = new TableEmitter(tables);
 
         // Commit final section filters (after Filter 2 + Joint-Mix 2d) to SongTables.FTBL
+        // Emit explicit 0x90 0x00 bypass when a section selects FiltEnabled == 0 while other sections on that chip use filters.
         var sectionFtPtrs = new Dictionary<int, int>();
         var sectionFtPtrsByChip = new Dictionary<int, Dictionary<int, int>>();
         for (int ci = 0; ci < numSids; ci++)
         {
             bool chipIs6581 = chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase);
             sectionFtPtrsByChip[ci] = new Dictionary<int, int>();
-            foreach (var (secId, fSpec) in sectionFiltersByChip[ci])
+            bool anyFilteredOnChip = sectionFiltersByChip[ci].Values.Any(f => f.FiltEnabled != 0);
+            foreach (var (secId, fSpec) in sectionFiltersByChip[ci].OrderBy(kv => kv.Key))
             {
                 if (fSpec.FiltEnabled != 0)
                 {
@@ -550,6 +747,16 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             sectionFtPtrs[secId] = ftPtr;
                     }
                 }
+                else if (anyFilteredOnChip)
+                {
+                    int bypassPtr = emitter.AppendFilterBypass(tables);
+                    if (bypassPtr > 0)
+                    {
+                        sectionFtPtrsByChip[ci][secId] = bypassPtr;
+                        if (ci == 0)
+                            sectionFtPtrs[secId] = bypassPtr;
+                    }
+                }
             }
         }
 
@@ -558,15 +765,19 @@ public sealed class RustAutotuneHook : IAutotuneHook
         {
             optimizedEntries = ClusterEntriesAgglomerative(
                 optimizedEntries, clusterBudget,
-                _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                chipModels: chipModels);
         }
 
         // Post-optimization cross-section genome deduplication, per-note filter envelopes, RingMod & Dual-Voice/Cross-SID layering
-        var committedGenomes = new List<(NativeSidGenome Genome, int InstId)>();
+        var committedGenomes = new List<(NativeSidGenome Genome, int InstId, bool Is6581)>();
         bool primaryIs6581Chip = primaryIs6581 != 0;
 
         foreach (var entry in optimizedEntries)
         {
+            int entryChipIdx = Math.Clamp(entry.ChipIdx, 0, chipModels.Length - 1);
+            bool entryIs6581Chip = chipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            byte entryIs6581 = entryIs6581Chip ? (byte)1 : (byte)0;
             var entryGenome = entry.Genome;
             var effectiveFilter = entry.FilterUsed;
             NativeFilterSpec? perNoteFiltToExport = null;
@@ -577,7 +788,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 if (_searchOptions is { } varOpts && entry.FromAudioRef
                     && TryRefineInstrumentVariants(
                         entry.RefWavs, entry.Samples, entryGenome,
-                        _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                        _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness,
                         in varOpts, out var varRes)
                     && varRes.HasFiltered1v != 0
                     && varRes.Filtered1vLoss < varRes.Dry1vLoss - 0.015f)
@@ -590,7 +801,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 {
                     var perNoteFilt = RefinePerNoteFilterEnvelope(
                         entry.RefWavs, entry.Samples, entryGenome,
-                        _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                        _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness);
                     if (perNoteFilt is { } pnf)
                     {
                         effectiveFilter = pnf;
@@ -602,9 +813,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
             int? mergedInstId = null;
             if (perNoteFiltToExport is null)
             {
-                foreach (var (existingG, existingId) in committedGenomes)
+                foreach (var (existingG, existingId, existingIs6581) in committedGenomes)
                 {
-                    if (AreGenomesAcousticallyClose(entryGenome, existingG))
+                    if (existingIs6581 == entryIs6581Chip && AreGenomesAcousticallyClose(entryGenome, existingG))
                     {
                         mergedInstId = existingId;
                         break;
@@ -618,17 +829,17 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 baseProg: entry.BaseProg,
                 isPerc: false,
                 perNoteFilter: perNoteFiltToExport,
-                is6581: primaryIs6581Chip);
+                is6581: entryIs6581Chip);
 
             if (finalId is { } idVal)
             {
                 if (mergedInstId is null)
                 {
-                    committedGenomes.Add((entryGenome, idVal));
+                    committedGenomes.Add((entryGenome, idVal, entryIs6581Chip));
                     var instDef = instruments[idVal - 1];
 
                     var melProfile = LoudnessProfiler.MeasureGenomeProfile(
-                        in entryGenome, in effectiveFilter, primaryIs6581Chip, request.Multispeed);
+                        in entryGenome, in effectiveFilter, entryIs6581Chip, request.Multispeed);
                     instDef.LufsProfile = melProfile;
                     lufsProfiles[idVal.ToString()] = melProfile;
 
@@ -638,7 +849,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     {
                         instDef.AutotuneRmVariant = EvaluateRingmodVariant(
                             entry.RefWavs, entry.Samples, entryGenome, effectiveFilter,
-                            _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness);
+                            _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness);
                     }
 
                     // Dual-Voice / Cross-SID Layer evaluation
@@ -648,12 +859,12 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         if (numSids >= 2 && _searchOptions is { } crossOpts && (entry.FromAudioRef || _iterations >= 400)
                             && TryRefineCrossSidVariants(
                                 entryGenome, effectiveFilter, entry.RefWavs, entry.Samples,
-                                _sampleRate, primaryIs6581, request.Multispeed, (float)request.Brightness,
+                                _sampleRate, entryIs6581, request.Multispeed, (float)request.Brightness,
                                 in crossOpts, out var crossRes))
                         {
                             float base1vLoss = EvalGenomeLoss(
                                 entry.RefWavs, entry.Samples, entryGenome, effectiveFilter,
-                                _sampleRate, primaryIs6581, request.Multispeed, 1, (float)request.Brightness);
+                                _sampleRate, entryIs6581, request.Multispeed, 1, (float)request.Brightness);
 
                             bool use3v = numSids >= 3 && crossRes.HasCross3v != 0 && crossRes.Cross3vLoss < base1vLoss - 0.015f
                                 && (crossRes.HasCross2v == 0 || crossRes.Cross3vLoss < crossRes.Cross2vLoss - 0.010f);
@@ -674,17 +885,19 @@ public sealed class RustAutotuneHook : IAutotuneHook
                                 for (int li = 0; li < extraArr.Length; li++)
                                 {
                                     var (lg, lf, lDet, lVol) = extraArr[li];
+                                    int layerChipIdx = (entryChipIdx + li + 1) % chipModels.Length;
+                                    bool layerIs6581Chip = chipModels[layerChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
                                     int? lid = GenomeTables.ExportGenomeAsInstrument(
                                         instruments, tables, emitter, in lg,
                                         $"ATC{li + 2} {entry.ProgKey}",
                                         baseProg: entry.BaseProg,
                                         isPerc: false,
                                         perNoteFilter: lf.FiltEnabled != 0 ? lf : null,
-                                        is6581: primaryIs6581Chip);
+                                        is6581: layerIs6581Chip);
                                     if (lid is { } lIdVal)
                                     {
                                         var layerProf = LoudnessProfiler.MeasureGenomeProfile(
-                                            in lg, in lf, primaryIs6581Chip, request.Multispeed);
+                                            in lg, in lf, layerIs6581Chip, request.Multispeed);
                                         instruments[lIdVal - 1].LufsProfile = layerProf;
                                         lufsProfiles[lIdVal.ToString()] = layerProf;
                                         layerSpecs.Add(new ExtraVoiceLayerSpec(
@@ -709,10 +922,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         {
                             float loss1v = EvalGenomeLoss(
                                 entry.RefWavs, entry.Samples, entryGenome, effectiveFilter,
-                                _sampleRate, primaryIs6581, request.Multispeed, 1, (float)request.Brightness);
+                                _sampleRate, entryIs6581, request.Multispeed, 1, (float)request.Brightness);
                             float loss2v = EvalGenomeLoss(
                                 entry.RefWavs, entry.Samples, entryGenome, effectiveFilter,
-                                _sampleRate, primaryIs6581, request.Multispeed, 2, (float)request.Brightness);
+                                _sampleRate, entryIs6581, request.Multispeed, 2, (float)request.Brightness);
                             if (loss2v < loss1v - 0.025f)
                             {
                                 var layerG = entryGenome;
@@ -726,7 +939,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                                 {
                                     instDef.DualLayerInstId = lId;
                                     var layerProfile = LoudnessProfiler.MeasureGenomeProfile(
-                                        in layerG, in effectiveFilter, primaryIs6581Chip, request.Multispeed);
+                                        in layerG, in effectiveFilter, entryIs6581Chip, request.Multispeed);
                                     instruments[lId - 1].LufsProfile = layerProfile;
                                     lufsProfiles[lId.ToString()] = layerProfile;
                                 }
@@ -905,8 +1118,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
             InstMap = instMap,
             EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
             Sections = sections,
+            ChipAffinityMap = chipAffinity is { Count: > 0 } ? chipAffinity : null,
             SectionFtPtrs = sectionFtPtrs.Count > 0 ? sectionFtPtrs : null,
-            SectionFtPtrsByChip = sectionFtPtrs.Count > 0 ? sectionFtPtrsByChip : null,
+            SectionFtPtrsByChip = sectionFtPtrsByChip.Values.Any(d => d.Count > 0) ? sectionFtPtrsByChip : null,
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
         };
@@ -964,7 +1178,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
         byte is6581,
         int multispeed,
         float brightness,
-        NativeFilterSpec? prevSectionFilter = null)
+        NativeFilterSpec? prevSectionFilter = null,
+        float continuityWeight = 1.0f)
     {
         int n = refWavs.Count;
         var handles = new GCHandle[n];
@@ -1001,7 +1216,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             for (int i = 0; i < losses.Length; i++)
             {
                 float shockPenalty = prevSectionFilter is { } pf
-                    ? ComputeRoutingShockPenalty(pf, grid[i])
+                    ? ComputeContinuityPenalty(pf, grid[i], continuityWeight, is6581 != 0)
                     : 0.0f;
                 float total = losses[i] + shockPenalty;
                 if (total < bestLoss)
@@ -1011,6 +1226,56 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 }
             }
             return grid[bestIdx];
+        }
+        finally
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (handles[i].IsAllocated)
+                    handles[i].Free();
+            }
+        }
+    }
+
+    private static unsafe float EvalBestFilterSingleLoss(
+        List<float[]> refWavs,
+        NativeNoteSample[] samples,
+        NativeSidGenome[] genomes,
+        NativeFilterSpec filter,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness)
+    {
+        int n = refWavs.Count;
+        var handles = new GCHandle[n];
+        var ptrs = new float*[n];
+        var lens = new nuint[n];
+        try
+        {
+            for (int i = 0; i < n; i++)
+            {
+                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
+                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)refWavs[i].Length;
+            }
+
+            var losses = new float[1];
+            var grid = new[] { filter };
+            fixed (float** ppWavs = ptrs)
+            fixed (nuint* pLens = lens)
+            fixed (NativeNoteSample* pSamples = samples)
+            fixed (NativeSidGenome* pGenomes = genomes)
+            fixed (NativeFilterSpec* pGrid = grid)
+            fixed (float* pLosses = losses)
+            {
+                int rc = NativeDsp.chipforge_eval_filter_grid(
+                    ppWavs, pLens, pSamples, (nuint)n,
+                    pGenomes, (nuint)genomes.Length,
+                    pGrid, 1,
+                    sampleRate, is6581, multispeed, 1, brightness, pLosses);
+                return rc == 0 ? losses[0] : 1.0f;
+            }
         }
         finally
         {
@@ -1153,6 +1418,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
         public NativeFilterSpec FilterUsed { get; set; }
         public NativeSidGenome Genome { get; set; }
         public bool FromAudioRef { get; init; }
+        public int RoleCh { get; init; } = 1;
+        public int ChipIdx { get; init; }
+        public int NoteCount { get; init; } = 1;
         public List<(string ProgKey, string ShortOrLong, List<int> SectionIds)>? MemberAliases { get; init; }
     }
 
@@ -1350,6 +1618,261 @@ public sealed class RustAutotuneHook : IAutotuneHook
         {
             for (int i = 0; i < n; i++)
                 if (handles[i].IsAllocated) handles[i].Free();
+        }
+    }
+
+    private static int ResolveRoleCh(QuantizedEvent ev)
+    {
+        if (ev.IsBassRole)
+            return 2;
+        if (ev.IsMelodyRole)
+            return 0;
+        if (ev.IsAccompaniment || ev.IsChord)
+            return 1;
+        return ev.PrefCh is int pc ? Math.Abs(pc) % 3 : 1;
+    }
+
+    internal static float ComputeSzymkiewiczSimpsonOverlapWeight(IReadOnlySet<int> curProgs, IReadOnlySet<int> prevProgs)
+    {
+        double overlap = 0.0;
+        if (curProgs.Count > 0 && prevProgs.Count > 0)
+        {
+            int inter = 0;
+            foreach (int p in curProgs)
+            {
+                if (prevProgs.Contains(p))
+                    inter++;
+            }
+            overlap = inter / (double)Math.Max(1, Math.Min(curProgs.Count, prevProgs.Count));
+        }
+        return (float)(0.45 + 0.55 * overlap);
+    }
+
+    internal static float ComputeContinuityPenalty(
+        NativeFilterSpec prevF,
+        NativeFilterSpec candF,
+        float contWeight,
+        bool is6581)
+    {
+        if (contWeight <= 0.0f)
+            return 0.0f;
+
+        if (prevF.FiltEnabled == 0 && candF.FiltEnabled == 0)
+            return 0.0f;
+        if (prevF.FiltEnabled != candF.FiltEnabled)
+            return contWeight * 0.020f;
+
+        float pen = 0.0f;
+        if (candF.FiltMode != prevF.FiltMode)
+        {
+            bool isRecoveringLp = candF.FiltMode == Gt2Constants.FilterLp && prevF.FiltMode != Gt2Constants.FilterLp;
+            pen += isRecoveringLp ? 0.010f : 0.040f;
+        }
+        double fcCur = Math.Max(40.0, ChipPartitioner.CutoffByteToHz(candF.FiltCutoff, is6581));
+        double fcPrev = Math.Max(40.0, ChipPartitioner.CutoffByteToHz(prevF.FiltCutoff, is6581));
+        double octJump = Math.Abs(Math.Log2(fcCur / fcPrev));
+        if (octJump > 0.65)
+        {
+            double excess = octJump - 0.65;
+            pen += (float)(0.020 * excess * excess);
+        }
+        return contWeight * pen;
+    }
+
+    internal static void ApplyBackwardS0TopologyCheck(
+        Dictionary<int, NativeFilterSpec> sectionFilters,
+        IReadOnlyList<int> activeSecs,
+        Func<NativeFilterSpec, float> evalS0Loss,
+        bool is6581 = false)
+    {
+        if (activeSecs.Count < 2)
+            return;
+
+        int s0Id = activeSecs[0];
+        int s1Id = activeSecs[1];
+        if (!sectionFilters.TryGetValue(s0Id, out var f0) || !sectionFilters.TryGetValue(s1Id, out var f1))
+            return;
+        if (f0.FiltEnabled == 0 || f1.FiltEnabled == 0 || f0.FiltMode == f1.FiltMode)
+            return;
+
+        byte altMode = f1.FiltMode;
+        byte cutLo = is6581 ? (byte)0x34 : (byte)0x04;
+        byte cutHi = 0xF4;
+        var cands = new List<NativeFilterSpec> { f0 };
+        byte[] cutOpts = is6581
+            ? [f0.FiltCutoff, f1.FiltCutoff, 0x34, 0x40, 0x50]
+            : [f0.FiltCutoff, f1.FiltCutoff, 0x10, 0x18, 0x24];
+        byte[] resOpts = [f0.FiltRes, f1.FiltRes, 2];
+
+        foreach (byte cAlt in cutOpts.Distinct())
+        {
+            if (cAlt < cutLo || cAlt > cutHi)
+                continue;
+            foreach (byte rAlt in resOpts.Distinct())
+            {
+                cands.Add(f0 with
+                {
+                    FiltMode = altMode,
+                    FiltCutoff = cAlt,
+                    FiltRes = rAlt,
+                });
+            }
+        }
+
+        NativeFilterSpec bestF0 = f0;
+        float bestLoss0 = float.MaxValue;
+        foreach (var cf0 in cands)
+        {
+            float baseLoss = evalS0Loss(cf0);
+            if (!float.IsFinite(baseLoss))
+                continue;
+            float modePen = cf0.FiltMode != altMode ? 0.040f : 0.0f;
+            float tot = baseLoss + modePen;
+            if (tot < bestLoss0)
+            {
+                bestLoss0 = tot;
+                bestF0 = cf0;
+            }
+        }
+        sectionFilters[s0Id] = bestF0;
+    }
+
+    internal static void ApplyBidirectional3PointBridgeCheck(
+        Dictionary<int, NativeFilterSpec> sectionFilters,
+        IReadOnlyList<int> activeSecs,
+        IReadOnlyList<(int R0, int R1)> sections,
+        Func<int, NativeFilterSpec, float> evalMidLoss)
+    {
+        for (int idx = 1; idx < activeSecs.Count - 1; idx++)
+        {
+            int sPrev = activeSecs[idx - 1];
+            int sMid = activeSecs[idx];
+            int sNext = activeSecs[idx + 1];
+            if (sMid < 0 || sMid >= sections.Count)
+                continue;
+
+            int secLenRows = sections[sMid].R1 - sections[sMid].R0;
+            if (secLenRows > 64)
+                continue;
+
+            if (!sectionFilters.TryGetValue(sPrev, out var fp)
+                || !sectionFilters.TryGetValue(sMid, out var fm)
+                || !sectionFilters.TryGetValue(sNext, out var fn))
+                continue;
+
+            if (fp.FiltEnabled == 0 || fm.FiltEnabled == 0 || fn.FiltEnabled == 0)
+                continue;
+
+            if (fp.FiltMode == fn.FiltMode
+                && Math.Abs(fp.FiltCutoff - fn.FiltCutoff) <= 4
+                && Math.Abs(fp.FiltRes - fn.FiltRes) <= 2
+                && fp.FiltVoiceMask == fn.FiltVoiceMask
+                && (fm.FiltMode != fp.FiltMode
+                    || Math.Abs(fm.FiltCutoff - fp.FiltCutoff) >= 6
+                    || Math.Abs(fm.FiltRes - fp.FiltRes) >= 3))
+            {
+                float lCur = evalMidLoss(sMid, fm);
+                if (!float.IsFinite(lCur))
+                    continue;
+
+                float lPrev = evalMidLoss(sMid, fp);
+                bool sameNeighbors = fp.FiltCutoff == fn.FiltCutoff && fp.FiltRes == fn.FiltRes;
+                float lNext = sameNeighbors ? lPrev : evalMidLoss(sMid, fn);
+
+                NativeFilterSpec bestNbr;
+                float bestNbrLoss;
+                if (float.IsFinite(lPrev) && (!float.IsFinite(lNext) || lPrev <= lNext))
+                {
+                    bestNbr = fp;
+                    bestNbrLoss = lPrev;
+                }
+                else
+                {
+                    bestNbr = fn;
+                    bestNbrLoss = lNext;
+                }
+
+                if (float.IsFinite(bestNbrLoss) && bestNbrLoss <= lCur + 0.030f)
+                {
+                    sectionFilters[sMid] = bestNbr;
+                }
+            }
+        }
+    }
+
+    internal static unsafe void ApplyCrossSectionTimbreConsistency(
+        List<OptimizedGroupEntry> entries,
+        Func<OptimizedGroupEntry, NativeSidGenome, float> evalEntryLoss)
+    {
+        static string FiltSig(NativeFilterSpec f) =>
+            f.FiltEnabled == 0 ? "off" : $"{f.FiltMode:X2}:{f.FiltCutoff:X2}:{f.FiltRes:X1}:{f.FiltVoiceMask:X1}";
+
+        static string GenomeSig(NativeSidGenome g)
+        {
+            var sb = new System.Text.StringBuilder(96);
+            sb.Append($"{g.Ad:X2}:{g.Sr:X2}:{g.GateTimer:X2}:{g.FirstWave:X2}:{g.HasVib:X2}:{g.VibDelay:X2}:{g.VibCmp:X2}:{g.VibShift:X2}:");
+            sb.Append($"{g.PtInit:X4}:{g.PtAttTicks:X2}:{unchecked((byte)g.PtAttDelta):X2}:{g.PtLfoTicks:X2}:{g.PtLfoSpeed:X2}:");
+            sb.Append($"{BitConverter.SingleToInt32Bits(g.RingModRatio):X8}:{BitConverter.SingleToInt32Bits(g.ModRatioEnd):X8}:{g.ModSweepTicks:X2}:");
+            sb.Append($"{g.WtLen}:{g.WtLoop}|");
+            for (int i = 0; i < g.WtLen && i < 16; i++)
+                sb.Append($"{g.WtWave[i]:X2}{g.WtNote[i]:X2}");
+            sb.Append($"|{g.PtLen}:{g.PtLoop}|");
+            for (int i = 0; i < g.PtLen && i < 16; i++)
+                sb.Append($"{g.PtL[i]:X2}{g.PtR[i]:X2}");
+            return sb.ToString();
+        }
+
+        var csGroups = entries.GroupBy(e => (
+            e.ProgKey,
+            e.ShortOrLong,
+            e.RoleCh,
+            e.ChipIdx,
+            FiltSig: FiltSig(e.FilterUsed)));
+
+        foreach (var grp in csGroups)
+        {
+            var members = grp.ToList();
+            if (members.SelectMany(m => m.SectionIds).Distinct().Count() < 2)
+                continue;
+
+            var candGenomes = new List<NativeSidGenome>();
+            var seenSig = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in members)
+            {
+                string sig = GenomeSig(m.Genome);
+                if (seenSig.Add(sig))
+                    candGenomes.Add(m.Genome);
+            }
+            if (candGenomes.Count < 2)
+                continue;
+
+            double[] weights = members.Select(m => (double)Math.Max(1, m.NoteCount)).ToArray();
+            double totW = weights.Sum();
+            double avgIndiv = 0.0;
+            for (int i = 0; i < members.Count; i++)
+                avgIndiv += weights[i] * evalEntryLoss(members[i], members[i].Genome);
+            avgIndiv /= Math.Max(1e-9, totW);
+
+            NativeSidGenome? bestConsG = null;
+            double bestConsLoss = double.PositiveInfinity;
+            foreach (var cg in candGenomes)
+            {
+                double wLoss = 0.0;
+                for (int i = 0; i < members.Count; i++)
+                    wLoss += weights[i] * evalEntryLoss(members[i], cg);
+                wLoss /= Math.Max(1e-9, totW);
+                if (wLoss < bestConsLoss)
+                {
+                    bestConsLoss = wLoss;
+                    bestConsG = cg;
+                }
+            }
+
+            if (bestConsG is { } winner && bestConsLoss <= (1.08 * avgIndiv + 0.025))
+            {
+                foreach (var m in members)
+                    m.Genome = winner;
+            }
         }
     }
 
@@ -1562,10 +2085,21 @@ public sealed class RustAutotuneHook : IAutotuneHook
         byte is6581 = 0,
         int multispeed = 1,
         float brightness = 0.0f,
-        double? maxMergeLossIncrease = null)
+        double? maxMergeLossIncrease = null,
+        string[]? chipModels = null)
     {
         if (entries.Count <= 1 || entries.Count <= maxClusters)
             return entries;
+
+        byte GetEntryIs6581(OptimizedGroupEntry e)
+        {
+            if (chipModels is { Length: > 0 })
+            {
+                int idx = Math.Clamp(e.ChipIdx, 0, chipModels.Length - 1);
+                return chipModels[idx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            }
+            return is6581;
+        }
 
         double threshold = maxMergeLossIncrease ?? MaxMergeLossIncrease;
         int nextClusterId = 0;
@@ -1575,7 +2109,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         {
             var (uWavs, uSamples) = BuildUnionSamples([e]);
             float ownLoss = uSamples.Length > 0
-                ? EvalGenomeLoss(uWavs, uSamples, e.Genome, e.FilterUsed, sampleRate, is6581, multispeed, 1, brightness)
+                ? EvalGenomeLoss(uWavs, uSamples, e.Genome, e.FilterUsed, sampleRate, GetEntryIs6581(e), multispeed, 1, brightness)
                 : 0.0f;
             clusters.Add(new ClusterState
             {
@@ -1597,9 +2131,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (pairCache.TryGetValue(key, out var cached))
                 return a.Id < b.Id ? cached : (cached.Cost, cached.LossWithB, cached.LossWithA);
 
+            byte pairIs6581 = GetEntryIs6581(a.Rep);
             var (unionWavs, unionSamples) = BuildUnionSamples([.. a.Members, .. b.Members]);
-            float lossA = EvalGenomeLoss(unionWavs, unionSamples, a.Rep.Genome, a.Rep.FilterUsed, sampleRate, is6581, multispeed, 1, brightness);
-            float lossB = EvalGenomeLoss(unionWavs, unionSamples, b.Rep.Genome, b.Rep.FilterUsed, sampleRate, is6581, multispeed, 1, brightness);
+            float lossA = EvalGenomeLoss(unionWavs, unionSamples, a.Rep.Genome, a.Rep.FilterUsed, sampleRate, pairIs6581, multispeed, 1, brightness);
+            float lossB = EvalGenomeLoss(unionWavs, unionSamples, b.Rep.Genome, b.Rep.FilterUsed, sampleRate, pairIs6581, multispeed, 1, brightness);
             double betterLoss = Math.Min(lossA, lossB);
 
             int nA = a.UnionSamples.Length;
@@ -1627,6 +2162,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
             {
                 for (int j = i + 1; j < clusters.Count; j++)
                 {
+                    if (clusters[i].Rep.ChipIdx != clusters[j].Rep.ChipIdx)
+                        continue;
+
                     var (cost, lA, lB) = GetPairCost(clusters[i], clusters[j]);
                     if (cost < bestCost)
                     {
@@ -1674,7 +2212,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 {
                     float mLoss = EvalGenomeLoss(
                         mergedWavs, mergedSamples, m.Genome, m.FilterUsed,
-                        sampleRate, is6581, multispeed, 1, brightness);
+                        sampleRate, GetEntryIs6581(m), multispeed, 1, brightness);
                     if (mLoss < bestRepLoss)
                     {
                         bestRepLoss = mLoss;
@@ -1719,6 +2257,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 SectionIds = cl.UnionSectionIds,
                 FilterUsed = rep.FilterUsed,
                 Genome = rep.Genome,
+                FromAudioRef = rep.FromAudioRef,
+                RoleCh = rep.RoleCh,
+                ChipIdx = rep.ChipIdx,
+                NoteCount = cl.Members.Sum(m => m.NoteCount),
                 MemberAliases = aliases,
             });
         }

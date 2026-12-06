@@ -106,6 +106,105 @@ public static class LoudnessProfiler
     }
 
     /// <summary>
+    /// Computes a song-calibrated <see cref="LoudnessProfileEntry"/> for the given genome and filter
+    /// using the actually played <paramref name="sampleNotes"/> (<c>(Pitch, GateSec)</c>),
+    /// falling back to the default probe pitches when <paramref name="sampleNotes"/> is empty.
+    /// </summary>
+    public static unsafe LoudnessProfileEntry MeasureGenomeProfile(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        bool is6581,
+        IReadOnlyList<(int Pitch, float GateSec)> sampleNotes,
+        int multispeed = 1,
+        uint sampleRate = DefaultSampleRate,
+        double? calibrationOffsetDb = null)
+    {
+        if (sampleNotes is null || sampleNotes.Count == 0)
+            return MeasureGenomeProfile(in genome, in filter, is6581, multispeed, sampleRate, calibrationOffsetDb, pitches: null);
+
+        int baseS = (genome.Sr >> 4) & 0x0F;
+        byte chipFlag = is6581 ? (byte)1 : (byte)0;
+        double offsetDb = calibrationOffsetDb ?? DefaultCalibrationOffsetDb(is6581);
+        double linearGain = Math.Pow(10.0, offsetDb / 20.0);
+
+        float maxGate = DefaultGateSec;
+        for (int i = 0; i < sampleNotes.Count; i++)
+        {
+            float rawG = sampleNotes[i].GateSec;
+            if (float.IsFinite(rawG))
+                maxGate = Math.Max(maxGate, Math.Clamp(rawG, 0.04f, 3.0f));
+        }
+
+        int cap = Math.Max(4096, (int)Math.Ceiling((maxGate + 0.65) * sampleRate) + 256);
+        var buf = new float[cap];
+        var byPitch = new SortedDictionary<int, (double Sum, int Count)>();
+        double sumLufs = 0.0;
+
+        fixed (float* pBuf = buf)
+        {
+            foreach (var (rawPitch, rawGate) in sampleNotes)
+            {
+                int pitch = Math.Clamp(rawPitch, 12, 108);
+                float gateSec = float.IsFinite(rawGate) ? Math.Clamp(rawGate, 0.04f, 3.0f) : DefaultGateSec;
+                nuint written = NativeDsp.chipforge_synth_genome(
+                    in genome,
+                    in filter,
+                    pitch,
+                    gateSec,
+                    1.0f,
+                    1,
+                    sampleRate,
+                    chipFlag,
+                    multispeed,
+                    1,
+                    pBuf,
+                    (nuint)buf.Length,
+                    out _);
+
+                int len = Math.Clamp((int)written, 0, buf.Length);
+                if (Math.Abs(linearGain - 1.0) > 1e-6)
+                {
+                    float g = (float)linearGain;
+                    for (int i = 0; i < len; i++)
+                        buf[i] *= g;
+                }
+
+                double lufs = MeasureSustainLufs(buf.AsSpan(0, len), baseS, sampleRate);
+                sumLufs += lufs;
+                if (byPitch.TryGetValue(pitch, out var acc))
+                    byPitch[pitch] = (acc.Sum + lufs, acc.Count + 1);
+                else
+                    byPitch[pitch] = (lufs, 1);
+            }
+        }
+
+        var anchors = new List<List<double>>(byPitch.Count);
+        var registers = new Dictionary<string, LoudnessRegisterEntry>(StringComparer.Ordinal);
+        foreach (var (pitch, acc) in byPitch)
+        {
+            double rounded = Math.Round(acc.Sum / acc.Count, 1);
+            anchors.Add([pitch, rounded]);
+        }
+
+        // Populate standard register entries (c2..c5) by nearest measured anchor
+        (int RegPitch, string RegName)[] regTargets = [(36, "c2"), (48, "c3"), (60, "c4"), (72, "c5")];
+        foreach (var (regPitch, regName) in regTargets)
+        {
+            if (anchors.Count == 0)
+                continue;
+            var nearest = anchors.MinBy(a => Math.Abs(a[0] - regPitch))!;
+            registers[regName] = new LoudnessRegisterEntry { SustainLufs = nearest[1] };
+        }
+
+        return new LoudnessProfileEntry
+        {
+            AvgSustainLufs = Math.Round(sumLufs / sampleNotes.Count, 1),
+            PitchAnchors = anchors,
+            Registers = registers,
+        };
+    }
+
+    /// <summary>
     /// Computes ITU-R BS.1770-4 K-weighted sustain LUFS over a rendered mono waveform:
     /// 20 Hz 2nd-order Butterworth DC-blocker -> ITU-R BS.1770-4 K-weighting ->
     /// ADSR-matched sustain window (0..160/320 ms active-gated at -50 dBFS for baseS &lt;= 6,
@@ -159,7 +258,7 @@ public static class LoudnessProfiler
             double v = kWeighted[i];
             sumSq += v * v;
         }
-        double meanSq = sumSq / (susEnd - susStart);
+        double meanSq = double.IsFinite(sumSq) ? sumSq / (susEnd - susStart) : 0.0;
         return -0.691 + 10.0 * Math.Log10(Math.Max(1e-9, meanSq));
     }
 
@@ -226,7 +325,7 @@ public static class LoudnessProfiler
         double z2 = 0.0;
         for (int i = 0; i < src.Length; i++)
         {
-            double x = src[i];
+            double x = float.IsFinite(src[i]) ? src[i] : 0.0;
             double y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
@@ -243,7 +342,7 @@ public static class LoudnessProfiler
         double z2 = 0.0;
         for (int i = 0; i < src.Length; i++)
         {
-            double x = src[i];
+            double x = double.IsFinite(src[i]) ? src[i] : 0.0;
             double y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
