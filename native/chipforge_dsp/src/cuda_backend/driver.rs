@@ -74,6 +74,8 @@ type FnCuModuleGetFunction = unsafe extern "system" fn(
 type FnCuMemAllocV2 =
     unsafe extern "system" fn(dptr: *mut CUdeviceptr, bytesize: usize) -> CUresult;
 type FnCuMemFreeV2 = unsafe extern "system" fn(dptr: CUdeviceptr) -> CUresult;
+type FnCuMemGetInfoV2 =
+    unsafe extern "system" fn(free: *mut usize, total: *mut usize) -> CUresult;
 type FnCuMemHostAlloc =
     unsafe extern "system" fn(pp: *mut *mut c_void, bytesize: usize, flags: u32) -> CUresult;
 type FnCuMemFreeHost = unsafe extern "system" fn(p: *mut c_void) -> CUresult;
@@ -139,6 +141,7 @@ pub(super) struct CudaDriverApi {
     pub(super) cu_module_get_function: FnCuModuleGetFunction,
     pub(super) cu_mem_alloc: FnCuMemAllocV2,
     pub(super) cu_mem_free: FnCuMemFreeV2,
+    pub(super) cu_mem_get_info: Option<FnCuMemGetInfoV2>,
     pub(super) cu_mem_host_alloc: Option<FnCuMemHostAlloc>,
     pub(super) cu_mem_free_host: Option<FnCuMemFreeHost>,
     pub(super) cu_memcpy_htod: FnCuMemcpyHtoDV2,
@@ -198,6 +201,7 @@ impl CudaDriverApi {
             cu_module_get_function: load_req!("cuModuleGetFunction", FnCuModuleGetFunction),
             cu_mem_alloc: load_req!("cuMemAlloc_v2", FnCuMemAllocV2),
             cu_mem_free: load_req!("cuMemFree_v2", FnCuMemFreeV2),
+            cu_mem_get_info: load_opt!("cuMemGetInfo_v2", FnCuMemGetInfoV2),
             cu_mem_host_alloc: load_opt!("cuMemHostAlloc", FnCuMemHostAlloc),
             cu_mem_free_host: load_opt!("cuMemFreeHost", FnCuMemFreeHost),
             cu_memcpy_htod: load_req!("cuMemcpyHtoD_v2", FnCuMemcpyHtoDV2),
