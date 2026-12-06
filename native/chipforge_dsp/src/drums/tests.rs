@@ -1,0 +1,556 @@
+use super::*;
+
+#[test]
+fn test_v22_trajectory_and_slope_matching() {
+    let sr = 48000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // Bidirectional arc: 0xF1 up -> delay -> 0xF2 down
+    let mut g_arc = SidGenome::default();
+    g_arc.role_ch = 2;
+    g_arc.ad = 0x2A;
+    g_arc.sr = 0x0A;
+    g_arc.firstwave = 0x09;
+    g_arc.wt_len = 4;
+    g_arc.wt_wave[0] = 0x11;
+    g_arc.wt_note[0] = 0xA8;
+    g_arc.wt_wave[1] = 0xF1;
+    g_arc.wt_note[1] = 0x90;
+    g_arc.wt_wave[2] = 0x0A;
+    g_arc.wt_note[2] = 0x80;
+    g_arc.wt_wave[3] = 0xF2;
+    g_arc.wt_note[3] = 0x78;
+
+    // Opposite monotonic down slide
+    let mut g_down = g_arc;
+    g_down.wt_len = 2;
+    g_down.wt_wave[1] = 0xF2;
+    g_down.wt_note[1] = 0x50;
+
+    let (w_arc, _) = renderer.synthesize_genome_with_len_ex(
+        &g_arc, 79, 0.50, 1.0, 1, None, true, true, Some(0.75),
+    );
+    let (w_down, _) = renderer.synthesize_genome_with_len_ex(
+        &g_down, 79, 0.50, 1.0, 1, None, true, true, Some(0.75),
+    );
+    let f_arc = compute_drum_audio_features(&w_arc, sr);
+    let f_down = compute_drum_audio_features(&w_down, sr);
+
+    assert!(f_arc.centroid_curve[0] > 0.0 && f_arc.centroid_curve[2] > 0.0);
+    assert!(
+        f_arc.f0_curve[2] > f_arc.f0_curve[0] + 0.20,
+        "0xF1 arc must show rising f0_curve ({} -> {})",
+        f_arc.f0_curve[0],
+        f_arc.f0_curve[2]
+    );
+    assert!(
+        f_arc.f0_curve[2] > f_arc.f0_curve[5] + 0.15,
+        "0xF1->0xF2 arc must show falling tail ({} -> {})",
+        f_arc.f0_curve[2],
+        f_arc.f0_curve[5]
+    );
+    assert!(
+        f_down.f0_curve[2] < f_down.f0_curve[0],
+        "0xF2 down slide must show falling f0_curve"
+    );
+    let self_loss = compute_drum_patch_loss(&f_arc, &f_arc, Some(&g_arc));
+    let cross_loss = compute_drum_patch_loss(&f_arc, &f_down, Some(&g_down));
+    assert!(self_loss < 1e-5);
+    assert!(cross_loss > 0.8, "trajectory slope mismatch should strongly separate arc vs down ({cross_loss})");
+
+    // Broadband noise should leave f0_curve at 0.0
+    let mut g_noise = SidGenome::default();
+    g_noise.ad = 0x08;
+    g_noise.sr = 0x08;
+    g_noise.firstwave = 0x09;
+    g_noise.wt_len = 1;
+    g_noise.wt_wave[0] = 0x81;
+    g_noise.wt_note[0] = 0xDF;
+    let (w_noise, _) = renderer.synthesize_genome_with_len_ex(
+        &g_noise, 46, 0.30, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let f_noise = compute_drum_audio_features(&w_noise, sr);
+    assert!(
+        f_noise.f0_curve.iter().all(|&v| v == 0.0),
+        "broadband noise should not populate tonal f0_curve"
+    );
+}
+
+#[test]
+fn test_v22_dynamic_filter_env_and_bidirectional_arc() {
+    let grid = build_drum_filter_grid();
+    assert!(grid.iter().any(|f| f.filt_env_ticks > 0 && f.filt_env_step < 0));
+    assert!(grid.iter().any(|f| f.filt_env_ticks > 0 && f.filt_env_step > 0));
+
+    let sr = 48000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let mut target_g = SidGenome::default();
+    target_g.role_ch = 2;
+    target_g.ad = 0x8A;
+    target_g.sr = 0x0A;
+    target_g.firstwave = 0x09;
+    target_g.wt_len = 4;
+    target_g.wt_wave[0] = 0x21;
+    target_g.wt_note[0] = 0xAE;
+    target_g.wt_wave[1] = 0xF1;
+    target_g.wt_note[1] = 0x70;
+    target_g.wt_wave[2] = 0x06;
+    target_g.wt_note[2] = 0x80;
+    target_g.wt_wave[3] = 0xF2;
+    target_g.wt_note[3] = 0x60;
+    let target_f = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x70,
+        filt_res: 6,
+        filt_voice_mask: 0x07,
+        filt_env_start: 0x1A,
+        filt_env_ticks: 8,
+        filt_env_step: 8,
+        ..Default::default()
+    };
+    let (ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+        &target_g, 79, 0.45, 1.0, 1, Some(&target_f), true, true, Some(0.80),
+    );
+    let sample = NoteSample {
+        midi_pitch: 79,
+        gate_sec: 0.45,
+        velocity_dyn: 1.0,
+    };
+    let bad_seed = SidGenome::default();
+    let (best_g, best_f, init_l, best_l) =
+        optimize_drum_patch_ex(&ref_wav, &sample, &bad_seed, 60, 777, sr, false, 1, true);
+    assert!(
+        best_l < init_l * 0.4,
+        "v2.2 should strongly optimize bidirectional arc + env target (init={init_l}, best={best_l})"
+    );
+    assert!(
+        (best_g.ad >> 4) >= 1 || best_f.filt_env_step > 0,
+        "should discover soft attack or opening filter envelope for swelling arc (ad=0x{:02X}, step={})",
+        best_g.ad,
+        best_f.filt_env_step
+    );
+}
+
+#[test]
+fn test_v23_diff_spec_compass_steering_and_blue_island() {
+    let sr = 48000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // 1. 2-semitone dipole detection: ref at 0xBC vs cand at 0xBA
+    let mut g_ref = SidGenome::default();
+    g_ref.role_ch = 2;
+    g_ref.ad = 0x0A;
+    g_ref.sr = 0x08;
+    g_ref.firstwave = 0x09;
+    g_ref.wt_len = 1;
+    g_ref.wt_wave[0] = 0x11;
+    g_ref.wt_note[0] = 0xBC;
+
+    let mut g_lo = g_ref;
+    g_lo.wt_note[0] = 0xBA;
+
+    let (w_ref, _) = renderer.synthesize_genome_with_len_ex(
+        &g_ref, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let (w_lo, _) = renderer.synthesize_genome_with_len_ex(
+        &g_lo, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let f_ref = compute_drum_audio_features(&w_ref, sr);
+    let f_lo = compute_drum_audio_features(&w_lo, sr);
+    let loss_dipole = compute_drum_patch_loss(&f_ref, &f_lo, Some(&g_lo));
+    assert!(loss_dipole > 0.2, "48-bin fine spec must expose 2-semitone dipole ({loss_dipole})");
+
+    let comp_dip = compute_drum_diff_compass(&w_ref, &w_lo, sr);
+    assert!(
+        (comp_dip.pitch_shift_st - 2.0).abs() < 0.7,
+        "compass must detect +2 st shift, got {}",
+        comp_dip.pitch_shift_st
+    );
+
+    // 2. Pitch slope polarity error: ref glides up (0xF1) vs cand glides down (0xF2)
+    let mut g_up = g_ref;
+    g_up.wt_len = 2;
+    g_up.wt_wave[0] = 0x11;
+    g_up.wt_note[0] = 0xB2;
+    g_up.wt_wave[1] = 0xF1;
+    g_up.wt_note[1] = 0x70;
+    let mut g_dn = g_up;
+    g_dn.wt_wave[1] = 0xF2;
+    let (w_up, _) = renderer.synthesize_genome_with_len_ex(
+        &g_up, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let (w_dn, _) = renderer.synthesize_genome_with_len_ex(
+        &g_dn, 69, 0.35, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let comp_slp = compute_drum_diff_compass(&w_up, &w_dn, sr);
+    assert!(
+        comp_slp.pitch_slope_err_st > 1.5,
+        "compass must detect opposing slope polarity ({})",
+        comp_slp.pitch_slope_err_st
+    );
+
+    // 3. Blue island localization: synthetic ref = 180 Hz + mid/late 2200 Hz partial vs 180 Hz only
+    let n = (0.50 * sr as f64) as usize;
+    let mut s_ref = vec![0.0f32; n];
+    let mut s_cand = vec![0.0f32; n];
+    for i in 0..n {
+        let t = (i as f32) / (sr as f32);
+        let env_lo = (-t * 7.0).exp();
+        let lo = (2.0 * PI * 180.0 * t).sin() * env_lo;
+        let env_hi = ((t - 0.12).max(0.0) * 18.0).min(1.0) * (-(t - 0.12).max(0.0) * 6.0).exp();
+        let hi = 0.65 * (2.0 * PI * 2200.0 * t).sin() * env_hi;
+        s_cand[i] = lo;
+        s_ref[i] = lo + hi;
+    }
+    let comp_bi = compute_drum_diff_compass(&s_ref, &s_cand, sr);
+    assert!(
+        comp_bi.blue_island.deficit_db > 10.0,
+        "must detect strong blue island deficit ({})",
+        comp_bi.blue_island.deficit_db
+    );
+    assert!(
+        (comp_bi.blue_island.f_hz / 2200.0).log2().abs() < 0.25,
+        "blue island freq should localize near 2200 Hz, got {} Hz",
+        comp_bi.blue_island.f_hz
+    );
+    assert!(
+        comp_bi.blue_island.t_start_frac >= 0.12,
+        "late partial blue island should report t_start_frac >= 0.12, got {}",
+        comp_bi.blue_island.t_start_frac
+    );
+
+    // 4. Cutoff & GT2 note conversion helpers
+    let n_440 = hz_to_gt2_note_and_cents(440.0).0;
+    assert_eq!(n_440, 0x80 | 57);
+    let (n_bi, c_bi) = hz_to_gt2_note_and_cents(440.0 * 2.0f32.powf(0.35 / 12.0));
+    assert_eq!(n_bi, 0x80 | 57);
+    assert!((c_bi - 35.0).abs() < 0.25);
+    let c_2200 = hz_to_gt2_cutoff_byte(2200.0, false);
+    let rt_hz = crate::sid_model::gt2_cutoff_byte_to_hz(c_2200 as f64, false);
+    assert!(
+        (rt_hz / 2200.0 - 1.0).abs() < 0.08,
+        "hz_to_gt2_cutoff_byte roundtrip off: 2200 vs {rt_hz}"
+    );
+
+    // 5. Mid/High crest factor distinguishes broadband noise vs discrete RingMod spikes
+    let mut g_noise = SidGenome::default();
+    g_noise.ad = 0x06;
+    g_noise.sr = 0x05;
+    g_noise.wt_len = 1;
+    g_noise.wt_wave[0] = 0x81;
+    g_noise.wt_note[0] = 0xDF;
+    let mut g_rm = g_noise;
+    g_rm.wt_wave[0] = 0x15;
+    g_rm.wt_note[0] = 0xB1;
+    g_rm.ring_mod_ratio = 1.498;
+    let (w_noise, _) = renderer.synthesize_genome_with_len_ex(
+        &g_noise, 38, 0.25, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let (w_rm, _) = renderer.synthesize_genome_with_len_ex(
+        &g_rm, 38, 0.25, 1.0, 1, None, true, true, Some(0.50),
+    );
+    let fn_noise = compute_drum_audio_features(&w_noise, sr);
+    let fn_rm = compute_drum_audio_features(&w_rm, sr);
+    assert!(
+        fn_rm.crest_body > fn_noise.crest_body + 0.30,
+        "RingMod must show higher mid/high crest factor than broadband noise (rm={} vs noise={})",
+        fn_rm.crest_body,
+        fn_noise.crest_body
+    );
+}
+
+#[test]
+fn test_drum_gpu_vs_cpu_snare_parity() {
+    let Some(_cuda) = crate::cuda_backend::global_cuda_engine() else {
+        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no CUDA)");
+        return;
+    };
+    if !crate::cuda_backend::global_cuda_engine()
+        .map_or(false, |c| c.has_drum_loss_gpu())
+    {
+        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no drum loss GPU kernel)");
+        return;
+    }
+    let sr = 48000u32;
+    let n_target = 15360usize; // 0.32 s @ 48 kHz
+    let eff_pitch = 60i32;
+    let gate_long = 0.14f64;
+    let gate_short = 0.08f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // Broadband acoustic-snare-like reference (tonal thump + sustained filtered noise, ref_flat_b >= 0.25)
+    let mut ref_wav = vec![0.0f32; n_target];
+    let mut rng = 0x1234_5678_9ABC_DEF0u64;
+    for (i, out) in ref_wav.iter_mut().enumerate() {
+        let t = i as f32 / sr as f32;
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let n_white = (((rng >> 33) as i32) as f32) / (i32::MAX as f32);
+        let env_n = (-t * 14.0).exp();
+        let env_t = (-t * 28.0).exp();
+        let f_body = 190.0 + 140.0 * (-t * 60.0).exp();
+        let tone = (2.0 * PI * f_body * t).sin() * env_t * 0.45;
+        *out = tone + n_white * env_n * 0.70;
+    }
+    let ref_feat = compute_drum_audio_features(&ref_wav, sr);
+    assert!(
+        ref_feat.flatness_body >= 0.25,
+        "expected broadband snare ref, got flatness_body={}",
+        ref_feat.flatness_body
+    );
+
+    let (gt_hr, _) = compute_physical_gatetimers(1);
+    let mut cands = Vec::with_capacity(16);
+    // Diverse 16 snare/noise candidates (has_test_f0 true/false, pure 0x81, 0x81->0x11, 0x81->0x41->0x81, loop, 0xF5/0xF6, S>0 dual-gate)
+    cands.push(make_drum_genome(&[(0x81, 0xD2)], 0x0500, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1)); // has_test_f0=false first
+    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x41, 0xA6), (0x81, 0xCA)], 0x0580, -1, 0x07, 0x26, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x41, 0xAC), (0x81, 0xCE), (0x11, 0xA4), (0x81, 0xC8)], 0x0540, -1, 0x04, 0x04, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD2), (0x11, 0xA8), (0x81, 0xD0), (0x11, 0xA2), (0x81, 0xCA), (0x81, 0xC4)], 0x0500, 4, 0x08, 0x27, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x21, 0xA6), (0x81, 0xD0), (0x11, 0x9E), (0x81, 0xCC)], 0x0500, -1, 0x09, 0x19, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD8), (0x41, 0xAE), (0x81, 0xD4)], 0x0380, -1, 0x06, 0x05, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD8), (2, 0x80), (0xF6, 0x24)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD2), (1, 0x80), (0x80, 0xD2)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x11, 0xA4)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, 1)); // tonal tail penalty cand
+    cands.push(make_drum_genome(&[(0x41, 0xA6), (0x81, 0xCF)], 0x0200, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCF), (0x11, 0xAA), (0x81, 0xD5)], 0x0400, -1, 0x06, 0x08, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD6)], 0x0400, -1, 0x05, 0x05, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xC8), (0x81, 0xCE), (0x81, 0xD3)], 0x0400, -1, 0x07, 0x46, gt_hr, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x15, 0xB8), (0x81, 0xCA)], 0x0500, -1, 0x08, 0x08, gt_hr, 1.414, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCE), (0x51, 0xAA), (0x81, 0xD6)], 0x0500, -1, 0x0A, 0x0A, gt_hr, 1.498, eff_pitch, 1));
+    assert_eq!(cands.len(), 16);
+
+    let filters: [Option<FilterSpec>; 3] = [
+        None,
+        Some(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x20, // BP
+            filt_voice_mask: 0x07,
+            filt_cutoff: 0x60,
+            filt_res: 6,
+            ..FilterSpec::default()
+        }),
+        Some(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x40, // HP
+            filt_voice_mask: 0x07,
+            filt_cutoff: 0x48,
+            filt_res: 4,
+            ..FilterSpec::default()
+        }),
+    ];
+
+    let mut max_diff = 0.0f32;
+    for (fi, filt) in filters.iter().enumerate() {
+        let gpu_losses = eval_drum_cands(
+            &cands,
+            filt.as_ref(),
+            eff_pitch,
+            gate_long,
+            gate_short,
+            n_target,
+            &ref_feat,
+            &renderer,
+            true,
+        );
+        for (ci, g) in cands.iter().enumerate() {
+            let cpu_l = eval_drum_dual_gate(
+                g,
+                filt.as_ref(),
+                eff_pitch,
+                gate_long,
+                gate_short,
+                n_target,
+                &ref_feat,
+                &renderer,
+            );
+            let diff = (gpu_losses[ci] - cpu_l).abs();
+            eprintln!(
+                "snare parity f={fi} c={ci:02}: cpu={cpu_l:.6}, gpu={:.6}, diff={diff:.6}",
+                gpu_losses[ci]
+            );
+            if diff > max_diff {
+                max_diff = diff;
+            }
+        }
+    }
+    eprintln!("test_drum_gpu_vs_cpu_snare_parity MAX_DIFF (16x3) = {max_diff:.6}");
+    assert!(
+        max_diff < 2e-2,
+        "Snare GPU vs CPU loss mismatch exceeded 2e-2: max_diff={max_diff:.6}"
+    );
+
+    // Also check FULL Stage-1 probe genome set (~720 diverse drums, 0xF1/0xF2/0xF5/0xF6/RM/Sync/Noise)
+    let (stage1_probe, probe_start) = build_drum_candidate_genomes_with_probe(eff_pitch, 1);
+    let probe_gpu = eval_drum_cands(
+        &stage1_probe,
+        None,
+        eff_pitch,
+        gate_long,
+        gate_short,
+        n_target,
+        &ref_feat,
+        &renderer,
+        true,
+    );
+    let probe_cpu: Vec<f32> = stage1_probe
+        .par_iter()
+        .map(|g| {
+            eval_drum_dual_gate(
+                g,
+                None,
+                eff_pitch,
+                gate_long,
+                gate_short,
+                n_target,
+                &ref_feat,
+                &renderer,
+            )
+        })
+        .collect();
+    let mut arch_max_diff = 0.0f32;
+    let mut arch_worst = 0usize;
+    let mut probe_max_diff = 0.0f32;
+    let mut worst_idx = 0usize;
+    let mut big_diffs = Vec::new();
+    for (i, (&gl, &cl)) in probe_gpu.iter().zip(probe_cpu.iter()).enumerate() {
+        let d = (gl - cl).abs();
+        if i < probe_start && d > arch_max_diff {
+            arch_max_diff = d;
+            arch_worst = i;
+        }
+        if d > probe_max_diff {
+            probe_max_diff = d;
+            worst_idx = i;
+        }
+        if d > 1e-2 {
+            big_diffs.push((d, i, cl, gl));
+        }
+    }
+    big_diffs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    eprintln!(
+        "Stage1 arch (0..{probe_start}) MAX_DIFF = {arch_max_diff:.6} (idx={arch_worst}); total {} diffs > 1e-2:",
+        big_diffs.len()
+    );
+    for &(d, idx, cl, gl) in big_diffs.iter().take(10) {
+        let g = &stage1_probe[idx];
+        eprintln!(
+            "  idx={idx:03} diff={d:.6} cpu={cl:.6} gpu={gl:.6} wt={:02X?} note={:02X?} ad={:02X} sr={:02X} rm={:.4}",
+            &g.wt_wave[..g.wt_len.min(4) as usize],
+            &g.wt_note[..g.wt_len.min(4) as usize],
+            g.ad,
+            g.sr,
+            g.ring_mod_ratio
+        );
+    }
+    // Check whether worst_idx diff is from CUDA synthesis or GPU drum loss kernel
+    if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
+        let g = &stage1_probe[worst_idx];
+        let target_sec = n_target as f64 / (renderer.sr as f64);
+        let vf = renderer.build_voice_frames_ex(
+            g, eff_pitch, gate_long, 1.0, 1, true, Some(target_sec + 0.025), None, 0.0,
+        );
+        let nf = vf.n_frames;
+        let job = crate::cuda_backend::GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf],
+            frame_res: vec![0; nf],
+            frame_fmode: vec![0x90; nf],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g.ring_mod_ratio,
+        };
+        let n_eval = (n_target + renderer.samples_per_frame).min(nf * renderer.samples_per_frame);
+        if let Ok((wavs, _)) = cuda.render_fused_batch_ex(
+            &[job], nf, renderer.samples_per_frame, n_eval, renderer.sr, renderer.is_6581, true, true,
+        ) {
+            let mut w_gpu = wavs[0].clone();
+            w_gpu.truncate(n_target);
+            let gwav_cpu_loss = compute_drum_patch_loss(
+                &ref_feat,
+                &compute_drum_audio_features(&w_gpu, renderer.sr),
+                Some(g),
+            );
+            let (mut w_cpu, _) = renderer.synthesize_genome_with_len_ex(
+                g, eff_pitch, gate_long, 1.0, 1, None, true, true, Some(target_sec + 0.025),
+            );
+            w_cpu.truncate(n_target);
+            let max_wav_err = w_cpu.iter().zip(w_gpu.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            eprintln!(
+                "  worst_idx={worst_idx} diag (probe_max_diff={probe_max_diff:.6}): cpu_loss={:.6}, gpu_wav_cpu_loss={gwav_cpu_loss:.6}, gpu_loss={:.6}, max_wav_err={max_wav_err:.6}",
+                probe_cpu[worst_idx],
+                probe_gpu[worst_idx]
+            );
+            assert!(
+                (gwav_cpu_loss - probe_gpu[worst_idx]).abs() < 1e-3,
+                "GPU drum loss kernel mismatch on worst_idx={worst_idx}"
+            );
+        }
+    }
+    assert!(
+        arch_max_diff < 2e-2,
+        "Stage1 arch GPU vs CPU mismatch exceeded 2e-2: {arch_max_diff:.6}"
+    );
+
+    // Check Multi-Dry Filter Grid (`screen_filter_grid_for_bases`: 4 bases x 16 filters = 64 GPU jobs)
+    let fg_bases = cands[..4].to_vec();
+    let fg_specs: Vec<FilterSpec> = (0..16)
+        .map(|k| FilterSpec {
+            filt_enabled: if k == 0 { 0 } else { 1 },
+            filt_mode: [0x90, 0xA0, 0xC0, 0xD0][k % 4],
+            filt_cutoff: (0x20 + k * 12) as u8,
+            filt_res: ((k * 3) % 15) as u8,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        })
+        .collect();
+    let (fg_best_l, fg_best_g, fg_best_f) = screen_filter_grid_for_bases(
+        &fg_bases,
+        &fg_specs,
+        f32::INFINITY,
+        fg_bases[0],
+        fg_specs[0],
+        eff_pitch,
+        gate_long,
+        gate_short,
+        n_target,
+        &ref_feat,
+        &renderer,
+        true,
+    );
+    let mut cpu_best_fg_l = f32::INFINITY;
+    for bg in &fg_bases {
+        for fs in &fg_specs {
+            let fo = active_filter_opt(fs);
+            let l = eval_drum_dual_gate(
+                bg, fo, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+            );
+            if l < cpu_best_fg_l {
+                cpu_best_fg_l = l;
+            }
+        }
+    }
+    let fg_verify_cpu = eval_drum_dual_gate(
+        &fg_best_g,
+        active_filter_opt(&fg_best_f),
+        eff_pitch,
+        gate_long,
+        gate_short,
+        n_target,
+        &ref_feat,
+        &renderer,
+    );
+    let fg_diff = (fg_best_l - fg_verify_cpu).abs();
+    let fg_winner_diff = (fg_best_l - cpu_best_fg_l).abs();
+    eprintln!(
+        "Multi-Dry FG (4x16=64) GPU vs CPU: gpu_best={fg_best_l:.6}, cpu_verify={fg_verify_cpu:.6}, cpu_best={cpu_best_fg_l:.6}, diff={fg_diff:.6}, winner_diff={fg_winner_diff:.6}"
+    );
+    assert!(
+        fg_diff < 2e-2 && fg_winner_diff < 2e-2,
+        "Multi-Dry FG GPU vs CPU mismatch: fg_diff={fg_diff:.6}, winner_diff={fg_winner_diff:.6}"
+    );
+}

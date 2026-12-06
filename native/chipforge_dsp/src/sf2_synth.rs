@@ -11,7 +11,7 @@ static SF2_CACHE: Lazy<Mutex<HashMap<String, Arc<SoundFont>>>> =
 
 const MAX_PROBE_SEC: f32 = 600.0;
 
-fn sanitize_probe_durations(gate_sec: f32, total_sec: f32, sr: u32) -> (usize, usize) {
+pub(crate) fn sanitize_probe_durations(gate_sec: f32, total_sec: f32, sr: u32) -> (usize, usize) {
     let safe_gate = if gate_sec.is_finite() {
         gate_sec.clamp(0.01, MAX_PROBE_SEC)
     } else {
@@ -84,6 +84,43 @@ pub fn render_sf2_probe(
     )
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Sf2MixLayer {
+    pub bank: i32,
+    pub prog: i32,
+    pub gain: f32,
+    pub transpose: i32,
+}
+
+fn sanitize_mix_layer(layer: &Sf2MixLayer, base_pitch: i32) -> (i32, i32, f32, i32) {
+    let bank = layer.bank.clamp(0, 128);
+    let prog = layer.prog.clamp(0, 127);
+    let gain = if layer.gain.is_finite() {
+        layer.gain.max(0.0)
+    } else {
+        0.0
+    };
+    let pitch = base_pitch.saturating_add(layer.transpose).clamp(0, 127);
+    (bank, prog, gain, pitch)
+}
+
+fn peak_normalize_mono(mono: &mut [f32], target_peak: f32) {
+    let mut peak = 0.0f32;
+    for &m in mono.iter() {
+        let a = m.abs();
+        if a > peak {
+            peak = a;
+        }
+    }
+    if peak > 1e-5 {
+        let scale = target_peak / peak;
+        for s in mono {
+            *s *= scale;
+        }
+    }
+}
+
 /// Renders a single probe note (or layered programs) using `rustysynth` with explicit MIDI velocity (`1..=127`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_sf2_probe_with_vel(
@@ -148,25 +185,82 @@ pub fn render_sf2_probe_with_vel(
     }
 
     let mut mono = vec![0.0f32; total_samples];
-    let mut peak = 0.0f32;
     for i in 0..total_samples {
-        let m = 0.5 * (left[i] + right[i]);
-        mono[i] = m;
-        let a = m.abs();
-        if a > peak {
-            peak = a;
-        }
+        mono[i] = 0.5 * (left[i] + right[i]);
     }
 
     // Peak-normalize non-silent SF2 probe renders (`peak > 1e-5`) to 0.85 so quiet presets
     // (e.g. MuseScore Piano ~ -51 dB) stay well above loss floors and match A/B WAV loudness.
-    if peak > 1e-5 {
-        let scale = 0.85 / peak;
-        for s in &mut mono {
-            *s *= scale;
+    peak_normalize_mono(&mut mono, 0.85);
+
+    Ok(mono)
+}
+
+/// Renders a multi-layer SF2 combo probe by synthesizing each `Sf2MixLayer` on an isolated
+/// `Synthesizer` instance (avoiding channel/bank collisions across >16 layers or drum channel 9),
+/// scaling each mono mix by `layer.gain.max(0.0)`, summing, and peak-normalizing to `0.85`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sf2_combo_probe(
+    sf2_path: &str,
+    layers: &[Sf2MixLayer],
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    velocity: u8,
+) -> Result<Vec<f32>, String> {
+    let sf2 = load_soundfont_cached(sf2_path)?;
+    if layers.is_empty() {
+        return render_sf2_probe_with_vel(
+            sf2_path,
+            &[0],
+            midi_pitch,
+            gate_sec,
+            total_sec,
+            sample_rate,
+            false,
+            velocity,
+        );
+    }
+
+    let sr = sample_rate.max(8000);
+    let mut settings = SynthesizerSettings::new(sr as i32);
+    settings.enable_reverb_and_chorus = false;
+
+    let (total_samples, gate_samples) = sanitize_probe_durations(gate_sec, total_sec, sr);
+    let tail_samples = total_samples.saturating_sub(gate_samples);
+    let vel = velocity.clamp(1, 127) as i32;
+
+    let mut mono = vec![0.0f32; total_samples];
+    let mut left = vec![0.0f32; total_samples];
+    let mut right = vec![0.0f32; total_samples];
+
+    for layer in layers {
+        let (bank, prog, gain, pitch) = sanitize_mix_layer(layer, midi_pitch);
+        if gain <= 0.0 {
+            continue;
+        }
+
+        let mut synth = Synthesizer::new(&sf2, &settings)
+            .map_err(|e| format!("Failed to create rustysynth Synthesizer: {}", e))?;
+        synth.process_midi_message(0, 0xB0, 0x00, bank);
+        synth.process_midi_message(0, 0xC0, prog, 0);
+        synth.note_on(0, pitch, vel);
+
+        if gate_samples > 0 {
+            synth.render(&mut left[..gate_samples], &mut right[..gate_samples]);
+        }
+        synth.note_off(0, pitch);
+        if tail_samples > 0 {
+            synth.render(&mut left[gate_samples..], &mut right[gate_samples..]);
+        }
+
+        for i in 0..total_samples {
+            mono[i] += 0.5 * (left[i] + right[i]) * gain;
         }
     }
 
+    peak_normalize_mono(&mut mono, 0.85);
     Ok(mono)
 }
 
@@ -331,5 +425,74 @@ mod tests {
     fn missing_sf2_returns_err() {
         let res = render_sf2_probe("nonexistent_font_12345.sf2", &[0], 60, 0.25, 0.40, 22050, false);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn combo_probe_layer_validation_empty_fallback_and_normalization() {
+        // 1. Sf2MixLayer validation & clamping
+        let clamped_low = sanitize_mix_layer(
+            &Sf2MixLayer {
+                bank: -5,
+                prog: -1,
+                gain: -0.25,
+                transpose: -200,
+            },
+            60,
+        );
+        assert_eq!(clamped_low, (0, 0, 0.0, 0));
+
+        let clamped_high = sanitize_mix_layer(
+            &Sf2MixLayer {
+                bank: 200,
+                prog: 150,
+                gain: f32::NAN,
+                transpose: 200,
+            },
+            60,
+        );
+        assert_eq!(clamped_high, (128, 127, 0.0, 127));
+
+        let valid = sanitize_mix_layer(
+            &Sf2MixLayer {
+                bank: 1,
+                prog: 48,
+                gain: 0.6,
+                transpose: -12,
+            },
+            60,
+        );
+        assert_eq!(valid, (1, 48, 0.6, 48));
+
+        // 2. Empty-layer fallback / missing SF2 error parity with render_sf2_probe_with_vel
+        let empty_err =
+            render_sf2_combo_probe("nonexistent_font_12345.sf2", &[], 60, 0.25, 0.40, 22050, 96);
+        assert!(empty_err.is_err());
+
+        let layered_err = render_sf2_combo_probe(
+            "nonexistent_font_12345.sf2",
+            &[Sf2MixLayer {
+                bank: 0,
+                prog: 0,
+                gain: 1.0,
+                transpose: 0,
+            }],
+            60,
+            0.25,
+            0.40,
+            22050,
+            96,
+        );
+        assert!(layered_err.is_err());
+
+        // 3. Peak-normalization to 0.85 for active signals, untouched below 1e-5 floor
+        let mut quiet = vec![0.0f32, 0.02, -0.04, 0.01];
+        peak_normalize_mono(&mut quiet, 0.85);
+        let peak_after = quiet.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+        assert!((peak_after - 0.85).abs() < 1e-5);
+        assert!((quiet[1] - 0.425).abs() < 1e-5);
+
+        let mut silent = vec![0.0f32, 5e-6, -5e-6];
+        peak_normalize_mono(&mut silent, 0.85);
+        assert!((silent[1] - 5e-6).abs() < 1e-9);
     }
 }

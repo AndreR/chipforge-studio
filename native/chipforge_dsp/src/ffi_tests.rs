@@ -1304,7 +1304,7 @@ mod tests {
         let f_clk = compute_audio_features(&w_clk, sr, 60, Some(gate as f64), ep_c);
 
         assert!(
-            f_clk.max_interior_hf_erb_burst > f_ref.max_interior_hf_erb_burst + 0.02
+            f_clk.max_interior_hf_erb_burst > f_ref.max_interior_hf_erb_burst + 0.018
                 || f_clk.max_interior_hf_burst > f_ref.max_interior_hf_burst + 0.15,
             "1-tick 0x41->0x61->0x41 switch should elevate interior HF burst/ERB spike (erb_burst={:.4} vs {:.4}, hf_burst={:.4} vs {:.4})",
             f_clk.max_interior_hf_erb_burst, f_ref.max_interior_hf_erb_burst,

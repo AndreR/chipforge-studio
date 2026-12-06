@@ -263,6 +263,75 @@ pub fn genome_uses_pulse(g: &SidGenome) -> bool {
     (0x40..0xE0).contains(&fw) && (fw & 0x40) != 0
 }
 
+pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
+    let wt_len = (g.wt_len as usize).min(16);
+    let mut has_porta = false;
+    let mut has_pitch_wt = false;
+    let mut has_ring_sync = g.firstwave < 0xFE && (g.firstwave & 0x06) != 0;
+    let mut has_noise = g.firstwave < 0xFE && (g.firstwave & 0x80) != 0;
+
+    for i in 0..wt_len {
+        let w = g.wt_wave[i];
+        let n = g.wt_note[i];
+        if w >= 0xF0 {
+            let cmd = w & 0x0F;
+            if cmd == 0x01 || cmd == 0x02 {
+                has_porta = true;
+            } else if cmd == 0x07 && (n & 0x06) != 0 {
+                has_ring_sync = true;
+            }
+        } else {
+            if w > 0x0F && (w & 0x06) != 0 {
+                has_ring_sync = true;
+            }
+            if w > 0x0F && (w & 0x80) != 0 {
+                has_noise = true;
+            }
+            if n != 0x80 && n != 0 {
+                has_pitch_wt = true;
+            }
+        }
+    }
+
+    let has_self_osc = f.map_or(false, |fl| {
+        fl.filt_enabled != 0
+            && (fl.filt_res >= 12
+                || fl.ft_len > 0
+                || (fl.filt_stage2_delay > 0 && ((fl.filt_stage2_res_mask >> 4) & 0x0F) >= 12))
+    });
+
+    let pitch_static = g.has_vib == 0
+        && g.vibdelay == 0
+        && !has_porta
+        && !has_pitch_wt
+        && !has_ring_sync
+        && !has_noise
+        && !has_self_osc;
+
+    let tick_static = pitch_static
+        && g.wt_len <= 1
+        && g.pt_lfo_speed == 0
+        && g.pt_len == 0
+        && (g.pt_att_ticks == 0 || g.pt_att_delta == 0)
+        && f.map_or(true, |fl| {
+            fl.filt_enabled == 0
+                || (fl.filt_lfo_speed == 0
+                    && fl.ft_len == 0
+                    && (fl.filt_env_ticks == 0
+                        || (fl.filt_env_step == 0 && fl.filt_env_delta == 0))
+                    && fl.filt_stage2_delay == 0)
+        });
+
+    let mut flags = 0u32;
+    if pitch_static {
+        flags |= 1;
+    }
+    if tick_static {
+        flags |= 2;
+    }
+    flags
+}
+
 pub fn sanitize_pulsetable(g: &mut SidGenome) {
     let n = (g.wt_len as usize).min(16);
     let mut has_comb_pulse = false;
@@ -731,17 +800,7 @@ impl FastGt2SidRenderer {
         if n == 0 {
             return Vec::new();
         }
-        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
-        let mut filter = FilterFp::new(self.is_6581, fclk);
-        let mut extfilt = ExternalFilterFp::new(fclk);
-        let voice_dc = chip_tables(self.is_6581).voice_dc;
-        const FULL_SCALE: f32 = 2047.0 * 255.0;
-        const INV_SCALE: f32 = 1.0 / FULL_SCALE;
-
         let os = if aa_decimation { 4usize } else { 1usize };
-        let spf = self.samples_per_frame.max(1) * os;
-        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64 * os as f64);
-        let mut cyc_acc = 0.0f64;
         let n_out = if aa_decimation { n / 4 } else { n };
         let mut out = vec![0.0f32; n_out];
         let mut aa_lp = if aa_decimation {
@@ -749,6 +808,57 @@ impl FastGt2SidRenderer {
         } else {
             None
         };
+
+        // Fast-path for MOS 8580 unfiltered voices: FilterFp is exact unity gain (1.0) with
+        // voice_dc = 0.0, so bypass FilterFp::clock entirely and run only the 4-FLOP
+        // ExternalFilterFp 1-pole LP/HP directly in normalized float scale (bit-exact to GPU).
+        if !voice_is_filtered && !self.is_6581 {
+            let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+            let mut extfilt = ExternalFilterFp::new(fclk);
+            let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64 * os as f64);
+            let mut cyc_acc = 0.0f64;
+            for i in 0..n {
+                cyc_acc += filter_cycles_per_sample;
+                let n_cyc = (cyc_acc as u32).max(1);
+                cyc_acc -= n_cyc as f64;
+                let x0 = dry_out[i];
+                let x1 = if i + 1 < n { dry_out[i + 1] } else { x0 };
+                let inv_nc = 1.0f32 / (n_cyc as f32);
+                let mut sum = 0.0f32;
+                let step = (x1 - x0) * inv_nc;
+                let mut v = x0;
+                for _ in 0..n_cyc {
+                    extfilt.clock(v);
+                    sum += extfilt.output();
+                    v += step;
+                }
+                let sample = sum * inv_nc;
+                if let Some(ref mut lp) = aa_lp {
+                    let y = lp.process(sample);
+                    if (i & 3) == 3 {
+                        let out_idx = i >> 2;
+                        if out_idx < out.len() {
+                            out[out_idx] = y;
+                        }
+                    }
+                } else {
+                    out[i] = sample;
+                }
+            }
+            return out;
+        }
+
+        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+        let mut filter = FilterFp::new(self.is_6581, fclk);
+        let mut extfilt = ExternalFilterFp::new(fclk);
+        let voice_dc = chip_tables(self.is_6581).voice_dc;
+        const FULL_SCALE: f32 = 2047.0 * 255.0;
+        const INV_SCALE: f32 = 1.0 / FULL_SCALE;
+
+        let spf = self.samples_per_frame.max(1) * os;
+        let filter_cycles_per_sample = (PAL_CLOCK_HZ * 0.5) / (self.sr as f64 * os as f64);
+        let mut cyc_acc = 0.0f64;
+
         let mut prev_f = usize::MAX;
         let n_frames = frame_cut.len().max(1);
 
@@ -869,6 +979,7 @@ impl FastGt2SidRenderer {
         } else {
             None
         };
+
         let mut prev_f = usize::MAX;
         let n_fr = frame_cut.len().max(1);
 
@@ -1186,7 +1297,37 @@ impl FastGt2SidRenderer {
         min_total_sec: Option<f64>,
         detune_cents: f32,
     ) -> VoiceFrameSequence {
-        let mut total_sec = gate_sec + 0.45;
+        self.build_voice_frames_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            min_total_sec,
+            None,
+            detune_cents,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_voice_frames_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        min_total_sec: Option<f64>,
+        exact_total_sec: Option<f64>,
+        detune_cents: f32,
+    ) -> VoiceFrameSequence {
+        let mut total_sec = if let Some(exact) = exact_total_sec {
+            exact.clamp(gate_sec + 0.12, gate_sec + 0.45)
+        } else {
+            gate_sec + 0.45
+        };
         if let Some(m) = min_total_sec {
             if m > total_sec {
                 total_sec = m;
@@ -1434,7 +1575,35 @@ impl FastGt2SidRenderer {
         aa_decimation: bool,
         min_total_sec: Option<f64>,
     ) -> (Vec<f32>, usize, bool, f32) {
-        let vf = self.build_voice_frames(
+        self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            detune_cents,
+            aa_decimation,
+            min_total_sec,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_prefilter_dry_with_len_detuned_exact_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        trim_test_f0: bool,
+        detune_cents: f32,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+        exact_total_sec: Option<f64>,
+    ) -> (Vec<f32>, usize, bool, f32) {
+        let vf = self.build_voice_frames_ex(
             genome,
             midi_pitch,
             gate_sec,
@@ -1442,6 +1611,7 @@ impl FastGt2SidRenderer {
             voices_mode,
             trim_test_f0,
             min_total_sec,
+            exact_total_sec,
             detune_cents,
         );
         let spf = self.samples_per_frame;
@@ -1914,6 +2084,7 @@ impl FastGt2SidRenderer {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn synthesize_genome_with_len_ex(
         &self,
         genome: &SidGenome,
@@ -1926,15 +2097,45 @@ impl FastGt2SidRenderer {
         aa_decimation: bool,
         min_total_sec: Option<f64>,
     ) -> (Vec<f32>, f32) {
-        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_ex(
+        self.synthesize_genome_with_len_exact_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            section_filter,
+            trim_test_f0,
+            aa_decimation,
+            min_total_sec,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_genome_with_len_exact_ex(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+        exact_total_sec: Option<f64>,
+    ) -> (Vec<f32>, f32) {
+        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
             genome,
             midi_pitch,
             gate_sec,
             velocity_dyn,
             voices_mode,
             trim_test_f0,
+            0.0,
             aa_decimation,
             min_total_sec,
+            exact_total_sec,
         );
         let out = self.apply_filter_to_dry_ex(
             &dry_out,
