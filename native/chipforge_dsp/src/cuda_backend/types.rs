@@ -1439,6 +1439,9 @@ mod win_types {
             if self.mix_out.cap_bytes > MAX_DEV_SCRATCH_BYTES {
                 self.mix_out.free(api);
             }
+            if self.feat_scratch.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+                self.feat_scratch.free(api);
+            }
         }
 
         pub(in crate::cuda_backend) unsafe fn free_all(&mut self, api: &CudaDriverApi) {

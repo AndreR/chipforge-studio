@@ -1085,13 +1085,12 @@ impl CudaStreamSlot {
                     vp.vram_stft_slots.len() - 1
                 }
             };
-            const MAX_POOLED_VRAM_BYTES: usize = 6 * 1024 * 1024 * 1024;
             unsafe {
                 vp.trim_to_budget(
                     &engine.api,
                     &engine.recycled_stft_slots,
                     &engine.recycled_dry_slots,
-                    MAX_POOLED_VRAM_BYTES,
+                    engine.vram_pool_budget_bytes,
                     Some(idx),
                     None,
                 );
@@ -1275,6 +1274,7 @@ pub struct CudaResidEngine {
     pub(super) masks: Mutex<MaskCache>,
     pub(super) refs: Mutex<RefCaches>,
     pub(super) vram_pools: Mutex<VramSlotPools>,
+    pub(super) vram_pool_budget_bytes: usize,
     pub(super) slots: Vec<Mutex<CudaStreamSlot>>,
     pub(super) slot_cursor: AtomicUsize,
     pub(super) recycled_dry_slots: Arc<Mutex<Vec<usize>>>,
@@ -1577,6 +1577,18 @@ impl CudaResidEngine {
                 return None;
             }
 
+            let vram_pool_budget_bytes = if let Some(get_info) = api.cu_mem_get_info {
+                let mut free_b: usize = 0;
+                let mut total_b: usize = 0;
+                if unsafe { get_info(&mut free_b, &mut total_b) } == CUDA_SUCCESS && total_b > 0 {
+                    (total_b / 3).clamp(512 * 1024 * 1024, 12 * 1024 * 1024 * 1024)
+                } else {
+                    2 * 1024 * 1024 * 1024
+                }
+            } else {
+                2 * 1024 * 1024 * 1024
+            };
+
             let mut slots = Vec::with_capacity(NUM_CUDA_STREAMS);
             for _ in 0..NUM_CUDA_STREAMS {
                 let mut stream: CUstream = std::ptr::null_mut();
@@ -1621,6 +1633,7 @@ impl CudaResidEngine {
                 masks: Mutex::new(MaskCache::new()),
                 refs: Mutex::new(RefCaches::new()),
                 vram_pools: Mutex::new(VramSlotPools::new()),
+                vram_pool_budget_bytes,
                 slots,
                 slot_cursor: AtomicUsize::new(0),
                 recycled_dry_slots: Arc::new(Mutex::new(Vec::new())),
@@ -1637,9 +1650,7 @@ impl CudaResidEngine {
 
     pub(super) fn acquire_slot(&self) -> Result<AcquiredSlot<'_>, String> {
         let n = self.slots.len();
-        let start = self.slot_cursor.fetch_add(1, Ordering::Relaxed) % n;
-        for offset in 0..n {
-            let idx = (start + offset) % n;
+        for idx in 0..n {
             if let Ok(guard) = self.slots[idx].try_lock() {
                 return Ok(AcquiredSlot {
                     guard,
@@ -1647,7 +1658,8 @@ impl CudaResidEngine {
                 });
             }
         }
-        let guard = self.slots[start]
+        let fallback = self.slot_cursor.fetch_add(1, Ordering::Relaxed) % n;
+        let guard = self.slots[fallback]
             .lock()
             .map_err(|_| "CUDA stream slot mutex poisoned".to_string())?;
         Ok(AcquiredSlot {
@@ -3201,13 +3213,12 @@ impl CudaResidEngine {
                     vp.vram_dry_slots.len() - 1
                 }
             };
-            const MAX_POOLED_VRAM_BYTES: usize = 6 * 1024 * 1024 * 1024;
             unsafe {
                 vp.trim_to_budget(
                     &self.api,
                     &self.recycled_stft_slots,
                     &self.recycled_dry_slots,
-                    MAX_POOLED_VRAM_BYTES,
+                    self.vram_pool_budget_bytes,
                     None,
                     Some(idx),
                 );
