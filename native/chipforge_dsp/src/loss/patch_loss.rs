@@ -638,6 +638,7 @@ pub fn compute_patch_loss_ms(
             (cand_f.max_interior_dc_thump as f64 - ref_f.max_interior_dc_thump as f64 - 0.015).max(0.0);
         let erb_notch_ex =
             (cand_f.max_interior_erb_notch as f64 - ref_f.max_interior_erb_notch as f64 - 0.025).max(0.0);
+        let hf_burst_scale = (((ref_f.tonal_strength as f64) - 0.15) / 0.20).clamp(0.0, 1.0);
         let smoothness_guard_loss = 1.2 * spike_ex
             + 0.8 * step_max_ex
             + 0.35 * step_mean_ex
@@ -648,8 +649,7 @@ pub fn compute_patch_loss_ms(
             + 8.0 * up_erb_jump_ex * up_erb_jump_ex
             + 4.5 * erb_notch_ex
             + 8.0 * erb_notch_ex * erb_notch_ex
-            + 0.9 * hf_burst_ex
-            + 0.45 * sample_click_ex
+            + (0.9 * hf_burst_ex + 0.45 * sample_click_ex) * hf_burst_scale
             + 8.0 * dc_thump_ex;
 
         let sample_loss = headroom_loss
