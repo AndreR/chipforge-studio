@@ -1,0 +1,2309 @@
+#[cfg(not(windows))]
+#[test]
+fn test_non_windows_cpu_fallback() {
+    use super::*;
+    assert!(global_cuda_engine().is_none());
+    assert_eq!(cuda_batch_threshold(), 384);
+}
+
+#[cfg(windows)]
+mod win_tests {
+    use super::super::*;
+    use crate::sid_model::{
+        gt2_note_to_freq_word, FastGt2SidRenderer, FilterSpec, SidGenome, PAL_FPS,
+    };
+
+fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "length mismatch: {} vs {}", a.len(), b.len());
+    a.iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| (x - y).abs())
+        .fold(0.0f32, f32::max)
+}
+
+fn build_static_filter_frames(
+    fs: Option<&FilterSpec>,
+    is_6581: bool,
+    n_frames: usize,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, bool) {
+    let Some(f) = fs else {
+        return (
+            vec![0xFF; n_frames],
+            vec![0; n_frames],
+            vec![0x90; n_frames],
+            false,
+        );
+    };
+    if f.filt_enabled == 0 {
+        return (
+            vec![0xFF; n_frames],
+            vec![0; n_frames],
+            vec![0x90; n_frames],
+            false,
+        );
+    }
+    let voice_filtered = (f.filt_voice_mask & 0x01) != 0;
+    if !voice_filtered {
+        return (
+            vec![0xFF; n_frames],
+            vec![0; n_frames],
+            vec![0x90; n_frames],
+            false,
+        );
+    }
+    let mut f_mode = f.filt_mode & 0xF0;
+    if (f_mode & 0x70) == 0 {
+        f_mode = 0x90;
+    } else {
+        f_mode |= 0x80;
+    }
+    let f_res = f.filt_res.min(15);
+    let cut_floor = if is_6581 { 0x34 } else { 0x04 };
+    let f_cut = f.filt_cutoff.clamp(cut_floor, 0xFF);
+    (
+        vec![f_cut; n_frames],
+        vec![f_res; n_frames],
+        vec![f_mode; n_frames],
+        true,
+    )
+}
+
+fn build_simple_genome_and_job(
+    wave: u8,
+    firstwave: u8,
+    ad: u8,
+    sr_adsr: u8,
+    pw: u16,
+    midi_pitch: i32,
+    gate_sec: f64,
+    ring_mod_ratio: f32,
+    filter: Option<&FilterSpec>,
+    is_6581: bool,
+    trim_test_f0: bool,
+) -> (SidGenome, GpuNoteJob, usize) {
+    let mut g = SidGenome::default();
+    g.ad = ad;
+    g.sr = sr_adsr;
+    g.gatetimer = 0x02;
+    g.firstwave = firstwave;
+    g.role_ch = 0;
+    g.has_vib = 0;
+    g.vibdelay = 0;
+    g.wt_len = 1;
+    g.wt_loop = -1;
+    g.wt_wave[0] = wave;
+    g.wt_note[0] = 0x00;
+    g.pt_init = pw & 0x0FFF;
+    g.pt_att_ticks = 0;
+    g.pt_att_delta = 0;
+    g.pt_lfo_ticks = 0;
+    g.pt_lfo_speed = 0;
+    g.ring_mod_ratio = ring_mod_ratio;
+
+    let total_sec = gate_sec + 0.45;
+    let n_frames = ((total_sec * PAL_FPS).round() as usize).max(6);
+    let gt_val = (g.gatetimer & 0x3F) as usize;
+    let has_test_f0 = firstwave < 0xFE && (firstwave & 0x08) != 0;
+    let raw_gate_frames = ((gate_sec * PAL_FPS).round() as usize).max(3);
+    let eff_gate_frames = raw_gate_frames.saturating_sub(gt_val).max(2);
+    let gate_frames = eff_gate_frames + if trim_test_f0 && has_test_f0 { 1 } else { 0 };
+
+    let c_note = (midi_pitch - 12).clamp(0, 95);
+    let freq_word = gt2_note_to_freq_word(c_note);
+
+    let mut frame_ctrl = vec![0u8; n_frames];
+    let frame_freq = vec![freq_word; n_frames];
+    let frame_pw = vec![g.pt_init; n_frames];
+    let frame_ad = vec![ad; n_frames];
+    let frame_sr = vec![sr_adsr; n_frames];
+
+    for f in 0..n_frames {
+        let gate_mask = if f >= gate_frames { 0xFEu8 } else { 0xFFu8 };
+        if f == 0 && firstwave < 0xFE && firstwave > 0 {
+            frame_ctrl[f] = firstwave & gate_mask;
+        } else {
+            frame_ctrl[f] = wave & gate_mask;
+        }
+    }
+
+    let (frame_cut, frame_res, frame_fmode, voice_is_filtered) =
+        build_static_filter_frames(filter, is_6581, n_frames);
+
+    let job = GpuNoteJob {
+        frame_ctrl,
+        frame_freq,
+        frame_pw,
+        frame_ad,
+        frame_sr,
+        frame_cut,
+        frame_res,
+        frame_fmode,
+        voice_is_filtered,
+        trim_test_f0: trim_test_f0 && has_test_f0,
+        ring_mod_ratio,
+    };
+    (g, job, n_frames)
+}
+
+#[test]
+fn test_global_cuda_engine_detects_gpu() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    assert!(eng.sm_major() >= 7, "SM major {} < 7", eng.sm_major());
+    assert!(!eng.device_name().is_empty());
+    assert_eq!(cuda_batch_threshold(), 384);
+    eprintln!(
+        "CUDA engine ready: {} (SM {}.{}, {} SMs)",
+        eng.device_name(),
+        eng.sm_major(),
+        eng.sm_minor(),
+        eng.multiprocessor_count()
+    );
+}
+
+#[test]
+fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let gate_sec = 0.75;
+    let sample_rate = 48_000u32;
+
+    // 1. 8580 batch @ 48kHz 4x AA: Pulse unfiltered, Saw LP filtered, Sync+Ringmod BP+LP, Test-bit trim_f0
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x58,
+        filt_res: 6,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let f_bp_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xB0,
+        filt_cutoff: 0x70,
+        filt_res: 10,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+
+    let f_lp_low = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x04,
+        filt_res: 12,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+
+    let cases_8580 = [
+        ("8580 Pulse unfiltered", 0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 60, 1.498f32, None, false),
+        ("8580 Saw LP", 0x21, 0xFF, 0x18, 0xA6, 0x0800, 55, 1.498, Some(f_lp), false),
+        ("8580 Sync+Ringmod BP+LP", 0x57, 0xFF, 0x0A, 0x48, 0x0480, 64, 1.498, Some(f_bp_lp), false),
+        ("8580 Test-bit trim_f0", 0x61, 0x09, 0x18, 0xA6, 0x0600, 62, 1.498, Some(f_lp), true),
+        ("8580 Pulse+Sync 0x43", 0x43, 0xFF, 0x08, 0x80, 0x0800, 58, 1.498, None, false),
+        ("8580 Pulse+RM 0x45", 0x45, 0xFF, 0x08, 0x80, 0x0400, 60, 1.75, None, false),
+        ("8580 Pulse+Sync+RM 0x47", 0x47, 0xFF, 0x08, 0x80, 0x0600, 62, 1.498, None, false),
+        ("8580 Noise+Sync 0x83", 0x83, 0xFF, 0x20, 0x40, 0x0800, 60, 1.498, None, false),
+        ("8580 Saw+Sync 0x23", 0x23, 0xFF, 0x08, 0x80, 0x0500, 56, 1.498, None, false),
+        ("8580 Saw+Pulse+RM 0x65", 0x65, 0xFF, 0x08, 0x80, 0x0600, 60, 1.50, None, false),
+        ("8580 Extreme PW low 0x0040", 0x41, 0xFF, 0x09, 0x88, 0x0040, 60, 1.498, None, false),
+        ("8580 Extreme PW high 0x0FC0", 0x41, 0xFF, 0x09, 0x88, 0x0FC0, 60, 1.498, None, false),
+        ("8580 Extreme Cutoff 0x04", 0x41, 0xFF, 0x09, 0x88, 0x0580, 60, 1.498, Some(f_lp_low), false),
+    ];
+
+    let cpu_8580 = FastGt2SidRenderer::new(sample_rate, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+    let mut jobs_8580 = Vec::new();
+    let mut cpu_wavs_8580 = Vec::new();
+    let mut n_frames_common = 0usize;
+
+    for &(_label, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_8580 {
+        let (g, job, nf) = build_simple_genome_and_job(
+            wave,
+            fw,
+            ad,
+            sr_a,
+            pw,
+            pitch,
+            gate_sec,
+            rm,
+            filt.as_ref(),
+            false,
+            trim_f0,
+        );
+        n_frames_common = nf;
+        let (cpu_w, _) = cpu_8580.synthesize_genome_ex(
+            &g,
+            pitch,
+            gate_sec,
+            1.0,
+            1,
+            filt.as_ref(),
+            trim_f0,
+            true,
+        );
+        jobs_8580.push(job);
+        cpu_wavs_8580.push(cpu_w);
+    }
+
+    let n_out = n_frames_common * spf;
+    let gpu_wavs_8580 = eng
+        .render_fused_batch(&jobs_8580, n_frames_common, n_out, sample_rate, false, true)
+        .expect("CUDA 8580 fused batch failed");
+
+    for (i, (label, ..)) in cases_8580.iter().enumerate() {
+        let err = max_abs_diff(&gpu_wavs_8580[i], &cpu_wavs_8580[i]);
+        assert!(
+            err <= 2e-5,
+            "8580 parity mismatch for {label}: max_abs_err = {err:.3e} (> 2e-5)"
+        );
+    }
+
+    // 2. 6581 batch @ 48kHz 4x AA: High-Q LP + Sync+Ringmod HP + Unfiltered Saw
+    let f_6581_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x78,
+        filt_res: 12,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let f_6581_hp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xC0,
+        filt_cutoff: 0x70,
+        filt_res: 8,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let cases_6581 = [
+        ("6581 Pulse High-Q LP", 0x41u8, 0xFFu8, 0x07u8, 0x96u8, 0x0400u16, 58, 1.498f32, Some(f_6581_lp), false),
+        ("6581 Sync+Ringmod HP", 0x17, 0xFF, 0x09, 0x88, 0x0580, 65, 2.01, Some(f_6581_hp), false),
+        ("6581 Saw unfiltered", 0x21, 0xFF, 0x09, 0x88, 0x0580, 60, 1.498, None, false),
+    ];
+
+    let cpu_6581 = FastGt2SidRenderer::new(sample_rate, true, 1);
+    let mut jobs_6581 = Vec::new();
+    let mut cpu_wavs_6581 = Vec::new();
+
+    for &(_label, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_6581 {
+        let (g, job, nf) = build_simple_genome_and_job(
+            wave,
+            fw,
+            ad,
+            sr_a,
+            pw,
+            pitch,
+            gate_sec,
+            rm,
+            filt.as_ref(),
+            true,
+            trim_f0,
+        );
+        assert_eq!(nf, n_frames_common);
+        let (cpu_w, _) = cpu_6581.synthesize_genome_ex(
+            &g,
+            pitch,
+            gate_sec,
+            1.0,
+            1,
+            filt.as_ref(),
+            trim_f0,
+            true,
+        );
+        jobs_6581.push(job);
+        cpu_wavs_6581.push(cpu_w);
+    }
+
+    let gpu_wavs_6581 = eng
+        .render_fused_batch(&jobs_6581, n_frames_common, n_out, sample_rate, true, true)
+        .expect("CUDA 6581 fused batch failed");
+
+    for (i, (label, ..)) in cases_6581.iter().enumerate() {
+        let err = max_abs_diff(&gpu_wavs_6581[i], &cpu_wavs_6581[i]);
+        assert!(
+            err <= 2e-5,
+            "6581 parity mismatch for {label}: max_abs_err = {err:.3e} (> 2e-5)"
+        );
+    }
+
+    // 3. Non-AA mode (22050 Hz, aa_decimation = false)
+    let cpu_22k = FastGt2SidRenderer::new(22_050, false, 1);
+    let n_out_22k = n_frames_common * cpu_22k.samples_per_frame;
+    let (g_22k, job_22k, _) = build_simple_genome_and_job(
+        0x57,
+        0xFF,
+        0x0A,
+        0x48,
+        0x0480,
+        60,
+        gate_sec,
+        1.498,
+        Some(&f_bp_lp),
+        false,
+        false,
+    );
+    let (cpu_w_22k, _) = cpu_22k.synthesize_genome_ex(
+        &g_22k,
+        60,
+        gate_sec,
+        1.0,
+        1,
+        Some(&f_bp_lp),
+        false,
+        false,
+    );
+    let gpu_w_22k = eng
+        .render_fused_batch(&[job_22k], n_frames_common, n_out_22k, 22_050, false, false)
+        .expect("CUDA 22kHz no-AA batch failed");
+    let err_22k = max_abs_diff(&gpu_w_22k[0], &cpu_w_22k);
+    assert!(
+        err_22k <= 2e-5,
+        "22050Hz no-AA parity mismatch: max_abs_err = {err_22k:.3e}"
+    );
+}
+
+#[test]
+fn test_render_multistage_pt_ft_parity_cpu_gpu() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let sample_rate = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sample_rate, false, 1);
+
+    let mut g = SidGenome::default();
+    g.wt_len = 1;
+    g.wt_wave[0] = 0x41;
+    g.firstwave = 0xFF;
+    g.pt_len = 4;
+    g.pt_loop = -1;
+    // [0x88, 0x00] -> hard jump after 4 ticks -> [0x82, 0x00] -> sweep
+    g.pt_l[0] = 0x88; g.pt_r[0] = 0x00;
+    g.pt_l[1] = 4;    g.pt_r[1] = 0x10;
+    g.pt_l[2] = 0x82; g.pt_r[2] = 0x00;
+    g.pt_l[3] = 6;    g.pt_r[3] = (-12i8) as u8;
+
+    let mut fs = FilterSpec::default();
+    fs.filt_enabled = 1;
+    fs.ft_len = 5;
+    fs.ft_loop = -1;
+    // LP(res=4) cutoff 0x90 -> sweep down 5 ticks -> switch to BP(res=12) cutoff 0x30
+    fs.ft_l[0] = 0x90; fs.ft_r[0] = 0x41;
+    fs.ft_l[1] = 0x00; fs.ft_r[1] = 0x90;
+    fs.ft_l[2] = 5;    fs.ft_r[2] = (-8i8) as u8;
+    fs.ft_l[3] = 0xA0; fs.ft_r[3] = 0xC1;
+    fs.ft_l[4] = 0x00; fs.ft_r[4] = 0x30;
+
+    let gate_sec = 0.40;
+    let vf = renderer.build_voice_frames(&g, 60, gate_sec, 1.0, 1, false, None, 0.0);
+    let (f_cut, f_res, f_mode) = renderer.compute_filter_frames_raw(Some(&fs), vf.n_frames);
+    let n_frames = vf.n_frames;
+    let job = GpuNoteJob {
+        frame_ctrl: vf.frame_ctrl,
+        frame_freq: vf.frame_freq,
+        frame_pw: vf.frame_pw,
+        frame_ad: vf.frame_ad,
+        frame_sr: vf.frame_sr,
+        frame_cut: f_cut,
+        frame_res: f_res,
+        frame_fmode: f_mode,
+        voice_is_filtered: true,
+        trim_test_f0: false,
+        ring_mod_ratio: g.ring_mod_ratio,
+    };
+    let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, Some(&fs), false, true);
+    let n_out = n_frames * renderer.samples_per_frame;
+    let gpu_wavs = eng.render_fused_batch(&[job], n_frames, n_out, sample_rate, false, true).unwrap();
+    let diff = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
+    assert!(diff < 2e-4, "Multi-stage PT/FT GPU/CPU parity diff={diff}");
+}
+
+#[test]
+fn test_apply_filter_grid_batch_parity_64_specs() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let sample_rate = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sample_rate, false, 1);
+
+    let mut genome = SidGenome::default();
+    genome.wt_len = 1;
+    genome.wt_wave[0] = 0x57;
+    genome.ring_mod_ratio = 1.498;
+    genome.pt_init = 0x0480;
+    genome.ad = 0x0A;
+    genome.sr = 0x68;
+
+    let (dry_wav, n_frames, _has_t0, _env_peak) =
+        renderer.synthesize_prefilter_dry_ex(&genome, 60, 0.70, 1.0, 1, false, true);
+    let n_out_samples = dry_wav.len() / 4;
+
+    let mut specs: Vec<FilterSpec> = Vec::with_capacity(64);
+    let modes = [0x90u8, 0xA0, 0xB0, 0xC0];
+    for i in 0..64 {
+        if i == 63 {
+            specs.push(FilterSpec {
+                filt_enabled: 0,
+                ..FilterSpec::default()
+            });
+        } else {
+            specs.push(FilterSpec {
+                filt_enabled: 1,
+                filt_mode: modes[i % modes.len()],
+                filt_cutoff: (0x18 + (i / 4) * 12).min(0xE8) as u8,
+                filt_res: ((i * 3) % 15) as u8,
+                filt_voice_mask: 0x01,
+                ..FilterSpec::default()
+            });
+        }
+    }
+
+    let filter_frames: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs
+        .iter()
+        .map(|fs| build_static_filter_frames(Some(fs), false, n_frames))
+        .collect();
+
+    let gpu_outs = eng
+        .apply_filter_grid_batch(
+            &dry_wav,
+            n_frames,
+            &filter_frames,
+            n_out_samples,
+            sample_rate,
+            false,
+            true,
+        )
+        .expect("CUDA apply_filter_grid_batch failed");
+    assert_eq!(gpu_outs.len(), 64);
+
+    let mut worst_err = 0.0f32;
+    for (i, fs) in specs.iter().enumerate() {
+        let cpu_out = renderer.apply_filter_to_dry_ex(
+            &dry_wav,
+            n_frames,
+            false,
+            Some(fs),
+            0,
+            false,
+            true,
+        );
+        let err = max_abs_diff(&gpu_outs[i], &cpu_out);
+        if err > worst_err {
+            worst_err = err;
+        }
+        assert!(
+            err <= 2e-5,
+            "Filter grid spec #{i} parity mismatch: max_abs_err = {err:.3e} (> 2e-5)"
+        );
+    }
+    eprintln!("64-spec 8580 filter grid parity PASS (worst max_abs_err = {worst_err:.2e})");
+
+    // Also verify 6581 filter grid path (uses resid_fp_apply_filter_batch)
+    let renderer_6581 = FastGt2SidRenderer::new(sample_rate, true, 1);
+    let (dry_6581, nf_6581, _, _) =
+        renderer_6581.synthesize_prefilter_dry_ex(&genome, 60, 0.55, 1.0, 1, false, true);
+    let n_out_6581 = dry_6581.len() / 4;
+    let specs_6581: Vec<FilterSpec> = (0..8)
+        .map(|i| FilterSpec {
+            filt_enabled: 1,
+            filt_mode: modes[i % modes.len()],
+            filt_cutoff: (0x38 + i * 0x16) as u8,
+            filt_res: (i * 2).min(15) as u8,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        })
+        .collect();
+    let ff_6581: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs_6581
+        .iter()
+        .map(|fs| build_static_filter_frames(Some(fs), true, nf_6581))
+        .collect();
+    let gpu_6581 = eng
+        .apply_filter_grid_batch(
+            &dry_6581,
+            nf_6581,
+            &ff_6581,
+            n_out_6581,
+            sample_rate,
+            true,
+            true,
+        )
+        .expect("CUDA 6581 apply_filter_grid_batch failed");
+    for (i, fs) in specs_6581.iter().enumerate() {
+        let cpu_out = renderer_6581.apply_filter_to_dry_ex(
+            &dry_6581,
+            nf_6581,
+            false,
+            Some(fs),
+            0,
+            false,
+            true,
+        );
+        let err = max_abs_diff(&gpu_6581[i], &cpu_out);
+        assert!(
+            err <= 2e-5,
+            "6581 filter grid spec #{i} parity mismatch: max_abs_err = {err:.3e}"
+        );
+    }
+}
+
+#[test]
+fn test_multithreaded_cuda_context_safety() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x60,
+        filt_res: 7,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let (g, job, nf) = build_simple_genome_and_job(
+        0x21,
+        0xFF,
+        0x09,
+        0x88,
+        0x0580,
+        60,
+        0.40,
+        1.498,
+        Some(&f_lp),
+        false,
+        false,
+    );
+    let cpu = FastGt2SidRenderer::new(48_000, false, 1);
+    let n_out = nf * cpu.samples_per_frame;
+    let (cpu_ref, _) = cpu.synthesize_genome_ex(&g, 60, 0.40, 1.0, 1, Some(&f_lp), false, true);
+
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            let job_c = job.clone();
+            let cpu_c = &cpu_ref;
+            s.spawn(move || {
+                let out = eng
+                    .render_fused_batch(&[job_c], nf, n_out, 48_000, false, true)
+                    .expect("Concurrent CUDA render failed");
+                assert!(max_abs_diff(&out[0], cpu_c) <= 2e-5);
+            });
+        }
+    });
+}
+
+fn pearson_corr(a: &[f32], b: &[f32]) -> f64 {
+    let n = a.len().min(b.len()) as f64;
+    if n < 2.0 {
+        return 1.0;
+    }
+    let ma = a.iter().map(|&x| x as f64).sum::<f64>() / n;
+    let mb = b.iter().map(|&x| x as f64).sum::<f64>() / n;
+    let mut num = 0.0;
+    let mut da2 = 0.0;
+    let mut db2 = 0.0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let dx = x as f64 - ma;
+        let dy = y as f64 - mb;
+        num += dx * dy;
+        da2 += dx * dx;
+        db2 += dy * dy;
+    }
+    if da2 <= 1e-18 || db2 <= 1e-18 {
+        return 1.0;
+    }
+    num / (da2.sqrt() * db2.sqrt())
+}
+
+#[test]
+fn test_stage2b_gpu_features_and_loss_parity() {
+    use crate::loss::{compute_audio_features, compute_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    assert!(eng.has_gpu_feature_extraction(), "PTX must include resid_fp_extract_features_batch");
+
+    let sr = 48_000u32;
+    let gate_sec = 0.75;
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x58,
+        filt_res: 7,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let f_bp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xB0,
+        filt_cutoff: 0x70,
+        filt_res: 11,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let cases_8580 = [
+        ("8580 Pulse unfiltered", 0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 60, 1.498f32, None, false),
+        ("8580 Saw LP", 0x21, 0xFF, 0x18, 0xA6, 0x0800, 55, 1.498, Some(f_lp), false),
+        ("8580 Sync+Ringmod BP+LP", 0x57, 0xFF, 0x0A, 0x48, 0x0480, 64, 1.498, Some(f_bp), false),
+        ("8580 Test-bit trim_f0", 0x61, 0x09, 0x18, 0xA6, 0x0600, 62, 1.498, Some(f_lp), true),
+    ];
+
+    let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+    let mut jobs = Vec::new();
+    let mut genomes = Vec::new();
+    let mut pitches = Vec::new();
+    let mut gates = Vec::new();
+    let mut cpu_feats = Vec::new();
+    let mut nf_common = 0usize;
+
+    for &(_lbl, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_8580 {
+        let (g, job, nf) = build_simple_genome_and_job(
+            wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
+        );
+        nf_common = nf;
+        let (cpu_w, cpu_ep) = cpu_8580.synthesize_genome_ex(
+            &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true,
+        );
+        cpu_feats.push(compute_audio_features(&cpu_w, sr, pitch, Some(gate_sec), cpu_ep));
+        jobs.push(job);
+        genomes.push(g);
+        pitches.push(pitch);
+        gates.push(Some(gate_sec));
+    }
+
+    let n_out = nf_common * spf;
+    let gpu_feats = eng
+        .render_fused_features_batch_ex(
+            &jobs, &pitches, &gates, nf_common, spf, n_out, sr, false, true, true,
+        )
+        .expect("render_fused_features_batch_ex failed");
+
+    let ref_f = cpu_feats[1].clone();
+    let mut cpu_losses = Vec::new();
+    let mut gpu_losses = Vec::new();
+    for i in 0..cases_8580.len() {
+        let cf = &cpu_feats[i];
+        let gf = &gpu_feats[i];
+        for (fname, cv, gv, tol) in [
+            ("early_flatness", cf.early_flatness, gf.early_flatness, 1e-3f32),
+            ("sust_flatness", cf.sust_flatness, gf.sust_flatness, 1e-3),
+            ("early_crest", cf.early_crest, gf.early_crest, 1e-3),
+            ("sust_crest", cf.sust_crest, gf.sust_crest, 1e-3),
+            ("early_acf", cf.early_acf, gf.early_acf, 1e-3),
+            ("sust_acf", cf.sust_acf, gf.sust_acf, 1e-3),
+            ("max_interior_up_erb_jump", cf.max_interior_up_erb_jump, gf.max_interior_up_erb_jump, 1e-3),
+            ("sub_rumble", cf.sub_rumble, gf.sub_rumble, 1e-4),
+            ("interharm_ratio", cf.interharm_ratio, gf.interharm_ratio, 5e-4),
+            ("tick_spec_flux", cf.tick_spec_flux, gf.tick_spec_flux, 1e-3),
+        ] {
+            assert!(
+                (cv - gv).abs() <= tol,
+                "Feature {fname} parity mismatch for {}: cpu={cv:.6}, gpu={gv:.6}",
+                cases_8580[i].0
+            );
+        }
+        let cl = compute_patch_loss(
+            std::slice::from_ref(&ref_f),
+            std::slice::from_ref(cf),
+            &genomes[i],
+            &[1.0],
+            0.0,
+        );
+        let gl = compute_patch_loss(
+            std::slice::from_ref(&ref_f),
+            std::slice::from_ref(gf),
+            &genomes[i],
+            &[1.0],
+            0.0,
+        );
+        let diff = (gl - cl).abs();
+        eprintln!(
+            "Stage2b parity {}: cpu_loss={:.6}, gpu_loss={:.6}, diff={:.2e}",
+            cases_8580[i].0, cl, gl, diff
+        );
+        assert!(diff <= 0.005, "Loss parity mismatch for {}: |{gl} - {cl}| = {diff}", cases_8580[i].0);
+        cpu_losses.push(cl);
+        gpu_losses.push(gl);
+    }
+
+    // Short-note (0.18s) release-tail vibrato GPU parity check
+    {
+        let short_gate = 0.18f64;
+        let mut g_vib = SidGenome::default();
+        g_vib.ad = 0x08;
+        g_vib.sr = 0x6A;
+        g_vib.firstwave = 0xFF;
+        g_vib.wt_len = 1;
+        g_vib.wt_wave[0] = 0x21;
+        g_vib.pt_init = 0x0800;
+        g_vib.has_vib = 1;
+        g_vib.vibdelay = 2;
+        g_vib.vib_cmp = 6;
+        g_vib.vib_shift = 2;
+        let vf_v = cpu_8580.build_voice_frames(&g_vib, 64, short_gate, 1.0, 1, false, None, 0.0);
+        let nf_v = vf_v.n_frames;
+        let job_vib = GpuNoteJob {
+            frame_ctrl: vf_v.frame_ctrl.clone(),
+            frame_freq: vf_v.frame_freq.clone(),
+            frame_pw: vf_v.frame_pw.clone(),
+            frame_ad: vf_v.frame_ad.clone(),
+            frame_sr: vf_v.frame_sr.clone(),
+            frame_cut: vec![0xFF; nf_v],
+            frame_res: vec![0; nf_v],
+            frame_fmode: vec![0x90; nf_v],
+            voice_is_filtered: false,
+            trim_test_f0: false,
+            ring_mod_ratio: g_vib.ring_mod_ratio,
+        };
+        let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, 64, short_gate, 1.0, 1, None, false, true);
+        let cf_v = compute_audio_features(&cw_v, sr, 64, Some(short_gate), ep_v);
+        let gf_v = eng
+            .render_fused_features_batch_ex(
+                &[job_vib],
+                &[64],
+                &[Some(short_gate)],
+                nf_v,
+                spf,
+                nf_v * spf,
+                sr,
+                false,
+                true,
+                true,
+            )
+            .expect("Short-note release vibrato GPU features failed");
+        assert!(cf_v.sust_vib_cents > 2.0, "Expected release vibrato signal on short note, got {}", cf_v.sust_vib_cents);
+        for (fname, cv, gv, tol) in [
+            ("sust_vib_cents", cf_v.sust_vib_cents, gf_v[0].sust_vib_cents, 0.35f32),
+            ("max_win_vib_cents", cf_v.max_win_vib_cents, gf_v[0].max_win_vib_cents, 0.35),
+            ("late_vib_cents", cf_v.late_vib_cents, gf_v[0].late_vib_cents, 0.35),
+            ("p95_pitch_dev_cents", cf_v.p95_pitch_dev_cents, gf_v[0].p95_pitch_dev_cents, 0.45),
+            ("fast_vib_cents", cf_v.fast_vib_cents, gf_v[0].fast_vib_cents, 0.35),
+            ("sub_rumble", cf_v.sub_rumble, gf_v[0].sub_rumble, 1e-4),
+            ("early_flatness", cf_v.early_flatness, gf_v[0].early_flatness, 1e-3),
+            ("sust_flatness", cf_v.sust_flatness, gf_v[0].sust_flatness, 1e-3),
+        ] {
+            assert!(
+                (cv - gv).abs() <= tol,
+                "Short-note release-vibrato {fname} parity mismatch: cpu={cv:.4}, gpu={gv:.4}"
+            );
+        }
+    }
+
+    // Regression test for early_pitch_dev_st frames 7..9 GPU/CPU parity
+    {
+        let pitch_gate = 0.50f64;
+        let mut g_ep = SidGenome::default();
+        g_ep.ad = 0x08;
+        g_ep.sr = 0xAA;
+        g_ep.firstwave = 0xFF;
+        g_ep.wt_len = 11;
+        g_ep.wt_loop = 10;
+        for t in 0..11 {
+            g_ep.wt_wave[t] = 0x21;
+            g_ep.wt_note[t] = if (7..10).contains(&t) { 5 } else { 0 };
+        }
+        let vf_ep = cpu_8580.build_voice_frames(&g_ep, 64, pitch_gate, 1.0, 1, false, None, 0.0);
+        let nf_ep = vf_ep.n_frames;
+        let job_ep = GpuNoteJob {
+            frame_ctrl: vf_ep.frame_ctrl.clone(),
+            frame_freq: vf_ep.frame_freq.clone(),
+            frame_pw: vf_ep.frame_pw.clone(),
+            frame_ad: vf_ep.frame_ad.clone(),
+            frame_sr: vf_ep.frame_sr.clone(),
+            frame_cut: vec![0xFF; nf_ep],
+            frame_res: vec![0; nf_ep],
+            frame_fmode: vec![0x90; nf_ep],
+            voice_is_filtered: false,
+            trim_test_f0: false,
+            ring_mod_ratio: g_ep.ring_mod_ratio,
+        };
+        let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, 64, pitch_gate, 1.0, 1, None, false, true);
+        let cf_ep = compute_audio_features(&cw_ep, sr, 64, Some(pitch_gate), ep_ep);
+        let gf_ep = eng
+            .render_fused_features_batch_ex(
+                &[job_ep],
+                &[64],
+                &[Some(pitch_gate)],
+                nf_ep,
+                spf,
+                nf_ep * spf,
+                sr,
+                false,
+                true,
+                true,
+            )
+            .expect("Early pitch deviation GPU features failed");
+        assert!(
+            cf_ep.early_pitch_dev_st >= 3.0,
+            "Expected early_pitch_dev_st >= 3.0 on frames 7..9 pitch glitch, got {}",
+            cf_ep.early_pitch_dev_st
+        );
+        assert!(
+            (cf_ep.early_pitch_dev_st - gf_ep[0].early_pitch_dev_st).abs() <= 0.05,
+            "early_pitch_dev_st frames 7..9 parity mismatch: cpu={:.4}, gpu={:.4}",
+            cf_ep.early_pitch_dev_st,
+            gf_ep[0].early_pitch_dev_st
+        );
+    }
+
+    // Also verify 6581 & filter-grid 32-spec correlation + loss parity
+    let (dry_w, nf_d, _, ep_d) = cpu_8580.synthesize_prefilter_dry_ex(&genomes[2], 64, gate_sec, 1.0, 1, false, true);
+    let specs: Vec<FilterSpec> = (0..32)
+        .map(|i| FilterSpec {
+            filt_enabled: 1,
+            filt_mode: [0x90u8, 0xA0, 0xB0, 0xC0][i % 4],
+            filt_cutoff: (0x18 + (i / 2) * 12).min(0xE8) as u8,
+            filt_res: (i % 15) as u8,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        })
+        .collect();
+    let ff: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs
+        .iter()
+        .map(|fs| build_static_filter_frames(Some(fs), false, nf_d))
+        .collect();
+    let gpu_gf = eng
+        .apply_filter_grid_features_batch_ex(
+            &dry_w, nf_d, spf, &ff, dry_w.len() / 4, sr, 64, Some(gate_sec), ep_d, false, true, false, true,
+        )
+        .expect("apply_filter_grid_features_batch_ex failed");
+    let mut grid_cpu = Vec::with_capacity(32);
+    let mut grid_gpu = Vec::with_capacity(32);
+    for (i, fs) in specs.iter().enumerate() {
+        let cw = cpu_8580.apply_filter_to_dry_ex(&dry_w, nf_d, false, Some(fs), 0, false, true);
+        let cf = compute_audio_features(&cw, sr, 64, Some(gate_sec), ep_d);
+        let cl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[cf], &genomes[2], &[1.0], 0.0);
+        let gl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[gpu_gf[i].clone()], &genomes[2], &[1.0], 0.0);
+        assert!((gl - cl).abs() <= 0.005, "Filter grid loss diff at #{i}: gl={gl} vs cl={cl}");
+        grid_cpu.push(cl);
+        grid_gpu.push(gl);
+    }
+    let corr = pearson_corr(&grid_cpu, &grid_gpu);
+    eprintln!("Stage2b 32-spec filter-grid loss corr={:.6}", corr);
+    assert!(corr > 0.999, "Expected rank/pearson correlation > 0.999, got {corr}");
+
+    // 6581 parity
+    let cpu_6581 = FastGt2SidRenderer::new(sr, true, 1);
+    let (g6, job6, nf6) = build_simple_genome_and_job(
+        0x41, 0xFF, 0x07, 0x96, 0x0400, 58, gate_sec, 1.498, Some(&f_lp), true, false,
+    );
+    let (cw6, ep6) = cpu_6581.synthesize_genome_ex(&g6, 58, gate_sec, 1.0, 1, Some(&f_lp), false, true);
+    let cf6 = compute_audio_features(&cw6, sr, 58, Some(gate_sec), ep6);
+    let gf6 = eng
+        .render_fused_features_batch_ex(
+            &[job6], &[58], &[Some(gate_sec)], nf6, cpu_6581.samples_per_frame, nf6 * cpu_6581.samples_per_frame, sr, true, true, true,
+        )
+        .expect("6581 GPU features failed");
+    let cl6 = compute_patch_loss(std::slice::from_ref(&ref_f), &[cf6], &g6, &[1.0], 0.0);
+    let gl6 = compute_patch_loss(std::slice::from_ref(&ref_f), &[gf6[0].clone()], &g6, &[1.0], 0.0);
+    assert!((gl6 - cl6).abs() <= 0.005, "6581 loss diff: gl={gl6} vs cl={cl6}");
+}
+
+#[test]
+fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
+    use crate::autotune::{build_preferred_filter_grid, NoteSample};
+    use crate::loss::{compute_audio_features, compute_patch_loss};
+    use rayon::prelude::*;
+    use std::time::Instant;
+
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let sr = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let grid = build_preferred_filter_grid(); // 142 filters
+    let samples = [
+        NoteSample { midi_pitch: 52, gate_sec: 0.70, velocity_dyn: 0.9 },
+        NoteSample { midi_pitch: 60, gate_sec: 0.70, velocity_dyn: 1.0 },
+        NoteSample { midi_pitch: 67, gate_sec: 0.70, velocity_dyn: 0.85 },
+    ];
+    let mut bases = Vec::with_capacity(4);
+    for &w in &[0x11u8, 0x21, 0x41, 0x57] {
+        let mut g = SidGenome::default();
+        g.wt_len = 1;
+        g.wt_wave[0] = w;
+        g.ad = 0x09;
+        g.sr = 0x88;
+        bases.push(g);
+    }
+
+    let n_b = bases.len();
+    let n_f = grid.len();
+    let n_s = samples.len();
+    let total_jobs = n_b * n_f * n_s; // 4 * 171 * 3 = 2052
+    assert_eq!(total_jobs, 2052);
+
+    let ref_feats: Vec<AudioFeatures> = samples
+        .iter()
+        .map(|s| {
+            let (w, ep) = renderer.synthesize_genome_ex(
+                &bases[1], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, Some(&grid[10]), true, true,
+            );
+            compute_audio_features(&w, sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
+        })
+        .collect();
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+
+    let mut jobs = Vec::with_capacity(total_jobs);
+    let mut pitches = Vec::with_capacity(total_jobs);
+    let mut gates = Vec::with_capacity(total_jobs);
+    let mut nf_common = 0usize;
+    for g in &bases {
+        for fs in &grid {
+            for s in &samples {
+                let vf = renderer.build_voice_frames(
+                    g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, None, 0.0,
+                );
+                nf_common = vf.n_frames;
+                let (cut, res, fmode) = if fs.filt_enabled != 0 {
+                    renderer.compute_filter_frames_raw(Some(fs), vf.n_frames)
+                } else {
+                    (vec![0xFF; vf.n_frames], vec![0; vf.n_frames], vec![0x90; vf.n_frames])
+                };
+                jobs.push(GpuNoteJob {
+                    frame_ctrl: vf.frame_ctrl,
+                    frame_freq: vf.frame_freq,
+                    frame_pw: vf.frame_pw,
+                    frame_ad: vf.frame_ad,
+                    frame_sr: vf.frame_sr,
+                    frame_cut: cut,
+                    frame_res: res,
+                    frame_fmode: fmode,
+                    voice_is_filtered: fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0,
+                    trim_test_f0: vf.has_test_f0,
+                    ring_mod_ratio: g.ring_mod_ratio,
+                });
+                pitches.push(s.midi_pitch);
+                gates.push(Some(s.gate_sec as f64));
+            }
+        }
+    }
+    let n_out = nf_common * renderer.samples_per_frame;
+
+    // Warmup GPU & mask cache
+    let _ = eng.render_fused_features_batch_ex(
+        &jobs[..16], &pitches[..16], &gates[..16], nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    ).unwrap();
+
+    // Stage 2b Fused benchmark (with sub-step breakdown)
+    let t2b = Instant::now();
+    let feats_2b = eng.render_fused_features_batch_ex(
+        &jobs, &pitches, &gates, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    ).unwrap();
+    let ms_2b_gpu = t2b.elapsed().as_secs_f64() * 1000.0;
+    let t2b_loss = Instant::now();
+    let losses_2b: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            compute_patch_loss(&ref_feats, &feats_2b[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+    let ms_2b = t2b.elapsed().as_secs_f64() * 1000.0;
+    let ms_2b_loss = t2b_loss.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 2b Multi-Dry Batched Filter-Grid + GPU Features (12 drys -> 1,704 filter-grid fan-out in 1 batch)
+    let t2b_fg = Instant::now();
+    let dry_2b: Vec<(Vec<f32>, usize, bool, f32)> = (0..(n_b * n_s))
+        .into_par_iter()
+        .map(|idx| {
+            let bi = idx / n_s;
+            let si = idx % n_s;
+            let s = &samples[si];
+            renderer.synthesize_prefilter_dry_ex(
+                &bases[bi], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true,
+            )
+        })
+        .collect();
+    let ms_2b_fg_dry = t2b_fg.elapsed().as_secs_f64() * 1000.0;
+    let dry_refs: Vec<&[f32]> = dry_2b.iter().map(|d| d.0.as_slice()).collect();
+    let mut fg_frames = Vec::with_capacity(total_jobs);
+    let mut fg_dry_idx = Vec::with_capacity(total_jobs);
+    let mut fg_ep = Vec::with_capacity(total_jobs);
+    let mut fg_trim = Vec::with_capacity(total_jobs);
+    let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = grid
+        .iter()
+        .map(|fs| {
+            let is_filt = fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0;
+            if is_filt {
+                let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common);
+                (cut, res, fmode, true)
+            } else {
+                (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common], false)
+            }
+        })
+        .collect();
+    for bi in 0..n_b {
+        for f_idx in 0..n_f {
+            for si in 0..n_s {
+                let d_idx = bi * n_s + si;
+                fg_frames.push(filter_frame_cache[f_idx].clone());
+                fg_dry_idx.push(d_idx as i32);
+                fg_ep.push(dry_2b[d_idx].3);
+                fg_trim.push(dry_2b[d_idx].2);
+            }
+        }
+    }
+    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch_ex(
+        &dry_refs, &fg_dry_idx, &fg_ep, &fg_trim, &pitches, &gates,
+        nf_common, renderer.samples_per_frame, &fg_frames, n_out, sr, false, true, true,
+    ).unwrap();
+    let losses_fg: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            compute_patch_loss(&ref_feats, &feats_fg[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+    let ms_2b_fg = t2b_fg.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 2a benchmark (breakdown: GPU render+D2H vs CPU features+loss)
+    let t2a = Instant::now();
+    let (wavs_2a, eps_2a) = eng.render_fused_batch_ex(
+        &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    ).unwrap();
+    let ms_2a_gpu = t2a.elapsed().as_secs_f64() * 1000.0;
+    let losses_2a: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            let cf: Vec<AudioFeatures> = (0..n_s)
+                .map(|si| compute_audio_features(&wavs_2a[base + si], sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), eps_2a[base + si]))
+                .collect();
+            compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+    let ms_2a = t2a.elapsed().as_secs_f64() * 1000.0;
+
+    // CPU 32-thread benchmark (dry-cached filter grid)
+    let t_cpu = Instant::now();
+    let dry_caches: Vec<Vec<(Vec<f32>, usize, bool, f32)>> = bases
+        .par_iter()
+        .map(|g| {
+            samples.iter().map(|s| renderer.synthesize_prefilter_dry_ex(g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true)).collect()
+        })
+        .collect();
+    let losses_cpu: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let f_idx = p % n_f;
+            let cf: Vec<AudioFeatures> = (0..n_s)
+                .map(|si| {
+                    let (ref dry, nf, ht0, ep) = dry_caches[b_idx][si];
+                    let w = renderer.apply_filter_to_dry_ex(dry, nf, ht0, Some(&grid[f_idx]), 0, true, true);
+                    compute_audio_features(&w, sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), ep)
+                })
+                .collect();
+            compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+    let ms_cpu = t_cpu.elapsed().as_secs_f64() * 1000.0;
+
+    let max_loss_diff = losses_2b.iter().zip(losses_2a.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let max_fg_diff = losses_fg.iter().zip(losses_cpu.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let corr = pearson_corr(&losses_2a, &losses_2b);
+    assert!(max_loss_diff <= 0.005, "1704-job Stage 2b vs 2a max diff {max_loss_diff} > 0.005");
+    assert!(max_fg_diff <= 0.005, "1704-job Stage 2b Multi-Dry FG diff {max_fg_diff} > 0.005");
+    assert!(corr > 0.9999, "1704-job corr {corr} <= 0.9999");
+
+    eprintln!(
+        "\n=== 1,704-Job Filter Grid (4x142x3 @ 48kHz 4xAA, {} samples/note) ===\n\
+         Sub-timings: Stage2a_GPU={:.1}ms, Stage2a_CPU_feats={:.1}ms | Stage2b_Fused_GPU={:.1}ms, Stage2b_loss={:.1}ms | Stage2b_MultiDryFG_dry={:.1}ms\n\
+         CPU 32-thread (dry-cached): {:.1} ms ({:.0} jobs/s)\n\
+         CUDA Stage 2a (D2H wav + CPU feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU)\n\
+         CUDA Stage 2b Fused (VRAM feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU, {:.2}x vs Stage 2a)\n\
+         CUDA Stage 2b Multi-Dry Filter-Grid (VRAM feats): {:.1} ms ({:.0} jobs/s, {:.2}x vs CPU, {:.2}x vs Stage 2a)\n\
+         Parity: max_loss_diff={:.2e}, max_fg_diff={:.2e}, pearson_r={:.6}, n_pairs={}",
+        n_out,
+        ms_2a_gpu, ms_2a - ms_2a_gpu, ms_2b_gpu, ms_2b_loss, ms_2b_fg_dry,
+        ms_cpu, 1704.0 / (ms_cpu * 1e-3),
+        ms_2a, 1704.0 / (ms_2a * 1e-3), ms_cpu / ms_2a,
+        ms_2b, 1704.0 / (ms_2b * 1e-3), ms_cpu / ms_2b, ms_2a / ms_2b,
+        ms_2b_fg, 1704.0 / (ms_2b_fg * 1e-3), ms_cpu / ms_2b_fg, ms_2a / ms_2b_fg,
+        max_loss_diff, max_fg_diff, corr, losses_cpu.len()
+    );
+}
+
+#[test]
+fn test_microbatcher_multi_worker_gpu_throughput() {
+    use std::sync::Barrier;
+    use std::time::Instant;
+
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    assert!(eng.has_gpu_feature_extraction());
+
+    let sr = 48_000u32;
+    let gate_sec = 0.70f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let pitches = [48i32, 55, 60, 67];
+
+    let mut base_jobs = Vec::with_capacity(4);
+    let mut nf_common = 0usize;
+    for (idx, &p) in pitches.iter().enumerate() {
+        let wave = [0x41u8, 0x21, 0x61, 0x51][idx];
+        let (_, job, nf) = build_simple_genome_and_job(
+            wave, 0xFF, 0x18, 0xA6, 0x0580, p, gate_sec, 1.498, None, false, false,
+        );
+        nf_common = nf;
+        base_jobs.push(job);
+    }
+    let n_out = nf_common * spf;
+    let meta = MicroBatchMeta {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+
+    // Direct reference for the 4 templates
+    let ref_feats = eng
+        .render_fused_features_batch_ex(
+            &base_jobs,
+            &pitches,
+            &[Some(gate_sec); 4],
+            nf_common,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+
+    let ref_rms: [f32; 4] = std::array::from_fn(|i| ref_feats[i].raw_rms);
+    let (launches_before, jobs_before) = eng.microbatch_stats();
+    let n_workers = 16usize;
+    let iters_per_worker = 10usize;
+    let jobs_per_iter = 32usize;
+    let total_submitted = n_workers * iters_per_worker * jobs_per_iter;
+    let barrier = std::sync::Arc::new(Barrier::new(n_workers));
+
+    let t0 = Instant::now();
+    let handles: Vec<_> = (0..n_workers)
+        .map(|w_id| {
+            let b = std::sync::Arc::clone(&barrier);
+            let tmpls = base_jobs.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                let mut checked = 0usize;
+                for iter_i in 0..iters_per_worker {
+                    let mut batch_jobs = Vec::with_capacity(jobs_per_iter);
+                    let mut batch_pitches = Vec::with_capacity(jobs_per_iter);
+                    let mut batch_gates = Vec::with_capacity(jobs_per_iter);
+                    for j in 0..jobs_per_iter {
+                        let tpl_idx = (w_id + iter_i + j) & 3;
+                        batch_jobs.push(tmpls[tpl_idx].clone());
+                        batch_pitches.push(pitches[tpl_idx]);
+                        batch_gates.push(Some(gate_sec));
+                    }
+                    let out = eng
+                        .submit_fused_features_microbatch(
+                            batch_jobs,
+                            batch_pitches,
+                            batch_gates,
+                            meta,
+                        )
+                        .unwrap();
+                    assert_eq!(out.len(), jobs_per_iter);
+                    if iter_i == 0 {
+                        for j in 0..jobs_per_iter {
+                            let tpl_idx = (w_id + iter_i + j) & 3;
+                            let diff = (out[j].raw_rms - ref_rms[tpl_idx]).abs();
+                            assert!(
+                                diff < 1e-6,
+                                "worker {w_id} slot {j} raw_rms diff {diff} >= 1e-6"
+                            );
+                        }
+                    }
+                    checked += out.len();
+                }
+                checked
+            })
+        })
+        .collect();
+
+    let mut total_checked = 0usize;
+    for h in handles {
+        total_checked += h.join().unwrap();
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (launches_after, jobs_after) = eng.microbatch_stats();
+    let launches = launches_after.saturating_sub(launches_before).max(1);
+    let coalesced_jobs = jobs_after.saturating_sub(jobs_before);
+    let avg_batch = coalesced_jobs as f64 / launches as f64;
+    let notes_per_sec = total_submitted as f64 / (elapsed_ms * 1e-3);
+
+    assert_eq!(total_checked, total_submitted);
+    assert!(eng.has_concurrent_callers(), "16 workers must trigger concurrency detection");
+    assert!(
+        avg_batch > 64.0,
+        "Expected 16 workers x 32 jobs to coalesce (avg_batch={avg_batch:.1} <= 64.0)"
+    );
+
+    eprintln!(
+        "\n=== Stage 2c Micro-Batcher (16 workers x 10 x 32 = {} notes @ 48kHz 4xAA) ===\n\
+         Wall time: {:.1} ms ({:.0} notes/sec) | GPU launches: {} | Avg batch size: {:.1} notes",
+        total_submitted, elapsed_ms, notes_per_sec, launches, avg_batch
+    );
+}
+
+#[test]
+fn test_phase2_gpu_native_loss_parity() {
+    use crate::loss::{compute_audio_features, compute_patch_loss_ms, eval_fine_am_ring_penalty};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping test_phase2_gpu_native_loss_parity (no CUDA GPU / PTX)");
+        return;
+    };
+    assert!(eng.has_gpu_loss_eval(), "PTX must expose resid_fp_eval_loss_batch");
+
+    let sr = 44100u32;
+    let gate_sec = 0.55;
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x58,
+        filt_res: 8,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let f_bp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xB0,
+        filt_cutoff: 0x70,
+        filt_res: 11,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+
+    let pitches_multi = [48i32, 60, 67];
+    let dyns = [0.85f32, 1.0, 0.9];
+    let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+
+    // Reference features for 3 pitches (cached once in VRAM via RefFeaturesHandle)
+    let mut ref_g = SidGenome::default();
+    ref_g.wt_len = 1;
+    ref_g.wt_wave[0] = 0x21;
+    ref_g.ad = 0x18;
+    ref_g.sr = 0xA6;
+    ref_g.pt_init = 0x0800;
+    let ref_feats: Vec<AudioFeatures> = pitches_multi
+        .iter()
+        .map(|&p| {
+            let (w, ep) = cpu_8580.synthesize_genome_ex(
+                &ref_g, p, gate_sec, 1.0, 1, Some(&f_lp), false, true,
+            );
+            compute_audio_features(&w, sr, p, Some(gate_sec), ep)
+        })
+        .collect();
+    let ref_h = eng.upload_ref_features(&ref_feats).unwrap();
+    let ref_h2 = eng.upload_ref_features(&ref_feats).unwrap();
+    assert_eq!(ref_h.d_ptr, ref_h2.d_ptr, "RefFeaturesHandle cache hit failed");
+
+    let configs = [
+        (0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 1.498f32, None, false, 0x02u8),
+        (0x21, 0xFF, 0x18, 0xA6, 0x0800, 1.498, Some(f_lp), false, 0x40),
+        (0x57, 0xFF, 0x0A, 0x48, 0x0480, 1.498, Some(f_bp), false, 0x04),
+        (0x61, 0x09, 0x18, 0xA6, 0x0600, 1.498, Some(f_lp), true, 0x02),
+        (0x11, 0xFF, 0x2A, 0x94, 0x0400, 1.498, None, false, 0x01),
+    ];
+
+    let mut genomes = Vec::with_capacity(configs.len());
+    let mut jobs = Vec::with_capacity(configs.len() * pitches_multi.len());
+    let mut job_pitches = Vec::with_capacity(configs.len() * pitches_multi.len());
+    let mut job_gates = Vec::with_capacity(configs.len() * pitches_multi.len());
+    let mut cpu_feats_all = Vec::with_capacity(configs.len() * pitches_multi.len());
+    let mut nf_common = 0usize;
+
+    for &(wave, fw, ad, sr_a, pw, rm, filt, trim_f0, gt) in &configs {
+        let mut g_base = SidGenome::default();
+        for (pi, &pitch) in pitches_multi.iter().enumerate() {
+            let (mut g, _, _) = build_simple_genome_and_job(
+                wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
+            );
+            g.gatetimer = gt;
+            if pi == 0 {
+                g_base = g;
+            }
+            let vf = cpu_8580.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, trim_f0, None, 0.0);
+            let (frame_cut, frame_res, frame_fmode) =
+                cpu_8580.compute_filter_frames_raw(filt.as_ref(), vf.n_frames);
+            let voice_is_filtered = filt
+                .as_ref()
+                .map_or(false, |f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
+            let job = GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut,
+                frame_res,
+                frame_fmode,
+                voice_is_filtered,
+                trim_test_f0: trim_f0 && vf.has_test_f0,
+                ring_mod_ratio: g.ring_mod_ratio,
+            };
+            nf_common = vf.n_frames;
+            let (w, ep) = cpu_8580.synthesize_genome_ex(
+                &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true,
+            );
+            cpu_feats_all.push(compute_audio_features(&w, sr, pitch, Some(gate_sec), ep));
+            jobs.push(job);
+            job_pitches.push(pitch);
+            job_gates.push(Some(gate_sec));
+        }
+        genomes.push(g_base);
+    }
+
+    let n_out = nf_common * spf;
+    let brightness = 0.25f32;
+    let multispeed = 2u8;
+
+    for &inc_fine_am in &[false, true] {
+        let gpu_losses = eng
+            .render_fused_losses_batch_ex(
+                &jobs,
+                &ref_h,
+                &genomes,
+                &job_pitches,
+                &job_gates,
+                &dyns,
+                None,
+                nf_common,
+                spf,
+                n_out,
+                sr,
+                false,
+                true,
+                true,
+                brightness,
+                multispeed,
+                inc_fine_am,
+                false,
+            )
+            .unwrap();
+        assert_eq!(gpu_losses.len(), genomes.len());
+        for (ci, g) in genomes.iter().enumerate() {
+            let c_feats = &cpu_feats_all[ci * 3..ci * 3 + 3];
+            let cpu_l = compute_patch_loss_ms(&ref_feats, c_feats, g, &dyns, brightness, multispeed)
+                + if inc_fine_am {
+                    eval_fine_am_ring_penalty(&ref_feats, c_feats)
+                } else {
+                    0.0
+                };
+            let diff = (gpu_losses[ci] - cpu_l).abs();
+            assert!(
+                diff < 1e-4,
+                "Phase2 loss parity mismatch (cand {ci}, fine_am={inc_fine_am}): cpu={cpu_l:.6}, gpu={:.6}, diff={diff:.2e}",
+                gpu_losses[ci]
+            );
+        }
+    }
+
+    // Verify micro-batched loss submission across 4 concurrent workers
+    let meta = MicroBatchMeta {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+    let mb_handles: Vec<_> = (0..4usize)
+        .map(|w| {
+            let j_sub = jobs[..6].to_vec();
+            let p_sub = job_pitches[..6].to_vec();
+            let g_sub = job_gates[..6].to_vec();
+            let gen_sub = genomes[..2].to_vec();
+            let d_sub = dyns.to_vec();
+            let rh = ref_h.clone();
+            std::thread::spawn(move || {
+                let out = eng
+                    .submit_fused_losses_microbatch(
+                        j_sub, &rh, gen_sub, p_sub, g_sub, d_sub, None, brightness, multispeed, true, false, meta,
+                    )
+                    .unwrap();
+                assert_eq!(out.len(), 2);
+                (w, out)
+            })
+        })
+        .collect();
+    let cpu_l0 = compute_patch_loss_ms(&ref_feats, &cpu_feats_all[0..3], &genomes[0], &dyns, brightness, multispeed)
+        + eval_fine_am_ring_penalty(&ref_feats, &cpu_feats_all[0..3]);
+    let cpu_l1 = compute_patch_loss_ms(&ref_feats, &cpu_feats_all[3..6], &genomes[1], &dyns, brightness, multispeed)
+        + eval_fine_am_ring_penalty(&ref_feats, &cpu_feats_all[3..6]);
+    for h in mb_handles {
+        let (w, out) = h.join().unwrap();
+        assert!((out[0] - cpu_l0).abs() < 1e-4, "worker {w} cand 0 diff");
+        assert!((out[1] - cpu_l1).abs() < 1e-4, "worker {w} cand 1 diff");
+    }
+    eprintln!("Phase 2 GPU-native scalar loss parity PASS (< 1e-4, single + 3-pitch + fine_am + microbatch)");
+}
+
+#[test]
+fn test_phase2_shared_filter_parity() {
+    use crate::loss::{compute_audio_features, compute_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping test_phase2_shared_filter_parity (no CUDA GPU / PTX)");
+        return;
+    };
+    assert!(eng.has_shared_filter_gpu(), "PTX must expose resid_fp_shared_filter_batch");
+
+    let sr = 48000u32;
+    let gate_sec = 0.50;
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x62,
+        filt_res: 10,
+        filt_voice_mask: 0x05, // voice 1 & 3 filtered, voice 2 dry bypass!
+        ..FilterSpec::default()
+    };
+
+    for &is_6581 in &[false, true] {
+        let renderer = FastGt2SidRenderer::new(sr, is_6581, 1);
+        let spf = renderer.samples_per_frame;
+        let specs_3v = [
+            (0x21u8, 0xFFu8, 0x09u8, 0x88u8, 0x0800u16, 60i32, 1.0f32),
+            (0x41u8, 0xFFu8, 0x18u8, 0x99u8, 0x0500u16, 60i32, 1.0f32),
+            (0x11u8, 0xFFu8, 0x0Bu8, 0xAAu8, 0x0800u16, 48i32, 1.0f32),
+        ];
+        let mut jobs = Vec::new();
+        let mut genomes = Vec::new();
+        let mut nf_common = 0usize;
+        for &(wave, fw, ad, sr_a, pw, pitch, rm) in &specs_3v {
+            let (g, _, _) = build_simple_genome_and_job(
+                wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, None, is_6581, false,
+            );
+            let vf = renderer.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, false, None, 0.0);
+            nf_common = vf.n_frames;
+            let job = GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut: vec![0xFF; vf.n_frames],
+                frame_res: vec![0; vf.n_frames],
+                frame_fmode: vec![0x90; vf.n_frames],
+                voice_is_filtered: false,
+                trim_test_f0: vf.has_test_f0,
+                ring_mod_ratio: g.ring_mod_ratio,
+            };
+            jobs.push(job);
+            genomes.push(g);
+        }
+        let n_out = nf_common * spf;
+
+        // Render dry voices directly into persistent VRAM
+        let vram_dry = eng
+            .render_dry_batch_to_vram(&jobs, nf_common, spf, n_out, sr, is_6581, true)
+            .unwrap();
+
+        // CPU dry buffers for parity reference
+        let mut cpu_drys: Vec<(Vec<f32>, f32)> = Vec::new();
+        for (idx, &(_, _, _, _, _, pitch, _)) in specs_3v.iter().enumerate() {
+            let (dw, _nf, _tf0, ep) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+                &genomes[idx], pitch, gate_sec, 1.0, 1, false, 0.0, true, None,
+            );
+            cpu_drys.push((dw, ep));
+        }
+        let (f_cut, f_res, f_fmode) = renderer.compute_filter_frames_raw(Some(&f_lp), nf_common);
+
+        // Check both 2-voice (v3=None) and 3-voice (v3=Some) shared filter
+        let cpu_wav_2v = renderer.apply_shared_single_sid_filter_ex(
+            &[(&cpu_drys[0].0, 1.0), (&cpu_drys[1].0, 0.7)],
+            nf_common,
+            Some(&f_lp),
+            f_lp.filt_voice_mask,
+            true,
+        );
+        let cpu_wav_3v = renderer.apply_shared_single_sid_filter_ex(
+            &[(&cpu_drys[0].0, 1.0), (&cpu_drys[1].0, 0.7), (&cpu_drys[2].0, 0.5)],
+            nf_common,
+            Some(&f_lp),
+            f_lp.filt_voice_mask,
+            true,
+        );
+
+        let ep_2v = vram_dry.env_peaks[0].max(vram_dry.env_peaks[1]);
+        let ep_3v = ep_2v.max(vram_dry.env_peaks[2]);
+        let s_jobs = vec![
+            SharedFilterJob {
+                idx1: 0,
+                idx2: 1,
+                idx3: None,
+                gain1: 1.0,
+                gain2: 0.7,
+                gain3: 0.0,
+                frame_cut: f_cut.clone(),
+                frame_res: f_res.clone(),
+                frame_fmode: f_fmode.clone(),
+                voice_filt_mask: f_lp.filt_voice_mask,
+                has_filter: true,
+                trim_test_f0: false,
+                midi_pitch: 60,
+                gate_sec: Some(gate_sec),
+                env_peak: ep_2v,
+            },
+            SharedFilterJob {
+                idx1: 0,
+                idx2: 1,
+                idx3: Some(2),
+                gain1: 1.0,
+                gain2: 0.7,
+                gain3: 0.5,
+                frame_cut: f_cut,
+                frame_res: f_res,
+                frame_fmode: f_fmode,
+                voice_filt_mask: f_lp.filt_voice_mask,
+                has_filter: true,
+                trim_test_f0: false,
+                midi_pitch: 60,
+                gate_sec: Some(gate_sec),
+                env_peak: ep_3v,
+            },
+        ];
+
+        let gpu_wavs = eng
+            .apply_shared_filter_batch_ex(
+                &vram_dry, &vram_dry, Some(&vram_dry), &s_jobs, nf_common, spf, n_out, sr, is_6581, true, false,
+            )
+            .unwrap();
+
+        let err_2v = max_abs_diff(&cpu_wav_2v, &gpu_wavs[0]);
+        let err_3v = max_abs_diff(&cpu_wav_3v, &gpu_wavs[1]);
+        assert!(err_2v <= 2e-5, "Shared filter 2V parity mismatch (6581={is_6581}): {err_2v:.2e}");
+        assert!(err_3v <= 2e-5, "Shared filter 3V parity mismatch (6581={is_6581}): {err_3v:.2e}");
+
+        // Check full GPU VRAM-dry -> SharedFilter -> Features -> Loss pipeline
+        let ref_feat = compute_audio_features(&cpu_wav_3v, sr, 60, Some(gate_sec), ep_3v);
+        let ref_h = eng.upload_ref_features(std::slice::from_ref(&ref_feat)).unwrap();
+        let f_2v = compute_audio_features(&cpu_wav_2v, sr, 60, Some(gate_sec), ep_2v);
+        let f_3v = compute_audio_features(&cpu_wav_3v, sr, 60, Some(gate_sec), ep_3v);
+        let cpu_l_2v = compute_patch_loss(std::slice::from_ref(&ref_feat), &[f_2v], &genomes[0], &[1.0], 0.0);
+        let cpu_l_3v = compute_patch_loss(std::slice::from_ref(&ref_feat), &[f_3v], &genomes[0], &[1.0], 0.0);
+
+        let gpu_losses = eng
+            .apply_shared_filter_losses_batch(
+                &vram_dry,
+                &vram_dry,
+                Some(&vram_dry),
+                &s_jobs,
+                &ref_h,
+                &[genomes[0], genomes[0]],
+                &[1.0],
+                None,
+                nf_common,
+                spf,
+                n_out,
+                sr,
+                is_6581,
+                true,
+                false,
+                0.0,
+                1,
+                false,
+                false,
+            )
+            .unwrap();
+        assert!(
+            (gpu_losses[0] - cpu_l_2v).abs() < 1e-4,
+            "Shared 2V loss parity mismatch (6581={is_6581}): cpu={cpu_l_2v:.6}, gpu={:.6}",
+            gpu_losses[0]
+        );
+        assert!(
+            (gpu_losses[1] - cpu_l_3v).abs() < 1e-4,
+            "Shared 3V loss parity mismatch (6581={is_6581}): cpu={cpu_l_3v:.6}, gpu={:.6}",
+            gpu_losses[1]
+        );
+        eprintln!(
+            "Phase 2 Shared Filter PASS (6581={is_6581}): err_2v={err_2v:.2e}, err_3v={err_3v:.2e}, loss_2v={:.6}, loss_3v={:.6}",
+            gpu_losses[0], gpu_losses[1]
+        );
+    }
+}
+
+#[test]
+fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
+    use crate::loss::compute_audio_features;
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping Phase 3B STFT/Analytic tests (no CUDA GPU / PTX)");
+        return;
+    };
+    assert!(eng.has_stft_bank_gpu(), "PTX must expose STFT bank kernels");
+    assert!(eng.has_analytic_filter_gpu(), "PTX must expose analytic 8580 filter kernel");
+
+    let sr = 48000u32;
+    let gate_sec = 0.50;
+    let pitch = 60i32;
+    let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+
+    let f_lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x60,
+        filt_res: 10,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+
+    // Reference wave
+    let (mut ref_g, _, _) = build_simple_genome_and_job(
+        0x21, 0xFF, 0x09, 0xA6, 0x0800, pitch, gate_sec, 1.0, Some(&f_lp), false, false,
+    );
+    ref_g.gatetimer = 0x02;
+    let (ref_wav, ref_ep) = cpu_8580.synthesize_genome_ex(&ref_g, pitch, gate_sec, 1.0, 1, Some(&f_lp), false, true);
+    let ref_feat = compute_audio_features(&ref_wav, sr, pitch, Some(gate_sec), ref_ep);
+    let ref_h = eng.upload_ref_features(&[ref_feat]).unwrap();
+
+    // 1. Test STFT Mix Loss against full Time-Domain Cross-SID Mix Loss across varying layer configs & vols
+    let (fg, f_job, nf) = build_simple_genome_and_job(
+        0x41, 0xFF, 0x08, 0x98, 0x0580, pitch, gate_sec, 1.0, None, false, false,
+    );
+    let _ = fg;
+    let n_out = nf * spf;
+    let (fixed_wav, fixed_ep) = cpu_8580.synthesize_genome_ex(&fg, pitch, gate_sec, 1.0, 1, None, false, false);
+    let fixed_bank = eng
+        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], n_out, sr)
+        .unwrap();
+
+    let lib_specs = [
+        (0x21u8, 0x08u8, 0xA8u8, 0x0800u16, None),
+        (0x21, 0x09, 0xA6, 0x0800, Some(FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0x58, filt_res: 10, filt_voice_mask: 0x01, ..FilterSpec::default() })),
+        (0x41, 0x0A, 0x76, 0x0380, Some(FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: 0xB0, filt_res: 4, filt_voice_mask: 0x01, ..FilterSpec::default() })),
+        (0x11, 0x2A, 0x94, 0x0800, None),
+    ];
+    let mut lib_jobs = Vec::new();
+    let mut lib_genomes = Vec::new();
+    for &(w, ad, sra, pw, fs) in &lib_specs {
+        let (g, job, _) = build_simple_genome_and_job(
+            w, 0xFF, ad, sra, pw, pitch, gate_sec, 1.0, fs.as_ref(), false, false,
+        );
+        lib_jobs.push(job);
+        lib_genomes.push(g);
+    }
+    let lib_bank = eng
+        .render_jobs_to_stft_bank(&lib_jobs, nf, spf, n_out, sr, false, true, false)
+        .unwrap();
+
+    let mut mixes = Vec::new();
+    let mut mix_genomes = Vec::new();
+    for (li, lg) in lib_genomes.iter().enumerate() {
+        for &vol in &[3u8, 8, 15] {
+            mixes.push(CrossSidMixSpec {
+                layer_job_idx: li,
+                fixed_idx: 0,
+                layer_vol: vol,
+                fixed_gain_sum: 1.0,
+                midi_pitch: pitch,
+                gate_sec: Some(gate_sec),
+            });
+            mix_genomes.push(*lg);
+        }
+    }
+    let full_losses = eng
+        .render_cross_sid_layer_mix_losses_ex(
+            &lib_jobs,
+            &[&fixed_wav],
+            &[fixed_ep],
+            &mixes,
+            &ref_h,
+            &mix_genomes,
+            &[1.0],
+            None,
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            false,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .unwrap();
+    let full_losses_f1 = eng
+        .render_cross_sid_layer_mix_losses_ex(
+            &lib_jobs,
+            &[&fixed_wav],
+            &[fixed_ep],
+            &mixes,
+            &ref_h,
+            &mix_genomes,
+            &[1.0],
+            None,
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            false,
+            0.0,
+            1,
+            false,
+            true,
+        )
+        .unwrap();
+    let stft_losses = eng
+        .eval_stft_mix_losses_batch(
+            &lib_bank,
+            &fixed_bank,
+            &mixes,
+            &ref_h,
+            &mix_genomes,
+            &[1.0],
+            0.0,
+            1,
+            false,
+        )
+        .unwrap();
+    assert_eq!(full_losses.len(), stft_losses.len());
+    let pearson_of = |xs: &[f32], ys: &[f32]| -> f64 {
+        let ma = xs.iter().map(|&v| v as f64).sum::<f64>() / xs.len() as f64;
+        let mb = ys.iter().map(|&v| v as f64).sum::<f64>() / ys.len() as f64;
+        let (mut cov, mut va, mut vb) = (0.0f64, 0.0f64, 0.0f64);
+        for (&a, &b) in xs.iter().zip(ys.iter()) {
+            let da = a as f64 - ma;
+            let db = b as f64 - mb;
+            cov += da * db;
+            va += da * da;
+            vb += db * db;
+        }
+        cov / (va * vb).sqrt().max(1e-12)
+    };
+    for i in 0..mixes.len() {
+        eprintln!(
+            "  mix {i:2}: full={:.5}, fast_f1={:.5}, stft={:.5}",
+            full_losses[i], full_losses_f1[i], stft_losses[i]
+        );
+    }
+    let stft_r = pearson_of(&full_losses, &stft_losses);
+    let stft_r_f1 = pearson_of(&full_losses_f1, &stft_losses);
+    eprintln!("Phase 3B STFT corr: vs_full={stft_r:.6}, vs_fast_f1={stft_r_f1:.6}");
+    assert!(stft_r_f1 >= 0.98, "Phase 3B STFT mix loss correlation too low: full={stft_r:.6}, f1={stft_r_f1:.6}");
+    eprintln!("Phase 3B Linear-STFT mix screening PASS (n={}, pearson_r={stft_r_f1:.6})", mixes.len());
+
+    // 2. Test 8580 Analytic Filter Grid vs full time-domain filter grid across LP/BP/HP sweeps
+    let dry_vram = eng
+        .render_dry_batch_to_vram(&[f_job.clone()], nf, spf, n_out, sr, false, true)
+        .unwrap();
+    let dry_stft = eng.extract_stft_bank_from_vram(&dry_vram, nf, spf, n_out).unwrap();
+    let (dry_cpu, _, _, dry_ep) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(
+        &fg, pitch, gate_sec, 1.0, 1, false, 0.0, true, None,
+    );
+
+    let cutoffs = [0x14u8, 0x30, 0x58, 0x88, 0xC0, 0xF0];
+    let modes = [0x90u8, 0xA0, 0xC0, 0xB0]; // LP, BP, HP, LP+BP
+    let mut filter_frames = Vec::new();
+    let mut filt_genomes = Vec::new();
+    let mut dry_indices = Vec::new();
+    let mut eps = Vec::new();
+    let mut trim_f0 = Vec::new();
+    let mut pitches = Vec::new();
+    let mut gates = Vec::new();
+    for &c in &cutoffs {
+        for &md in &modes {
+            filter_frames.push((vec![c; nf], vec![8u8; nf], vec![md; nf], true));
+            filt_genomes.push(fg);
+            dry_indices.push(0i32);
+            eps.push(dry_ep);
+            trim_f0.push(false);
+            pitches.push(pitch);
+            gates.push(Some(gate_sec));
+        }
+    }
+    let td_losses = eng
+        .apply_multi_dry_filter_grid_losses_batch_ex(
+            &[&dry_cpu],
+            &dry_indices,
+            &eps,
+            &trim_f0,
+            &pitches,
+            &gates,
+            &ref_h,
+            &filt_genomes,
+            &[1.0],
+            None,
+            nf,
+            spf,
+            &filter_frames,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .unwrap();
+    let td_losses_f1 = eng
+        .apply_multi_dry_filter_grid_losses_batch_ex(
+            &[&dry_cpu],
+            &dry_indices,
+            &eps,
+            &trim_f0,
+            &pitches,
+            &gates,
+            &ref_h,
+            &filt_genomes,
+            &[1.0],
+            None,
+            nf,
+            spf,
+            &filter_frames,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            true,
+        )
+        .unwrap();
+    let an_losses = eng
+        .eval_analytic_8580_filter_grid_losses(
+            &dry_stft,
+            &dry_indices,
+            &filter_frames,
+            &pitches,
+            &gates,
+            &ref_h,
+            &filt_genomes,
+            &[1.0],
+            nf,
+            true,
+            0.0,
+            1,
+            false,
+        )
+        .unwrap();
+    for i in 0..filter_frames.len() {
+        eprintln!(
+            "  filt {i:2} (cut=0x{:02X} mode=0x{:02X}): td_full={:.5}, td_f1={:.5}, analytic={:.5}",
+            filter_frames[i].0[0], filter_frames[i].2[0], td_losses[i], td_losses_f1[i], an_losses[i]
+        );
+    }
+    let an_r = pearson_of(&td_losses, &an_losses);
+    let an_r_f1 = pearson_of(&td_losses_f1, &an_losses);
+    eprintln!("Phase 3B Analytic 8580 corr: vs_full={an_r:.6}, vs_fast_f1={an_r_f1:.6}");
+    assert!(an_r_f1 >= 0.98, "Phase 3B Analytic 8580 filter grid correlation too low: full={an_r:.6}, f1={an_r_f1:.6}");
+    eprintln!("Phase 3B Analytic 8580 Filter Grid PASS (n={}, pearson_r={an_r_f1:.6})", filter_frames.len());
+}
+
+#[test]
+fn test_phase5b_gpu_drum_loss_parity() {
+    use crate::drums::{compute_drum_audio_features, compute_drum_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping Phase 5B Drum GPU loss test (no CUDA GPU / PTX)");
+        return;
+    };
+    assert!(eng.has_drum_loss_gpu(), "PTX must expose resid_fp_eval_drum_loss_batch");
+
+    let sr = 48000u32;
+    let gate_sec = 0.85; // > 0.80s so far_tail_curve is active too!
+    let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+
+    // Reference kick+snare hybrid drum
+    let mut ref_g = SidGenome::default();
+    ref_g.wt_len = 3;
+    ref_g.wt_wave[0] = 0x81; ref_g.wt_note[0] = 0x00;
+    ref_g.wt_wave[1] = 0x11; ref_g.wt_note[1] = 0x0C;
+    ref_g.wt_wave[2] = 0x81; ref_g.wt_note[2] = 0x00;
+    ref_g.ad = 0x07;
+    ref_g.sr = 0x45;
+    let ref_filt = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x58,
+        filt_res: 8,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let (ref_wav, _) = cpu_8580.synthesize_genome_ex(&ref_g, 48, gate_sec, 1.0, 1, Some(&ref_filt), false, true);
+    let n_out = ref_wav.len();
+    let ref_df = compute_drum_audio_features(&ref_wav, sr);
+    let ref_h = eng.upload_drum_ref_features(&[ref_df.clone()], sr, n_out).unwrap();
+
+    let configs = [
+        (0x81u8, 0x07u8, 0x45u8, 48i32, Some(ref_filt)),
+        (0x41u8, 0x09u8, 0x86u8, 52i32, Some(FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: 0x70, filt_res: 10, filt_voice_mask: 0x01, ..FilterSpec::default() })),
+        (0x11u8, 0x06u8, 0x24u8, 45i32, None),
+        (0x81u8, 0x04u8, 0x13u8, 60i32, None),
+    ];
+    let mut jobs = Vec::new();
+    let mut genomes = Vec::new();
+    let mut cpu_wavs = Vec::new();
+    let mut cpu_losses = Vec::new();
+    let mut nf_common = 0usize;
+    for &(wave, ad, sra, pitch, fs) in &configs {
+        let (g, _, _) = build_simple_genome_and_job(wave, 0xFF, ad, sra, 0x0600, pitch, gate_sec, 1.0, fs.as_ref(), false, false);
+        let vf = cpu_8580.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, false, None, 0.0);
+        nf_common = vf.n_frames;
+        let (frame_cut, frame_res, frame_fmode) = cpu_8580.compute_filter_frames_raw(fs.as_ref(), vf.n_frames);
+        let voice_is_filtered = fs.as_ref().map_or(false, |f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut,
+            frame_res,
+            frame_fmode,
+            voice_is_filtered,
+            trim_test_f0: false,
+            ring_mod_ratio: 1.0,
+        });
+        let (cw, _) = cpu_8580.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs.as_ref(), false, true);
+        assert_eq!(cw.len(), n_out);
+        let cdf = compute_drum_audio_features(&cw, sr);
+        cpu_losses.push(compute_drum_patch_loss(&ref_df, &cdf, Some(&g)));
+        cpu_wavs.push(cw);
+        genomes.push(g);
+    }
+
+    let (gpu_wavs, _) = eng
+        .render_fused_batch_ex(&jobs, nf_common, spf, n_out, sr, false, true, false)
+        .unwrap();
+    let gpu_losses = eng
+        .render_fused_drum_losses_batch_ex(&jobs, &ref_h, &genomes, nf_common, spf, n_out, sr, false, true, false)
+        .unwrap();
+    assert_eq!(gpu_losses.len(), cpu_losses.len());
+    for (i, (&cl, &gl)) in cpu_losses.iter().zip(gpu_losses.iter()).enumerate() {
+        let wav_err = max_abs_diff(&cpu_wavs[i], &gpu_wavs[i]);
+        let gpu_w_cpu_loss = compute_drum_patch_loss(&ref_df, &compute_drum_audio_features(&gpu_wavs[i], sr), Some(&genomes[i]));
+        let diff = (cl - gl).abs();
+        eprintln!(
+            "Phase 5B Drum Fused cand {i}: wav_err={wav_err:.2e}, cpu={cl:.6}, gpu_w_cpu={gpu_w_cpu_loss:.6}, gpu={gl:.6}, diff={diff:.2e}"
+        );
+    }
+    for (i, (&cl, &gl)) in cpu_losses.iter().zip(gpu_losses.iter()).enumerate() {
+        let _ = gpu_wavs[i].len();
+        let diff = (cl - gl).abs();
+        assert!(
+            diff < 1e-3,
+            "Phase 5B drum loss parity mismatch (cand {i}): cpu={cl:.6}, gpu={gl:.6}, diff={diff:.2e}"
+        );
+    }
+
+    // Also verify Multi-Dry Drum Filter Grid parity
+    let (dry_g, _, _) = build_simple_genome_and_job(0x81, 0xFF, 0x07, 0x45, 0x0600, 48, gate_sec, 1.0, None, false, false);
+    let (dry_wav, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 48, gate_sec, 1.0, 1, false, 0.0, true, None);
+    let fg_specs = vec![
+        (vec![0x38u8; nf_common], vec![6u8; nf_common], vec![0x90u8; nf_common], true),
+        (vec![0x88u8; nf_common], vec![12u8; nf_common], vec![0xA0u8; nf_common], true),
+    ];
+    let fg_gpu = eng
+        .apply_multi_dry_drum_filter_grid_losses_ex(
+            &[&dry_wav], &[0, 0], &[false, false], &ref_h, &[dry_g, dry_g], nf_common, spf, &fg_specs, n_out, sr, false, true, false,
+        )
+        .unwrap();
+    let fg_cpu_wavs = eng.apply_filter_grid_batch_ex(&dry_wav, nf_common, spf, &fg_specs, n_out, sr, false, true, false, false).unwrap();
+    for (i, w) in fg_cpu_wavs.iter().enumerate() {
+        let cdf = compute_drum_audio_features(w, sr);
+        let cl = compute_drum_patch_loss(&ref_df, &cdf, Some(&dry_g));
+        let diff = (cl - fg_gpu[i]).abs();
+        assert!(diff < 1e-3, "Phase 5B Drum FG mismatch ({i}): cpu={cl:.6}, gpu={:.6}", fg_gpu[i]);
+    }
+    eprintln!("Phase 5B GPU Drum Loss + Multi-Dry FG parity PASS (< 1e-3)");
+}
+
+#[test]
+fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping 8580 1x + ExternalFilter ramp test (no CUDA GPU / PTX)");
+        return;
+    };
+
+    let lp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x48,
+        filt_res: 7,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let lp_hq = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x38,
+        filt_res: 14,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let bp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xA0,
+        filt_cutoff: 0x68,
+        filt_res: 10,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let hp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xC0,
+        filt_cutoff: 0x52,
+        filt_res: 8,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let notch = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xD0,
+        filt_cutoff: 0x5A,
+        filt_res: 6,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let lpbp = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xB0,
+        filt_cutoff: 0x70,
+        filt_res: 11,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let sweep = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0xC0,
+        filt_res: 9,
+        filt_voice_mask: 0x01,
+        filt_env_ticks: 16,
+        filt_env_start: 0x18,
+        filt_env_step: 6,
+        ..FilterSpec::default()
+    };
+
+    for &sr in &[24000u32, 48000u32] {
+        let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+        let spf = cpu_8580.samples_per_frame;
+        let cases: &[(&str, u8, u8, u16, i32, Option<&FilterSpec>)] = &[
+            ("8580 1x Tri unfilt",    0x11, 0xFF, 0x0800, 60, None),
+            ("8580 1x Saw unfilt",    0x21, 0xFF, 0x0800, 52, None),
+            ("8580 1x Pulse unfilt",  0x41, 0xFF, 0x0380, 57, None),
+            ("8580 1x Comb unfilt",   0x51, 0xFF, 0x0500, 64, None),
+            ("8580 1x Ring unfilt",   0x15, 0xFF, 0x0800, 62, None),
+            ("8580 1x Sync unfilt",   0x23, 0xFF, 0x0800, 65, None),
+            ("8580 1x Pulse LP",      0x41, 0xFF, 0x0500, 55, Some(&lp)),
+            ("8580 1x Saw LP HiQ",    0x21, 0xFF, 0x0800, 50, Some(&lp_hq)),
+            ("8580 1x Pulse BP",      0x41, 0xFF, 0x0400, 58, Some(&bp)),
+            ("8580 1x Comb HP",       0x51, 0xFF, 0x0600, 60, Some(&hp)),
+            ("8580 1x Saw Notch",     0x21, 0xFF, 0x0800, 54, Some(&notch)),
+            ("8580 1x Tri LP+BP",     0x11, 0xFF, 0x0800, 62, Some(&lpbp)),
+            ("8580 1x Noise unfilt",  0x81, 0xFF, 0x0800, 60, None),
+            ("8580 1x Saw LP Sweep",  0x21, 0xFF, 0x0800, 52, Some(&sweep)),
+        ];
+        let gate_sec = 0.28;
+        let mut jobs = Vec::new();
+        let mut cpu_wavs = Vec::new();
+        let mut n_out = 0usize;
+        let mut nf = 0usize;
+        for &(name, w, fw, pw, pitch, fs) in cases {
+            let (g, mut job, _) = build_simple_genome_and_job(
+                w, fw, 0x16, 0x94, pw, pitch, gate_sec, 1.0, fs, false, false,
+            );
+            if let Some(fspec) = fs {
+                if fspec.filt_env_ticks > 0 && fspec.filt_env_step != 0 {
+                    let (fc, fr, fm) = cpu_8580.compute_filter_frames_raw(Some(fspec), job.frame_ctrl.len());
+                    job.frame_cut = fc;
+                    job.frame_res = fr;
+                    job.frame_fmode = fm;
+                }
+            }
+            let (cw, _) = cpu_8580.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs, false, false);
+            nf = nf.max(job.frame_ctrl.len());
+            n_out = cw.len();
+            cpu_wavs.push((name, cw));
+            jobs.push(job);
+        }
+        let (gpu_wavs, _) = eng
+            .render_fused_batch_ex(&jobs, nf, spf, n_out, sr, false, false, true)
+            .unwrap();
+        let (gpu_wavs_aa_false_6581, _) = eng
+            .render_fused_batch_ex(&jobs, nf, spf, n_out, sr, true, false, true)
+            .unwrap();
+        assert_eq!(gpu_wavs_aa_false_6581.len(), jobs.len());
+
+        let mut worst = 0.0f32;
+        for (i, (name, cw)) in cpu_wavs.iter().enumerate() {
+            let err = max_abs_diff(cw, &gpu_wavs[i]);
+            worst = worst.max(err);
+            let tol = if name.contains("Saw") || name.contains("Tri") {
+                5e-4
+            } else {
+                2e-5
+            };
+            assert!(
+                err <= tol,
+                "8580 1x sr={sr} {name} parity mismatch: max_abs_err={err:.3e} > tol={tol:.1e}"
+            );
+        }
+
+        // Also verify 1x apply_filter_grid (unfiltered clock_ramp_n)
+        let (dry_g, _, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 57, gate_sec, 1.0, None, false, false);
+        let (dry_cpu, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 57, gate_sec, 1.0, 1, false, 0.0, false, None);
+        let unfilt_frames = build_static_filter_frames(None, false, nf);
+        let fg_gpu = eng
+            .apply_filter_grid_batch_ex(&dry_cpu, nf, spf, &[unfilt_frames], n_out, sr, false, false, false, true)
+            .unwrap();
+        let fg_cpu = cpu_8580.synthesize_genome_ex(&dry_g, 57, gate_sec, 1.0, 1, None, false, false).0;
+        let fg_err = max_abs_diff(&fg_cpu, &fg_gpu[0]);
+        assert!(fg_err <= 2e-5, "8580 1x apply_filter unfilt mismatch: {fg_err:.3e}");
+
+        eprintln!("8580 1x parity sr={sr} PASS (worst_fused={worst:.2e}, apply_filter={fg_err:.2e})");
+    }
+
+    // Quick 1024-note 24 kHz throughput probe (unfiltered + filtered)
+    let sr = 24000u32;
+    let cpu_24k = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_24k.samples_per_frame;
+    let gate_sec = 0.25;
+    let (g, base_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, None, false, false);
+    let nf = base_job.frame_ctrl.len();
+    let n_out = cpu_24k.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, None, false, false).0.len();
+    let batch: Vec<GpuNoteJob> = (0..1024).map(|_| base_job.clone()).collect();
+    let _ = eng.render_fused_batch_ex(&batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let t0 = std::time::Instant::now();
+    let (wavs, _) = eng.render_fused_batch_ex(&batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(wavs.len(), 1024);
+
+    let (_, filt_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, Some(&lp_hq), false, false);
+    let filt_batch: Vec<GpuNoteJob> = (0..1024).map(|_| filt_job.clone()).collect();
+    let _ = eng.render_fused_batch_ex(&filt_batch[..64], nf, spf, n_out, sr, false, false, false).unwrap();
+    let t1 = std::time::Instant::now();
+    let (fwavs, _) = eng.render_fused_batch_ex(&filt_batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let fdt_ms = t1.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(fwavs.len(), 1024);
+    eprintln!("8580 1x @ 24kHz benchmark: 1024 notes unfilt={dt_ms:.2}ms, filt={fdt_ms:.2}ms");
+}
+
+#[test]
+fn test_four_stream_concurrent_loss_and_wav_parity() {
+    use crate::loss::compute_audio_features;
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping 4-stream concurrent test (no CUDA GPU / PTX)");
+        return;
+    };
+
+    let sr = 24000u32;
+    let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = cpu_8580.samples_per_frame;
+    let gate_sec = 0.25;
+    let pitches = [48i32, 60, 67];
+    let mut ref_feats = Vec::with_capacity(pitches.len());
+    for &p in &pitches {
+        let (rg, _, _) = build_simple_genome_and_job(0x41, 0xFF, 0x17, 0x94, 0x0500, p, gate_sec, 1.0, None, false, false);
+        let (rw, _) = cpu_8580.synthesize_genome_ex(&rg, p, gate_sec, 1.0, 1, None, false, true);
+        ref_feats.push(compute_audio_features(&rw, sr, p, Some(gate_sec), 0.0));
+    }
+    let n_out = cpu_8580
+        .synthesize_genome_ex(&SidGenome::default(), 60, gate_sec, 1.0, 1, None, false, false)
+        .0
+        .len();
+    let ref_h = eng.upload_ref_features(&ref_feats).unwrap();
+
+    let n_cands = 32usize;
+    let mut genomes = Vec::with_capacity(n_cands);
+    let mut jobs = Vec::with_capacity(n_cands * pitches.len());
+    let mut job_pitches = Vec::with_capacity(n_cands * pitches.len());
+    let mut job_gates = Vec::with_capacity(n_cands * pitches.len());
+    let mut nf = 0usize;
+    for c in 0..n_cands {
+        let pw = 0x0200u16 + ((c as u16) * 0x0040);
+        let wave = if c % 3 == 0 { 0x41 } else if c % 3 == 1 { 0x21 } else { 0x11 };
+        let mut g_base = None;
+        for &p in &pitches {
+            let (g, job, _) = build_simple_genome_and_job(wave, 0xFF, 0x17, 0x94, pw, p, gate_sec, 1.0, None, false, false);
+            nf = nf.max(job.frame_ctrl.len());
+            jobs.push(job);
+            job_pitches.push(p);
+            job_gates.push(Some(gate_sec));
+            g_base = Some(g);
+        }
+        genomes.push(g_base.unwrap());
+    }
+    let sample_dyns = vec![1.0f32; pitches.len()];
+    let ref_losses = eng
+        .render_fused_losses_batch_ex(
+            &jobs, &ref_h, &genomes, &job_pitches, &job_gates, &sample_dyns, None,
+            nf, spf, n_out, sr, false, false, true, 0.0, 1, false, true,
+        )
+        .unwrap();
+    let (ref_wavs, _) = eng
+        .render_fused_batch_ex(&jobs[..8], nf, spf, n_out, sr, false, false, true)
+        .unwrap();
+
+    let t0 = std::time::Instant::now();
+    std::thread::scope(|s| {
+        for tid in 0..4usize {
+            let ref_h_ref = &ref_h;
+            let jobs_ref = &jobs;
+            let genomes_ref = &genomes;
+            let jp_ref = &job_pitches;
+            let jg_ref = &job_gates;
+            let dyns_ref = &sample_dyns;
+            let ref_losses_ref = &ref_losses;
+            let ref_wavs_ref = &ref_wavs;
+            s.spawn(move || {
+                for iter in 0..4usize {
+                    let gl = eng
+                        .render_fused_losses_batch_ex(
+                            jobs_ref, ref_h_ref, genomes_ref, jp_ref, jg_ref, dyns_ref, None,
+                            nf, spf, n_out, sr, false, false, true, 0.0, 1, false, true,
+                        )
+                        .unwrap();
+                    assert_eq!(gl.len(), ref_losses_ref.len());
+                    for (i, (&a, &b)) in ref_losses_ref.iter().zip(gl.iter()).enumerate() {
+                        assert!(
+                            (a - b).abs() <= 1e-6,
+                            "thread {tid} iter {iter} loss[{i}] mismatch: {a} vs {b}"
+                        );
+                    }
+                    let (gw, _) = eng
+                        .render_fused_batch_ex(&jobs_ref[..8], nf, spf, n_out, sr, false, false, true)
+                        .unwrap();
+                    for i in 0..8 {
+                        assert!(max_abs_diff(&ref_wavs_ref[i], &gw[i]) <= 1e-6);
+                    }
+                }
+            });
+        }
+    });
+    let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
+    eprintln!("4-thread concurrent 4x stream pool test PASS (16 rounds x 96 notes in {dt_ms:.2}ms)");
+}
+}

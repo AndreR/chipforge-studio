@@ -8,6 +8,12 @@
 #define RESID_FLAG_TRIM_TEST_F0   0x04u
 #define RESID_FLAG_PEAK_NORM      0x08u
 
+// Per-patch feature extraction flags (optional patch_flags array in resid_fp_extract_features_batch)
+#define RESID_PATCH_FLAG_IS_REF         0x01u
+#define RESID_PATCH_FLAG_PITCH_STATIC   0x02u
+#define RESID_PATCH_FLAG_SKIP_TICK_FLUX 0x04u
+#define RESID_PATCH_FLAG_FAST_F1        0x08u
+
 // Exact PAL C64 timing constants matching resid_fp.rs & sid_model.rs
 #define RESID_PAL_CLOCK_HZ 985248.4
 #define RESID_PAL_FPS      (985248.0 / 19656.0)
@@ -26,9 +32,9 @@
 #define RESID_FEAT_MAX_FRAMES      256
 #define RESID_FEAT_MAX_WIN_LEN     2048
 #define RESID_FEAT_MAX_BINS        1025
-#define RESID_FEAT_MAX_M_MAIN      4096
+#define RESID_FEAT_MAX_M_MAIN      2048
 #define RESID_FEAT_MAX_S_WIN       1536
-#define RESID_FEAT_MAX_M_SHORT     4096
+#define RESID_FEAT_MAX_M_SHORT     2048
 #define RESID_FEAT_MAX_V_WIN       3072
 #define RESID_FEAT_MAX_EFRAMES     192
 #define RESID_FEAT_MAX_SFRAMES     96
@@ -97,15 +103,14 @@ struct FeatureMasksGpu {
     float window[RESID_FEAT_MAX_WIN_LEN];
     float s_window[RESID_FEAT_MAX_S_WIN];
     float v_hann[RESID_FEAT_MAX_V_WIN];
-    Float2Gpu main_chirp_w[RESID_FEAT_MAX_WIN_LEN];
-    Float2Gpu main_chirp_b_fft[RESID_FEAT_MAX_M_MAIN];
-    Float2Gpu short_chirp_w[RESID_FEAT_MAX_S_WIN];
-    Float2Gpu short_chirp_b_fft[RESID_FEAT_MAX_M_SHORT];
     float freqs[RESID_FEAT_MAX_BINS];
+    float chroma_w[RESID_FEAT_MAX_BINS];
     uint8_t sub_mask[RESID_FEAT_MAX_BINS];
     uint8_t interharm_mask[RESID_FEAT_MAX_BINS];
     uint8_t valid_f_mask[RESID_FEAT_MAX_BINS];
-    uint8_t _pad[1];
+    uint8_t chroma_cls[RESID_FEAT_MAX_BINS];
+    int8_t fine48_bin[RESID_FEAT_MAX_BINS];
+    uint8_t _pad[3];
 };
 
 // Compact GPU -> Host feature summary per candidate note (~12.9 KB instead of 278 KB PCM).
@@ -126,8 +131,10 @@ struct GpuAudioFeatures {
     float sust_erb_early[24];
     float sust_erb_late[24];
     float rel_erb[24];
+    float erb_grid_16x24[16 * 24];
     float early_decay_curve[15];
     float chroma_vec[12];
+    float sust_fine_spec[48];
     float raw_rms;
     float raw_peak;
     float env_peak;
@@ -141,6 +148,7 @@ struct GpuAudioFeatures {
     float spec_roughness;
     float amp_roughness;
     float am_mod_fast;
+    float fine_am_ring;
     float tick_spec_flux;
     float sust_vib_cents;
     float max_win_vib_cents;
@@ -182,4 +190,155 @@ struct GpuAudioFeatures {
     int32_t n_frames;
     int32_t n_eframes;
     int32_t _pad[1];
+};
+
+// Per-note scalar loss evaluation descriptor for resid_fp_eval_loss_batch (24 bytes POD)
+struct PatchLossJobGpu {
+    uint32_t feat_idx;          // index into d_cand_feats
+    uint32_t ref_idx;           // index into d_ref_feats
+    float    vel_dyn;
+    float    brightness;
+    float    static_pitch_loss; // precomputed 0.08 * pitch_loss + wt_held_pitch_loss (genome-only)
+    uint8_t  genome_ad;
+    uint8_t  genome_gatetimer;
+    uint8_t  multispeed;
+    uint8_t  flags;             // bit 0 = include eval_fine_am_ring_penalty, bit 1 = fast_f1_loss
+};
+
+// Multi-voice shared-filter job specification for resid_fp_shared_filter_batch (32 bytes POD)
+struct SharedFilterJobSpecGpu {
+    int32_t  idx1;
+    int32_t  idx2;
+    int32_t  idx3;              // < 0 => 2-voice mode (v3 = 0)
+    uint32_t flags;             // bit 0: has_filter, bit 1: is_6581, bit 2: trim_test_f0, bit 3: peak_norm, bits 4..6: vmask (0..7)
+    float    gain1;             // normalized (gain1 + gain2 + gain3 == 1.0f)
+    float    gain2;
+    float    gain3;
+    int32_t  n_frames;          // <= max_frames
+};
+
+// ============================================================================
+// Phase 3B / 5B Next-Gen Kernels: Linear-STFT Mix, Analytic 8580 Filter, Drum Loss
+// ============================================================================
+
+// 52 bytes POD
+struct MixStftSpecGpu {
+    uint32_t lib_idx;
+    uint32_t fixed_idx;
+    uint32_t ref_idx;
+    uint32_t mask_idx;
+    float    layer_gain;
+    float    inv_gain;
+    float    fixed_peak;
+    float    layer_peak;
+    float    vel_dyn;
+    float    brightness;
+    float    static_pitch_loss;
+    float    gate_sec;          // < 0.0f => None
+    uint8_t  genome_ad;
+    uint8_t  genome_gatetimer;
+    uint8_t  multispeed;
+    uint8_t  flags;             // bit 0 = fast_f1_loss
+};
+
+// 44 bytes POD
+struct AnalyticFilterJobGpu {
+    uint32_t dry_idx;
+    uint32_t filt_idx;
+    uint32_t ref_idx;
+    uint32_t mask_idx;
+    float    vel_dyn;
+    float    brightness;
+    float    static_pitch_loss;
+    float    gate_sec;          // < 0.0f => None
+    float    env_peak;
+    uint8_t  genome_ad;
+    uint8_t  genome_gatetimer;
+    uint8_t  multispeed;
+    uint8_t  flags;             // bit 0 = fast_f1_loss, bit 1 = apply_extfilt, bit 2 = peak_norm
+    int32_t  n_filt_frames;     // <= filt_frame_stride
+};
+
+#define RESID_DRUM_MAX_CHAT_FRAMES 128
+
+struct DrumFftConfigGpu {
+    int32_t i0;
+    int32_t copy_len;
+    int32_t fft_len;
+    int32_t n_bins;
+    int32_t b_30_0;
+    int32_t b_30_1;
+    int32_t b_mh_0;
+    int32_t b_mh_1;
+    int32_t b_lo_0;
+    int32_t b_lo_1;
+    int32_t b_mid_0;
+    int32_t b_mid_1;
+    int32_t b_hi_0;
+    int32_t b_hi_1;
+    int32_t b_chat_hf_0;
+    int32_t b_chat_hf_1;
+    int32_t b_chat_flat_0;
+    int32_t b_chat_flat_1;
+    float   df;
+    int32_t erb_b0[24];
+    int32_t erb_b1[24];
+    int32_t chat_b0[8];
+    int32_t chat_b1[8];
+    uint8_t log48_mode[48]; // 0 = empty, 1 = range [a..=b] * f, 2 = interp (a, b, frac=f)
+    int32_t log48_a[48];
+    int32_t log48_b[48];
+    float   log48_f[48];
+};
+
+// Precomputed per-(sr, n_samples) drum bin/window layout:
+// cfg[0]=trans(0..42ms), cfg[1]=body(35..165ms), cfg[2]=tail(155..380ms),
+// cfg[3]=band_ratios(0..165ms), cfg[4]=chatter(10ms), cfg[5]=trajectories(8 frames), cfg[6]=fine_4096
+struct DrumMasksGpu {
+    uint32_t sr;
+    int32_t  n_samples;
+    int32_t  hop10;
+    int32_t  chat_n_frames;
+    int32_t  hop20;
+    int32_t  hop_far;
+    int32_t  start_far;
+    int32_t  has_far_tail;
+    int32_t  fine_max_n;
+    int32_t  fine_step;
+    int32_t  traj_max_n;
+    int32_t  traj_fft_len;
+    DrumFftConfigGpu cfg[7];
+};
+
+struct DrumRefFeaturesGpu {
+    float peak;
+    float erb_trans[24];
+    float erb_body[24];
+    float erb_tail[24];
+    float fine_spec_db[48];
+    float env_curve[20];
+    float far_tail_curve[6];
+    int32_t has_far_tail;
+    float centroid_trans;
+    float centroid_body;
+    float flatness_trans;
+    float flatness_body;
+    float crest_trans;
+    float crest_body;
+    float band_ratios[3];
+    float decay_ratio;
+    float am_chatter;
+    float hf_band_chatter;
+    float f0_curve[8];
+    float centroid_curve[8];
+    uint32_t sr;
+    int32_t  n_samples;
+};
+
+// 16 bytes POD
+struct DrumLossJobGpu {
+    uint32_t wav_idx;
+    uint32_t ref_idx;
+    float    tonal_noise_pen;
+    uint32_t _pad;
 };

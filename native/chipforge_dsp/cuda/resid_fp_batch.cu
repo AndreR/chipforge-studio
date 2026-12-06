@@ -526,7 +526,89 @@ struct FilterDev {
         }
         return vf;
     }
+
+    template <int CHIP_MODE>
+    __device__ __forceinline__ float clock_3v(float v1, float v2, float v3) {
+        float vi = 0.0f;
+        float vf = 0.0f;
+        if ((filt & 1u) != 0u) vi += v1; else vf += v1;
+        if ((filt & 2u) != 0u) vi += v2; else vf += v2;
+        if ((filt & 4u) != 0u) vi += v3; else vf += v3;
+
+        if ((hp_bp_lp & 1u) != 0u) vf += vlp;
+        if ((hp_bp_lp & 2u) != 0u) vf += vbp;
+        if ((hp_bp_lp & 4u) != 0u) vf += vhp;
+
+        const bool use_6581 = (CHIP_MODE == 2) || (CHIP_MODE == 0 && is_6581 != 0u);
+        if (use_6581) {
+            vlp -= vbp * type3_w0(vbp);
+            vbp -= vhp * type3_w0(vhp);
+            vhp = (vbp * inv_q - vlp - vi * 0.85f) * ATTENUATION;
+
+            if ((hp_bp_lp & 1u) != 0u) vlp += vf * INTERMIX_LEAKS;
+            if ((hp_bp_lp & 2u) != 0u) vbp += vf * INTERMIX_LEAKS;
+            if ((hp_bp_lp & 4u) != 0u) vhp += vf * INTERMIX_LEAKS;
+
+            if (CHIP_MODE == 0) vf *= volf;
+            vf = waveshaper1(vf);
+        } else {
+            vlp += vbp * w0_cache;
+            vbp += vhp * w0_cache;
+            vhp = -vbp * inv_q - vlp - vi;
+            if (CHIP_MODE == 0) vf *= volf;
+        }
+        return vf;
+    }
 };
+
+struct ExtFiltRampCoeffs {
+    float lx, ld;
+    float hh, hx, hd;
+    float sh, sx, sd;
+};
+
+__device__ __noinline__ void compute_extfilt_ramp_pair(
+    uint32_t n_lo,
+    uint32_t n_hi,
+    ExtFiltRampCoeffs* __restrict__ out_lo,
+    ExtFiltRampCoeffs* __restrict__ out_hi
+) {
+    const float clock_hz = (float)(RESID_PAL_CLOCK_HZ * 0.5);
+    const float whp = 100.0f / clock_hz;
+    const float wlp = RESID_EXT_PASS_FREQ * 2.0f * 3.14159265358979323846f / clock_hz;
+
+    // Exact basis-vector evolution for (vlp - vhp = 1), (x0 - vlp = 1), and (dv = 1)
+    // Tracking dh_decay = 1 - (1 - whp)^k directly avoids cancellation near 1.0 in float.
+    float d_hh = 0.0f, s_h = 0.0f;
+    float l_x = 0.0f, h_x = 0.0f, s_x = 0.0f;
+    float l_d = 0.0f, h_d = 0.0f, s_d = 0.0f;
+
+    for (uint32_t c = 0; c < n_hi; ++c) {
+        d_hh += whp * (1.0f - d_hh);
+        s_h  += (1.0f - d_hh);
+
+        const float dvhp_x = whp * (l_x - h_x);
+        const float dvlp_x = wlp * (1.0f - l_x);
+        l_x += dvlp_x;
+        h_x += dvhp_x;
+        s_x += (l_x - h_x);
+
+        const float dvhp_d = whp * (l_d - h_d);
+        const float dvlp_d = wlp * ((float)c - l_d);
+        l_d += dvlp_d;
+        h_d += dvhp_d;
+        s_d += (l_d - h_d);
+
+        if (c + 1u == n_lo) {
+            out_lo->lx = l_x; out_lo->ld = l_d;
+            out_lo->hh = d_hh; out_lo->hx = h_x; out_lo->hd = h_d;
+            out_lo->sh = s_h; out_lo->sx = s_x; out_lo->sd = s_d;
+        }
+    }
+    out_hi->lx = l_x; out_hi->ld = l_d;
+    out_hi->hh = d_hh; out_hi->hx = h_x; out_hi->hd = h_d;
+    out_hi->sh = s_h; out_hi->sx = s_x; out_hi->sd = s_d;
+}
 
 struct ExternalFilterDev {
     static constexpr float CLOCK_HZ = (float)(RESID_PAL_CLOCK_HZ * 0.5);
@@ -546,6 +628,15 @@ struct ExternalFilterDev {
         float dvhp = W0HP * (vlp - vhp);
         vlp += dvlp;
         vhp += dvhp;
+    }
+
+    __device__ __forceinline__ float clock_ramp_n(float x0, float dv, const ExtFiltRampCoeffs& c) {
+        const float dh = vlp - vhp;
+        const float dx = x0 - vlp;
+        const float sum = fmaf(c.sh, dh, fmaf(c.sx, dx, c.sd * dv));
+        vlp = fmaf(c.lx, dx, fmaf(c.ld, dv, vlp));
+        vhp = fmaf(c.hh, dh, fmaf(c.hx, dx, fmaf(c.hd, dv, vhp)));
+        return sum;
     }
 
     __device__ __forceinline__ float output() const {
@@ -702,7 +793,7 @@ struct DryVoiceDev {
     }
 
     // Returns dry voice sample in raw SID units (or scaled by RESID_INV_FULL_SCALE if SCALE_OUT=true)
-    template <int CHIP_MODE, bool SCALE_OUT>
+    template <int CHIP_MODE, bool SCALE_OUT, bool O1_SAW_TRI = true>
     __device__ __forceinline__ float clock_dry_sample(
         const ChipTablesGpu* __restrict__ tables,
         float* env_peak_acc
@@ -734,42 +825,171 @@ struct DryVoiceDev {
                     acc = (acc + f32 * n_cycles) & 0xFFFFFFu;
                     acc_out = wave.previous_dac * (float)n_cycles * e;
                 } else if (CHIP_MODE == 1 && wf == 4u) {
+                    // O(1) cycle-exact MOS 8580 Pulse: count how many steps in [acc+f32, acc+n_cycles*f32] mod 2^24 are >= (pw<<12)
+                    const uint32_t acc0 = acc;
+                    const uint32_t acc_end = (acc0 + f32 * n_cycles) & 0xFFFFFFu;
                     const uint32_t pw_sh = pw32 << 12;
                     uint32_t hi_cnt = 0u;
-                    for (uint32_t c = 0; c < n_cycles; ++c) {
-                        acc = (acc + f32) & 0xFFFFFFu;
-                        hi_cnt += (acc >= pw_sh) ? 1u : 0u;
+                    if (f32 == 0u) {
+                        hi_cnt = (acc0 >= pw_sh) ? n_cycles : 0u;
+                    } else {
+                        const uint32_t a1 = (acc0 + f32) & 0xFFFFFFu;
+                        const uint32_t steps_to_wrap = (0xFFFFFFu - a1) / f32 + 1u;
+                        const uint32_t m1 = (n_cycles < steps_to_wrap) ? n_cycles : steps_to_wrap;
+                        if (a1 >= pw_sh) {
+                            hi_cnt += m1;
+                        } else {
+                            const uint32_t last1 = a1 + (m1 - 1u) * f32;
+                            if (last1 >= pw_sh) {
+                                const uint32_t k0 = (pw_sh - a1 + f32 - 1u) / f32;
+                                hi_cnt += (m1 - k0);
+                            }
+                        }
+                        const uint32_t m2 = n_cycles - m1;
+                        if (m2 > 0u) {
+                            const uint32_t a2 = (a1 + m1 * f32) & 0xFFFFFFu;
+                            if (a2 >= pw_sh) {
+                                hi_cnt += m2;
+                            } else {
+                                const uint32_t last2 = a2 + (m2 - 1u) * f32;
+                                if (last2 >= pw_sh) {
+                                    const uint32_t k0 = (pw_sh - a2 + f32 - 1u) / f32;
+                                    hi_cnt += (m2 - k0);
+                                }
+                            }
+                        }
                     }
+                    acc = acc_end;
                     acc_out = ((float)hi_cnt * 4095.0f - (float)n_cycles * 2048.0f) * e;
-                } else if (CHIP_MODE == 1 && wf == 2u) {
-                    uint32_t psum = 0u;
-                    for (uint32_t c = 0; c < n_cycles; ++c) {
-                        acc = (acc + f32) & 0xFFFFFFu;
-                        psum += (acc >> 12);
+                } else if (CHIP_MODE == 1 && O1_SAW_TRI && (wf == 2u || wf == 1u) && n_cycles <= 255u) {
+                    // Frequency-independent O(1) arithmetic-series sum for MOS 8580 Saw (wf==2) & Tri (wf==1)
+                    if (f32 == 0u) {
+                        const uint32_t p0 = acc >> 12;
+                        const uint32_t v0 = (wf == 2u)
+                            ? p0
+                            : (((p0 & 0x800u) ? ((~p0) & 0x7FFu) : (p0 & 0x7FFu)) << 1);
+                        acc_out = ((float)(n_cycles * v0) - (float)n_cycles * 2048.0f) * e;
+                    } else {
+                        float psum = 0.0f;
+                        uint32_t cur = (acc + f32) & 0xFFFFFFu;
+                        uint32_t rem = n_cycles;
+                        #pragma unroll 1
+                        for (int seg = 0; seg < 3 && rem > 0u; ++seg) {
+                            const bool tri_rise = (wf == 1u) && (cur < 0x800000u);
+                            const uint32_t limit = tri_rise ? 0x7FFFFFu : 0xFFFFFFu;
+                            const uint32_t max_len = (limit - cur) / f32 + 1u;
+                            const uint32_t len = (rem < max_len) ? rem : max_len;
+                            const float mid = (float)cur + 0.5f * (float)(len - 1u) * (float)f32;
+                            float v;
+                            if (wf == 2u) {
+                                v = mid * (1.0f / 4096.0f) - 0.5f;
+                            } else if (tri_rise) {
+                                v = mid * (1.0f / 2048.0f) - 1.0f;
+                            } else {
+                                v = (16777215.0f - mid) * (1.0f / 2048.0f) - 1.0f;
+                            }
+                            psum += (float)len * v;
+                            cur = (cur + len * f32) & 0xFFFFFFu;
+                            rem -= len;
+                        }
+                        acc = (acc + f32 * n_cycles) & 0xFFFFFFu;
+                        acc_out = (psum - (float)n_cycles * 2048.0f) * e;
                     }
-                    acc_out = ((float)psum - (float)n_cycles * 2048.0f) * e;
-                } else if (CHIP_MODE == 1 && wf == 1u) {
-                    uint32_t tsum = 0u;
-                    for (uint32_t c = 0; c < n_cycles; ++c) {
-                        acc = (acc + f32) & 0xFFFFFFu;
-                        const uint32_t p = acc >> 12;
-                        tsum += ((p & 0x800u) ? ((~p) & 0x7FFu) : (p & 0x7FFu)) << 1;
+                } else if (CHIP_MODE == 1 && wf >= 3u && wf <= 7u) {
+                    // O(1) cycle-exact MOS 8580 Combined Waveforms (ST/PT/PS/PST) for 0 or 1 phase boundaries
+                    const uint32_t a1 = (acc + f32) & 0xFFFFFFu;
+                    const uint32_t span = (a1 & 0xFFFu) + (n_cycles - 1u) * f32;
+                    if (span < 4096u) {
+                        const uint32_t p0 = a1 >> 12;
+                        acc = (acc + f32 * n_cycles) & 0xFFFFFFu;
+                        float w0;
+                        if (wf >= 5u && p0 < pw32) {
+                            w0 = -2048.0f;
+                        } else {
+                            const uint32_t idx = (wf >= 5u) ? (uint32_t)(wf + 3u) : (uint32_t)(wf - 1u);
+                            w0 = __ldg(&tables->wftable[idx * 4096u + p0]);
+                        }
+                        acc_out = w0 * (float)n_cycles * e;
+                    } else if (span < 8192u && f32 > 0u) {
+                        const uint32_t p0 = a1 >> 12;
+                        const uint32_t p1 = (p0 + 1u) & 0xFFFu;
+                        const uint32_t m_first = (4096u - (a1 & 0xFFFu) + f32 - 1u) / f32;
+                        const uint32_t m_sec = n_cycles - m_first;
+                        acc = (acc + f32 * n_cycles) & 0xFFFFFFu;
+                        const uint32_t base_wf = (uint32_t)(wf - 1u);
+                        const uint32_t hi_wf = (uint32_t)(wf + 3u);
+                        float w0;
+                        if (wf >= 5u && p0 < pw32) {
+                            w0 = -2048.0f;
+                        } else {
+                            const uint32_t idx0 = (wf >= 5u) ? hi_wf : base_wf;
+                            w0 = __ldg(&tables->wftable[idx0 * 4096u + p0]);
+                        }
+                        float w1;
+                        if (wf >= 5u && p1 < pw32) {
+                            w1 = -2048.0f;
+                        } else {
+                            const uint32_t idx1 = (wf >= 5u) ? hi_wf : base_wf;
+                            w1 = __ldg(&tables->wftable[idx1 * 4096u + p1]);
+                        }
+                        acc_out = (w0 * (float)m_first + w1 * (float)m_sec) * e;
+                    } else {
+                        float wsum = 0.0f;
+                        for (uint32_t c = 0; c < n_cycles; ++c) {
+                            acc = (acc + f32) & 0xFFFFFFu;
+                            const uint32_t phase = acc >> 12;
+                            if (wf >= 5u && phase < pw32) {
+                                wsum -= 2048.0f;
+                            } else {
+                                const uint32_t idx = (wf >= 5u) ? (uint32_t)(wf + 3u) : (uint32_t)(wf - 1u);
+                                wsum += __ldg(&tables->wftable[idx * 4096u + phase]);
+                            }
+                        }
+                        acc_out = wsum * e;
                     }
-                    acc_out = ((float)tsum - (float)n_cycles * 2048.0f) * e;
                 } else {
                     float wsum = 0.0f;
                     for (uint32_t c = 0; c < n_cycles; ++c) {
                         acc = (acc + f32) & 0xFFFFFFu;
                         const uint32_t phase = acc >> 12;
-                        if (CHIP_MODE == 1 && wf >= 5u && phase < pw32) {
-                            wsum -= 2048.0f;
-                        } else {
-                            const uint32_t idx = (wf >= 4u && phase >= pw32)
-                                ? (uint32_t)(wf + 3u)
-                                : (uint32_t)(wf - 1u);
-                            wsum += __ldg(&tables->wftable[idx * 4096u + phase]);
-                        }
+                        const uint32_t idx = (wf >= 4u && phase >= pw32)
+                            ? (uint32_t)(wf + 3u)
+                            : (uint32_t)(wf - 1u);
+                        wsum += __ldg(&tables->wftable[idx * 4096u + phase]);
                     }
+                    acc_out = wsum * e;
+                }
+                wave.accumulator = acc;
+            } else if (!need_mod && wave.test == 0u && wave.waveform == 8u) {
+                // O(1) cycle-exact Noise (wf == 8) when <= 1 bit-19 rising edge occurs in n_cycles
+                const uint32_t f32 = (uint32_t)wave.freq;
+                uint32_t acc = wave.accumulator;
+                const uint32_t adv = f32 * n_cycles;
+                if (f32 == 0u) {
+                    acc_out = wave.previous_dac * (float)n_cycles * e;
+                } else if (adv < 0x100000u) {
+                    const uint32_t u0 = acc & 0x0FFFFFu;
+                    const uint32_t edge = (u0 < 0x080000u) ? 0x080000u : 0x180000u;
+                    const uint32_t u_end = u0 + adv;
+                    if (u_end >= edge) {
+                        const uint32_t m_before = (edge - u0 - 1u) / f32;
+                        const float dac0 = wave.previous_dac;
+                        wave.clock_noise<CHIP_MODE>(true, tables);
+                        const float dac1 = wave.previous_dac;
+                        const uint32_t m_after = n_cycles - m_before;
+                        acc_out = (dac0 * (float)m_before + dac1 * (float)m_after) * e;
+                    } else {
+                        acc_out = wave.previous_dac * (float)n_cycles * e;
+                    }
+                    acc = (acc + adv) & 0xFFFFFFu;
+                } else {
+                    float wsum = 0.0f;
+                    wave.accumulator = acc;
+                    for (uint32_t c = 0; c < n_cycles; ++c) {
+                        wave.clock<CHIP_MODE>(tables);
+                        wsum += wave.previous_dac;
+                    }
+                    acc = wave.accumulator;
                     acc_out = wsum * e;
                 }
                 wave.accumulator = acc;
@@ -881,11 +1101,29 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     int32_t out_note_stride,
     int32_t out_sample_stride
 ) {
-    const int32_t aa_decimation = (AA_MODE == 1) ? 1 : aa_decimation_arg;
+    const int32_t aa_decimation = (AA_MODE == 1) ? 1 : ((AA_MODE == 2) ? 0 : aa_decimation_arg);
     __shared__ float s_bw[10];
     const float* bw_coeffs = (aa_decimation != 0)
         ? get_butterworth_4x_coeffs(sample_rate, s_bw)
         : nullptr;
+
+    const int32_t os = (aa_decimation != 0) ? 4 : 1;
+    const uint32_t synth_sr = (uint32_t)sample_rate * (uint32_t)os;
+    // Exact rational filter clock: (985248.4 * 0.5) / synth_sr = 4926242 / (10 * synth_sr)
+    const uint32_t fcyc_den = 10u * synth_sr;
+    const uint32_t fcyc_base = 4926242u / fcyc_den;
+    const uint32_t fcyc_rem_step = 4926242u % fcyc_den;
+    const uint32_t fcyc_lo = (fcyc_base < 1u) ? 1u : fcyc_base;
+    const uint32_t fcyc_hi = fcyc_base + 1u;
+    const bool fast_23 = (CHIP_MODE == 1) && (fcyc_lo == 2u && fcyc_hi == 3u);
+
+    __shared__ ExtFiltRampCoeffs s_ef_ramp[2];
+    if (CHIP_MODE != 2 && !fast_23) {
+        if (threadIdx.x == 0) {
+            compute_extfilt_ramp_pair(fcyc_lo, fcyc_hi, &s_ef_ramp[0], &s_ef_ramp[1]);
+        }
+        __syncthreads();
+    }
 
     const int32_t note_idx = (int32_t)(blockIdx.x * blockDim.x + threadIdx.x);
     if (note_idx >= batch_size) {
@@ -922,8 +1160,6 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
         if ((c & 0x80u) != 0u) last_noise_frame = f;
     }
 
-    const int32_t os = (aa_decimation != 0) ? 4 : 1;
-    const uint32_t synth_sr = (uint32_t)sample_rate * (uint32_t)os;
     const int32_t spf_dry = ((samples_per_frame > 1) ? samples_per_frame : 1) * os;
     const int32_t n_dry_samples = n_out_samples * os;
 
@@ -954,20 +1190,13 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     ButterworthStateDev aa_lp;
     aa_lp.reset();
 
-    // Exact rational filter clock: (985248.4 * 0.5) / synth_sr = 4926242 / (10 * synth_sr)
-    const uint32_t fcyc_den = 10u * synth_sr;
-    const uint32_t fcyc_base = 4926242u / fcyc_den;
-    const uint32_t fcyc_rem_step = 4926242u % fcyc_den;
     uint32_t fcyc_rem_acc = 0u;
-    const uint32_t fcyc_lo = (fcyc_base < 1u) ? 1u : fcyc_base;
-    const uint32_t fcyc_hi = fcyc_base + 1u;
-    const bool fast_23 = (CHIP_MODE == 1) && (fcyc_lo == 2u && fcyc_hi == 3u);
 
     float env_peak_raw = 0.0f;
     float out_peak = 0.0f;
 
     voice.write_frame_regs<CHIP_MODE>(n_ctrl[0], n_freq[0], n_pw[0], n_ad[0], n_sr[0], tables);
-    float dry_curr = (n_dry_samples > 0) ? voice.clock_dry_sample<CHIP_MODE, false>(tables, &env_peak_raw) : 0.0f;
+    float dry_curr = (n_dry_samples > 0) ? voice.clock_dry_sample<CHIP_MODE, false, (AA_MODE != 1)>(tables, &env_peak_raw) : 0.0f;
 
     float* out_ptr = out_samples + (size_t)note_idx * (size_t)out_note_stride;
     const bool use_vec4 = (out_sample_stride == 1 && !trim_f0 && (((uintptr_t)out_ptr & 15u) == 0u));
@@ -999,7 +1228,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
                         n_ctrl[f + 1], n_freq[f + 1], n_pw[f + 1], n_ad[f + 1], n_sr[f + 1], tables
                     );
                 }
-                dry_next = voice.clock_dry_sample<CHIP_MODE, false>(tables, &env_peak_raw);
+                dry_next = voice.clock_dry_sample<CHIP_MODE, false, (AA_MODE != 1)>(tables, &env_peak_raw);
             }
 
             fcyc_rem_acc += fcyc_rem_step;
@@ -1015,7 +1244,20 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
             const float dv = (x1 - x0) * inv_nc;
 
             float sum;
-            if (fast_23) {
+            if (!voice_filtered && !is_6581) {
+                if (fast_23) {
+                    extfilt.clock(x0);
+                    sum = extfilt.output();
+                    extfilt.clock(x0 + dv);
+                    sum += extfilt.output();
+                    if (n_cyc == 3u) {
+                        extfilt.clock(x0 + dv + dv);
+                        sum += extfilt.output();
+                    }
+                } else {
+                    sum = extfilt.clock_ramp_n(x0, dv, s_ef_ramp[(n_cyc != fcyc_lo) ? 1 : 0]);
+                }
+            } else if (fast_23) {
                 float fout = filter.clock_v1<CHIP_MODE>(x0);
                 extfilt.clock(fout);
                 sum = extfilt.output();
@@ -1215,6 +1457,76 @@ extern "C" __global__ void resid_fp_render_fused_6581_aa(
     );
 }
 
+// Specialized 8580 1x fused kernel (O(1) 8580 waveforms + closed-form ExternalFilter ramp)
+extern "C" __global__ __launch_bounds__(128, 5) void resid_fp_render_fused_8580_1x(
+    const ChipTablesGpu* __restrict__ tables_8580,
+    const ChipTablesGpu* __restrict__ tables_6581,
+    const uint8_t* __restrict__ frames_ctrl,
+    const uint16_t* __restrict__ frames_freq,
+    const uint16_t* __restrict__ frames_pw,
+    const uint8_t* __restrict__ frames_ad,
+    const uint8_t* __restrict__ frames_sr,
+    const uint8_t* __restrict__ frames_cut,
+    const uint8_t* __restrict__ frames_res,
+    const uint8_t* __restrict__ frames_fmode,
+    const uint8_t* __restrict__ note_flags,
+    const float* __restrict__ ring_mod_ratio,
+    const int32_t* __restrict__ note_n_frames,
+    float* __restrict__ out_samples,
+    float* __restrict__ env_peak_out,
+    int32_t batch_size,
+    int32_t max_frames,
+    int32_t samples_per_frame,
+    int32_t n_out_samples,
+    uint32_t sample_rate,
+    int32_t /*aa_decimation*/,
+    int32_t out_note_stride,
+    int32_t out_sample_stride
+) {
+    resid_fp_render_fused_impl<1, 2>(
+        tables_8580, tables_6581,
+        frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
+        out_note_stride, out_sample_stride
+    );
+}
+
+// Specialized 6581 1x fused kernel
+extern "C" __global__ void resid_fp_render_fused_6581_1x(
+    const ChipTablesGpu* __restrict__ tables_8580,
+    const ChipTablesGpu* __restrict__ tables_6581,
+    const uint8_t* __restrict__ frames_ctrl,
+    const uint16_t* __restrict__ frames_freq,
+    const uint16_t* __restrict__ frames_pw,
+    const uint8_t* __restrict__ frames_ad,
+    const uint8_t* __restrict__ frames_sr,
+    const uint8_t* __restrict__ frames_cut,
+    const uint8_t* __restrict__ frames_res,
+    const uint8_t* __restrict__ frames_fmode,
+    const uint8_t* __restrict__ note_flags,
+    const float* __restrict__ ring_mod_ratio,
+    const int32_t* __restrict__ note_n_frames,
+    float* __restrict__ out_samples,
+    float* __restrict__ env_peak_out,
+    int32_t batch_size,
+    int32_t max_frames,
+    int32_t samples_per_frame,
+    int32_t n_out_samples,
+    uint32_t sample_rate,
+    int32_t /*aa_decimation*/,
+    int32_t out_note_stride,
+    int32_t out_sample_stride
+) {
+    resid_fp_render_fused_impl<2, 0>(
+        tables_8580, tables_6581,
+        frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
+        out_note_stride, out_sample_stride
+    );
+}
+
 // ============================================================================
 // Kernel 2: Dry Pre-Filter Batch Synthesis
 // ============================================================================
@@ -1321,6 +1633,23 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
         ? get_butterworth_4x_coeffs(sample_rate, s_bw)
         : nullptr;
 
+    const int32_t os = (aa_decimation != 0) ? 4 : 1;
+    const uint32_t synth_sr = (uint32_t)sample_rate * (uint32_t)os;
+    const uint32_t fcyc_den = 10u * synth_sr;
+    const uint32_t fcyc_base = 4926242u / fcyc_den;
+    const uint32_t fcyc_rem_step = 4926242u % fcyc_den;
+    const uint32_t fcyc_lo = (fcyc_base < 1u) ? 1u : fcyc_base;
+    const uint32_t fcyc_hi = fcyc_base + 1u;
+    const bool fast_23 = (CHIP_MODE == 1) && (fcyc_lo == 2u && fcyc_hi == 3u);
+
+    __shared__ ExtFiltRampCoeffs s_ef_ramp[2];
+    if (CHIP_MODE != 2 && !fast_23) {
+        if (threadIdx.x == 0) {
+            compute_extfilt_ramp_pair(fcyc_lo, fcyc_hi, &s_ef_ramp[0], &s_ef_ramp[1]);
+        }
+        __syncthreads();
+    }
+
     const int32_t note_idx = (int32_t)(blockIdx.x * blockDim.x + threadIdx.x);
     if (note_idx >= batch_size) {
         return;
@@ -1349,8 +1678,6 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
     const bool use_vec4 = (out_sample_stride == 1 && !trim_f0 && (((uintptr_t)out_ptr & 15u) == 0u));
     float4 v4_buf;
 
-    const int32_t os = (aa_decimation != 0) ? 4 : 1;
-    const uint32_t synth_sr = (uint32_t)sample_rate * (uint32_t)os;
     const int32_t spf_dry = ((samples_per_frame > 1) ? samples_per_frame : 1) * os;
     const int32_t n_dry_samples = n_out_samples * os;
 
@@ -1378,13 +1705,7 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
     ButterworthStateDev aa_lp;
     aa_lp.reset();
 
-    const uint32_t fcyc_den = 10u * synth_sr;
-    const uint32_t fcyc_base = 4926242u / fcyc_den;
-    const uint32_t fcyc_rem_step = 4926242u % fcyc_den;
     uint32_t fcyc_rem_acc = 0u;
-    const uint32_t fcyc_lo = (fcyc_base < 1u) ? 1u : fcyc_base;
-    const uint32_t fcyc_hi = fcyc_base + 1u;
-    const bool fast_23 = (CHIP_MODE == 1) && (fcyc_lo == 2u && fcyc_hi == 3u);
 
     float out_peak = 0.0f;
 
@@ -1421,7 +1742,20 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
             const float dv = (x1 - x0) * inv_nc;
 
             float sum;
-            if (fast_23) {
+            if (!voice_filtered && !is_6581) {
+                if (fast_23) {
+                    extfilt.clock(x0);
+                    sum = extfilt.output();
+                    extfilt.clock(x0 + dv);
+                    sum += extfilt.output();
+                    if (n_cyc == 3u) {
+                        extfilt.clock(x0 + dv + dv);
+                        sum += extfilt.output();
+                    }
+                } else {
+                    sum = extfilt.clock_ramp_n(x0, dv, s_ef_ramp[(n_cyc != fcyc_lo) ? 1 : 0]);
+                }
+            } else if (fast_23) {
                 float fout = filter.clock_v1<CHIP_MODE>(x0);
                 extfilt.clock(fout);
                 sum = extfilt.output();
@@ -1628,6 +1962,241 @@ extern "C" __global__ void resid_fp_transpose_f32(
     const int32_t ty = (int32_t)(blockIdx.x * 32u + threadIdx.y);
     if (tx < rows && ty < cols) {
         dst[(size_t)ty * (size_t)rows + (size_t)tx] = tile[threadIdx.x][threadIdx.y];
+    }
+}
+
+// ============================================================================
+// Kernel 5: Shared Single-SID 2V/3V Filter + ExternalFilter + 4x AA Kernel
+// ============================================================================
+
+extern "C" __global__ void resid_fp_shared_filter_batch(
+    const ChipTablesGpu* __restrict__ tables_8580,
+    const ChipTablesGpu* __restrict__ tables_6581,
+    const float* __restrict__ dry_v1,
+    const float* __restrict__ dry_v2,
+    const float* __restrict__ dry_v3,       // nullable (if null or spec.idx3 < 0 => v3 = 0)
+    const SharedFilterJobSpecGpu* __restrict__ specs,
+    const uint8_t* __restrict__ frames_cut,
+    const uint8_t* __restrict__ frames_res,
+    const uint8_t* __restrict__ frames_fmode,
+    float* __restrict__ out_samples,
+    int32_t batch_size,
+    int32_t max_frames,
+    int32_t samples_per_frame,
+    int32_t n_out_samples,
+    uint32_t sample_rate,
+    int32_t aa_decimation,
+    int32_t dry_note_stride,
+    int32_t dry_sample_stride,
+    int32_t out_note_stride,
+    int32_t out_sample_stride
+) {
+    __shared__ float s_bw[10];
+    const float* bw_coeffs = (aa_decimation != 0)
+        ? get_butterworth_4x_coeffs(sample_rate, s_bw)
+        : nullptr;
+
+    const int32_t os = (aa_decimation != 0) ? 4 : 1;
+    const uint32_t synth_sr = (uint32_t)sample_rate * (uint32_t)os;
+    const uint32_t fcyc_den = 10u * synth_sr;
+    const uint32_t fcyc_base = 4926242u / fcyc_den;
+    const uint32_t fcyc_rem_step = 4926242u % fcyc_den;
+    const uint32_t fcyc_lo = (fcyc_base < 1u) ? 1u : fcyc_base;
+    const uint32_t fcyc_hi = fcyc_base + 1u;
+
+    __shared__ ExtFiltRampCoeffs s_ef_ramp[2];
+    if (threadIdx.x == 0) {
+        compute_extfilt_ramp_pair(fcyc_lo, fcyc_hi, &s_ef_ramp[0], &s_ef_ramp[1]);
+    }
+    __syncthreads();
+
+    const int32_t note_idx = (int32_t)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (note_idx >= batch_size) {
+        return;
+    }
+
+    const SharedFilterJobSpecGpu sp = specs[note_idx];
+    const uint8_t vmask_active = (uint8_t)((sp.flags >> 4) & 0x07u);
+    const bool has_filter = ((sp.flags & 0x01u) != 0u) && (vmask_active != 0u);
+    const bool is_6581 = (sp.flags & 0x02u) != 0u;
+    const bool trim_f0 = ((sp.flags & 0x04u) != 0u) && (n_out_samples > samples_per_frame);
+    const bool do_peak_norm = (sp.flags & 0x08u) != 0u;
+
+    const ChipTablesGpu* tables = is_6581 ? tables_6581 : tables_8580;
+    const float voice_dc = is_6581 ? __ldg(&tables->voice_dc) : 0.0f;
+
+    const int32_t n_frames = (sp.n_frames > 0) ? ((sp.n_frames <= max_frames) ? sp.n_frames : max_frames) : 1;
+    const size_t f_base = (size_t)note_idx * (size_t)max_frames;
+    const uint8_t* n_cut   = frames_cut   + f_base;
+    const uint8_t* n_res   = frames_res   + f_base;
+    const uint8_t* n_fmode = frames_fmode + f_base;
+
+    const float* p1 = dry_v1 + (size_t)sp.idx1 * (size_t)dry_note_stride;
+    const float* p2 = dry_v2 + (size_t)sp.idx2 * (size_t)dry_note_stride;
+    const bool has_v3 = (dry_v3 != nullptr && sp.idx3 >= 0);
+    const float* p3 = has_v3 ? (dry_v3 + (size_t)sp.idx3 * (size_t)dry_note_stride) : nullptr;
+    const float g1 = sp.gain1 * RESID_FULL_SCALE;
+    const float g2 = sp.gain2 * RESID_FULL_SCALE;
+    const float g3 = has_v3 ? (sp.gain3 * RESID_FULL_SCALE) : 0.0f;
+
+    float* out_ptr = out_samples + (size_t)note_idx * (size_t)out_note_stride;
+    const bool use_vec4 = (out_sample_stride == 1 && !trim_f0 && (((uintptr_t)out_ptr & 15u) == 0u));
+    float4 v4_buf;
+
+    const int32_t spf_dry = ((samples_per_frame > 1) ? samples_per_frame : 1) * os;
+    const int32_t n_dry_samples = n_out_samples * os;
+
+    FilterDev filter;
+    filter.init(is_6581);
+
+    ExternalFilterDev extfilt;
+    if (!has_filter) {
+        filter.write_res_filt(0x00u);
+        filter.write_mode_vol(0x0Fu);
+        float dc_out = filter.settle_dc(voice_dc);
+        extfilt.reset_with_dc(dc_out);
+    } else {
+        filter.fc = 0u;
+        filter.write_fc_hi_only(n_cut[0]);
+        filter.set_w0();
+        const uint8_t vmask0 = (n_fmode[0] & 0x80u) ? vmask_active : 0x00u;
+        filter.write_res_filt((uint8_t)((n_res[0] << 4) | vmask0));
+        filter.set_q();
+        filter.write_mode_vol((uint8_t)((n_fmode[0] & 0x70u) | 0x0Fu));
+        float dc_out = filter.settle_dc(voice_dc);
+        extfilt.reset_with_dc(dc_out);
+    }
+
+    ButterworthStateDev aa_lp;
+    aa_lp.reset();
+
+    uint32_t fcyc_rem_acc = 0u;
+
+    float out_peak = 0.0f;
+
+    float c1 = (n_dry_samples > 0) ? __ldg(&p1[0]) : 0.0f;
+    float c2 = (n_dry_samples > 0) ? __ldg(&p2[0]) : 0.0f;
+    float c3 = (has_v3 && n_dry_samples > 0) ? __ldg(&p3[0]) : 0.0f;
+
+    for (int32_t f = 0; f < n_frames; ++f) {
+        const int32_t i_start = f * spf_dry;
+        if (i_start >= n_dry_samples) break;
+        const int32_t i_end = ((f + 1 < n_frames) && (i_start + spf_dry < n_dry_samples))
+            ? (i_start + spf_dry)
+            : n_dry_samples;
+
+        if (f > 0 && has_filter) {
+            filter.write_fc_hi_only(n_cut[f]);
+            const uint8_t vmask = (n_fmode[f] & 0x80u) ? vmask_active : 0x00u;
+            filter.write_res_filt((uint8_t)((n_res[f] << 4) | vmask));
+            filter.write_mode_vol((uint8_t)((n_fmode[f] & 0x70u) | 0x0Fu));
+        }
+
+        for (int32_t i = i_start; i < i_end; ++i) {
+            const float n1 = (i + 1 < n_dry_samples) ? __ldg(&p1[(i + 1) * dry_sample_stride]) : c1;
+            const float n2 = (i + 1 < n_dry_samples) ? __ldg(&p2[(i + 1) * dry_sample_stride]) : c2;
+            const float n3 = (has_v3 && i + 1 < n_dry_samples) ? __ldg(&p3[(i + 1) * dry_sample_stride]) : c3;
+
+            fcyc_rem_acc += fcyc_rem_step;
+            uint32_t n_cyc = fcyc_lo;
+            if (fcyc_rem_acc >= fcyc_den) {
+                fcyc_rem_acc -= fcyc_den;
+                n_cyc = fcyc_hi;
+            }
+            const float inv_nc = (n_cyc < 32u) ? c_inv_u32[n_cyc] : (1.0f / (float)n_cyc);
+
+            const float x0_1 = c1 * g1 + voice_dc;
+            const float x1_1 = n1 * g1 + voice_dc;
+            const float dv1 = (x1_1 - x0_1) * inv_nc;
+            const float x0_2 = c2 * g2;
+            const float x1_2 = n2 * g2;
+            const float dv2 = (x1_2 - x0_2) * inv_nc;
+            const float x0_3 = has_v3 ? (c3 * g3) : 0.0f;
+            const float x1_3 = has_v3 ? (n3 * g3) : 0.0f;
+            const float dv3 = (x1_3 - x0_3) * inv_nc;
+
+            float sum = 0.0f;
+            if (!has_filter && !is_6581) {
+                sum = extfilt.clock_ramp_n(x0_1 + x0_2 + x0_3, dv1 + dv2 + dv3, s_ef_ramp[(n_cyc != fcyc_lo) ? 1 : 0]);
+            } else {
+                float v1 = x0_1, v2 = x0_2, v3 = x0_3;
+                for (uint32_t c = 0; c < n_cyc; ++c) {
+                    const float fout = filter.clock_3v<0>(v1, v2, v3);
+                    extfilt.clock(fout);
+                    sum += extfilt.output();
+                    v1 += dv1;
+                    v2 += dv2;
+                    v3 += dv3;
+                }
+            }
+            const float sample = (sum * inv_nc) * RESID_INV_FULL_SCALE;
+
+            if (aa_decimation != 0) {
+                const float y = aa_lp.process(sample, bw_coeffs);
+                if ((i & 3) == 3) {
+                    const int32_t out_idx = i >> 2;
+                    if (out_idx < n_out_samples) {
+                        if (use_vec4) {
+                            const int32_t lane = out_idx & 3;
+                            if (lane == 0) v4_buf.x = y;
+                            else if (lane == 1) v4_buf.y = y;
+                            else if (lane == 2) v4_buf.z = y;
+                            else {
+                                v4_buf.w = y;
+                                ((float4*)out_ptr)[out_idx >> 2] = v4_buf;
+                            }
+                            const float ay = fabsf(y);
+                            if (ay > out_peak) out_peak = ay;
+                        } else if (!trim_f0) {
+                            out_ptr[(size_t)out_idx * (size_t)out_sample_stride] = y;
+                            const float ay = fabsf(y);
+                            if (ay > out_peak) out_peak = ay;
+                        } else if (out_idx >= samples_per_frame) {
+                            out_ptr[(size_t)(out_idx - samples_per_frame) * (size_t)out_sample_stride] = y;
+                            const float ay = fabsf(y);
+                            if (ay > out_peak) out_peak = ay;
+                        }
+                    }
+                }
+            } else {
+                if (!trim_f0) {
+                    out_ptr[(size_t)i * (size_t)out_sample_stride] = sample;
+                    const float ay = fabsf(sample);
+                    if (ay > out_peak) out_peak = ay;
+                } else if (i >= samples_per_frame) {
+                    out_ptr[(size_t)(i - samples_per_frame) * (size_t)out_sample_stride] = sample;
+                    const float ay = fabsf(sample);
+                    if (ay > out_peak) out_peak = ay;
+                }
+            }
+
+            c1 = n1;
+            c2 = n2;
+            c3 = n3;
+        }
+    }
+
+    if (aa_decimation != 0 && use_vec4) {
+        const int32_t rem = n_out_samples & 3;
+        const int32_t base = n_out_samples & ~3;
+        if (rem >= 1) out_ptr[base + 0] = v4_buf.x;
+        if (rem >= 2) out_ptr[base + 1] = v4_buf.y;
+        if (rem >= 3) out_ptr[base + 2] = v4_buf.z;
+    }
+
+    if (trim_f0) {
+        const int32_t start_z = n_out_samples - samples_per_frame;
+        for (int32_t k = start_z; k < n_out_samples; ++k) {
+            out_ptr[(size_t)k * (size_t)out_sample_stride] = 0.0f;
+        }
+    }
+
+    if (do_peak_norm && out_peak > 1.0f) {
+        const float inv_peak = 1.0f / out_peak;
+        const int32_t limit = trim_f0 ? (n_out_samples - samples_per_frame) : n_out_samples;
+        for (int32_t k = 0; k < limit; ++k) {
+            out_ptr[(size_t)k * (size_t)out_sample_stride] *= inv_peak;
+        }
     }
 }
 

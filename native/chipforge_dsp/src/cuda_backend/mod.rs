@@ -1,0 +1,98 @@
+//! Zero-dependency dynamic CUDA Driver API backend for cycle-exact reSID-fp synthesis.
+//!
+//! Dynamically loads `nvcuda.dll` at runtime on Windows (`LoadLibraryA` / `GetProcAddress`)
+//! with zero external crate dependencies and clean CPU fallback (`try_init() -> None`) on
+//! non-Windows targets, systems without an NVIDIA driver, or GPUs older than SM 7.0.
+
+use crate::drums::DrumAudioFeatures;
+use crate::loss::{compute_genome_pitch_penalty, AudioFeatures};
+pub use crate::loss::{
+    RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_IS_REF, RESID_PATCH_FLAG_PITCH_STATIC,
+    RESID_PATCH_FLAG_SKIP_TICK_FLUX,
+};
+#[cfg(windows)]
+use crate::resid_fp::chip_tables;
+use crate::resid_fp::ChipTables;
+use crate::sid_model::{SidGenome, PAL_FPS};
+#[cfg(windows)]
+use crate::sid_model::{
+    midi_pitch_to_hz, ERB_BAND_EDGES, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
+    SHORT_BAND_EDGES,
+};
+use once_cell::sync::Lazy;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+pub const RESID_FLAG_VOICE_FILTERED: u8 = 0x01;
+pub const RESID_FLAG_IS_6581: u8 = 0x02;
+pub const RESID_FLAG_TRIM_TEST_F0: u8 = 0x04;
+pub const RESID_FLAG_PEAK_NORM: u8 = 0x08;
+
+pub const RESID_FEAT_MAX_FRAMES: usize = 256;
+pub const RESID_FEAT_MAX_WIN_LEN: usize = 2048;
+pub const RESID_FEAT_MAX_BINS: usize = 1025;
+pub const RESID_FEAT_MAX_M_MAIN: usize = 2048;
+pub const RESID_FEAT_MAX_S_WIN: usize = 1536;
+pub const RESID_FEAT_MAX_M_SHORT: usize = 2048;
+pub const RESID_FEAT_MAX_V_WIN: usize = 3072;
+pub const RESID_FEAT_MAX_EFRAMES: usize = 192;
+pub const RESID_FEAT_MAX_SFRAMES: usize = 96;
+pub const RESID_FEAT_MAX_ATT_SLICE: usize = 64;
+pub const RESID_FEAT_SCRATCH_FLOATS: usize = 16384;
+pub const RESID_DRUM_MAX_CHAT_FRAMES: usize = 128;
+
+
+pub fn cuda_batch_threshold() -> usize {
+    static THRESHOLD: Lazy<usize> = Lazy::new(|| {
+        std::env::var("CHIPFORGE_CUDA_THRESHOLD")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(384)
+    });
+    *THRESHOLD
+}
+
+
+#[inline]
+pub fn default_samples_per_frame(sample_rate: u32) -> usize {
+    let sr = sample_rate.max(8000);
+    ((sr as f64 / PAL_FPS).round() as usize).max(16)
+}
+
+
+static GLOBAL_CUDA_ENGINE: Lazy<Option<CudaResidEngine>> = Lazy::new(CudaResidEngine::try_init);
+
+/// Global singleton CUDA reSID-fp engine, initialized lazily on first access.
+/// Returns `None` if CUDA is unavailable, disabled (`CHIPFORGE_DISABLE_CUDA=1`),
+/// `resid_fp_batch.ptx` cannot be found, or no SM >= 7.0 GPU is present.
+pub fn global_cuda_engine() -> Option<&'static CudaResidEngine> {
+    GLOBAL_CUDA_ENGINE.as_ref()
+}
+
+
+#[cfg(windows)]
+mod driver;
+#[cfg(windows)]
+use driver::*;
+
+mod types;
+pub use types::*;
+
+#[cfg(windows)]
+mod engine;
+#[cfg(windows)]
+pub use engine::CudaResidEngine;
+
+#[cfg(not(windows))]
+mod stub;
+#[cfg(not(windows))]
+pub use stub::CudaResidEngine;
+
+mod microbatch;
+pub use microbatch::{
+    active_workers_hint, cuda_microbatch_enabled, cuda_microbatch_min_jobs, gpu_batch_wait_ms,
+    gpu_target_batch, set_active_workers_hint, MicroBatchMeta, ACTIVE_WORKERS_HINT,
+};
+
+#[cfg(test)]
+mod tests;
