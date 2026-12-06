@@ -1085,6 +1085,17 @@ impl CudaStreamSlot {
                     vp.vram_stft_slots.len() - 1
                 }
             };
+            const MAX_POOLED_VRAM_BYTES: usize = 6 * 1024 * 1024 * 1024;
+            unsafe {
+                vp.trim_to_budget(
+                    &engine.api,
+                    &engine.recycled_stft_slots,
+                    &engine.recycled_dry_slots,
+                    MAX_POOLED_VRAM_BYTES,
+                    Some(idx),
+                    None,
+                );
+            }
             let ds = vp.vram_stft_slots[idx].0.ensure(&engine.api, stft_bytes)?;
             let dr = vp.vram_stft_slots[idx].1.ensure(&engine.api, rms_bytes)?;
             let dt = vp.vram_stft_slots[idx].2.ensure(&engine.api, stats_bytes)?;
@@ -1277,6 +1288,33 @@ pub struct CudaResidEngine {
 }
 
 unsafe impl Send for CudaResidEngine {}
+
+pub(super) struct AcquiredSlot<'a> {
+    guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
+    api: &'a CudaDriverApi,
+}
+
+impl<'a> std::ops::Deref for AcquiredSlot<'a> {
+    type Target = CudaStreamSlot;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<'a> std::ops::DerefMut for AcquiredSlot<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl<'a> Drop for AcquiredSlot<'a> {
+    fn drop(&mut self) {
+        unsafe {
+            self.guard.dev_scratch.trim_oversized(self.api);
+        }
+        self.guard.host_scratch.trim_oversized();
+    }
+}
 unsafe impl Sync for CudaResidEngine {}
 
 impl Drop for CudaResidEngine {
@@ -1597,18 +1635,25 @@ impl CudaResidEngine {
         }
     }
 
-    pub(super) fn acquire_slot(&self) -> Result<std::sync::MutexGuard<'_, CudaStreamSlot>, String> {
+    pub(super) fn acquire_slot(&self) -> Result<AcquiredSlot<'_>, String> {
         let n = self.slots.len();
         let start = self.slot_cursor.fetch_add(1, Ordering::Relaxed) % n;
         for offset in 0..n {
             let idx = (start + offset) % n;
             if let Ok(guard) = self.slots[idx].try_lock() {
-                return Ok(guard);
+                return Ok(AcquiredSlot {
+                    guard,
+                    api: &self.api,
+                });
             }
         }
-        self.slots[start]
+        let guard = self.slots[start]
             .lock()
-            .map_err(|_| "CUDA stream slot mutex poisoned".to_string())
+            .map_err(|_| "CUDA stream slot mutex poisoned".to_string())?;
+        Ok(AcquiredSlot {
+            guard,
+            api: &self.api,
+        })
     }
 
     #[inline]
@@ -3156,6 +3201,17 @@ impl CudaResidEngine {
                     vp.vram_dry_slots.len() - 1
                 }
             };
+            const MAX_POOLED_VRAM_BYTES: usize = 6 * 1024 * 1024 * 1024;
+            unsafe {
+                vp.trim_to_budget(
+                    &self.api,
+                    &self.recycled_stft_slots,
+                    &self.recycled_dry_slots,
+                    MAX_POOLED_VRAM_BYTES,
+                    None,
+                    Some(idx),
+                );
+            }
             let dd = vp.vram_dry_slots[idx].0.ensure(&self.api, dry_bytes)?;
             let de = vp.vram_dry_slots[idx].1.ensure(&self.api, ep_bytes)?;
             (idx, dd, de)
@@ -3244,6 +3300,7 @@ impl CudaResidEngine {
             )?;
             self.sync_stream(stream, "sync(render_dry)")?;
         }
+        let env_peaks = slot.host_scratch.ep[..batch_size].to_vec();
 
         Ok(VramDryBuffer {
             slot_idx,
@@ -3253,7 +3310,7 @@ impl CudaResidEngine {
             n_dry_samples,
             sample_rate: sr,
             aa_decimation,
-            env_peaks: slot.host_scratch.ep[..batch_size].to_vec(),
+            env_peaks,
             recycled_slots: Some(Arc::clone(&self.recycled_dry_slots)),
         })
     }
@@ -4145,8 +4202,7 @@ impl CudaResidEngine {
         }
         let d_refs = refs_buf.ptr;
         let d_masks = masks_buf.ptr;
-        let slot_idx = rc.drum_ref_slots.len();
-        rc.drum_ref_slots.push(DrumRefSlotEntry {
+        let entry = DrumRefSlotEntry {
             hash: h,
             refs_buf,
             masks_buf,
@@ -4154,7 +4210,26 @@ impl CudaResidEngine {
             sr,
             n_samples: n_out_samples,
             flat_b: flat_b.clone(),
-        });
+        };
+        let slot_idx = if rc.drum_ref_slots.len() >= 64 {
+            let idx = rc.drum_ref_cursor % 64;
+            rc.drum_ref_cursor = (idx + 1) % 64;
+            let old = std::mem::replace(&mut rc.drum_ref_slots[idx], entry);
+            rc.retired_ref_bufs.push(old.refs_buf);
+            rc.retired_ref_bufs.push(old.masks_buf);
+            if rc.retired_ref_bufs.len() > 16 {
+                let excess = rc.retired_ref_bufs.len() - 16;
+                for mut b in rc.retired_ref_bufs.drain(..excess) {
+                    unsafe {
+                        b.free(&self.api);
+                    }
+                }
+            }
+            idx
+        } else {
+            rc.drum_ref_slots.push(entry);
+            rc.drum_ref_slots.len() - 1
+        };
 
         Ok(RefDrumHandle {
             slot_idx,
