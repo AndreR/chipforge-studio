@@ -236,7 +236,21 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     }
 
     public string[] ChipOptions { get; } = ["8580", "6581"];
-    public string[] MultispeedOptions { get; } = ["1×", "2×", "3×", "4×"];
+    public string[] MultispeedOptions { get; } = ["1×", "2×", "4×"];
+
+    private static int IndexToMultispeed(int idx) => idx switch
+    {
+        1 => 2,
+        2 => 4,
+        _ => 1,
+    };
+
+    private static int MultispeedToIndex(int ms) => ms switch
+    {
+        2 => 1,
+        4 => 2,
+        _ => 0,
+    };
     public string[] EffortOptions { get; } = ["Fast", "Normal", "Thorough", "Exhaustive"];
     public string[] WorkerChoices { get; } = ["1", "2", "3", "4", "Auto"];
     public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
@@ -333,7 +347,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _velHard;
     [ObservableProperty] private bool _includeLegato;
     [ObservableProperty] private int _effortIndex = 2; // Thorough
-    [ObservableProperty] private int _restarts = 12;
+    [ObservableProperty] private int _restarts = 4;
     [ObservableProperty] private string _targetLossText = "0";
     [ObservableProperty] private bool _crossSid = true;
     [ObservableProperty] private bool _sameChipMultiVoice;
@@ -394,7 +408,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
 
         int remaining = TotalCount > 0 ? Math.Max(1, TotalCount - CompletedCount) : 24;
-        int maxDyn = Math.Min(Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 8 : 16), remaining);
+        int maxDyn = Math.Min(Math.Clamp(Environment.ProcessorCount, 4, gpuCount > 0 ? 12 : 16), remaining);
         if (activeBusy >= Workers && avgCpu < 70f && (gpuCount == 0 || (avgGpu < 72f && s.GpuPercent < 85.0)) && Workers < maxDyn)
         {
             Workers++;
@@ -450,7 +464,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     var manifest = System.Text.Json.JsonSerializer.Deserialize<SidFontManifest>(s, SidFontJson.Options);
                     if (manifest is not null)
                     {
-                        MultispeedIndex = Math.Clamp(manifest.Multispeed - 1, 0, MultispeedOptions.Length - 1);
+                        MultispeedIndex = MultispeedToIndex(manifest.Multispeed);
                         ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                         IsTargetArchiveExisting = true;
                         RefreshTargetPackOptions();
@@ -1014,7 +1028,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Sf2Path = sf2,
             OutputPath = outPath,
             Chip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)],
-            Multispeed = Math.Clamp(MultispeedIndex + 1, 1, 4),
+            Multispeed = IndexToMultispeed(MultispeedIndex),
             Programs = progs,
             IncludeMelodic = IncludeMelodic,
             Drums = drums,
@@ -1219,7 +1233,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         string sf2 = (Sf2Path ?? "").Trim();
         string selectedChip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)];
-        int selectedMs = Math.Clamp(MultispeedIndex + 1, 1, 4);
+        int selectedMs = IndexToMultispeed(MultispeedIndex);
 
         IsRunning = true;
         ShowRunSummary = false;
@@ -1289,8 +1303,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (MultispeedIndex != result.SyncResult.Stats.TargetMultispeed - 1)
-                MultispeedIndex = Math.Clamp(result.SyncResult.Stats.TargetMultispeed - 1, 0, MultispeedOptions.Length - 1);
+            int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
+            if (MultispeedIndex != targetMsIdx)
+                MultispeedIndex = targetMsIdx;
 
             var s = result.SyncResult.Stats;
             ProgressPercent = 100;
@@ -1336,7 +1351,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
 
         string selectedChip = ChipOptions[Math.Clamp(ChipIndex, 0, ChipOptions.Length - 1)];
-        int selectedMs = Math.Clamp(MultispeedIndex + 1, 1, 4);
+        int selectedMs = IndexToMultispeed(MultispeedIndex);
 
         IsRunning = true;
         ShowRunSummary = false;
@@ -1404,8 +1419,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (MultispeedIndex != result.SyncResult.Stats.TargetMultispeed - 1)
-                MultispeedIndex = Math.Clamp(result.SyncResult.Stats.TargetMultispeed - 1, 0, MultispeedOptions.Length - 1);
+            int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
+            if (MultispeedIndex != targetMsIdx)
+                MultispeedIndex = targetMsIdx;
 
             var s = result.SyncResult.Stats;
             ProgressPercent = 100;

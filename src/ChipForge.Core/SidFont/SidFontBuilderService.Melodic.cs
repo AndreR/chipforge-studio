@@ -1,0 +1,1260 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using ChipForge.Core.Autotune;
+
+namespace ChipForge.Core.SidFont;
+
+public sealed partial class SidFontBuilderService
+{
+    private void ProcessMelodicItem(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int workerId,
+        bool forceNativeOverride = false,
+        bool mvOnlyOverride = false,
+        bool ignoreWarmSeedOverride = false)
+    {
+        NativeFilterSpec sectionFilter = ctx.SectionFilter;
+            bool forceNative = item.ForceNative || forceNativeOverride;
+            bool onlyMv = ctx.Options.OnlyMultiVoiceCandidates || mvOnlyOverride;
+            if (ctx.Ct.IsCancellationRequested) return;
+            try { _pauseGate.Wait(ctx.Ct); } catch (OperationCanceledException) { return; }
+            if (ctx.Ct.IsCancellationRequested) return;
+
+            if (ctx.Options.LimitMinutes > 0.0 && ctx.SwTotal.Elapsed.TotalMinutes >= ctx.Options.LimitMinutes)
+            {
+                Interlocked.Exchange(ref ctx.StoppedByTimeLimit, 1);
+                return;
+            }
+
+            string label = string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase)
+                ? $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]"
+                : $"GM{item.Program:D3}[{item.Reg}/{item.Dur}/{item.Vel}]";
+            byte midiVel = (byte)VelocityBandToMidi(item.Vel);
+            float velDyn = VelocityBandToDyn(item.Vel);
+            try
+            {
+                NativeDsp.chipforge_set_worker_slot(workerId);
+                OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
+                ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
+                int[] progsArr = [item.Program];
+
+
+                if (TryHandleSustainedAlias(ctx, item, workerId, label, midiVel, velDyn, progsArr, forceNative))
+                    return;
+
+
+                float totalSec = item.GateSec + 0.25f;
+                int centerIdx = item.Pitches.Length / 2;
+                int centerPitch = item.Pitches[centerIdx];
+                if (TryHandleVelocityInvariantAlias(ctx, item, workerId, label, midiVel, velDyn, progsArr, totalSec, centerPitch, forceNative, out float[]? precomputedCenterRef))
+                    return;
+
+
+                var samples = new NativeNoteSample[item.Pitches.Length];
+                var refs = new float[item.Pitches.Length][];
+                for (int k = 0; k < item.Pitches.Length; k++)
+                {
+                    samples[k] = new NativeNoteSample
+                    {
+                        MidiPitch = item.Pitches[k],
+                        GateSec = item.GateSec,
+                        VelocityDyn = velDyn,
+                    };
+                    refs[k] = (k == centerIdx && precomputedCenterRef is not null)
+                        ? precomputedCenterRef
+                        : RenderSf2Probe(ctx.Sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel);
+                }
+
+                SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
+                    ? SidFontVisuals.ComputeVisualRecord(refs[refs.Length / 2], (int)ctx.SampleRate)
+                    : null;
+
+
+                if (TryHandleCrossCellAnchorAlias(ctx, item, workerId, label, refs, samples, forceNative, onlyMv))
+                    return;
+
+
+                bool hasBest = false;
+                NativeSidGenome bestGenome = default;
+                float bestLoss = float.PositiveInfinity;
+
+                var searchOpts = ctx.Preset.Options;
+                searchOpts.MaxInnerThreads = ctx.MaxInnerThreads;
+                searchOpts.TargetLoss = ctx.TargetLoss;
+                if (ctx.Restarts > 1)
+                {
+                    searchOpts.Restarts = (byte)Math.Clamp(ctx.Restarts, 1, 24);
+                    searchOpts.ParallelRestarts = 1;
+                }
+                else
+                {
+                    searchOpts.Restarts = 1;
+                    searchOpts.ParallelRestarts = 0;
+                }
+                int effectiveRestarts = Math.Max(1, (int)searchOpts.Restarts);
+
+                // Targeted 2V/3V-only pass: skip cells already well-solved in 1V or already having 2V/3V
+                if (ctx.Options.OnlyMultiVoiceCandidates && item.ExistingCell is not null && item.ExistingCell.Tiers.Count > 0)
+                {
+                    float exBest = item.ExistingCell.Tiers.Min(t => t.Loss);
+                    bool hasMv = item.ExistingCell.Tiers.Any(t => t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v);
+                    if (exBest < 0.22f || hasMv)
+                    {
+                        Interlocked.Increment(ref ctx.Skipped);
+                        bool mvEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                        if (mvEntryDone)
+                        {
+                            string mvName = item.EntryName;
+                            float mvLoss = exBest;
+                            int mvCells = 0;
+                            lock (ctx.Sync)
+                            {
+                                if (ctx.EntryMap.TryGetValue(item.EntryId, out var exE))
+                                {
+                                    mvName = exE.Name;
+                                    mvCells = exE.Cells.Count;
+                                }
+                            }
+                            FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref mvName, ref mvLoss, ref mvCells, true);
+                            OnInstrumentCompleted?.Invoke(item.EntryId, mvName, mvLoss, mvCells, ctx.OutPath);
+                        }
+                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+                        ctx.Tracker.MarkSkipped(1);
+                        ctx.EmitProgress(ctx.Tracker.GetSnapshot());
+                        OnCellCompleted?.Invoke(
+                            item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                            SidFontClusterState.Skipped, exBest, "mv_not_needed", false, item.ExistingCell.TotalRestarts);
+                        return;
+                    }
+                }
+
+                (NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)? warmSeed = null;
+                if (!ignoreWarmSeedOverride)
+                {
+                    lock (ctx.Sync)
+                    {
+                        if (ctx.EntryMap.TryGetValue(item.EntryId, out var curEntry) && curEntry.Cells.Count > 0)
+                            warmSeed = SelectCrossCellSeedWithLoss(curEntry.Cells, item.Reg, item.Dur, item.Vel);
+                        else if (item.ExistingCell is not null)
+                            warmSeed = SelectCrossCellSeedWithLoss([item.ExistingCell], item.Reg, item.Dur, item.Vel);
+                    }
+                }
+
+                // SF2 neighbor similarity warm-start: reuse solved genome from a near-identical timbre
+                float[] specSig = ComputeFastSpectrumSig(refs[centerIdx]);
+                string sigBucket = $"{item.Reg}|{item.Dur}|{item.Vel}";
+                (NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)? neighborSeed = null;
+                if (!ignoreWarmSeedOverride && warmSeed is null && !onlyMv && ctx.NeighborCache.TryGetValue(sigBucket, out var nList))
+                {
+                    lock (nList)
+                    {
+                        float bestCos = 0.992f;
+                        foreach (var nb in nList)
+                        {
+                            float cos = CosineSim(specSig, nb.Sig);
+                            if (cos >= bestCos)
+                            {
+                                bestCos = cos;
+                                neighborSeed = (nb.Genome, nb.Filter, nb.Loss);
+                            }
+                        }
+                    }
+                }
+
+                static void AddUniqueSeed(List<NativeSidGenome> list, in NativeSidGenome g)
+                {
+                    if (list.Count >= 8)
+                        return;
+                    for (int si = 0; si < list.Count; si++)
+                    {
+                        var cur = list[si];
+                        if (GenomesEqual(in cur, in g))
+                            return;
+                    }
+                    list.Add(g);
+                }
+
+                bool wantCompact = ctx.Options.Compact && !ctx.Options.OnlyMultiVoiceCandidates;
+                NativeSidGenome? dryCompact2G = null;
+                float dryCompact2L = float.PositiveInfinity;
+                NativeSidGenome? dryCompact4G = null;
+                float dryCompact4L = float.PositiveInfinity;
+
+                SidFontTier? bestMvTier = !onlyMv && item.ExistingCell is not null
+                    ? item.ExistingCell.Tiers
+                        .Where(t => t.Voices >= 2 && t.Layers.Count >= 2)
+                        .OrderBy(t => t.Loss)
+                        .FirstOrDefault()
+                    : null;
+
+                // Fast path for targeted 2V/3V pass when 1V genome already exists
+                if (onlyMv && warmSeed is { } existingWarm && item.ExistingCell is not null)
+                {
+                    hasBest = true;
+                    bestGenome = existingWarm.Genome;
+                    bestLoss = item.ExistingCell.Tiers.Where(t => t.Voices == 1).Select(t => t.Loss).DefaultIfEmpty(float.PositiveInfinity).Min();
+                    effectiveRestarts = 1;
+                }
+                else if (neighborSeed is { } nbSeed)
+                {
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
+                    OnWorkerPassChanged?.Invoke(workerId, 1, 1, nbSeed.Loss);
+                    var nbOpts = searchOpts;
+                    nbOpts.Restarts = 1;
+                    nbOpts.ParallelRestarts = 0;
+                    uint nbIters = (uint)Math.Clamp(ctx.Iters / 4, 150, 600);
+                    var (nbG, _, nbLoss, nbC2G, nbC2L, nbC4G, nbC4L) = OptimizeInstrumentMultiSeedEx(
+                        refs, samples, [nbSeed.Genome], ctx.SectionFilter,
+                        nbIters, item.BaseSeed ^ 0x4E42_5345_4544UL, ctx.SampleRate, ctx.Is6581,
+                        in nbOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                    hasBest = true;
+                    bestGenome = nbG;
+                    bestLoss = nbLoss;
+                    dryCompact2G = nbC2G;
+                    dryCompact2L = nbC2L;
+                    dryCompact4G = nbC4G;
+                    dryCompact4L = nbC4L;
+                    effectiveRestarts = 1;
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
+                }
+                else
+                {
+                    var activeSeeds = item.SeedCandidates;
+                    if (activeSeeds.Count > 4)
+                    {
+                        activeSeeds = activeSeeds
+                            .Select(sc =>
+                            {
+                                var sg = sc.SeedGenome;
+                                float l = EvalGenomeLoss(
+                                    refs, samples, in sg, in sectionFilter,
+                                    ctx.SampleRate, ctx.Is6581, ctx.Multispeed, 1);
+                                return (Seed: sc, Loss: float.IsFinite(l) ? l : float.MaxValue);
+                            })
+                            .OrderBy(x => x.Loss)
+                            .Take(4)
+                            .Select(x => x.Seed)
+                            .ToList();
+                    }
+
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v);
+
+                    bool didDeltaPath = false;
+                    if (!forceNative && !ignoreWarmSeedOverride && !onlyMv && warmSeed is { } wsDelta && item.ExistingCell is null)
+                    {
+                        didDeltaPath = true;
+                        var deltaSeeds = new List<NativeSidGenome>(2);
+                        AddUniqueSeed(deltaSeeds, in wsDelta.Genome);
+                        if (activeSeeds.Count > 0)
+                            AddUniqueSeed(deltaSeeds, activeSeeds[0].SeedGenome);
+
+                        var deltaOpts = searchOpts;
+                        deltaOpts.Restarts = (byte)Math.Clamp(Math.Min((int)searchOpts.Restarts, 2), 1, 24);
+                        if (deltaOpts.Restarts <= 1)
+                            deltaOpts.ParallelRestarts = 0;
+                        uint deltaIters = (uint)Math.Clamp(ctx.Iters / 4, 180, 400);
+
+                        OnWorkerPassChanged?.Invoke(workerId, 1, 1, wsDelta.Loss);
+                        var (deltaG, _, deltaLoss, dC2G, dC2L, dC4G, dC4L) = OptimizeInstrumentMultiSeedEx(
+                            refs, samples, deltaSeeds, ctx.SectionFilter,
+                            deltaIters, item.BaseSeed ^ 0x4445_4C54_4131UL, ctx.SampleRate, ctx.Is6581,
+                            in deltaOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+
+                        hasBest = float.IsFinite(deltaLoss);
+                        bestGenome = deltaG;
+                        bestLoss = deltaLoss;
+                        dryCompact2G = dC2G;
+                        dryCompact2L = dC2L;
+                        dryCompact4G = dC4G;
+                        dryCompact4L = dC4L;
+                        effectiveRestarts = Math.Max(1, (int)deltaOpts.Restarts);
+                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, hasBest ? bestLoss : null);
+
+                        bool escalate = !float.IsFinite(deltaLoss) || (deltaLoss > wsDelta.Loss + 0.08f || deltaLoss > wsDelta.Loss * 1.35f);
+                        if (escalate && !(ctx.TargetLoss > 0f && hasBest && bestLoss <= ctx.TargetLoss))
+                        {
+                            var fullSeeds = new List<NativeSidGenome>(8);
+                            if (hasBest)
+                                AddUniqueSeed(fullSeeds, in deltaG);
+                            AddUniqueSeed(fullSeeds, in wsDelta.Genome);
+                            foreach (var sc in activeSeeds)
+                                AddUniqueSeed(fullSeeds, sc.SeedGenome);
+
+                            OnWorkerPassChanged?.Invoke(workerId, 1, 1, hasBest ? bestLoss : null);
+                            var (fullG, _, fullLoss, fC2G, fC2L, fC4G, fC4L) = OptimizeInstrumentMultiSeedEx(
+                                refs, samples, fullSeeds, ctx.SectionFilter,
+                                (uint)ctx.Iters, item.BaseSeed, ctx.SampleRate, ctx.Is6581,
+                                in searchOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                            effectiveRestarts = Math.Max(1, (int)searchOpts.Restarts);
+                            if (!hasBest || (float.IsFinite(fullLoss) && fullLoss < bestLoss))
+                            {
+                                hasBest = true;
+                                bestGenome = fullG;
+                                bestLoss = fullLoss;
+                                dryCompact2G = fC2G;
+                                dryCompact2L = fC2L;
+                                dryCompact4G = fC4G;
+                                dryCompact4L = fC4L;
+                                ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
+                            }
+                        }
+                    }
+
+                    if (!didDeltaPath)
+                    {
+                        var drySeeds = new List<NativeSidGenome>(8);
+                        if (warmSeed is { } wsDry && !ctx.Options.OnlyMultiVoiceCandidates)
+                            AddUniqueSeed(drySeeds, in wsDry.Genome);
+                        foreach (var sc in activeSeeds)
+                            AddUniqueSeed(drySeeds, sc.SeedGenome);
+                        if (bestMvTier is not null)
+                        {
+                            for (int li = 1; li < bestMvTier.Layers.Count; li++)
+                            {
+                                var secG = bestMvTier.Layers[li].ResolveGenome();
+                                AddUniqueSeed(drySeeds, in secG);
+                            }
+                        }
+                        if (drySeeds.Count == 0)
+                        {
+                            var fallbackG = new NativeSidGenome
+                            {
+                                Ad = 0x09,
+                                Sr = 0xA0,
+                                GateTimer = Gt2Constants.DefaultGateTimer,
+                                FirstWave = Gt2Constants.FirstWaveTestGate,
+                                WtLen = 1,
+                                WtLoop = -1,
+                                PtInit = 0x0800,
+                                RingModRatio = 1.498f,
+                                MaxGateSec = -1f,
+                                DurRows = -1,
+                            };
+                            unsafe { fallbackG.WtWave[0] = 0x41; fallbackG.WtNote[0] = 0x00; }
+                            drySeeds.Add(fallbackG);
+                        }
+
+                        OnWorkerPassChanged?.Invoke(workerId, 1, 1, null);
+                        var (multiG, _, multiLoss, mC2G, mC2L, mC4G, mC4L) = OptimizeInstrumentMultiSeedEx(
+                            refs, samples, drySeeds, ctx.SectionFilter,
+                            (uint)ctx.Iters, item.BaseSeed, ctx.SampleRate, ctx.Is6581,
+                            in searchOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                        hasBest = true;
+                        bestGenome = multiG;
+                        bestLoss = multiLoss;
+                        dryCompact2G = mC2G;
+                        dryCompact2L = mC2L;
+                        dryCompact4G = mC4G;
+                        dryCompact4L = mC4L;
+                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, bestLoss);
+                    }
+                }
+
+                SidFontTier? warmFilteredTier = null;
+                NativeSidGenome warmFilteredGenome = default;
+                NativeFilterSpec warmFilteredFilter = default;
+                NativeSidGenome? filtCompact2G = null;
+                float filtCompact2L = float.PositiveInfinity;
+                NativeSidGenome? filtCompact4G = null;
+                float filtCompact4L = float.PositiveInfinity;
+                bool hasFiltCompact = false;
+
+                if (!ctx.Options.OnlyMultiVoiceCandidates && neighborSeed is null && !(ctx.TargetLoss > 0f && hasBest && bestLoss <= ctx.TargetLoss))
+                {
+                    var filtCandidates = new List<(NativeSidGenome Genome, NativeFilterSpec Filter)>(4);
+                    if (warmSeed is { } wsFilt && wsFilt.Filter.FiltEnabled != 0)
+                        filtCandidates.Add((wsFilt.Genome, wsFilt.Filter));
+                    if (bestMvTier is not null)
+                    {
+                        for (int li = 1; li < bestMvTier.Layers.Count; li++)
+                        {
+                            var secLayer = bestMvTier.Layers[li];
+                            var secF = secLayer.ResolveFilter();
+                            if (secF.FiltEnabled != 0)
+                                filtCandidates.Add((secLayer.ResolveGenome(), secF));
+                        }
+                    }
+
+                    if (filtCandidates.Count > 0)
+                    {
+                        var chosenFilt = filtCandidates[0];
+                        if (filtCandidates.Count > 1)
+                        {
+                            float bestInitF = float.PositiveInfinity;
+                            foreach (var fc in filtCandidates)
+                            {
+                                var fg = fc.Genome;
+                                var ff = fc.Filter;
+                                float fl = EvalGenomeLoss(refs, samples, in fg, in ff, ctx.SampleRate, ctx.Is6581, ctx.Multispeed, 1);
+                                if (float.IsFinite(fl) && fl < bestInitF)
+                                {
+                                    bestInitF = fl;
+                                    chosenFilt = fc;
+                                }
+                            }
+                        }
+
+                        var wfOpts = searchOpts;
+                        wfOpts.Restarts = 1;
+                        wfOpts.ParallelRestarts = 0;
+                        uint wfIters = (uint)Math.Clamp(ctx.Iters / 4, 120, 400);
+                        var (warmFiltG, _, warmFiltLoss, wfC2G, wfC2L, wfC4G, wfC4L) = OptimizeInstrumentMultiSeedEx(
+                            refs, samples, [chosenFilt.Genome], chosenFilt.Filter,
+                            wfIters, item.BaseSeed ^ 0x46494C54_53454544UL, ctx.SampleRate, ctx.Is6581,
+                            in wfOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                        if (float.IsFinite(warmFiltLoss))
+                        {
+                            warmFilteredGenome = warmFiltG;
+                            warmFilteredFilter = chosenFilt.Filter;
+                            filtCompact2G = wfC2G;
+                            filtCompact2L = wfC2L;
+                            filtCompact4G = wfC4G;
+                            filtCompact4L = wfC4L;
+                            hasFiltCompact = wantCompact;
+                            var wfLayer = SidFontLayer.FromNative(in warmFiltG, in chosenFilt.Filter, ctx.ModelNorm);
+                            warmFilteredTier = new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.Filtered1v,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = true,
+                                Loss = warmFiltLoss,
+                                TableCost = wfLayer.ComputeTableCost(),
+                                Layers = [wfLayer],
+                            };
+                        }
+                    }
+                }
+
+                var candidates = new List<SidFontTier>(7);
+                var dryLayer = SidFontLayer.FromNative(in bestGenome, in sectionFilter, ctx.ModelNorm);
+                var dryCost = dryLayer.ComputeTableCost();
+                candidates.Add(new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = [ctx.ModelNorm],
+                    NeedsFilter = false,
+                    Loss = bestLoss,
+                    TableCost = dryCost,
+                    Layers = [dryLayer],
+                });
+                if (warmFilteredTier is not null)
+                    candidates.Add(warmFilteredTier);
+
+                if (wantCompact && (dryCost.WtRows > 2 || dryCost.WtRows > 4))
+                {
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Compact, bestLoss);
+                    if (dryCost.WtRows > 2 && dryCompact2G is { } c2G && float.IsFinite(dryCompact2L))
+                    {
+                        var minLayer = SidFontLayer.FromNative(in c2G, in sectionFilter, ctx.ModelNorm);
+                        var minCost = minLayer.ComputeTableCost();
+                        if (minCost.WtRows <= 2)
+                        {
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.Minimal,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = ctx.SectionFilter.FiltEnabled != 0,
+                                Loss = dryCompact2L,
+                                TableCost = minCost,
+                                Layers = [minLayer],
+                            });
+                        }
+                    }
+                    if (dryCost.WtRows > 4 && dryCompact4G is { } c4G && float.IsFinite(dryCompact4L))
+                    {
+                        var cmpLayer = SidFontLayer.FromNative(in c4G, in sectionFilter, ctx.ModelNorm);
+                        var cmpCost = cmpLayer.ComputeTableCost();
+                        if (cmpCost.WtRows <= 4)
+                        {
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.Compact,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = ctx.SectionFilter.FiltEnabled != 0,
+                                Loss = dryCompact4L,
+                                TableCost = cmpCost,
+                                Layers = [cmpLayer],
+                            });
+                        }
+                    }
+                }
+
+                NativeSidGenome winner1vG = bestGenome;
+                NativeFilterSpec winner1vF = ctx.SectionFilter;
+                float winner1vLoss = bestLoss;
+                float currentBest = bestLoss;
+
+                if (warmFilteredTier is not null && warmFilteredTier.Loss < winner1vLoss)
+                {
+                    winner1vG = warmFilteredGenome;
+                    winner1vF = warmFilteredFilter;
+                    winner1vLoss = warmFilteredTier.Loss;
+                    currentBest = Math.Min(currentBest, warmFilteredTier.Loss);
+                }
+
+                if (ctx.Options.Effort is not AutotuneEffort.Fast && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
+                {
+                    if (ctx.Options.SameChipMultiVoice)
+                    {
+                        OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
+                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, currentBest);
+                        var varRes = RefineInstrumentVariantsEx(
+                            refs, samples, bestGenome, ctx.SampleRate, ctx.Is6581, in searchOpts,
+                            multispeed: ctx.Multispeed, brightness: 0f);
+
+                        if (varRes.HasFiltered1v != 0)
+                        {
+                            if (varRes.Filtered1vLoss < winner1vLoss)
+                            {
+                                winner1vG = varRes.Filtered1vGenome;
+                                winner1vF = varRes.Filtered1vFilter;
+                                winner1vLoss = varRes.Filtered1vLoss;
+                                hasFiltCompact = false;
+                            }
+                            currentBest = Math.Min(currentBest, varRes.Filtered1vLoss);
+                            var fLayer = SidFontLayer.FromNative(in varRes.Filtered1vGenome, in varRes.Filtered1vFilter, ctx.ModelNorm);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.Filtered1v,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = varRes.Filtered1vFilter.FiltEnabled != 0,
+                                Loss = varRes.Filtered1vLoss,
+                                TableCost = fLayer.ComputeTableCost(),
+                                Layers = [fLayer],
+                            });
+                        }
+                        if (varRes.Has2v != 0 || varRes.Has3v != 0)
+                            ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.SameChipMultiVoice, currentBest);
+
+                        if (varRes.Has2v != 0)
+                        {
+                            currentBest = Math.Min(currentBest, varRes.V2Loss);
+                            var l2 = SidFontLayer.FromNative(in varRes.V2Genome, in varRes.V2Filter, ctx.ModelNorm);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.SameChip2v,
+                                Voices = 2,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = varRes.V2Filter.FiltEnabled != 0,
+                                Loss = varRes.V2Loss,
+                                TableCost = l2.ComputeTableCost(),
+                                Layers = [l2],
+                            });
+                        }
+                        if (varRes.Has3v != 0)
+                        {
+                            currentBest = Math.Min(currentBest, varRes.V3Loss);
+                            var l3 = SidFontLayer.FromNative(in varRes.V3Genome, in varRes.V3Filter, ctx.ModelNorm);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.SameChip3v,
+                                Voices = 3,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = varRes.V3Filter.FiltEnabled != 0,
+                                Loss = varRes.V3Loss,
+                                TableCost = l3.ComputeTableCost(),
+                                Layers = [l3],
+                            });
+                        }
+                    }
+                    else if ((warmFilteredTier is null || warmFilteredTier.Loss > bestLoss - 0.005f) && !ctx.Options.OnlyMultiVoiceCandidates)
+                    {
+                        // Fast 1V filtered pass (GPU analytic filter grid + top-2 polish) without 2V/3V same-chip search
+                        OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
+                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.FilterGrid, currentBest);
+                        var (filtG, filtSpec, filtLoss, hasFiltered) = RefineFiltered1vEx(
+                            refs, samples, bestGenome, ctx.SampleRate, ctx.Is6581, in searchOpts,
+                            multispeed: ctx.Multispeed, brightness: 0f);
+                        if (hasFiltered && float.IsFinite(filtLoss))
+                        {
+                            if (filtLoss < winner1vLoss)
+                            {
+                                winner1vG = filtG;
+                                winner1vF = filtSpec;
+                                winner1vLoss = filtLoss;
+                                hasFiltCompact = false;
+                            }
+                            currentBest = Math.Min(currentBest, filtLoss);
+                            var fLayer = SidFontLayer.FromNative(in filtG, in filtSpec, ctx.ModelNorm);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.Filtered1v,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = filtSpec.FiltEnabled != 0,
+                                Loss = filtLoss,
+                                TableCost = fLayer.ComputeTableCost(),
+                                Layers = [fLayer],
+                            });
+                        }
+                    }
+                }
+
+                if (wantCompact && winner1vF.FiltEnabled != 0)
+                {
+                    var filtCost = SidFontLayer.FromNative(in winner1vG, in winner1vF, ctx.ModelNorm).ComputeTableCost();
+                    if (hasFiltCompact)
+                    {
+                        if (filtCost.WtRows > 2 && filtCompact2G is { } fc2G && float.IsFinite(filtCompact2L))
+                        {
+                            var minFLayer = SidFontLayer.FromNative(in fc2G, in winner1vF, ctx.ModelNorm);
+                            var minFCost = minFLayer.ComputeTableCost();
+                            if (minFCost.WtRows <= 2)
+                            {
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.Minimal,
+                                    Voices = 1,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = true,
+                                    Loss = filtCompact2L,
+                                    TableCost = minFCost,
+                                    Layers = [minFLayer],
+                                });
+                            }
+                        }
+                        if (filtCost.WtRows > 4 && filtCompact4G is { } fc4G && float.IsFinite(filtCompact4L))
+                        {
+                            var cmpFLayer = SidFontLayer.FromNative(in fc4G, in winner1vF, ctx.ModelNorm);
+                            var cmpFCost = cmpFLayer.ComputeTableCost();
+                            if (cmpFCost.WtRows <= 4)
+                            {
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.Compact,
+                                    Voices = 1,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = true,
+                                    Loss = filtCompact4L,
+                                    TableCost = cmpFCost,
+                                    Layers = [cmpFLayer],
+                                });
+                            }
+                        }
+                    }
+                    else if (winner1vLoss < bestLoss - 0.005f)
+                    {
+                        if (filtCost.WtRows > 2)
+                        {
+                            var minFOpts = searchOpts;
+                            minFOpts.MaxWtRows = 2;
+                            minFOpts.Restarts = 1;
+                            minFOpts.ParallelRestarts = 0;
+                            minFOpts.Population = 8;
+                            minFOpts.SweepCountsInBudget = 0;
+                            var minFSeed = TruncateGenomeWt(winner1vG, 2);
+                            var (minFG, _, minFLoss) = OptimizeInstrumentEx(
+                                refs, samples, minFSeed, winner1vF,
+                                (uint)Math.Clamp(ctx.Iters / 12, 40, 120), item.BaseSeed + 41, ctx.SampleRate, ctx.Is6581,
+                                in minFOpts, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                            var minFLayer = SidFontLayer.FromNative(in minFG, in winner1vF, ctx.ModelNorm);
+                            var minFCost = minFLayer.ComputeTableCost();
+                            if (minFCost.WtRows <= 2)
+                            {
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.Minimal,
+                                    Voices = 1,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = true,
+                                    Loss = minFLoss,
+                                    TableCost = minFCost,
+                                    Layers = [minFLayer],
+                                });
+                            }
+                        }
+                        if (filtCost.WtRows > 4)
+                        {
+                            var cmpFOpts = searchOpts;
+                            cmpFOpts.MaxWtRows = 4;
+                            cmpFOpts.Restarts = 1;
+                            cmpFOpts.ParallelRestarts = 0;
+                            cmpFOpts.Population = 8;
+                            cmpFOpts.SweepCountsInBudget = 0;
+                            var cmpFSeed = TruncateGenomeWt(winner1vG, 4);
+                            var (cmpFG, _, cmpFLoss) = OptimizeInstrumentEx(
+                                refs, samples, cmpFSeed, winner1vF,
+                                (uint)Math.Clamp(ctx.Iters / 12, 40, 120), item.BaseSeed + 53, ctx.SampleRate, ctx.Is6581,
+                                in cmpFOpts, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                            var cmpFLayer = SidFontLayer.FromNative(in cmpFG, in winner1vF, ctx.ModelNorm);
+                            var cmpFCost = cmpFLayer.ComputeTableCost();
+                            if (cmpFCost.WtRows <= 4)
+                            {
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.Compact,
+                                    Voices = 1,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = true,
+                                    Loss = cmpFLoss,
+                                    TableCost = cmpFCost,
+                                    Layers = [cmpFLayer],
+                                });
+                            }
+                        }
+                    }
+                }
+
+                var nbBucket = ctx.NeighborCache.GetOrAdd(sigBucket, _ => []);
+                lock (nbBucket)
+                {
+                    if (nbBucket.Count < 64)
+                        nbBucket.Add((specSig, winner1vG, winner1vF, currentBest));
+                }
+
+                if (ctx.Options.CrossSid && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
+                {
+                    OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.CrossSid, currentBest);
+                    var crossRes = RefineCrossSidVariantsEx(
+                        refs, samples, winner1vG, winner1vF, ctx.SampleRate, ctx.Is6581, in searchOpts,
+                        multispeed: ctx.Multispeed, brightness: 0f);
+
+                    if (crossRes.HasCross2v != 0)
+                    {
+                        currentBest = Math.Min(currentBest, crossRes.Cross2vLoss);
+                        var cl0 = SidFontLayer.FromNative(in crossRes.Cross2vGenome0, in crossRes.Cross2vFilter0, ctx.ModelNorm, crossRes.Cross2vDetuneCents0, crossRes.Cross2vLayerVol0);
+                        var cl1 = SidFontLayer.FromNative(in crossRes.Cross2vGenome1, in crossRes.Cross2vFilter1, ctx.ModelNorm, crossRes.Cross2vDetuneCents1, crossRes.Cross2vLayerVol1);
+                        candidates.Add(new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.CrossSid2v,
+                            Voices = 2,
+                            Chips = [ctx.ModelNorm, ctx.ModelNorm],
+                            NeedsFilter = crossRes.Cross2vFilter0.FiltEnabled != 0 || crossRes.Cross2vFilter1.FiltEnabled != 0,
+                            Loss = crossRes.Cross2vLoss,
+                            TableCost = CombineTableCost(cl0.ComputeTableCost(), cl1.ComputeTableCost()),
+                            Layers = [cl0, cl1],
+                        });
+                    }
+                    if (crossRes.HasCross3v != 0)
+                    {
+                        currentBest = Math.Min(currentBest, crossRes.Cross3vLoss);
+                        var cl0 = SidFontLayer.FromNative(in crossRes.Cross3vGenome0, in crossRes.Cross3vFilter0, ctx.ModelNorm, crossRes.Cross3vDetuneCents0, crossRes.Cross3vLayerVol0);
+                        var cl1 = SidFontLayer.FromNative(in crossRes.Cross3vGenome1, in crossRes.Cross3vFilter1, ctx.ModelNorm, crossRes.Cross3vDetuneCents1, crossRes.Cross3vLayerVol1);
+                        var cl2 = SidFontLayer.FromNative(in crossRes.Cross3vGenome2, in crossRes.Cross3vFilter2, ctx.ModelNorm, crossRes.Cross3vDetuneCents2, crossRes.Cross3vLayerVol2);
+                        candidates.Add(new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.CrossSid3v,
+                            Voices = 3,
+                            Chips = [ctx.ModelNorm, ctx.ModelNorm, ctx.ModelNorm],
+                            NeedsFilter = crossRes.Cross3vFilter0.FiltEnabled != 0 || crossRes.Cross3vFilter1.FiltEnabled != 0 || crossRes.Cross3vFilter2.FiltEnabled != 0,
+                            Loss = crossRes.Cross3vLoss,
+                            TableCost = CombineTableCost(cl0.ComputeTableCost(), cl1.ComputeTableCost(), cl2.ComputeTableCost()),
+                            Layers = [cl0, cl1, cl2],
+                        });
+                    }
+
+                    // Real independent Single-SID SameChip2v / SameChip3v with per-Voice $D417 routing (#16)
+                    if (ctx.Options.SameChipMultiVoice && (crossRes.HasCross2v != 0 || crossRes.HasCross3v != 0))
+                    {
+                        NativeCrossSidVariantsResult scRes;
+                        unsafe
+                        {
+                            int nRef = refs.Length;
+                            var handles = new GCHandle[nRef];
+                            var ptrs = new float*[nRef];
+                            var lens = new nuint[nRef];
+                            try
+                            {
+                                for (int ri = 0; ri < nRef; ri++)
+                                {
+                                    handles[ri] = GCHandle.Alloc(refs[ri], GCHandleType.Pinned);
+                                    ptrs[ri] = (float*)handles[ri].AddrOfPinnedObject();
+                                    lens[ri] = (nuint)refs[ri].Length;
+                                }
+                                fixed (float** ppW = ptrs)
+                                fixed (nuint* pL = lens)
+                                fixed (NativeNoteSample* pS = samples)
+                                {
+                                    int rcSc = NativeDsp.chipforge_optimize_melodic_same_chip_ex(
+                                        in crossRes, winner1vLoss, ppW, pL, pS, (nuint)nRef,
+                                        ctx.SampleRate, ctx.Is6581 ? (byte)1 : (byte)0, ctx.Multispeed, 0f,
+                                        in searchOpts, out scRes);
+                                    if (rcSc != 0)
+                                        scRes = default;
+                                }
+                            }
+                            finally
+                            {
+                                for (int ri = 0; ri < nRef; ri++)
+                                    if (handles[ri].IsAllocated) handles[ri].Free();
+                            }
+                        }
+                        if (scRes.HasCross2v != 0 && float.IsFinite(scRes.Cross2vLoss))
+                        {
+                            currentBest = Math.Min(currentBest, scRes.Cross2vLoss);
+                            var sl0 = SidFontLayer.FromNative(in scRes.Cross2vGenome0, in scRes.Cross2vFilter0, ctx.ModelNorm, scRes.Cross2vDetuneCents0, scRes.Cross2vLayerVol0);
+                            var sl1 = SidFontLayer.FromNative(in scRes.Cross2vGenome1, in scRes.Cross2vFilter1, ctx.ModelNorm, scRes.Cross2vDetuneCents1, scRes.Cross2vLayerVol1);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.SameChip2v,
+                                Voices = 2,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = scRes.Cross2vFilter0.FiltEnabled != 0 || scRes.Cross2vFilter1.FiltEnabled != 0,
+                                Loss = scRes.Cross2vLoss,
+                                TableCost = CombineTableCost(sl0.ComputeTableCost(), sl1.ComputeTableCost()),
+                                Layers = [sl0, sl1],
+                            });
+                        }
+                        if (scRes.HasCross3v != 0 && float.IsFinite(scRes.Cross3vLoss))
+                        {
+                            currentBest = Math.Min(currentBest, scRes.Cross3vLoss);
+                            var sl0 = SidFontLayer.FromNative(in scRes.Cross3vGenome0, in scRes.Cross3vFilter0, ctx.ModelNorm, scRes.Cross3vDetuneCents0, scRes.Cross3vLayerVol0);
+                            var sl1 = SidFontLayer.FromNative(in scRes.Cross3vGenome1, in scRes.Cross3vFilter1, ctx.ModelNorm, scRes.Cross3vDetuneCents1, scRes.Cross3vLayerVol1);
+                            var sl2 = SidFontLayer.FromNative(in scRes.Cross3vGenome2, in scRes.Cross3vFilter2, ctx.ModelNorm, scRes.Cross3vDetuneCents2, scRes.Cross3vLayerVol2);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.SameChip3v,
+                                Voices = 3,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = scRes.Cross3vFilter0.FiltEnabled != 0 || scRes.Cross3vFilter1.FiltEnabled != 0 || scRes.Cross3vFilter2.FiltEnabled != 0,
+                                Loss = scRes.Cross3vLoss,
+                                TableCost = CombineTableCost(sl0.ComputeTableCost(), sl1.ComputeTableCost(), sl2.ComputeTableCost()),
+                                Layers = [sl0, sl1, sl2],
+                            });
+                        }
+                    }
+                }
+
+                var melodicGhostHint = ctx.Options.DetectMelodicGhostHits
+                    ? DetectSecondaryGhostAttack(refs[centerIdx], ctx.SampleRate)
+                    : null;
+                for (int ci = 0; ci < candidates.Count; ci++)
+                {
+                    var cand = candidates[ci];
+                    if (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                        or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                        or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                        && cand.Layers.Any(l => l.HasModBits()))
+                    {
+                        cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                    }
+                    if (cand.Origin is null)
+                    {
+                        cand = cand with
+                        {
+                            Origin = SidFontTierOrigins.Native,
+                            SourceMultispeed = ctx.Multispeed,
+                        };
+                    }
+                    if (melodicGhostHint is { } mgh && !cand.GhostDelayMs.HasValue)
+                    {
+                        cand = cand with
+                        {
+                            GhostDelayMs = mgh.DelayMs,
+                            GhostGain = mgh.Gain,
+                        };
+                    }
+                    candidates[ci] = cand;
+                }
+
+                if (ctx.Improve && item.ExistingCell is not null)
+                    candidates.AddRange(item.ExistingCell.Tiers);
+
+                float[] centerRef = refs[centerIdx];
+                bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
+                SidFontVisualRecord? centerRefVis = null;
+
+                List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
+                    .Select(t =>
+                    {
+                        if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+                            return t;
+                        float[] tWav = RenderTierMonoForLoudness(
+                            t, centerPitch, item.GateSec, velDyn,
+                            ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
+                        centerRefVis ??= SidFontVisuals.ComputeVisualRecord(centerRef, (int)ctx.SampleRate);
+                        var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)ctx.SampleRate);
+                        var metrics = SidFontVisuals.ComputeSpectrogramMetrics(centerRefVis, sidVis);
+                        return t with
+                        {
+                            LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(centerRef, tWav),
+                            SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                            SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                        };
+                    })
+                    .ToList();
+
+                SidFontTier bestTier = pruned.OrderBy(t => t.Loss).First();
+                float prunedBestLoss = bestTier.Loss;
+                string tierKinds = string.Join(",", pruned.Select(t => t.Kind));
+                int cumulativeRestarts = (item.ExistingCell?.TotalRestarts ?? 0) + effectiveRestarts;
+                float cellLoudnessDb = bestTier.LoudnessDb ?? 0f;
+
+                SidFontTier? legatoTier = null;
+                float legatoLoudnessDb = 0f;
+                bool legatoIdentical = false;
+                float? legatoIdenticalEvalLoss = null;
+                if (ctx.Options.Legato)
+                {
+                    NativeNoteSample centerSample = samples[centerIdx];
+                    int legatoRc;
+                    NativeSidGenome legatoGenome;
+                    unsafe
+                    {
+                        fixed (float* pCenter = centerRef)
+                        {
+                            legatoRc = NativeDsp.chipforge_refine_legato_retrigger(
+                                pCenter,
+                                (nuint)centerRef.Length,
+                                in centerSample,
+                                in winner1vG,
+                                in winner1vF,
+                                ctx.SampleRate,
+                                ctx.Is6581 ? (byte)1 : (byte)0,
+                                ctx.Multispeed,
+                                0f,
+                                out legatoGenome);
+                        }
+                    }
+
+                    if (legatoRc == 0)
+                    {
+                        if (!GenomesEqual(in winner1vG, in legatoGenome))
+                        {
+                            float legatoLoss = EvalGenomeLoss(
+                                refs, samples, in legatoGenome, in winner1vF,
+                                ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                            var legLayer = SidFontLayer.FromNative(in legatoGenome, in winner1vF, ctx.ModelNorm);
+                            bool legFiltered = winner1vF.FiltEnabled != 0;
+                            var rawLegTier = new SidFontTier
+                            {
+                                Kind = legFiltered ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                                Voices = 1,
+                                Chips = [ctx.ModelNorm],
+                                NeedsFilter = legFiltered,
+                                Loss = float.IsFinite(legatoLoss) ? legatoLoss : currentBest,
+                                TableCost = legLayer.ComputeTableCost(),
+                                Layers = [legLayer],
+                            };
+                            float[] legSidWav = RenderTierMonoForLoudness(
+                                rawLegTier, centerPitch, item.GateSec, velDyn,
+                                ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
+                            legatoLoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, legSidWav);
+                            legatoTier = rawLegTier with { LoudnessDb = legatoLoudnessDb };
+                        }
+                        else
+                        {
+                            legatoIdentical = true;
+                            float evalRetrig = EvalGenomeLoss(
+                                [centerRef], [centerSample], in winner1vG, in winner1vF,
+                                ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                            legatoIdenticalEvalLoss = float.IsFinite(evalRetrig) ? evalRetrig : currentBest;
+                        }
+                    }
+                }
+
+                bool wasImproved = false;
+                bool wasTierImproved = false;
+                string improveNote = "";
+                if (item.ExistingCell is null && item.ExistingAlias is { EvalLoss: { } oldAliasLoss })
+                {
+                    if (prunedBestLoss >= oldAliasLoss - 1e-4f)
+                    {
+                        int aliasRestarts = item.ExistingAlias.TotalRestarts + effectiveRestarts;
+                        bool entryDoneKeepAlias;
+                        lock (ctx.Sync)
+                        {
+                            if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE) && curE.Aliases is { } alMap)
+                            {
+                                alMap[item.CellKey] = item.ExistingAlias with { TotalRestarts = aliasRestarts };
+                            }
+                            entryDoneKeepAlias = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                            if (!entryDoneKeepAlias)
+                                ctx.CheckpointWriter.RequestSave();
+                        }
+                        string keepAliasName = item.EntryName;
+                        float keepAliasBest = oldAliasLoss;
+                        int keepAliasCount = 0;
+                        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref keepAliasName, ref keepAliasBest, ref keepAliasCount, entryDoneKeepAlias);
+                        var keepSnap = ctx.Tracker.MarkCompleted(workerId, label, oldAliasLoss);
+                        ctx.EmitProgress(keepSnap);
+                        OnLog?.Invoke(FormatCompletedLine(keepSnap, $"{label} ({item.EntryName}) [kept alias {oldAliasLoss:F4} vs {prunedBestLoss:F4}]", oldAliasLoss, "alias"));
+                        OnCellCompleted?.Invoke(
+                            item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                            SidFontClusterState.Aliased, oldAliasLoss, item.ExistingAlias.Reason, false, aliasRestarts);
+                        if (entryDoneKeepAlias)
+                            OnInstrumentCompleted?.Invoke(item.EntryId, keepAliasName, keepAliasBest, keepAliasCount, ctx.OutPath);
+                        return;
+                    }
+                    wasImproved = true;
+                    improveNote = $" [alias-broken {oldAliasLoss:F4}->{prunedBestLoss:F4}]";
+                }
+                else if (ctx.Improve && item.ExistingCell is not null)
+                {
+                    float oldBest = item.ExistingCell.Tiers.Min(t => t.Loss);
+                    wasImproved = prunedBestLoss < oldBest - 1e-4f;
+                    wasTierImproved = !wasImproved && AnyTierImproved(item.ExistingCell.Tiers, pruned);
+                    improveNote = wasImproved
+                        ? $" [improved {oldBest:F4}->{prunedBestLoss:F4}]"
+                        : (wasTierImproved ? $" [tier-improved, kept {oldBest:F4}]" : $" [kept {oldBest:F4}]");
+                }
+
+                float entryBestLossSnap;
+                int entryCellsCountSnap;
+                bool entryDone;
+
+                if (pruned.Any(t => t.CrossEvalMatrix is null) || (legatoTier is not null && legatoTier.CrossEvalMatrix is null))
+                {
+                    var ceTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
+                        item.Program,
+                        p => new Lazy<List<CrossEvalTarget>>(
+                            () => BuildCrossEvalTargets(p, ctx.Sf2Path, ctx.SampleRate, sharedProbeCache: null),
+                            LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                    if (ceTargets.Count > 0)
+                    {
+                        string srcRetrigKey = item.CellKey;
+                        var batchItems = new List<(SidFontTier Tier, string SrcKey)>(pruned.Count + 1);
+                        var dirtyTierIndices = new List<int>(pruned.Count);
+                        for (int ti = 0; ti < pruned.Count; ti++)
+                        {
+                            if (pruned[ti].CrossEvalMatrix is null && pruned[ti].Layers.Count > 0)
+                            {
+                                dirtyTierIndices.Add(ti);
+                                batchItems.Add((pruned[ti], srcRetrigKey));
+                            }
+                        }
+                        bool dirtyLegato = legatoTier is not null && legatoTier.CrossEvalMatrix is null && legatoTier.Layers.Count > 0;
+                        if (dirtyLegato)
+                        {
+                            string srcLegKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
+                            batchItems.Add((legatoTier!, srcLegKey));
+                        }
+
+                        if (batchItems.Count > 0)
+                        {
+                            var rows = ComputeTiersCrossEvalMatrixBatched(batchItems, ceTargets, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                            for (int bi = 0; bi < dirtyTierIndices.Count; bi++)
+                            {
+                                int ti = dirtyTierIndices[bi];
+                                if (rows[bi].Count > 0)
+                                    pruned[ti] = pruned[ti] with { CrossEvalMatrix = rows[bi] };
+                            }
+                            bestTier = pruned.OrderBy(t => t.Loss).First();
+                            if (dirtyLegato)
+                            {
+                                var legRow = rows[^1];
+                                if (legRow.Count > 0)
+                                    legatoTier = legatoTier! with { CrossEvalMatrix = legRow };
+                            }
+                        }
+                    }
+                }
+
+                lock (ctx.Sync)
+                {
+                    int? visualId = null;
+                    if (visualRec is not null)
+                    {
+                        if (item.ExistingCell?.VisualId is int exVis && exVis >= 0 && exVis < ctx.Visuals.Count)
+                        {
+                            visualId = exVis;
+                            ctx.Visuals[exVis] = visualRec;
+                        }
+                        else
+                        {
+                            visualId = ctx.Visuals.Count;
+                            ctx.Visuals.Add(visualRec);
+                        }
+                    }
+                    else if (item.ExistingCell?.VisualId is int keepVis)
+                    {
+                        visualId = keepVis;
+                    }
+
+                    var newCell = new SidFontCell
+                    {
+                        Register = item.Reg,
+                        Duration = item.Dur,
+                        VelocityBand = item.Vel,
+                        Articulation = "retrigger",
+                        LoudnessDb = cellLoudnessDb,
+                        VisualId = visualId,
+                        TotalRestarts = cumulativeRestarts,
+                        Effort = ctx.EffortLabel,
+                        Tiers = pruned,
+                    };
+
+                    SidFontCell? legatoCell = legatoTier is null
+                        ? null
+                        : new SidFontCell
+                        {
+                            Register = item.Reg,
+                            Duration = item.Dur,
+                            VelocityBand = item.Vel,
+                            Articulation = "legato",
+                            LoudnessDb = legatoLoudnessDb,
+                            VisualId = visualId,
+                            TotalRestarts = cumulativeRestarts,
+                            Effort = ctx.EffortLabel,
+                            Tiers = [legatoTier],
+                        };
+
+                    string retriggerKey = item.CellKey;
+                    string legatoKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
+                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+                    if (!ctx.EntryMap.TryGetValue(item.EntryId, out var entry))
+                    {
+                        var initialCells = new List<SidFontCell>(legatoCell is null ? 1 : 2) { newCell };
+                        if (legatoCell is not null)
+                            initialCells.Add(legatoCell);
+
+                        Dictionary<string, SidFontCellAlias>? initAliases = null;
+                        if (legatoIdentical)
+                        {
+                            initAliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                [legatoKey] = new SidFontCellAlias
+                                {
+                                    Target = retriggerKey,
+                                    Reason = "legato_identical",
+                                    EvalLoss = legatoIdenticalEvalLoss,
+                                    DeltaLoss = 0f,
+                                    TotalRestarts = 0,
+                                },
+                            };
+                        }
+
+                        Dictionary<string, Dictionary<string, float>>? initMatrix = null;
+                        if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                        {
+                            initMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                [retriggerKey] = bestCe,
+                            };
+                            if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                                initMatrix[legatoKey] = legCe;
+                        }
+
+                        entry = new SidFontEntry
+                        {
+                            Id = item.EntryId,
+                            Name = item.EntryName,
+                            Category = SidFontCategories.ForGmProgram(item.Program),
+                            GmProgram = item.Program,
+                            PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
+                            Cells = initialCells,
+                            Aliases = initAliases,
+                            CrossEvalMatrix = initMatrix,
+                            UpdatedUtc = entryUpdatedUtc,
+                        };
+                    }
+                    else
+                    {
+                        var updatedCells = entry.Cells
+                            .Where(c =>
+                                !(string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
+                                  && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
+                                  && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
+                                  && (string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
+                                      || ((legatoCell is not null || legatoIdentical) && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)))))
+                            .ToList();
+                        updatedCells.Add(newCell);
+                        if (legatoCell is not null)
+                            updatedCells.Add(legatoCell);
+
+                        var aliasMap = entry.Aliases is not null
+                            ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+
+                        aliasMap.Remove(retriggerKey);
+                        if (legatoCell is not null)
+                            aliasMap.Remove(legatoKey);
+                        else if (legatoIdentical)
+                        {
+                            int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
+                            aliasMap[legatoKey] = new SidFontCellAlias
+                            {
+                                Target = retriggerKey,
+                                Reason = "legato_identical",
+                                EvalLoss = legatoIdenticalEvalLoss,
+                                DeltaLoss = 0f,
+                                TotalRestarts = prevLegRestarts,
+                            };
+                        }
+
+                        Dictionary<string, Dictionary<string, float>>? updatedMatrix = entry.CrossEvalMatrix is not null
+                            ? new Dictionary<string, Dictionary<string, float>>(entry.CrossEvalMatrix, StringComparer.OrdinalIgnoreCase)
+                            : null;
+                        if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                        {
+                            updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                            updatedMatrix[retriggerKey] = bestCe;
+                        }
+                        if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                        {
+                            updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                            updatedMatrix[legatoKey] = legCe;
+                        }
+
+                        entry = entry with
+                        {
+                            Cells = updatedCells,
+                            Aliases = aliasMap.Count > 0 ? aliasMap : null,
+                            CrossEvalMatrix = updatedMatrix,
+                            UpdatedUtc = entryUpdatedUtc,
+                        };
+                    }
+
+                    ctx.EntryMap[item.EntryId] = entry;
+                    ctx.NewlyComputed++;
+                    entryCellsCountSnap = entry.Cells.Count;
+                    entryBestLossSnap = entry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(prunedBestLoss).Min();
+                    entryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                    if (!entryDone)
+                        ctx.CheckpointWriter.RequestSave();
+                }
+
+                string entryNameFinal = item.EntryName;
+                FinalizeAndSaveEntryIfDone(ctx, 
+                    item.EntryId,
+                    ref entryNameFinal,
+                    ref entryBestLossSnap,
+                    ref entryCellsCountSnap,
+                    entryDone);
+
+                var snap = ctx.Tracker.MarkCompleted(workerId, label, prunedBestLoss);
+                ctx.EmitProgress(snap);
+                string legatoTag = legatoTier is not null ? "+legato" : "";
+                OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName}){improveNote}{legatoTag}", prunedBestLoss, tierKinds));
+
+                SidFontClusterState doneState = wasImproved
+                    ? SidFontClusterState.Improved
+                    : (wasTierImproved ? SidFontClusterState.TierImproved : SidFontClusterState.Done);
+                OnCellCompleted?.Invoke(
+                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                    doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
+                if (entryDone)
+                    OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                OnLog?.Invoke($"[sidfont-build] Error on {label}: {ex.Message}");
+                OnCellCompleted?.Invoke(
+                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
+                    SidFontClusterState.Failed, null, ex.Message, false, item.ExistingCell?.TotalRestarts ?? 0);
+                throw;
+            }
+            finally
+            {
+                NativeDsp.chipforge_set_worker_slot(-1);
+            }
+    }
+}

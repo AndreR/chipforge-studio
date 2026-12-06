@@ -18,7 +18,7 @@ public static class SidFontBuildCommand
     {
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "resume", "cross-sid", "compact", "improve", "legato", "reevaluate"
+            "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate"
         });
 
         string? outPath = ap.GetString("out");
@@ -55,7 +55,9 @@ public static class SidFontBuildCommand
             : null;
 
         int workers = Math.Max(1, ap.GetInt("workers", 1));
-        int restarts = Math.Max(1, ap.GetInt("restarts", 1));
+        int restarts = ap.GetString("restarts") is not null
+            ? Math.Max(1, ap.GetInt("restarts", 4))
+            : SearchOptionsPresets.Get(effort).Options.Restarts;
         string intraMode = (ap.GetString("intra-threads", "auto")!).ToLowerInvariant();
         if (intraMode is not ("auto" or "0" or "1"))
             throw new ArgumentException($"Invalid --intra-threads '{intraMode}'. Expected auto|0|1.");
