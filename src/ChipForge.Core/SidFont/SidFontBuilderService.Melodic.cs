@@ -33,9 +33,14 @@ public sealed partial class SidFontBuilderService
                 return;
             }
 
+            string prefix = item.ComboLayers is { Count: >= 2 }
+                ? (item.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase)
+                    ? item.EntryId
+                    : $"CMB({SidFontEntry.BuildComboProgramKey(item.ComboLayers.Select(l => l.Program))})")
+                : $"GM{item.Program:D3}";
             string label = string.Equals(item.Vel, "mid", StringComparison.OrdinalIgnoreCase)
-                ? $"GM{item.Program:D3}[{item.Reg}/{item.Dur}]"
-                : $"GM{item.Program:D3}[{item.Reg}/{item.Dur}/{item.Vel}]";
+                ? $"{prefix}[{item.Reg}/{item.Dur}]"
+                : $"{prefix}[{item.Reg}/{item.Dur}/{item.Vel}]";
             byte midiVel = (byte)VelocityBandToMidi(item.Vel);
             float velDyn = VelocityBandToDyn(item.Vel);
             try
@@ -69,7 +74,7 @@ public sealed partial class SidFontBuilderService
                     };
                     refs[k] = (k == centerIdx && precomputedCenterRef is not null)
                         ? precomputedCenterRef
-                        : RenderSf2Probe(ctx.Sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel);
+                        : RenderMelodicItemProbe(ctx, item, progsArr, item.Pitches[k], item.GateSec, totalSec, midiVel);
                 }
 
                 SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
@@ -1008,10 +1013,13 @@ public sealed partial class SidFontBuilderService
 
                 if (pruned.Any(t => t.CrossEvalMatrix is null) || (legatoTier is not null && legatoTier.CrossEvalMatrix is null))
                 {
+                    string ceTargetKey = item.ComboLayers is { Count: >= 2 }
+                        ? BuildComboTargetCacheKey(item.ComboLayers)
+                        : $"gm:{item.Program}";
                     var ceTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
-                        item.Program,
-                        p => new Lazy<List<CrossEvalTarget>>(
-                            () => BuildCrossEvalTargets(p, ctx.Sf2Path, ctx.SampleRate, sharedProbeCache: null),
+                        ceTargetKey,
+                        _ => new Lazy<List<CrossEvalTarget>>(
+                            () => BuildCrossEvalTargets(item.Program, item.ComboLayers, ctx.Sf2Path, ctx.SampleRate, sharedProbeCache: null),
                             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                     if (ceTargets.Count > 0)
                     {
@@ -1139,18 +1147,7 @@ public sealed partial class SidFontBuilderService
                                 initMatrix[legatoKey] = legCe;
                         }
 
-                        entry = new SidFontEntry
-                        {
-                            Id = item.EntryId,
-                            Name = item.EntryName,
-                            Category = SidFontCategories.ForGmProgram(item.Program),
-                            GmProgram = item.Program,
-                            PreviewPattern = GmPrograms.BassRoleProgs.Contains(item.Program) ? "bass_octave" : "chord_arp",
-                            Cells = initialCells,
-                            Aliases = initAliases,
-                            CrossEvalMatrix = initMatrix,
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
+                        entry = CreateNewMelodicEntry(item, initialCells, initAliases, initMatrix, entryUpdatedUtc);
                     }
                     else
                     {
@@ -1205,6 +1202,15 @@ public sealed partial class SidFontBuilderService
                             Cells = updatedCells,
                             Aliases = aliasMap.Count > 0 ? aliasMap : null,
                             CrossEvalMatrix = updatedMatrix,
+                            ComboLayers = item.ComboLayers is { Count: >= 2 }
+                                ? item.ComboLayers.Select(l => new SidFontComboLayer
+                                {
+                                    Bank = l.Bank,
+                                    Program = l.Program,
+                                    Gain = l.Gain,
+                                    Transpose = l.Transpose,
+                                }).ToList()
+                                : entry.ComboLayers,
                             UpdatedUtc = entryUpdatedUtc,
                         };
                     }

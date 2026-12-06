@@ -420,6 +420,77 @@ public static class SidFontRenderer
         return result;
     }
 
+    /// <summary>
+    /// Renders a multi-layer SF2 combo reference note via <see cref="NativeDsp.chipforge_render_sf2_combo_probe"/>.
+    /// Falls back to a deterministic synthetic probe in native code if <paramref name="sf2Path"/> is empty or missing.
+    /// </summary>
+    public static unsafe float[] RenderSf2ComboReferenceMono(
+        string sf2Path,
+        IReadOnlyList<SidFontComboLayer> layers,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte velocity)
+    {
+        if (!NativeDsp.IsAvailable())
+            return [];
+
+        uint sr = Math.Max(8000u, sampleRate);
+        int layerCount = layers?.Count ?? 0;
+        var nativeLayers = new NativeSf2MixLayer[layerCount];
+        for (int i = 0; i < layerCount; i++)
+        {
+            var l = layers![i];
+            nativeLayers[i] = new NativeSf2MixLayer
+            {
+                Bank = l.Bank,
+                Prog = l.Program,
+                Gain = l.Gain,
+                Transpose = l.Transpose,
+            };
+        }
+
+        byte vel = Math.Clamp(velocity, (byte)1, (byte)127);
+
+        fixed (NativeSf2MixLayer* pLayers = nativeLayers)
+        {
+            nuint needed = NativeDsp.chipforge_render_sf2_combo_probe(
+                sf2Path,
+                layerCount > 0 ? pLayers : null,
+                (nuint)layerCount,
+                midiPitch,
+                gateSec,
+                totalSec,
+                sr,
+                vel,
+                null,
+                0);
+            if (needed == 0)
+                return [];
+
+            var outBuf = new float[(int)needed];
+            nuint written;
+            fixed (float* pOut = outBuf)
+            {
+                written = NativeDsp.chipforge_render_sf2_combo_probe(
+                    sf2Path,
+                    layerCount > 0 ? pLayers : null,
+                    (nuint)layerCount,
+                    midiPitch,
+                    gateSec,
+                    totalSec,
+                    sr,
+                    vel,
+                    pOut,
+                    (nuint)outBuf.Length);
+            }
+
+            int len = Math.Min(outBuf.Length, (int)written);
+            return len <= 0 ? [] : (len == outBuf.Length ? outBuf : outBuf[..len]);
+        }
+    }
+
     /// <summary>Converts mono float PCM into interleaved stereo (L=R).</summary>
     public static float[] MonoToStereo(float[] mono)
     {

@@ -10,6 +10,13 @@ using ChipForge.Core.Autotune;
 
 namespace ChipForge.Core.SidFont;
 
+public sealed class SidFontComboSpec
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<SidFontComboLayer> Layers { get; set; } = new();
+}
+
 public sealed record SidFontBuildOptions
 {
     public string Sf2Path { get; init; } = "";
@@ -20,6 +27,7 @@ public sealed record SidFontBuildOptions
     /// <summary>When <c>null</c>, expands to <c>0..127</c> if <see cref="IncludeMelodic"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Programs { get; init; }
     public bool IncludeMelodic { get; init; } = true;
+    public IReadOnlyList<SidFontComboSpec>? Combos { get; init; }
 
     /// <summary>When <c>null</c>, expands to <c>35..81</c> if <see cref="IncludeDrums"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Drums { get; init; }
@@ -551,6 +559,180 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
 
+        if (options.Combos is { Count: > 0 } combos)
+        {
+            var seenComboIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var combo in combos)
+            {
+                if (combo.Layers is not { Count: >= 2 })
+                    continue;
+
+                string entryId = string.IsNullOrWhiteSpace(combo.Id)
+                    ? $"combo:gm_{SidFontEntry.BuildComboProgramKey(combo.Layers.Select(l => l.Program))}"
+                    : combo.Id;
+                if (!seenComboIds.Add(entryId))
+                    continue;
+                string entryName = string.IsNullOrWhiteSpace(combo.Name) ? entryId : combo.Name;
+                string category = SidFontCategories.Combo;
+                int primaryProg = Math.Clamp(combo.Layers[0].Program, 0, 127);
+                var comboProgSet = combo.Layers.Select(l => Math.Clamp(l.Program, 0, 127)).ToHashSet();
+                entryMap.TryGetValue(entryId, out var existingEntry);
+
+                var seedCandidates = new List<SeedCandidate>(2);
+                if (effectiveSeedMode is "mapped" or "both")
+                {
+                    int mappedId = Math.Clamp(SidTables.MapProgsAndRoleToInst(comboProgSet, 0), 1, GmPrograms.BaseInstCount);
+                    var mappedIns = build.Instruments[mappedId - 1];
+                    var (mappedGenome, _, _, _) = GenomeTables.ReadGenomeDetailed(mappedIns, build.Tables, multispeed);
+                    seedCandidates.Add(new SeedCandidate("mapped", mappedId, mappedGenome));
+                }
+                if (effectiveSeedMode is "best" or "both" && bestStaticMap is not null && bestStaticMap.TryGetValue(primaryProg, out var bestHit))
+                {
+                    var bestIns = build.Instruments[bestHit.InstId - 1];
+                    var (bestGenome, _, _, _) = GenomeTables.ReadGenomeDetailed(bestIns, build.Tables, multispeed);
+                    seedCandidates.Add(new SeedCandidate("best", bestHit.InstId, bestGenome));
+                }
+                if (seedCandidates.Count == 0)
+                {
+                    int fallbackId = Math.Clamp(SidTables.MapProgsAndRoleToInst(comboProgSet, 0), 1, GmPrograms.BaseInstCount);
+                    var (fbGenome, _, _, _) = GenomeTables.ReadGenomeDetailed(build.Instruments[fallbackId - 1], build.Tables, multispeed);
+                    seedCandidates.Add(new SeedCandidate("mapped", fallbackId, fbGenome));
+                }
+
+                float? entryMedian = existingEntry is not null
+                    ? SidFontDeviationHelper.ComputeEntryMedianLoss(existingEntry)
+                    : null;
+                float deviationMin = Math.Max(0f, options.DeviationMin);
+
+                foreach (string reg in regs)
+                {
+                    var (regOrder, pitches) = RegisterSpecs[reg];
+                    foreach (string dur in durs)
+                    {
+                        foreach (string vel in vels)
+                        {
+                            string cellKey = SidFontCellKey.Format(reg, dur, vel, "retrigger");
+                            int slotIdx = planSlots.Count;
+
+                            if (existingEntry is { UserLocked: true })
+                            {
+                                SidFontCell? lockedCell = existingEntry.Cells.FirstOrDefault(c =>
+                                    string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                                    && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                                    && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase));
+                                float? lockedLoss = lockedCell is { Tiers.Count: > 0 } ? lockedCell.Tiers.Min(t => t.Loss) : null;
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Done, lockedLoss, null, lockedCell?.TotalRestarts ?? 0));
+                                skipped++;
+                                continue;
+                            }
+
+                            SidFontCell? existingCell = existingEntry?.Cells.FirstOrDefault(c =>
+                                string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
+                                && c.Tiers.Count > 0);
+
+                            SidFontCellAlias? existingAlias = null;
+                            existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
+
+                            float cellDeviation = existingEntry is not null
+                                ? SidFontDeviationHelper.ComputeCellDeviation(
+                                    existingEntry, existingCell, existingAlias, options.DeviationMetric, entryMedian, cellKey)
+                                : 0f;
+                            bool deviationFiltered = deviationMin > 0f;
+                            bool forceNative = false;
+
+                            if (existingCell is not null)
+                            {
+                                float oldBest = existingCell.Tiers.Min(t => t.Loss);
+                                bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
+                                bool skipCell = options.AutoTrainer
+                                    ? (deviationFiltered && cellDeviation <= deviationMin)
+                                    : (!improve
+                                        ? resume
+                                        : ((!hasInheritedTier && oldBest <= improveAbove)
+                                            || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
+                                            || (deviationFiltered && cellDeviation <= deviationMin)));
+
+                                if (skipCell)
+                                {
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Done, oldBest, null, existingCell.TotalRestarts));
+                                    skipped++;
+                                    continue;
+                                }
+
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Queued, oldBest, null, existingCell.TotalRestarts));
+                            }
+                            else if ((improve || resume || options.AutoTrainer) && existingAlias is not null)
+                            {
+                                bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
+                                bool shouldRetryAlias = deviationFiltered
+                                    ? (cellDeviation > deviationMin)
+                                    : (options.AutoTrainer
+                                        ? !percussive
+                                        : (improve
+                                            && !percussive
+                                            && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
+                                            && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts)));
+
+                                if (!shouldRetryAlias)
+                                {
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Aliased, existingAlias.EvalLoss, existingAlias.Reason, existingAlias.TotalRestarts));
+                                    skipped++;
+                                    continue;
+                                }
+
+                                forceNative = deviationFiltered || options.AutoTrainer;
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Queued, existingAlias.EvalLoss, existingAlias.Reason, existingAlias.TotalRestarts));
+                            }
+                            else
+                            {
+                                if (deviationFiltered && cellDeviation <= deviationMin)
+                                {
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Skipped, null, null, 0));
+                                    skipped++;
+                                    continue;
+                                }
+                                forceNative = deviationFiltered || options.AutoTrainer;
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Queued, null, null, 0));
+                            }
+
+                            var (durOrder, gateSec) = SidFontDurationSpecs.Specs[dur];
+                            int prevRestarts = existingCell?.TotalRestarts ?? 0;
+                            int velOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
+                            uint comboHash = 0;
+                            foreach (var l in combo.Layers)
+                                comboHash = unchecked(comboHash * 31u + (uint)(l.Bank * 256 + l.Program + (l.Transpose + 64) * 65536));
+                            ulong rawSeed = (ulong)(21364 + primaryProg * 100 + regOrder * 10 + durOrder * 3 + velOrder) ^ ((ulong)comboHash << 16);
+                            ulong baseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(rawSeed, prevRestarts);
+
+                            melodicWork.Add(new MelodicWorkItem(
+                                slotIdx, primaryProg, entryId, entryName, reg, dur, vel, cellKey,
+                                pitches, gateSec, baseSeed, seedCandidates, existingCell,
+                                ForceNative: forceNative, DeviationDelta: cellDeviation, ExistingAlias: existingAlias,
+                                ComboLayers: combo.Layers));
+                            pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
+                        }
+                    }
+                }
+            }
+        }
+
         foreach (int note in drumNotes)
         {
             string entryId = $"perc:{note:D2}";
@@ -713,7 +895,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             Sync = sync,
             PendingPerEntry = pendingPerEntry,
             NeighborCache = neighborCache,
-            CrossEvalTargetsCache = new ConcurrentDictionary<int, Lazy<List<CrossEvalTarget>>>(),
+            CrossEvalTargetsCache = new ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>>(StringComparer.Ordinal),
             Tracker = tracker,
             CheckpointWriter = checkpointWriter,
             EmitProgress = EmitProgress,
@@ -840,7 +1022,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         public required object Sync { get; init; }
         public required ConcurrentDictionary<string, int> PendingPerEntry { get; init; }
         public required ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>> NeighborCache { get; init; }
-        public required ConcurrentDictionary<int, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
+        public required ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
         public required SidFontProgressTracker Tracker { get; init; }
         public required AsyncCheckpointWriter CheckpointWriter { get; init; }
         public required Action<SidFontProgressSnapshot> EmitProgress { get; init; }
@@ -1195,7 +1377,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         SidFontCell? ExistingCell = null,
         bool ForceNative = false,
         float DeviationDelta = 0f,
-        SidFontCellAlias? ExistingAlias = null);
+        SidFontCellAlias? ExistingAlias = null,
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
 
     private sealed record DrumWorkItem(
         int SlotIndex,
