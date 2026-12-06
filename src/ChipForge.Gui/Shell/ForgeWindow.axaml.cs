@@ -177,4 +177,6 @@ public partial class ForgeWindow : Window
         if (!string.IsNullOrWhiteSpace(path))
             await _vm.BackportFromHigherAsync(path);
     }
+
+    private void OnClearPendingComboClick(object? sender, RoutedEventArgs e) => _vm?.ClearPendingCombo();
 }

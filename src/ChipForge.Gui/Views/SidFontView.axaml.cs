@@ -292,4 +292,35 @@ public partial class SidFontView : UserControl
     private void OnAuditionSpeedCompareClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSpeedCompare();
 
     private void OnOptimizeInForgeClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestOptimizeInForge();
+
+    private void OnToggleComboComposerClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.ToggleComboComposer();
+
+    private void OnCloseComboComposerClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null) _vm.SidFont.IsComboComposerOpen = false;
+    }
+
+    private void OnAddComboLayerClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AddComboLayer();
+
+    private void OnRemoveComboLayerClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: ComboLayerVm layer })
+            _vm.SidFont.RemoveComboLayer(layer);
+    }
+
+    private async void OnAuditionComboMixClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null)
+            return;
+        try
+        {
+            await _vm.SidFont.AuditionComboSf2Mix();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+    }
+
+    private void OnForgeComboClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestForgeCombo();
 }

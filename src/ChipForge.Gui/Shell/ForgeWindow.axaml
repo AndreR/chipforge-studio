@@ -46,6 +46,21 @@
                        Text="{Binding LastLogLine}" TextTrimming="CharacterEllipsis" MaxWidth="360" HorizontalAlignment="Right" />
           </DockPanel>
           <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="5" />
+          <Border IsVisible="{Binding HasPendingCombo}"
+                  Background="{DynamicResource AccentSoftBrush}"
+                  BorderBrush="{DynamicResource AccentBrush}"
+                  BorderThickness="1" CornerRadius="4" Padding="6,2">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Classes="icon small" Width="18" Height="18"
+                      Click="OnClearPendingComboClick" ToolTip.Tip="{l:T ForgeClearPendingComboTip}"
+                      IsEnabled="{Binding CanStart}">
+                <TextBlock Text="×" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" />
+              </Button>
+              <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentBrush}"
+                         Text="{Binding PendingComboBannerText}" VerticalAlignment="Center" />
+            </DockPanel>
+          </Border>
         </StackPanel>
 
         <TextBlock Grid.Column="2" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
@@ -253,6 +268,9 @@
             </Grid>
 
             <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
+            <CheckBox Classes="switch" Content="Neural Seeds (.cfnn)" IsChecked="{Binding UseNeuralSeeds}" IsEnabled="{Binding CanStart}"
+                      ToolTip.Tip="Nutzt das trainierte neuronale Netz (seed_predictor.cfnn) als zusätzlichen Seed-Generator im 1V-Autotune."
+                      Margin="0,1,0,0" />
           </StackPanel>
         </ScrollViewer>
       </Border>

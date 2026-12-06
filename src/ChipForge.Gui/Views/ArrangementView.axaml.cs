@@ -42,6 +42,13 @@ public partial class ArrangementView : UserControl
         }
     }
 
+    private void OnCreateComboFromStropheClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (Vm is not null && sender is Button { Tag: StropheVm st })
+            Vm.Arrangement.RequestComboForStrophe(st);
+    }
+
     private async void OnLoopStropheClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;

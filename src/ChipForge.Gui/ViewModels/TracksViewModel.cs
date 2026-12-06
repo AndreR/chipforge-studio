@@ -92,6 +92,11 @@ public sealed partial class TrackVm : ObservableObject
     }
 
     [ObservableProperty] private bool _isAuditioning;
+    [ObservableProperty] private bool _isSelectedForCombo;
+
+    public bool CanSelectForCombo => !IsPercussion && Override.Role != TrackRoleOverride.Percussion;
+
+    partial void OnIsSelectedForComboChanged(bool value) => _owner.OnComboSelectionChanged();
 
     internal void RefreshState()
     {
@@ -101,6 +106,7 @@ public sealed partial class TrackVm : ObservableObject
         OnPropertyChanged(nameof(IsDetectedLead));
         OnPropertyChanged(nameof(HasManualSidFont));
         OnPropertyChanged(nameof(SidFontProposalText));
+        OnPropertyChanged(nameof(CanSelectForCombo));
     }
 }
 
@@ -125,7 +131,11 @@ public sealed partial class TracksViewModel : ObservableObject
             if (e.PropertyName == nameof(PreviewController.PlayingTrackIndex))
                 foreach (var t in Tracks) t.IsAuditioning = _preview.PlayingTrackIndex == t.TrackIndex;
         };
-        Loc.Instance.PropertyChanged += (_, _) => RoleNames = BuildRoleNames();
+        Loc.Instance.PropertyChanged += (_, _) =>
+        {
+            RoleNames = BuildRoleNames();
+            OnPropertyChanged(nameof(ComboFromSelectionButtonText));
+        };
         RoleNames = BuildRoleNames();
         Rebuild();
     }
@@ -149,6 +159,51 @@ public sealed partial class TracksViewModel : ObservableObject
     public int? DetectedLeadTrackIndex { get; private set; }
     public int? DetectedBassTrackIndex { get; private set; }
     public string Summary => Tracks.Count == 0 ? "" : $"{Tracks.Count} · {Tracks.Sum(t => t.Summary.NoteCount)} {Loc.Instance["NotesUnit"]}";
+
+    public int UniqueInstrumentCount => Tracks
+        .Where(t => !t.IsMuted && !t.IsPercussion && t.Override.Role != TrackRoleOverride.Percussion)
+        .Select(t => t.Override.ProgramOverride ?? t.Summary.DefaultProgram)
+        .Distinct()
+        .Count();
+
+    public string UniqueInstrumentsText => $"{UniqueInstrumentCount} / 36 Inst.";
+    public bool IsHighInstrumentPressure => UniqueInstrumentCount > 24;
+    public bool IsCriticalInstrumentPressure => UniqueInstrumentCount > 36;
+
+    private List<int> GetSelectedDistinctComboPrograms() => Tracks
+        .Where(t => t.IsSelectedForCombo && t.CanSelectForCombo)
+        .Select(t => Math.Clamp(t.Override.ProgramOverride ?? t.Summary.DefaultProgram, 0, 127))
+        .Distinct()
+        .ToList();
+
+    public int SelectedComboTrackCount => Tracks.Count(t => t.IsSelectedForCombo && t.CanSelectForCombo);
+    public bool CanCreateComboFromSelection => GetSelectedDistinctComboPrograms().Count >= 2;
+    public string ComboFromSelectionButtonText => Loc.Format("TracksComboFromSelectionBtn", SelectedComboTrackCount);
+
+    public event Action<IReadOnlyList<int>, string>? OpenComboComposerRequested;
+
+    public void RequestComboFromSelection()
+    {
+        var progs = GetSelectedDistinctComboPrograms();
+        if (progs.Count < 2) return;
+        string suggestedName = string.Join(" + ", progs.Select(Catalog.GmShortName));
+        OpenComboComposerRequested?.Invoke(progs, suggestedName);
+    }
+
+    internal void OnComboSelectionChanged()
+    {
+        OnPropertyChanged(nameof(SelectedComboTrackCount));
+        OnPropertyChanged(nameof(CanCreateComboFromSelection));
+        OnPropertyChanged(nameof(ComboFromSelectionButtonText));
+    }
+
+    private void NotifyInstrumentPressureChanged()
+    {
+        OnPropertyChanged(nameof(UniqueInstrumentCount));
+        OnPropertyChanged(nameof(UniqueInstrumentsText));
+        OnPropertyChanged(nameof(IsHighInstrumentPressure));
+        OnPropertyChanged(nameof(IsCriticalInstrumentPressure));
+    }
 
     private void RecomputeDetectedRoles()
     {
@@ -264,12 +319,16 @@ public sealed partial class TracksViewModel : ObservableObject
         foreach (var t in Tracks) t.RefreshState();
         OnPropertyChanged(nameof(HasTracks));
         OnPropertyChanged(nameof(Summary));
+        NotifyInstrumentPressureChanged();
+        OnComboSelectionChanged();
     }
 
     internal void OnTrackEdited()
     {
         RecomputeDetectedRoles();
         foreach (var t in Tracks) t.RefreshState();
+        NotifyInstrumentPressureChanged();
+        OnComboSelectionChanged();
         _editing = true;
         try { _session.NotifyTracksChanged(); }
         finally { _editing = false; }

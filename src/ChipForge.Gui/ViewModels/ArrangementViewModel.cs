@@ -614,6 +614,56 @@ public sealed partial class ArrangementViewModel : ObservableObject
     /// <summary>Raised when the user wants to edit a SID instrument (switch to Synth workspace).</summary>
     public event Action<int?>? EditInstrumentRequested;
 
+    /// <summary>Raised when the user wants to compose a combo instrument from a strophe's melodic programs.</summary>
+    public event Action<IReadOnlyList<int>, string>? OpenComboComposerRequested;
+
+    public void RequestComboForStrophe(StropheVm strophe)
+    {
+        var programs = new List<int>();
+        if (!strophe.Entry.LeadMuted)
+        {
+            var activeTracks = _session.TrackSummaries
+                .Select((s, i) => (Summary: s, Override: i < _session.TrackOverrides.Count ? _session.TrackOverrides[i] : null))
+                .Where(x => (x.Override is null || x.Override.Enabled) && !x.Summary.IsPercussion && x.Override?.Role != TrackRoleOverride.Percussion)
+                .ToList();
+            if (activeTracks.Count > 0)
+            {
+                int maxLen = activeTracks.Max(x => x.Summary.NoteCount);
+                var lead = activeTracks.MaxBy(x =>
+                    (x.Override?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
+                    + x.Summary.AvgPitch
+                    + (x.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
+                programs.Add(Math.Clamp(lead.Override?.ProgramOverride ?? lead.Summary.DefaultProgram, 0, 127));
+            }
+        }
+
+        foreach (var slot in strophe.Entry.AccompanimentSlots)
+        {
+            if (slot.Muted) continue;
+            if (slot.SourceTrackIndex is { } trkIdx)
+            {
+                int pos = _session.TrackSummaries.FindIndex(t => t.TrackIndex == trkIdx);
+                var sum = pos >= 0 ? _session.TrackSummaries[pos] : null;
+                if (sum is { IsPercussion: true }) continue;
+                var ov = pos >= 0 && pos < _session.TrackOverrides.Count ? _session.TrackOverrides[pos] : null;
+                if (ov?.Role == TrackRoleOverride.Percussion) continue;
+                int prog = slot.ProgramOverride ?? ov?.ProgramOverride ?? sum?.DefaultProgram ?? 73;
+                programs.Add(Math.Clamp(prog, 0, 127));
+            }
+            else if (slot.ProgramOverride is { } slotProg)
+            {
+                programs.Add(Math.Clamp(slotProg, 0, 127));
+            }
+        }
+
+        var distinct = programs.Distinct().ToList();
+        if (distinct.Count == 0)
+            distinct.AddRange([0, 48]);
+
+        string suggestedName = $"{strophe.Title}: {string.Join(" + ", distinct.Select(Catalog.GmShortName))}";
+        OpenComboComposerRequested?.Invoke(distinct, suggestedName);
+    }
+
     private List<string> BuildStrophesItems() =>
         ["Auto", Loc.Instance["StrophesOff"], "2", "3", "4", "5", "6"];
 

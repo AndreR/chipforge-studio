@@ -167,6 +167,10 @@
                           <Border Classes="voiceBadge" Classes.warn="{Binding IsOverVoiceBudget}" ToolTip.Tip="{l:T VoiceBudgetTip}">
                             <TextBlock Classes="mono" FontSize="10" Text="{Binding VoiceBudgetText}" />
                           </Border>
+                          <Button Classes="accent dense" Padding="5,1" MinHeight="18" FontSize="9.5"
+                                  Content="{l:T ArrangementStropheComboBtn}" IsVisible="{Binding IsOverVoiceBudget}"
+                                  Tag="{Binding}" Click="OnCreateComboFromStropheClick"
+                                  ToolTip.Tip="{l:T ArrangementStropheComboTip}" />
                           <Button Classes="ghost icon small" Padding="3,2" Click="OnPlayStropheClick" Tag="{Binding}"
                                   ToolTip.Tip="{l:T PlayStropheTip}">
                             <PathIcon Classes="sm" Width="10" Height="10" Data="{StaticResource IconPlay}" />
