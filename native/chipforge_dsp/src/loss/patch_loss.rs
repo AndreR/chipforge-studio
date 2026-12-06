@@ -1,0 +1,771 @@
+use super::*;
+
+pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -> f64 {
+    let wt_len = (genome.wt_len as usize).min(16);
+    let mut pitch_loss = 0.0f64;
+    if wt_len > 0 {
+        let mut eff_rel = 0.0f64;
+        let mut is_abs = false;
+        let mut sust_w = 0u8;
+        if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
+            let loop_start = genome.wt_loop as usize;
+            for i in 0..loop_start {
+                let w_b = genome.wt_wave[i];
+                let n_b = genome.wt_note[i];
+                if (0x10..0xF0).contains(&w_b) {
+                    sust_w = w_b;
+                }
+                if w_b < 0xF0 && n_b != 0x80 {
+                    if n_b < 0x80 {
+                        eff_rel = n_b as f64;
+                        is_abs = false;
+                    } else {
+                        is_abs = true;
+                    }
+                }
+            }
+            let mut loop_has_note = false;
+            let mut loop_min_rel = f64::INFINITY;
+            let mut loop_has_abs = false;
+            for i in loop_start..wt_len {
+                let w_b = genome.wt_wave[i];
+                let n_b = genome.wt_note[i];
+                if (0x10..0xF0).contains(&w_b) {
+                    sust_w = w_b;
+                }
+                if w_b < 0xF0 && n_b != 0x80 {
+                    loop_has_note = true;
+                    if n_b < 0x80 {
+                        let v = n_b as f64;
+                        if v < loop_min_rel {
+                            loop_min_rel = v;
+                        }
+                    } else {
+                        loop_has_abs = true;
+                    }
+                }
+            }
+            if loop_has_note {
+                if loop_has_abs && loop_min_rel.is_infinite() {
+                    is_abs = true;
+                } else if !loop_min_rel.is_infinite() {
+                    eff_rel = loop_min_rel;
+                    is_abs = loop_has_abs;
+                }
+            }
+        } else {
+            for i in 0..wt_len {
+                let w_b = genome.wt_wave[i];
+                let n_b = genome.wt_note[i];
+                if (0x10..0xF0).contains(&w_b) {
+                    sust_w = w_b;
+                }
+                if w_b < 0xF0 && n_b != 0x80 {
+                    if n_b < 0x80 {
+                        eff_rel = n_b as f64;
+                        is_abs = false;
+                    } else {
+                        is_abs = true;
+                    }
+                }
+            }
+        }
+        if (0x10..0x80).contains(&sust_w) {
+            pitch_loss = if is_abs { 12.0 } else { eff_rel };
+        }
+    }
+
+    let mut wt_held_pitch_loss = 0.0f64;
+    if wt_len > 0
+        && ref_f.tonal_strength >= 0.40
+        && ref_f.p95_pitch_dev_cents < 35.0
+        && ref_f.tonal_pitch_st.abs() < 0.75
+    {
+        let wt_loop = if genome.wt_loop >= 0 && (genome.wt_loop as usize) < wt_len {
+            Some(genome.wt_loop as usize)
+        } else {
+            None
+        };
+        let mut ptr = 1usize;
+        let mut wavetime = 0u8;
+        let mut cur_wave = if (0x10..0xF0).contains(&genome.wt_wave[0]) {
+            genome.wt_wave[0]
+        } else {
+            0x41
+        };
+        let mut cur_rel_st: i32 = 0;
+        let mut cur_is_abs = false;
+        let mut held_nonzero_frames = 0usize;
+        let mut max_held_st = 0.0f64;
+        let sim_frames = ref_f.gate_frames.clamp(8, 64);
+        for _f in 0..sim_frames {
+            let mut guard = 0usize;
+            while ptr >= 1 && ptr <= wt_len && guard < 16 {
+                guard += 1;
+                let wb = genome.wt_wave[ptr - 1];
+                let nb = genome.wt_note[ptr - 1];
+                if wb >= 0xF0 {
+                    ptr += 1;
+                    if ptr > wt_len {
+                        ptr = wt_loop.map_or(0, |l| l + 1);
+                    }
+                    continue;
+                }
+                if wb > 0x0F {
+                    cur_wave = if wb < 0xE0 { wb } else { wb & 0x0F };
+                    wavetime = 0;
+                    ptr += 1;
+                    if ptr > wt_len {
+                        ptr = wt_loop.map_or(0, |l| l + 1);
+                    }
+                    if nb != 0x80 {
+                        if nb < 0x80 {
+                            cur_rel_st = nb as i32;
+                            cur_is_abs = false;
+                        } else {
+                            cur_is_abs = true;
+                        }
+                    }
+                } else if wavetime != wb {
+                    wavetime = wavetime.wrapping_add(1);
+                } else {
+                    wavetime = 0;
+                    ptr += 1;
+                    if ptr > wt_len {
+                        ptr = wt_loop.map_or(0, |l| l + 1);
+                    }
+                    if nb != 0x80 {
+                        if nb < 0x80 {
+                            cur_rel_st = nb as i32;
+                            cur_is_abs = false;
+                        } else {
+                            cur_is_abs = true;
+                        }
+                    }
+                }
+                break;
+            }
+            if (0x10..0x80).contains(&cur_wave) && (cur_is_abs || (cur_rel_st % 12) != 0) {
+                held_nonzero_frames += 1;
+                let st_mag = if cur_is_abs { 12.0 } else { (cur_rel_st as f64).abs() };
+                if st_mag > max_held_st {
+                    max_held_st = st_mag;
+                }
+            }
+        }
+        if held_nonzero_frames > 2 {
+            let excess_f = (held_nonzero_frames - 2) as f64;
+            wt_held_pitch_loss = 0.45 * excess_f * max_held_st.max(1.0);
+        }
+    }
+
+    0.08 * pitch_loss + wt_held_pitch_loss
+}
+
+pub fn compute_patch_loss(
+    ref_feats_list: &[AudioFeatures],
+    cand_feats_list: &[AudioFeatures],
+    genome: &SidGenome,
+    sample_dyns: &[f32],
+    brightness: f32,
+) -> f32 {
+    compute_patch_loss_ms(ref_feats_list, cand_feats_list, genome, sample_dyns, brightness, 1)
+}
+
+pub fn compute_patch_loss_ms(
+    ref_feats_list: &[AudioFeatures],
+    cand_feats_list: &[AudioFeatures],
+    genome: &SidGenome,
+    sample_dyns: &[f32],
+    brightness: f32,
+    multispeed: u8,
+) -> f32 {
+    let mut total_loss = 0.0f64;
+    let mut total_weight = 0.0f64;
+    let tick_ms = 20.0 / (multispeed.max(1) as f64);
+
+    for (idx_s, (ref_f, cand_f)) in ref_feats_list.iter().zip(cand_feats_list.iter()).enumerate() {
+        let nf = ref_f.n_frames.min(cand_f.n_frames);
+        if nf < 2 {
+            continue;
+        }
+        let dur_weight = ((ref_f.gate_frames as f64 / 25.0).clamp(0.4, 3.0)).sqrt();
+        let vel_dyn = if idx_s < sample_dyns.len() {
+            sample_dyns[idx_s] as f64
+        } else {
+            1.0
+        };
+
+        let env_starv = (0.98 / (cand_f.env_peak as f64).max(1e-3)).ln().max(0.0);
+        let cand_att_ms = SID_ATT_MS_TBL[((genome.ad >> 4) & 0x0F) as usize];
+        let raw_gate_ms = (ref_f.gate_frames as f64 * 20.0).max(30.0);
+        let gt_cut_ms = if (genome.gatetimer & 0x40) != 0 {
+            0.0
+        } else {
+            (((genome.gatetimer & 0x3F) as f64) * tick_ms).min(35.0)
+        };
+        let eff_gate_ms = (raw_gate_ms - gt_cut_ms).max(25.0);
+        let att_lag_ex = ((cand_att_ms / eff_gate_ms) - 0.30).max(0.0);
+        let att_lag_w = 4.5 / dur_weight.max(0.40);
+        let peak_deficit = (0.25 / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
+
+        let sust_rms_scale = ((ref_f.sust_late_rms as f64) / 0.35).clamp(0.0, 1.0);
+        let sid_mix_rms_floor = 0.24 * sust_rms_scale;
+        let target_rms = (ref_f.raw_rms as f64).max(sid_mix_rms_floor) * vel_dyn.clamp(0.20, 1.0);
+        let rms_deficit = (target_rms / (cand_f.raw_rms as f64).max(1e-4)).ln().max(0.0);
+        let headroom_loss = 3.0 * env_starv * env_starv
+            + att_lag_w * att_lag_ex * att_lag_ex
+            + 0.5 * peak_deficit * peak_deficit
+            + (1.2 * sust_rms_scale) * rms_deficit * rms_deficit;
+
+        // 1. Multi-Resolution ADSR Envelope Trajectory (Linear + Full-Duration Log-dB)
+        let mut env_sum = 0.0f64;
+        let mut db_l1_sum = 0.0f64;
+        let mut db_l2_sum = 0.0f64;
+        let mut tail_cut_sum = 0.0f64;
+        let mut tail_cut_cnt = 0usize;
+        let tail_start = (ref_f.gate_frames / 4).max(2);
+        for i in 0..nf {
+            let d = (ref_f.rms[i] - cand_f.rms[i]) as f64;
+            env_sum += d * d;
+            let dd = (ref_f.rms_db[i] - cand_f.rms_db[i]) as f64;
+            db_l1_sum += dd.abs();
+            db_l2_sum += dd * dd;
+            if i >= tail_start && ref_f.rms_db[i] >= 0.25 {
+                let def = (ref_f.rms_db[i] - cand_f.rms_db[i]).max(0.0) as f64;
+                tail_cut_sum += def * def;
+                tail_cut_cnt += 1;
+            }
+        }
+        let env_loss = env_sum / nf as f64;
+        let tail_cut_loss = if tail_cut_cnt > 0 {
+            tail_cut_sum / tail_cut_cnt as f64
+        } else {
+            0.0
+        };
+        let env_db_loss = 0.5 * (db_l1_sum / nf as f64) + (db_l2_sum / nf as f64) + 0.8 * tail_cut_loss;
+
+        let ns_fine = ref_f.onset_rms_fine.len().min(cand_f.onset_rms_fine.len());
+        let mut onset_sum = 0.0f64;
+        let mut punch_sum = 0.0f64;
+        let ns_punch = ns_fine.min(12);
+        for i in 0..ns_fine {
+            let d = (ref_f.onset_rms_fine[i] - cand_f.onset_rms_fine[i]) as f64;
+            let d2 = d * d;
+            onset_sum += d2;
+            if i < ns_punch {
+                punch_sum += d2;
+            }
+        }
+        let onset_env_loss = if ns_fine > 0 { onset_sum / ns_fine as f64 } else { 0.0 };
+        let onset_punch_loss = if ns_punch > 0 { punch_sum / ns_punch as f64 } else { 0.0 };
+
+        let rise_log_diff = (((cand_f.onset_rise_ms + 4.0) / (ref_f.onset_rise_ms + 4.0)) as f64).log2();
+        let att_timing_loss = (rise_log_diff / 1.2).powi(2);
+
+        let decay_drop_loss = 0.45
+            * (((ref_f.sust_early_rms - cand_f.sust_early_rms) as f64).powi(2)
+                + ((ref_f.sust_late_rms - cand_f.sust_late_rms) as f64).powi(2))
+            + 0.25 * ((ref_f.rel_rms - cand_f.rel_rms) as f64).powi(2)
+            + 0.45 * ((ref_f.rel_late_rms - cand_f.rel_late_rms) as f64).powi(2);
+
+        // Post-gate-off release-envelope slope & energy matching (prevents abrupt release drop-off)
+        let rel_s = ref_f.gate_frames.min(nf);
+        let rel_env_loss = if nf > rel_s + 1 {
+            let rel_len = nf - rel_s;
+            let mut rel_rms_sum = 0.0f64;
+            let mut rel_db_sum = 0.0f64;
+            let mut rel_drop_def_sum = 0.0f64;
+            let mut rel_drop_cnt = 0usize;
+            for i in rel_s..nf {
+                let dr = (ref_f.rms[i] - cand_f.rms[i]) as f64;
+                let dd = (ref_f.rms_db[i] - cand_f.rms_db[i]) as f64;
+                rel_rms_sum += dr * dr;
+                rel_db_sum += dd * dd;
+                if ref_f.rms[i] >= 0.06 {
+                    let def = (ref_f.rms_db[i] - cand_f.rms_db[i]).max(0.0) as f64;
+                    rel_drop_def_sum += def * def;
+                    rel_drop_cnt += 1;
+                }
+            }
+            let mut rel_slope_err_sum = 0.0f64;
+            for i in rel_s..(nf - 1) {
+                let r_sl_db = (ref_f.rms_db[i + 1] - ref_f.rms_db[i]) as f64;
+                let c_sl_db = (cand_f.rms_db[i + 1] - cand_f.rms_db[i]) as f64;
+                let r_sl_lin = (ref_f.rms[i + 1] - ref_f.rms[i]) as f64;
+                let c_sl_lin = (cand_f.rms[i + 1] - cand_f.rms[i]) as f64;
+                rel_slope_err_sum += (r_sl_db - c_sl_db).abs() + (r_sl_lin - c_sl_lin).abs();
+            }
+            let rel_rms_mse = rel_rms_sum / rel_len as f64;
+            let rel_db_mse = rel_db_sum / rel_len as f64;
+            let rel_drop_mse = if rel_drop_cnt > 0 {
+                rel_drop_def_sum / rel_drop_cnt as f64
+            } else {
+                0.0
+            };
+            let rel_slope_err = rel_slope_err_sum / (rel_len - 1) as f64;
+            rel_rms_mse + 1.2 * rel_db_mse + 1.8 * rel_drop_mse + 1.5 * rel_slope_err
+        } else {
+            0.0
+        };
+
+        let n_ed = ref_f.early_decay_len.min(cand_f.early_decay_len);
+        let early_decay_loss = if n_ed >= 2 {
+            let mut l1_sum = 0.0f64;
+            let mut slope_sum = 0.0f64;
+            for k in 0..n_ed {
+                l1_sum += (ref_f.early_decay_curve[k] - cand_f.early_decay_curve[k]).abs() as f64;
+                if k + 1 < n_ed {
+                    let rs = ref_f.early_decay_curve[k + 1] - ref_f.early_decay_curve[k];
+                    let cs = cand_f.early_decay_curve[k + 1] - cand_f.early_decay_curve[k];
+                    slope_sum += (rs - cs).abs() as f64;
+                }
+            }
+            (l1_sum / n_ed as f64) + 1.5 * (slope_sum / (n_ed - 1) as f64)
+        } else {
+            0.0
+        };
+
+        // 2. MR-STFT Onset Spectrogram & Click/Flux Continuity
+        let ns_spec = ref_f.n_sframes.min(cand_f.n_sframes);
+        let mut onset_mr_sum = 0.0f64;
+        for f in 0..ns_spec {
+            let off = f * 9;
+            for b in 0..9 {
+                let d = (ref_f.onset_spec_fine[off + b] - cand_f.onset_spec_fine[off + b]) as f64;
+                onset_mr_sum += d * d * (ERB_CONSTS.short_weights[b] as f64);
+            }
+        }
+        let onset_mr_loss = if ns_spec > 0 { onset_mr_sum / ns_spec as f64 } else { 0.0 };
+
+        let a_len = ref_f
+            .att_slice_len
+            .min(cand_f.att_slice_len)
+            .min((ref_f.rise_frame + 3).max(4));
+        let mut att_seq_sum = 0.0f64;
+        for f in 0..a_len {
+            let off = f * 24;
+            for b in 0..24 {
+                let d = (ref_f.att_erb_seq[off + b] - cand_f.att_erb_seq[off + b]) as f64;
+                att_seq_sum += d * d * (ERB_CONSTS.error_weights[b] as f64);
+            }
+        }
+        let att_seq_loss = if a_len > 0 { att_seq_sum / a_len as f64 } else { 0.0 };
+
+        let nf_flux = ref_f.onset_flux_seq.len().min(cand_f.onset_flux_seq.len());
+        let mut flux_ex_sum = 0.0f64;
+        let mut flux_peak_aligned_ex = 0.0f64;
+        for f in 0..nf_flux {
+            let ex = (cand_f.onset_flux_seq[f] as f64 - ref_f.onset_flux_seq[f] as f64 * 1.15 - 0.010).max(0.0);
+            flux_ex_sum += ex * ex;
+            if ex > flux_peak_aligned_ex {
+                flux_peak_aligned_ex = ex;
+            }
+        }
+        let flux_ex_mean = if nf_flux > 0 { flux_ex_sum / nf_flux as f64 } else { 0.0 };
+        let post_flux_rms_ex =
+            (cand_f.onset_post_flux_rms as f64 - ref_f.onset_post_flux_rms as f64 * 1.15 - 0.008).max(0.0);
+        let post_flux_peak_ex =
+            (cand_f.onset_post_flux_peak as f64 - ref_f.onset_post_flux_peak as f64 * 1.15 - 0.018).max(0.0);
+        let onset_click_loss = 10.0 * flux_ex_mean
+            + 14.0 * flux_peak_aligned_ex * flux_peak_aligned_ex
+            + 18.0 * post_flux_rms_ex * post_flux_rms_ex
+            + 12.0 * post_flux_peak_ex * post_flux_peak_ex;
+
+        // Sustain Fundamental Pitch Accuracy & Time-resolved attack/early-sustain pitch-jump penalty
+        let static_pitch_loss = compute_genome_pitch_penalty(ref_f, genome);
+
+        let early_pitch_loss = if ref_f.tonal_strength >= 0.35 && ref_f.p95_pitch_dev_cents < 40.0 {
+            let ex = (cand_f.early_pitch_dev_st as f64 - ref_f.early_pitch_dev_st as f64 - 0.65).max(0.0);
+            1.8 * ex + 2.5 * ex * ex
+        } else {
+            0.0
+        };
+
+        // 3. Harmonic Partials H1..H16
+        let mut early_h_sum = 0.0f64;
+        let mut sust_h_sum = 0.0f64;
+        let mut rel_h_sum = 0.0f64;
+        let mut sust_h_invented_max = 0.0f64;
+        for i in 0..16 {
+            let de = (ref_f.early_harm[i] - cand_f.early_harm[i]) as f64;
+            early_h_sum += de * de;
+            let dse = (ref_f.sust_harm_early[i] - cand_f.sust_harm_early[i]) as f64;
+            let dsl = (ref_f.sust_harm_late[i] - cand_f.sust_harm_late[i]) as f64;
+            let dsf = (ref_f.sust_harm_flicker[i] - cand_f.sust_harm_flicker[i]) as f64;
+            sust_h_sum += 0.45 * dse * dse + 0.55 * dsl * dsl + dsf * dsf;
+            if i >= 1 {
+                let ex_h = (0.45 * (cand_f.sust_harm_early[i] - ref_f.sust_harm_early[i]) as f64
+                    + 0.55 * (cand_f.sust_harm_late[i] - ref_f.sust_harm_late[i]) as f64
+                    - 0.08)
+                    .max(0.0);
+                if ex_h > sust_h_invented_max {
+                    sust_h_invented_max = ex_h;
+                }
+            }
+            let dr = (ref_f.rel_harm[i] - cand_f.rel_harm[i]) as f64;
+            rel_h_sum += dr * dr;
+        }
+        let mut sust_fine_excess_max = 0.0f64;
+        for b in 0..48 {
+            let ex_f = ((cand_f.sust_fine_spec[b] - ref_f.sust_fine_spec[b]) as f64 - 0.10).max(0.0);
+            if ex_f > sust_fine_excess_max {
+                sust_fine_excess_max = ex_f;
+            }
+        }
+        let early_h_loss = early_h_sum / 16.0;
+        let sust_h_loss = sust_h_sum / 16.0;
+        let rel_h_loss = rel_h_sum / 16.0;
+        let mut low_h14_sum = 0.0f64;
+        for i in 0..4 {
+            let de = (ref_f.early_harm[i] - cand_f.early_harm[i]) as f64;
+            let dse = (ref_f.sust_harm_early[i] - cand_f.sust_harm_early[i]) as f64;
+            let dsl = (ref_f.sust_harm_late[i] - cand_f.sust_harm_late[i]) as f64;
+            low_h14_sum += 0.25 * de * de + 0.35 * dse * dse + 0.40 * dsl * dsl;
+        }
+        let low_h14_loss = low_h14_sum / 4.0;
+
+        // 4. Time-Evolving 24-Band ERB Spectrum (Early Sustain, Late Sustain, Attack, Release)
+        let b_clamp = brightness.clamp(-1.0, 1.0) * 0.10;
+        let mut sust_erb_early_loss = 0.0f64;
+        let mut sust_erb_late_loss = 0.0f64;
+        let mut rel_erb_loss = 0.0f64;
+        let mut att_erb_loss = 0.0f64;
+        let mut max_w_abs = 0.0f64;
+        let mut sust_invented_max = 0.0f64;
+        let mut pres_sum = 0.0f64;
+        let mut pres_cnt = 0usize;
+        let mut sust_hf_sum = 0.0f64;
+        let mut sust_hf_max = 0.0f64;
+        let mut att_hf_sum = 0.0f64;
+        let mut sust_hf_miss_sum = 0.0f64;
+        let mut sust_hf_miss_max = 0.0f64;
+        let mut att_hf_miss_sum = 0.0f64;
+        let mut hf_cnt = 0usize;
+
+        for b in 0..24 {
+            let shift = if brightness != 0.0 {
+                b_clamp * ERB_CONSTS.tilt_vec[b]
+            } else {
+                0.0
+            };
+            let w_b = ERB_CONSTS.error_weights[b] as f64;
+            let ref_se = (ref_f.sust_erb_early[b] + shift).clamp(0.0, 1.0) as f64;
+            let ref_sl = (ref_f.sust_erb_late[b] + shift).clamp(0.0, 1.0) as f64;
+            let ref_r = (ref_f.rel_erb[b] + shift).clamp(0.0, 1.0) as f64;
+            let ref_a = (ref_f.att_erb[b] + shift).clamp(0.0, 1.0) as f64;
+
+            let cand_se = cand_f.sust_erb_early[b] as f64;
+            let cand_sl = cand_f.sust_erb_late[b] as f64;
+            let cand_r = cand_f.rel_erb[b] as f64;
+            let cand_a = cand_f.att_erb[b] as f64;
+
+            let sd_e = cand_se - ref_se;
+            let sd_l = cand_sl - ref_sl;
+            let sd = 0.45 * sd_e + 0.55 * sd_l;
+            let rd = cand_r - ref_r;
+            let ad = cand_a - ref_a;
+
+            sust_erb_early_loss += sd_e * sd_e * w_b;
+            sust_erb_late_loss += sd_l * sd_l * w_b;
+            rel_erb_loss += rd * rd * w_b;
+            att_erb_loss += ad * ad * w_b;
+
+            let w_abs = sd.abs() * (ERB_CONSTS.peak_weights[b] as f64).sqrt();
+            if w_abs > max_w_abs {
+                max_w_abs = w_abs;
+            }
+            let inv_ex = (sd - 0.04).max(0.0);
+            if inv_ex > sust_invented_max {
+                sust_invented_max = inv_ex;
+            }
+            if ERB_CONSTS.presence_mask[b] {
+                pres_sum += 0.45 * sd_e * sd_e + 0.55 * sd_l * sd_l;
+                pres_cnt += 1;
+            }
+            if ERB_CONSTS.hf_mask[b] {
+                let s_ex = sd_l.max(0.0).max(sd_e.max(0.0) * 0.85);
+                let a_ex = ad.max(0.0);
+                sust_hf_sum += 0.45 * sd_e.max(0.0).powi(2) + 0.55 * sd_l.max(0.0).powi(2);
+                if s_ex > sust_hf_max {
+                    sust_hf_max = s_ex;
+                }
+                att_hf_sum += a_ex * a_ex;
+
+                let miss_e = (-sd_e).max(0.0);
+                let miss_l = (-sd_l).max(0.0);
+                let miss_a = (-ad).max(0.0);
+                let s_miss = miss_l.max(miss_e * 0.85);
+                sust_hf_miss_sum += 0.45 * miss_e * miss_e + 0.55 * miss_l * miss_l;
+                if s_miss > sust_hf_miss_max {
+                    sust_hf_miss_max = s_miss;
+                }
+                att_hf_miss_sum += miss_a * miss_a;
+                hf_cnt += 1;
+            }
+        }
+        let sust_erb_loss = 0.45 * sust_erb_early_loss + 0.55 * sust_erb_late_loss;
+        let erb_max_dev_loss = max_w_abs * max_w_abs;
+        let presence_erb_loss = if pres_cnt > 0 { pres_sum / pres_cnt as f64 } else { 0.0 };
+        let hf_harsh_loss = if hf_cnt > 0 {
+            (sust_hf_sum / hf_cnt as f64) + 0.50 * sust_hf_max * sust_hf_max + 0.65 * (att_hf_sum / hf_cnt as f64)
+        } else {
+            0.0
+        };
+        let hf_missing_loss = if hf_cnt > 0 {
+            (sust_hf_miss_sum / hf_cnt as f64)
+                + 0.50 * sust_hf_miss_max * sust_hf_miss_max
+                + 0.40 * (att_hf_miss_sum / hf_cnt as f64)
+        } else {
+            0.0
+        };
+
+        let rel_hang_ex = (cand_f.rel_late_rms as f64 - ref_f.rel_late_rms as f64 - 0.05).max(0.0);
+        let sust_hang_ex = (cand_f.sust_late_rms as f64 - ref_f.sust_late_rms as f64 - 0.08).max(0.0);
+        let hang_loss = 0.65 * rel_hang_ex * rel_hang_ex + 0.45 * sust_hang_ex * sust_hang_ex;
+
+        // 5. Roughness, AM-Flutter, 1-Tick Spectral Alternation, Sub-rumble, Interharmonics, Vibrato, Chroma
+        let spec_rough_diff = (cand_f.spec_roughness as f64 - ref_f.spec_roughness as f64 * 1.12 - 0.012).max(0.0);
+        let amp_rough_diff = (cand_f.amp_roughness as f64 - ref_f.amp_roughness as f64 * 1.12 - 0.008).max(0.0);
+        let amp_rough_def = if ref_f.amp_roughness > 0.03 {
+            (ref_f.amp_roughness as f64 * 0.75 - cand_f.amp_roughness as f64).max(0.0)
+        } else {
+            0.0
+        };
+        let am_fast_ex = (cand_f.am_mod_fast as f64 - ref_f.am_mod_fast as f64 * 1.15 - 0.015).max(0.0);
+        let am_fast_def = if ref_f.am_mod_fast > 0.04 {
+            (ref_f.am_mod_fast as f64 * 0.80 - cand_f.am_mod_fast as f64).max(0.0)
+        } else {
+            0.0
+        };
+        let tick_flux_ex = (cand_f.tick_spec_flux as f64 - ref_f.tick_spec_flux as f64 * 1.15 - 0.04).max(0.0);
+        let tick_flux_def = if ref_f.tick_spec_flux > 0.08 {
+            (ref_f.tick_spec_flux as f64 * 0.75 - cand_f.tick_spec_flux as f64).max(0.0)
+        } else {
+            0.0
+        };
+        let roughness_loss = 1.5 * spec_rough_diff
+            + 16.0 * spec_rough_diff * spec_rough_diff
+            + 1.5 * amp_rough_diff
+            + 16.0 * amp_rough_diff * amp_rough_diff
+            + 1.5 * amp_rough_def
+            + 12.0 * amp_rough_def * amp_rough_def;
+        let am_fast_loss = 0.75 * am_fast_ex + 6.5 * am_fast_ex * am_fast_ex
+            + 1.8 * am_fast_def + 10.0 * am_fast_def * am_fast_def;
+        let tick_flux_loss = 1.8 * tick_flux_ex + 5.5 * tick_flux_ex * tick_flux_ex
+            + 1.6 * tick_flux_def + 6.0 * tick_flux_def * tick_flux_def;
+
+        let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.006).max(0.0);
+        let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.025).max(0.0);
+        let inter_match = ((ref_f.interharm_ratio - cand_f.interharm_ratio) as f64).powi(2);
+        let impurity_loss = 6.0 * sub_excess
+            + 40.0 * sub_excess * sub_excess
+            + 2.5 * inter_excess
+            + 12.0 * inter_excess * inter_excess;
+
+        let early_flat_ex = ((cand_f.early_flatness - ref_f.early_flatness).abs() as f64 - 0.08).max(0.0);
+        let sust_flat_ex = ((cand_f.sust_flatness - ref_f.sust_flatness).abs() as f64 - 0.08).max(0.0);
+        let early_crest_ex = ((cand_f.early_crest - ref_f.early_crest).abs() as f64 - 0.10).max(0.0);
+        let sust_crest_ex = ((cand_f.sust_crest - ref_f.sust_crest).abs() as f64 - 0.10).max(0.0);
+        let early_acf_ex = ((cand_f.early_acf - ref_f.early_acf).abs() as f64 - 0.12).max(0.0);
+        let sust_acf_ex = ((cand_f.sust_acf - ref_f.sust_acf).abs() as f64 - 0.12).max(0.0);
+        let flatness_crest_loss = 2.8 * (early_flat_ex * early_flat_ex + sust_flat_ex * sust_flat_ex)
+            + 0.25 * (early_flat_ex + sust_flat_ex)
+            + 1.2 * (early_crest_ex * early_crest_ex + sust_crest_ex * sust_crest_ex)
+            + 2.5 * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
+            + 0.45 * (early_acf_ex + sust_acf_ex);
+
+        let vib_active = ref_f.sust_vib_cents > 0.0
+            || cand_f.sust_vib_cents > 0.0
+            || ref_f.max_win_vib_cents > 0.0
+            || cand_f.max_win_vib_cents > 0.0
+            || ref_f.p95_pitch_dev_cents > 0.0
+            || cand_f.p95_pitch_dev_cents > 0.0;
+        let vib_loss = if vib_active {
+            let base_v = (((ref_f.sust_vib_cents - cand_f.sust_vib_cents) as f64) / 18.0).powi(2);
+            let base_ex = ((cand_f.sust_vib_cents - ref_f.sust_vib_cents - 3.0).max(0.0) as f64 / 8.0).powi(2) * 1.5;
+            let win_ex = ((cand_f.max_win_vib_cents - ref_f.max_win_vib_cents - 3.5).max(0.0) as f64 / 8.0).powi(2) * 1.5;
+            let win_diff = (((ref_f.max_win_vib_cents - cand_f.max_win_vib_cents) as f64) / 20.0).powi(2) * 0.5;
+            let late_ex = ((cand_f.late_vib_cents - ref_f.late_vib_cents - 3.0).max(0.0) as f64 / 8.0).powi(2) * 1.4;
+            let pdev_ex = ((cand_f.p95_pitch_dev_cents - ref_f.p95_pitch_dev_cents - 5.0).max(0.0) as f64 / 12.0).powi(2) * 1.4;
+            let fast_ex = ((cand_f.fast_vib_cents - ref_f.fast_vib_cents - 2.0).max(0.0) as f64 / 6.0).powi(2) * 2.5;
+            let fast_sym = (((ref_f.fast_vib_cents - cand_f.fast_vib_cents) as f64) / 15.0).powi(2) * 0.3;
+            let rate_match = if ref_f.sust_vib_cents >= 6.0 && cand_f.sust_vib_cents >= 6.0 {
+                (((ref_f.vib_rate_hz - cand_f.vib_rate_hz) as f64) / 2.0).powi(2) * 0.6
+            } else {
+                0.0
+            };
+            base_v + base_ex + win_ex + win_diff + late_ex + pdev_ex + fast_ex + fast_sym + rate_match
+        } else {
+            0.0
+        };
+
+        let ref_chroma_norm2: f64 = ref_f.chroma_vec.iter().map(|&v| (v as f64) * (v as f64)).sum();
+        let chroma_loss = if ref_chroma_norm2 > 0.25 {
+            let dot: f64 = ref_f
+                .chroma_vec
+                .iter()
+                .zip(cand_f.chroma_vec.iter())
+                .map(|(&r, &c)| (r as f64) * (c as f64))
+                .sum();
+            let chroma_dist = (1.0 - dot).clamp(0.0, 1.0);
+            0.85 * chroma_dist + 1.15 * chroma_dist * chroma_dist
+        } else {
+            0.0
+        };
+
+        // 6. Centroid
+        let sust_c_loss = (((ref_f.sust_centroid - cand_f.sust_centroid) as f64) / 1.8).powi(2);
+        let att_c_loss = (((ref_f.att_centroid - cand_f.att_centroid) as f64) / 1.8).powi(2);
+        let c_drop_loss = (((ref_f.centroid_drop - cand_f.centroid_drop) as f64) / 1.5).powi(2);
+
+        // 7. Excess Mid-Note Discontinuity / Anti-Click Penalties (relative to reference)
+        let spike_ex = (cand_f.max_interior_spike as f64 - ref_f.max_interior_spike as f64 - 0.05).max(0.0);
+        let step_max_ex = (cand_f.max_interior_step as f64 - ref_f.max_interior_step as f64 - 0.07).max(0.0);
+        let step_mean_ex = (cand_f.mean_interior_step as f64 - ref_f.mean_interior_step as f64 - 0.03).max(0.0);
+        let spec_jump_ex = (cand_f.max_interior_spec_jump as f64 - ref_f.max_interior_spec_jump as f64 - 0.05).max(0.0);
+        let hf_erb_burst_ex =
+            (cand_f.max_interior_hf_erb_burst as f64 - ref_f.max_interior_hf_erb_burst as f64 - 0.020).max(0.0);
+        let full_erb_burst_ex =
+            (cand_f.max_interior_full_erb_burst as f64 - ref_f.max_interior_full_erb_burst as f64 - 0.025).max(0.0);
+        let up_erb_jump_ex =
+            (cand_f.max_interior_up_erb_jump as f64 - ref_f.max_interior_up_erb_jump as f64 - 0.04).max(0.0);
+        let hf_burst_ex =
+            (cand_f.max_interior_hf_burst as f64 - ref_f.max_interior_hf_burst as f64 - 0.12).max(0.0);
+        let sample_click_ex =
+            (cand_f.max_interior_sample_click as f64 - ref_f.max_interior_sample_click as f64 - 0.35).max(0.0);
+        let dc_thump_ex =
+            (cand_f.max_interior_dc_thump as f64 - ref_f.max_interior_dc_thump as f64 - 0.015).max(0.0);
+        let erb_notch_ex =
+            (cand_f.max_interior_erb_notch as f64 - ref_f.max_interior_erb_notch as f64 - 0.025).max(0.0);
+        let smoothness_guard_loss = 1.2 * spike_ex
+            + 0.8 * step_max_ex
+            + 0.35 * step_mean_ex
+            + 2.4 * spec_jump_ex
+            + 3.0 * hf_erb_burst_ex
+            + 3.2 * full_erb_burst_ex
+            + 4.5 * up_erb_jump_ex
+            + 8.0 * up_erb_jump_ex * up_erb_jump_ex
+            + 4.5 * erb_notch_ex
+            + 8.0 * erb_notch_ex * erb_notch_ex
+            + 0.9 * hf_burst_ex
+            + 0.45 * sample_click_ex
+            + 8.0 * dc_thump_ex;
+
+        let sample_loss = headroom_loss
+            + 0.16 * env_loss
+            + 0.24 * env_db_loss
+            + 0.18 * early_decay_loss
+            + 0.16 * onset_env_loss
+            + 0.18 * onset_punch_loss
+            + 0.07 * decay_drop_loss
+            + 0.22 * rel_env_loss
+            + hang_loss
+            + 0.14 * att_timing_loss
+            + 0.11 * onset_mr_loss
+            + 0.06 * att_seq_loss
+            + 0.10 * onset_click_loss
+            + static_pitch_loss
+            + early_pitch_loss
+            + chroma_loss
+            + 0.05 * early_h_loss
+            + 0.15 * sust_h_loss
+            + 0.45 * sust_h_invented_max * sust_h_invented_max
+            + 0.75 * sust_fine_excess_max * sust_fine_excess_max
+            + 0.12 * low_h14_loss
+            + 0.03 * rel_h_loss
+            + 0.22 * sust_erb_loss
+            + 0.05 * rel_erb_loss
+            + 0.05 * att_erb_loss
+            + 0.06 * erb_max_dev_loss
+            + 0.65 * sust_invented_max * sust_invented_max
+            + 0.22 * presence_erb_loss
+            + 0.40 * hf_harsh_loss
+            + 0.16 * hf_missing_loss
+            + roughness_loss
+            + am_fast_loss
+            + tick_flux_loss
+            + 0.04 * impurity_loss
+            + 0.22 * inter_match
+            + flatness_crest_loss
+            + 0.14 * vib_loss
+            + 0.03 * sust_c_loss
+            + 0.02 * att_c_loss
+            + 0.04 * c_drop_loss
+            + smoothness_guard_loss;
+
+        total_loss += sample_loss * dur_weight;
+        total_weight += dur_weight;
+    }
+
+    (total_loss / total_weight.max(1e-6)) as f32
+}
+
+/// Stage-2 Coarse-to-Fine Top-K rescore penalty:
+/// combines fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS) and 16x24 2D-ERB structural match (SpecDelta + 2D-Corr).
+pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_list: &[AudioFeatures]) -> f32 {
+    let mut sum = 0.0f64;
+    let mut total_weight = 0.0f64;
+    for (rf, cf) in ref_feats_list.iter().zip(cand_feats_list.iter()) {
+        if rf.n_frames.min(cf.n_frames) < 2 {
+            continue;
+        }
+        let dur_weight = ((rf.gate_frames as f64 / 25.0).clamp(0.4, 3.0)).sqrt();
+        let mut s_pen = 0.0f64;
+        if rf.fine_am_ring > 0.06 {
+            let def = ((rf.fine_am_ring as f64) * 0.78 - (cf.fine_am_ring as f64)).max(0.0);
+            let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
+            s_pen += 1.4 * def + 8.0 * def * def + 0.8 * ex + 4.0 * ex * ex;
+        }
+
+        // 16x24 2D-ERB SpecDelta + Pearson 2D-Correlation
+        let n = rf.erb_grid_16x24.len();
+        let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
+        let (mut act_sq, mut act_cnt) = (0.0f64, 0usize);
+        for i in 0..n {
+            let x = rf.erb_grid_16x24[i] as f64;
+            let y = cf.erb_grid_16x24[i] as f64;
+            sum_x += x;
+            sum_y += y;
+            if x > 0.10 || y > 0.10 {
+                let d = y - x;
+                act_sq += d * d;
+                act_cnt += 1;
+            }
+        }
+        let spec_delta = if act_cnt > 0 { (act_sq / act_cnt as f64).sqrt() } else { 0.0 };
+        let mean_x = sum_x / n as f64;
+        let mean_y = sum_y / n as f64;
+        let (mut cov, mut var_x, mut var_y) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n {
+            let dx = rf.erb_grid_16x24[i] as f64 - mean_x;
+            let dy = cf.erb_grid_16x24[i] as f64 - mean_y;
+            cov += dx * dy;
+            var_x += dx * dx;
+            var_y += dy * dy;
+        }
+        let denom = (var_x * var_y).sqrt();
+        let corr_2d = if denom > 1e-9 { (cov / denom).clamp(-1.0, 1.0) } else { 0.0 };
+        let mut sust_band_ex_max = 0.0f64;
+        if n == 16 * 24 {
+            for b in 0..24 {
+                let mut ex_sum = 0.0f64;
+                for t in 4..16 {
+                    let idx_2d = t * 24 + b;
+                    ex_sum += (cf.erb_grid_16x24[idx_2d] as f64) - (rf.erb_grid_16x24[idx_2d] as f64);
+                }
+                let ex_mean = (ex_sum / 12.0 - 0.05).max(0.0);
+                if ex_mean > sust_band_ex_max {
+                    sust_band_ex_max = ex_mean;
+                }
+            }
+        }
+        s_pen += 0.35 * (1.0 - corr_2d).max(0.0)
+            + 0.60 * spec_delta * spec_delta
+            + 0.80 * sust_band_ex_max * sust_band_ex_max;
+
+        sum += s_pen * dur_weight;
+        total_weight += dur_weight;
+    }
+    if total_weight > 1e-6 { (sum / total_weight) as f32 } else { 0.0 }
+}

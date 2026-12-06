@@ -1,0 +1,1649 @@
+use super::*;
+
+pub fn compute_audio_features(
+    wav: &[f32],
+    sr: u32,
+    midi_pitch: i32,
+    gate_sec: Option<f64>,
+    env_peak: f32,
+) -> AudioFeatures {
+    compute_audio_features_with_flags(
+        wav,
+        sr,
+        midi_pitch,
+        gate_sec,
+        env_peak,
+        RESID_PATCH_FLAG_IS_REF,
+    )
+}
+
+pub fn compute_audio_features_with_flags(
+    wav: &[f32],
+    sr: u32,
+    midi_pitch: i32,
+    gate_sec: Option<f64>,
+    env_peak: f32,
+    flags: u32,
+) -> AudioFeatures {
+    let is_ref = (flags & RESID_PATCH_FLAG_IS_REF) != 0;
+    let fast_f1 = (flags & RESID_PATCH_FLAG_FAST_F1) != 0;
+    let pitch_static = (flags & RESID_PATCH_FLAG_PITCH_STATIC) != 0 || fast_f1;
+    let skip_tick_flux = (flags & RESID_PATCH_FLAG_SKIP_TICK_FLUX) != 0 || fast_f1;
+
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let win_len = hop * 2;
+    let n_frames = if wav.len() >= win_len {
+        (wav.len() - win_len) / hop + 1
+    } else {
+        1
+    };
+    let masks = get_feature_masks(sr, win_len, midi_pitch);
+    let n_bins = masks.n_bins;
+
+    let req_len = (n_frames - 1) * hop + win_len;
+    let mut wav_pad;
+    let w_slice: &[f32] = if wav.len() < req_len {
+        wav_pad = Vec::with_capacity(req_len);
+        wav_pad.extend_from_slice(wav);
+        wav_pad.resize(req_len, 0.0);
+        &wav_pad
+    } else {
+        wav
+    };
+
+    let mut rms_env = vec![0.0f32; n_frames];
+    let mut spec_mat = vec![0.0f32; n_frames * n_bins];
+    let mut spec_pow = vec![0.0f32; n_frames * n_bins];
+
+    let mut in_buf = masks.fft_main.make_input_vec();
+    let mut out_buf = masks.fft_main.make_output_vec();
+    let mut scratch = masks.fft_main.make_scratch_vec();
+
+    for f in 0..n_frames {
+        let s0 = f * hop;
+        let frame = &w_slice[s0..s0 + win_len];
+        let mut sum_sq = 0.0f32;
+        for i in 0..win_len {
+            let v = frame[i];
+            sum_sq += v * v;
+            in_buf[i] = v * masks.window[i];
+        }
+        if in_buf.len() > win_len {
+            in_buf[win_len..].fill(0.0);
+        }
+        rms_env[f] = (sum_sq / (win_len as f32) + 1e-8).sqrt();
+        let _ = masks.fft_main.process_with_scratch(&mut in_buf, &mut out_buf, &mut scratch);
+        let row_off = f * n_bins;
+        for b in 0..n_bins {
+            let c = out_buf[b];
+            let p = c.re * c.re + c.im * c.im;
+            spec_pow[row_off + b] = p;
+            spec_mat[row_off + b] = p.sqrt();
+        }
+    }
+
+    let mut gate_f = match gate_sec {
+        Some(gs) => (gs * PAL_FPS).round() as usize,
+        None => n_frames.saturating_sub(12).max(4),
+    };
+    gate_f = if n_frames > 4 {
+        gate_f.clamp(2, n_frames - 2)
+    } else {
+        gate_f.clamp(1, n_frames)
+    };
+
+    let max_rms = rms_env.iter().copied().fold(0.0f32, f32::max);
+    let p95_rms = percentile_active(&rms_env, 95, 100, 0.05)
+        .max(max_rms * 0.25)
+        .max(1e-6);
+    let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (p95_rms + 1e-6)).collect();
+    let mut last_aud_f = 0usize;
+    for f in (0..n_frames).rev() {
+        if norm_rms[f] >= 0.04 {
+            last_aud_f = f + 1;
+            break;
+        }
+    }
+
+    let rise_frame = norm_rms[..gate_f]
+        .iter()
+        .position(|&v| v >= 0.80)
+        .or_else(|| norm_rms.iter().position(|&v| v >= 0.80))
+        .unwrap_or(1);
+
+    let att_end = (rise_frame + 1).max(3).min(gate_f).max(1);
+    let early_end = (att_end + 6).min(gate_f).max(att_end);
+    let sust_start = if gate_f > 1 {
+        early_end.max(2).min(gate_f - 1)
+    } else {
+        0
+    };
+    let sust_mid = (sust_start + ((gate_f.saturating_sub(sust_start)) / 2).max(1)).min(gate_f);
+    let rel_mid = (gate_f + 9).min(n_frames);
+    let rel_end = (gate_f + 12).min(n_frames);
+
+    // 1. Harmonic partials H1..H16 (+ raw harmonic prominence for H1..H5 pitch tracking)
+    let pitch_s0 = ((0.06 * PAL_FPS).round() as usize)
+        .max(2)
+        .min(n_frames.saturating_sub(1));
+    let mut h_raw_sum = [0.0f64; 5];
+    let mut norm_harm_mat = vec![[0.0f32; 16]; n_frames];
+    for f in 0..n_frames {
+        let row = &spec_mat[f * n_bins..(f + 1) * n_bins];
+        let mut h_row = [0.0f32; 16];
+        let mut sum_sq = 0.0f32;
+        let track_prom = f >= pitch_s0 && norm_rms[f] >= 0.04;
+        for h_idx in 0..16 {
+            if let Some((b0, b1)) = masks.harm_bin_ranges[h_idx] {
+                let mut mx = 0.0f32;
+                for b in b0..=b1 {
+                    if row[b] > mx {
+                        mx = row[b];
+                    }
+                }
+                h_row[h_idx] = mx;
+                sum_sq += mx * mx;
+                if track_prom && h_idx < 5 {
+                    h_raw_sum[h_idx] += mx as f64;
+                }
+            }
+        }
+        let h_ref = sum_sq.sqrt().max(1e-4);
+        for h_idx in 0..16 {
+            norm_harm_mat[f][h_idx] = ((h_row[h_idx] / h_ref) * 6.0).ln_1p() * masks.harm_weights[h_idx];
+        }
+    }
+
+    let mean_harm = |s: usize, e: usize| -> [f32; 16] {
+        let mut acc = [0.0f32; 16];
+        if e <= s {
+            return acc;
+        }
+        let cnt = (e - s) as f32;
+        for f in s..e {
+            for i in 0..16 {
+                acc[i] += norm_harm_mat[f][i];
+            }
+        }
+        for i in 0..16 {
+            acc[i] /= cnt;
+        }
+        acc
+    };
+
+    let att_harm = mean_harm(0, att_end);
+    let early_harm = if early_end > att_end {
+        mean_harm(att_end, early_end)
+    } else {
+        att_harm
+    };
+    let (sust_s0, sust_s1) = if gate_f > sust_start {
+        (sust_start, gate_f)
+    } else {
+        (0, gate_f)
+    };
+    let sust_harm_early = if sust_mid > sust_start {
+        mean_harm(sust_start, sust_mid)
+    } else {
+        mean_harm(sust_s0, sust_s1)
+    };
+    let sust_harm_late = if gate_f > sust_mid {
+        mean_harm(sust_mid, gate_f)
+    } else {
+        sust_harm_early
+    };
+    let mut sust_harm_flicker = [0.0f32; 16];
+    if sust_s1 > sust_s0 + 1 {
+        let m = mean_harm(sust_s0, sust_s1);
+        let cnt = (sust_s1 - sust_s0) as f32;
+        for f in sust_s0..sust_s1 {
+            for i in 0..16 {
+                let d = norm_harm_mat[f][i] - m[i];
+                sust_harm_flicker[i] += d * d;
+            }
+        }
+        for i in 0..16 {
+            sust_harm_flicker[i] = (sust_harm_flicker[i] / cnt).sqrt();
+        }
+    }
+    let rel_harm = if rel_end > gate_f {
+        mean_harm(gate_f, rel_end)
+    } else {
+        norm_harm_mat[n_frames - 1]
+    };
+
+    // 2. 24-Band ERB Power Spectrum
+    let mut norm_erb_mat = vec![[0.0f32; 24]; n_frames];
+    for f in 0..n_frames {
+        let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+        let mut erb_row = [0.0f32; 24];
+        let mut max_p = 1e-8f32;
+        for b_i in 0..24 {
+            let (b0, b1) = masks.erb_bin_ranges[b_i];
+            let mut s = 0.0f32;
+            for b in b0..b1 {
+                s += row[b];
+            }
+            erb_row[b_i] = s;
+            if s > max_p {
+                max_p = s;
+            }
+        }
+        for b_i in 0..24 {
+            let ratio = (erb_row[b_i] / max_p).max(1e-6);
+            let db = (10.0 * ratio.log10()).clamp(-60.0, 0.0);
+            norm_erb_mat[f][b_i] = db / 60.0 + 1.0;
+        }
+    }
+
+    let att_slice_len = (att_end + 4).max(8).min(n_frames);
+    let mut att_erb_seq = Vec::with_capacity(att_slice_len * 24);
+    for f in 0..att_slice_len {
+        att_erb_seq.extend_from_slice(&norm_erb_mat[f]);
+    }
+    let mean_erb = |s: usize, e: usize| -> [f32; 24] {
+        let mut acc = [0.0f32; 24];
+        if e <= s {
+            return acc;
+        }
+        let cnt = (e - s) as f32;
+        for f in s..e {
+            for i in 0..24 {
+                acc[i] += norm_erb_mat[f][i];
+            }
+        }
+        for i in 0..24 {
+            acc[i] /= cnt;
+        }
+        acc
+    };
+    let att_erb = mean_erb(0, att_end);
+    let sust_erb_early = if sust_mid > sust_start {
+        mean_erb(sust_start, sust_mid)
+    } else {
+        mean_erb(sust_s0, sust_s1)
+    };
+    let sust_erb_late = if gate_f > sust_mid {
+        mean_erb(sust_mid, gate_f)
+    } else {
+        sust_erb_early
+    };
+    let sust_erb = mean_erb(sust_s0, sust_s1);
+    let rel_erb = if rel_end > gate_f {
+        mean_erb(gate_f, rel_end)
+    } else {
+        sust_erb_late
+    };
+
+    let mut erb_grid_16x24 = [0.0f32; 16 * 24];
+    let grid_frames = rel_end.max(1).min(n_frames);
+    for t in 0..16 {
+        let f0 = (t * grid_frames) / 16;
+        let f1 = (((t + 1) * grid_frames) / 16).max(f0 + 1).min(grid_frames);
+        let cnt = (f1 - f0) as f32;
+        let row_off = t * 24;
+        for f in f0..f1 {
+            for b in 0..24 {
+                erb_grid_16x24[row_off + b] += norm_erb_mat[f][b];
+            }
+        }
+        for b in 0..24 {
+            erb_grid_16x24[row_off + b] /= cnt;
+        }
+    }
+
+    // 2b. Pitch-Adaptive Multi-Resolution Onset Analysis
+    let gs_val = gate_sec.unwrap_or(0.220);
+    let onset_sec_cap = gs_val.min(0.220);
+    let rise_sec_cap = gs_val.min(0.95).max(onset_sec_cap);
+    let e_hop = ((32.0 * (sr as f64 / 22050.0)).round() as usize).max(8);
+    let e_win = masks.e_win;
+    let e_len = wav.len().min((onset_sec_cap * sr as f64).round() as usize + e_win).max(e_win + e_hop * 3);
+    let n_eframes = ((e_len - e_win) / e_hop + 1).max(4);
+    let r_len = wav.len().min((rise_sec_cap * sr as f64).round() as usize + e_win).max(e_len);
+    let n_rframes = ((r_len - e_win) / e_hop + 1).max(n_eframes);
+    let r_req = (n_rframes - 1) * e_hop + e_win;
+
+    let mut wav_r;
+    let r_slice: &[f32] = if wav.len() < r_req {
+        wav_r = Vec::with_capacity(r_req);
+        let take = wav.len().min(r_len);
+        wav_r.extend_from_slice(&wav[..take]);
+        wav_r.resize(r_req, 0.0);
+        &wav_r
+    } else {
+        &wav[..r_req]
+    };
+
+    let mut prefix_sq = Vec::with_capacity(r_slice.len() + 1);
+    prefix_sq.push(0.0f64);
+    let mut acc_sq = 0.0f64;
+    for &v in r_slice {
+        let vd = v as f64;
+        acc_sq += vd * vd;
+        prefix_sq.push(acc_sq);
+    }
+    let mut e_rms_full = Vec::with_capacity(n_rframes);
+    let mut e_rms_max = 0.0f32;
+    for i in 0..n_rframes {
+        let s0 = i * e_hop;
+        let sum_sq = (prefix_sq[s0 + e_win] - prefix_sq[s0]).max(0.0) as f32;
+        let r = (sum_sq / (e_win as f32) + 1e-9).sqrt();
+        if r > e_rms_max {
+            e_rms_max = r;
+        }
+        e_rms_full.push(r);
+    }
+    let glob_rms_peak = max_rms.max(e_rms_max).max(1e-6);
+    let onset_rms_fine: Vec<f32> = e_rms_full[..n_eframes].iter().map(|&r| r / glob_rms_peak).collect();
+
+    // Fine sub-frame AM ringing energy (12..42 Hz) on 1.45 ms RMS (avoids 40 ms window smearing)
+    let mut fine_am_ring = 0.0f32;
+    if e_rms_full.len() >= 32 {
+        let e_fps = sr as f32 / e_hop as f32;
+        let skip_att = (e_rms_full.len() / 8).min((0.04 * e_fps) as usize);
+        let sl = &e_rms_full[skip_att..];
+        let n_sl = sl.len();
+        if n_sl >= 24 {
+            let n_f = n_sl as f64;
+            let mean_t = 0.5 * (n_f - 1.0);
+            let mean_y = sl.iter().map(|&v| (v / glob_rms_peak) as f64).sum::<f64>() / n_f;
+            let (mut num, mut den) = (0.0f64, 0.0f64);
+            for (i, &v) in sl.iter().enumerate() {
+                let dt = (i as f64) - mean_t;
+                num += dt * (((v / glob_rms_peak) as f64) - mean_y);
+                den += dt * dt;
+            }
+            let slope = if den > 1e-12 { num / den } else { 0.0 };
+            let intercept = mean_y - slope * mean_t;
+            let f_win = get_tls_hanning(n_sl);
+            let fft_f = get_tls_real_fft(n_sl);
+            let mut f_in = fft_f.make_input_vec();
+            let mut f_out = fft_f.make_output_vec();
+            let mut f_scr = fft_f.make_scratch_vec();
+            for i in 0..n_sl {
+                let y = (sl[i] / glob_rms_peak) as f64;
+                f_in[i] = ((y - (intercept + slope * (i as f64))) as f32) * f_win[i];
+            }
+            let _ = fft_f.process_with_scratch(&mut f_in, &mut f_out, &mut f_scr);
+            let f_df = e_fps / n_sl as f32;
+            let mut sum_r2 = 0.0f32;
+            for (b, c) in f_out.iter().enumerate() {
+                let rf = b as f32 * f_df;
+                if (12.0..=42.0).contains(&rf) {
+                    sum_r2 += c.re * c.re + c.im * c.im;
+                }
+            }
+            fine_am_ring = ((sum_r2 * 2.0).sqrt() / ((n_sl as f32) * 0.612).max(1.0)).min(1.0);
+        }
+    }
+
+    let early_cap = gs_val.min(0.250);
+    let early_win_n = ((early_cap * sr as f64 / e_hop as f64).round() as usize)
+        .max(4)
+        .min(e_rms_full.len());
+    let early_peak = e_rms_full[..early_win_n].iter().copied().fold(1e-6f32, f32::max);
+    let early_rms: Vec<f32> = e_rms_full[..early_win_n].iter().map(|&r| r / early_peak).collect();
+    let init_energy = early_rms[..early_rms.len().min(4)].iter().copied().fold(0.0f32, f32::max);
+    let hi_thresh = if init_energy >= 0.20 { 0.50f32 } else { 0.75f32 };
+    let ms_per_ehop = 1000.0 * (e_hop as f32) / (sr as f32);
+    let t10_ms = early_rms.iter().position(|&v| v >= 0.10).map_or(0.0, |i| i as f32 * ms_per_ehop);
+    let thi_ms = early_rms
+        .iter()
+        .position(|&v| v >= hi_thresh)
+        .map_or(early_win_n as f32 * ms_per_ehop, |i| i as f32 * ms_per_ehop);
+    let mut onset_rise_ms = (thi_ms - t10_ms).max(0.0);
+    if init_energy >= 0.20 && onset_rise_ms > 8.0 {
+        onset_rise_ms = onset_rise_ms.min(3.0 + (1.0 - init_energy.min(1.0)) * 6.0);
+    }
+
+    let (n_sframes, onset_spec_fine, onset_flux_seq, onset_post_flux_rms, onset_post_flux_peak) = if fast_f1 {
+        (0usize, Vec::new(), Vec::new(), 0.0f32, 0.0f32)
+    } else {
+        let s_hop = ((64.0 * (sr as f64 / 22050.0)).round() as usize).max(16);
+        let s_win = masks.s_win;
+        let onset_samp_len = wav
+            .len()
+            .min((onset_sec_cap * sr as f64).round() as usize + s_win)
+            .max(s_win + s_hop * 3);
+        let n_sframes = ((onset_samp_len - s_win) / s_hop + 1).max(4);
+        let s_req = (n_sframes - 1) * s_hop + s_win;
+
+        let mut wav_s;
+        let s_slice: &[f32] = if wav.len() < s_req {
+            wav_s = Vec::with_capacity(s_req);
+            let take = wav.len().min(onset_samp_len);
+            wav_s.extend_from_slice(&wav[..take]);
+            wav_s.resize(s_req, 0.0);
+            &wav_s
+        } else {
+            &wav[..s_req]
+        };
+
+        let mut s_in = masks.fft_short.make_input_vec();
+        let mut s_out = masks.fft_short.make_output_vec();
+        let mut s_scratch = masks.fft_short.make_scratch_vec();
+
+        let mut rs_band_pow = vec![[0.0f32; 9]; n_sframes];
+        let mut s_glob_ref = 1e-8f32;
+        for f in 0..n_sframes {
+            let s0 = f * s_hop;
+            for i in 0..s_win {
+                s_in[i] = s_slice[s0 + i] * masks.s_window[i];
+            }
+            if s_in.len() > s_win {
+                s_in[s_win..].fill(0.0);
+            }
+            let _ = masks.fft_short.process_with_scratch(&mut s_in, &mut s_out, &mut s_scratch);
+            for b_i in 0..9 {
+                let (b0, b1) = masks.s_band_ranges[b_i];
+                let mut sum_p = 0.0f32;
+                for b in b0..b1 {
+                    let c = s_out[b];
+                    sum_p += c.re * c.re + c.im * c.im;
+                }
+                rs_band_pow[f][b_i] = sum_p;
+                if sum_p > s_glob_ref {
+                    s_glob_ref = sum_p;
+                }
+            }
+        }
+
+        let mut onset_spec_fine = Vec::with_capacity(n_sframes * 9);
+        let mut s_frame_max = Vec::with_capacity(n_sframes);
+        let mut s_shape_db = Vec::with_capacity(n_sframes);
+        let mut max_s_frame_max = 0.0f32;
+        for f in 0..n_sframes {
+            let mut f_mx = 0.0f32;
+            for b_i in 0..9 {
+                let v = rs_band_pow[f][b_i];
+                if v > f_mx {
+                    f_mx = v;
+                }
+                let db = (10.0 * (v / s_glob_ref).max(1e-6).log10()).clamp(-50.0, 0.0);
+                onset_spec_fine.push(db / 50.0 + 1.0);
+            }
+            if f_mx > max_s_frame_max {
+                max_s_frame_max = f_mx;
+            }
+            s_frame_max.push(f_mx);
+            let denom = f_mx.max(1e-8);
+            let mut row_db = [0.0f32; 9];
+            for b_i in 0..9 {
+                let db = (10.0 * (rs_band_pow[f][b_i] / denom).max(1e-6).log10()).clamp(-50.0, 0.0);
+                row_db[b_i] = db / 50.0 + 1.0;
+            }
+            s_shape_db.push(row_db);
+        }
+
+        let s_thresh = max_s_frame_max * 0.02;
+        let mut onset_flux_seq = Vec::with_capacity(n_sframes.saturating_sub(1));
+        let mut active_flux_sq_sum = 0.0f32;
+        let mut active_flux_cnt = 0usize;
+        let mut onset_post_flux_peak = 0.0f32;
+        for f in 0..n_sframes.saturating_sub(1) {
+            let mut sum_w = 0.0f32;
+            for b_i in 0..9 {
+                let d = s_shape_db[f + 1][b_i] - s_shape_db[f][b_i];
+                sum_w += d * d * ERB_CONSTS.short_weights[b_i];
+            }
+            let flux_raw = (sum_w + 1e-9).sqrt();
+            let valid = s_frame_max[f] >= s_thresh && s_frame_max[f + 1] >= s_thresh;
+            if valid {
+                onset_flux_seq.push(flux_raw);
+                active_flux_sq_sum += flux_raw * flux_raw;
+                active_flux_cnt += 1;
+                if flux_raw > onset_post_flux_peak {
+                    onset_post_flux_peak = flux_raw;
+                }
+            } else {
+                onset_flux_seq.push(0.0);
+            }
+        }
+        let onset_post_flux_rms = if active_flux_cnt > 0 {
+            (active_flux_sq_sum / active_flux_cnt as f32).sqrt()
+        } else {
+            0.0
+        };
+        (n_sframes, onset_spec_fine, onset_flux_seq, onset_post_flux_rms, onset_post_flux_peak)
+    };
+
+    // 3. Roughness
+    let rough_s0 = 1usize.min(gate_f.saturating_sub(2));
+    let (r_s0, r_s1) = if gate_f > rough_s0 + 1 {
+        (rough_s0, gate_f)
+    } else {
+        (0, gate_f)
+    };
+    let mut spec_roughness = 0.0f32;
+    if r_s1 > r_s0 + 2 {
+        let mut sum_d = 0.0f32;
+        let mut max_d = 0.0f32;
+        let mut cnt_d = 0usize;
+        for f in r_s0..(r_s1 - 1) {
+            if norm_rms[f] >= 0.03 && norm_rms[f + 1] >= 0.03 {
+                let mut s = 0.0f32;
+                for b_i in 0..24 {
+                    let d = norm_erb_mat[f + 1][b_i] - norm_erb_mat[f][b_i];
+                    s += d * d * ERB_CONSTS.error_weights[b_i];
+                }
+                let sd = s.sqrt();
+                sum_d += sd;
+                if sd > max_d {
+                    max_d = sd;
+                }
+                cnt_d += 1;
+            }
+        }
+        if cnt_d > 0 {
+            spec_roughness = (sum_d / cnt_d as f32) + 0.65 * max_d;
+        }
+    }
+
+    let amp_roughness = if r_s1 > r_s0 + 2 {
+        let diffs: Vec<f32> = (r_s0..(r_s1 - 1)).map(|f| norm_rms[f + 1] - norm_rms[f]).collect();
+        let mean_d = diffs.iter().sum::<f32>() / diffs.len() as f32;
+        let var = diffs.iter().map(|&d| (d - mean_d) * (d - mean_d)).sum::<f32>() / diffs.len() as f32;
+        var.sqrt()
+    } else {
+        0.0
+    };
+
+    // Fast AM-Tremolo / PWM-Flutter (8.0..=25.0 Hz) via linearly-detrended sustain+release envelope FFT
+    let mut am_mod_fast = 0.0f32;
+    if last_aud_f >= sust_s0 + 8 {
+        let env_sl = &norm_rms[sust_s0..last_aud_f];
+        let n_am = env_sl.len();
+        let n_f = n_am as f64;
+        let mean_t = 0.5 * (n_f - 1.0);
+        let mean_y = env_sl.iter().map(|&v| v as f64).sum::<f64>() / n_f;
+        let mut num = 0.0f64;
+        let mut den = 0.0f64;
+        for (i, &y) in env_sl.iter().enumerate() {
+            let dt = (i as f64) - mean_t;
+            num += dt * ((y as f64) - mean_y);
+            den += dt * dt;
+        }
+        let slope = if den > 1e-12 { num / den } else { 0.0 };
+        let intercept = mean_y - slope * mean_t;
+        let am_win = get_tls_hanning(n_am);
+        let fft_am = get_tls_real_fft(n_am);
+        let mut a_in = fft_am.make_input_vec();
+        let mut a_out = fft_am.make_output_vec();
+        let mut a_scr = fft_am.make_scratch_vec();
+        for i in 0..n_am {
+            let detrended = (env_sl[i] as f64 - (intercept + slope * (i as f64))) as f32;
+            a_in[i] = detrended * am_win[i];
+        }
+        let _ = fft_am.process_with_scratch(&mut a_in, &mut a_out, &mut a_scr);
+        let a_df = PAL_FPS as f32 / n_am as f32;
+        let mut sum_a2 = 0.0f32;
+        for (b, c) in a_out.iter().enumerate() {
+            let af = b as f32 * a_df;
+            if (8.0..=25.0).contains(&af) {
+                sum_a2 += c.re * c.re + c.im * c.im;
+            }
+        }
+        am_mod_fast = ((sum_a2 * 2.0).sqrt() / ((n_am as f32) * 0.612).max(1.0)).min(1.0);
+    }
+
+    // 3b. Direct Vibrato Depth (1.8..=9.0 Hz), Fast-FM Gargle (9.0..=24.0 Hz), Rate & Pitch Stability (incl. release tails & short notes)
+    let vib_s0 = (att_end + 2).max(pitch_s0);
+    let mut sust_vib_cents = 0.0f32;
+    let mut max_win_vib_cents = 0.0f32;
+    let mut late_vib_cents = 0.0f32;
+    let mut fast_vib_cents = 0.0f32;
+    let mut vib_rate_hz = 0.0f32;
+    let mut p95_pitch_dev_cents = 0.0f32;
+
+    struct VibScratch {
+        in_buf: Vec<f32>,
+        out_buf: Vec<Complex<f32>>,
+        scr_buf: Vec<Complex<f32>>,
+        cached_len: usize,
+        cached_fft: Option<Arc<dyn RealToComplex<f32>>>,
+        cached_hann: Vec<f32>,
+    }
+    impl VibScratch {
+        fn new() -> Self {
+            Self {
+                in_buf: Vec::new(),
+                out_buf: Vec::new(),
+                scr_buf: Vec::new(),
+                cached_len: 0,
+                cached_fft: None,
+                cached_hann: Vec::new(),
+            }
+        }
+        fn measure(&mut self, cents_sl: &[f32]) -> (f32, f32, f32) {
+            let len = cents_sl.len();
+            if len < 6 {
+                return (0.0, 0.0, 0.0);
+            }
+            if self.cached_len != len {
+                let fft_v = get_tls_real_fft(len);
+                let out_len = len / 2 + 1;
+                let scr_len = fft_v.get_scratch_len();
+                self.in_buf.resize(len, 0.0);
+                self.out_buf.resize(out_len, Complex::new(0.0, 0.0));
+                self.scr_buf.resize(scr_len, Complex::new(0.0, 0.0));
+                self.cached_hann = get_tls_hanning(len);
+                self.cached_fft = Some(fft_v);
+                self.cached_len = len;
+            }
+            let mean_c = cents_sl.iter().sum::<f32>() / len as f32;
+            for i in 0..len {
+                self.in_buf[i] = (cents_sl[i] - mean_c) * self.cached_hann[i];
+            }
+            if let Some(ref fft_v) = self.cached_fft {
+                let _ = fft_v.process_with_scratch(&mut self.in_buf, &mut self.out_buf, &mut self.scr_buf);
+            }
+            let c_df = PAL_FPS as f32 / len as f32;
+            let mut sum_slow2 = 0.0f32;
+            let mut sum_fast2 = 0.0f32;
+            let mut weighted_f = 0.0f32;
+            let mut sum_all2 = 0.0f32;
+            for (b, c) in self.out_buf.iter().enumerate() {
+                let cf = b as f32 * c_df;
+                let p2 = c.re * c.re + c.im * c.im;
+                if (1.8..=9.0).contains(&cf) {
+                    sum_slow2 += p2;
+                    weighted_f += cf * p2;
+                    sum_all2 += p2;
+                } else if cf > 9.0 && cf <= 24.0 {
+                    sum_fast2 += p2;
+                    weighted_f += cf * p2;
+                    sum_all2 += p2;
+                }
+            }
+            let norm_d = ((len as f32) * 0.612).max(1.0);
+            let slow_c = ((sum_slow2 * 2.0).sqrt() / norm_d).min(60.0);
+            let fast_c = ((sum_fast2 * 2.0).sqrt() / norm_d).min(60.0);
+            let tot_c = ((sum_all2 * 2.0).sqrt() / norm_d).min(60.0);
+            let rate = if tot_c >= 4.0 && sum_all2 > 1e-12 {
+                weighted_f / sum_all2
+            } else {
+                0.0
+            };
+            (slow_c, fast_c, rate)
+        }
+    }
+
+    if !pitch_static && n_frames >= pitch_s0 + 6 && masks.vib_hi_bin > masks.vib_lo_bin + 1 {
+        // Use a 2-3 tick (40-60 ms) pitch-adaptive Hann window so adjacent low-pitch harmonics
+        // (e.g. C2 = 65 Hz) never smear across each other while 2-20 Hz FM/vibrato still resolves cleanly.
+        let v_win = ((3.2 * sr as f64 / masks.f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
+        let v_fft_len = next_5_smooth_even((v_win * 2).max(2048));
+        let df_v = sr as f64 / v_fft_len as f64;
+        // Select the lowest harmonic in 190..=3600 Hz with >= 25% of the strongest harmonic's
+        // energy (so missing fundamentals skip to H2/H3/H4 cleanly, while lower partials aren't
+        // abandoned for noisy/beating upper modes in bells/chimes).
+        let mut best_h_raw = 0.0f64;
+        for h_cand in 1usize..=5 {
+            let fh = (h_cand as f64) * masks.f0;
+            if (190.0..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
+                let v = h_raw_sum[h_cand - 1];
+                if v > best_h_raw {
+                    best_h_raw = v;
+                }
+            }
+        }
+        let mut v_target_h = 0usize;
+        if best_h_raw > 0.0 {
+            let thresh = best_h_raw * 0.25;
+            for h_cand in 1usize..=5 {
+                let fh = (h_cand as f64) * masks.f0;
+                if (190.0..=3600.0).contains(&fh)
+                    && masks.harm_bin_ranges[h_cand - 1].is_some()
+                    && h_raw_sum[h_cand - 1] >= thresh
+                {
+                    v_target_h = h_cand;
+                    break;
+                }
+            }
+        }
+        if v_target_h == 0 {
+            v_target_h = 1;
+            for &h_cand in &[1usize, 3, 2, 5, 4] {
+                let fh = (h_cand as f64) * masks.f0;
+                if (190.0..=3600.0).contains(&fh) {
+                    v_target_h = h_cand;
+                    break;
+                }
+            }
+        }
+        let v_center_hz = (v_target_h as f64) * masks.f0;
+        let n_vbins = v_fft_len / 2 + 1;
+        let v_lo_b = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1);
+        let v_hi_b = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+        let v_hann = get_tls_hanning(v_win);
+        let fft_tick = get_tls_real_fft(v_fft_len);
+        let mut t_in = fft_tick.make_input_vec();
+        let mut t_out = fft_tick.make_output_vec();
+        let mut t_scr = fft_tick.make_scratch_vec();
+
+        let mut f_inst: Vec<f32> = Vec::with_capacity(n_frames - pitch_s0);
+        let mut frame_idxs: Vec<usize> = Vec::with_capacity(n_frames - pitch_s0);
+        let min_pk_scale = 0.12f32 * 0.353553f32 * (v_win as f32);
+        if v_hi_b > v_lo_b + 1 {
+            for f in pitch_s0..n_frames {
+                // Skip near-silent tail frames so random spectral floor noise never creates fake vibrato.
+                if norm_rms[f] < 0.04 {
+                    continue;
+                }
+                let s0 = (f * hop).saturating_sub((v_win - hop) / 2);
+                if s0 + v_win > wav.len() {
+                    break;
+                }
+                let mut lsq = 0.0f64;
+                t_in.fill(0.0);
+                for j in 0..v_win {
+                    let v = wav[s0 + j];
+                    lsq += (v as f64) * (v as f64);
+                    t_in[j] = v * v_hann[j];
+                }
+                let lrms = (lsq / (v_win as f64)).sqrt().max(1e-9) as f32;
+                let _ = fft_tick.process_with_scratch(&mut t_in, &mut t_out, &mut t_scr);
+
+                let mut pk_abs = v_lo_b;
+                let mut pk_val = -1.0f32;
+                let mag_at = |b: usize| -> f32 {
+                    let c = t_out[b];
+                    (c.re * c.re + c.im * c.im).sqrt()
+                };
+                for b in v_lo_b..=v_hi_b {
+                    let m = mag_at(b);
+                    if m > pk_val {
+                        pk_val = m;
+                        pk_abs = b;
+                    }
+                }
+                // Require an interior sinusoidal peak (>= 12% local RMS amplitude, not wall-clamped)
+                // so beating nulls or unrelated boundary partials never synthesize fake pitch jumps.
+                let is_interior = pk_abs > v_lo_b
+                    && pk_abs < v_hi_b
+                    && pk_val > mag_at(pk_abs - 1)
+                    && pk_val > mag_at(pk_abs + 1);
+                if !is_interior || pk_val < min_pk_scale * lrms {
+                    continue;
+                }
+                let y_m1 = mag_at(pk_abs - 1).max(1e-7).ln();
+                let y_0 = pk_val.max(1e-7).ln();
+                let y_p1 = mag_at(pk_abs + 1).max(1e-7).ln();
+                let denom = y_m1 - 2.0 * y_0 + y_p1;
+                let delta = if denom.abs() > 1e-6 {
+                    (0.5 * (y_m1 - y_p1) / denom).clamp(-0.5, 0.5)
+                } else {
+                    0.0
+                };
+                f_inst.push(((pk_abs as f64 + delta as f64) * df_v) as f32);
+                frame_idxs.push(f);
+            }
+        }
+        if f_inst.len() >= 6 {
+            let mut sorted_f = f_inst.clone();
+            sorted_f.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n_fi = f_inst.len();
+            let f_med = if n_fi % 2 == 1 {
+                sorted_f[n_fi / 2]
+            } else {
+                0.5 * (sorted_f[n_fi / 2 - 1] + sorted_f[n_fi / 2])
+            };
+            if f_med > 50.0 {
+                let cents: Vec<f32> = f_inst.iter().map(|&fi| 1200.0 * (fi / f_med).max(1e-3).log2()).collect();
+                let mut abs_cents: Vec<f32> = cents.iter().map(|&c| c.abs()).collect();
+                abs_cents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(60.0);
+
+                let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
+                let vib_sl = &cents[vib_off..];
+                if vib_sl.len() >= 8 {
+                    let mut vib_scr = VibScratch::new();
+                    let (sv, fv, rhz) = vib_scr.measure(vib_sl);
+                    sust_vib_cents = sv;
+                    fast_vib_cents = fv;
+                    vib_rate_hz = rhz;
+                    let half_off = vib_sl.len() / 2;
+                    if vib_sl.len() - half_off >= 6 {
+                        late_vib_cents = vib_scr.measure(&vib_sl[half_off..]).0;
+                    } else {
+                        late_vib_cents = sust_vib_cents;
+                    }
+                    let win_w = 12usize.min(vib_sl.len());
+                    max_win_vib_cents = sust_vib_cents;
+                    if vib_sl.len() >= win_w {
+                        let mut pos = 0usize;
+                        while pos + win_w <= vib_sl.len() {
+                            let wv = vib_scr.measure(&vib_sl[pos..pos + win_w]).0;
+                            if wv > max_win_vib_cents {
+                                max_win_vib_cents = wv;
+                            }
+                            pos += 2;
+                        }
+                        if vib_sl.len() > win_w && (vib_sl.len() - win_w) % 2 != 0 {
+                            let wv = vib_scr.measure(&vib_sl[vib_sl.len() - win_w..]).0;
+                            if wv > max_win_vib_cents {
+                                max_win_vib_cents = wv;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Sub-Fundamental Rumble & Interharmonic Sideband Ratio (all audible post-attack frames; sustain fallback)
+    let has_sub = masks.sub_mask.iter().any(|&v| v);
+    let has_inter = masks.interharm_mask.iter().any(|&v| v);
+    let mut sub_rumble = 0.0f32;
+    let mut interharm_ratio = 0.0f32;
+    if (has_sub || has_inter) && n_frames > 0 {
+        let mut sum_sub = 0.0f32;
+        let mut sum_inter = 0.0f32;
+        let mut aud_cnt = 0usize;
+        let frame_ratios = |f: usize| -> (f32, f32) {
+            let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let mut tot = 1e-8f32;
+            let mut s_sub = 0.0f32;
+            let mut s_int = 0.0f32;
+            for b in 0..n_bins {
+                let p = row[b];
+                tot += p;
+                if has_sub && masks.sub_mask[b] {
+                    s_sub += p;
+                }
+                if has_inter && masks.interharm_mask[b] {
+                    s_int += p;
+                }
+            }
+            (s_sub / tot, s_int / tot)
+        };
+        let aud_end = last_aud_f.min(n_frames);
+        for f in att_end..aud_end {
+            if norm_rms[f] >= 0.04 {
+                let (sr_f, ir_f) = frame_ratios(f);
+                sum_sub += sr_f;
+                sum_inter += ir_f;
+                aud_cnt += 1;
+            }
+        }
+        if aud_cnt == 0 && sust_s1 > sust_s0 {
+            for f in sust_s0..sust_s1 {
+                let (sr_f, ir_f) = frame_ratios(f);
+                sum_sub += sr_f;
+                sum_inter += ir_f;
+                aud_cnt += 1;
+            }
+        }
+        if aud_cnt > 0 {
+            let cnt = aud_cnt as f32;
+            if has_sub {
+                sub_rumble = sum_sub / cnt;
+            }
+            if has_inter {
+                interharm_ratio = sum_inter / cnt;
+            }
+        }
+    }
+
+    // 4b. 50..10500 Hz Spectral Flatness & Crest Factor (Early 0..min(gate_f, 7) and Sustain)
+    let mut early_flatness = 0.0f32;
+    let mut early_crest = 0.0f32;
+    let mut sust_flatness = 0.0f32;
+    let mut sust_crest = 0.0f32;
+    let flat_b0 = masks.flat_b0;
+    let flat_b1 = masks.flat_b1;
+    if flat_b1 > flat_b0 + 1 {
+        let n_flat = (flat_b1 - flat_b0) as f32;
+        let inv_nf = 1.0f32 / n_flat;
+        let half_log_nf = 0.5f32 * n_flat.ln();
+        let early_flat_end = gate_f.min(7);
+        let mut early_f_sum = 0.0f32;
+        let mut early_c_sum = 0.0f32;
+        let mut early_cnt = 0usize;
+        let mut sust_f_sum = 0.0f32;
+        let mut sust_c_sum = 0.0f32;
+        let mut sust_cnt = 0usize;
+        for f in 0..gate_f {
+            let in_early = f < early_flat_end;
+            let in_sust = f >= sust_s0 && f < sust_s1;
+            if (!in_early && !in_sust) || norm_rms[f] < 0.05 {
+                continue;
+            }
+            let p_row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let m_row = &spec_mat[f * n_bins..(f + 1) * n_bins];
+            let mut sum_m = 0.0f32;
+            let mut sum_p = 0.0f32;
+            let mut max_m = 0.0f32;
+            for b in flat_b0..flat_b1 {
+                let mag = m_row[b];
+                sum_m += mag;
+                sum_p += p_row[b];
+                if mag > max_m {
+                    max_m = mag;
+                }
+            }
+            let mean_m = sum_m * inv_nf;
+            let rms_m = (sum_p * inv_nf).sqrt();
+            if mean_m > 1e-9 && rms_m > 1e-9 {
+                let m_floor = mean_m * 1e-4;
+                let mut sum_log = 0.0f32;
+                for b in flat_b0..flat_b1 {
+                    sum_log += m_row[b].max(m_floor).ln();
+                }
+                let flat_f = ((sum_log * inv_nf).exp() / mean_m).clamp(0.0, 1.0);
+                let crest_raw = (max_m / rms_m).max(1.0);
+                let crest_f = (crest_raw.ln() / half_log_nf).clamp(0.0, 1.0);
+                if in_early {
+                    early_f_sum += flat_f;
+                    early_c_sum += crest_f;
+                    early_cnt += 1;
+                }
+                if in_sust {
+                    sust_f_sum += flat_f;
+                    sust_c_sum += crest_f;
+                    sust_cnt += 1;
+                }
+            }
+        }
+        if early_cnt > 0 {
+            early_flatness = early_f_sum / early_cnt as f32;
+            early_crest = early_c_sum / early_cnt as f32;
+        }
+        if sust_cnt > 0 {
+            sust_flatness = sust_f_sum / sust_cnt as f32;
+            sust_crest = sust_c_sum / sust_cnt as f32;
+        } else {
+            sust_flatness = early_flatness;
+            sust_crest = early_crest;
+        }
+    }
+
+    // 4b-bis. Non-overlapping 1-Tick (20 ms) Spectral Alternation (50..6000 Hz)
+    let mut tick_spec_flux = 0.0f32;
+    let k_cnt_t = masks.t_k1.saturating_sub(masks.t_k0) + 1;
+    if !skip_tick_flux && hop <= 2048 && k_cnt_t >= 2 && last_aud_f > att_end + 1 && masks.t_win.len() == hop {
+        let mut tf_in = masks.fft_tick_flux.make_input_vec();
+        let mut tf_out = masks.fft_tick_flux.make_output_vec();
+        let mut tf_scr = masks.fft_tick_flux.make_scratch_vec();
+        let mut prev_mag: Vec<f32> = Vec::new();
+        let mut cur_mag = vec![0.0f32; k_cnt_t];
+        let mut prev_f = usize::MAX;
+        let mut sum_d = 0.0f32;
+        let mut sum_d2 = 0.0f32;
+        let mut cnt_p = 0usize;
+        let aud_end = last_aud_f.min(n_frames);
+        for f in att_end..aud_end {
+            if f == gate_f || norm_rms[f] < 0.12 || f * hop + hop > wav.len() {
+                continue;
+            }
+            tf_in.fill(0.0);
+            let base = f * hop;
+            for i in 0..hop {
+                tf_in[i] = wav[base + i] * masks.t_win[i];
+            }
+            let _ = masks.fft_tick_flux.process_with_scratch(&mut tf_in, &mut tf_out, &mut tf_scr);
+            let mut l2_sq = 0.0f32;
+            for ki in 0..k_cnt_t {
+                let c = tf_out[masks.t_k0 + ki];
+                let m = (c.re * c.re + c.im * c.im).sqrt();
+                cur_mag[ki] = m;
+                l2_sq += m * m;
+            }
+            let l2 = l2_sq.sqrt();
+            if l2 > 1e-7 {
+                let inv = 1.0f32 / l2;
+                for m in cur_mag.iter_mut() {
+                    *m *= inv;
+                }
+                if prev_f != usize::MAX && f == prev_f + 1 {
+                    let mut d2 = 0.0f32;
+                    for ki in 0..k_cnt_t {
+                        let d = cur_mag[ki] - prev_mag[ki];
+                        d2 += d * d;
+                    }
+                    sum_d += d2.sqrt();
+                    sum_d2 += d2;
+                    cnt_p += 1;
+                }
+                if prev_mag.is_empty() {
+                    prev_mag = cur_mag.clone();
+                } else {
+                    prev_mag.copy_from_slice(&cur_mag);
+                }
+                prev_f = f;
+            } else {
+                prev_f = usize::MAX;
+            }
+        }
+        if cnt_p > 0 {
+            let c_f = cnt_p as f32;
+            tick_spec_flux = 0.4 * (sum_d / c_f) + 0.6 * (sum_d2 / c_f).sqrt();
+        }
+    }
+
+    // 4c. Time-Domain Pitch Periodicity (Normalized Zero-Mean ACF at T0 = sr / f0)
+    let compute_acf_window = |w0: usize, w1: usize| -> f32 {
+        if masks.f0 < 40.0 || w1 <= w0 + 64 {
+            return 0.0;
+        }
+        let sl = &wav[w0..w1.min(wav.len())];
+        let wlen = sl.len();
+        if wlen < 64 {
+            return 0.0;
+        }
+        let mean_x = sl.iter().sum::<f32>() / wlen as f32;
+        let mut x = Vec::with_capacity(wlen);
+        let mut tot_x2 = 0.0f32;
+        for &v in sl {
+            let d = v - mean_x;
+            tot_x2 += d * d;
+            x.push(d);
+        }
+        if tot_x2 <= 1e-6f32 * wlen as f32 {
+            return 0.0;
+        }
+        let t0 = sr as f64 / masks.f0;
+        let l0 = ((t0 * 0.94).round() as usize).max(4);
+        let l1 = (t0 * 1.06).round() as usize;
+        if l1 <= l0 || l1 + 32 > wlen {
+            return 0.0;
+        }
+        let step = if l1 > l0 + 31 { (l1 - l0 + 30) / 31 } else { 1 };
+        let mut best_acf = 0.0f32;
+        let mut lag = l0;
+        while lag <= l1 {
+            let n_p = wlen - lag;
+            let mut num = 0.0f32;
+            let mut d1 = 0.0f32;
+            let mut d2 = 0.0f32;
+            for i in 0..n_p {
+                let a = x[i];
+                let b = x[i + lag];
+                num += a * b;
+                d1 += a * a;
+                d2 += b * b;
+            }
+            let acf = num / (d1 * d2).sqrt().max(1e-12);
+            if acf > best_acf {
+                best_acf = acf;
+            }
+            lag += step;
+        }
+        best_acf.clamp(0.0, 1.0)
+    };
+
+    let (early_acf, sust_acf) = if fast_f1 {
+        (0.0f32, 0.0f32)
+    } else {
+        let acf_gate_s = gate_sec.unwrap_or((gate_f as f64) / PAL_FPS);
+        let e_acf_s0 = ((0.020 * sr as f64).round() as usize).min(wav.len());
+        let e_acf_s1 = (((acf_gate_s - 0.01).min(0.140).max(0.040) * sr as f64).round() as usize)
+            .min(wav.len())
+            .min(e_acf_s0 + 6144);
+        let early_acf = compute_acf_window(e_acf_s0, e_acf_s1);
+
+        let su_acf_s1 = ((acf_gate_s * sr as f64).round() as usize).min(wav.len());
+        let min_su_len = ((0.060 * sr as f64).round() as usize)
+            .max((3.0 * sr as f64 / masks.f0.max(40.0)).ceil() as usize + 64);
+        let su_acf_s0 = (sust_s0 * hop)
+            .min(su_acf_s1.saturating_sub(min_su_len))
+            .max(e_acf_s0.min(su_acf_s1));
+        let su_acf_s1_cap = su_acf_s1.min(su_acf_s0 + 6144);
+        let sust_acf = compute_acf_window(su_acf_s0, su_acf_s1_cap);
+        (early_acf, sust_acf)
+    };
+
+    // 5. Pitch-Invariant Spectral Centroid Trajectory
+    let mut centroid_oct = vec![0.0f32; n_frames];
+    let f0_f32 = masks.f0 as f32;
+    let f0_floor = f0_f32 * 0.8;
+    for f in 0..n_frames {
+        let row = &spec_mat[f * n_bins..(f + 1) * n_bins];
+        let mut fe = 1e-7f32;
+        let mut wf = 0.0f32;
+        for b in 0..n_bins {
+            if masks.valid_f_mask[b] {
+                let m = row[b];
+                fe += m;
+                wf += m * masks.freqs[b];
+            }
+        }
+        let chz = wf / fe;
+        centroid_oct[f] = (chz.max(f0_floor) / f0_f32).log2();
+    }
+    let att_centroid = centroid_oct[..att_end].iter().sum::<f32>() / att_end as f32;
+    let early_centroid = if early_end > att_end {
+        centroid_oct[att_end..early_end].iter().sum::<f32>() / (early_end - att_end) as f32
+    } else {
+        att_centroid
+    };
+    let sust_centroid = if gate_f > sust_start {
+        let mut num = 0.0f32;
+        let mut den = 0.0f32;
+        for f in sust_start..gate_f {
+            if norm_rms[f] >= 0.03 {
+                let w = (norm_rms[f] * norm_rms[f]).max(1e-8);
+                num += centroid_oct[f] * w;
+                den += w;
+            }
+        }
+        if den > 0.0 {
+            num / den
+        } else {
+            early_centroid
+        }
+    } else {
+        early_centroid
+    };
+    let centroid_drop = att_centroid - sust_centroid;
+
+    let sust_early_rms = if sust_mid > sust_start {
+        norm_rms[sust_start..sust_mid].iter().sum::<f32>() / (sust_mid - sust_start) as f32
+    } else {
+        norm_rms[n_frames - 1]
+    };
+    let sust_late_rms = if gate_f > sust_mid {
+        norm_rms[sust_mid..gate_f].iter().sum::<f32>() / (gate_f - sust_mid) as f32
+    } else {
+        sust_early_rms
+    };
+    let rel_rms = if rel_mid > gate_f {
+        norm_rms[gate_f..rel_mid].iter().sum::<f32>() / (rel_mid - gate_f) as f32
+    } else {
+        0.0
+    };
+    let rel_late_rms = if n_frames > rel_mid {
+        norm_rms[rel_mid..n_frames].iter().sum::<f32>() / (n_frames - rel_mid) as f32
+    } else {
+        0.0
+    };
+
+    let mut early_decay_curve = [0.0f32; 15];
+    let early_decay_len = gate_f.min(16).saturating_sub(1).min(15);
+    for k in 0..early_decay_len {
+        early_decay_curve[k] = norm_rms[1 + k];
+    }
+
+    let (raw_rms, raw_peak) = if !wav.is_empty() {
+        let mut sum_sq = 0.0f32;
+        let mut pk = 0.0f32;
+        for &v in wav {
+            sum_sq += v * v;
+            let av = v.abs();
+            if av > pk {
+                pk = av;
+            }
+        }
+        ((sum_sq / wav.len() as f32).sqrt(), pk)
+    } else {
+        (0.0, 0.0)
+    };
+
+    // 6. Mid-note & Audible Release Smoothness / Anti-Click Guard (15ms .. last_audible: DC thump, sample peak, ERB flux)
+    let hop_20 = (sr / 50).max(1) as usize;
+    let gate_s = gate_sec.unwrap_or((gate_f as f64) / PAL_FPS);
+    let i0_20 = ((0.015 * sr as f64).round() as usize).min(wav.len());
+    let i1_20 = if last_aud_f > 0 {
+        ((last_aud_f + 1) * hop).min(wav.len())
+    } else {
+        0
+    };
+    let gate_samp = (gate_s * sr as f64).round() as usize;
+    let gate_knee_bin = if gate_samp >= i0_20 {
+        Some((gate_samp - i0_20) / hop_20)
+    } else {
+        None
+    };
+    let mut max_interior_spike = 0.0f32;
+    let mut max_interior_step = 0.0f32;
+    let mut mean_interior_step = 0.0f32;
+    if i1_20 > i0_20 {
+        let n_20 = (i1_20 - i0_20) / hop_20;
+        if n_20 >= 3 {
+            let mut env20 = Vec::with_capacity(n_20);
+            for k in 0..n_20 {
+                let a = i0_20 + k * hop_20;
+                let mut sq = 0.0f32;
+                for &v in &wav[a..a + hop_20] {
+                    sq += v * v;
+                }
+                env20.push((sq / hop_20 as f32 + 1e-10).sqrt());
+            }
+            let max_env20 = env20.iter().copied().fold(0.0f32, f32::max);
+            let p90_20 = percentile_active(&env20, 90, 100, 0.05)
+                .max(max_env20 * 0.25)
+                .max(1e-6);
+            for i in 1..(n_20 - 1) {
+                let sp = (env20[i] - 0.5 * (env20[i - 1] + env20[i + 1])).max(0.0) / p90_20;
+                if sp > max_interior_spike {
+                    max_interior_spike = sp;
+                }
+            }
+            let mut step_sum = 0.0f32;
+            let mut step_cnt = 0usize;
+            for i in 1..n_20 {
+                // Skip transitions touching the single 20ms boundary bin straddling gate_s (natural release knee)
+                if let Some(kb) = gate_knee_bin {
+                    if i == kb || i == kb + 1 {
+                        continue;
+                    }
+                }
+                let st = (env20[i] - env20[i - 1]).abs() / p90_20;
+                if st > max_interior_step {
+                    max_interior_step = st;
+                }
+                step_sum += st;
+                step_cnt += 1;
+            }
+            if step_cnt > 0 {
+                mean_interior_step = step_sum / step_cnt as f32;
+            }
+        }
+    }
+
+    let spec_f0 = 1usize.min(gate_f);
+    let spec_f1 = n_frames;
+    let mut max_interior_spec_jump = 0.0f32;
+    let mut max_interior_hf_erb_burst = 0.0f32;
+    let mut max_interior_full_erb_burst = 0.0f32;
+    let mut max_interior_erb_notch = 0.0f32;
+    let mut max_interior_up_erb_jump = 0.0f32;
+    let mut max_interior_dc_thump = 0.0f32;
+    if spec_f1 > spec_f0 + 1 {
+        let df_hz_sp = sr as f32 / masks.fft_len as f32;
+        let dc_max_hz = (0.65 * (masks.f0 as f32)).min(160.0).max(df_hz_sp * 1.5);
+        let mut dc_ratio = vec![0.0f32; spec_f1 + 1];
+        for f in 0..=spec_f1.min(n_frames - 1) {
+            let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let mut tot = 1e-9f32;
+            let mut sub_p = 0.0f32;
+            for b in 0..n_bins {
+                let p = row[b];
+                tot += p;
+                if masks.freqs[b] <= dc_max_hz {
+                    sub_p += p;
+                }
+            }
+            dc_ratio[f] = sub_p / tot;
+        }
+
+        for f in (spec_f0 + 1)..spec_f1 {
+            if norm_rms[f - 1] >= 0.05 && norm_rms[f] >= 0.05 {
+                if f != gate_f {
+                    let mut diffs = [0.0f32; 24];
+                    let mut l1 = 0.0f32;
+                    for b in 0..24 {
+                        let d = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).abs();
+                        diffs[b] = d;
+                        l1 += d;
+                    }
+                    let avg_l1 = l1 / 24.0;
+                    diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let top6_l1 = diffs[18..24].iter().sum::<f32>() / 6.0;
+                    let spec_jump = 0.4 * avg_l1 + 0.6 * top6_l1;
+                    if spec_jump > max_interior_spec_jump {
+                        max_interior_spec_jump = spec_jump;
+                    }
+                }
+
+                // Upward mid/high ERB surge over bands 6..24 (485 Hz .. 10.8 kHz, 1- and 2-frame rise)
+                let has_f2 = f >= spec_f0 + 2 && norm_rms[f - 2] >= 0.05;
+                let mut up_diffs = [0.0f32; 18];
+                let mut up_sum = 0.0f32;
+                for bi in 0..18 {
+                    let b = 6 + bi;
+                    let u1 = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).max(0.0);
+                    let u2 = if has_f2 {
+                        (norm_erb_mat[f][b] - norm_erb_mat[f - 2][b]).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let u = u1.max(0.85 * u2);
+                    up_diffs[bi] = u;
+                    up_sum += u;
+                }
+                let avg_up = up_sum / 18.0;
+                up_diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let top6_up = up_diffs[12..18].iter().sum::<f32>() / 6.0;
+                let up_jump = 0.4 * avg_up + 0.6 * top6_up;
+                if up_jump > max_interior_up_erb_jump {
+                    max_interior_up_erb_jump = up_jump;
+                }
+
+                let dc_j1 = (dc_ratio[f] - dc_ratio[f - 1]).max(0.0);
+                if dc_j1 > max_interior_dc_thump {
+                    max_interior_dc_thump = dc_j1;
+                }
+
+                if f + 1 < spec_f1 && norm_rms[f + 1] >= 0.05 {
+                    let mut hf_spike = 0.0f32;
+                    let mut full_spike = 0.0f32;
+                    let mut notch_sum = 0.0f32;
+                    for b in 0..24 {
+                        let prev_b = norm_erb_mat[f - 1][b];
+                        let next_b = norm_erb_mat[f + 1][b];
+                        let cur_b = norm_erb_mat[f][b];
+                        let nb = 0.5 * (prev_b + next_b);
+                        let diff = cur_b - nb;
+                        full_spike += diff.abs() * ERB_CONSTS.error_weights[b];
+                        if b >= 12 {
+                            hf_spike += diff.max(0.0);
+                        }
+                        let bridge = prev_b.min(next_b);
+                        notch_sum += (bridge - cur_b).max(0.0);
+                    }
+                    let avg_hf_spike = hf_spike / 12.0;
+                    let avg_notch = notch_sum / 24.0;
+                    if avg_hf_spike > max_interior_hf_erb_burst {
+                        max_interior_hf_erb_burst = avg_hf_spike;
+                    }
+                    if full_spike > max_interior_full_erb_burst {
+                        max_interior_full_erb_burst = full_spike;
+                    }
+                    if avg_notch > max_interior_erb_notch {
+                        max_interior_erb_notch = avg_notch;
+                    }
+                    let dc_s2 = (dc_ratio[f] - 0.5 * (dc_ratio[f - 1] + dc_ratio[f + 1])).max(0.0);
+                    if dc_s2 > max_interior_dc_thump {
+                        max_interior_dc_thump = dc_s2;
+                    }
+                }
+            }
+        }
+    }
+
+    // 10 ms pitch/SR-invariant 2nd-difference RMS + sample-peak click detector (~0.09 ms tap spacing)
+    let hop_10 = (sr / 100).max(4) as usize;
+    let d2_step = ((sr as f64 / 11025.0).round() as usize).max(1);
+    let mut max_interior_hf_burst = 0.0f32;
+    let mut max_interior_sample_click = 0.0f32;
+    if i1_20 > i0_20 + hop_10 * 3 {
+        let n_10 = (i1_20 - i0_20) / hop_10;
+        let mut d2_env = Vec::with_capacity(n_10);
+        let mut d2_peak = Vec::with_capacity(n_10);
+        for k in 0..n_10 {
+            let a = (i0_20 + k * hop_10).max(2 * d2_step);
+            let b_end = (a + hop_10).min(wav.len());
+            if b_end <= a {
+                d2_env.push(0.0);
+                d2_peak.push(0.0);
+                continue;
+            }
+            let mut sq = 0.0f32;
+            let mut pk = 0.0f32;
+            for i in a..b_end {
+                let d2 = wav[i] - 2.0 * wav[i - d2_step] + wav[i - 2 * d2_step];
+                sq += d2 * d2;
+                let ad = d2.abs();
+                if ad > pk {
+                    pk = ad;
+                }
+            }
+            d2_env.push((sq / (b_end - a) as f32 + 1e-11).sqrt());
+            d2_peak.push(pk);
+        }
+        let d2_med = percentile_active(&d2_env, 50, 100, 0.05).max(1e-6);
+        let d2_p95 = percentile_active(&d2_env, 95, 100, 0.05).max(d2_med);
+        if d2_p95 > 1e-5 {
+            for k in 1..(d2_env.len().saturating_sub(1)) {
+                let nb = 0.5 * (d2_env[k - 1] + d2_env[k + 1]).max(d2_med * 0.20);
+                let burst = (d2_env[k] - nb).max(0.0) / d2_med;
+                if burst > max_interior_hf_burst {
+                    max_interior_hf_burst = burst;
+                }
+            }
+        }
+        let d2pk_med = percentile_active(&d2_peak, 50, 100, 0.05).max(1e-6);
+        let d2pk_p95 = percentile_active(&d2_peak, 95, 100, 0.05).max(d2pk_med);
+        if d2pk_p95 > 1e-5 {
+            for k in 1..(d2_peak.len().saturating_sub(1)) {
+                let nb = 0.5 * (d2_peak[k - 1] + d2_peak[k + 1]).max(d2pk_med * 0.20);
+                let cburst = (d2_peak[k] - nb).max(0.0) / d2pk_med;
+                if cburst > max_interior_sample_click {
+                    max_interior_sample_click = cburst;
+                }
+            }
+        }
+    }
+
+    let rms_db: Vec<f32> = norm_rms
+        .iter()
+        .map(|&r| (((20.0 * r.max(1e-4).log10()).clamp(-42.0, 3.0)) + 42.0) / 45.0)
+        .collect();
+
+    // 7. Continuous 12-Bin Pitch-Class Chroma Profile + Diagnostic Comb Pitch
+    let mut chroma_vec = [0.0f32; 12];
+    let mut sust_fine_spec = [0.0f32; 48];
+    let mut tonal_pitch_st = 0.0f32;
+    let mut tonal_strength = 0.0f32;
+    if sust_s1 > sust_s0 && masks.f0 >= 40.0 {
+        let mut mean_pow = vec![0.0f32; n_bins];
+        let mut active_cnt = 0usize;
+        for f in sust_s0..sust_s1 {
+            if norm_rms[f] >= 0.05 {
+                let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+                for b in 0..n_bins {
+                    mean_pow[b] += row[b];
+                }
+                active_cnt += 1;
+            }
+        }
+        if active_cnt > 0 {
+            let df_hz = sr as f64 / masks.fft_len as f64;
+            let nyq_hz = sr as f64 * 0.45;
+            let f0 = masks.f0;
+            let mut chroma_raw = [0.0f64; 12];
+            for b in 1..n_bins {
+                let (cls, w_sal) = masks.bin_to_chroma[b];
+                if cls < 12 {
+                    chroma_raw[cls as usize] += (mean_pow[b].max(0.0) as f64).sqrt() * (w_sal as f64);
+                }
+            }
+            let c_norm = chroma_raw.iter().map(|&v| v * v).sum::<f64>().sqrt();
+            if c_norm > 1e-9 {
+                for i in 0..12 {
+                    chroma_vec[i] = (chroma_raw[i] / c_norm) as f32;
+                }
+            }
+
+            let tot_p: f32 = mean_pow.iter().sum();
+            if tot_p > 1e-10 {
+                let mut fine_bins_pow = [0.0f64; 48];
+                for b in 1..n_bins {
+                    let bi = masks.bin_to_fine48[b];
+                    if bi >= 0 {
+                        fine_bins_pow[bi as usize] += mean_pow[b].max(0.0) as f64;
+                    }
+                }
+                let tot_p64 = (tot_p as f64).max(1e-12);
+                for bi in 0..48 {
+                    let db = (10.0 * (fine_bins_pow[bi] / tot_p64).max(1e-6).log10()).clamp(-50.0, 0.0);
+                    sust_fine_spec[bi] = (db / 50.0 + 1.0) as f32;
+                }
+                if is_ref {
+                    let mut best_score = 0.0f32;
+                    let mut best_st = 0.0f32;
+                    let comb_band = |fc: f64| -> f32 {
+                        if fc >= nyq_hz || fc < 30.0 {
+                            return 0.0;
+                        }
+                        let bw = (fc * 0.035).max(df_hz * 0.65);
+                        let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
+                        let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
+                        let mut pk = 0.0f32;
+                        for b in b0..=b1 {
+                            if mean_pow[b] > pk {
+                                pk = mean_pow[b];
+                            }
+                        }
+                        pk
+                    };
+                    for q in -20i32..=104i32 {
+                        let st = (q as f64) * 0.25;
+                        let fc = f0 * 2.0f64.powf(st / 12.0);
+                        if fc < 45.0 || fc * 2.0 >= nyq_hz {
+                            continue;
+                        }
+                        let h1 = comb_band(fc);
+                        let h2 = comb_band(2.0 * fc);
+                        let h3 = comb_band(3.0 * fc);
+                        let h4 = comb_band(4.0 * fc);
+                        let base_w = if st.abs() <= 0.50 { 1.15 } else { 1.0 };
+                        let score = base_w * (h1 + 0.70 * h2 + 0.50 * h3 + 0.35 * h4) / tot_p;
+                        if score > best_score {
+                            best_score = score;
+                            best_st = st as f32;
+                        }
+                    }
+                    tonal_pitch_st = best_st;
+                    tonal_strength = best_score.clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
+
+    // 7b. Time-Resolved Attack & Early-Sustain Pitch Deviation (2nd-largest tonal frame deviation)
+    let mut early_pitch_dev_st = 0.0f32;
+    let early_pitch_end = (early_end + 4).max(12).min(gate_f).min(n_frames);
+    if !pitch_static && early_pitch_end > 2 && masks.f0 >= 40.0 {
+        let df_hz = sr as f64 / masks.fft_len as f64;
+        let nyq_hz = sr as f64 * 0.45;
+        let f0 = masks.f0;
+        let mut top1_dev = 0.0f32;
+        let mut top2_dev = 0.0f32;
+        for f in 1..early_pitch_end {
+            if norm_rms[f] < 0.08 {
+                continue;
+            }
+            let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+            let tot_p: f32 = row.iter().sum();
+            if tot_p <= 1e-10 {
+                continue;
+            }
+            let comb_band_f = |fc: f64| -> f32 {
+                if fc >= nyq_hz || fc < 30.0 {
+                    return 0.0;
+                }
+                let bw = (fc * 0.035).max(df_hz * 0.65);
+                let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
+                let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
+                let mut pk = 0.0f32;
+                for b in b0..=b1 {
+                    if row[b] > pk {
+                        pk = row[b];
+                    }
+                }
+                pk
+            };
+            let mut best_score = 0.0f32;
+            let mut best_st = 0.0f32;
+            for (idx, &ratio) in EARLY_PITCH_RATIO_LUT.iter().enumerate() {
+                let q = -24 + idx as i32;
+                let st = (q as f64) * 0.5;
+                let fc = f0 * ratio;
+                if fc < 45.0 || fc * 2.0 >= nyq_hz {
+                    continue;
+                }
+                let h1 = comb_band_f(fc);
+                let h2 = comb_band_f(2.0 * fc);
+                let h3 = comb_band_f(3.0 * fc);
+                let h4 = comb_band_f(4.0 * fc);
+                let base_w = if st.abs() <= 0.50 { 1.15 } else { 1.0 };
+                let score = base_w * (h1 + 0.70 * h2 + 0.50 * h3 + 0.35 * h4) / tot_p;
+                if score > best_score {
+                    best_score = score;
+                    best_st = st as f32;
+                }
+            }
+            if best_score >= 0.35 {
+                let d = best_st.abs();
+                if d >= top1_dev {
+                    top2_dev = top1_dev;
+                    top1_dev = d;
+                } else if d > top2_dev {
+                    top2_dev = d;
+                }
+            }
+        }
+        early_pitch_dev_st = top2_dev;
+    }
+
+    AudioFeatures {
+        rms: norm_rms,
+        rms_db,
+        raw_rms,
+        raw_peak,
+        env_peak,
+        rise_frame,
+        onset_rms_fine,
+        onset_rise_ms,
+        onset_spec_fine,
+        n_sframes,
+        onset_flux_seq,
+        onset_post_flux_rms,
+        onset_post_flux_peak,
+        sust_early_rms,
+        sust_late_rms,
+        rel_rms,
+        rel_late_rms,
+        att_erb_seq,
+        att_slice_len,
+        att_harm,
+        early_harm,
+        sust_harm_early,
+        sust_harm_late,
+        sust_harm_flicker,
+        rel_harm,
+        att_erb,
+        sust_erb,
+        sust_erb_early,
+        sust_erb_late,
+        rel_erb,
+        erb_grid_16x24,
+        spec_roughness,
+        amp_roughness,
+        am_mod_fast,
+        fine_am_ring,
+        tick_spec_flux,
+        sust_vib_cents,
+        max_win_vib_cents,
+        late_vib_cents,
+        fast_vib_cents,
+        vib_rate_hz,
+        p95_pitch_dev_cents,
+        sub_rumble,
+        interharm_ratio,
+        early_flatness,
+        sust_flatness,
+        early_crest,
+        sust_crest,
+        early_acf,
+        sust_acf,
+        att_centroid,
+        early_centroid,
+        sust_centroid,
+        centroid_drop,
+        early_decay_curve,
+        early_decay_len,
+        max_interior_spike,
+        max_interior_step,
+        mean_interior_step,
+        max_interior_spec_jump,
+        max_interior_hf_erb_burst,
+        max_interior_full_erb_burst,
+        max_interior_up_erb_jump,
+        max_interior_hf_burst,
+        max_interior_sample_click,
+        max_interior_dc_thump,
+        max_interior_erb_notch,
+        chroma_vec,
+        sust_fine_spec,
+        tonal_pitch_st,
+        tonal_strength,
+        early_pitch_dev_st,
+        gate_frames: gate_f,
+        n_frames,
+    }
+}
+

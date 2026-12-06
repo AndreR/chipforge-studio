@@ -1,0 +1,462 @@
+use super::*;
+use std::ffi::{c_void, CStr, OsString};
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+
+pub type CUresult = i32;
+pub type CUdevice = i32;
+pub type CUcontext = *mut c_void;
+pub type CUmodule = *mut c_void;
+pub type CUfunction = *mut c_void;
+#[inline]
+pub(super) fn cuda_trace_enabled() -> bool {
+    static TRACE: Lazy<bool> = Lazy::new(|| {
+        std::env::var("CHIPFORGE_CUDA_TRACE")
+            .ok()
+            .map(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true")
+            })
+            .unwrap_or(false)
+    });
+    *TRACE
+}
+
+pub type CUstream = *mut c_void;
+pub type CUdeviceptr = u64;
+
+pub(super) const CUDA_SUCCESS: CUresult = 0;
+pub(super) const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: i32 = 16;
+pub(super) const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: i32 = 75;
+pub(super) const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: i32 = 76;
+pub(super) const CU_STREAM_NON_BLOCKING: u32 = 1;
+pub(super) const NUM_CUDA_STREAMS: usize = 8;
+
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+    pub(super) fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
+    fn GetModuleHandleExW(
+        dw_flags: u32,
+        lp_module_name: *const c_void,
+        ph_module: *mut *mut c_void,
+    ) -> i32;
+    fn GetModuleFileNameW(
+        h_module: *mut c_void,
+        lp_filename: *mut u16,
+        n_size: u32,
+    ) -> u32;
+}
+
+type FnCuInit = unsafe extern "system" fn(flags: u32) -> CUresult;
+type FnCuDeviceGetCount = unsafe extern "system" fn(count: *mut i32) -> CUresult;
+type FnCuDeviceGet = unsafe extern "system" fn(device: *mut CUdevice, ordinal: i32) -> CUresult;
+type FnCuDeviceGetName =
+    unsafe extern "system" fn(name: *mut u8, len: i32, dev: CUdevice) -> CUresult;
+type FnCuDeviceGetAttribute =
+    unsafe extern "system" fn(pi: *mut i32, attrib: i32, dev: CUdevice) -> CUresult;
+type FnCuCtxCreateV2 =
+    unsafe extern "system" fn(pctx: *mut CUcontext, flags: u32, dev: CUdevice) -> CUresult;
+type FnCuCtxSetCurrent = unsafe extern "system" fn(ctx: CUcontext) -> CUresult;
+type FnCuCtxDestroyV2 = unsafe extern "system" fn(ctx: CUcontext) -> CUresult;
+type FnCuModuleLoadData =
+    unsafe extern "system" fn(module: *mut CUmodule, image: *const c_void) -> CUresult;
+type FnCuModuleUnload = unsafe extern "system" fn(hmod: CUmodule) -> CUresult;
+type FnCuModuleGetFunction = unsafe extern "system" fn(
+    hfunc: *mut CUfunction,
+    hmod: CUmodule,
+    name: *const u8,
+) -> CUresult;
+type FnCuMemAllocV2 =
+    unsafe extern "system" fn(dptr: *mut CUdeviceptr, bytesize: usize) -> CUresult;
+type FnCuMemFreeV2 = unsafe extern "system" fn(dptr: CUdeviceptr) -> CUresult;
+type FnCuMemHostAlloc =
+    unsafe extern "system" fn(pp: *mut *mut c_void, bytesize: usize, flags: u32) -> CUresult;
+type FnCuMemFreeHost = unsafe extern "system" fn(p: *mut c_void) -> CUresult;
+type FnCuMemcpyHtoDV2 = unsafe extern "system" fn(
+    dst_device: CUdeviceptr,
+    src_host: *const c_void,
+    byte_count: usize,
+) -> CUresult;
+type FnCuMemcpyDtoHV2 = unsafe extern "system" fn(
+    dst_host: *mut c_void,
+    src_device: CUdeviceptr,
+    byte_count: usize,
+) -> CUresult;
+type FnCuLaunchKernel = unsafe extern "system" fn(
+    f: CUfunction,
+    grid_dim_x: u32,
+    grid_dim_y: u32,
+    grid_dim_z: u32,
+    block_dim_x: u32,
+    block_dim_y: u32,
+    block_dim_z: u32,
+    shared_mem_bytes: u32,
+    h_stream: CUstream,
+    kernel_params: *mut *mut c_void,
+    extra: *mut *mut c_void,
+) -> CUresult;
+type FnCuCtxSynchronize = unsafe extern "system" fn() -> CUresult;
+type FnCuFuncSetAttribute =
+    unsafe extern "system" fn(hfunc: CUfunction, attrib: i32, value: i32) -> CUresult;
+type FnCuGetErrorName =
+    unsafe extern "system" fn(error: CUresult, p_str: *mut *const i8) -> CUresult;
+type FnCuStreamCreate =
+    unsafe extern "system" fn(ph_stream: *mut CUstream, flags: u32) -> CUresult;
+type FnCuStreamDestroyV2 = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
+type FnCuStreamSynchronize = unsafe extern "system" fn(h_stream: CUstream) -> CUresult;
+type FnCuMemcpyHtoDAsyncV2 = unsafe extern "system" fn(
+    dst_device: CUdeviceptr,
+    src_host: *const c_void,
+    byte_count: usize,
+    h_stream: CUstream,
+) -> CUresult;
+type FnCuMemcpyDtoHAsyncV2 = unsafe extern "system" fn(
+    dst_host: *mut c_void,
+    src_device: CUdeviceptr,
+    byte_count: usize,
+    h_stream: CUstream,
+) -> CUresult;
+
+pub(super) const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: i32 = 9;
+
+pub(super) struct CudaDriverApi {
+    pub(super) hmodule: *mut c_void,
+    pub(super) cu_init: FnCuInit,
+    pub(super) cu_device_get_count: FnCuDeviceGetCount,
+    pub(super) cu_device_get: FnCuDeviceGet,
+    pub(super) cu_device_get_name: FnCuDeviceGetName,
+    pub(super) cu_device_get_attribute: FnCuDeviceGetAttribute,
+    pub(super) cu_ctx_create: FnCuCtxCreateV2,
+    pub(super) cu_ctx_set_current: FnCuCtxSetCurrent,
+    pub(super) cu_ctx_destroy: FnCuCtxDestroyV2,
+    pub(super) cu_module_load_data: FnCuModuleLoadData,
+    pub(super) cu_module_unload: Option<FnCuModuleUnload>,
+    pub(super) cu_module_get_function: FnCuModuleGetFunction,
+    pub(super) cu_mem_alloc: FnCuMemAllocV2,
+    pub(super) cu_mem_free: FnCuMemFreeV2,
+    pub(super) cu_mem_host_alloc: Option<FnCuMemHostAlloc>,
+    pub(super) cu_mem_free_host: Option<FnCuMemFreeHost>,
+    pub(super) cu_memcpy_htod: FnCuMemcpyHtoDV2,
+    pub(super) cu_memcpy_dtoh: FnCuMemcpyDtoHV2,
+    pub(super) cu_launch_kernel: FnCuLaunchKernel,
+    pub(super) cu_ctx_synchronize: FnCuCtxSynchronize,
+    pub(super) cu_func_set_attribute: Option<FnCuFuncSetAttribute>,
+    pub(super) cu_get_error_name: Option<FnCuGetErrorName>,
+    pub(super) cu_stream_create: Option<FnCuStreamCreate>,
+    pub(super) cu_stream_destroy: Option<FnCuStreamDestroyV2>,
+    pub(super) cu_stream_synchronize: Option<FnCuStreamSynchronize>,
+    pub(super) cu_memcpy_htod_async: Option<FnCuMemcpyHtoDAsyncV2>,
+    pub(super) cu_memcpy_dtoh_async: Option<FnCuMemcpyDtoHAsyncV2>,
+}
+
+impl CudaDriverApi {
+    pub(super) unsafe fn load() -> Option<Self> {
+        let hmodule = LoadLibraryA(b"nvcuda.dll\0".as_ptr());
+        if hmodule.is_null() {
+            return None;
+        }
+
+        macro_rules! load_req {
+            ($sym:literal, $ty:ty) => {{
+                let p = GetProcAddress(hmodule, concat!($sym, "\0").as_ptr());
+                if p.is_null() {
+                    FreeLibrary(hmodule);
+                    return None;
+                }
+                std::mem::transmute::<*mut c_void, $ty>(p)
+            }};
+        }
+
+        macro_rules! load_opt {
+            ($sym:literal, $ty:ty) => {{
+                let p = GetProcAddress(hmodule, concat!($sym, "\0").as_ptr());
+                if p.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<*mut c_void, $ty>(p))
+                }
+            }};
+        }
+
+        Some(Self {
+            hmodule,
+            cu_init: load_req!("cuInit", FnCuInit),
+            cu_device_get_count: load_req!("cuDeviceGetCount", FnCuDeviceGetCount),
+            cu_device_get: load_req!("cuDeviceGet", FnCuDeviceGet),
+            cu_device_get_name: load_req!("cuDeviceGetName", FnCuDeviceGetName),
+            cu_device_get_attribute: load_req!("cuDeviceGetAttribute", FnCuDeviceGetAttribute),
+            cu_ctx_create: load_req!("cuCtxCreate_v2", FnCuCtxCreateV2),
+            cu_ctx_set_current: load_req!("cuCtxSetCurrent", FnCuCtxSetCurrent),
+            cu_ctx_destroy: load_req!("cuCtxDestroy_v2", FnCuCtxDestroyV2),
+            cu_module_load_data: load_req!("cuModuleLoadData", FnCuModuleLoadData),
+            cu_module_unload: load_opt!("cuModuleUnload", FnCuModuleUnload),
+            cu_module_get_function: load_req!("cuModuleGetFunction", FnCuModuleGetFunction),
+            cu_mem_alloc: load_req!("cuMemAlloc_v2", FnCuMemAllocV2),
+            cu_mem_free: load_req!("cuMemFree_v2", FnCuMemFreeV2),
+            cu_mem_host_alloc: load_opt!("cuMemHostAlloc", FnCuMemHostAlloc),
+            cu_mem_free_host: load_opt!("cuMemFreeHost", FnCuMemFreeHost),
+            cu_memcpy_htod: load_req!("cuMemcpyHtoD_v2", FnCuMemcpyHtoDV2),
+            cu_memcpy_dtoh: load_req!("cuMemcpyDtoH_v2", FnCuMemcpyDtoHV2),
+            cu_launch_kernel: load_req!("cuLaunchKernel", FnCuLaunchKernel),
+            cu_ctx_synchronize: load_req!("cuCtxSynchronize", FnCuCtxSynchronize),
+            cu_func_set_attribute: load_opt!("cuFuncSetAttribute", FnCuFuncSetAttribute),
+            cu_get_error_name: load_opt!("cuGetErrorName", FnCuGetErrorName),
+            cu_stream_create: load_opt!("cuStreamCreate", FnCuStreamCreate),
+            cu_stream_destroy: load_opt!("cuStreamDestroy_v2", FnCuStreamDestroyV2),
+            cu_stream_synchronize: load_opt!("cuStreamSynchronize", FnCuStreamSynchronize),
+            cu_memcpy_htod_async: load_opt!("cuMemcpyHtoDAsync_v2", FnCuMemcpyHtoDAsyncV2),
+            cu_memcpy_dtoh_async: load_opt!("cuMemcpyDtoHAsync_v2", FnCuMemcpyDtoHAsyncV2),
+        })
+    }
+
+    fn format_err(&self, op: &str, code: CUresult) -> String {
+        if let Some(get_name) = self.cu_get_error_name {
+            let mut ptr: *const i8 = std::ptr::null();
+            unsafe {
+                if get_name(code, &mut ptr) == CUDA_SUCCESS && !ptr.is_null() {
+                    if let Ok(name) = CStr::from_ptr(ptr).to_str() {
+                        return format!("{op} failed: {name} ({code})");
+                    }
+                }
+            }
+        }
+        format!("{op} failed with CUDA error {code}")
+    }
+
+    #[inline]
+    pub(super) fn check(&self, op: &str, code: CUresult) -> Result<(), String> {
+        if code == CUDA_SUCCESS {
+            Ok(())
+        } else {
+            Err(self.format_err(op, code))
+        }
+    }
+}
+
+pub(super) struct GpuBuffer {
+    pub(super) ptr: CUdeviceptr,
+    pub(super) cap_bytes: usize,
+}
+
+impl GpuBuffer {
+    pub(super) fn empty() -> Self {
+        Self {
+            ptr: 0,
+            cap_bytes: 0,
+        }
+    }
+
+    pub(super) fn ensure(&mut self, api: &CudaDriverApi, min_bytes: usize) -> Result<CUdeviceptr, String> {
+        let need = min_bytes.max(1);
+        if self.ptr != 0 && self.cap_bytes >= need {
+            return Ok(self.ptr);
+        }
+        if self.ptr != 0 {
+            unsafe {
+                let _ = (api.cu_mem_free)(self.ptr);
+            }
+            self.ptr = 0;
+            self.cap_bytes = 0;
+        }
+        let mut new_ptr: CUdeviceptr = 0;
+        let res = unsafe { (api.cu_mem_alloc)(&mut new_ptr, need) };
+        api.check("cuMemAlloc_v2", res)?;
+        self.ptr = new_ptr;
+        self.cap_bytes = need;
+        Ok(new_ptr)
+    }
+
+    pub(super) unsafe fn free(&mut self, api: &CudaDriverApi) {
+        if self.ptr != 0 {
+            let _ = (api.cu_mem_free)(self.ptr);
+            self.ptr = 0;
+            self.cap_bytes = 0;
+        }
+    }
+}
+
+pub(super) struct PinnedFeatureBuf {
+    pub(super) ptr: *mut GpuAudioFeatures,
+    cap_elems: usize,
+    is_pinned: bool,
+    fallback: Vec<GpuAudioFeatures>,
+}
+
+impl Default for PinnedFeatureBuf {
+    fn default() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            cap_elems: 0,
+            is_pinned: false,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+impl PinnedFeatureBuf {
+    pub(super) fn ensure(&mut self, api: &CudaDriverApi, elems: usize) -> &mut [GpuAudioFeatures] {
+        let need = elems.max(1);
+        if self.is_pinned && self.cap_elems >= need {
+            return unsafe { std::slice::from_raw_parts_mut(self.ptr, elems) };
+        }
+        if let (Some(alloc), Some(free)) = (api.cu_mem_host_alloc, api.cu_mem_free_host) {
+            if self.is_pinned && !self.ptr.is_null() {
+                unsafe {
+                    let _ = free(self.ptr as *mut c_void);
+                }
+                self.ptr = std::ptr::null_mut();
+                self.cap_elems = 0;
+                self.is_pinned = false;
+            }
+            let alloc_elems = need.next_power_of_two().max(64);
+            let bytes = alloc_elems * std::mem::size_of::<GpuAudioFeatures>();
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            if unsafe { alloc(&mut raw, bytes, 0) } == CUDA_SUCCESS && !raw.is_null() {
+                self.ptr = raw as *mut GpuAudioFeatures;
+                self.cap_elems = alloc_elems;
+                self.is_pinned = true;
+                return unsafe { std::slice::from_raw_parts_mut(self.ptr, elems) };
+            }
+        }
+        if self.fallback.len() < elems {
+            self.fallback.resize_with(elems, GpuAudioFeatures::default);
+        }
+        &mut self.fallback[..elems]
+    }
+
+    pub(super) unsafe fn free(&mut self, api: &CudaDriverApi) {
+        if self.is_pinned && !self.ptr.is_null() {
+            if let Some(free) = api.cu_mem_free_host {
+                let _ = free(self.ptr as *mut c_void);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.cap_elems = 0;
+            self.is_pinned = false;
+        }
+    }
+}
+
+fn current_module_dir() -> Option<PathBuf> {
+    let mut hmod: *mut c_void = std::ptr::null_mut();
+    let fn_addr = current_module_dir as *const c_void;
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            fn_addr,
+            &mut hmod,
+        )
+    };
+    if ok == 0 || hmod.is_null() {
+        return None;
+    }
+    let mut buf = vec![0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) };
+    if len == 0 || (len as usize) >= buf.len() {
+        return None;
+    }
+    let os = OsString::from_wide(&buf[..len as usize]);
+    PathBuf::from(os).parent().map(|p| p.to_path_buf())
+}
+
+fn try_read_ptx_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    if !bytes.ends_with(&[0]) {
+        bytes.push(0);
+    }
+    Some(bytes)
+}
+
+pub(super) fn load_ptx_image() -> Option<Vec<u8>> {
+    if let Ok(env_path) = std::env::var("CHIPFORGE_CUDA_PTX") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            if let Some(bytes) = try_read_ptx_file(std::path::Path::new(trimmed)) {
+                return Some(bytes);
+            }
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(mod_dir) = current_module_dir() {
+        candidates.push(mod_dir.join("resid_fp_batch.ptx"));
+        candidates.push(mod_dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
+        let mut cur = Some(mod_dir.as_path());
+        for _ in 0..5 {
+            if let Some(dir) = cur {
+                candidates.push(dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
+                candidates.push(
+                    dir.join("native")
+                        .join("chipforge_dsp")
+                        .join("cuda")
+                        .join("build")
+                        .join("resid_fp_batch.ptx"),
+                );
+                cur = dir.parent();
+            }
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("resid_fp_batch.ptx"));
+            candidates.push(exe_dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
+            let mut cur = Some(exe_dir);
+            for _ in 0..5 {
+                if let Some(dir) = cur {
+                    candidates.push(dir.join("cuda").join("build").join("resid_fp_batch.ptx"));
+                    candidates.push(
+                        dir.join("native")
+                            .join("chipforge_dsp")
+                            .join("cuda")
+                            .join("build")
+                            .join("resid_fp_batch.ptx"),
+                    );
+                    cur = dir.parent();
+                }
+            }
+        }
+    }
+
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        candidates.push(
+            PathBuf::from(manifest_dir)
+                .join("cuda")
+                .join("build")
+                .join("resid_fp_batch.ptx"),
+        );
+    }
+
+    candidates.push(PathBuf::from("resid_fp_batch.ptx"));
+    candidates.push(PathBuf::from("cuda/build/resid_fp_batch.ptx"));
+    candidates.push(PathBuf::from("native/chipforge_dsp/cuda/build/resid_fp_batch.ptx"));
+
+    for path in candidates {
+        if let Some(bytes) = try_read_ptx_file(&path) {
+            return Some(bytes);
+        }
+    }
+
+    #[allow(unknown_lints, unexpected_cfgs)]
+    #[cfg(feature = "embed_cuda_ptx")]
+    {
+        let mut embedded = include_bytes!("../cuda/build/resid_fp_batch.ptx").to_vec();
+        if !embedded.ends_with(&[0]) {
+            embedded.push(0);
+        }
+        Some(embedded)
+    }
+    #[allow(unknown_lints, unexpected_cfgs)]
+    #[cfg(not(feature = "embed_cuda_ptx"))]
+    {
+        None
+    }
+}
