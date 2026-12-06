@@ -248,6 +248,34 @@ public sealed class TableEmitter
     }
 
     /// <summary>
+    /// Appends or reuses an explicit filter-bypass FTBL entry (<c>0x90 0x00</c> followed by <c>0xFF 0x00</c>)
+    /// so transitioning from a filtered section to an unfiltered section clears SID <c>$D417</c> instead of leaking.
+    /// </summary>
+    public int AppendFilterBypass(SongTables tables)
+    {
+        for (int i = 0; i < tables.FtL.Count - 1; i++)
+        {
+            if (tables.FtL[i] == Gt2Constants.FilterLp
+                && tables.FtR[i] == 0x00
+                && tables.FtL[i + 1] == Gt2Constants.TableEndJump
+                && tables.FtR[i + 1] == 0x00)
+            {
+                return i + 1;
+            }
+        }
+
+        if (tables.FtL.Count > 253)
+            return 0;
+
+        int startPtr = tables.FtL.Count + 1;
+        tables.FtL.Add(Gt2Constants.FilterLp);
+        tables.FtR.Add(0x00);
+        tables.FtL.Add(Gt2Constants.TableEndJump);
+        tables.FtR.Add(0x00);
+        return startPtr;
+    }
+
+    /// <summary>
     /// Appends or reuses a calculated-vibrato speedtable row (L = 0x80 | (vibCmp &amp; 0x7F), R = clamp(vibShift, 2, 7)),
     /// returning the 1-based STBL pointer.
     /// </summary>
