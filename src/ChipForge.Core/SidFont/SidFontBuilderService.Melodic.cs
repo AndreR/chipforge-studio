@@ -113,6 +113,76 @@ public sealed partial class SidFontBuilderService
                             : RenderMelodicItemProbe(ctx, item, progsArr, item.Pitches[k], item.GateSec, totalSec, midiVel));
                 }
 
+                bool allSilent = true;
+                for (int k = 0; k < refs.Length; k++)
+                {
+                    if (!IsWavSilent(refs[k]))
+                    {
+                        allSilent = false;
+                        break;
+                    }
+                }
+                if (allSilent)
+                {
+                    var silentAlias = new SidFontCellAlias
+                    {
+                        Target = "",
+                        Reason = SidFontCellAlias.SilentProbeReason,
+                    };
+                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                    string silentName = item.EntryName;
+                    float silentLoss = float.PositiveInfinity;
+                    int silentCells = 0;
+                    lock (ctx.Sync)
+                    {
+                        if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
+                        {
+                            existingEntry = new SidFontEntry
+                            {
+                                Id = item.EntryId,
+                                Name = item.EntryName,
+                                Category = item.ComboLayers is { Count: >= 2 }
+                                    ? SidFontCategories.Combo
+                                    : SidFontCategories.ForGmProgram(item.Program),
+                                GmProgram = item.ComboLayers is { Count: >= 2 } ? null : item.Program,
+                                ComboLayers = item.ComboLayers,
+                                Cells = [],
+                            };
+                        }
+                        var aliasMap = existingEntry.Aliases is not null
+                            ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+                        aliasMap[item.CellKey] = silentAlias;
+                        existingEntry = existingEntry with
+                        {
+                            Aliases = aliasMap,
+                            Cells = existingEntry.Cells
+                                .Where(c => !string.Equals(SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation), item.CellKey, StringComparison.OrdinalIgnoreCase))
+                                .ToList(),
+                            UpdatedUtc = entryUpdatedUtc,
+                        };
+                        ctx.EntryMap[item.EntryId] = existingEntry;
+                        ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
+                        silentName = existingEntry.Name;
+                        silentCells = existingEntry.Cells.Count;
+                        if (existingEntry.Cells.Count > 0)
+                            silentLoss = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
+                        Interlocked.Increment(ref ctx.Skipped);
+                        ctx.CheckpointWriter.RequestSave();
+                    }
+                    bool silentEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+                    if (silentEntryDone)
+                    {
+                        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref silentName, ref silentLoss, ref silentCells, true);
+                        OnInstrumentCompleted?.Invoke(item.EntryId, silentName, silentLoss, silentCells, ctx.OutPath);
+                    }
+                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+                    ctx.Tracker.MarkSkipped(1);
+                    ctx.EmitProgress(ctx.Tracker.GetSnapshot());
+                    OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, false, 0);
+                    return;
+                }
+
                 SidFontVisualRecord? existingCenterVis = null;
                 if (item.ExistingCell?.VisualId is int existingVisId)
                 {

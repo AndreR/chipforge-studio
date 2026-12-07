@@ -359,11 +359,16 @@ public sealed record SidFontBank
 
 public sealed record SidFontCellAlias
 {
+    public const string SilentProbeReason = "silent_probe";
+
     [JsonPropertyName("target")]
     public string Target { get; init; } = "";
 
     [JsonPropertyName("reason")]
     public string Reason { get; init; } = "";
+
+    [JsonIgnore]
+    public bool IsSilentProbe => string.Equals(Reason, SilentProbeReason, StringComparison.OrdinalIgnoreCase);
 
     [JsonPropertyName("eval_loss")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

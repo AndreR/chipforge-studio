@@ -1969,7 +1969,20 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
                 var resolved = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
 
-                if (resolved is { IsExactMatch: true } hit)
+                string quadKeyNa = SidFontCellKey.Format(reg, dur, vel, art);
+                if (entry.Aliases is not null && entry.Aliases.TryGetValue(quadKeyNa, out var directAlias) && directAlias.IsSilentProbe)
+                {
+                    q.IsExact = false;
+                    q.IsSelected = isSel;
+                    q.AliasTargetKey = null;
+                    q.MainText = "n/a";
+                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  ·  {Loc.Instance["SidFontSilentProbeTip"]}";
+                    q.AccentBrush = MutedBorder;
+                    q.TextBrush = soloBrush;
+                    q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
+                    q.ContentOpacity = 0.55;
+                }
+                else if (resolved is { IsExactMatch: true } hit)
                 {
                     float bestLoss = hit.Cell.Tiers.Count > 0 ? hit.Cell.Tiers.Min(t => t.Loss) : 0f;
                     string effortInfo = !string.IsNullOrWhiteSpace(hit.Cell.Effort) ? $" · {hit.Cell.Effort}" : "";

@@ -28,6 +28,8 @@ public sealed record SidFontBuildOptions
     public IReadOnlyList<int>? Programs { get; init; }
     public bool IncludeMelodic { get; init; } = true;
     public IReadOnlyList<SidFontComboSpec>? Combos { get; init; }
+    public bool IncludeCombos { get; init; } = true;
+    public IReadOnlyList<string>? ComboIds { get; init; }
 
     /// <summary>When <c>null</c>, expands to <c>35..81</c> if <see cref="IncludeDrums"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Drums { get; init; }
@@ -81,6 +83,7 @@ public sealed record SidFontBuildOptions
     public int DiscoverBucketCapacity { get; init; } = 128;
     public int DiscoverBucketTarget { get; init; } = 128;
     public float DiscoverScoreThreshold { get; init; } = 8.0f;
+    public bool DiscoverContinueWhenFull { get; init; } = false;
     public bool BucketDrainOnly { get; init; } = false;
     public bool UseNeuralSeeds { get; init; } = true;
 }
@@ -488,6 +491,15 @@ public sealed partial class SidFontBuilderService : IDisposable
                         SidFontCellAlias? existingAlias = null;
                         existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
 
+                        if (existingAlias is { IsSilentProbe: true })
+                        {
+                            planSlots.Add(new SidFontClusterSlot(
+                                slotIdx, entryId, entryName, false, category, cellKey,
+                                SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, 0));
+                            skipped++;
+                            continue;
+                        }
+
                         float cellDeviation = existingEntry is not null
                             ? SidFontDeviationHelper.ComputeCellDeviation(
                                 existingEntry, existingCell, existingAlias, options.DeviationMetric, entryMedian, cellKey)
@@ -581,19 +593,48 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
 
-        if (options.Combos is { Count: > 0 } combos)
+        var combosToRun = new List<SidFontComboSpec>();
+        var seenComboIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (options.Combos is { Count: > 0 } explicitCombos)
         {
-            var seenComboIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var combo in combos)
+            foreach (var combo in explicitCombos)
+            {
+                if (combo.Layers is not { Count: >= 2 })
+                    continue;
+                string cid = string.IsNullOrWhiteSpace(combo.Id)
+                    ? $"combo:gm_{SidFontEntry.BuildComboProgramKey(combo.Layers.Select(l => l.Program))}"
+                    : combo.Id;
+                if (seenComboIds.Add(cid))
+                    combosToRun.Add(new SidFontComboSpec { Id = cid, Name = combo.Name, Layers = combo.Layers });
+            }
+        }
+        if (options.IncludeCombos)
+        {
+            HashSet<string>? comboIdFilter = options.ComboIds is not null
+                ? new HashSet<string>(options.ComboIds, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (comboIdFilter is null || comboIdFilter.Count > 0)
+            {
+                foreach (var entry in entryMap.Values.OrderBy(e => e.Id, StringComparer.Ordinal))
+                {
+                    if (entry.ComboLayers is not { Count: >= 2 })
+                        continue;
+                    if (comboIdFilter is not null && !comboIdFilter.Contains(entry.Id))
+                        continue;
+                    if (seenComboIds.Add(entry.Id))
+                        combosToRun.Add(new SidFontComboSpec { Id = entry.Id, Name = entry.Name, Layers = [.. entry.ComboLayers] });
+                }
+            }
+        }
+
+        if (combosToRun.Count > 0)
+        {
+            foreach (var combo in combosToRun)
             {
                 if (combo.Layers is not { Count: >= 2 })
                     continue;
 
-                string entryId = string.IsNullOrWhiteSpace(combo.Id)
-                    ? $"combo:gm_{SidFontEntry.BuildComboProgramKey(combo.Layers.Select(l => l.Program))}"
-                    : combo.Id;
-                if (!seenComboIds.Add(entryId))
-                    continue;
+                string entryId = combo.Id;
                 string entryName = string.IsNullOrWhiteSpace(combo.Name) ? entryId : combo.Name;
                 string category = SidFontCategories.Combo;
                 int primaryProg = Math.Clamp(combo.Layers[0].Program, 0, 127);
@@ -659,6 +700,15 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                             SidFontCellAlias? existingAlias = null;
                             existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
+
+                            if (existingAlias is { IsSilentProbe: true })
+                            {
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, 0));
+                                skipped++;
+                                continue;
+                            }
 
                             float cellDeviation = existingEntry is not null
                                 ? SidFontDeviationHelper.ComputeCellDeviation(
@@ -1399,6 +1449,16 @@ public sealed partial class SidFontBuilderService : IDisposable
         int hrs = mins / 60;
         int remMins = mins % 60;
         return $"{hrs}h{remMins:D2}m";
+    }
+
+    internal static bool IsWavSilent(ReadOnlySpan<float> wav, float minPeak = 1e-4f)
+    {
+        for (int i = 0; i < wav.Length; i++)
+        {
+            if (MathF.Abs(wav[i]) >= minPeak)
+                return false;
+        }
+        return true;
     }
 
     private static int[] ResolvePrograms(IReadOnlyList<int>? programs, bool includeMelodic)

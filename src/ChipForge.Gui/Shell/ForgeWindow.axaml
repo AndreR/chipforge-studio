@@ -147,14 +147,15 @@
               </StackPanel>
             </Grid>
 
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
-              <TextBox Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
+            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="4" ColumnSpacing="4">
+              <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
                        PlaceholderText="{Binding ProgramFilterPlaceholder}" IsEnabled="{Binding CanStart}" />
-              <ToggleButton Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
+              <ToggleButton Grid.Row="0" Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
                             IsChecked="{Binding IsGmPickerOpen, Mode=TwoWay}" IsEnabled="{Binding CanStart}"
                             ToolTip.Tip="{l:T ForgeGmPickerTip}" />
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicToggle}" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
+                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeCombosToggle}" IsChecked="{Binding IncludeCombos}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeDrumsToggle}" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
@@ -279,6 +280,9 @@
                       ToolTip.Tip="{l:T ForgeBucketDrainTip}" Margin="0,1,0,0" />
             <CheckBox Classes="switch" Content="{l:T ForgeNeuralSeedsChk}" IsChecked="{Binding UseNeuralSeeds}" IsEnabled="{Binding CanStart}" IsVisible="{Binding ShowNeuralSeedsOption}"
                       ToolTip.Tip="{l:T ForgeNeuralSeedsTip}"
+                      Margin="0,1,0,0" />
+            <CheckBox Classes="switch" Content="{l:T ForgeDiscoverContinueWhenFullChk}" IsChecked="{Binding DiscoverContinueWhenFull}" IsEnabled="{Binding CanStart}" IsVisible="{Binding IsDiscoverMode}"
+                      ToolTip.Tip="{l:T ForgeDiscoverContinueWhenFullTip}"
                       Margin="0,1,0,0" />
           </StackPanel>
         </ScrollViewer>
