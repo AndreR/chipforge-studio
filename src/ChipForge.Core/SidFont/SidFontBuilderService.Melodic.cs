@@ -675,18 +675,8 @@ public sealed partial class SidFontBuilderService
                     if (bestBucketSc2v is not null) candidates.Add(bestBucketSc2v);
                     if (ctx.Options.BucketDrainOnly && evaluated1v.Count > 0)
                     {
-                        static bool FiltersEqual(in NativeFilterSpec a, in NativeFilterSpec b)
-                        {
-                            if (a.FiltEnabled == 0 && b.FiltEnabled == 0)
-                                return true;
-                            var fa = a;
-                            var fb = b;
-                            return MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref fa, 1))
-                                .SequenceEqual(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref fb, 1)));
-                        }
-
                         evaluated1v.Sort((a, b) => a.Loss.CompareTo(b.Loss));
-                        int polishCount = Math.Min(Math.Max(1, (int)searchOpts.Restarts), evaluated1v.Count);
+                        int polishCount = Math.Min(Math.Min(Math.Max(1, (int)searchOpts.Restarts), 64), evaluated1v.Count);
                         effectiveRestarts = polishCount;
                         var drainOpts = searchOpts;
                         drainOpts.UseNeuralSeeds = 0;
@@ -694,81 +684,59 @@ public sealed partial class SidFontBuilderService
                         drainOpts.WildcardPct = 0;
                         drainOpts.SkipCoarseSweep = 1;
 
-                        var filterGroups = new List<(NativeFilterSpec Filter, List<NativeSidGenome> Seeds)>(polishCount);
+                        var dryBucketSeeds = new List<NativeSidGenome>(polishCount);
+                        var filtBucketGenomes = new List<NativeSidGenome>(polishCount);
+                        var filtBucketFilters = new List<NativeFilterSpec>(polishCount);
                         for (int pi = 0; pi < polishCount; pi++)
                         {
                             var (_, candG, candF) = evaluated1v[pi];
-                            NativeFilterSpec normF = candF.FiltEnabled == 0 ? default : candF;
-                            int groupIdx = -1;
-                            for (int gi = 0; gi < filterGroups.Count; gi++)
+                            if (candF.FiltEnabled == 0)
                             {
-                                var grpF = filterGroups[gi].Filter;
-                                if (FiltersEqual(in grpF, in normF))
-                                {
-                                    groupIdx = gi;
-                                    break;
-                                }
-                            }
-                            if (groupIdx < 0)
-                            {
-                                var list = new List<NativeSidGenome>(polishCount);
-                                AddUniqueSeed(list, in candG);
-                                filterGroups.Add((normF, list));
+                                AddUniqueSeed(dryBucketSeeds, in candG);
                             }
                             else
                             {
-                                AddUniqueSeed(filterGroups[groupIdx].Seeds, in candG);
+                                filtBucketGenomes.Add(candG);
+                                filtBucketFilters.Add(candF);
                             }
                         }
 
-                        for (int gi = 0; gi < filterGroups.Count; gi++)
+                        int totalPasses = (filtBucketGenomes.Count > 0 ? 1 : 0) + 1;
+                        int passIdx = 0;
+
+                        if (filtBucketGenomes.Count > 0)
                         {
-                            var (candF, seedList) = filterGroups[gi];
-                            if (seedList.Count == 0)
-                                continue;
-                            var groupOpts = drainOpts;
-                            groupOpts.Restarts = (byte)Math.Clamp(seedList.Count, 1, 255);
-                            groupOpts.ParallelRestarts = seedList.Count > 1 ? (byte)1 : (byte)0;
-                            OnWorkerPassChanged?.Invoke(workerId, gi + 1, filterGroups.Count, float.IsFinite(currentBest) ? currentBest : null);
-                            var (polG, _, polL, polC2G, polC2L, polC4G, polC4L) = OptimizeInstrumentMultiSeedEx(
-                                refs, samples, seedList, candF,
-                                (uint)ctx.Iters, item.BaseSeed ^ (0x4452_4149_4E31UL + (ulong)gi), ctx.SampleRate, ctx.Is6581,
-                                in groupOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                            var filtOpts = drainOpts;
+                            filtOpts.Restarts = (byte)Math.Clamp(filtBucketGenomes.Count, 1, 255);
+                            filtOpts.ParallelRestarts = filtBucketGenomes.Count > 1 ? (byte)1 : (byte)0;
+                            OnWorkerPassChanged?.Invoke(workerId, ++passIdx, totalPasses, float.IsFinite(currentBest) ? currentBest : null);
+                            var (polG, polF, polL) = NativeDsp.OptimizeInstrumentMultiSeedPairsEx(
+                                refs, samples, filtBucketGenomes.ToArray(), filtBucketFilters.ToArray(),
+                                (uint)ctx.Iters, item.BaseSeed ^ 0x4452_4149_4E31UL, ctx.SampleRate, ctx.Is6581,
+                                in filtOpts, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
                             if (float.IsFinite(polL))
                             {
+                                NativeFilterSpec normPolF = polF.FiltEnabled == 0 ? default : polF;
                                 if (polL < winner1vLoss)
                                 {
                                     winner1vG = polG;
-                                    winner1vF = candF;
+                                    winner1vF = normPolF;
                                     winner1vLoss = polL;
                                 }
-                                if (candF.FiltEnabled == 0 && polL < bestLoss)
+                                if (normPolF.FiltEnabled == 0 && polL < bestLoss)
                                 {
                                     bestLoss = polL;
                                     bestGenome = polG;
                                     hasBest = true;
                                 }
-                                if (candF.FiltEnabled == 0 && wantCompact)
-                                {
-                                    if (float.IsFinite(polC2L) && polC2L < dryCompact2L)
-                                    {
-                                        dryCompact2L = polC2L;
-                                        dryCompact2G = polC2G;
-                                    }
-                                    if (float.IsFinite(polC4L) && polC4L < dryCompact4L)
-                                    {
-                                        dryCompact4L = polC4L;
-                                        dryCompact4G = polC4G;
-                                    }
-                                }
                                 currentBest = Math.Min(currentBest, polL);
-                                var polLayer = SidFontLayer.FromNative(in polG, in candF, ctx.ModelNorm);
+                                var polLayer = SidFontLayer.FromNative(in polG, in normPolF, ctx.ModelNorm);
                                 candidates.Add(new SidFontTier
                                 {
-                                    Kind = candF.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                                    Kind = normPolF.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
                                     Voices = 1,
                                     Chips = [ctx.ModelNorm],
-                                    NeedsFilter = candF.FiltEnabled != 0,
+                                    NeedsFilter = normPolF.FiltEnabled != 0,
                                     Loss = polL,
                                     TableCost = polLayer.ComputeTableCost(),
                                     Layers = [polLayer],
@@ -776,29 +744,38 @@ public sealed partial class SidFontBuilderService
                             }
                         }
 
-                        // Ensure an unfiltered Dry 1V tier always exists whenever 1V was evaluated in BucketDrainOnly
-                        if (float.IsInfinity(bestLoss) && !float.IsInfinity(winner1vLoss))
+                        // Always polish Dry 1V (from dry bucket seeds or best 1V winners) so Dry1v & Minimal/Compact tiers are never skipped or unpolished
+                        var dryPolishSeeds = new List<NativeSidGenome>(polishCount);
+                        foreach (var dg in dryBucketSeeds)
+                            AddUniqueSeed(dryPolishSeeds, in dg);
+                        if (dryPolishSeeds.Count == 0 && !float.IsInfinity(winner1vLoss))
                         {
-                            var drySeedF = default(NativeFilterSpec);
-                            var dryFallbackSeeds = new List<NativeSidGenome>(polishCount);
-                            AddUniqueSeed(dryFallbackSeeds, in winner1vG);
-                            for (int pi = 0; pi < polishCount && dryFallbackSeeds.Count < polishCount; pi++)
+                            AddUniqueSeed(dryPolishSeeds, in winner1vG);
+                            for (int pi = 0; pi < polishCount && dryPolishSeeds.Count < polishCount; pi++)
                             {
                                 var (_, candG, _) = evaluated1v[pi];
-                                AddUniqueSeed(dryFallbackSeeds, in candG);
+                                AddUniqueSeed(dryPolishSeeds, in candG);
                             }
-                            var dryFallbackOpts = drainOpts;
-                            dryFallbackOpts.Restarts = (byte)Math.Clamp(dryFallbackSeeds.Count, 1, 255);
-                            dryFallbackOpts.ParallelRestarts = dryFallbackSeeds.Count > 1 ? (byte)1 : (byte)0;
+                        }
+                        if (dryPolishSeeds.Count > 0)
+                        {
+                            var drySeedF = default(NativeFilterSpec);
+                            var dryPolishOpts = drainOpts;
+                            dryPolishOpts.Restarts = (byte)Math.Clamp(dryPolishSeeds.Count, 1, 255);
+                            dryPolishOpts.ParallelRestarts = dryPolishSeeds.Count > 1 ? (byte)1 : (byte)0;
+                            OnWorkerPassChanged?.Invoke(workerId, ++passIdx, totalPasses, float.IsFinite(currentBest) ? currentBest : null);
                             var (dryPolG, _, dryPolL, dC2G, dC2L, dC4G, dC4L) = OptimizeInstrumentMultiSeedEx(
-                                refs, samples, dryFallbackSeeds, drySeedF,
+                                refs, samples, dryPolishSeeds, drySeedF,
                                 (uint)ctx.Iters, item.BaseSeed ^ 0x4452_5931_5631UL, ctx.SampleRate, ctx.Is6581,
-                                in dryFallbackOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
+                                in dryPolishOpts, wantCompact: wantCompact, multispeed: ctx.Multispeed, voicesMode: 1, brightness: 0f);
                             if (float.IsFinite(dryPolL))
                             {
-                                bestLoss = dryPolL;
-                                bestGenome = dryPolG;
-                                hasBest = true;
+                                if (dryPolL < bestLoss || !hasBest)
+                                {
+                                    bestLoss = dryPolL;
+                                    bestGenome = dryPolG;
+                                    hasBest = true;
+                                }
                                 if (wantCompact)
                                 {
                                     if (float.IsFinite(dC2L) && dC2L < dryCompact2L)

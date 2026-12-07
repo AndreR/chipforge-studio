@@ -479,7 +479,10 @@ pub use seeds::{generate_coarse_sweep_candidates_ex, trim_preroll_silence, gener
 #[allow(unused_imports)]
 pub use search_1v::{optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_top_k, focused_48k_coord_polish, compute_2note_boundary_stats, refine_legato_retrigger};
 #[allow(unused_imports)]
-pub(crate) use search_1v::{SaSearchOutput, optimize_instrument_sa_multi_seed_ex};
+pub(crate) use search_1v::{
+    SaSearchOutput, coordinate_descent_polish_ex, optimize_instrument_multi_seed_pairs_ex,
+    optimize_instrument_sa_multi_seed_ex,
+};
 #[allow(unused_imports)]
 pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, refine_instrument_variants_ex};
 #[allow(unused_imports)]
