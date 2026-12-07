@@ -186,6 +186,7 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isPlayingCell;
     [ObservableProperty] private bool _isAliasTargetHighlighted;
+    [ObservableProperty] private bool _isAliasSourceHighlighted;
     [ObservableProperty] private string _mainText = "·";
     [ObservableProperty] private string _tooltip = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
@@ -1802,6 +1803,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 q.CellKey = SidFontCellKey.Format(reg, dur, vel, art);
                 q.AliasTargetKey = null;
                 q.IsAliasTargetHighlighted = false;
+                q.IsAliasSourceHighlighted = false;
                 bool isSel = q.RegisterIndex == SelectedRegisterIndex
                           && q.VelocityIndex == SelectedVelocityIndex
                           && q.DurationIndex == SelectedDurationIndex
@@ -1893,6 +1895,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public void SetHoveredMatrixQuad(SidFontQuadCell? hovered)
     {
         string? targetKey = hovered?.AliasTargetKey;
+        string? hoveredKey = hovered is not null && string.IsNullOrEmpty(targetKey) ? hovered.CellKey : null;
         foreach (var outer in SamplerMatrixCells)
         {
             foreach (var q in outer.Quads)
@@ -1900,6 +1903,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 q.IsAliasTargetHighlighted = targetKey is not null
                     && !ReferenceEquals(q, hovered)
                     && string.Equals(q.CellKey, targetKey, StringComparison.OrdinalIgnoreCase);
+                q.IsAliasSourceHighlighted = hoveredKey is not null
+                    && !ReferenceEquals(q, hovered)
+                    && q.AliasTargetKey is not null
+                    && string.Equals(q.AliasTargetKey, hoveredKey, StringComparison.OrdinalIgnoreCase);
             }
         }
     }
