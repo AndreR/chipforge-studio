@@ -53,7 +53,7 @@ fn test_cross_sid_variants_layout_and_invariants() {
     let mut opts = SearchOptions::default();
     opts.max_inner_threads = 1;
 
-    let res = refine_cross_sid_variants_ex(
+    let res = refine_cross_sid_variants_with_buckets_ex(
         &base_g1,
         &base_f1,
         &[sample],
@@ -62,6 +62,9 @@ fn test_cross_sid_variants_layout_and_invariants() {
         0.0,
         &renderer,
         &opts,
+        &[],
+        &[],
+        &[],
     );
 
     assert!(res.cross_2v_loss.is_finite(), "cross_2v_loss must be finite");

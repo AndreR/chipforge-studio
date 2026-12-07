@@ -215,10 +215,12 @@ pub struct SearchOptions {
     pub enable_48k_polish: u8,
     /// `0` = global Rayon work-stealing, `1` = inline single-thread per caller worker.
     pub max_inner_threads: u8,
-    pub _pad0: u8,
-    pub _pad1: u8,
+    pub enable_greenfield: u8,
+    pub use_neural_seeds: u8,
     /// Optional early-stop target loss (`<= 0.0` = disabled).
     pub target_loss: f32,
+    /// When non-zero, skip `generate_coarse_sweep_candidates_ex` and initialize from `seeds_slice`.
+    pub skip_coarse_sweep: u8,
 }
 
 impl Default for SearchOptions {
@@ -243,9 +245,10 @@ impl Default for SearchOptions {
             enable_aa_decimation: 0,
             enable_48k_polish: 0,
             max_inner_threads: 0,
-            _pad0: 0,
-            _pad1: 0,
+            enable_greenfield: 1,
+            use_neural_seeds: 1,
             target_loss: 0.0,
+            skip_coarse_sweep: 0,
         }
     }
 }
@@ -449,6 +452,7 @@ mod seeds;
 mod search_1v;
 mod variants;
 mod cross_sid;
+mod greenfield_2v;
 mod same_chip;
 #[cfg(test)]
 mod tests;
@@ -481,6 +485,13 @@ pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVar
 #[allow(unused_imports)]
 pub(crate) use variants::{build_preferred_filter_grid, refine_filtered_1v_ex};
 #[allow(unused_imports)]
-pub use cross_sid::{CrossSidVariantsResult, refine_cross_sid_variants_ex};
+pub use cross_sid::{
+    CrossSidVariantsResult, refine_cross_sid_variants_with_buckets_ex,
+};
 #[allow(unused_imports)]
 pub use same_chip::{optimize_melodic_same_chip_ex};
+#[allow(unused_imports)]
+pub use greenfield_2v::{
+    DiscoverHit, DiscoverMultiHit, discover_score_batch, discover_drum_score_batch,
+    discover_greenfield_2v3v_batch, pack_erb_sig436,
+};

@@ -148,9 +148,10 @@ public struct NativeSearchOptions
     public byte Enable48kPolish;
     /// <summary>0 = global Rayon work-stealing; 1 = inline single-thread per caller worker.</summary>
     public byte MaxInnerThreads;
-    public byte Pad0;
-    public byte Pad1;
+    public byte EnableGreenfield;
+    public byte UseNeuralSeeds;
     public float TargetLoss;
+    public byte SkipCoarseSweep;
 
     public static unsafe NativeSearchOptions CreateDefault() => new()
     {
@@ -173,9 +174,10 @@ public struct NativeSearchOptions
         EnableAaDecimation = 0,
         Enable48kPolish = 0,
         MaxInnerThreads = 0,
-        Pad0 = 0,
-        Pad1 = 0,
+        EnableGreenfield = 1,
+        UseNeuralSeeds = 1,
         TargetLoss = 0f,
+        SkipCoarseSweep = 0,
     };
 }
 
@@ -628,7 +630,7 @@ public static unsafe partial class NativeDsp
         out NativeCrossSidVariantsResult outRes);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int chipforge_refine_cross_sid_variants_ex(
+    public static extern int chipforge_refine_cross_sid_variants_with_buckets_ex(
         in NativeSidGenome baseG1,
         in NativeFilterSpec baseF1,
         float** refWavs,
@@ -640,6 +642,11 @@ public static unsafe partial class NativeDsp
         int multispeed,
         float brightness,
         in NativeSearchOptions opts,
+        NativeSidGenome* extra1vGenomes,
+        NativeFilterSpec* extra1vFilters,
+        nuint extra1vCount,
+        NativeDiscoverMultiHit* extraMultiHits,
+        nuint extraMultiCount,
         out NativeCrossSidVariantsResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
@@ -970,23 +977,6 @@ public static unsafe partial class NativeDsp
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         byte maxSeeds);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void chipforge_set_neural_seeds_enabled(byte enabled);
-
-    public static void SetNeuralSeedsEnabled(bool enabled)
-    {
-        try
-        {
-            chipforge_set_neural_seeds_enabled(enabled ? (byte)1 : (byte)0);
-        }
-        catch (DllNotFoundException)
-        {
-        }
-        catch (EntryPointNotFoundException)
-        {
-        }
-    }
-
     public static bool TryLoadNeuralSeedModel(string path, byte maxSeeds = 24)
     {
         try
@@ -1080,6 +1070,218 @@ public static unsafe partial class NativeDsp
                 in genome, in filter, sampleRate,
                 is6581 ? (byte)1 : (byte)0, multispeed,
                 voicesMode, brightness);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeDiscoverHit
+    {
+        public uint TargetIdx;
+        public float Score;
+        public ulong PatchHash;
+        public NativeSidGenome Genome;
+        public NativeFilterSpec Filter;
+        public byte IsRingModOrSync;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeDiscoverMultiHit
+    {
+        public uint TargetIdx;
+        public byte Voices;
+        public byte Vol2;
+        public byte Vol3;
+        public byte Pad;
+        public float Score;
+        public ulong ComboHash;
+        public NativeSidGenome G1;
+        public NativeFilterSpec F1;
+        public NativeSidGenome G2;
+        public NativeFilterSpec F2;
+        public NativeSidGenome G3;
+        public NativeFilterSpec F3;
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int chipforge_discover_greenfield_2v3v_batch(
+        NativeSidGenome* seedGenomes,
+        NativeFilterSpec* seedFilters,
+        nuint seedCount,
+        int anchorPitch,
+        int isDrum,
+        float gateSec,
+        float totalSec,
+        uint sr,
+        int is6581,
+        int multispeed,
+        float* targetSigsPtr,
+        int numTargets,
+        float scoreThreshold,
+        NativeDiscoverMultiHit* outHits,
+        int maxHits);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int chipforge_extract_ref_erb_sig(
+        float* wavPtr,
+        int wavLen,
+        uint sr,
+        int midiPitch,
+        float gateSec,
+        float* outSig436);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int chipforge_discover_score_batch(
+        ulong seedBase,
+        int batchCount,
+        int anchorPitch,
+        float gateSec,
+        float totalSec,
+        uint sr,
+        int is6581,
+        int multispeed,
+        float* targetSigsPtr,
+        int numTargets,
+        float scoreThreshold,
+        NativeDiscoverHit* outHits,
+        int maxHits);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int chipforge_discover_drum_score_batch(
+        ulong seedBase,
+        int batchCount,
+        uint sr,
+        int is6581,
+        int multispeed,
+        float* targetSigsPtr,
+        int numTargets,
+        float scoreThreshold,
+        NativeDiscoverHit* outHits,
+        int maxHits);
+
+    public static bool TryExtractRefErbSig(
+        ReadOnlySpan<float> wav,
+        uint sampleRate,
+        int midiPitch,
+        float gateSec,
+        Span<float> outSig436)
+    {
+        if (wav.IsEmpty || outSig436.Length < 436)
+            return false;
+        fixed (float* pWav = wav)
+        fixed (float* pOut = outSig436)
+        {
+            return chipforge_extract_ref_erb_sig(pWav, wav.Length, sampleRate, midiPitch, gateSec, pOut) == 0;
+        }
+    }
+
+    public static int DiscoverScoreBatch(
+        ulong seedBase,
+        int batchCount,
+        int anchorPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        ReadOnlySpan<float> targetSigs436,
+        int numTargets,
+        float scoreThreshold,
+        Span<NativeDiscoverHit> outHits)
+    {
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+            return 0;
+        fixed (float* pSigs = targetSigs436)
+        fixed (NativeDiscoverHit* pOut = outHits)
+        {
+            int n = chipforge_discover_score_batch(
+                seedBase,
+                batchCount,
+                anchorPitch,
+                gateSec,
+                totalSec,
+                sampleRate,
+                is6581 ? 1 : 0,
+                multispeed,
+                pSigs,
+                numTargets,
+                scoreThreshold,
+                pOut,
+                outHits.Length);
+            return Math.Max(0, n);
+        }
+    }
+
+    public static int DiscoverDrumScoreBatch(
+        ulong seedBase,
+        int batchCount,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        ReadOnlySpan<float> targetSigs436,
+        int numTargets,
+        float scoreThreshold,
+        Span<NativeDiscoverHit> outHits)
+    {
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+            return 0;
+        fixed (float* pSigs = targetSigs436)
+        fixed (NativeDiscoverHit* pOut = outHits)
+        {
+            int n = chipforge_discover_drum_score_batch(
+                seedBase,
+                batchCount,
+                sampleRate,
+                is6581 ? 1 : 0,
+                multispeed,
+                pSigs,
+                numTargets,
+                scoreThreshold,
+                pOut,
+                outHits.Length);
+            return Math.Max(0, n);
+        }
+    }
+
+    public static int DiscoverGreenfield2v3vBatch(
+        ReadOnlySpan<NativeSidGenome> seedGenomes,
+        ReadOnlySpan<NativeFilterSpec> seedFilters,
+        int anchorPitch,
+        bool isDrum,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        ReadOnlySpan<float> targetSigs436,
+        int numTargets,
+        float scoreThreshold,
+        Span<NativeDiscoverMultiHit> outHits)
+    {
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+            return 0;
+        int sc = Math.Min(seedGenomes.Length, seedFilters.Length);
+        fixed (NativeSidGenome* pSg = seedGenomes)
+        fixed (NativeFilterSpec* pSf = seedFilters)
+        fixed (float* pSigs = targetSigs436)
+        fixed (NativeDiscoverMultiHit* pOut = outHits)
+        {
+            int n = chipforge_discover_greenfield_2v3v_batch(
+                sc > 0 ? pSg : null,
+                sc > 0 ? pSf : null,
+                (nuint)sc,
+                anchorPitch,
+                isDrum ? 1 : 0,
+                gateSec,
+                totalSec,
+                sampleRate,
+                is6581 ? 1 : 0,
+                multispeed,
+                pSigs,
+                numTargets,
+                scoreThreshold,
+                pOut,
+                outHits.Length);
+            return Math.Max(0, n);
         }
     }
 }

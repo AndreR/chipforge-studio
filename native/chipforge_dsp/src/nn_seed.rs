@@ -23,7 +23,6 @@ struct ModelSlot {
     auto_init_done: AtomicBool,
     auto_init_lock: Mutex<()>,
     max_seeds: AtomicU8,
-    enabled: AtomicBool,
 }
 
 impl ModelSlot {
@@ -33,7 +32,6 @@ impl ModelSlot {
             auto_init_done: AtomicBool::new(false),
             auto_init_lock: Mutex::new(()),
             max_seeds: AtomicU8::new(24),
-            enabled: AtomicBool::new(true),
         }
     }
 
@@ -45,15 +43,11 @@ impl ModelSlot {
         if self.auto_init_done.load(Ordering::Acquire) {
             return;
         }
-        let mut disabled_by_env = false;
-        if let Some(m) = auto_load_model(&mut disabled_by_env) {
+        if let Some(m) = auto_load_model() {
             let mut w = self.model.write().unwrap_or_else(|e| e.into_inner());
             if w.is_none() {
                 *w = Some(Arc::new(m));
             }
-        }
-        if disabled_by_env {
-            self.enabled.store(false, Ordering::Relaxed);
         }
         self.auto_init_done.store(true, Ordering::Release);
     }
@@ -620,7 +614,8 @@ fn decode_target(tgt: &[f32; N_TGT], dry_only: bool, multispeed: u8) -> (SidGeno
     let filt_cls = (tgt[9].round() as isize).clamp(0, 5) as usize;
     let filt_cutoff = (tgt[10].clamp(0.0, 1.0) * 255.0).round().clamp(4.0, 255.0) as u8;
     let filt_res = (tgt[11].clamp(0.0, 1.0) * 15.0).round() as u8;
-    let filt_env_ticks = (tgt[12].clamp(0.0, 1.0) * 40.0).round() as u8;
+    let filt_env_ticks_raw = (tgt[12].clamp(0.0, 1.0) * 40.0).round() as u16;
+    let filt_env_ticks = (filt_env_ticks_raw * ms_scale).min(255) as u8;
     let filt_env_step = (tgt[13].clamp(-1.0, 1.0) * 16.0).round().clamp(-16.0, 16.0) as i8;
     let att_wave_cls = (tgt[14].round() as isize).clamp(0, 9) as usize;
     let att_ticks_raw = (tgt[15].clamp(0.0, 1.0) * 4.0).round() as u8;
@@ -694,7 +689,7 @@ fn decode_target(tgt: &[f32; N_TGT], dry_only: bool, multispeed: u8) -> (SidGeno
             filt_mode: FILT_MODES[filt_cls],
             filt_cutoff,
             filt_res,
-            filt_voice_mask: 0x01,
+            filt_voice_mask: 0x07,
             filt_env_ticks: if filt_env_step != 0 {
                 filt_env_ticks
             } else {
@@ -709,7 +704,7 @@ fn decode_target(tgt: &[f32; N_TGT], dry_only: bool, multispeed: u8) -> (SidGeno
     (g, f)
 }
 
-fn auto_load_model(disabled_by_env: &mut bool) -> Option<SeedPredictorV3> {
+fn auto_load_model() -> Option<SeedPredictorV3> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_path) = std::env::var("CHIPFORGE_NN_SEED_MODEL") {
         let trimmed = env_path.trim();
@@ -718,7 +713,6 @@ fn auto_load_model(disabled_by_env: &mut bool) -> Option<SeedPredictorV3> {
             || trimmed.eq_ignore_ascii_case("false")
             || trimmed.eq_ignore_ascii_case("none")
         {
-            *disabled_by_env = true;
             return None;
         }
         if !trimmed.is_empty() {
@@ -746,14 +740,6 @@ fn get_model() -> Option<Arc<SeedPredictorV3>> {
     GLOBAL_SLOT.get_model()
 }
 
-pub fn set_neural_seeds_enabled(enabled: bool) {
-    GLOBAL_SLOT.enabled.store(enabled, Ordering::Relaxed);
-}
-
-pub fn is_neural_seeds_enabled() -> bool {
-    GLOBAL_SLOT.enabled.load(Ordering::Relaxed)
-}
-
 pub fn load_neural_seed_model(path: &str, max_seeds: u8) -> Result<usize, String> {
     GLOBAL_SLOT.load_model(path, max_seeds)
 }
@@ -775,6 +761,20 @@ pub fn decode_neural_seeds(
         .collect()
 }
 
+/// Predicts candidate `(SidGenome, FilterSpec)` seed pairs for `feat` at `midi_pitch` and `multispeed`.
+pub fn predict_seed_pairs_for_features(
+    feat: &AudioFeatures,
+    midi_pitch: i32,
+    multispeed: u8,
+) -> Vec<(SidGenome, FilterSpec)> {
+    if get_model().is_none() {
+        return Vec::new();
+    }
+    let vec_feat = features_to_vec(feat, midi_pitch);
+    let max_k = GLOBAL_SLOT.max_seeds.load(Ordering::Relaxed) as usize;
+    decode_neural_seeds(&vec_feat, max_k, false, multispeed)
+}
+
 /// Predicts candidate `SidGenome` seeds for `feat` at `midi_pitch` and `multispeed`.
 ///
 /// Note on `FilterSpec`: GT2 filters are section-level rather than per-instrument, so
@@ -786,12 +786,10 @@ pub fn predict_seeds_for_features(
     has_section_filter: bool,
     multispeed: u8,
 ) -> Vec<SidGenome> {
-    if !is_neural_seeds_enabled() || get_model().is_none() {
+    let decoded = predict_seed_pairs_for_features(feat, midi_pitch, multispeed);
+    if decoded.is_empty() {
         return Vec::new();
     }
-    let vec_feat = features_to_vec(feat, midi_pitch);
-    let max_k = GLOBAL_SLOT.max_seeds.load(Ordering::Relaxed) as usize;
-    let decoded = decode_neural_seeds(&vec_feat, max_k, false, multispeed);
     let mut out = Vec::with_capacity(decoded.len());
     if !has_section_filter {
         for (g, f) in &decoded {
@@ -890,7 +888,6 @@ mod tests {
         let slot = ModelSlot::new();
         // Simulate auto_load_model() having completed with None (e.g. CHIPFORGE_NN_SEED_MODEL=off)
         slot.auto_init_done.store(true, Ordering::Release);
-        slot.enabled.store(false, Ordering::Relaxed);
         assert!(slot.get_model().is_none());
 
         // Reloading explicitly must update MODEL even after AUTO_INIT_DONE is true
@@ -898,9 +895,6 @@ mod tests {
         assert_eq!(k, 24);
         assert!(slot.get_model().is_some());
         assert_eq!(slot.max_seeds.load(Ordering::Relaxed), 12);
-
-        slot.enabled.store(true, Ordering::Relaxed);
-        assert!(slot.enabled.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -20,8 +20,8 @@ use autotune::{
     eval_cross_matrix_buckets_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel,
     eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
     optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_multi_seed_ex,
-    optimize_instrument_sa_top_k, optimize_melodic_same_chip_ex, refine_cross_sid_variants_ex,
-    refine_filtered_1v_ex, refine_instrument_variants_ex, refine_legato_retrigger,
+    optimize_instrument_sa_top_k, optimize_melodic_same_chip_ex,
+    refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex, refine_instrument_variants_ex, refine_legato_retrigger,
     render_cross_sid_mix, render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence,
     CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
 };
@@ -1318,11 +1318,8 @@ pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
     )
 }
 
-/// Optimizes Cross-SID 2-voice and 3-voice multi-filter layerings starting from the best 1v
-/// `(base_g1, base_f1)` using Sequential Residual Layering + Alternating Block-Coordinate Polish.
-/// Returns `0` on success, `-1` on invalid arguments.
 #[no_mangle]
-pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
+pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
     base_g1: *const SidGenome,
     base_f1: *const FilterSpec,
     ref_wav_ptrs: *const *const f32,
@@ -1334,6 +1331,11 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
     multispeed: i32,
     brightness: f32,
     opts: *const SearchOptions,
+    extra_1v_genomes: *const SidGenome,
+    extra_1v_filters: *const FilterSpec,
+    extra_1v_count: usize,
+    extra_multi_hits: *const autotune::DiscoverMultiHit,
+    extra_multi_count: usize,
     out_res: *mut CrossSidVariantsResult,
 ) -> i32 {
     ffi_guard(
@@ -1351,6 +1353,36 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
             let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
                 return -1;
             };
+            if extra_1v_count > 4096 || extra_multi_count > 4096 {
+                return -1;
+            }
+            if extra_1v_count > 0 && (extra_1v_genomes.is_null() || extra_1v_filters.is_null()) {
+                return -1;
+            }
+            if extra_multi_count > 0 && extra_multi_hits.is_null() {
+                return -1;
+            }
+            let mut extra_1v = Vec::new();
+            if extra_1v_count > 0 {
+                let gs = std::slice::from_raw_parts(extra_1v_genomes, extra_1v_count);
+                let fs = std::slice::from_raw_parts(extra_1v_filters, extra_1v_count);
+                extra_1v.reserve(extra_1v_count);
+                for i in 0..extra_1v_count {
+                    extra_1v.push((gs[i], fs[i]));
+                }
+            }
+            let mut extra_2v = Vec::new();
+            let mut extra_3v = Vec::new();
+            if extra_multi_count > 0 {
+                let ms = std::slice::from_raw_parts(extra_multi_hits, extra_multi_count);
+                for m in ms {
+                    if m.voices == 2 {
+                        extra_2v.push((m.g1, m.f1, m.g2, m.f2, m.vol2));
+                    } else if m.voices == 3 {
+                        extra_3v.push((m.g1, m.f1, m.g2, m.f2, m.g3, m.f3, m.vol2, m.vol3));
+                    }
+                }
+            }
             let search_opts = decode_search_options(opts);
             let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
                 wav_ptrs,
@@ -1371,7 +1403,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
                 let (half_sr, ref_feats_half) =
                     prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
                 let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
-                let mut res = refine_cross_sid_variants_ex(
+                let mut res = refine_cross_sid_variants_with_buckets_ex(
                     &*base_g1,
                     &f1,
                     samp_slice,
@@ -1380,6 +1412,9 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
                     brightness,
                     &renderer_half,
                     &search_opts,
+                    &extra_1v,
+                    &extra_2v,
+                    &extra_3v,
                 );
 
                 // Re-score Cross-2V and Cross-3V winners at FULL sample_rate against original 48 kHz features
@@ -1550,7 +1585,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
                 *out_res = res;
             } else {
                 let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-                *out_res = refine_cross_sid_variants_ex(
+                *out_res = refine_cross_sid_variants_with_buckets_ex(
                     &*base_g1,
                     &f1,
                     samp_slice,
@@ -1559,6 +1594,9 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_ex(
                     brightness,
                     &renderer,
                     &search_opts,
+                    &extra_1v,
+                    &extra_2v,
+                    &extra_3v,
                 );
             }
             0
@@ -3062,9 +3100,243 @@ pub unsafe extern "C" fn chipforge_load_neural_seed_model(
     )
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NativeDiscoverHit {
+    pub target_idx: u32,
+    pub score: f32,
+    pub patch_hash: u64,
+    pub genome: sid_model::SidGenome,
+    pub filter: sid_model::FilterSpec,
+    pub is_ringmod_or_sync: u8,
+}
+
 #[no_mangle]
-pub extern "C" fn chipforge_set_neural_seeds_enabled(enabled: u8) {
-    nn_seed::set_neural_seeds_enabled(enabled != 0);
+pub unsafe extern "C" fn chipforge_extract_ref_erb_sig(
+    wav_ptr: *const f32,
+    wav_len: i32,
+    sr: u32,
+    midi_pitch: i32,
+    gate_sec: f32,
+    out_sig436: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if wav_ptr.is_null() || out_sig436.is_null() || wav_len <= 0 || sr == 0 || !gate_sec.is_finite() {
+                return -1;
+            }
+            let wav = std::slice::from_raw_parts(wav_ptr, wav_len as usize);
+            let trimmed = autotune::trim_preroll_silence(wav, sr);
+            let trimmed_samples = wav.len().saturating_sub(trimmed.len());
+            let trim_sec = trimmed_samples as f64 / sr as f64;
+            let eff_gate = (gate_sec as f64 - trim_sec).max(0.02);
+            let peak = trimmed.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+            let feat = loss::compute_audio_features(trimmed, sr, midi_pitch, Some(eff_gate), peak);
+            let sig = autotune::pack_erb_sig436(&feat);
+            std::ptr::copy_nonoverlapping(sig.as_ptr(), out_sig436, 436);
+            0
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_discover_score_batch(
+    seed_base: u64,
+    batch_count: i32,
+    anchor_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sr: u32,
+    is_6581: i32,
+    multispeed: i32,
+    target_sigs_ptr: *const f32,
+    num_targets: i32,
+    score_threshold: f32,
+    out_hits: *mut NativeDiscoverHit,
+    max_hits: i32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if target_sigs_ptr.is_null()
+                || out_hits.is_null()
+                || sr == 0
+                || batch_count <= 0
+                || batch_count > 1_000_000
+                || num_targets <= 0
+                || num_targets > 65536
+                || max_hits <= 0
+                || !score_threshold.is_finite()
+                || !gate_sec.is_finite()
+                || !total_sec.is_finite()
+            {
+                return -1;
+            }
+            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+                return -1;
+            };
+            let sig_slice = std::slice::from_raw_parts(target_sigs_ptr, sig_floats);
+            let hits = autotune::discover_score_batch(
+                seed_base,
+                batch_count as usize,
+                anchor_pitch,
+                gate_sec as f64,
+                total_sec as f64,
+                sr,
+                is_6581 != 0,
+                multispeed,
+                sig_slice,
+                num_targets as usize,
+                score_threshold,
+                max_hits as usize,
+            );
+            let n = hits.len().min(max_hits as usize);
+            for (i, h) in hits.into_iter().take(n).enumerate() {
+                *out_hits.add(i) = NativeDiscoverHit {
+                    target_idx: h.target_idx,
+                    score: h.score,
+                    patch_hash: h.patch_hash,
+                    genome: h.genome,
+                    filter: h.filter,
+                    is_ringmod_or_sync: h.is_ringmod_or_sync,
+                };
+            }
+            n as i32
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_discover_drum_score_batch(
+    seed_base: u64,
+    batch_count: i32,
+    sr: u32,
+    is_6581: i32,
+    multispeed: i32,
+    target_sigs_ptr: *const f32,
+    num_targets: i32,
+    score_threshold: f32,
+    out_hits: *mut NativeDiscoverHit,
+    max_hits: i32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if target_sigs_ptr.is_null()
+                || out_hits.is_null()
+                || sr == 0
+                || batch_count <= 0
+                || batch_count > 1_000_000
+                || num_targets <= 0
+                || num_targets > 65536
+                || max_hits <= 0
+                || !score_threshold.is_finite()
+            {
+                return -1;
+            }
+            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+                return -1;
+            };
+            let sig_slice = std::slice::from_raw_parts(target_sigs_ptr, sig_floats);
+            let hits = autotune::discover_drum_score_batch(
+                seed_base,
+                batch_count as usize,
+                sr,
+                is_6581 != 0,
+                multispeed,
+                sig_slice,
+                num_targets as usize,
+                score_threshold,
+                max_hits as usize,
+            );
+            let n = hits.len().min(max_hits as usize);
+            for (i, h) in hits.into_iter().take(n).enumerate() {
+                *out_hits.add(i) = NativeDiscoverHit {
+                    target_idx: h.target_idx,
+                    score: h.score,
+                    patch_hash: h.patch_hash,
+                    genome: h.genome,
+                    filter: h.filter,
+                    is_ringmod_or_sync: h.is_ringmod_or_sync,
+                };
+            }
+            n as i32
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_discover_greenfield_2v3v_batch(
+    seed_genomes: *const SidGenome,
+    seed_filters: *const FilterSpec,
+    seed_count: usize,
+    anchor_pitch: i32,
+    is_drum: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sr: u32,
+    is_6581: i32,
+    multispeed: i32,
+    target_sigs_ptr: *const f32,
+    num_targets: i32,
+    score_threshold: f32,
+    out_hits: *mut autotune::DiscoverMultiHit,
+    max_hits: i32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if target_sigs_ptr.is_null()
+                || out_hits.is_null()
+                || sr == 0
+                || num_targets <= 0
+                || num_targets > 65536
+                || max_hits <= 0
+                || seed_count > 4096
+                || !score_threshold.is_finite()
+                || !gate_sec.is_finite()
+                || !total_sec.is_finite()
+            {
+                return -1;
+            }
+            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+                return -1;
+            };
+            if seed_count > 0 && (seed_genomes.is_null() || seed_filters.is_null()) {
+                return -1;
+            }
+            let mut seeds = Vec::new();
+            if seed_count > 0 {
+                let gs = std::slice::from_raw_parts(seed_genomes, seed_count);
+                let fs = std::slice::from_raw_parts(seed_filters, seed_count);
+                seeds.reserve(seed_count);
+                for i in 0..seed_count {
+                    seeds.push((gs[i], fs[i]));
+                }
+            }
+            let sig_slice = std::slice::from_raw_parts(target_sigs_ptr, sig_floats);
+            let hits = autotune::discover_greenfield_2v3v_batch(
+                &seeds,
+                anchor_pitch,
+                is_drum != 0,
+                gate_sec as f64,
+                total_sec as f64,
+                sr,
+                is_6581 != 0,
+                multispeed,
+                sig_slice,
+                num_targets as usize,
+                score_threshold,
+                max_hits as usize,
+            );
+            let n = hits.len().min(max_hits as usize);
+            for (i, h) in hits.into_iter().take(n).enumerate() {
+                *out_hits.add(i) = h;
+            }
+            n as i32
+        }),
+    )
 }
 
 #[cfg(test)]
