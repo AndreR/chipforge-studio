@@ -246,7 +246,7 @@
         <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="6">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <TextBlock Classes="section" Text="{l:T SidFontComboComposerTitle}" VerticalAlignment="Center" />
-            <TextBox Classes="dense" Width="240"
+            <TextBox Classes="dense" Width="230"
                      Text="{Binding SidFont.ComboName}"
                      PlaceholderText="{l:T SidFontComboNamePlaceholder}" />
             <Button Classes="ghost dense" Padding="8,3" FontSize="11"
@@ -266,44 +266,126 @@
           </StackPanel>
         </FlexPanel>
 
-        <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto">
           <ItemsControl ItemsSource="{Binding SidFont.ComboLayers}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
-                <StackPanel Spacing="4" />
+                <StackPanel Spacing="5" />
               </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:ComboLayerVm">
                 <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
-                        BorderThickness="1" CornerRadius="4" Padding="8,4">
-                  <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
-                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <TextBlock Classes="muted" FontSize="10.5" Text="GM" VerticalAlignment="Center" />
-                      <ComboBox Classes="dense" Width="220"
-                                ItemsSource="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SidFont.GmProgramItems}"
-                                SelectedIndex="{Binding Program, Mode=TwoWay}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        BorderThickness="1" CornerRadius="5" Padding="8,5">
+                  <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+                    <!-- Instrument Picker with Search + GM Family Filter -->
+                    <Button Grid.Column="0" Classes="ghost dense" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch" Padding="8,4" MinWidth="230">
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="{Binding ProgramLabel}" FontSize="11.5"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" />
+                        <Border Grid.Column="1" Background="{DynamicResource BgCardBrush}" CornerRadius="3" Padding="5,1"
+                                VerticalAlignment="Center">
+                          <TextBlock Text="{Binding ProgramFamily}" FontSize="9.5"
+                                     Foreground="{DynamicResource TextMutedBrush}" />
+                        </Border>
+                        <TextBlock Grid.Column="2" Text="▾" FontSize="11"
+                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                      </Grid>
+                      <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedLeft">
+                          <StackPanel Spacing="6" Width="360">
+                            <Grid ColumnDefinitions="*,140" ColumnSpacing="6">
+                              <TextBox Grid.Column="0" Classes="dense"
+                                       Text="{Binding PickerSearch, Mode=TwoWay}"
+                                       PlaceholderText="{l:T SidFontComboPickerSearchPlaceholder}" />
+                              <ComboBox Grid.Column="1" Classes="dense"
+                                        ItemsSource="{x:Static vm:ComboLayerVm.FamilyOptions}"
+                                        SelectedIndex="{Binding SelectedFamilyIndex, Mode=TwoWay}" />
+                            </Grid>
+                            <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                              <ItemsControl ItemsSource="{Binding FilteredPrograms}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:ComboGmOption">
+                                    <Button Classes="ghost dense" HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch" Padding="6,4"
+                                            Tag="{Binding}" Click="OnComboProgramOptionClick">
+                                      <Grid ColumnDefinitions="32,*,Auto" ColumnSpacing="6">
+                                        <TextBlock Grid.Column="0" Classes="mono" Text="{Binding Code}" FontSize="10.5"
+                                                   Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Family}" FontSize="9.5"
+                                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                      </Grid>
+                                    </Button>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </ScrollViewer>
+                          </StackPanel>
+                        </Flyout>
+                      </Button.Flyout>
+                    </Button>
+
+                    <!-- Bank Stepper -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                       <TextBlock Classes="muted" FontSize="10.5" Text="Bank" VerticalAlignment="Center" />
-                      <NumericUpDown Width="84" Minimum="0" Maximum="128" Increment="1" FormatString="0"
-                                     Value="{Binding BankValue, Mode=TwoWay}" />
+                      <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                              BorderThickness="1" CornerRadius="4">
+                        <StackPanel Orientation="Horizontal">
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="−" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="-1" Click="OnComboStepBankClick" />
+                          <TextBox Classes="mono" Width="38" Height="24" MinHeight="24" Padding="2,0" FontSize="11"
+                                   BorderThickness="0" Background="Transparent" TextAlignment="Center"
+                                   VerticalContentAlignment="Center" Text="{Binding BankText, Mode=TwoWay}" />
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="+" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="1" Click="OnComboStepBankClick" />
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+
+                    <!-- Gain Stepper -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                       <TextBlock Classes="muted" FontSize="10.5" Text="Gain" VerticalAlignment="Center" />
-                      <NumericUpDown Width="90" Minimum="0.1" Maximum="2.0" Increment="0.1" FormatString="0.0"
-                                     Value="{Binding GainValue, Mode=TwoWay}" />
+                      <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                              BorderThickness="1" CornerRadius="4">
+                        <StackPanel Orientation="Horizontal">
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="−" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="-0.05" Click="OnComboStepGainClick" />
+                          <TextBox Classes="mono" Width="46" Height="24" MinHeight="24" Padding="2,0" FontSize="11"
+                                   BorderThickness="0" Background="Transparent" TextAlignment="Center"
+                                   VerticalContentAlignment="Center" Text="{Binding GainText, Mode=TwoWay}" />
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="+" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="0.05" Click="OnComboStepGainClick" />
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+
+                    <!-- Transpose Stepper -->
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                       <TextBlock Classes="muted" FontSize="10.5" Text="Transp." VerticalAlignment="Center" />
-                      <NumericUpDown Width="90" Minimum="-24" Maximum="24" Increment="1" FormatString="0"
-                                     Value="{Binding TransposeValue, Mode=TwoWay}" />
+                      <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                              BorderThickness="1" CornerRadius="4">
+                        <StackPanel Orientation="Horizontal">
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="−" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="-1" Click="OnComboStepTransposeClick" />
+                          <TextBox Classes="mono" Width="40" Height="24" MinHeight="24" Padding="2,0" FontSize="11"
+                                   BorderThickness="0" Background="Transparent" TextAlignment="Center"
+                                   VerticalContentAlignment="Center" Text="{Binding TransposeText, Mode=TwoWay}" />
+                          <Button Classes="ghost dense" Width="22" Height="24" Padding="0" Content="+" FontSize="12"
+                                  Tag="{Binding}" CommandParameter="1" Click="OnComboStepTransposeClick" />
+                        </StackPanel>
+                      </Border>
                     </StackPanel>
-                    <Button Classes="icon small" Width="22" Height="22" Tag="{Binding}"
+
+                    <Button Grid.Column="4" Classes="icon small" Width="24" Height="24" Tag="{Binding}"
                             Click="OnRemoveComboLayerClick" ToolTip.Tip="{l:T SidFontComboRemoveLayerTip}">
                       <TextBlock Text="×" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Center" />
                     </Button>
-                  </FlexPanel>
+                  </Grid>
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

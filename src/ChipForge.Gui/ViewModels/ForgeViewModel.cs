@@ -879,6 +879,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             {
                 name = $"PERC {note:D2} {SidFontGmCatalog.GetPercussionName(note)}";
             }
+            else if (s.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase))
+            {
+                name = $"CMB {s.EntryId[6..]}";
+            }
             int expectedCells = s.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
                 ? Math.Max(1, s.BucketCount)
                 : Math.Max(s.BucketCount, GetExpectedMelodicCellsPerInst());
