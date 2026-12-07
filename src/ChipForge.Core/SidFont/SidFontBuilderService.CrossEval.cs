@@ -1319,8 +1319,16 @@ public sealed partial class SidFontBuilderService
                 continue;
 
             bool isMissingTarget = !info.IsReal && info.Alias is null;
-            float minMargin = info.IsReal ? 0.05f : (isMissingTarget ? 0f : 0.03f);
-            float bestMatrixLoss = float.IsInfinity(info.CurrentLoss) ? float.PositiveInfinity : info.CurrentLoss - minMargin;
+            // Real cell -> alias is destructive (drops bespoke tiers/visuals), so require a proportional gain;
+            // alias -> better alias only retargets the pointer, so a small noise guard suffices.
+            float exactMargin = isMissingTarget
+                ? 0f
+                : (info.IsReal ? MathF.Max(0.015f, 0.05f * info.CurrentLoss) : 0.003f);
+            // 1-pitch matrix estimate is looser than the exact multi-pitch check so valid candidates aren't pre-filtered out.
+            const float matrixPreFilterSlack = 0.015f;
+            float bestMatrixLoss = float.IsInfinity(info.CurrentLoss)
+                ? float.PositiveInfinity
+                : info.CurrentLoss - exactMargin + matrixPreFilterSlack;
             var shortlist = new List<(string SrcKey, SidFontTier SrcTier, float MatrixLoss)>(4);
 
             foreach (var src in orderedSources)
@@ -1358,7 +1366,7 @@ public sealed partial class SidFontBuilderService
             if (targetByKey is null || !targetByKey.TryGetValue(targetKey, out var ceTarget))
                 continue;
 
-            float bestExact = float.IsInfinity(info.CurrentLoss) ? float.PositiveInfinity : info.CurrentLoss - 0.02f;
+            float bestExact = float.IsInfinity(info.CurrentLoss) ? float.PositiveInfinity : info.CurrentLoss - exactMargin;
             (string SrcKey, SidFontTier SrcTier, float ExactLoss)? winner = null;
             for (int si = 0; si < shortlist.Count && si < 3; si++)
             {
