@@ -153,7 +153,10 @@ def decode_audio_ffmpeg(input_path: Path, out_wav: Path, sample_rate: int = TARG
         str(out_wav),
     ]
     log.info("Decoding input audio with ffmpeg -> %s", out_wav)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError("ffmpeg binary not found in PATH; install ffmpeg to decode input audio.") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg decode failed ({proc.returncode}): {proc.stderr.strip()}")
 
@@ -188,12 +191,12 @@ def is_stem_silent(audio: np.ndarray, rms_thresh: float = 0.002, peak_thresh: fl
 
 
 def _extract_stem_tag(filename: str) -> str:
-    matches = re.findall(r"_\(([^)]+)\)_", filename)
+    matches = re.findall(r"_\(([^)]+)\)(?:_|\.)", filename)
     if matches:
         return matches[-1].strip().lower()
     stem = Path(filename).stem.lower()
     for token in ("vocals", "drums", "bass", "guitar", "piano", "other", "kick", "snare", "toms", "hh", "ride", "crash"):
-        if token in stem:
+        if re.search(rf"(?:^|[_\-\s(]){re.escape(token)}(?:$|[_\-\s)])", stem):
             return token
     return stem
 
@@ -249,8 +252,10 @@ def _run_drumsep(
             inst.audio_file_base = drums_wav.stem
             mix = inst.prepare_mix(str(drums_wav))
             sources = inst.demix(mix)
-            inst.clear_gpu_cache()
-            inst.clear_file_specific_paths()
+            if hasattr(inst, "clear_gpu_cache"):
+                inst.clear_gpu_cache()
+            if hasattr(inst, "clear_file_specific_paths"):
+                inst.clear_file_specific_paths()
             if isinstance(sources, dict):
                 drum_sr = int(getattr(inst, "sample_rate", TARGET_SR))
                 for stem_key, stem_arr in sources.items():
@@ -297,6 +302,7 @@ def _collect_drumsep_files(drum_files: List[str], drum_dir: Path, drum_sub_paths
 
 
 def _build_no_drums_wav(decoded_wav: Path, stem_paths: Dict[str, Path], out_wav: Path) -> Path:
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
     non_drum_keys = [k for k in stem_paths.keys() if k != "drums"]
     if non_drum_keys:
         acc: Optional[np.ndarray] = None
@@ -305,9 +311,13 @@ def _build_no_drums_wav(decoded_wav: Path, stem_paths: Dict[str, Path], out_wav:
             if acc is None:
                 acc = arr
             else:
+                if len(arr) > len(acc):
+                    padded = np.zeros_like(arr)
+                    padded[: len(acc)] = acc
+                    acc = padded
                 n = min(len(acc), len(arr))
                 acc[:n] += arr[:n]
-        if acc is not None:
+        if acc is not None and acc.size > 0:
             peak = float(np.max(np.abs(acc)))
             if peak > 0.98:
                 acc = acc * (0.98 / peak)
@@ -320,7 +330,7 @@ def _build_no_drums_wav(decoded_wav: Path, stem_paths: Dict[str, Path], out_wav:
         drums = load_stereo_48k(drums_p)
         n = min(len(mix), len(drums))
         mix[:n] -= drums[:n]
-    peak = float(np.max(np.abs(mix)))
+    peak = float(np.max(np.abs(mix))) if mix.size > 0 else 0.0
     if peak > 0.98:
         mix = mix * (0.98 / peak)
     sf.write(str(out_wav), mix, TARGET_SR, subtype="PCM_16")
@@ -410,6 +420,8 @@ def separate_stems(
     with _pushd(stems_dir):
         out_files = separator.separate(str(decoded_wav))
     stem_paths = _resolve_sep_output_paths(stems_dir, out_files)
+    if not stem_paths:
+        raise RuntimeError(f"Stem separation produced no output files in {stems_dir}")
     log.info("Separated stems: %s", {k: v.name for k, v in stem_paths.items()})
 
     resolved_mode = mode
@@ -493,6 +505,8 @@ def _fit_clean_beat_grid(raw_beats: np.ndarray, duration_sec: Optional[float] = 
             if np.ptp(k_in) < 1.0:
                 continue
             slope, intercept = np.polyfit(k_in, t_in, 1)
+            if not np.isfinite(slope) or not np.isfinite(intercept) or slope <= 0.15 or slope >= 2.0:
+                continue
             res_fit = np.abs(clean_b - (intercept + np.round((clean_b - intercept) / slope) * slope))
             inliers_fit = res_fit <= tol
             cnt_fit = int(np.sum(inliers_fit))
@@ -559,13 +573,14 @@ def track_beats_and_tempo(decoded_wav: Path, model_dir: Path, duration_sec: Opti
         mono = load_mono_48k(decoded_wav)
         tempo, beat_frames = librosa.beat.beat_track(y=mono, sr=TARGET_SR, units="time")
         beats = np.asarray(beat_frames, dtype=np.float64)
-        tempo_val = float(np.atleast_1d(tempo)[0]) if tempo is not None else 120.0
+        tempo_val = float(np.atleast_1d(tempo)[0]) if (tempo is not None and np.size(tempo) > 0) else 120.0
         if beats.size >= 2:
             tempo_val, beats = _fit_clean_beat_grid(beats, duration_sec=duration_sec)
-        if tempo_val <= 20.0 or not np.isfinite(tempo_val):
-            tempo_val = 120.0
     else:
         tempo_val, beats = _fit_clean_beat_grid(beats, duration_sec=duration_sec)
+
+    if not np.isfinite(tempo_val) or tempo_val <= 10.0:
+        tempo_val = 120.0
 
     while tempo_val < 50.0:
         tempo_val *= 2.0
@@ -682,6 +697,8 @@ def transcribe_melodic_stem_basic_pitch(
         midi_tempo=tempo_bpm,
     )
 
+    if stem_audio_48k.size == 0:
+        return []
     stem_peak = float(np.max(np.abs(stem_audio_48k))) + 1e-8
     ref_peak = max(stem_peak, float(mix_ref_peak) if mix_ref_peak is not None else 0.0)
     gate_peak = max(0.004, ref_peak * 0.025)
@@ -704,7 +721,11 @@ def transcribe_melodic_stem_basic_pitch(
 
         i0 = max(0, int(start_s * TARGET_SR))
         i1 = min(len(stem_audio_48k), max(i0 + 1, int(end_s * TARGET_SR)))
+        if i0 >= len(stem_audio_48k) or i1 <= i0:
+            continue
         seg = stem_audio_48k[i0:i1]
+        if seg.size == 0:
+            continue
         seg_peak = float(np.max(np.abs(seg)))
         if seg_peak < gate_peak:
             continue
@@ -782,12 +803,16 @@ def transcribe_with_yourmt3(
         model.eval()
 
         audio, sr = torchaudio.load(uri=str(no_drums_wav))
+        if audio.numel() == 0:
+            return {}, []
         audio = torch.mean(audio, dim=0).unsqueeze(0)
         target_sr = int(model.audio_cfg["sample_rate"])
         if sr != target_sr:
             audio = torchaudio.functional.resample(audio, sr, target_sr)
         input_frames = int(model.audio_cfg["input_frames"])
         audio_segments = slice_padded_array(audio, input_frames, input_frames)
+        if audio_segments.shape[0] == 0:
+            return {}, []
         audio_segments = torch.from_numpy(audio_segments.astype("float32")).to(device).unsqueeze(1)
 
         log.info("Running YourMT3+ inference on %d segments (bsz=%d)...", audio_segments.shape[0], bsz)
@@ -990,7 +1015,7 @@ def transcribe_drums(
 
     if drum_sub_paths:
         for dclass, paths in drum_sub_paths.items():
-            if dclass == "cymbals" and len(paths) > 1:
+            if dclass == "cymbals":
                 # Detect crash (49) and ride (51) separately so loud rides do not mask crashes
                 combined: Optional[np.ndarray] = None
                 for p in paths:
@@ -1000,9 +1025,14 @@ def transcribe_drums(
                     sub_midi = 51 if sub_name == "ride" else DRUM_CLASSES[dclass]
                     if not is_stem_silent(arr, rms_thresh=0.0008, peak_thresh=0.008):
                         all_hits.extend(detect_drum_hits_in_audio(arr, sub_midi, sub_name))
+                        drum_audio_by_class[sub_name] = arr
                     if combined is None:
-                        combined = arr
+                        combined = arr.copy()
                     else:
+                        if len(arr) > len(combined):
+                            padded = np.zeros_like(arr)
+                            padded[: len(combined)] = combined
+                            combined = padded
                         n = min(len(combined), len(arr))
                         combined[:n] += arr[:n]
                 if combined is not None and not is_stem_silent(combined, rms_thresh=0.0008, peak_thresh=0.008):
@@ -1389,7 +1419,7 @@ def _build_thinned_chords(
     minor_prof = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
     best_corr = -1e9
     scale_pcs: set[int] = set(range(12))
-    if float(np.sum(pc_hist)) > 0.0:
+    if float(np.sum(pc_hist)) > 0.0 and float(np.std(pc_hist)) > 1e-12:
         for root in range(12):
             for prof, offsets in ((major_prof, (0, 2, 4, 5, 7, 9, 11)), (minor_prof, (0, 2, 3, 5, 7, 8, 10))):
                 rot = np.roll(prof, root)
@@ -1661,7 +1691,14 @@ def clean_arrangement(
                 e_share = bar_rms[s] / total_rms
                 vocal_prior = 0.30 if (s == "vocals" and e_share >= 0.22) else 0.0
                 mean_vel = float(np.mean([n.velocity_dyn for n in b_notes]))
-                bar_scores[s] = e_share + vocal_prior + 0.25 * mean_vel
+                arp_penalty = 0.0
+                if s != "vocals" and len(b_notes) >= 6:
+                    b_sorted = sorted(b_notes, key=lambda n: n.start_sec)
+                    p_seq = [n.pitch for n in b_sorted]
+                    ioi_seq = [b_sorted[i + 1].start_sec - b_sorted[i].start_sec for i in range(len(b_sorted) - 1)]
+                    if is_cyclic_arpeggio_window(p_seq, ioi_seq):
+                        arp_penalty = 0.25
+                bar_scores[s] = e_share + vocal_prior + 0.25 * mean_vel - arp_penalty
 
             best_stem = max(eligible_lead_stems, key=lambda s: bar_scores[s])
             if bar_scores[best_stem] > -1e8:
@@ -1929,9 +1966,10 @@ def _write_melodic_ref_candidates(
         # Verify true fundamental F0 via YIN to avoid 1-2 octave label mismatches
         ref_pitch = int(n.pitch)
         try:
-            f0 = librosa.yin(snippet, fmin=28.0, fmax=1500.0, sr=TARGET_SR, frame_length=4096, hop_length=512)
-            valid_f0 = f0[np.isfinite(f0) & (f0 > 28.0) & (f0 < 1500.0)]
-            if valid_f0.size >= 3:
+            f0 = librosa.yin(snippet, fmin=28.0, fmax=3600.0, sr=TARGET_SR, frame_length=4096, hop_length=512)
+            valid_f0 = f0[np.isfinite(f0) & (f0 > 28.0) & (f0 < 3600.0)]
+            min_frames = 1 if snippet.size < 4096 else 3
+            if valid_f0.size >= min_frames:
                 midi_est = float(np.median(librosa.hz_to_midi(valid_f0)))
                 est_round = int(round(midi_est))
                 diff_oct = abs(est_round - ref_pitch)
@@ -1946,8 +1984,18 @@ def _write_melodic_ref_candidates(
                     ref_pitch = int(np.clip(est_round, 21, 108))
                 elif diff_oct > 4:
                     continue
-        except Exception:
-            pass
+                # Odd-harmonic parity guard against -1 octave subharmonic lock
+                f0_hz_chk = float(librosa.midi_to_hz(ref_pitch))
+                if ref_pitch <= 84 and _odd_harmonic_ratio(snippet, f0_hz_chk, TARGET_SR) < 0.15:
+                    log.info(
+                        "  Ref F0 odd-harmonic parity fix (GM %d): %d -> %d",
+                        program,
+                        ref_pitch,
+                        min(108, ref_pitch + 12),
+                    )
+                    ref_pitch = min(108, ref_pitch + 12)
+        except Exception as exc:
+            log.debug("YIN F0 verification skipped for GM %d: %s", program, exc)
 
         wav_name = f"prog_{program}_{ref_idx}.wav"
         sf.write(str(refs_dir / wav_name), snippet, TARGET_SR, subtype="PCM_16")
@@ -1963,6 +2011,57 @@ def _write_melodic_ref_candidates(
         )
 
     return results
+
+
+def _odd_harmonic_ratio(snippet: np.ndarray, f0_hz: float, sr: int) -> float:
+    """Computes fraction of harmonic power on odd harmonics (1,3,5,7*f0) vs (1..8*f0).
+    Values < 0.15 strongly indicate a -1 octave subharmonic error."""
+    if f0_hz <= 20.0 or snippet.size < 256:
+        return 1.0
+    n_fft = 1 << int(np.ceil(np.log2(max(2048, min(snippet.size, 16384)))))
+    win = np.hanning(min(snippet.size, n_fft))
+    seg = snippet[: win.size] * win
+    spec = np.abs(np.fft.rfft(seg, n=n_fft)) ** 2
+    df = sr / float(n_fft)
+    odd_e = 0.0
+    tot_e = 0.0
+    for k in range(1, 9):
+        fk = k * f0_hz
+        if fk >= sr * 0.45:
+            break
+        b = int(round(fk / df))
+        tol_bins = max(1, int(round(fk * 0.03 / df)))
+        lo = max(1, b - tol_bins)
+        hi = min(spec.size, b + tol_bins + 1)
+        e = float(np.sum(spec[lo:hi]))
+        tot_e += e
+        if (k % 2) == 1:
+            odd_e += e
+    return (odd_e / tot_e) if tot_e > 1e-12 else 1.0
+
+
+def is_cyclic_arpeggio_window(pitches: List[int], iois_sec: List[float]) -> bool:
+    """Detects cyclic 3- or 4-note accompaniment arpeggios via pitch-class lag autocorrelation
+    and uniform inter-onset intervals (IOI)."""
+    if len(pitches) < 6 or len(iois_sec) < 5:
+        return False
+    arr = np.array(pitches, dtype=np.float64)
+    pc = np.mod(arr, 12.0)
+    if len(set(int(x) for x in pc.tolist())) < 2:
+        return False
+    best_lag_match = 0.0
+    for lag in (3, 4, 6):
+        if len(pc) > lag:
+            matches = np.mean(pc[:-lag] == pc[lag:])
+            if matches > best_lag_match:
+                best_lag_match = float(matches)
+    valid_iois = [dt for dt in iois_sec if dt > 0.02]
+    if len(valid_iois) < 5:
+        return False
+    ioi_arr = np.array(valid_iois, dtype=np.float64)
+    med_ioi = float(np.median(ioi_arr))
+    ioi_cv = float(np.std(ioi_arr) / max(1e-4, med_ioi))
+    return best_lag_match >= 0.65 and med_ioi <= 0.20 and ioi_cv <= 0.25
 
 
 def extract_melodic_refs_band(
@@ -2064,9 +2163,22 @@ def extract_drum_refs(
     for h in drum_hits:
         hits_by_class.setdefault(h.source_stem, []).append(h)
 
-    for dclass, midi_note in DRUM_CLASSES.items():
-        audio_48k = drum_audio_by_class.get(dclass)
-        hits = hits_by_class.get(dclass, [])
+    drum_targets = [
+        ("kick", 36, "kick"),
+        ("snare", 38, "snare"),
+        ("hihat", 42, "hihat"),
+        ("toms", 47, "toms"),
+        ("crash", 49, "cymbals"),
+        ("ride", 51, "cymbals"),
+        ("cymbals", 49, "cymbals"),
+    ]
+    for hit_key, midi_note, fallback_audio_key in drum_targets:
+        if str(midi_note) in refs:
+            continue
+        audio_48k = drum_audio_by_class.get(hit_key)
+        if audio_48k is None:
+            audio_48k = drum_audio_by_class.get(fallback_audio_key)
+        hits = hits_by_class.get(hit_key, [])
         if audio_48k is None or not hits or is_stem_silent(audio_48k):
             continue
 
@@ -2135,6 +2247,8 @@ def run_pipeline(args: argparse.Namespace) -> Path:
     decoded_wav = out_dir / "decoded_48k.wav"
     decode_audio_ffmpeg(input_path, decoded_wav, TARGET_SR)
     decoded_info = sf.info(str(decoded_wav))
+    if decoded_info.frames <= 0 or decoded_info.samplerate <= 0:
+        raise RuntimeError(f"Decoded audio is empty or invalid: {decoded_wav}")
     duration_sec = float(decoded_info.frames) / float(decoded_info.samplerate)
 
     # 2. Stem separation (+ auto mode resolution)
