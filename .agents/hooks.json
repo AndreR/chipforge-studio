@@ -1,0 +1,28 @@
+{
+  "anti-shortcut-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/pre_edit_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/post_edit_check.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
