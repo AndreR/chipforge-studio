@@ -269,6 +269,26 @@ public partial class SidFontView : UserControl
             _vm.SidFont.SelectSamplerQuad(q.RegisterIndex, q.VelocityIndex, q.DurationIndex, q.ArticulationIndex, audition: true);
     }
 
+    private SidFontQuadCell? _hoveredQuad;
+
+    private void OnMatrixQuadPointerEntered(object? sender, Avalonia.Input.PointerEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: SidFontQuadCell q })
+        {
+            _hoveredQuad = q;
+            _vm.SidFont.SetHoveredMatrixQuad(q);
+        }
+    }
+
+    private void OnMatrixQuadPointerExited(object? sender, Avalonia.Input.PointerEventArgs e)
+    {
+        if (sender is Button { Tag: SidFontQuadCell q } && ReferenceEquals(q, _hoveredQuad))
+        {
+            _hoveredQuad = null;
+            _vm?.SidFont.SetHoveredMatrixQuad(null);
+        }
+    }
+
     private void OnAuditionNoteClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSingleNote();
     private void OnAuditionSf2Click(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSf2Reference();
     private void OnAuditionAbClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionAbCompare();

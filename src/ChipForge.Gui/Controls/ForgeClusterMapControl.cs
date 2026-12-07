@@ -36,9 +36,9 @@ public sealed class ForgeClusterTile
     public ForgeTileVisualState State { get; set; }
     public float? PreviousLoss { get; set; }
     public float? BestLoss { get; set; }
-    public float? DeviationMaxDelta { get; init; }
-    public float? DeviationAliasDelta { get; init; }
-    public float? DeviationOutlierDelta { get; init; }
+    public float? DeviationMaxDelta { get; set; }
+    public float? DeviationAliasDelta { get; set; }
+    public float? DeviationOutlierDelta { get; set; }
     public string? AliasReason { get; set; }
     public int TotalRestarts { get; set; }
     public int ActiveWorkerId { get; set; } = -1;
@@ -55,6 +55,10 @@ public sealed class ForgeClusterMapControl : Control
 {
     private IReadOnlyList<ForgeClusterTile> _tiles = [];
     private readonly List<SKPoint> _positions = [];
+    private SKPoint[] _positionsArray = [];
+    private float _cachedWidth = -1f;
+    private float _cachedViewportH = -1f;
+    private bool _layoutDirty = true;
     private int _hoveredIndex = -1;
     private double _pulsePhase;
     private float _tilePitch = 10f;
@@ -75,6 +79,7 @@ public sealed class ForgeClusterMapControl : Control
     {
         _tiles = tiles;
         _hoveredIndex = -1;
+        _layoutDirty = true;
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -107,6 +112,11 @@ public sealed class ForgeClusterMapControl : Control
 
     private void ComputeLayout(float width, float viewportHeight)
     {
+        if (!_layoutDirty && MathF.Abs(width - _cachedWidth) < 0.5f && MathF.Abs(viewportHeight - _cachedViewportH) < 0.5f)
+            return;
+        _cachedWidth = width;
+        _cachedViewportH = viewportHeight;
+        _layoutDirty = false;
         int n = _tiles.Count;
         _padX = 8f;
         _padY = 8f;
@@ -119,6 +129,7 @@ public sealed class ForgeClusterMapControl : Control
             _tilePitch = 15f;
             _tileSize = 12.5f;
             _contentHeight = _padY * 2f + 15f;
+            _positionsArray = [];
             return;
         }
 
@@ -159,7 +170,7 @@ public sealed class ForgeClusterMapControl : Control
                 <= 9 => 3,
                 <= 12 => 4,
                 <= 18 => 6,
-                <= 36 => 9,
+                <= 72 => 9,
                 _ => (int)Math.Ceiling(Math.Sqrt(count)),
             };
             cols = Math.Clamp(cols, 1, Math.Max(1, maxCols));
@@ -192,11 +203,55 @@ public sealed class ForgeClusterMapControl : Control
 
                 if (recordPositions)
                 {
-                    for (int k = 0; k < b.Count; k++)
+                    if (!b.IsDrum && b.Count == 54 && bCols == 9 && bRows == 6)
                     {
-                        int bc = k % bCols;
-                        int br = k / bCols;
-                        _positions.Add(new SKPoint(curX + bc * pitch, curY + br * pitch));
+                        var occupied = new bool[54];
+                        var parsedSlots = new int[b.Count];
+                        for (int k = 0; k < b.Count; k++)
+                        {
+                            parsedSlots[k] = -1;
+                            var ck = _tiles[b.Start + k].CellKey;
+                            if (ChipForge.Core.SidFont.SidFontCellKey.TryParse(ck, out string r, out string d, out string v, out string a))
+                            {
+                                int ri = r switch { "low" => 0, "mid" => 1, _ => 2 };
+                                int di = d switch { "short" => 0, "long" => 1, _ => 2 };
+                                int vi = v switch { "hard" => 0, "mid" => 1, _ => 2 };
+                                int ai = a == "legato" ? 1 : 0;
+                                int bc = ri * 3 + di;
+                                int br = vi * 2 + ai;
+                                int slot = br * bCols + bc;
+                                if ((uint)slot < 54 && !occupied[slot])
+                                {
+                                    occupied[slot] = true;
+                                    parsedSlots[k] = slot;
+                                }
+                            }
+                        }
+                        int nextFree = 0;
+                        for (int k = 0; k < b.Count; k++)
+                        {
+                            int slot = parsedSlots[k];
+                            if (slot < 0)
+                            {
+                                while (nextFree < 54 && occupied[nextFree])
+                                    nextFree++;
+                                slot = nextFree < 54 ? nextFree++ : (k % 54);
+                                if ((uint)slot < 54)
+                                    occupied[slot] = true;
+                            }
+                            int bc = slot % bCols;
+                            int br = slot / bCols;
+                            _positions.Add(new SKPoint(curX + bc * pitch, curY + br * pitch));
+                        }
+                    }
+                    else
+                    {
+                        for (int k = 0; k < b.Count; k++)
+                        {
+                            int bc = k % bCols;
+                            int br = k / bCols;
+                            _positions.Add(new SKPoint(curX + bc * pitch, curY + br * pitch));
+                        }
                     }
                 }
 
@@ -219,6 +274,7 @@ public sealed class ForgeClusterMapControl : Control
         _tilePitch = chosenPitch;
         _tileSize = MathF.Max(4f, _tilePitch - (_tilePitch >= 12f ? 2.5f : 2f));
         _contentHeight = LayoutForPitch(_tilePitch, recordPositions: true);
+        _positionsArray = _positions.ToArray();
     }
 
     private int HitTestIndex(Point p)
@@ -300,7 +356,7 @@ public sealed class ForgeClusterMapControl : Control
         if (bounds.Width <= 4 || bounds.Height <= 4) return;
         ComputeLayout((float)bounds.Width, (float)ResolveViewportHeight(bounds.Height));
         bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
-        context.Custom(new ClusterDrawOp(bounds, _tiles, [.. _positions], _tileSize, _hoveredIndex, (float)_pulsePhase, isLight));
+        context.Custom(new ClusterDrawOp(bounds, _tiles, _positionsArray, _tileSize, _hoveredIndex, (float)_pulsePhase, isLight));
     }
 
     private sealed class ClusterDrawOp(
@@ -317,6 +373,28 @@ public sealed class ForgeClusterMapControl : Control
         public bool Equals(ICustomDrawOperation? other) => false;
         public bool HitTest(Point p) => bounds.Contains(p);
 
+        private static readonly SKPaint s_bgPaintLight = new() { Color = new SKColor(0xF3, 0xF5, 0xF9), Style = SKPaintStyle.Fill };
+        private static readonly SKPaint s_bgPaintDark = new() { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill };
+        private static readonly SKPaint s_activeStroke = new() { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
+        private static readonly SKPaint s_filterMatchStroke = new() { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
+        private static readonly SKPaint s_improvedStroke = new() { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
+        private static readonly SKPaint s_hoverStroke = new() { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
+        private static readonly SKPaint s_siblingHoverStroke = new() { Color = new SKColor(0xFF, 0x9F, 0x2E, 0x88), Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f };
+        private static readonly SKPaint s_symbolFillLight = new() { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+        private static readonly SKPaint s_symbolOutlineDark = new() { Color = new SKColor(0x0B, 0x0E, 0x14, 0xC8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f, IsAntialias = true };
+        private static readonly SKPaint s_symbolFillDark = new() { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill, IsAntialias = true };
+        private static readonly SKPaint s_symbolOutlineLight = new() { Color = new SKColor(0xFF, 0xFF, 0xFF, 0x90), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f, IsAntialias = true };
+        private static readonly SKPaint s_failStroke = new() { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
+        private static readonly SKPaint s_aliasFillLight = new() { Color = new SKColor(0x25, 0x7C, 0xE6), Style = SKPaintStyle.Fill, IsAntialias = false };
+        private static readonly SKPaint s_aliasFillDark = new() { Color = new SKColor(0x38, 0xBD, 0xF8), Style = SKPaintStyle.Fill, IsAntialias = false };
+
+        [ThreadStatic] private static SKPaint? t_tilePaint;
+        [ThreadStatic] private static SKPaint? t_chkOutlineLight;
+        [ThreadStatic] private static SKPaint? t_chkOutlineDark;
+        [ThreadStatic] private static SKPaint? t_chkFillDark;
+        [ThreadStatic] private static SKPaint? t_chkFillLight;
+        [ThreadStatic] private static SKPath? t_reusablePath;
+
         public void Render(ImmediateDrawingContext context)
         {
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
@@ -327,24 +405,30 @@ public sealed class ForgeClusterMapControl : Control
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
 
-            using var bgPaint = new SKPaint
-            {
-                Color = isLight ? new SKColor(0xF3, 0xF5, 0xF9) : new SKColor(0x0B, 0x0E, 0x14),
-                Style = SKPaintStyle.Fill,
-            };
+            var bgPaint = isLight ? s_bgPaintLight : s_bgPaintDark;
             canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 6, 6), bgPaint);
 
-            using var tilePaint = new SKPaint { Style = SKPaintStyle.Fill };
-            using var activeStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
-            using var filterMatchStroke = new SKPaint { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
-            using var improvedStroke = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
-            using var hoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
-            using var siblingHoverStroke = new SKPaint { Color = new SKColor(0xFF, 0x9F, 0x2E, 0x88), Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f };
-            using var symbolFillLight = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
-            using var symbolOutlineDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14, 0xC8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f, IsAntialias = true };
-            using var symbolFillDark = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill, IsAntialias = true };
-            using var symbolOutlineLight = new SKPaint { Color = new SKColor(0xFF, 0xFF, 0xFF, 0x90), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f, IsAntialias = true };
-            using var failStroke = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
+            var tilePaint = t_tilePaint ??= new SKPaint { Style = SKPaintStyle.Fill };
+            var activeStroke = s_activeStroke;
+            var filterMatchStroke = s_filterMatchStroke;
+            var improvedStroke = s_improvedStroke;
+            var hoverStroke = s_hoverStroke;
+            var siblingHoverStroke = s_siblingHoverStroke;
+            var symbolFillLight = s_symbolFillLight;
+            var symbolOutlineDark = s_symbolOutlineDark;
+            var symbolFillDark = s_symbolFillDark;
+            var symbolOutlineLight = s_symbolOutlineLight;
+            var failStroke = s_failStroke;
+            var aliasFill = isLight ? s_aliasFillLight : s_aliasFillDark;
+            var chkOutlineLight = t_chkOutlineLight ??= new SKPaint { Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, Color = new SKColor(0xFF, 0xFF, 0xFF, 0xCC), IsAntialias = true };
+            var chkOutlineDark = t_chkOutlineDark ??= new SKPaint { Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, Color = new SKColor(0x0B, 0x0E, 0x14, 0xE0), IsAntialias = true };
+            var chkFillDark = t_chkFillDark ??= new SKPaint { Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, Color = new SKColor(0x0B, 0x0E, 0x14), IsAntialias = true };
+            var chkFillLight = t_chkFillLight ??= new SKPaint { Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round, Color = SKColors.White, IsAntialias = true };
+            chkOutlineLight.StrokeWidth = MathF.Max(2.2f, size * 0.19f);
+            chkOutlineDark.StrokeWidth = MathF.Max(2.2f, size * 0.19f);
+            chkFillDark.StrokeWidth = MathF.Max(1.3f, size * 0.11f);
+            chkFillLight.StrokeWidth = MathF.Max(1.3f, size * 0.11f);
+            var reusablePath = t_reusablePath ??= new SKPath();
 
             byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
             string? hoveredEntryId = hoveredIdx >= 0 && hoveredIdx < tiles.Count ? tiles[hoveredIdx].EntryId : null;
@@ -361,7 +445,10 @@ public sealed class ForgeClusterMapControl : Control
                     fillColor = fillColor.WithAlpha((byte)Math.Max(24, fillColor.Alpha * 0.18f));
                 tilePaint.Color = fillColor;
                 var rect = new SKRect(x, y, x + size, y + size);
-                canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
+                if (size <= 13f)
+                    canvas.DrawRect(rect, tilePaint);
+                else
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
 
                 if (t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened)
                 {
@@ -371,29 +458,29 @@ public sealed class ForgeClusterMapControl : Control
                     float cx = x + size * 0.5f;
                     float cy = y + size * 0.5f;
                     float rTri = MathF.Max(2.6f, size * 0.32f);
-                    using var tri = new SKPath();
+                    reusablePath.Reset();
                     if (t.State == ForgeTileVisualState.Worsened)
                     {
-                        tri.MoveTo(cx, cy + rTri * 0.92f);
-                        tri.LineTo(cx + rTri, cy - rTri * 0.85f);
-                        tri.LineTo(cx - rTri, cy - rTri * 0.85f);
+                        reusablePath.MoveTo(cx, cy + rTri * 0.92f);
+                        reusablePath.LineTo(cx + rTri, cy - rTri * 0.85f);
+                        reusablePath.LineTo(cx - rTri, cy - rTri * 0.85f);
                     }
                     else
                     {
-                        tri.MoveTo(cx, cy - rTri * 0.92f);
-                        tri.LineTo(cx + rTri, cy + rTri * 0.85f);
-                        tri.LineTo(cx - rTri, cy + rTri * 0.85f);
+                        reusablePath.MoveTo(cx, cy - rTri * 0.92f);
+                        reusablePath.LineTo(cx + rTri, cy + rTri * 0.85f);
+                        reusablePath.LineTo(cx - rTri, cy + rTri * 0.85f);
                     }
-                    tri.Close();
+                    reusablePath.Close();
                     if (t.State == ForgeTileVisualState.TierImproved)
                     {
                         // Hollow triangle △ uses high-contrast stroke directly (dark on bright lime/yellow, white on dark green/red)
-                        canvas.DrawPath(tri, brightBg ? symbolOutlineDark : symbolOutlineLight);
+                        canvas.DrawPath(reusablePath, brightBg ? symbolOutlineDark : symbolOutlineLight);
                     }
                     else
                     {
-                        canvas.DrawPath(tri, brightBg ? symbolOutlineLight : symbolOutlineDark);
-                        canvas.DrawPath(tri, brightBg ? symbolFillDark : symbolFillLight);
+                        canvas.DrawPath(reusablePath, brightBg ? symbolOutlineLight : symbolOutlineDark);
+                        canvas.DrawPath(reusablePath, brightBg ? symbolFillDark : symbolFillLight);
                         if (t.State == ForgeTileVisualState.Improved)
                             canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
                     }
@@ -408,30 +495,19 @@ public sealed class ForgeClusterMapControl : Control
                 {
                     float lum = (0.299f * fillColor.Red + 0.587f * fillColor.Green + 0.114f * fillColor.Blue) / 255f;
                     bool brightBg = lum > 0.58f;
-                    using var chk = new SKPath();
-                    chk.MoveTo(x + size * 0.24f, y + size * 0.52f);
-                    chk.LineTo(x + size * 0.43f, y + size * 0.72f);
-                    chk.LineTo(x + size * 0.77f, y + size * 0.30f);
-                    using var chkOutline = new SKPaint
-                    {
-                        Style = SKPaintStyle.Stroke,
-                        StrokeWidth = MathF.Max(2.2f, size * 0.19f),
-                        StrokeCap = SKStrokeCap.Round,
-                        StrokeJoin = SKStrokeJoin.Round,
-                        Color = brightBg ? new SKColor(0xFF, 0xFF, 0xFF, 0xCC) : new SKColor(0x0B, 0x0E, 0x14, 0xE0),
-                        IsAntialias = true,
-                    };
-                    using var chkFill = new SKPaint
-                    {
-                        Style = SKPaintStyle.Stroke,
-                        StrokeWidth = MathF.Max(1.3f, size * 0.11f),
-                        StrokeCap = SKStrokeCap.Round,
-                        StrokeJoin = SKStrokeJoin.Round,
-                        Color = brightBg ? new SKColor(0x0B, 0x0E, 0x14) : SKColors.White,
-                        IsAntialias = true,
-                    };
-                    canvas.DrawPath(chk, chkOutline);
-                    canvas.DrawPath(chk, chkFill);
+                    reusablePath.Reset();
+                    reusablePath.MoveTo(x + size * 0.24f, y + size * 0.52f);
+                    reusablePath.LineTo(x + size * 0.43f, y + size * 0.72f);
+                    reusablePath.LineTo(x + size * 0.77f, y + size * 0.30f);
+                    canvas.DrawPath(reusablePath, brightBg ? chkOutlineLight : chkOutlineDark);
+                    canvas.DrawPath(reusablePath, brightBg ? chkFillDark : chkFillLight);
+                }
+
+                if (t.State == ForgeTileVisualState.Aliased || (t.State == ForgeTileVisualState.Queued && t.AliasReason is { Length: > 0 }))
+                {
+                    // Fast allocation-free corner marker (no SKPath / DrawRoundRect per tile)
+                    float corner = MathF.Max(2f, MathF.Round(size * 0.34f));
+                    canvas.DrawRect(x + size - corner, y, corner, corner, aliasFill);
                 }
 
                 if (t.State == ForgeTileVisualState.Running)
@@ -460,9 +536,11 @@ public sealed class ForgeClusterMapControl : Control
         {
             return t.State switch
             {
-                ForgeTileVisualState.Queued => isLight ? new SKColor(0xDC, 0xE2, 0xEC) : new SKColor(0x1E, 0x25, 0x33),
+                ForgeTileVisualState.Queued => t.BestLoss is { }
+                    ? ResolveLossColor(t.BestLoss, t.IsDrum, isLight).WithAlpha(t.AliasReason is { Length: > 0 } ? (byte)0x55 : (byte)0x90)
+                    : (isLight ? new SKColor(0xDC, 0xE2, 0xEC) : new SKColor(0x1E, 0x25, 0x33)),
                 ForgeTileVisualState.Running => isLight ? new SKColor(0x93, 0x33, 0xEA, pulseAlpha) : new SKColor(0xC0, 0x84, 0xFC, pulseAlpha),
-                ForgeTileVisualState.Aliased => isLight ? new SKColor(0x25, 0x7C, 0xE6) : new SKColor(0x38, 0xBD, 0xF8),
+                ForgeTileVisualState.Aliased => ResolveLossColor(t.BestLoss, t.IsDrum, isLight).WithAlpha(0x7A),
                 ForgeTileVisualState.Skipped => isLight ? new SKColor(0xB8, 0xC4, 0xD4) : new SKColor(0x34, 0x3F, 0x54),
                 ForgeTileVisualState.Failed => new SKColor(0xEF, 0x44, 0x44),
                 ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened => ResolveLossColor(t.BestLoss, t.IsDrum, isLight),

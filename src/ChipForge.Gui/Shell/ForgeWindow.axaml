@@ -3,6 +3,7 @@
         xmlns:l="using:ChipForge.Gui"
         xmlns:vm="using:ChipForge.Gui.ViewModels"
         xmlns:c="using:ChipForge.Gui.Controls"
+        xmlns:sf="using:ChipForge.Core.SidFont"
         x:Class="ChipForge.Gui.Shell.ForgeWindow"
         x:DataType="vm:ForgeViewModel"
         Title="{l:T ForgeWindowTitle}"
@@ -111,11 +112,13 @@
                   <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeAutoTrainer}" IsChecked="{Binding IsAutoTrainerMode}"
                                ToolTip.Tip="{l:T ForgeModeAutoTrainerTip}" />
                 </UniformGrid>
-                <UniformGrid Rows="1" Columns="2">
+                <UniformGrid Rows="1" Columns="3">
                   <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeMultiVoice}" IsChecked="{Binding IsMultiVoiceMode}"
                                ToolTip.Tip="{l:T ForgeModeMultiVoiceTip}" />
                   <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeReevaluate}" IsChecked="{Binding IsReevaluateMode}"
                                ToolTip.Tip="{l:T ForgeModeReevaluateTip}" />
+                  <RadioButton Classes="seg" Padding="4,4" FontSize="10" GroupName="forgeMode" Content="{l:T ForgeModeDiscover}" IsChecked="{Binding IsDiscoverMode}"
+                               ToolTip.Tip="{l:T ForgeModeDiscoverTip}" />
                 </UniformGrid>
               </StackPanel>
             </Border>
@@ -218,7 +221,7 @@
                   <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" />
                   <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" />
                   <ToggleButton Classes="chip" Padding="8,0" Content="Hard" IsChecked="{Binding VelHard}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" />
+                  <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanToggleDiscoverUnsupported}" />
                 </WrapPanel>
               </Grid>
             </StackPanel>
@@ -237,19 +240,23 @@
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding RestartChoices}" SelectedItem="{Binding Restarts}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
-              <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
+              <StackPanel Grid.Row="1" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowChipAndSpeedOptions}">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeSidChipLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding ChipOptions}" SelectedIndex="{Binding ChipIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
+              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowChipAndSpeedOptions}"
                           ToolTip.Tip="{l:T ForgeMultispeedLockedTip}">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeMultispeedLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MultispeedOptions}" SelectedIndex="{Binding MultispeedIndex}" IsEnabled="{Binding CanEditMultispeed}" />
               </StackPanel>
 
-              <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2">
+              <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeWorkersLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding WorkerChoices}" SelectedItem="{Binding SelectedWorkerChoice}" IsEnabled="{Binding CanStart}" />
+              </StackPanel>
+              <StackPanel Grid.Row="2" Grid.Column="0" Spacing="2" IsVisible="{Binding IsDiscoverMode}">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeDiscoverBudgetLbl}" />
+                <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding DiscoverPatchBudgetOptions}" SelectedIndex="{Binding DiscoverPatchBudgetIndex}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
               <StackPanel Grid.Row="2" Grid.Column="1" Spacing="2" IsVisible="{Binding ShowOptimizationOptions}"
                           ToolTip.Tip="{l:T ForgeTargetLossTip}">
@@ -268,8 +275,10 @@
             </Grid>
 
             <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
-            <CheckBox Classes="switch" Content="Neural Seeds (.cfnn)" IsChecked="{Binding UseNeuralSeeds}" IsEnabled="{Binding CanStart}"
-                      ToolTip.Tip="Nutzt das trainierte neuronale Netz (seed_predictor.cfnn) als zusätzlichen Seed-Generator im 1V-Autotune."
+            <CheckBox Classes="switch" Content="{l:T ForgeBucketDrainChk}" IsChecked="{Binding BucketDrainOnly}" IsEnabled="{Binding CanStart}" IsVisible="{Binding ShowBucketDrainOption}"
+                      ToolTip.Tip="{l:T ForgeBucketDrainTip}" Margin="0,1,0,0" />
+            <CheckBox Classes="switch" Content="{l:T ForgeNeuralSeedsChk}" IsChecked="{Binding UseNeuralSeeds}" IsEnabled="{Binding CanStart}" IsVisible="{Binding ShowNeuralSeedsOption}"
+                      ToolTip.Tip="{l:T ForgeNeuralSeedsTip}"
                       Margin="0,1,0,0" />
           </StackPanel>
         </ScrollViewer>
@@ -278,34 +287,154 @@
       <!-- Right: Win95/98 Defrag Cluster-Map + GPU/CPU Telemetry + Live Workers -->
       <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto" RowSpacing="10">
 
-        <!-- Win95/98-Style Defrag Cluster-Map -->
+        <!-- Win95/98-Style Defrag Cluster-Map OR Discover Bucket Overview -->
         <Border Grid.Row="0" Classes="card" Padding="10">
-          <Grid RowDefinitions="Auto,*" RowSpacing="8">
-            <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
-              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock Classes="section" Text="{l:T ForgeClusterMapTitle}" VerticalAlignment="Center" />
-                <Button Classes="dense" Padding="6,1" FontSize="10" Content="{l:T ForgeFullBankBtn}"
-                        Command="{Binding ShowFullBankCommand}" IsEnabled="{Binding CanStart}"
-                        ToolTip.Tip="{l:T ForgeFullBankTip}" />
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendActive}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendVeryClose}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendGood}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendCompromise}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendWeak}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendImproved}" /></StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="✓" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendUnchanged}" /></StackPanel>
-              </StackPanel>
-            </FlexPanel>
+          <Panel>
+            <Grid RowDefinitions="Auto,*" RowSpacing="8" IsVisible="{Binding ShowClusterMap}">
+              <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock Classes="section" Text="{l:T ForgeClusterMapTitle}" VerticalAlignment="Center" />
+                  <Button Classes="dense" Padding="6,1" FontSize="10" Content="{l:T ForgeFullBankBtn}"
+                          Command="{Binding ShowFullBankCommand}" IsEnabled="{Binding CanStart}"
+                          ToolTip.Tip="{l:T ForgeFullBankTip}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendActive}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendVeryClose}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendGood}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendCompromise}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendWeak}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendImproved}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="✓" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendUnchanged}" /></StackPanel>
+                </StackPanel>
+              </FlexPanel>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-              <c:ForgeClusterMapControl Name="ClusterMap" />
-            </ScrollViewer>
-          </Grid>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <c:ForgeClusterMapControl Name="ClusterMap" />
+              </ScrollViewer>
+            </Grid>
+
+            <Grid RowDefinitions="Auto,*" RowSpacing="8" IsVisible="{Binding ShowDiscoverOverview}">
+              <StackPanel Grid.Row="0" Spacing="4">
+                <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="section" Text="{l:T ForgeDiscoverPoolTitle}" VerticalAlignment="Center" />
+                    <Button Classes="dense" Padding="6,1" FontSize="10" Content="{Binding DiscoverSortButtonLabel}"
+                            Command="{Binding CycleDiscoverSortCommand}" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendFull}" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="≥50 %" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="1–49 %" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendEmpty}" /></StackPanel>
+                  </StackPanel>
+                </FlexPanel>
+                <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding DiscoverBucketSummaryText}" TextWrapping="Wrap" />
+              </StackPanel>
+
+              <Grid Grid.Row="1">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding !ShowDiscoverDetail}">
+                  <ItemsControl ItemsSource="{Binding DiscoverBuckets}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:DiscoverBucketTileVm">
+                        <Button Padding="0" Margin="0,0,6,6" Background="Transparent" BorderThickness="0"
+                                Cursor="Hand"
+                                Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).OpenDiscoverBucketCommand}"
+                                CommandParameter="{Binding}">
+                          <Border Width="188" Padding="7,5" CornerRadius="4" ClipToBounds="True"
+                                  Background="{DynamicResource BgControlBrush}"
+                                  BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
+                            <StackPanel Spacing="3">
+                              <DockPanel>
+                                <Border DockPanel.Dock="Right" Padding="4,0" Margin="4,0,0,0" CornerRadius="2" Background="#1E293B"
+                                        IsVisible="{Binding HasBadge}" VerticalAlignment="Center">
+                                  <TextBlock Classes="mono" FontSize="8.5" Foreground="#38BDF8" Text="{Binding BadgeText}" />
+                                </Border>
+                                <TextBlock FontSize="10.5" FontWeight="SemiBold" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                              </DockPanel>
+                              <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FillText}" TextTrimming="CharacterEllipsis" />
+                              <ProgressBar MinWidth="0" HorizontalAlignment="Stretch" Minimum="0" Maximum="100" Value="{Binding FillPct}" Foreground="{Binding BarColor}" Height="4" />
+                            </StackPanel>
+                          </Border>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+
+                <!-- Bucket Detail View -->
+                <Border IsVisible="{Binding ShowDiscoverDetail}" Background="{DynamicResource BgPanelBrush}"
+                        BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                  <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+                    <DockPanel Grid.Row="0">
+                      <Button DockPanel.Dock="Right" Classes="dense" Padding="8,2" FontSize="10" Content="{l:T ForgeDiscoverBackBtn}"
+                              Command="{Binding CloseDiscoverDetailCommand}" />
+                      <StackPanel Spacing="2">
+                        <TextBlock FontSize="13" FontWeight="SemiBold" Text="{Binding DiscoverDetailTitle}" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding DiscoverDetailSummary}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </DockPanel>
+
+                    <ScrollViewer Grid.Row="1" MaxHeight="96" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                      <ItemsControl ItemsSource="{Binding DiscoverDetailCells}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="6" />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="sf:DiscoverBucketCellDetail">
+                            <Border Padding="7,4" CornerRadius="4" Background="{DynamicResource BgControlBrush}"
+                                    BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
+                              <StackPanel Spacing="1">
+                                <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Text="{Binding CellLabel}" />
+                                <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}">
+                                  <Run Text="{Binding ActiveCount}" />
+                                  <Run Text=" Seeds · ★" />
+                                  <Run Text="{Binding BestScore, StringFormat={}{0:F2}}" />
+                                  <Run Text=" (RM " />
+                                  <Run Text="{Binding RingModCount}" />
+                                  <Run Text=")" />
+                                </TextBlock>
+                              </StackPanel>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+
+                    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding DiscoverDetailSeeds}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="sf:DiscoverBucketSeedDetail">
+                            <Border Margin="0,0,0,3" Padding="7,4" CornerRadius="3" Background="{DynamicResource BgControlBrush}">
+                              <Grid ColumnDefinitions="34,115,54,*,95,120,58" ColumnSpacing="6">
+                                <TextBlock Grid.Column="0" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Rank, StringFormat={}#{0}}" />
+                                <TextBlock Grid.Column="1" Classes="mono" FontSize="9.5" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="#10B981" Text="{Binding Score, StringFormat={}★{0:F3}}" />
+                                <TextBlock Grid.Column="3" Classes="mono" FontSize="9.5" MinWidth="60" Text="{Binding WaveText}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="4" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding AdsrText}" />
+                                <TextBlock Grid.Column="5" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FilterText}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="6" Classes="mono" FontSize="9.5" Foreground="#38BDF8" Text="{Binding RingModText}" />
+                              </Grid>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </Grid>
+                </Border>
+              </Grid>
+            </Grid>
+          </Panel>
         </Border>
 
         <!-- 60s Live GPU / CPU Telemetry Sparkline -->
@@ -333,7 +462,7 @@
                   <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
                     <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="3">
                       <DockPanel Grid.Row="0">
-                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="Ø-Loss-Verlauf" />
+                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerMeanTrendLbl}" />
                         <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9" Foreground="#10B981" Text="{Binding AutoTrainerMedianRangeText}" HorizontalAlignment="Right" />
                       </DockPanel>
                       <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" CornerRadius="3" Padding="4,3" MinHeight="38">
@@ -344,7 +473,7 @@
                         </Viewbox>
                       </Border>
                       <DockPanel Grid.Row="2">
-                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="Trefferquote" />
+                        <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerHitRateLbl}" />
                         <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="9" Text="{Binding AutoTrainerHitRateText}" HorizontalAlignment="Right" />
                       </DockPanel>
                       <ProgressBar Grid.Row="3" Minimum="0" Maximum="100" Value="{Binding AutoTrainerHitRatePct}" MinWidth="0" HorizontalAlignment="Stretch" Height="4" Foreground="#10B981" />
@@ -353,7 +482,7 @@
 
                   <Border Grid.Column="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
                     <StackPanel Spacing="2">
-                      <TextBlock Classes="muted" FontSize="9" Text="Beste Verbesserungen (Live-Ranking)" />
+                      <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerTopGainsLbl}" />
                       <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
                         <ItemsControl ItemsSource="{Binding AutoTrainerTopGains}">
                           <ItemsControl.ItemTemplate>
@@ -374,7 +503,7 @@
 
                   <Border Grid.Column="2" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="7,5">
                     <StackPanel Spacing="2">
-                      <TextBlock Classes="muted" FontSize="9" Text="Letzte Erfolge" />
+                      <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerRecentGainsLbl}" />
                       <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto">
                         <ItemsControl ItemsSource="{Binding AutoTrainerRecentGains}">
                           <ItemsControl.ItemTemplate>

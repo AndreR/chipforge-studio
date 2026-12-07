@@ -166,6 +166,8 @@
     </Style>
     <Style Selector="Button.matrixCell">
       <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
+      <Setter Property="BorderBrush" Value="{ReflectionBinding BorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Padding" Value="3,1" />
       <Setter Property="MinHeight" Value="18" />
       <Setter Property="MinWidth" Value="0" />
@@ -187,6 +189,11 @@
     <Style Selector="Button.matrixCell.playing">
       <Setter Property="Background" Value="#38C084FC" />
       <Setter Property="BorderBrush" Value="#C084FC" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector="Button.matrixCell.aliasTarget">
+      <Setter Property="Background" Value="#3838BDF8" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
       <Setter Property="BorderThickness" Value="1.5" />
     </Style>
   </UserControl.Styles>
@@ -514,9 +521,11 @@
                                           Classes.selected="{Binding IsSelected}"
                                           Classes.fallback="{Binding !IsExact}"
                                           Classes.playing="{Binding IsPlayingCell}"
-                                          BorderBrush="{Binding BorderBrush}" BorderThickness="1"
+                                          Classes.aliasTarget="{Binding IsAliasTargetHighlighted}"
                                           Margin="1" Tag="{Binding}"
                                           ToolTip.Tip="{Binding Tooltip}"
+                                          PointerEntered="OnMatrixQuadPointerEntered"
+                                          PointerExited="OnMatrixQuadPointerExited"
                                           Click="OnMatrixQuadClick"
                                           DoubleTapped="OnMatrixQuadDoubleTapped">
                                     <StackPanel Orientation="Horizontal" Spacing="2" Opacity="{Binding ContentOpacity}">
