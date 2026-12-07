@@ -88,9 +88,16 @@ public sealed partial class SidFontEntryItem(
     public string PackName { get; } = packName;
     public string BadgeText { get; } = badgeText;
     public bool UserLocked { get; } = userLocked;
-    public int CellCount { get; } = cellCount;
-    public SidFontEntry Entry { get; } = entry;
-    public SidFontFile Pack { get; } = pack;
+    [ObservableProperty] private int _cellCount = cellCount;
+    public SidFontEntry Entry { get; private set; } = entry;
+    public SidFontFile Pack { get; private set; } = pack;
+
+    public void UpdateLive(SidFontEntry entry, SidFontFile pack)
+    {
+        Entry = entry;
+        Pack = pack;
+        CellCount = entry.Cells.Count;
+    }
 
     [ObservableProperty] private bool _isSelected;
 }
@@ -172,10 +179,13 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
     public int VelocityIndex { get; } = velocityIndex;
     public int DurationIndex { get; } = durationIndex;
     public int ArticulationIndex { get; } = articulationIndex;
+    public string CellKey { get; set; } = "";
+    public string? AliasTargetKey { get; set; }
 
     [ObservableProperty] private bool _isExact;
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isPlayingCell;
+    [ObservableProperty] private bool _isAliasTargetHighlighted;
     [ObservableProperty] private string _mainText = "·";
     [ObservableProperty] private string _tooltip = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
@@ -642,6 +652,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public void LoadPackFile(string path, bool append = false)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        _packMutationSeq++;
         try
         {
             var pack = SidFontArchive.Load(path);
@@ -674,6 +685,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public void ClearPacks()
     {
+        _packMutationSeq++;
         _audition.Stop();
         _loadedPaths.Clear();
         LoadedPacks.Clear();
@@ -700,6 +712,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private void MovePack(SidFontPackItem? item, int delta)
     {
         if (item is null) return;
+        _packMutationSeq++;
         int idx = LoadedPacks.IndexOf(item);
         int target = idx + delta;
         if (idx < 0 || target < 0 || target >= LoadedPacks.Count) return;
@@ -713,6 +726,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public void MovePackTo(SidFontPackItem source, SidFontPackItem target)
     {
+        _packMutationSeq++;
         int srcIdx = LoadedPacks.IndexOf(source);
         int dstIdx = LoadedPacks.IndexOf(target);
         if (srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx || srcIdx >= _loadedPaths.Count || dstIdx >= _loadedPaths.Count)
@@ -727,6 +741,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public void RemovePack(SidFontPackItem? item)
     {
         if (item is null) return;
+        _packMutationSeq++;
         int idx = LoadedPacks.IndexOf(item);
         if (idx < 0) return;
 
@@ -746,7 +761,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         foreach (string p in _loadedPaths)
         {
             if (!File.Exists(p)) continue;
-            var pack = SidFontArchive.Load(p);
+            var pack = p.EndsWith(".ins", StringComparison.OrdinalIgnoreCase)
+                ? BuildInsOverlayPack(p).Pack
+                : SidFontArchive.Load(p);
             newStack.AddPack(pack);
             newItems.Add(BuildPackItem(p, pack));
         }
@@ -1453,9 +1470,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         StatusMessage = Loc.Format("SidFontInsExported", Path.GetFileName(path), idx + 1);
     }
 
-    public void ImportInsIntoUserOverlay(string path)
+    private static (SidFontFile Pack, SidFontEntry Entry) BuildInsOverlayPack(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
         var entry = SidFontInsCodec.ImportFromInsFile(path);
         var manifest = new SidFontManifest
         {
@@ -1472,8 +1488,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             Bank = new SidFontBank { Entries = [entry] },
             Visuals = [],
         };
+        return (pack, entry);
+    }
+
+    public void ImportInsIntoUserOverlay(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        _packMutationSeq++;
+        var (pack, entry) = BuildInsOverlayPack(path);
+        var manifest = pack.Manifest;
+        _loadedPaths.Add(path);
         _stack.AddPack(pack);
         LoadedPacks.Add(new SidFontPackItem(path, manifest.Name, manifest.Version, manifest.PrimaryChip, manifest.Multispeed, 1, $"8580 · 1× · 1 Inst. (User)"));
+        RefreshPackOrderMetadata();
         HasPacks = true;
         RebuildCategoryBrowser();
         StatusMessage = Loc.Format("SidFontInsImported", entry.Name);
@@ -1772,6 +1799,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string vel = VelocityOptions[q.VelocityIndex];
                 string dur = DurationOptions[q.DurationIndex];
                 string art = ArticulationOptions[q.ArticulationIndex];
+                q.CellKey = SidFontCellKey.Format(reg, dur, vel, art);
+                q.AliasTargetKey = null;
+                q.IsAliasTargetHighlighted = false;
                 bool isSel = q.RegisterIndex == SelectedRegisterIndex
                           && q.VelocityIndex == SelectedVelocityIndex
                           && q.DurationIndex == SelectedDurationIndex
@@ -1802,6 +1832,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     string restartTxt = alias.TotalRestarts > 0 ? $" · {alias.TotalRestarts} Restarts" : "";
                     q.IsExact = false;
                     q.IsSelected = isSel;
+                    q.AliasTargetKey = SidFontCellKey.TryParse(alias.Target, out string tR, out string tD, out string tV, out string tA)
+                        ? SidFontCellKey.Format(tR, tD, tV, tA)
+                        : alias.Target;
                     q.MainText = alias.EvalLoss is { } evShort ? $"↪ {evShort:F2}" : "↪";
                     q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (↪ {alias.Target}{reasonTxt}{evalTxt}{deltaTxt}{restartTxt})";
                     q.AccentBrush = aliasBrush;
@@ -1816,6 +1849,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     string? fbKey = fb is not null ? FormatCellKey(fb) : null;
                     q.IsExact = false;
                     q.IsSelected = isSel;
+                    q.AliasTargetKey = fbKey;
                     if (fbKey is not null
                         && entry.CrossEvalMatrix is { } fbCem
                         && fbCem.TryGetValue(fbKey, out var fbRow)
@@ -1852,6 +1886,20 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                         q.Tooltip = $"{q.Tooltip}\n{Loc.Format("SidFontCrossEvalHover", activeSourceKey, activeCrossLoss)}";
                     }
                 }
+            }
+        }
+    }
+
+    public void SetHoveredMatrixQuad(SidFontQuadCell? hovered)
+    {
+        string? targetKey = hovered?.AliasTargetKey;
+        foreach (var outer in SamplerMatrixCells)
+        {
+            foreach (var q in outer.Quads)
+            {
+                q.IsAliasTargetHighlighted = targetKey is not null
+                    && !ReferenceEquals(q, hovered)
+                    && string.Equals(q.CellKey, targetKey, StringComparison.OrdinalIgnoreCase);
             }
         }
     }
@@ -2418,6 +2466,103 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         return kind ?? "";
     }
 
+    private long _packMutationSeq;
+
+    public bool IsPackLoaded(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            return _loadedPaths.Any(p =>
+            {
+                try { return string.Equals(Path.GetFullPath(p), full, StringComparison.OrdinalIgnoreCase); }
+                catch { return false; }
+            });
+        }
+        catch { return false; }
+    }
+
+    public void ApplyLiveEntryUpdate(
+        string outputPath,
+        SidFontEntry updatedEntry,
+        IReadOnlyList<SidFontVisualRecord>? updatedVisuals = null)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath) || updatedEntry is null)
+            return;
+
+        _packMutationSeq++;
+
+        string targetFull;
+        try { targetFull = Path.GetFullPath(outputPath); }
+        catch { return; }
+
+        int matchIdx = -1;
+        for (int i = 0; i < _loadedPaths.Count; i++)
+        {
+            try
+            {
+                if (string.Equals(Path.GetFullPath(_loadedPaths[i]), targetFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            catch { }
+        }
+        if (matchIdx < 0)
+            return;
+        var prevPack = _stack.Packs[matchIdx];
+        if (!_stack.ReplacePackEntry(matchIdx, updatedEntry, updatedVisuals))
+            return;
+
+        var updatedPack = _stack.Packs[matchIdx];
+        if (matchIdx < LoadedPacks.Count)
+        {
+            LoadedPacks[matchIdx] = BuildPackItem(_loadedPaths[matchIdx], updatedPack);
+            RefreshPackOrderMetadata();
+        }
+        OnPropertyChanged(nameof(ActiveStackBadgeText));
+
+        var resolvedWinner = _stack.ResolveById(updatedEntry.Id, EffectiveMultispeed);
+        bool isWinningPack = resolvedWinner is { } rw && ReferenceEquals(rw.Pack, updatedPack);
+
+        bool foundInBrowser = false;
+        foreach (var grp in CategoryGroups)
+        {
+            foreach (var item in grp.Entries)
+            {
+                if (string.Equals(item.Id, updatedEntry.Id, StringComparison.Ordinal)
+                    && (ReferenceEquals(item.Pack, prevPack) || isWinningPack))
+                {
+                    item.UpdateLive(updatedEntry, updatedPack);
+                    foundInBrowser = true;
+                    break;
+                }
+            }
+            if (foundInBrowser)
+                break;
+        }
+        if (!foundInBrowser)
+        {
+            bool matchesFilter = string.IsNullOrWhiteSpace(SearchQuery)
+                || updatedEntry.Name.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase)
+                || updatedEntry.Id.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase);
+            if (matchesFilter)
+                RebuildCategoryBrowser();
+        }
+
+        if (SelectedEntry is { } curSel
+            && string.Equals(curSel.Id, updatedEntry.Id, StringComparison.Ordinal)
+            && (ReferenceEquals(curSel.Pack, prevPack) || ReferenceEquals(curSel.Pack, updatedPack) || isWinningPack))
+        {
+            curSel.UpdateLive(updatedEntry, updatedPack);
+            RefreshAvailableSpeedVariants();
+            RefreshActiveCellAndTiers();
+        }
+    }
+
     public async Task HotReloadPackAsync(string path, string? sf2Path = null)
     {
         if (!string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
@@ -2429,10 +2574,44 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(AbTooltip));
         }
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        long seqBefore = ++_packMutationSeq;
         try
         {
             var pack = await Task.Run(() => SidFontArchive.Load(path));
-            ApplyLoadedPack(path, pack, append: false);
+            if (_packMutationSeq != seqBefore)
+                return;
+            string fullPath = Path.GetFullPath(path);
+            int existingIdx = -1;
+            for (int i = 0; i < _loadedPaths.Count; i++)
+            {
+                try
+                {
+                    if (string.Equals(Path.GetFullPath(_loadedPaths[i]), fullPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingIdx = i;
+                        break;
+                    }
+                }
+                catch { }
+            }
+            if (existingIdx >= 0)
+            {
+                _loadedPaths[existingIdx] = fullPath;
+                var newStack = new SidFontStack();
+                for (int i = 0; i < _stack.Packs.Count; i++)
+                    newStack.AddPack(i == existingIdx ? pack : _stack.Packs[i]);
+                _stack = newStack;
+                if (existingIdx < LoadedPacks.Count)
+                    LoadedPacks[existingIdx] = BuildPackItem(fullPath, pack);
+                RefreshPackOrderMetadata();
+                OnPropertyChanged(nameof(ActiveStackBadgeText));
+                RebuildCategoryBrowser();
+                StackChanged?.Invoke();
+            }
+            else
+            {
+                ApplyLoadedPack(path, pack, append: _loadedPaths.Count > 0);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -2460,11 +2639,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(outputPath) && File.Exists(outputPath))
         {
             string fullOut = Path.GetFullPath(outputPath);
-            DateTime writeUtc = File.GetLastWriteTimeUtc(fullOut);
-            bool needsLoad = !string.Equals(_lastLoadedPackPath, fullOut, StringComparison.OrdinalIgnoreCase)
-                             || writeUtc > _lastLoadedWriteUtc
-                             || LoadedPacks.Count != 1;
-            if (needsLoad)
+            if (!IsPackLoaded(fullOut))
                 await HotReloadPackAsync(fullOut, sf2Path);
         }
 

@@ -26,6 +26,7 @@ public static class Program
                 "gm-bank" => GmBankCommand.Run(rest),
                 "roundtrip" => RoundtripCommand.Run(rest),
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
+                "sidfont-discover" => SidFontBuildCommand.RunDiscover(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
                 "sidfont-refresh-visuals" => SidFontBuildCommand.RunRefreshVisuals(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
@@ -82,8 +83,17 @@ public static class Program
                             Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
               sidfont-build Build resumable .sidfont v1 archive (manifest, Pareto-pruned bank, visuals.bin)
                             Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4
-                                     --effort fast|normal|thorough|exhaustive --programs all|none|0,24,... --drums all|none|35..81
-                                     --cross-sid --compact --author <str> --name <str> --resume --limit-minutes <N>
+                                     --effort draft|studio|master|fast|normal|thorough|exhaustive --rate <Hz> --iters <N>
+                                     --restarts <N> --max-restarts <N> --workers <N> --dynamic-workers --max-dynamic-workers <N> --intra-threads auto|0|1
+                                     --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
+                                     --legato --reevaluate --improve --improve-above <loss> --auto-trainer --target-loss <loss>
+                                     --deviation-min <delta> --deviation-metric max|alias|outlier --cross-sid --same-chip-mv --mv-only --compact
+                                     --detect-ghost-hits --bucket-drain --use-neural-seeds[=true|false] --seed-mode mapped|best|both --coverage <csv>
+                                     --progress-json <path> --id <str> --name <str> --author <str> --description <str> --license <str> --resume --limit-minutes <N>
+              sidfont-discover Reverse-discover SID patches into a .sidseeds bucket store for sidfont-build
+                            Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4 --rate <Hz>
+                                     --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
+                                     --patches <N|0> --bucket-target <1..256> --bucket-cap <4..256> --threshold <score> --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
                             Usage: sidfont-info <file.sidfont>
               sidfont-sync  Incrementally import & tick-rescale tiers from a lower-speed .sidfont into a higher-speed pack

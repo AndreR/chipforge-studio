@@ -190,6 +190,44 @@ public sealed record ForgeRunSummaryVm(
 /// Drives <see cref="SidFontBuilderService"/> in-process with pause/resume, auto-pause on audio playback,
 /// lock-free Rust worker sub-progress polling, and CPU/NVML-GPU hardware telemetry.
 /// </summary>
+public sealed partial class DiscoverBucketTileVm : ObservableObject
+{
+    public DiscoverBucketTileVm(
+        string entryId,
+        string displayName,
+        string fillText,
+        double fillPct,
+        IBrush barColor,
+        string badgeText,
+        bool hasBadge,
+        int activeSeeds = 0,
+        float bestScore = float.PositiveInfinity,
+        int ringModSeeds = 0)
+    {
+        EntryId = entryId;
+        _displayName = displayName;
+        _fillText = fillText;
+        _fillPct = fillPct;
+        _barColor = barColor;
+        _badgeText = badgeText;
+        _hasBadge = hasBadge;
+        _activeSeeds = activeSeeds;
+        _bestScore = bestScore;
+        _ringModSeeds = ringModSeeds;
+    }
+
+    public string EntryId { get; }
+    [ObservableProperty] private string _displayName;
+    [ObservableProperty] private string _fillText;
+    [ObservableProperty] private double _fillPct;
+    [ObservableProperty] private IBrush _barColor;
+    [ObservableProperty] private string _badgeText;
+    [ObservableProperty] private bool _hasBadge;
+    [ObservableProperty] private int _activeSeeds;
+    [ObservableProperty] private float _bestScore;
+    [ObservableProperty] private int _ringModSeeds;
+}
+
 public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
@@ -275,6 +313,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public event Action? TilesUpdated;
     public event Action<HardwareTelemetrySample>? TelemetrySampled;
     public event Action<string, string, string>? InstrumentFinished; // (toastText, outputPath, sf2Path)
+    public event Action<string, SidFontEntry, IReadOnlyList<SidFontVisualRecord>?>? EntryUpdated; // (outputPath, updatedEntry, updatedVisuals)
     public event Action<string, string, string, string>? InspectTileRequested; // (outputPath, sf2Path, entryId, cellKey)
     public event Action? OpenWindowRequested;
 
@@ -299,6 +338,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isReevaluateMode;
     [ObservableProperty] private bool _isMultiVoiceMode;
     [ObservableProperty] private bool _isAutoTrainerMode;
+    [ObservableProperty] private bool _isDiscoverMode;
+    [ObservableProperty] private bool _bucketDrainOnly;
     [ObservableProperty] private string _improveAboveText = "0.30";
     [ObservableProperty] private string _deviationMinText = "0";
     [ObservableProperty] private int _deviationMetricIndex;
@@ -310,6 +351,99 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     ];
     public bool ShowDeviationFilter => IsImproveMode || IsAutoTrainerMode;
     public bool ShowAutoTrainerStats => IsAutoTrainerMode && IsRunning;
+    public bool ShowClusterMap => !IsDiscoverMode;
+    public bool ShowDiscoverOverview => IsDiscoverMode;
+    [ObservableProperty] private string _discoverBucketSummaryText = Loc.Instance["ForgeDiscoverNoSeeds"];
+    [ObservableProperty] private int _discoverPatchBudgetIndex = 2;
+    [ObservableProperty] private int _discoverSortModeIndex;
+    [ObservableProperty] private bool _showDiscoverDetail;
+    [ObservableProperty] private string _discoverDetailTitle = "";
+    [ObservableProperty] private string _discoverDetailSummary = "";
+    public ObservableCollection<DiscoverBucketCellDetail> DiscoverDetailCells { get; } = [];
+    public ObservableCollection<DiscoverBucketSeedDetail> DiscoverDetailSeeds { get; } = [];
+    private readonly List<DiscoverInstrumentBucketSummary> _lastDiscoverSummaries = [];
+    public string DiscoverSortButtonLabel => DiscoverSortModeIndex switch
+    {
+        1 => Loc.Instance["ForgeDiscoverSortBest"],
+        2 => Loc.Instance["ForgeDiscoverSortFill"],
+        3 => Loc.Instance["ForgeDiscoverSortRingMod"],
+        _ => Loc.Instance["ForgeDiscoverSortGm"],
+    };
+    public string[] DiscoverPatchBudgetOptions { get; } = ["32k / Reg", "128k / Reg", "512k / Reg", "2M / Reg", Loc.Instance["ForgeDiscoverBudgetUnlimited"]];
+    public ObservableCollection<DiscoverBucketTileVm> DiscoverBuckets { get; } = [];
+
+    [RelayCommand]
+    private void CycleDiscoverSort()
+    {
+        DiscoverSortModeIndex = (DiscoverSortModeIndex + 1) % 4;
+        OnPropertyChanged(nameof(DiscoverSortButtonLabel));
+        RebuildDiscoverBucketTiles();
+    }
+
+    private static readonly IBrush DiscoverBrushFull = new SolidColorBrush(Color.Parse("#10B981")).ToImmutable();
+    private static readonly IBrush DiscoverBrushHalf = new SolidColorBrush(Color.Parse("#84CC16")).ToImmutable();
+    private static readonly IBrush DiscoverBrushLow = new SolidColorBrush(Color.Parse("#FACC15")).ToImmutable();
+    private static readonly IBrush DiscoverBrushEmpty = new SolidColorBrush(Color.Parse("#343F54")).ToImmutable();
+    private long _discoverDiskSeq;
+    private long _discoverDetailSeq;
+
+    [RelayCommand]
+    private async Task OpenDiscoverBucketAsync(DiscoverBucketTileVm? tile)
+    {
+        if (tile is null || string.IsNullOrWhiteSpace(OutputPath))
+            return;
+        long seq = ++_discoverDetailSeq;
+        string outPath = OutputPath;
+        string bPath = SidFontBucketStore.GetDefaultBucketPath(outPath);
+        if (!File.Exists(bPath))
+            return;
+
+        DiscoverInstrumentDetail? detail;
+        try
+        {
+            detail = await Task.Run(() =>
+            {
+                var store = SidFontBucketStore.LoadOrCreate(outPath);
+                return store.GetInstrumentDetail(tile.EntryId);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && seq == _discoverDetailSeq)
+                LastLogLine = Loc.Format("ForgeDiscoverLoadError", bPath, ex.Message);
+            return;
+        }
+        if (_disposed || seq != _discoverDetailSeq || detail is null)
+            return;
+
+        DiscoverDetailTitle = tile.DisplayName;
+        string bestStr = float.IsFinite(detail.BestScore) ? $"{detail.BestScore:F3}" : "—";
+        string medStr = float.IsFinite(detail.MedianScore) ? $"{detail.MedianScore:F3}" : "—";
+        string mvPart = (detail.Multi2vSeeds > 0 || detail.Multi3vSeeds > 0)
+            ? $" · 2V: {detail.Multi2vSeeds} · 3V: {detail.Multi3vSeeds}"
+            : "";
+        DiscoverDetailSummary = Loc.Format(
+            "ForgeDiscoverDetailSummary",
+            detail.TotalBuckets, detail.FullBuckets, detail.TotalSeeds, mvPart,
+            detail.RingModSeeds, bestStr, medStr);
+
+        DiscoverDetailCells.Clear();
+        foreach (var c in detail.Cells)
+            DiscoverDetailCells.Add(c);
+
+        DiscoverDetailSeeds.Clear();
+        foreach (var s in detail.TopSeeds)
+            DiscoverDetailSeeds.Add(s);
+
+        ShowDiscoverDetail = true;
+    }
+
+    [RelayCommand]
+    private void CloseDiscoverDetail()
+    {
+        _discoverDetailSeq++;
+        ShowDiscoverDetail = false;
+    }
     [ObservableProperty] private string _autoTrainerStatsText = "";
     [ObservableProperty] private double _autoTrainerHitRatePct;
     [ObservableProperty] private string _autoTrainerHitRateText = "0 %";
@@ -355,8 +489,6 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _detectMelodicGhostHits;
     [ObservableProperty] private bool _useNeuralSeeds = true;
     [ObservableProperty] private string _selectedWorkerChoice = "2";
-
-    partial void OnUseNeuralSeedsChanged(bool value) => NativeDsp.SetNeuralSeedsEnabled(value);
     [ObservableProperty] private int _workers = 2;
 
     public bool IsAutoWorkers => string.Equals(SelectedWorkerChoice, "Auto", StringComparison.OrdinalIgnoreCase);
@@ -458,7 +590,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _showRunSummary;
 
     public bool HasRunSummary => LastRunSummary is not null;
-    public bool ShowWorkerPanel => !ShowRunSummary;
+    public bool ShowWorkerPanel => !ShowRunSummary && !IsDiscoverMode;
 
     partial void OnLastRunSummaryChanged(ForgeRunSummaryVm? value) => OnPropertyChanged(nameof(HasRunSummary));
     partial void OnShowRunSummaryChanged(bool value) => OnPropertyChanged(nameof(ShowWorkerPanel));
@@ -471,6 +603,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     partial void OnOutputPathChanged(string value)
     {
+        _discoverDetailSeq++;
+        ShowDiscoverDetail = false;
         if (!string.IsNullOrWhiteSpace(value) && File.Exists(value))
         {
             try
@@ -487,6 +621,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                         IsTargetArchiveExisting = true;
                         RefreshTargetPackOptions();
+                        if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
                         return;
                     }
                 }
@@ -498,6 +633,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         IsTargetArchiveExisting = false;
         RefreshTargetPackOptions();
+        if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
     }
 
     private void RefreshTargetPackOptions()
@@ -523,14 +659,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         OnPropertyChanged(nameof(SelectedTargetPackOption));
     }
-    public bool ShowOptimizationOptions => !IsReevaluateMode;
+    public bool ShowOptimizationOptions => !IsReevaluateMode && !IsDiscoverMode;
+    public bool ShowBucketDrainOption => !IsReevaluateMode && !IsDiscoverMode;
+    public bool ShowNeuralSeedsOption => ShowOptimizationOptions;
+    public bool ShowChipAndSpeedOptions => !IsReevaluateMode;
+    public bool CanToggleDiscoverUnsupported => CanStart && !IsDiscoverMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
     public string ProgramFilterPlaceholder => IncludeMelodic
         ? Loc.Instance["ForgeFilterMelodicHint"]
         : Loc.Instance["ForgeFilterDrumsHint"];
     public bool IsBuildMode
     {
-        get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode;
+        get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode && !IsDiscoverMode;
         set
         {
             if (value)
@@ -539,6 +679,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 IsReevaluateMode = false;
                 IsMultiVoiceMode = false;
                 IsAutoTrainerMode = false;
+                IsDiscoverMode = false;
             }
         }
     }
@@ -551,9 +692,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             IsReevaluateMode = false;
             IsMultiVoiceMode = false;
             IsAutoTrainerMode = false;
+            IsDiscoverMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowBucketDrainOption));
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
     partial void OnIsReevaluateModeChanged(bool value)
@@ -563,10 +713,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             IsImproveMode = false;
             IsMultiVoiceMode = false;
             IsAutoTrainerMode = false;
+            IsDiscoverMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowBucketDrainOption));
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
     partial void OnIsMultiVoiceModeChanged(bool value)
@@ -576,10 +734,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             IsImproveMode = false;
             IsReevaluateMode = false;
             IsAutoTrainerMode = false;
+            IsDiscoverMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowBucketDrainOption));
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
     partial void OnIsAutoTrainerModeChanged(bool value)
@@ -589,12 +755,194 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             IsImproveMode = false;
             IsReevaluateMode = false;
             IsMultiVoiceMode = false;
+            IsDiscoverMode = false;
         }
         OnPropertyChanged(nameof(IsBuildMode));
         OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowBucketDrainOption));
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
+    }
+    partial void OnBucketDrainOnlyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
+    }
+    partial void OnIsDiscoverModeChanged(bool value)
+    {
+        if (value)
+        {
+            IsImproveMode = false;
+            IsReevaluateMode = false;
+            IsMultiVoiceMode = false;
+            IsAutoTrainerMode = false;
+        }
+        OnPropertyChanged(nameof(IsBuildMode));
+        OnPropertyChanged(nameof(ShowOptimizationOptions));
+        OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
+        OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowBucketDrainOption));
+        OnPropertyChanged(nameof(ShowNeuralSeedsOption));
+        OnPropertyChanged(nameof(ShowAutoTrainerStats));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowDiscoverOverview));
+        if (value) RefreshDiscoverBucketsFromDisk();
+        UpdateFilterPreview();
+    }
+
+    private async void RefreshDiscoverBucketsFromDisk()
+    {
+        long seq = ++_discoverDiskSeq;
+        if (string.IsNullOrWhiteSpace(OutputPath))
+        {
+            DiscoverBucketSummaryText = Loc.Instance["ForgeDiscoverNoTarget"];
+            DiscoverBuckets.Clear();
+            return;
+        }
+        string outPath = OutputPath;
+        string bPath = SidFontBucketStore.GetDefaultBucketPath(outPath);
+        if (!File.Exists(bPath))
+        {
+            DiscoverBucketSummaryText = Loc.Instance["ForgeDiscoverNoSeedsHint"];
+            DiscoverBuckets.Clear();
+            return;
+        }
+        try
+        {
+            var (stats, summaries) = await Task.Run(() =>
+            {
+                var store = SidFontBucketStore.LoadOrCreate(outPath);
+                return (store.GetStats(0), store.GetInstrumentSummaries());
+            });
+            if (_disposed || seq != _discoverDiskSeq)
+                return;
+            ApplyDiscoverSummaries(stats, summaries);
+        }
+        catch (Exception ex)
+        {
+            if (_disposed || seq != _discoverDiskSeq)
+                return;
+            DiscoverBucketSummaryText = Loc.Format("ForgeDiscoverReadError", ex.Message);
+        }
+    }
+
+    private void ApplyDiscoverSummaries(DiscoverBucketStats stats, IReadOnlyList<DiscoverInstrumentBucketSummary>? summaries)
+    {
+        double kb = stats.FileBytes / 1024.0;
+        DiscoverBucketSummaryText = Loc.Format(
+            "ForgeDiscoverSummary",
+            stats.BucketsWithAny, stats.BucketsFull, stats.TotalActiveHits, stats.ConsumedHashCount, kb);
+        if (summaries is null)
+            return;
+        _lastDiscoverSummaries.Clear();
+        _lastDiscoverSummaries.AddRange(summaries);
+        RebuildDiscoverBucketTiles();
+    }
+
+    private int GetExpectedMelodicCellsPerInst()
+    {
+        int r = (RegLow ? 1 : 0) + (RegMid ? 1 : 0) + (RegHigh ? 1 : 0);
+        int d = (DurShort ? 1 : 0) + (DurLong ? 1 : 0) + (DurSustained ? 1 : 0);
+        int v = (VelSoft ? 1 : 0) + (VelMid ? 1 : 0) + (VelHard ? 1 : 0);
+        return Math.Max(1, Math.Max(1, r) * Math.Max(1, d) * Math.Max(1, v));
+    }
+
+    private void RebuildDiscoverBucketTiles()
+    {
+        IEnumerable<DiscoverInstrumentBucketSummary> ordered = DiscoverSortModeIndex switch
+        {
+            1 => _lastDiscoverSummaries.OrderBy(s => float.IsFinite(s.BestScore) ? s.BestScore : float.MaxValue).ThenBy(s => s.EntryId, StringComparer.Ordinal),
+            2 => _lastDiscoverSummaries.OrderByDescending(s => s.ActiveSeeds).ThenBy(s => s.BestScore),
+            3 => _lastDiscoverSummaries.OrderByDescending(s => s.RingModSeeds).ThenBy(s => s.BestScore),
+            _ => _lastDiscoverSummaries.OrderBy(s => s.EntryId, StringComparer.Ordinal),
+        };
+        var nextData = new List<(string EntryId, string Name, string FillText, double Pct, IBrush Color, string Badge, bool HasBadge, int ActiveSeeds, float BestScore, int Rm)>(_lastDiscoverSummaries.Count);
+        foreach (var s in ordered)
+        {
+            string name = s.EntryId;
+            if (s.EntryId.StartsWith("gm:", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(s.EntryId.AsSpan(3), out int prog) &&
+                prog >= 0 && prog < SidFontGmCatalog.MelodicNames.Length)
+            {
+                name = $"{prog:D3} {SidFontGmCatalog.MelodicNames[prog]}";
+            }
+            else if (s.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(s.EntryId.AsSpan(5), out int note))
+            {
+                name = $"PERC {note:D2} {SidFontGmCatalog.GetPercussionName(note)}";
+            }
+            int expectedCells = s.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
+                ? Math.Max(1, s.BucketCount)
+                : Math.Max(s.BucketCount, GetExpectedMelodicCellsPerInst());
+            double pct = Math.Clamp(100.0 * s.ActiveSeeds / (expectedCells * 128.0), 0.0, 100.0);
+            IBrush color = s.FullBuckets >= expectedCells
+                ? DiscoverBrushFull
+                : (pct >= 50.0 ? DiscoverBrushHalf : (s.ActiveSeeds > 0 ? DiscoverBrushLow : DiscoverBrushEmpty));
+            string bestStr = float.IsFinite(s.BestScore) ? $"★{s.BestScore:F2}" : "—";
+            string mvTile = (s.Multi2vSeeds > 0 || s.Multi3vSeeds > 0)
+                ? $" · 2V:{s.Multi2vSeeds} 3V:{s.Multi3vSeeds}"
+                : "";
+            nextData.Add((
+                s.EntryId,
+                name,
+                $"{s.ActiveSeeds} Seeds ({s.BucketCount}) · {bestStr}{mvTile}",
+                pct,
+                color,
+                s.RingModSeeds > 0 ? $"RM {s.RingModSeeds}" : "",
+                s.RingModSeeds > 0,
+                s.ActiveSeeds,
+                s.BestScore,
+                s.RingModSeeds));
+        }
+
+        // Update existing ViewModels in-place when EntryIds match to keep Avalonia containers & scroll intact
+        bool sameOrder = DiscoverBuckets.Count == nextData.Count;
+        if (sameOrder)
+        {
+            for (int i = 0; i < nextData.Count; i++)
+            {
+                if (!string.Equals(DiscoverBuckets[i].EntryId, nextData[i].EntryId, StringComparison.Ordinal))
+                {
+                    sameOrder = false;
+                    break;
+                }
+            }
+        }
+        if (sameOrder)
+        {
+            for (int i = 0; i < nextData.Count; i++)
+            {
+                var d = nextData[i];
+                var vm = DiscoverBuckets[i];
+                vm.DisplayName = d.Name;
+                vm.FillText = d.FillText;
+                vm.FillPct = d.Pct;
+                vm.BarColor = d.Color;
+                vm.BadgeText = d.Badge;
+                vm.HasBadge = d.HasBadge;
+                vm.ActiveSeeds = d.ActiveSeeds;
+                vm.BestScore = d.BestScore;
+                vm.RingModSeeds = d.Rm;
+            }
+        }
+        else
+        {
+            DiscoverBuckets.Clear();
+            foreach (var d in nextData)
+            {
+                DiscoverBuckets.Add(new DiscoverBucketTileVm(
+                    d.EntryId, d.Name, d.FillText, d.Pct, d.Color, d.Badge, d.HasBadge,
+                    d.ActiveSeeds, d.BestScore, d.Rm));
+            }
+        }
     }
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
     partial void OnDeviationMinTextChanged(string value) => UpdateFilterPreview();
@@ -668,6 +1016,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(CanEditMultispeed));
         OnPropertyChanged(nameof(CanEditMelodicDims));
+        OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
+        OnPropertyChanged(nameof(ShowAutoTrainerStats));
         UpdateTimerState();
         UpdateStatusBarText();
         if (!value)
@@ -1082,8 +1432,6 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         if (IsRunning) return;
 
-        NativeDsp.SetNeuralSeedsEnabled(UseNeuralSeeds);
-
         string sf2 = (Sf2Path ?? "").Trim();
         string outPath = (OutputPath ?? "").Trim();
         if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
@@ -1121,7 +1469,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Registers = [.. regs],
             Durations = [.. durs],
             Velocities = [.. vels],
-            Legato = IncludeLegato,
+            Legato = IncludeLegato && !IsDiscoverMode,
             Effort = effort,
             Restarts = Math.Clamp(Restarts, 1, 128),
             MaxRestarts = IsImproveMode ? Math.Max(0, MaxRestarts) : 0,
@@ -1136,8 +1484,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             DeviationMin = ShowDeviationFilter ? ParseDeviationMin() : 0f,
             DeviationMetric = Math.Clamp(DeviationMetricIndex, 0, 2),
             AutoTrainer = IsAutoTrainerMode,
+            BucketDrainOnly = BucketDrainOnly && ShowBucketDrainOption,
+            UseNeuralSeeds = UseNeuralSeeds,
+            Discover = IsDiscoverMode,
+            DiscoverPatchesPerRegister = Math.Clamp(DiscoverPatchBudgetIndex, 0, 4) switch
+            {
+                0 => 32768,
+                1 => 131072,
+                2 => 524288,
+                3 => 2097152,
+                _ => 0,
+            },
             TargetLoss = targetLoss,
-            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode,
+            Resume = File.Exists(outPath) && !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode && !IsDiscoverMode,
             Workers = Math.Clamp(Workers, 1, 24),
             DynamicWorkers = IsAutoWorkers,
             MaxDynamicWorkers = Math.Clamp(Environment.ProcessorCount, 4, 24),
@@ -1190,12 +1549,51 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 string toast = Loc.Format("ForgeInstrumentFinishedToast", entryName, completedCells, bestLoss);
                 InstrumentFinished?.Invoke(toast, path, sf2);
             });
+        builder.OnEntryUpdated += (path, entry, visuals) =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                SyncEntryTiles(entry);
+                EntryUpdated?.Invoke(path, entry, visuals);
+            });
         builder.OnLog += line => Dispatcher.UIThread.Post(() => { if (!_disposed) LastLogLine = line; });
         builder.OnAutoTrainerWorkerAssigned += (workerId, reason) =>
             Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed || workerId < 0 || workerId >= ActiveWorkers.Count) return;
                 ActiveWorkers[workerId].AutoTrainerReason = reason;
+            });
+        builder.DiscoverProgress += p =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                int tot = Math.Max(1, p.Stats.TotalTargetBuckets);
+                double fillPct = Math.Clamp(100.0 * p.Stats.TotalActiveHits / (tot * 128.0), 0.0, 100.0);
+                double kb = p.Stats.FileBytes / 1024.0;
+                int regCount = (RegLow ? 1 : 0) + (RegMid ? 1 : 0) + (RegHigh ? 1 : 0);
+                long budgetPerReg = Math.Clamp(DiscoverPatchBudgetIndex, 0, 4) switch
+                {
+                    0 => 32768L,
+                    1 => 131072L,
+                    2 => 524288L,
+                    3 => 2097152L,
+                    _ => 0L,
+                };
+                int activeRegCount = (IncludeMelodic ? Math.Max(1, regCount) : 0) + (IncludeDrums ? 1 : 0);
+                long totalBudget = budgetPerReg > 0 ? budgetPerReg * Math.Max(1, activeRegCount) : 0L;
+                ProgressPercent = totalBudget > 0
+                    ? Math.Clamp(100.0 * p.PatchesEvaluated / totalBudget, 0.0, 100.0)
+                    : fillPct;
+                string multiPart = (p.Stats.Multi2vHits > 0 || p.Stats.Multi3vHits > 0)
+                    ? $" · 2V: {p.Stats.Multi2vHits} · 3V: {p.Stats.Multi3vHits}"
+                    : "";
+                SummaryText = Loc.Format(
+                    "ForgeDiscoverProgress",
+                    p.CurrentRegister, p.Stats.BucketsFull, tot, fillPct, p.PatchesPerSec);
+                LastLogLine = Loc.Format(
+                    "ForgeDiscoverProgressLog",
+                    p.Stats.TotalActiveHits, multiPart, p.Stats.ConsumedHashCount, kb);
+                ApplyDiscoverSummaries(p.Stats, p.InstrumentSummaries);
             });
         builder.OnAutoTrainerStats += st =>
             Dispatcher.UIThread.Post(() =>
@@ -1210,8 +1608,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 string topStr = st.BestHitLabel is { Length: > 0 }
                     ? $" · Top: {st.BestHitLabel} (-{st.BestHitGain:F2})"
                     : "";
-                AutoTrainerStatsText =
-                    $"Läufe: {st.TotalRuns} · Verb.: {st.ImprovedRuns} ({hitPct}%) · Ø-Loss: {st.InitialMeanLoss:F2}→{st.CurrentMeanLoss:F2} ({meanDelta:+0.00;-0.00;0.00}) · Med: {st.CurrentMedianLoss:F2} · ΔΣ: -{st.TotalGain:F2} · Cooldown: {st.CooldownCount} · Alias:{st.AliasBreaks} Ripple:{st.Ripples} 2V:{st.MvEscalations}{topStr}";
+                AutoTrainerStatsText = Loc.Format(
+                    "ForgeAutoTrainerStats",
+                    st.TotalRuns, st.ImprovedRuns, hitPct,
+                    st.InitialMeanLoss, st.CurrentMeanLoss, meanDelta,
+                    st.CurrentMedianLoss, st.TotalGain,
+                    st.CooldownCount, st.AliasBreaks, st.Ripples, st.MvEscalations, topStr);
 
                 if (float.IsFinite(st.CurrentMeanLoss))
                 {
@@ -1221,36 +1623,63 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     AutoTrainerMedianPoints = BuildSparklinePoints(_autoTrainerMedianHistory, 174.0, 32.0);
                 }
 
-                AutoTrainerTopGains.Clear();
-                foreach (var h in st.TopGains)
+                for (int i = 0; i < st.TopGains.Count; i++)
                 {
+                    var h = st.TopGains[i];
                     string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
                         ? h.EntryName
                         : $"{h.EntryName} · {h.CellKey}";
-                    AutoTrainerTopGains.Add(new ForgeSummaryCellItem(
-                        h.EntryId, h.CellKey, lbl, $"-{h.Gain:F2} ({h.NewLoss:F2})"));
+                    var next = new ForgeSummaryCellItem(h.EntryId, h.CellKey, lbl, $"-{h.Gain:F2} ({h.NewLoss:F2})");
+                    if (i < AutoTrainerTopGains.Count)
+                    {
+                        if (!Equals(AutoTrainerTopGains[i], next)) AutoTrainerTopGains[i] = next;
+                    }
+                    else
+                    {
+                        AutoTrainerTopGains.Add(next);
+                    }
                 }
+                while (AutoTrainerTopGains.Count > st.TopGains.Count)
+                    AutoTrainerTopGains.RemoveAt(AutoTrainerTopGains.Count - 1);
 
-                AutoTrainerRecentGains.Clear();
-                foreach (var h in st.RecentGains)
+                for (int i = 0; i < st.RecentGains.Count; i++)
                 {
+                    var h = st.RecentGains[i];
                     string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
                         ? $"{h.EntryName} [{h.Reason}]"
                         : $"{h.EntryName} · {h.CellKey} [{h.Reason}]";
                     string gainTxt = h.Gain >= 0.005f ? $"-{h.Gain:F2}" : (h.Gain > 0f ? $"-{h.Gain:F3}" : "Tier ▲");
-                    AutoTrainerRecentGains.Add(new ForgeSummaryCellItem(
-                        h.EntryId, h.CellKey, lbl, gainTxt));
+                    var next = new ForgeSummaryCellItem(h.EntryId, h.CellKey, lbl, gainTxt);
+                    if (i < AutoTrainerRecentGains.Count)
+                    {
+                        if (!Equals(AutoTrainerRecentGains[i], next)) AutoTrainerRecentGains[i] = next;
+                    }
+                    else
+                    {
+                        AutoTrainerRecentGains.Add(next);
+                    }
                 }
+                while (AutoTrainerRecentGains.Count > st.RecentGains.Count)
+                    AutoTrainerRecentGains.RemoveAt(AutoTrainerRecentGains.Count - 1);
             });
 
         try
         {
             var summary = await Task.Run(() => builder.RunAsync(options, _cts.Token), _cts.Token);
-            SummaryText = summary.Cancelled
-                ? Loc.Format("ForgeRunCancelledSummary", summary.ComputedCells, summary.ElapsedSec)
-                : Loc.Format("ForgeRunDoneSummary", summary.ComputedCells, summary.SkippedCells, summary.ElapsedSec);
-            LastRunSummary = BuildRunSummary(summary);
-            ShowRunSummary = true;
+            if (IsDiscoverMode)
+            {
+                SummaryText = summary.Cancelled
+                    ? Loc.Format("ForgeDiscoverCancelled", summary.ComputedCells, summary.ElapsedSec)
+                    : Loc.Format("ForgeDiscoverDone", summary.ComputedCells, summary.ElapsedSec);
+            }
+            else
+            {
+                SummaryText = summary.Cancelled
+                    ? Loc.Format("ForgeRunCancelledSummary", summary.ComputedCells, summary.ElapsedSec)
+                    : Loc.Format("ForgeRunDoneSummary", summary.ComputedCells, summary.SkippedCells, summary.ElapsedSec);
+                LastRunSummary = BuildRunSummary(summary);
+                ShowRunSummary = true;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -1702,6 +2131,78 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         UpdateStatusBarText();
     }
 
+    /// <summary>
+    /// Synchronizes all non-running cluster tiles of <paramref name="entry"/> after alias
+    /// consolidation or cell updates so transparent/aliased tiles immediately reflect new losses and colors.
+    /// </summary>
+    private void SyncEntryTiles(SidFontEntry entry)
+    {
+        if (_tiles.Count == 0 || string.IsNullOrEmpty(entry.Id)) return;
+
+        Dictionary<string, SidFontCell>? cellMap = null;
+        float? entryMedian = null;
+        bool anyChanged = false;
+
+        foreach (var t in _tiles)
+        {
+            if (!string.Equals(t.EntryId, entry.Id, StringComparison.Ordinal)) continue;
+            if (t.State == ForgeTileVisualState.Running) continue;
+
+            if (cellMap is null)
+            {
+                cellMap = new Dictionary<string, SidFontCell>(entry.Cells.Count, StringComparer.Ordinal);
+                foreach (var c in entry.Cells)
+                {
+                    string key = SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation);
+                    cellMap[key] = c;
+                }
+                entryMedian = SidFontDeviationHelper.ComputeEntryMedianLoss(entry);
+            }
+
+            if (cellMap.TryGetValue(t.CellKey, out var cell))
+            {
+                float? nextLoss = cell.Tiers.Count > 0 ? cell.Tiers.Min(x => x.Loss) : null;
+                float outlierDev = SidFontDeviationHelper.ComputeOutlierDeviation(entry, cell, entryMedian);
+                var nextState = t.State == ForgeTileVisualState.Aliased ? ForgeTileVisualState.Done : t.State;
+                if (t.State != nextState || t.BestLoss != nextLoss || t.AliasReason is not null ||
+                    t.TotalRestarts != cell.TotalRestarts ||
+                    t.DeviationOutlierDelta != outlierDev || t.DeviationAliasDelta != 0f)
+                {
+                    t.State = nextState;
+                    t.BestLoss = nextLoss;
+                    t.AliasReason = null;
+                    t.TotalRestarts = cell.TotalRestarts;
+                    t.DeviationOutlierDelta = outlierDev;
+                    t.DeviationAliasDelta = 0f;
+                    t.DeviationMaxDelta = outlierDev;
+                    anyChanged = true;
+                }
+            }
+            else if (entry.Aliases is not null && entry.Aliases.TryGetValue(t.CellKey, out var alias))
+            {
+                float aliasDev = SidFontDeviationHelper.ComputeAliasDeviation(entry, alias);
+                var nextState = t.State == ForgeTileVisualState.Queued ? ForgeTileVisualState.Queued : ForgeTileVisualState.Aliased;
+                if (t.State != nextState || t.BestLoss != alias.EvalLoss ||
+                    !string.Equals(t.AliasReason, alias.Reason, StringComparison.Ordinal) ||
+                    t.TotalRestarts != alias.TotalRestarts ||
+                    t.DeviationAliasDelta != aliasDev || t.DeviationOutlierDelta != 0f)
+                {
+                    t.State = nextState;
+                    t.BestLoss = alias.EvalLoss;
+                    t.AliasReason = alias.Reason;
+                    t.TotalRestarts = alias.TotalRestarts;
+                    t.DeviationAliasDelta = aliasDev;
+                    t.DeviationOutlierDelta = 0f;
+                    t.DeviationMaxDelta = aliasDev;
+                    anyChanged = true;
+                }
+            }
+        }
+
+        if (anyChanged)
+            TilesUpdated?.Invoke();
+    }
+
     private void OnPollTick(object? sender, EventArgs e)
     {
         SampleTelemetryOnce();
@@ -1742,6 +2243,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void RecomputeEffectiveProgress()
     {
+        if (IsDiscoverMode)
+            return;
         if (TotalCount <= 0)
         {
             ProgressPercent = 0;
@@ -1937,6 +2440,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (IsPaused)
         {
             StatusBarText = Loc.Format("ForgeStatusPaused", CompletedCount, TotalCount);
+            return;
+        }
+        if (IsDiscoverMode)
+        {
+            StatusBarText = $"Discover ({ProgressPercent:F0}%)";
             return;
         }
         var active = ActiveWorkers.FirstOrDefault(w => w.IsActive);

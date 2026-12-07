@@ -45,7 +45,12 @@ public sealed partial class MainViewModel : ObservableObject
         Forge.InstrumentFinished += (toastMsg, outputPath, sf2Path) =>
         {
             ShowToast(toastMsg);
-            SidFont.HotReloadPackAsync(outputPath, sf2Path).FireAndForget(Log.Post, "SidFont");
+            if (!SidFont.IsPackLoaded(outputPath))
+                SidFont.HotReloadPackAsync(outputPath, sf2Path).FireAndForget(Log.Post, "SidFont");
+        };
+        Forge.EntryUpdated += (outputPath, updatedEntry, updatedVisuals) =>
+        {
+            SidFont.ApplyLiveEntryUpdate(outputPath, updatedEntry, updatedVisuals);
         };
         Forge.InspectTileRequested += (outputPath, sf2Path, entryId, cellKey) =>
         {

@@ -18,7 +18,8 @@ public static class SidFontBuildCommand
     {
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate"
+            "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate",
+            "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain"
         });
 
         string? outPath = ap.GetString("out");
@@ -95,12 +96,26 @@ public static class SidFontBuildCommand
             throw new ArgumentException($"Invalid --seed-mode '{seedModeArg}'. Expected mapped|best|both.");
 
         string? coveragePath = explicitCoverage ?? GmBankCommand.DefaultCoverageCsv;
-        bool improve = ap.HasFlag("improve") || ap.GetString("improve-above") is not null;
+        bool autoTrainer = ap.HasFlag("auto-trainer");
+        bool improve = ap.HasFlag("improve") || ap.GetString("improve-above") is not null || autoTrainer;
         float improveAbove = ap.GetString("improve-above") is not null
             ? (float)Math.Max(0.0, ap.GetDouble("improve-above", 0.0))
             : 0f;
+        float deviationMin = ap.GetString("deviation-min") is not null
+            ? (float)Math.Max(0.0, ap.GetDouble("deviation-min", 0.0))
+            : 0f;
+        int deviationMetric = ParseDeviationMetric(ap.GetString("deviation-metric"));
+        float targetLoss = ap.GetString("target-loss") is not null
+            ? (float)Math.Max(0.0, ap.GetDouble("target-loss", 0.0))
+            : 0f;
+        bool dynamicWorkers = ap.HasFlag("dynamic-workers");
+        int maxDynamicWorkers = ap.GetString("max-dynamic-workers") is not null
+            ? Math.Clamp(ap.GetInt("max-dynamic-workers", workers), Math.Max(1, workers), 64)
+            : Math.Clamp(Environment.ProcessorCount, Math.Max(4, workers), 32);
         int maxRestarts = Math.Max(0, ap.GetInt("max-restarts", 0));
         bool resume = ap.HasFlag("resume") || improve || reevaluate;
+
+        bool useNeuralSeeds = ParseBoolOption(ap.GetString("use-neural-seeds"), "use-neural-seeds", defaultValue: true);
 
         var options = new SidFontBuildOptions
         {
@@ -126,10 +141,17 @@ public static class SidFontBuildCommand
             SameChipMultiVoice = ap.HasFlag("same-chip-mv"),
             OnlyMultiVoiceCandidates = ap.HasFlag("mv-only"),
             Compact = ap.HasFlag("compact"),
+            DetectMelodicGhostHits = ap.HasFlag("detect-ghost-hits"),
             Improve = improve,
             ImproveAbove = improveAbove,
+            DeviationMin = deviationMin,
+            DeviationMetric = deviationMetric,
+            AutoTrainer = autoTrainer,
+            TargetLoss = targetLoss,
             Resume = resume,
             Workers = workers,
+            DynamicWorkers = dynamicWorkers,
+            MaxDynamicWorkers = maxDynamicWorkers,
             IntraThreadsMode = intraMode,
             SeedMode = seedModeArg,
             CoverageCsvPath = coveragePath,
@@ -142,6 +164,8 @@ public static class SidFontBuildCommand
             PackDescription = ap.GetString("description"),
             PackLicense = ap.GetString("license", "MIT"),
             LimitMinutes = ap.GetDouble("limit-minutes", 0.0),
+            BucketDrainOnly = ap.HasFlag("bucket-drain"),
+            UseNeuralSeeds = useNeuralSeeds,
         };
 
         var service = new SidFontBuilderService();
@@ -363,5 +387,105 @@ public static class SidFontBuildCommand
         if (list.Count == 0)
             throw new ArgumentException($"--{optName} must not be empty.");
         return [.. list];
+    }
+
+    private static int ParseDeviationMetric(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return SidFontDeviationHelper.MetricMax;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "0" or "max" => SidFontDeviationHelper.MetricMax,
+            "1" or "alias" => SidFontDeviationHelper.MetricAliasOnly,
+            "2" or "outlier" => SidFontDeviationHelper.MetricOutlierOnly,
+            _ => throw new ArgumentException($"Invalid --deviation-metric '{raw}'. Expected max|alias|outlier (or 0|1|2)."),
+        };
+    }
+
+    private static bool ParseBoolOption(string? raw, string optName, bool defaultValue)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return defaultValue;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "true" or "1" or "yes" => true,
+            "false" or "0" or "no" => false,
+            _ => throw new ArgumentException($"Invalid boolean value '{raw}' for --{optName}. Expected true|false."),
+        };
+    }
+
+    public static int RunDiscover(string[] args)
+    {
+        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        string? outPath = ap.GetString("out");
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            Console.Error.WriteLine("Error: --out <file.sidfont> is required.");
+            return 1;
+        }
+        string sf2Path = ap.GetString("sf2", GmBankCommand.DefaultSf2)!;
+        if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path))
+        {
+            Console.Error.WriteLine($"Error: SoundFont not found: '{sf2Path}'");
+            return 1;
+        }
+        string modelNorm = string.Equals(ap.GetString("model", "8580"), "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
+        int multispeed = ap.GetInt("multispeed", 1);
+        if (multispeed is not (1 or 2 or 4))
+            throw new ArgumentException($"Invalid --multispeed '{multispeed}'. Expected 1|2|4.");
+
+        uint? sampleRateOverride = ap.GetString("rate") is not null
+            ? (uint)Math.Max(8000, ap.GetInt("rate", 24000))
+            : null;
+        int rawPatches = ap.GetInt("patches", 131072);
+        int patchesPerReg = rawPatches <= 0 ? 0 : Math.Max(1024, rawPatches);
+        int rawTarget = ap.GetInt("bucket-target", 128);
+        int rawCap = ap.GetInt("bucket-cap", Math.Max(128, rawTarget));
+        int capacity = Math.Clamp(rawCap, 4, 256);
+        int targetPerBucket = Math.Clamp(rawTarget, 1, capacity);
+        float threshold = (float)ap.GetDouble("threshold", 8.0);
+        double limitMin = ap.GetDouble("limit-minutes", 0.0);
+
+        int[] progs = ParsePrograms(ap.GetString("programs") ?? "all");
+        int[] drumNotes = ParseDrums(ap.GetString("drums") ?? "all");
+        string[] regs = ParseEnumList(ap.GetString("regs") ?? "low,mid,high", AllowedRegisters, "regs");
+        string[] durs = SidFontDurationSpecs.Parse(ap.GetString("durs") ?? "short,long");
+        string[] vels = ParseEnumList(ap.GetString("velocities") ?? "mid", AllowedVelocities, "velocities");
+
+        using var svc = new SidFontBuilderService();
+        svc.DiscoverProgress += p =>
+        {
+            Console.WriteLine(
+                $"[discover {p.ElapsedSec:F1}s | {p.CurrentRegister}] full={p.Stats.BucketsFull}/{p.Stats.TotalTargetBuckets} " +
+                $"any={p.Stats.BucketsWithAny} hits={p.Stats.TotalActiveHits} consumed8B={p.Stats.ConsumedHashCount} " +
+                $"({p.PatchesPerSec:F0} patches/s)");
+        };
+
+        var summary = svc.RunAsync(new SidFontBuildOptions
+        {
+            OutputPath = outPath,
+            Sf2Path = sf2Path,
+            Chip = modelNorm,
+            Multispeed = multispeed,
+            SampleRateOverride = sampleRateOverride,
+            Programs = progs,
+            IncludeMelodic = progs.Length > 0,
+            Drums = drumNotes,
+            IncludeDrums = drumNotes.Length > 0,
+            Registers = regs,
+            Durations = durs,
+            Velocities = vels,
+            Discover = true,
+            DiscoverPatchesPerRegister = patchesPerReg,
+            DiscoverBucketCapacity = capacity,
+            DiscoverBucketTarget = targetPerBucket,
+            DiscoverScoreThreshold = threshold,
+            LimitMinutes = limitMin,
+        }).GetAwaiter().GetResult();
+
+        Console.WriteLine($"Discover finished in {summary.ElapsedSec:F1}s -> {SidFontBucketStore.GetDefaultBucketPath(outPath)}");
+        return summary.Cancelled ? 1 : 0;
     }
 }
