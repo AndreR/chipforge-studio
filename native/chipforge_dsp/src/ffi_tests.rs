@@ -3407,4 +3407,424 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_chipforge_optimize_instrument_multi_seed_pairs_ex() {
+        let sr = 48_000u32;
+        let samples = vec![
+            NoteSample { midi_pitch: 55, gate_sec: 0.25, velocity_dyn: 0.85 },
+            NoteSample { midi_pitch: 64, gate_sec: 0.25, velocity_dyn: 0.85 },
+        ];
+        let ref_wavs: Vec<Vec<f32>> = samples
+            .iter()
+            .map(|s| render_fallback_probe(&[0], s.midi_pitch, s.gate_sec, s.gate_sec + 0.30, sr, false))
+            .collect();
+        let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
+        let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
+
+        let mut g_dry1 = SidGenome::default();
+        g_dry1.ad = 0x09;
+        g_dry1.sr = 0xA6;
+        g_dry1.wt_len = 1;
+        g_dry1.wt_wave[0] = 0x21;
+
+        let mut g_dry2 = g_dry1;
+        g_dry2.wt_wave[0] = 0x41;
+        g_dry2.pt_init = 0x0580;
+
+        let mut g_filt1 = g_dry1;
+        g_filt1.ad = 0x17;
+        g_filt1.sr = 0xC5;
+
+        let mut g_filt2 = g_dry2;
+        g_filt2.ad = 0x08;
+        g_filt2.sr = 0x84;
+
+        let f_dry = FilterSpec::default();
+        let f_lp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x48,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+        let f_bp_env = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xA0,
+            filt_cutoff: 0x64,
+            filt_res: 6,
+            filt_voice_mask: 0x07,
+            filt_env_start: 0xB0,
+            filt_env_ticks: 8,
+            filt_env_step: -6,
+            ..Default::default()
+        };
+
+        let seed_genomes = [g_dry1, g_dry2, g_filt1, g_filt2];
+        let seed_filters = [f_dry, f_dry, f_lp, f_bp_env];
+
+        let mut opts = SearchOptions::default();
+        opts.restarts = 4;
+        opts.population = 1;
+        opts.parallel_restarts = 1;
+        opts.skip_coarse_sweep = 1;
+        opts.use_neural_seeds = 0;
+        opts.enable_analytical_seeds = 0;
+        opts.wildcard_pct = 0;
+        opts.enable_coord_polish = 1;
+        opts.enable_aa_decimation = 1;
+        opts.enable_onset_align = 1;
+        opts.enable_48k_polish = 1;
+        opts.max_inner_threads = 1;
+
+        let mut init_losses = vec![f32::INFINITY; seed_genomes.len()];
+        let init_rc = unsafe {
+            chipforge_eval_genome_loss_batch_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                seed_genomes.as_ptr(),
+                seed_filters.as_ptr(),
+                seed_genomes.len(),
+                sr,
+                0,
+                1,
+                1,
+                0.0,
+                opts.enable_aa_decimation,
+                opts.enable_onset_align,
+                init_losses.as_mut_ptr(),
+            )
+        };
+        assert_eq!(init_rc, 0);
+        let min_init_loss = init_losses
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f32::INFINITY, f32::min);
+        assert!(min_init_loss.is_finite());
+
+        let task_seed = 0x5041_4952_5345_4544u64;
+        let mut best_g1 = SidGenome::default();
+        let mut best_f1 = FilterSpec::default();
+        let mut best_l1 = f32::INFINITY;
+        let rc1 = unsafe {
+            chipforge_optimize_instrument_multi_seed_pairs_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                seed_genomes.as_ptr(),
+                seed_filters.as_ptr(),
+                seed_genomes.len(),
+                48,
+                task_seed,
+                1,
+                sr,
+                0,
+                1,
+                0.0,
+                &opts,
+                &mut best_g1,
+                &mut best_f1,
+                &mut best_l1,
+            )
+        };
+        assert_eq!(rc1, 0);
+        assert!(best_l1.is_finite() && best_l1 >= 0.0);
+        assert!(
+            best_l1 <= min_init_loss + 1e-6,
+            "optimized pair loss ({best_l1}) must not exceed min_init_loss ({min_init_loss})"
+        );
+
+        // Determinism check with identical task_seed
+        let mut best_g2 = SidGenome::default();
+        let mut best_f2 = FilterSpec::default();
+        let mut best_l2 = f32::INFINITY;
+        let rc2 = unsafe {
+            chipforge_optimize_instrument_multi_seed_pairs_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                seed_genomes.as_ptr(),
+                seed_filters.as_ptr(),
+                seed_genomes.len(),
+                48,
+                task_seed,
+                1,
+                sr,
+                0,
+                1,
+                0.0,
+                &opts,
+                &mut best_g2,
+                &mut best_f2,
+                &mut best_l2,
+            )
+        };
+        assert_eq!(rc2, 0);
+        assert_eq!(best_g1, best_g2, "best genome must be deterministic for identical task_seed");
+        assert_eq!(best_f1, best_f2, "best filter must be deterministic for identical task_seed");
+        assert_eq!(best_l1, best_l2, "best loss must be deterministic for identical task_seed");
+
+        // Invalid-arg guards must return -1 without panicking
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    std::ptr::null(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    0,
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    65,
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    0,
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    65,
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    std::ptr::null(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    std::ptr::null(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    0,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    f32::NAN,
+                    &opts,
+                    &mut best_g1,
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    std::ptr::null_mut(),
+                    &mut best_f1,
+                    &mut best_l1,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_pairs_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    seed_genomes.as_ptr(),
+                    seed_filters.as_ptr(),
+                    seed_genomes.len(),
+                    48,
+                    task_seed,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.0,
+                    &opts,
+                    &mut best_g1,
+                    std::ptr::null_mut(),
+                    &mut best_l1,
+                ),
+                -1
+            );
+        }
+    }
 }

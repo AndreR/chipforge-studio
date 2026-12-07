@@ -17,14 +17,15 @@ use audio_player::{
 };
 
 use autotune::{
-    eval_cross_matrix_buckets_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel,
-    eval_genome_filter_pairs_ms_ex, eval_single_genome_ex, eval_single_genome_ms_ex,
-    focused_48k_coord_polish,
-    optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_multi_seed_ex,
-    optimize_instrument_sa_top_k, optimize_melodic_same_chip_ex,
-    refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex, refine_instrument_variants_ex, refine_legato_retrigger,
-    render_cross_sid_mix, render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence,
-    CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
+    coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
+    eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel, eval_genome_filter_pairs_ms_ex,
+    eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
+    optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
+    optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_top_k,
+    optimize_melodic_same_chip_ex, refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
+    refine_instrument_variants_ex, refine_legato_retrigger, render_cross_sid_mix,
+    render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence, CrossSidVariantsResult,
+    InstrumentVariantsResult, NoteSample, SearchOptions,
 };
 use drums::{
     eval_drum_cross_sid_loss, optimize_drum_all_tiers_ex, optimize_drum_cross_sid_2v,
@@ -2351,6 +2352,203 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
             }
             if !out_compact4_loss.is_null() {
                 *out_compact4_loss = c4_l;
+            }
+            0
+        }),
+    )
+}
+
+/// Heterogeneous `(SidGenome, FilterSpec)` multi-seed SA funnel optimization entry point.
+/// Evaluates `seed_genomes[0..num_seeds]` paired with `seed_filters[0..num_seeds]` in a single
+/// lockstep SA funnel and polishes the winning pair against its winning `FilterSpec`.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_pairs_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    seed_genomes: *const SidGenome,
+    seed_filters: *const FilterSpec,
+    num_seeds: usize,
+    iterations: u32,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_best_genome: *mut SidGenome,
+    out_best_filter: *mut FilterSpec,
+    out_best_loss: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if num_seeds == 0
+                || num_seeds > 64
+                || num_samples == 0
+                || num_samples > 64
+                || sample_rate == 0
+                || !brightness.is_finite()
+                || out_best_genome.is_null()
+                || out_best_filter.is_null()
+                || (out_best_genome as usize) % std::mem::align_of::<SidGenome>() != 0
+                || (out_best_filter as usize) % std::mem::align_of::<FilterSpec>() != 0
+            {
+                return -1;
+            }
+            if !out_best_loss.is_null()
+                && (out_best_loss as usize) % std::mem::align_of::<f32>() != 0
+            {
+                return -1;
+            }
+            let Some(gen_slice) = slice_from_raw_checked(seed_genomes, num_seeds) else {
+                return -1;
+            };
+            let Some(filt_slice) = slice_from_raw_checked(seed_filters, num_seeds) else {
+                return -1;
+            };
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wavs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+
+            let search_opts = decode_search_options(opts);
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+
+            let mut pairs: Vec<(SidGenome, FilterSpec)> = Vec::with_capacity(num_seeds);
+            for i in 0..num_seeds {
+                let f = if filt_slice[i].filt_enabled != 0 {
+                    filt_slice[i]
+                } else {
+                    FilterSpec::default()
+                };
+                pairs.push((gen_slice[i], f));
+            }
+
+            let (best_g, best_f, best_l) =
+                if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+                    let (half_sr, ref_feats_half) =
+                        prepare_half_rate_refs(&trimmed_refs, samp_slice, sample_rate);
+                    let aa_decim = search_opts.enable_aa_decimation != 0;
+                    let use_par = should_use_rayon(search_opts.max_inner_threads);
+
+                    let renderer_half =
+                        FastGt2SidRenderer::new(half_sr, is_6581 != 0, multispeed);
+                    let renderer_full =
+                        FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+
+                    let init_scores = eval_genome_filter_pairs_ms_ex(
+                        &pairs,
+                        samp_slice,
+                        &ref_feats_full,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        aa_decim,
+                        use_par,
+                        false,
+                    );
+                    let mut best_full_g = pairs[0].0;
+                    let mut best_full_f = pairs[0].1;
+                    let mut best_full_l = f32::INFINITY;
+                    for (&(sg, sf), &sl) in pairs.iter().zip(init_scores.iter()) {
+                        if sl.is_finite() && sl < best_full_l {
+                            best_full_l = sl;
+                            best_full_g = sg;
+                            best_full_f = sf;
+                        }
+                    }
+
+                    let (half_g, half_f, _half_l) = optimize_instrument_multi_seed_pairs_ex(
+                        &pairs,
+                        samp_slice,
+                        &ref_feats_half,
+                        iterations as usize,
+                        task_seed,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_half,
+                        &search_opts,
+                    );
+                    let half_full_l = eval_single_genome_ms_ex(
+                        &half_g,
+                        samp_slice,
+                        &ref_feats_full,
+                        active_filter_opt(&half_f),
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        aa_decim,
+                        false,
+                    );
+                    if half_full_l.is_finite() && half_full_l < best_full_l {
+                        best_full_l = half_full_l;
+                        best_full_g = half_g;
+                        best_full_f = half_f;
+                    }
+
+                    if search_opts.enable_coord_polish != 0 {
+                        let (polished_l, polished_g) = coordinate_descent_polish_ex(
+                            best_full_g,
+                            best_full_l,
+                            samp_slice,
+                            &ref_feats_full,
+                            active_filter_opt(&best_full_f),
+                            voices_mode,
+                            multispeed,
+                            brightness,
+                            &renderer_full,
+                            &search_opts,
+                            aa_decim,
+                        );
+                        (polished_g, best_full_f, polished_l)
+                    } else {
+                        (best_full_g, best_full_f, best_full_l)
+                    }
+                } else {
+                    let renderer =
+                        FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+                    optimize_instrument_multi_seed_pairs_ex(
+                        &pairs,
+                        samp_slice,
+                        &ref_feats_full,
+                        iterations as usize,
+                        task_seed,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer,
+                        &search_opts,
+                    )
+                };
+
+            *out_best_genome = best_g;
+            *out_best_filter = if best_f.filt_enabled != 0 {
+                best_f
+            } else {
+                FilterSpec::default()
+            };
+            if !out_best_loss.is_null() {
+                *out_best_loss = best_l;
             }
             0
         }),
