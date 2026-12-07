@@ -18,7 +18,8 @@ use audio_player::{
 
 use autotune::{
     eval_cross_matrix_buckets_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel,
-    eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
+    eval_genome_filter_pairs_ms_ex, eval_single_genome_ex, eval_single_genome_ms_ex,
+    focused_48k_coord_polish,
     optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_multi_seed_ex,
     optimize_instrument_sa_top_k, optimize_melodic_same_chip_ex,
     refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex, refine_instrument_variants_ex, refine_legato_retrigger,
@@ -736,6 +737,89 @@ pub unsafe extern "C" fn chipforge_eval_loss_ex(
                 &renderer,
                 enable_aa_decimation != 0,
             )
+        }),
+    )
+}
+
+/// Batch-evaluates `pair_count` `(SidGenome, FilterSpec)` pairs against a shared set of
+/// `sample_count` reference audio buffers, computing `ref_feats` once.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_eval_genome_loss_batch_ex(
+    refs_ptrs: *const *const f32,
+    refs_lens: *const usize,
+    samples: *const NoteSample,
+    sample_count: usize,
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    pair_count: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    voices_mode: i32,
+    brightness: f32,
+    enable_aa_decimation: u8,
+    enable_onset_align: u8,
+    out_losses: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if sample_count == 0
+                || sample_count > 64
+                || pair_count == 0
+                || pair_count > 65536
+                || sample_rate == 0
+                || !brightness.is_finite()
+            {
+                return -1;
+            }
+            let Some(samp_slice) = slice_from_raw_checked(samples, sample_count) else {
+                return -1;
+            };
+            let Some(gen_slice) = slice_from_raw_checked(genomes, pair_count) else {
+                return -1;
+            };
+            let Some(filt_slice) = slice_from_raw_checked(filters, pair_count) else {
+                return -1;
+            };
+            let Some(out_slice) = slice_from_raw_mut_checked(out_losses, pair_count) else {
+                return -1;
+            };
+            let Some(ref_feats) = build_ref_feats_from_ptrs(
+                refs_ptrs,
+                refs_lens,
+                samp_slice,
+                sample_rate,
+                enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+
+            let mut pairs = Vec::with_capacity(pair_count);
+            for i in 0..pair_count {
+                pairs.push((gen_slice[i], filt_slice[i]));
+            }
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let aa_decim = enable_aa_decimation != 0;
+            let use_par = autotune::use_rayon_parallel();
+            let losses = eval_genome_filter_pairs_ms_ex(
+                &pairs,
+                samp_slice,
+                &ref_feats,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer,
+                aa_decim,
+                use_par,
+                false,
+            );
+            if losses.len() != out_slice.len() {
+                return -1;
+            }
+            out_slice.copy_from_slice(&losses);
+            0
         }),
     )
 }
