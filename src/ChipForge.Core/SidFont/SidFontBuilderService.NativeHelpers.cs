@@ -497,7 +497,9 @@ public sealed partial class SidFontBuilderService
         bool is6581,
         in NativeSearchOptions searchOptions,
         int multispeed = 1,
-        float brightness = 0f)
+        float brightness = 0f,
+        IReadOnlyList<(NativeSidGenome Genome, NativeFilterSpec Filter)>? extra1vSeeds = null,
+        IReadOnlyList<NativeDsp.NativeDiscoverMultiHit>? extraMultiHits = null)
     {
         int n = refs.Count;
         var handles = new GCHandle[n];
@@ -512,16 +514,35 @@ public sealed partial class SidFontBuilderService
                 lens[i] = (nuint)refs[i].Length;
             }
 
+            int e1c = extra1vSeeds?.Count ?? 0;
+            var e1g = e1c > 0 ? new NativeSidGenome[e1c] : [];
+            var e1f = e1c > 0 ? new NativeFilterSpec[e1c] : [];
+            for (int i = 0; i < e1c; i++)
+            {
+                e1g[i] = extra1vSeeds![i].Genome;
+                e1f[i] = extra1vSeeds[i].Filter;
+            }
+            int emc = extraMultiHits?.Count ?? 0;
+            var em = emc > 0 ? new NativeDsp.NativeDiscoverMultiHit[emc] : [];
+            for (int i = 0; i < emc; i++)
+                em[i] = extraMultiHits![i];
+
             fixed (float** ppWavs = ptrs)
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
+            fixed (NativeSidGenome* pE1g = e1g)
+            fixed (NativeFilterSpec* pE1f = e1f)
+            fixed (NativeDsp.NativeDiscoverMultiHit* pEm = em)
             {
-                int rc = NativeDsp.chipforge_refine_cross_sid_variants_ex(
+                int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
                     in baseG1, in baseF1, ppWavs, pLens, pSamples, (nuint)n,
                     sampleRate, is6581 ? (byte)1 : (byte)0, multispeed, brightness,
-                    in searchOptions, out NativeCrossSidVariantsResult res);
+                    in searchOptions,
+                    e1c > 0 ? pE1g : null, e1c > 0 ? pE1f : null, (nuint)e1c,
+                    emc > 0 ? pEm : null, (nuint)emc,
+                    out NativeCrossSidVariantsResult res);
                 if (rc != 0)
-                    throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_ex returned error code {rc}.");
+                    throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_with_buckets_ex returned error code {rc}.");
                 return res;
             }
         }

@@ -128,14 +128,27 @@ public sealed partial class SidFontBuilderService
                         }
 
                         AutoTrainerJob? chosen = null;
+                        AutoTrainerJob? chosenIdle = null;
                         float chosenScore = float.NegativeInfinity;
+                        float chosenIdleScore = float.NegativeInfinity;
                         long seqSnap;
+                        bool drainExhausted = false;
                         lock (schedLock)
                         {
                             seqSnap = ++trainerSeq;
+                            HashSet<string>? inFlightEntries = null;
+                            foreach (var j in jobs)
+                            {
+                                if (j.InFlight)
+                                    (inFlightEntries ??= new HashSet<string>(StringComparer.Ordinal)).Add(j.EntryId);
+                            }
+
                             foreach (var job in jobs)
                             {
                                 if (job.InFlight) continue;
+                                if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } bs &&
+                                    bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null)
+                                    continue;
                                 bool isDrum = job.Drum is not null;
                                 float veryCloseMax = isDrum ? 1.00f : 0.15f;
                                 float goodMax = isDrum ? 1.50f : 0.28f;
@@ -158,18 +171,46 @@ public sealed partial class SidFontBuilderService
                                     + (job.ConsecutiveNoGain >= 2 ? 1.5f * (job.ConsecutiveNoGain - 1) : 0f);
                                 float cooldownPenalty = job.CooldownUntilSeq > seqSnap ? 0.50f : 1f;
                                 float score = ((baseScore + mvBonus + aliasBonus) * greenSuppression * redPriority + job.RippleBoost) * cooldownPenalty / damping;
+                                bool entryBusy = inFlightEntries is not null && inFlightEntries.Contains(job.EntryId);
+                                if (!entryBusy && score > chosenIdleScore)
+                                {
+                                    chosenIdleScore = score;
+                                    chosenIdle = job;
+                                }
                                 if (score > chosenScore)
                                 {
                                     chosenScore = score;
                                     chosen = job;
                                 }
                             }
+                            if (chosenIdle is not null)
+                            {
+                                chosen = chosenIdle;
+                                chosenScore = chosenIdleScore;
+                            }
                             if (chosen is not null)
+                            {
                                 chosen.InFlight = true;
+                            }
+                            else if (ctx.Options.BucketDrainOnly && inFlightEntries is null && ctx.BucketStore is { } drainBs)
+                            {
+                                bool allNull = true;
+                                foreach (var j in jobs)
+                                {
+                                    if (drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is not null)
+                                    {
+                                        allNull = false;
+                                        break;
+                                    }
+                                }
+                                drainExhausted = allNull;
+                            }
                         }
 
                         if (chosen is null)
                         {
+                            if (drainExhausted)
+                                break;
                             Thread.Sleep(100);
                             continue;
                         }
@@ -211,6 +252,7 @@ public sealed partial class SidFontBuilderService
                                     forceNativeOverride: chosen.IsAlias || coldStart,
                                     mvOnlyOverride: mvOnly,
                                     ignoreWarmSeedOverride: coldStart);
+                                FinalizeEntryAliases(ctx, chosen.EntryId);
                             }
                             else if (chosen.Drum is { } d)
                             {
@@ -258,8 +300,41 @@ public sealed partial class SidFontBuilderService
                                         {
                                             newLoss = curA.EvalLoss ?? oldLoss;
                                             chosen.BestLoss = newLoss;
+                                            chosen.IsAlias = true;
                                             if (chosen.Melodic is not null)
-                                                chosen.Melodic = chosen.Melodic with { ExistingAlias = curA };
+                                                chosen.Melodic = chosen.Melodic with { ExistingCell = null, ExistingAlias = curA };
+                                        }
+
+                                        // Sync sibling jobs of the same EntryId after FinalizeEntryAliases
+                                        foreach (var sib in jobs)
+                                        {
+                                            if (!string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal) || ReferenceEquals(sib, chosen))
+                                                continue;
+                                            SidFontCell? sibC = curE.Cells.FirstOrDefault(c =>
+                                                string.Equals(
+                                                    SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                                                    sib.CellKey,
+                                                    StringComparison.OrdinalIgnoreCase)
+                                                && c.Tiers.Count > 0);
+                                            SidFontCellAlias? sibA = null;
+                                            curE.Aliases?.TryGetValue(sib.CellKey, out sibA);
+                                            if (sibC is not null)
+                                            {
+                                                SidFontTier? sibBt = sibC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                                                sib.IsAlias = false;
+                                                sib.BestLoss = sibBt?.Loss ?? sib.BestLoss;
+                                                sib.HasMultiVoice = sibC.Tiers.Any(t => t.Voices >= 2);
+                                                sib.HistoricalRestarts = sibC.TotalRestarts;
+                                                if (sib.Melodic is not null)
+                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibC, ExistingAlias = null };
+                                            }
+                                            else if (sibA is not null)
+                                            {
+                                                sib.IsAlias = true;
+                                                sib.BestLoss = sibA.EvalLoss ?? sib.BestLoss;
+                                                if (sib.Melodic is not null)
+                                                    sib.Melodic = sib.Melodic with { ExistingCell = null, ExistingAlias = sibA };
+                                            }
                                         }
                                         float? med = SidFontDeviationHelper.ComputeEntryMedianLoss(curE);
                                         chosen.DeviationDelta = SidFontDeviationHelper.ComputeCellDeviation(
@@ -824,6 +899,8 @@ public sealed partial class SidFontBuilderService
                         float entryBestLossSnap = newBestLoss;
                         int entryCellsCountSnap;
                         bool entryDone;
+                        SidFontEntry entrySnap;
+                        IReadOnlyList<SidFontVisualRecord>? visualsSnap;
 
                         lock (sync)
                         {
@@ -858,6 +935,8 @@ public sealed partial class SidFontBuilderService
                                 UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                             };
                             entryMap[item.EntryId] = entry;
+                            entrySnap = entry;
+                            visualsSnap = visuals.Count > 0 ? visuals.ToArray() : null;
                             evaluatedCount++;
                             entryNameSnap = entry.Name;
                             entryCellsCountSnap = entry.Cells.Count;
@@ -868,6 +947,7 @@ public sealed partial class SidFontBuilderService
                                 .Min();
                             entryDone = pendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
                         }
+                        OnEntryUpdated?.Invoke(outPath, entrySnap, visualsSnap);
 
                         if (entryDone)
                         {
@@ -887,10 +967,13 @@ public sealed partial class SidFontBuilderService
                                         useExtendedEval: true);
                                     if (aliasUpdated is not null)
                                     {
+                                        IReadOnlyList<SidFontVisualRecord>? aliasVisualsSnap;
                                         lock (sync)
                                         {
                                             entryMap[item.EntryId] = aliasUpdated;
+                                            aliasVisualsSnap = visuals.Count > 0 ? visuals.ToArray() : null;
                                         }
+                                        OnEntryUpdated?.Invoke(outPath, aliasUpdated, aliasVisualsSnap);
                                     }
                                 }
                             }
@@ -966,9 +1049,8 @@ public sealed partial class SidFontBuilderService
             catch (OperationCanceledException)
             {
             }
+            reevalCheckpointWriter.FlushAndStop();
         }
-
-        reevalCheckpointWriter.FlushAndStop();
         EmitProgress(tracker.GetSnapshot());
 
         SidFontFile finalFile = BuildReevalSnapshot();

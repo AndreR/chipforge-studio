@@ -436,6 +436,7 @@ public sealed partial class SidFontBuilderService
                         existingEntry = EnsureCompanionPercussiveLegatoAliases(existingEntry);
 
                     ctx.EntryMap[item.EntryId] = existingEntry;
+                    ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
                     sustEntryNameSnap = existingEntry.Name;
                     sustEntryCellsCountSnap = existingEntry.Cells.Count;
                     if (existingEntry.Cells.Count > 0)
@@ -592,6 +593,7 @@ public sealed partial class SidFontBuilderService
                     }
 
                     ctx.EntryMap[item.EntryId] = existingEntry;
+                    ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
                     velEntryNameSnap = existingEntry.Name;
                     velEntryCellsCountSnap = existingEntry.Cells.Count;
                     if (existingEntry.Cells.Count > 0)
@@ -698,6 +700,7 @@ public sealed partial class SidFontBuilderService
                             UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                         };
                         ctx.EntryMap[item.EntryId] = exEntry;
+                        ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
                         ccNameSnap = exEntry.Name;
                         ccCountSnap = exEntry.Cells.Count;
                         ccBestSnap = exEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(anchorTier.Loss).Min();
@@ -846,6 +849,16 @@ public sealed partial class SidFontBuilderService
             if (matrixUpdated is not null)
             {
                 working = matrixUpdated;
+                changed = true;
+            }
+        }
+
+        if (working.Cells.Count >= 1)
+        {
+            var upgraded = ConsolidateCrossCellUpgradesCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache);
+            if (upgraded is not null)
+            {
+                working = upgraded;
                 changed = true;
             }
         }
@@ -1224,6 +1237,334 @@ public sealed partial class SidFontBuilderService
         {
             Cells = updatedCells,
             CrossEvalMatrix = null,
+        };
+    }
+
+    private static SidFontEntry? ConsolidateCrossCellUpgradesCore(
+        SidFontEntry entry,
+        int prog,
+        string sf2Path,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache)
+    {
+        if (entry.Cells.Count == 0)
+            return null;
+
+        var realCells = new Dictionary<string, SidFontCell>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in entry.Cells)
+        {
+            if (c.Tiers.Count == 0)
+                continue;
+            string ck = SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation);
+            realCells[ck] = c;
+        }
+        if (realCells.Count == 0)
+            return null;
+
+        var aliasMap = entry.Aliases is not null
+            ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+
+        bool anyChange = false;
+        // Invariant: a key in realCells must never also have an alias entry
+        foreach (var rk in realCells.Keys)
+        {
+            if (aliasMap.Remove(rk))
+                anyChange = true;
+        }
+
+        var orderedSources = realCells
+            .Select(kv => (
+                Key: kv.Key,
+                Cell: kv.Value,
+                BestTier: kv.Value.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault()))
+            .Where(x => x.BestTier is { CrossEvalMatrix.Count: > 0 })
+            .OrderBy(x => x.BestTier!.Loss)
+            .ToList();
+
+        if (orderedSources.Count == 0)
+            return null;
+
+        List<CrossEvalTarget>? baseTargets = null;
+        Dictionary<string, CrossEvalTarget>? targetByKey = null;
+
+        // Phase 1: For every target cell/alias, find the globally best candidate source across ALL cells
+        // (independent of iteration order), verified with exact multi-pitch EvalMelodicTierLossEx.
+        var candidateTargets = new Dictionary<string, (float CurrentLoss, bool IsReal, SidFontCell? RealCell, SidFontCellAlias? Alias)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (ck, cell) in realCells)
+            candidateTargets[ck] = (cell.Tiers.Min(t => t.Loss), true, cell, null);
+        foreach (var (ak, al) in aliasMap)
+        {
+            if (!candidateTargets.ContainsKey(ak))
+                candidateTargets[ak] = (al.EvalLoss ?? float.PositiveInfinity, false, null, al);
+        }
+        foreach (var src in orderedSources)
+        {
+            foreach (var rawKey in src.BestTier!.CrossEvalMatrix!.Keys)
+            {
+                if (!SidFontCellKey.TryParse(rawKey, out string mReg, out string mDur, out string mVel, out string mArt))
+                    continue;
+                string mk = SidFontCellKey.Format(mReg, mDur, mVel, mArt);
+                if (!candidateTargets.ContainsKey(mk))
+                    candidateTargets[mk] = (float.PositiveInfinity, false, null, null);
+            }
+        }
+
+        var bestUpgradeForTarget = new Dictionary<string, (string SrcKey, SidFontTier SrcTier, float ExactLoss)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (targetKey, info) in candidateTargets)
+        {
+            if (!SidFontCellKey.TryParse(targetKey, out _, out _, out _, out string tArt))
+                continue;
+
+            bool isMissingTarget = !info.IsReal && info.Alias is null;
+            float minMargin = info.IsReal ? 0.05f : (isMissingTarget ? 0f : 0.03f);
+            float bestMatrixLoss = float.IsInfinity(info.CurrentLoss) ? float.PositiveInfinity : info.CurrentLoss - minMargin;
+            var shortlist = new List<(string SrcKey, SidFontTier SrcTier, float MatrixLoss)>(4);
+
+            foreach (var src in orderedSources)
+            {
+                if (string.Equals(targetKey, src.Key, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!SidFontCellKey.TryParse(src.Key, out _, out _, out _, out string srcArt))
+                    continue;
+                if (!isMissingTarget && !string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                SidFontTier srcTier = src.BestTier!;
+                if (!srcTier.CrossEvalMatrix!.TryGetValue(targetKey, out float matrixLoss))
+                    continue;
+                if (!float.IsFinite(matrixLoss) || matrixLoss < 0f || matrixLoss > bestMatrixLoss)
+                    continue;
+
+                shortlist.Add((src.Key, srcTier, matrixLoss));
+            }
+
+            if (shortlist.Count == 0)
+                continue;
+
+            shortlist.Sort((a, b) => a.MatrixLoss.CompareTo(b.MatrixLoss));
+            if (baseTargets is null)
+            {
+                baseTargets = BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache);
+                targetByKey = new Dictionary<string, CrossEvalTarget>(StringComparer.OrdinalIgnoreCase);
+                foreach (var bt in baseTargets)
+                {
+                    targetByKey[bt.RetrigKey] = bt;
+                    targetByKey[bt.LegatoKey] = bt;
+                }
+            }
+            if (targetByKey is null || !targetByKey.TryGetValue(targetKey, out var ceTarget))
+                continue;
+
+            float bestExact = float.IsInfinity(info.CurrentLoss) ? float.PositiveInfinity : info.CurrentLoss - 0.02f;
+            (string SrcKey, SidFontTier SrcTier, float ExactLoss)? winner = null;
+            for (int si = 0; si < shortlist.Count && si < 3; si++)
+            {
+                var cand = shortlist[si];
+                float exactLoss = EvalMelodicTierLossEx(
+                    ceTarget.Refs, ceTarget.Samples, cand.SrcTier,
+                    sampleRate, is6581, multispeed, ResolveTierVoicesMode(cand.SrcTier.Kind),
+                    enableAaDecimation: 1, enableOnsetAlign: 1);
+                if (float.IsFinite(exactLoss) && exactLoss >= 0f && exactLoss < bestExact)
+                {
+                    bestExact = exactLoss;
+                    winner = (cand.SrcKey, cand.SrcTier, exactLoss);
+                }
+            }
+            if (winner is { } w)
+                bestUpgradeForTarget[targetKey] = w;
+        }
+
+        if (bestUpgradeForTarget.Count == 0 && !anyChange)
+            return null;
+
+        static string ResolveRelocatedKey(Dictionary<string, string> map, string key)
+        {
+            string cur = key;
+            for (int hop = 0; hop < 8 && map.TryGetValue(cur, out var next); hop++)
+                cur = next;
+            return cur;
+        }
+
+        // Phase 2: If a cell B is needed as the best source for C1 (and optionally C2...),
+        // AND B itself has a better upgrade A -> B, relocate B's original cell to C1 (and point C2... to C1)
+        // so BOTH B gets A AND C1..Cn get B's original sound without cycles!
+        var relocatedOriginalTo = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (bKey, wB) in bestUpgradeForTarget.ToList())
+        {
+            if (!candidateTargets.TryGetValue(bKey, out var bInfo) || !bInfo.IsReal || bInfo.RealCell is null)
+                continue;
+            if (!realCells.ContainsKey(bKey))
+                continue;
+
+            // Guard against 1-SID / Dry1v regression: do not replace a 1-SID cell with a pure multi-SID source
+            bool bHas1Sid = bInfo.RealCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0);
+            bool srcIs1Sid = wB.SrcTier.Chips.Count <= 1;
+            if (bHas1Sid && !srcIs1Sid)
+                continue;
+
+            // Find all dependents whose winner/existing-alias points to bKey
+            var deps = new List<string>();
+            foreach (var (dk, dw) in bestUpgradeForTarget)
+            {
+                if (!string.Equals(dk, bKey, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(dw.SrcKey, bKey, StringComparison.OrdinalIgnoreCase))
+                    deps.Add(dk);
+            }
+            foreach (var (ak, al) in aliasMap)
+            {
+                if (!bestUpgradeForTarget.ContainsKey(ak) &&
+                    string.Equals(al.Target, bKey, StringComparison.OrdinalIgnoreCase))
+                    deps.Add(ak);
+            }
+            if (deps.Count == 0)
+                continue;
+
+            string finalSrcForB = ResolveRelocatedKey(relocatedOriginalTo, wB.SrcKey);
+            if (string.Equals(finalSrcForB, bKey, StringComparison.OrdinalIgnoreCase) || !realCells.ContainsKey(finalSrcForB))
+                continue;
+
+            // Pick a dependent (that isn't wB.SrcKey, isn't a real cell protected as a source, and hasn't already been relocated)
+            string? c1Key = deps.FirstOrDefault(d =>
+                !string.Equals(d, wB.SrcKey, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(d, finalSrcForB, StringComparison.OrdinalIgnoreCase) &&
+                !relocatedOriginalTo.ContainsKey(d) &&
+                !relocatedOriginalTo.ContainsValue(d) &&
+                !aliasMap.Values.Any(a => string.Equals(a.Target, d, StringComparison.OrdinalIgnoreCase)) &&
+                !bestUpgradeForTarget.Values.Any(u => string.Equals(u.SrcKey, d, StringComparison.OrdinalIgnoreCase)) &&
+                (bHas1Sid || !realCells.TryGetValue(d, out var dCell) || !dCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0)));
+            if (c1Key is null || !SidFontCellKey.TryParse(c1Key, out string cReg, out string cDur, out string cVel, out string cArt))
+                continue;
+
+            var bCell = bInfo.RealCell;
+            var bBestTier = bCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+            float c1Loss = bestUpgradeForTarget.TryGetValue(c1Key, out var c1W)
+                ? c1W.ExactLoss
+                : (aliasMap.TryGetValue(c1Key, out var c1Al) && c1Al.EvalLoss is { } alLoss ? alLoss : bCell.Tiers.Min(t => t.Loss));
+
+            CrossEvalTarget? c1Target = null;
+            targetByKey?.TryGetValue(c1Key, out c1Target);
+            var relocatedTiers = SidFontArchive.ParetoPruneTiers(bCell.Tiers
+                .Select(t =>
+                {
+                    if (ReferenceEquals(t, bBestTier))
+                        return t with { Loss = c1Loss, LoudnessDb = null, SpecDeltaDb = null, SpecCorr2D = null, CrossEvalMatrix = null };
+                    if (c1Target is not null && t.Layers.Count > 0)
+                    {
+                        float tierLoss = EvalMelodicTierLossEx(
+                            c1Target.Refs, c1Target.Samples, t,
+                            sampleRate, is6581, multispeed, ResolveTierVoicesMode(t.Kind),
+                            enableAaDecimation: 1, enableOnsetAlign: 1);
+                        return t with
+                        {
+                            Loss = float.IsFinite(tierLoss) && tierLoss >= 0f ? tierLoss : t.Loss,
+                            LoudnessDb = null,
+                            SpecDeltaDb = null,
+                            SpecCorr2D = null,
+                            CrossEvalMatrix = null,
+                        };
+                    }
+                    return t with { LoudnessDb = null, SpecDeltaDb = null, SpecCorr2D = null, CrossEvalMatrix = null };
+                })
+                .ToList());
+            if (relocatedTiers.Count == 0)
+                continue;
+
+            var relocatedCell = bCell with
+            {
+                Register = cReg,
+                Duration = cDur,
+                VelocityBand = cVel,
+                Articulation = cArt,
+                VisualId = null,
+                LoudnessDb = 0f,
+                Tiers = relocatedTiers,
+            };
+
+            realCells.Remove(bKey);
+            realCells[c1Key] = relocatedCell;
+            aliasMap.Remove(c1Key);
+            relocatedOriginalTo[bKey] = c1Key;
+
+            // Redirect other dependents of bKey to c1Key
+            foreach (var dk in deps)
+            {
+                if (string.Equals(dk, c1Key, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (bestUpgradeForTarget.TryGetValue(dk, out var dw))
+                    bestUpgradeForTarget[dk] = dw with { SrcKey = c1Key };
+                if (aliasMap.TryGetValue(dk, out var dAl))
+                    aliasMap[dk] = dAl with { Target = c1Key };
+            }
+
+            aliasMap[bKey] = new SidFontCellAlias
+            {
+                Target = finalSrcForB,
+                Reason = "cross_eval_upgrade",
+                EvalLoss = wB.ExactLoss,
+                DeltaLoss = wB.ExactLoss - wB.SrcTier.Loss,
+                TotalRestarts = bCell.TotalRestarts,
+            };
+            anyChange = true;
+        }
+
+        var protectedAsSource = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in aliasMap)
+            protectedAsSource.Add(ResolveRelocatedKey(relocatedOriginalTo, kv.Value.Target));
+        foreach (var (_, w) in bestUpgradeForTarget)
+            protectedAsSource.Add(ResolveRelocatedKey(relocatedOriginalTo, w.SrcKey));
+
+        foreach (var (targetKey, w) in bestUpgradeForTarget)
+        {
+            if (relocatedOriginalTo.ContainsKey(targetKey) || relocatedOriginalTo.ContainsValue(targetKey))
+                continue;
+            if (!candidateTargets.TryGetValue(targetKey, out var info))
+                continue;
+            if (info.IsReal && protectedAsSource.Contains(targetKey))
+                continue;
+            if (info.IsReal && info.RealCell is { } rc)
+            {
+                bool rcHas1Sid = rc.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0);
+                if (rcHas1Sid && w.SrcTier.Chips.Count > 1)
+                    continue;
+            }
+            string srcKey = ResolveRelocatedKey(relocatedOriginalTo, w.SrcKey);
+            if (!realCells.ContainsKey(srcKey) || string.Equals(srcKey, targetKey, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool isMissing = !info.IsReal && info.Alias is null;
+            string reason = isMissing ? "cross_eval_fill" : "cross_eval_upgrade";
+            aliasMap[targetKey] = !info.IsReal && info.Alias is not null
+                ? info.Alias with
+                {
+                    Target = srcKey,
+                    Reason = reason,
+                    EvalLoss = w.ExactLoss,
+                    DeltaLoss = w.ExactLoss - w.SrcTier.Loss,
+                }
+                : new SidFontCellAlias
+                {
+                    Target = srcKey,
+                    Reason = reason,
+                    EvalLoss = w.ExactLoss,
+                    DeltaLoss = w.ExactLoss - w.SrcTier.Loss,
+                    TotalRestarts = info.RealCell?.TotalRestarts ?? 0,
+                };
+            if (info.IsReal)
+                realCells.Remove(targetKey);
+            anyChange = true;
+        }
+
+        if (!anyChange)
+            return null;
+
+        return entry with
+        {
+            Cells = realCells.Values.ToList(),
+            Aliases = aliasMap.Count > 0 ? aliasMap : null,
         };
     }
 }

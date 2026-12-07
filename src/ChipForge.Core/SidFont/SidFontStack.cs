@@ -20,14 +20,24 @@ public sealed record SidFontTierSelection(
 /// </summary>
 public sealed class SidFontStack
 {
+    private sealed record IndexSnapshot(
+        SidFontFile[] Packs,
+        Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)> ById,
+        Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> ByGmProgram,
+        Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> ByGmPercNote,
+        Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>> ByComboKey);
+
+    private readonly Lock _writeLock = new();
     private readonly List<SidFontFile> _packs = [];
     private readonly bool _respectUserLock;
-    private readonly Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)> _byId = new(StringComparer.Ordinal);
-    private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmProgram = [];
-    private readonly Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> _byGmPercNote = [];
-    private readonly Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>> _byComboKey = new(StringComparer.Ordinal);
+    private volatile IndexSnapshot _snapshot = new(
+        [],
+        new Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)>(StringComparer.Ordinal),
+        new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>(),
+        new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>(),
+        new Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>>(StringComparer.Ordinal));
 
-    public IReadOnlyList<SidFontFile> Packs => _packs;
+    public IReadOnlyList<SidFontFile> Packs => _snapshot.Packs;
 
     public SidFontStack(IEnumerable<SidFontFile>? packs = null, bool respectUserLock = true)
     {
@@ -98,35 +108,84 @@ public sealed class SidFontStack
     public void AddPack(SidFontFile pack)
     {
         ArgumentNullException.ThrowIfNull(pack);
-        _packs.Add(pack);
-        RebuildIndexes();
+        lock (_writeLock)
+        {
+            _packs.Add(pack);
+            RebuildIndexesLocked();
+        }
+    }
+
+    public bool ReplacePackEntry(int packIndex, SidFontEntry updatedEntry, IReadOnlyList<SidFontVisualRecord>? updatedVisuals = null)
+    {
+        ArgumentNullException.ThrowIfNull(updatedEntry);
+        lock (_writeLock)
+        {
+            if ((uint)packIndex >= (uint)_packs.Count)
+                return false;
+
+            var pack = _packs[packIndex];
+            var entries = new List<SidFontEntry>(pack.Bank.Entries.Count + 1);
+            bool replaced = false;
+            foreach (var e in pack.Bank.Entries)
+            {
+                if (!replaced && string.Equals(e.Id, updatedEntry.Id, StringComparison.Ordinal))
+                {
+                    entries.Add(updatedEntry);
+                    replaced = true;
+                }
+                else
+                {
+                    entries.Add(e);
+                }
+            }
+            if (!replaced)
+                entries.Add(updatedEntry);
+
+            _packs[packIndex] = new SidFontFile
+            {
+                Manifest = pack.Manifest,
+                Bank = new SidFontBank { Entries = entries },
+                Visuals = updatedVisuals is not null ? [.. updatedVisuals] : pack.Visuals,
+            };
+            RebuildIndexesLocked();
+            return true;
+        }
     }
 
     public void RebuildIndexes()
     {
-        _byId.Clear();
-        _byGmProgram.Clear();
-        _byGmPercNote.Clear();
-        _byComboKey.Clear();
+        lock (_writeLock)
+        {
+            RebuildIndexesLocked();
+        }
+    }
 
-        foreach (var pack in _packs)
+    private void RebuildIndexesLocked()
+    {
+        var packsCopy = _packs.ToArray();
+        var byId = new Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)>(StringComparer.Ordinal);
+        var byGmProgram = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
+        var byGmPercNote = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
+        var byComboKey = new Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>>(StringComparer.Ordinal);
+
+        foreach (var pack in packsCopy)
         {
             foreach (var entry in pack.Bank.Entries)
             {
-                if (_byId.TryGetValue(entry.Id, out var existingById) && _respectUserLock && existingById.Entry.UserLocked && !entry.UserLocked)
+                if (byId.TryGetValue(entry.Id, out var existingById) && _respectUserLock && existingById.Entry.UserLocked && !entry.UserLocked)
                     continue;
-                _byId[entry.Id] = (entry, pack);
+                byId[entry.Id] = (entry, pack);
 
                 if (entry.GmProgram is { } prog)
                 {
-                    if (!(_byGmProgram.TryGetValue(prog, out var existingProg) && _respectUserLock && existingProg.Entry.UserLocked && !entry.UserLocked))
-                        _byGmProgram[prog] = (entry, pack);
+                    if (!(byGmProgram.TryGetValue(prog, out var existingProg) && _respectUserLock && existingProg.Entry.UserLocked && !entry.UserLocked))
+                        byGmProgram[prog] = (entry, pack);
                 }
 
                 if (entry.GmPercNote is { } perc)
                 {
-                    if (!(_byGmPercNote.TryGetValue(perc, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
-                        _byGmPercNote[perc] = (entry, pack);
+                    if (!(byGmPercNote.TryGetValue(perc, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
+                        byGmPercNote[perc] = (entry, pack);
                 }
 
                 if (entry.ComboLayers is { Count: >= 2 } comboLayers)
@@ -134,16 +193,18 @@ public sealed class SidFontStack
                     string comboKey = SidFontEntry.BuildComboProgramKey(comboLayers.Select(l => l.Program));
                     if (!string.IsNullOrEmpty(comboKey))
                     {
-                        if (!_byComboKey.TryGetValue(comboKey, out var comboList))
+                        if (!byComboKey.TryGetValue(comboKey, out var comboList))
                         {
                             comboList = [];
-                            _byComboKey[comboKey] = comboList;
+                            byComboKey[comboKey] = comboList;
                         }
                         comboList.Add((entry, pack));
                     }
                 }
             }
         }
+
+        _snapshot = new IndexSnapshot(packsCopy, byId, byGmProgram, byGmPercNote, byComboKey);
     }
 
     private (SidFontEntry Entry, SidFontFile Pack)? SelectWinnerWithMultispeed(
@@ -189,11 +250,12 @@ public sealed class SidFontStack
     public (SidFontEntry Entry, SidFontFile Pack)? ResolveById(string id, int? targetMultispeed = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var snap = _snapshot;
         if (targetMultispeed is null)
-            return _byId.TryGetValue(id, out var hit) ? hit : null;
+            return snap.ById.TryGetValue(id, out var hit) ? hit : null;
 
         return SelectWinnerWithMultispeed(
-            _packs.SelectMany(p => p.Bank.Entries
+            snap.Packs.SelectMany(p => p.Bank.Entries
                 .Where(e => string.Equals(e.Id, id, StringComparison.Ordinal))
                 .Select(e => (e, p))),
             targetMultispeed);
@@ -208,8 +270,9 @@ public sealed class SidFontStack
         if (string.IsNullOrWhiteSpace(id))
             return [];
 
+        var snap = _snapshot;
         var bySpeed = new SortedDictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
-        foreach (var pack in _packs)
+        foreach (var pack in snap.Packs)
         {
             int ms = Math.Max(1, pack.Manifest.Multispeed);
             foreach (var entry in pack.Bank.Entries)
@@ -229,7 +292,8 @@ public sealed class SidFontStack
     {
         ArgumentNullException.ThrowIfNull(progs);
         string key = SidFontEntry.BuildComboProgramKey(progs);
-        if (string.IsNullOrEmpty(key) || !_byComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
+        var snap = _snapshot;
+        if (string.IsNullOrEmpty(key) || !snap.ByComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
             return null;
 
         return SelectWinnerWithMultispeed(indexed, targetMultispeed)?.Entry;
@@ -244,8 +308,9 @@ public sealed class SidFontStack
         string comboPrefix = $"combo:{slotId}_";
         string comboExact = $"combo:{slotId}";
         var matches = new List<(SidFontEntry Entry, SidFontFile Pack)>();
+        var snap = _snapshot;
 
-        foreach (var pack in _packs)
+        foreach (var pack in snap.Packs)
         {
             foreach (var entry in pack.Bank.Entries)
             {
@@ -292,15 +357,16 @@ public sealed class SidFontStack
         string art = "retrigger",
         int? targetMultispeed = null)
     {
+        var snap = _snapshot;
         (SidFontEntry Entry, SidFontFile Pack)? hit;
         if (targetMultispeed is null)
         {
-            hit = _byGmProgram.TryGetValue(prog, out var h) ? h : null;
+            hit = snap.ByGmProgram.TryGetValue(prog, out var h) ? h : null;
         }
         else
         {
             hit = SelectWinnerWithMultispeed(
-                _packs.SelectMany(p => p.Bank.Entries
+                snap.Packs.SelectMany(p => p.Bank.Entries
                     .Where(e => e.GmProgram == prog)
                     .Select(e => (e, p))),
                 targetMultispeed);
@@ -321,15 +387,16 @@ public sealed class SidFontStack
         string art = "retrigger",
         int? targetMultispeed = null)
     {
+        var snap = _snapshot;
         (SidFontEntry Entry, SidFontFile Pack)? hit;
         if (targetMultispeed is null)
         {
-            hit = _byGmPercNote.TryGetValue(note, out var h) ? h : null;
+            hit = snap.ByGmPercNote.TryGetValue(note, out var h) ? h : null;
         }
         else
         {
             hit = SelectWinnerWithMultispeed(
-                _packs.SelectMany(p => p.Bank.Entries
+                snap.Packs.SelectMany(p => p.Bank.Entries
                     .Where(e => e.GmPercNote == note)
                     .Select(e => (e, p))),
                 targetMultispeed);
@@ -439,14 +506,15 @@ public sealed class SidFontStack
     }
 
     public IReadOnlyList<SidFontEntry> GetAllEntries() =>
-        _byId.Values.Select(v => v.Entry).ToList();
+        _snapshot.ById.Values.Select(v => v.Entry).ToList();
 
     public IReadOnlyDictionary<string, IReadOnlyList<SidFontEntry>> GetEntriesByCategory(int? targetMultispeed = null)
     {
+        var snap = _snapshot;
         var grouped = new Dictionary<string, List<SidFontEntry>>(StringComparer.OrdinalIgnoreCase);
         IEnumerable<SidFontEntry> resolvedEntries = targetMultispeed is null
-            ? _byId.Values.Select(v => v.Entry)
-            : _byId.Keys
+            ? snap.ById.Values.Select(v => v.Entry)
+            : snap.ById.Keys
                 .Select(id => ResolveById(id, targetMultispeed)?.Entry)
                 .OfType<SidFontEntry>();
 
@@ -550,10 +618,11 @@ public sealed class SidFontStack
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(entryIds);
 
+        var snap = _snapshot;
         var picks = new List<(SidFontFile SourcePack, SidFontEntry Entry)>();
         foreach (string id in entryIds)
         {
-            if (_byId.TryGetValue(id, out var hit))
+            if (snap.ById.TryGetValue(id, out var hit))
                 picks.Add((hit.Pack, hit.Entry));
         }
         return BuildMixAndMatch(manifest, picks);
