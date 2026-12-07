@@ -76,7 +76,22 @@ public sealed record SidFontBuildOptions
     public string? PackDescription { get; init; }
     public string? PackLicense { get; init; }
     public double LimitMinutes { get; init; } = 0.0;
+    public bool Discover { get; init; } = false;
+    public int DiscoverPatchesPerRegister { get; init; } = 131072;
+    public int DiscoverBucketCapacity { get; init; } = 128;
+    public int DiscoverBucketTarget { get; init; } = 128;
+    public float DiscoverScoreThreshold { get; init; } = 8.0f;
+    public bool BucketDrainOnly { get; init; } = false;
+    public bool UseNeuralSeeds { get; init; } = true;
 }
+
+public sealed record SidFontDiscoverProgress(
+    DiscoverBucketStats Stats,
+    long PatchesEvaluated,
+    double PatchesPerSec,
+    double ElapsedSec,
+    string CurrentRegister,
+    IReadOnlyList<DiscoverInstrumentBucketSummary>? InstrumentSummaries = null);
 
 public enum SidFontClusterState
 {
@@ -157,6 +172,7 @@ public sealed partial class SidFontBuilderService : IDisposable
     };
 
     private readonly ManualResetEventSlim _pauseGate = new(initialState: true);
+    public event Action<SidFontDiscoverProgress>? DiscoverProgress;
     private readonly object _dynamicWorkerLock = new();
     private int _targetWorkerLimit = 4;
     private volatile bool _isPaused;
@@ -200,6 +216,7 @@ public sealed partial class SidFontBuilderService : IDisposable
     public event Action<int, int, int, float?>? OnWorkerPassChanged;
     public event Action<int, int, string, string, SidFontClusterState, float?, string?, bool, int>? OnCellCompleted;
     public event Action<string, string, float, int, string>? OnInstrumentCompleted;
+    public event Action<string, SidFontEntry, IReadOnlyList<SidFontVisualRecord>?>? OnEntryUpdated;
     public event Action<SidFontProgressSnapshot>? OnProgress;
     public event Action<SidFontAutoTrainerStats>? OnAutoTrainerStats;
     public event Action<int, string>? OnAutoTrainerWorkerAssigned;
@@ -246,6 +263,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             throw new FileNotFoundException($"SoundFont not found: '{options.Sf2Path}'", options.Sf2Path);
         if (options.Reevaluate)
             return RunReevaluateCore(options, ct);
+        if (options.Discover)
+            return RunDiscoverCore(options, ct);
         if (options.Multispeed is not (1 or 2 or 4))
             throw new ArgumentException($"Invalid Multispeed '{options.Multispeed}'. Expected 1|2|4.", nameof(options));
 
@@ -504,14 +523,17 @@ public sealed partial class SidFontBuilderService : IDisposable
                         else if ((improve || resume || options.AutoTrainer) && existingAlias is not null)
                         {
                             bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
+                            bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
                             bool shouldRetryAlias = deviationFiltered
                                 ? (cellDeviation > deviationMin)
                                 : (options.AutoTrainer
                                     ? !percussive
-                                    : (improve
-                                        && !percussive
-                                        && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
-                                        && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts)));
+                                    : (isAutoFillAlias && !improve && options.Resume
+                                        ? true
+                                        : (improve
+                                            && !percussive
+                                            && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
+                                            && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
 
                             if (!shouldRetryAlias)
                             {
@@ -673,14 +695,17 @@ public sealed partial class SidFontBuilderService : IDisposable
                             else if ((improve || resume || options.AutoTrainer) && existingAlias is not null)
                             {
                                 bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
+                                bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
                                 bool shouldRetryAlias = deviationFiltered
                                     ? (cellDeviation > deviationMin)
                                     : (options.AutoTrainer
                                         ? !percussive
-                                        : (improve
-                                            && !percussive
-                                            && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
-                                            && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts)));
+                                        : (isAutoFillAlias && !improve && options.Resume
+                                            ? true
+                                            : (improve
+                                                && !percussive
+                                                && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value > improveAbove)
+                                                && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
 
                                 if (!shouldRetryAlias)
                                 {
@@ -799,7 +824,52 @@ public sealed partial class SidFontBuilderService : IDisposable
             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
         }
 
-        if (options.DeviationMin > 0f && !options.AutoTrainer)
+        var bucketStore = File.Exists(SidFontBucketStore.GetDefaultBucketPath(outPath))
+            ? SidFontBucketStore.LoadOrCreate(outPath)
+            : null;
+
+        if (options.BucketDrainOnly)
+        {
+            if (bucketStore is null)
+            {
+                OnLog?.Invoke("[sidfont-build] BucketDrainOnly: no .sidseeds found; nothing to drain.");
+                return new SidFontBuildSummary(outPath, 0, skipped, entryMap.Count, visuals.Count, swTotal.Elapsed.TotalSeconds, false, false);
+            }
+            melodicWork = melodicWork
+                .Select(m => (Item: m, Score: bucketStore.GetBestUnconsumedScore($"{m.EntryId}|{m.CellKey}", includeMulti: options.CrossSid)))
+                .Where(x => x.Score is not null)
+                .OrderBy(x => x.Score!.Value)
+                .Select(x => x.Item)
+                .ToList();
+            drumWork = drumWork
+                .Select(d => (Item: d, Score: bucketStore.GetBestUnconsumedScore($"{d.EntryId}|{d.CellKey}", includeMulti: options.CrossSid)))
+                .Where(x => x.Score is not null)
+                .OrderBy(x => x.Score!.Value)
+                .Select(x => x.Item)
+                .ToList();
+
+            var keptSlots = new HashSet<int>();
+            pendingPerEntry.Clear();
+            foreach (var m in melodicWork)
+            {
+                keptSlots.Add(m.SlotIndex);
+                pendingPerEntry.AddOrUpdate(m.EntryId, 1, (_, cur) => cur + 1);
+            }
+            foreach (var d in drumWork)
+            {
+                keptSlots.Add(d.SlotIndex);
+                pendingPerEntry.AddOrUpdate(d.EntryId, 1, (_, cur) => cur + 1);
+            }
+            for (int si = 0; si < planSlots.Count; si++)
+            {
+                if (planSlots[si].InitialState == SidFontClusterState.Queued && !keptSlots.Contains(planSlots[si].Index))
+                {
+                    planSlots[si] = planSlots[si] with { InitialState = SidFontClusterState.Skipped };
+                    skipped++;
+                }
+            }
+        }
+        else if (options.DeviationMin > 0f && !options.AutoTrainer)
         {
             melodicWork.Sort((a, b) => b.DeviationDelta.CompareTo(a.DeviationDelta));
             drumWork.Sort((a, b) => b.DeviationDelta.CompareTo(a.DeviationDelta));
@@ -862,11 +932,14 @@ public sealed partial class SidFontBuilderService : IDisposable
         }, monitorCts.Token);
 
         var sync = new object();
-        using var checkpointWriter = new AsyncCheckpointWriter(outPath, () =>
-        {
-            lock (sync)
-                return BuildSnapshot();
-        });
+        using var checkpointWriter = new AsyncCheckpointWriter(
+            outPath,
+            () =>
+            {
+                lock (sync)
+                    return BuildSnapshot();
+            },
+            onAfterCheckpoint: () => bucketStore?.SaveIfDirty());
         bool cancelled = false;
 
         var ctx = new BuildRunContext
@@ -900,6 +973,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             CheckpointWriter = checkpointWriter,
             EmitProgress = EmitProgress,
             Skipped = skipped,
+            BucketStore = bucketStore,
         };
 
         try
@@ -962,6 +1036,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         }
 
         checkpointWriter.FlushAndStop();
+        ctx.BucketStore?.SaveIfDirty();
         EmitProgress(tracker.GetSnapshot());
 
         if (!cancelled)
@@ -1018,10 +1093,12 @@ public sealed partial class SidFontBuilderService : IDisposable
         public required byte MaxInnerThreads { get; init; }
         public required NativeFilterSpec SectionFilter { get; init; }
         public required Dictionary<string, SidFontEntry> EntryMap { get; init; }
+        public ConcurrentDictionary<string, long> EntryVersions { get; } = new(StringComparer.Ordinal);
         public required List<SidFontVisualRecord> Visuals { get; init; }
         public required object Sync { get; init; }
         public required ConcurrentDictionary<string, int> PendingPerEntry { get; init; }
         public required ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>> NeighborCache { get; init; }
+        public SidFontBucketStore? BucketStore { get; init; }
         public required ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
         public required SidFontProgressTracker Tracker { get; init; }
         public required AsyncCheckpointWriter CheckpointWriter { get; init; }
@@ -1033,27 +1110,41 @@ public sealed partial class SidFontBuilderService : IDisposable
 
     private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId)
     {
-        SidFontEntry? snap;
-        lock (ctx.Sync)
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            ctx.EntryMap.TryGetValue(entryId, out snap);
-        }
-        if (snap is null)
-            return false;
+            SidFontEntry? snap;
+            IReadOnlyList<SidFontVisualRecord>? visualsSnap;
+            long verBefore;
+            lock (ctx.Sync)
+            {
+                ctx.EntryMap.TryGetValue(entryId, out snap);
+                visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+                verBefore = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
+            }
+            if (snap is null)
+                return false;
 
-        SidFontEntry? updated = FinalizeEntryAliasesCore(
-            snap, ctx.Sf2Path, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-            ensureCompanionLegato: ctx.Options.Legato,
-            forceReevalAliases: false,
-            useExtendedEval: false);
-        if (updated is null)
-            return false;
+            SidFontEntry? updated = FinalizeEntryAliasesCore(
+                snap, ctx.Sf2Path, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                ensureCompanionLegato: ctx.Options.Legato,
+                forceReevalAliases: false,
+                useExtendedEval: false);
+            if (updated is null)
+                return false;
 
-        lock (ctx.Sync)
-        {
-            ctx.EntryMap[entryId] = updated;
+            lock (ctx.Sync)
+            {
+                long verNow = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
+                if (verNow != verBefore)
+                    continue;
+                ctx.EntryMap[entryId] = updated;
+                ctx.EntryVersions[entryId] = verNow + 1;
+                visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+            }
+            OnEntryUpdated?.Invoke(ctx.OutPath, updated, visualsSnap);
+            return true;
         }
-        return true;
+        return false;
     }
 
     private void FinalizeAndSaveEntryIfDone(
@@ -1408,6 +1499,7 @@ public sealed partial class SidFontBuilderService : IDisposable
     {
         private readonly string _outPath;
         private readonly Func<SidFontFile> _snapshotBuilder;
+        private readonly Action? _onAfterCheckpoint;
         private readonly TimeSpan _interval;
         private readonly SemaphoreSlim _signal = new(0, 1);
         private readonly CancellationTokenSource _cts = new();
@@ -1415,11 +1507,16 @@ public sealed partial class SidFontBuilderService : IDisposable
         private int _dirty;
         private int _disposed;
 
-        public AsyncCheckpointWriter(string outPath, Func<SidFontFile> snapshotBuilder, TimeSpan? interval = null)
+        public AsyncCheckpointWriter(
+            string outPath,
+            Func<SidFontFile> snapshotBuilder,
+            TimeSpan? interval = null,
+            Action? onAfterCheckpoint = null)
         {
             _outPath = outPath;
             _snapshotBuilder = snapshotBuilder;
             _interval = interval ?? TimeSpan.FromSeconds(30);
+            _onAfterCheckpoint = onAfterCheckpoint;
             _writerTask = Task.Run(RunLoopAsync);
         }
 
@@ -1450,7 +1547,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                 }
 
                 if (Interlocked.Exchange(ref _dirty, 0) != 0)
+                {
                     SidFontArchive.Save(_outPath, _snapshotBuilder());
+                    _onAfterCheckpoint?.Invoke();
+                }
             }
         }
 
