@@ -196,6 +196,11 @@
       <Setter Property="BorderBrush" Value="#38BDF8" />
       <Setter Property="BorderThickness" Value="1.5" />
     </Style>
+    <Style Selector="Button.matrixCell.aliasSource">
+      <Setter Property="Background" Value="#282DD4BF" />
+      <Setter Property="BorderBrush" Value="#2DD4BF" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,Auto,*" Margin="12,8,12,8" RowSpacing="8">
@@ -522,6 +527,7 @@
                                           Classes.fallback="{Binding !IsExact}"
                                           Classes.playing="{Binding IsPlayingCell}"
                                           Classes.aliasTarget="{Binding IsAliasTargetHighlighted}"
+                                          Classes.aliasSource="{Binding IsAliasSourceHighlighted}"
                                           Margin="1" Tag="{Binding}"
                                           ToolTip.Tip="{Binding Tooltip}"
                                           PointerEntered="OnMatrixQuadPointerEntered"
