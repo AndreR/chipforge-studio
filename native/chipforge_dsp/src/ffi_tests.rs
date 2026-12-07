@@ -3110,4 +3110,301 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_chipforge_eval_genome_loss_batch_ex_parity() {
+        let sr = 48_000u32;
+        let samples = vec![
+            NoteSample { midi_pitch: 55, gate_sec: 0.25, velocity_dyn: 0.85 },
+            NoteSample { midi_pitch: 64, gate_sec: 0.25, velocity_dyn: 0.85 },
+        ];
+        let mut ref_wavs: Vec<Vec<f32>> = Vec::with_capacity(samples.len());
+        for (idx, s) in samples.iter().enumerate() {
+            let mut wav = render_fallback_probe(&[0], s.midi_pitch, s.gate_sec, s.gate_sec + 0.30, sr, false);
+            if idx == 0 {
+                // Add a short silent preroll to exercise enable_onset_align == 1 parity
+                let mut padded = vec![0.0f32; 480];
+                padded.extend_from_slice(&wav);
+                wav = padded;
+            }
+            ref_wavs.push(wav);
+        }
+        let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
+        let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
+
+        let mut g_dry1 = SidGenome::default();
+        g_dry1.ad = 0x09;
+        g_dry1.sr = 0xA6;
+        g_dry1.wt_len = 1;
+        g_dry1.wt_wave[0] = 0x21;
+
+        let mut g_dry2 = g_dry1;
+        g_dry2.wt_wave[0] = 0x41;
+        g_dry2.pt_init = 0x0580;
+
+        let mut g_filt1 = g_dry1;
+        g_filt1.ad = 0x17;
+        g_filt1.sr = 0xC5;
+
+        let mut g_filt2 = g_dry2;
+        g_filt2.ad = 0x08;
+        g_filt2.sr = 0x84;
+
+        let f_dry = FilterSpec::default();
+        let f_lp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x48,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+        let f_bp_env = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xA0,
+            filt_cutoff: 0x64,
+            filt_res: 6,
+            filt_voice_mask: 0x07,
+            filt_env_start: 0xB0,
+            filt_env_ticks: 8,
+            filt_env_step: -6,
+            ..Default::default()
+        };
+
+        let genomes = [g_dry1, g_dry2, g_filt1, g_filt2];
+        let filters = [f_dry, f_dry, f_lp, f_bp_env];
+        let mut batch_losses = vec![-999.0f32; genomes.len()];
+
+        let rc = unsafe {
+            chipforge_eval_genome_loss_batch_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                genomes.as_ptr(),
+                filters.as_ptr(),
+                genomes.len(),
+                sr,
+                0,
+                1,
+                1,
+                0.25,
+                1,
+                1,
+                batch_losses.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+
+        for i in 0..genomes.len() {
+            let single = unsafe {
+                chipforge_eval_loss_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    &genomes[i],
+                    &filters[i],
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.25,
+                    1,
+                    1,
+                )
+            };
+            assert!(single.is_finite() && single >= 0.0, "single loss invalid for pair {i}: {single}");
+            assert!(batch_losses[i].is_finite() && batch_losses[i] >= 0.0, "batch loss invalid for pair {i}: {}", batch_losses[i]);
+            assert!(
+                (batch_losses[i] - single).abs() < 1e-6,
+                "pair {i} batch vs single mismatch: batch={} single={single}",
+                batch_losses[i]
+            );
+        }
+
+        // Invalid-arg guards must return -1 without panicking
+        unsafe {
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    std::ptr::null(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    0,
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    65,
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    0,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    65537,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    0,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    f32::NAN,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    std::ptr::null(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    batch_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_genome_loss_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    samples.len(),
+                    genomes.as_ptr(),
+                    filters.as_ptr(),
+                    genomes.len(),
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.0,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                ),
+                -1
+            );
+        }
+    }
 }

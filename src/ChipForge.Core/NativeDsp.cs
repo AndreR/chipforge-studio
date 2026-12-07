@@ -447,6 +447,24 @@ public static unsafe partial class NativeDsp
         byte enableOnsetAlign);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_eval_genome_loss_batch_ex(
+        float** refsPtrs,
+        nuint* refsLens,
+        NativeNoteSample* samples,
+        nuint sampleCount,
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        nuint pairCount,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        int voicesMode,
+        float brightness,
+        byte enableAaDecimation,
+        byte enableOnsetAlign,
+        float* outLosses);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern float chipforge_eval_cross_sid_loss_ex(
         float** refWavs,
         nuint* refLens,
@@ -1071,6 +1089,68 @@ public static unsafe partial class NativeDsp
                 is6581 ? (byte)1 : (byte)0, multispeed,
                 voicesMode, brightness);
         }
+    }
+
+    public static unsafe float[] EvalGenomeLossBatch(
+        IReadOnlyList<float[]> refs,
+        NativeNoteSample[] samples,
+        ReadOnlySpan<NativeSidGenome> genomes,
+        ReadOnlySpan<NativeFilterSpec> filters,
+        uint sampleRate,
+        bool is6581,
+        int multispeed = 1,
+        int voicesMode = 1,
+        float brightness = 0f,
+        byte enableAaDecimation = 1,
+        byte enableOnsetAlign = 1)
+    {
+        ArgumentNullException.ThrowIfNull(refs);
+        ArgumentNullException.ThrowIfNull(samples);
+        if (refs.Count == 0 || refs.Count != samples.Length || refs.Count > 64)
+            throw new ArgumentException($"refs/samples length mismatch or out of bounds (refs={refs.Count}, samples={samples.Length}).", nameof(refs));
+        for (int i = 0; i < refs.Count; i++)
+        {
+            if (refs[i] is null || refs[i].Length == 0)
+                throw new ArgumentException($"refs[{i}] must be non-null and non-empty.", nameof(refs));
+        }
+        if (genomes.Length != filters.Length)
+            throw new ArgumentException($"genomes length ({genomes.Length}) must match filters length ({filters.Length}).", nameof(filters));
+        if (genomes.IsEmpty)
+            return [];
+        if (genomes.Length > 65536)
+            throw new ArgumentOutOfRangeException(nameof(genomes), genomes.Length, "pairCount must be <= 65536.");
+        if (sampleRate == 0)
+            throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "sampleRate must be > 0.");
+
+        var outLosses = new float[genomes.Length];
+        using var batch = new PinnedWaveBatch(refs);
+        fixed (float** ppRefs = batch.Ptrs)
+        fixed (nuint* pLens = batch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
+        fixed (NativeSidGenome* pGenomes = genomes)
+        fixed (NativeFilterSpec* pFilters = filters)
+        fixed (float* pOut = outLosses)
+        {
+            int rc = chipforge_eval_genome_loss_batch_ex(
+                ppRefs,
+                pLens,
+                pSamples,
+                (nuint)batch.Count,
+                pGenomes,
+                pFilters,
+                (nuint)genomes.Length,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                voicesMode,
+                brightness,
+                enableAaDecimation,
+                enableOnsetAlign,
+                pOut);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_eval_genome_loss_batch_ex failed with rc={rc}.");
+        }
+        return outLosses;
     }
 
     [StructLayout(LayoutKind.Sequential)]
