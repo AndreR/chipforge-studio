@@ -4762,7 +4762,7 @@ pub(super) fn build_blue_island_layer_seeds(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn refine_cross_sid_variants_ex(
+pub fn refine_cross_sid_variants_with_buckets_ex(
     base_g1: &SidGenome,
     base_f1: &FilterSpec,
     samples: &[NoteSample],
@@ -4771,6 +4771,9 @@ pub fn refine_cross_sid_variants_ex(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    extra_1v_seeds: &[(SidGenome, FilterSpec)],
+    extra_2v_seeds: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, u8)],
+    extra_3v_seeds: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, SidGenome, FilterSpec, u8, u8)],
 ) -> CrossSidVariantsResult {
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
@@ -4992,6 +4995,49 @@ pub fn refine_cross_sid_variants_ex(
             f2_2v_a = af2;
             d2_2v_a = ad2;
             v2_2v_a = av2;
+        }
+    }
+    if opts.enable_greenfield != 0 {
+        if let Some((gf_loss, gf_g1, gf_f1, gf_g2, gf_f2, gf_v2)) =
+            super::greenfield_2v::try_greenfield_cross2v_pairs_ex(
+                samples,
+                ref_feats,
+                multispeed,
+                brightness,
+                renderer,
+                best_a_loss,
+                extra_1v_seeds,
+            )
+        {
+            best_a_loss = gf_loss;
+            best_anchor_g1 = gf_g1;
+            best_anchor_f1 = gf_f1;
+            g2_2v_a = gf_g2;
+            f2_2v_a = gf_f2;
+            d2_2v_a = 0.0;
+            v2_2v_a = gf_v2;
+        }
+    }
+    for &(eg1, ef1, eg2, ef2, ev2) in extra_2v_seeds.iter().take(6) {
+        let f1_opt = active_filter_opt(&ef1);
+        let f2_opt = active_filter_opt(&ef2);
+        let l = eval_cross_sid_layers_ms_ex(
+            &[(&eg1, f1_opt, 0.0, 15), (&eg2, f2_opt, 0.0, ev2.clamp(1, 15))],
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            false,
+        );
+        if l < best_a_loss {
+            best_a_loss = l;
+            best_anchor_g1 = eg1;
+            best_anchor_f1 = ef1;
+            g2_2v_a = eg2;
+            f2_2v_a = ef2;
+            d2_2v_a = 0.0;
+            v2_2v_a = ev2.clamp(1, 15);
         }
     }
     report_subprogress(SUBSTAGE_CROSS_2V, 15, 1, 1, best_a_loss.min(base_1v_loss));
@@ -5471,6 +5517,47 @@ pub fn refine_cross_sid_variants_ex(
     );
     report_subprogress(SUBSTAGE_CROSS_3V, 18, 1, 1, greedy_best_loss.min(_spec_3v_loss));
     stage_c_seeds.push((spec_3v, cross_sid_seed_hash(base_g1, samples, 0x3B02)));
+    if opts.enable_greenfield != 0 {
+        let gf_3v_seeds = super::greenfield_2v::build_greenfield_cross3v_beam_seeds_ex(
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            extra_1v_seeds,
+        );
+        for (gf_idx, gf_seed) in gf_3v_seeds.into_iter().enumerate() {
+            stage_c_seeds.push((
+                gf_seed,
+                cross_sid_seed_hash(base_g1, samples, 0x3D10 + gf_idx as u64),
+            ));
+        }
+    }
+    for (m_idx, &(eg1, ef1, eg2, ef2, eg3, ef3, ev2, ev3)) in extra_3v_seeds.iter().take(4).enumerate() {
+        stage_c_seeds.push((
+            [
+                CrossSidLayerSpec {
+                    genome: eg1,
+                    filter: ef1,
+                    detune_cents: 0.0,
+                    vol: 15,
+                },
+                CrossSidLayerSpec {
+                    genome: eg2,
+                    filter: ef2,
+                    detune_cents: 0.0,
+                    vol: ev2.clamp(1, 15),
+                },
+                CrossSidLayerSpec {
+                    genome: eg3,
+                    filter: ef3,
+                    detune_cents: 0.0,
+                    vol: ev3.clamp(1, 15),
+                },
+            ],
+            cross_sid_seed_hash(base_g1, samples, 0x3E10 + m_idx as u64),
+        ));
+    }
     if let Some(blue_grp) = blue_3v_seeds.first() {
         let blue_f = blue_grp
             .filters

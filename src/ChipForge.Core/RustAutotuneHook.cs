@@ -1607,10 +1607,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                int rc = NativeDsp.chipforge_refine_cross_sid_variants_ex(
+                int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
                     in baseG1, in baseF1, ppWavs, pLens, pSamples, (nuint)n,
                     sampleRate, is6581, multispeed, brightness,
-                    in searchOptions, out result);
+                    in searchOptions, null, null, 0, null, 0, out result);
                 return rc == 0;
             }
         }

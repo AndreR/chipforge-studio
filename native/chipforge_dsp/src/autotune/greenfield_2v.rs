@@ -1,0 +1,1586 @@
+use super::*;
+use crate::cuda_backend::{global_cuda_engine, GpuNoteJob};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Clone)]
+struct GreenfieldPool {
+    patches: Vec<(SidGenome, FilterSpec)>,
+    feats: Vec<AudioFeatures>,
+    pow_384: Vec<[f32; 384]>,
+}
+
+type PoolKey = (u32, bool, i32, i32, u16, u16, bool);
+
+static GREENFIELD_POOL_CACHE: OnceLock<Mutex<HashMap<PoolKey, Arc<Mutex<Option<Arc<GreenfieldPool>>>>>>> =
+    OnceLock::new();
+
+#[inline]
+fn erb_norm_to_power(v: f32) -> f32 {
+    10.0f32.powf((v.clamp(0.0, 1.0) - 1.0) * 6.0)
+}
+
+#[inline]
+fn power_ratio_to_erb_norm(r: f32) -> f32 {
+    let db = (10.0f32 * r.max(1e-6).log10()).clamp(-60.0, 0.0);
+    db / 60.0 + 1.0
+}
+
+fn feature_power_384(f: &AudioFeatures) -> [f32; 384] {
+    let mut out = [0.0f32; 384];
+    for t in 0..16 {
+        let env = if t < 2 {
+            f.rms.first().copied().unwrap_or(f.sust_early_rms).max(0.02)
+        } else if t < 7 {
+            f.sust_early_rms.max(0.02)
+        } else if t < 12 {
+            f.sust_late_rms.max(0.02)
+        } else {
+            f.rel_rms.max(0.01)
+        };
+        let p_scale = env * env;
+        let row = t * 24;
+        for b in 0..24 {
+            out[row + b] = erb_norm_to_power(f.erb_grid_16x24[row + b]) * p_scale;
+        }
+    }
+    out
+}
+
+#[inline]
+fn cutoff_hz_to_reg(hz: f32, is_6581: bool) -> u8 {
+    crate::shared_opt::hz_to_gt2_cutoff_byte(hz, is_6581)
+}
+
+fn sample_pool_patch(
+    rng: &mut SmallRng,
+    role: usize,
+    f_anchor_hz: f32,
+    is_6581: bool,
+    multispeed: i32,
+) -> (SidGenome, FilterSpec) {
+    let mut g = SidGenome::default();
+    let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
+    let is_ring = role == 3 && rng.random_bool(0.35);
+    let is_sync = role == 3 && !is_ring && rng.random_bool(0.30);
+    let sust_wave = if is_ring {
+        [0x15u8, 0x35, 0x55, 0x75][rng.random_range(0..4)]
+    } else if is_sync {
+        [0x13u8, 0x23, 0x43, 0x63][rng.random_range(0..4)]
+    } else {
+        match role {
+            0 => [0x11u8, 0x31, 0x41, 0x51][rng.random_range(0..4)],
+            1 => [0x21u8, 0x41, 0x61, 0x71][rng.random_range(0..4)],
+            _ => waves[rng.random_range(0..waves.len())],
+        }
+    };
+
+    // Weighted wavetable length (1..16): shorter tables more frequent than long ones
+    // ~45% short (1..3), ~35% medium (4..8), ~20% long (9..16)
+    let len_bucket = rng.random_range(0..100usize);
+    let target_len: usize = if role == 2 {
+        if len_bucket < 40 {
+            rng.random_range(2..=4)
+        } else if len_bucket < 80 {
+            rng.random_range(5..=9)
+        } else {
+            rng.random_range(10..=16)
+        }
+    } else if len_bucket < 45 {
+        rng.random_range(1..=3)
+    } else if len_bucket < 80 {
+        rng.random_range(4..=8)
+    } else {
+        rng.random_range(9..=16)
+    };
+
+    let ms_scale = multispeed.max(1) as u8;
+    let rel_offsets = [0x80u8, 0x80, 0x80, 0x00, 0x07, 0x0C, 0x13, 0x18];
+    let mut row = 0usize;
+
+    // Optional opening transient (noise burst, pitch-offset pulse/saw, or portamento scoop)
+    if target_len >= 2 && (role == 2 || rng.random_bool(0.55)) {
+        if rng.random_bool(0.45) {
+            g.wt_wave[row] = 0x81;
+            g.wt_note[row] = rng.random_range(0x88..=0xD0);
+            row += 1;
+            // Optional delay after noise burst
+            if row + 2 <= target_len && rng.random_bool(0.45) {
+                let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+                g.wt_wave[row] = d_ticks;
+                g.wt_note[row] = 0x80;
+                row += 1;
+            }
+        } else {
+            g.wt_wave[row] = [0x41u8, 0x21, 0x61, 0x31][rng.random_range(0..4)];
+            g.wt_note[row] = rel_offsets[rng.random_range(0..rel_offsets.len())];
+            row += 1;
+            // Optional delay after transient
+            if row + 2 <= target_len && rng.random_bool(0.45) {
+                let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+                g.wt_wave[row] = d_ticks;
+                g.wt_note[row] = 0x80;
+                row += 1;
+            }
+        }
+    }
+
+    // Optional portamento scoop (0xF1/0xF2) on medium/long tables
+    if row + 3 <= target_len && rng.random_bool(0.22) {
+        g.wt_wave[row] = if rng.random_bool(0.5) { 0xF1 } else { 0xF2 };
+        g.wt_note[row] = rng.random_range(3u8..=20u8);
+        row += 1;
+        if row + 2 <= target_len {
+            let d_ticks = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+            g.wt_wave[row] = d_ticks;
+            g.wt_note[row] = 0x80;
+            row += 1;
+        }
+        g.wt_wave[row] = 0xF1;
+        g.wt_note[row] = 0x00; // Stop portamento
+        row += 1;
+    }
+
+    // Fill intermediate timbre evolution rows (waves, delays, SETAD/SETSR)
+    while row + 1 < target_len {
+        let pick = rng.random_range(0..100usize);
+        if pick < 35 {
+            // Delay row (hold current wave)
+            let d_ticks = (rng.random_range(1u8..=5u8) * ms_scale).clamp(1, 0x0F);
+            g.wt_wave[row] = d_ticks;
+            g.wt_note[row] = 0x80;
+        } else if pick < 50 {
+            // Mid-note SETAD / SETSR envelope shaping
+            g.wt_wave[row] = if rng.random_bool(0.55) { 0xF6 } else { 0xF5 };
+            g.wt_note[row] = if g.wt_wave[row] == 0xF6 {
+                (rng.random_range(3u8..=11) << 4) | rng.random_range(4u8..=10)
+            } else {
+                (rng.random_range(0u8..=3) << 4) | rng.random_range(4u8..=10)
+            };
+        } else {
+            // Intermediate waveform / harmonic texture row
+            g.wt_wave[row] = waves[rng.random_range(0..waves.len())];
+            g.wt_note[row] = if rng.random_bool(0.25) {
+                rel_offsets[rng.random_range(0..rel_offsets.len())]
+            } else {
+                0x80
+            };
+        }
+        row += 1;
+    }
+
+    // Final sustain row (reset pitch to 0x00 so prior noise bursts or pitch offsets don't detune sustain)
+    if row < 16 {
+        g.wt_wave[row] = sust_wave;
+        g.wt_note[row] = 0x00;
+        row += 1;
+    }
+    g.wt_len = (row as u8).clamp(1, 16);
+
+    if g.wt_len >= 4 && rng.random_bool(0.22) {
+        // Loop over the last 2..4 rows (e.g. wave/delay/harmonic shimmer)
+        let span = rng.random_range(2u8..=4u8).min(g.wt_len - 1);
+        let loop_start = g.wt_len - span;
+        // Ensure loop doesn't start on a noise-lock or SETAD/SETSR only
+        if (g.wt_wave[loop_start as usize] & 0xF0) != 0x80 {
+            g.wt_loop = loop_start as i8;
+        } else {
+            g.wt_loop = -1;
+        }
+    } else {
+        g.wt_loop = -1;
+    }
+
+    // Optional organic vibrato for strings, brass, leads, pads
+    if !is_ring && rng.random_bool(0.25) {
+        g.has_vib = 1;
+        g.vibdelay = rng.random_range(2u8..=12u8) * ms_scale.min(4);
+        g.vib_cmp = rng.random_range(2u8..=8u8);
+        g.vib_shift = rng.random_range(3u8..=6u8);
+    }
+
+    if is_ring || is_sync {
+        const RATIOS: [f32; 8] = [0.5, 0.7071, 1.0, 1.4142, 1.5, 2.0, 2.5, 3.0];
+        let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(10.0);
+        let base = RATIOS[rng.random_range(0..RATIOS.len())];
+        g.ring_mod_ratio = (base * rng.random_range(0.97f32..1.03f32)).clamp(0.35, max_r);
+    }
+
+    let is_perc = rng.random_bool(0.32);
+    let att = if role == 2 || is_perc { 0 } else { rng.random_range(0u8..=6) };
+    let dec = if is_perc { rng.random_range(4u8..=11) } else { rng.random_range(2u8..=10) };
+    let sus = if is_perc { rng.random_range(0u8..=4) } else { rng.random_range(5u8..=15) };
+    let rel = rng.random_range(3u8..=10);
+    g.ad = (att << 4) | dec;
+    g.sr = (sus << 4) | rel;
+    g.pt_init = rng.random_range(0x0100u16..=0x0E80u16);
+    g.pt_att_ticks = rng.random_range(0..=6);
+    g.pt_att_delta = rng.random_range(-24..=24);
+    if rng.random_bool(0.30) {
+        g.pt_lfo_ticks = rng.random_range(6..=20);
+        g.pt_lfo_speed = rng.random_range(4..=18);
+    }
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, multispeed);
+
+    let mut f = FilterSpec::default();
+    let use_filt = match role {
+        0 => rng.random_bool(0.85),
+        1 => rng.random_bool(0.90),
+        _ => rng.random_bool(0.75),
+    };
+    if use_filt {
+        f.filt_enabled = 1;
+        f.filt_mode = match role {
+            0 => 0x90,
+            1 => [0xA0u8, 0xC0, 0xB0, 0xD0][rng.random_range(0..4)],
+            _ => [0x90u8, 0xA0, 0xC0, 0xB0, 0xD0][rng.random_range(0..5)],
+        };
+        let (lo_hz, hi_hz) = match role {
+            0 => (80.0f32, (4.0 * f_anchor_hz).min(2000.0).max(160.0)),
+            1 => ((2.0 * f_anchor_hz).max(400.0).min(8000.0), 10000.0f32),
+            _ => (60.0f32, 10000.0f32),
+        };
+        let cut_hz = rng.random_range(lo_hz.ln()..hi_hz.ln()).exp();
+        f.filt_cutoff = cutoff_hz_to_reg(cut_hz, is_6581);
+        f.filt_res = rng.random_range(0..=14);
+        f.filt_voice_mask = 0x01;
+        if rng.random_bool(0.45) {
+            f.filt_env_start = rng.random_range(60..=240);
+            f.filt_env_ticks = rng.random_range(3..=16);
+            f.filt_env_step = rng.random_range(-14..=10);
+        } else if rng.random_bool(0.30) {
+            // Multi-stage filter mode/cutoff transition (mutually exclusive with env/LFO)
+            f.filt_stage2_delay = rng.random_range(2..=7);
+            f.filt_stage2_mode = if role == 1 {
+                [0xA0u8, 0xC0, 0x90][rng.random_range(0..3)]
+            } else {
+                0x90
+            };
+            f.filt_stage2_cutoff = rng.random_range(24..=200);
+            f.filt_stage2_res_mask = ((rng.random_range(0u8..=12)) << 4) | 0x01;
+        } else if rng.random_bool(0.25) {
+            f.filt_lfo_ticks = rng.random_range(6..=18);
+            f.filt_lfo_speed = rng.random_range(2..=12);
+        }
+    }
+    (g, f)
+}
+
+fn render_pool_patches(
+    renderer: &FastGt2SidRenderer,
+    patches: &[(SidGenome, FilterSpec)],
+    anchor_pitch: i32,
+    gate_sec: f64,
+    total_sec: f64,
+) -> Option<Vec<AudioFeatures>> {
+    // Match build_voice_frames_ex's internal total_sec clamp [gate_sec + 0.12, gate_sec + 0.45]
+    let total_sec = total_sec.clamp(gate_sec + 0.12, gate_sec + 0.45);
+    let n_frames = ((total_sec * renderer.eff_fps).round() as usize).max(6);
+    let spf = ((renderer.sr as f64 / renderer.eff_fps).round() as usize).max(16);
+    let n_out = n_frames * spf;
+    if let Some(cuda) = global_cuda_engine() {
+        let mut jobs = Vec::with_capacity(patches.len());
+        let pitches = vec![anchor_pitch; patches.len()];
+        let gates = vec![Some(gate_sec); patches.len()];
+        for (g, f) in patches {
+            let vf = renderer.build_voice_frames_ex(
+                g,
+                anchor_pitch,
+                gate_sec,
+                1.0,
+                1,
+                true,
+                None,
+                Some(total_sec),
+                0.0,
+            );
+            let nf = vf.n_frames;
+            let voice_bit = 1u8 << (g.role_ch & 0x07);
+            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
+            let (frame_cut, frame_res, frame_fmode) =
+                renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf);
+            jobs.push(GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut,
+                frame_res,
+                frame_fmode,
+                voice_is_filtered,
+                trim_test_f0: vf.has_test_f0,
+                ring_mod_ratio: g.ring_mod_ratio,
+            });
+        }
+        cuda.render_fused_features_batch_with_flags(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            n_frames,
+            spf,
+            n_out,
+            renderer.sr,
+            renderer.is_6581,
+            false,
+            true,
+        )
+        .ok()
+    } else {
+        let sample = NoteSample {
+            midi_pitch: anchor_pitch,
+            gate_sec: gate_sec as f32,
+            velocity_dyn: 1.0,
+        };
+        let feats: Vec<AudioFeatures> = patches
+            .par_iter()
+            .map(|(g, f)| {
+                let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
+                let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                    &[(g, f_opt, 0.0, 15)],
+                    &sample,
+                    renderer,
+                    false,
+                    Some(total_sec),
+                );
+                compute_audio_features(&wav, renderer.sr, anchor_pitch, Some(gate_sec), env_peak)
+            })
+            .collect();
+        Some(feats)
+    }
+}
+
+fn get_or_build_pool(
+    renderer: &FastGt2SidRenderer,
+    multispeed: i32,
+    anchor_pitch: i32,
+    gate_sec: f64,
+    total_sec: f64,
+    is_drum: bool,
+) -> Option<Arc<GreenfieldPool>> {
+    let total_sec = total_sec.clamp(gate_sec + 0.12, gate_sec + 0.45);
+    let gate_ms = (gate_sec.clamp(0.05, 5.0) * 1000.0).round() as u16;
+    let total_ms = (total_sec.clamp(0.10, 6.0) * 1000.0).round() as u16;
+    let key: PoolKey = (
+        renderer.sr,
+        renderer.is_6581,
+        multispeed,
+        anchor_pitch,
+        gate_ms,
+        total_ms,
+        is_drum,
+    );
+    let cache = GREENFIELD_POOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let slot = {
+        let mut guard = cache.lock().ok()?;
+        if guard.len() >= 24 && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(None))),
+        )
+    };
+
+    let mut slot_guard = slot.lock().ok()?;
+    if let Some(hit) = slot_guard.as_ref() {
+        return Some(Arc::clone(hit));
+    }
+
+    const POOL_N: usize = 1536;
+    let f_anchor_hz = 440.0f32 * 2.0f32.powf((anchor_pitch as f32 - 69.0) / 12.0);
+    let mut rng = SmallRng::seed_from_u64(
+        0x6F3E_8580_u64
+            ^ ((renderer.sr as u64) << 16)
+            ^ ((anchor_pitch as u64) << 8)
+            ^ (multispeed as u64)
+            ^ ((gate_ms as u64) << 24)
+            ^ if is_drum { 0xD400_0000_u64 } else { 0 },
+    );
+    let mut patches = Vec::with_capacity(POOL_N);
+    for k in 0..POOL_N {
+        let role = k % 4;
+        let (g, f) = if is_drum {
+            sample_drum_pool_patch(&mut rng, role, renderer.is_6581, multispeed)
+        } else {
+            sample_pool_patch(&mut rng, role, f_anchor_hz, renderer.is_6581, multispeed)
+        };
+        patches.push((g, f));
+    }
+
+    let feats = render_pool_patches(renderer, &patches, anchor_pitch, gate_sec, total_sec)?;
+    let pow_384: Vec<[f32; 384]> = feats.iter().map(feature_power_384).collect();
+    let pool = Arc::new(GreenfieldPool {
+        patches,
+        feats,
+        pow_384,
+    });
+    *slot_guard = Some(Arc::clone(&pool));
+    Some(pool)
+}
+
+fn select_diverse_k(
+    pool: &GreenfieldPool,
+    t_erb: &[f32],
+    t_pow: &[f32; 384],
+    gamma: &[f32; 384],
+    per_mask: usize,
+) -> Vec<usize> {
+    let n_pool = pool.patches.len();
+    let mut s_low = Vec::with_capacity(n_pool);
+    let mut s_high = Vec::with_capacity(n_pool);
+    let mut s_att = Vec::with_capacity(n_pool);
+    let mut s_under = Vec::with_capacity(n_pool);
+
+    for i in 0..n_pool {
+        let p = &pool.pow_384[i];
+        let pf = &pool.feats[i];
+        let mut e_low = 0.0f32;
+        let mut e_high = 0.0f32;
+        let mut e_att = 0.0f32;
+        let mut e_under = 0.0f32;
+        for t in 0..16 {
+            let row = t * 24;
+            for b in 0..24 {
+                let d = pf.erb_grid_16x24[row + b] - t_erb[row + b];
+                let w_sq = if d > 0.0 { 4.0 * d * d } else { d * d };
+                if b < 10 {
+                    e_low += w_sq;
+                } else {
+                    e_high += w_sq;
+                }
+                if t < 3 {
+                    e_att += w_sq;
+                }
+                let du = p[row + b] - t_pow[row + b];
+                let wu = if du > 0.0 { 15.0 * du } else { -du };
+                e_under += wu * gamma[row + b];
+            }
+        }
+        s_low.push((e_low, i));
+        s_high.push((e_high, i));
+        s_att.push((e_att, i));
+        s_under.push((e_under, i));
+    }
+    s_low.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s_high.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s_att.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s_under.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut k_idx = Vec::with_capacity(per_mask * 4);
+    let mut used = vec![false; n_pool];
+    for list in [&s_low, &s_high, &s_att, &s_under] {
+        let mut added = 0;
+        for &(_, idx) in list {
+            if !used[idx] {
+                used[idx] = true;
+                k_idx.push(idx);
+                added += 1;
+                if added == per_mask {
+                    break;
+                }
+            }
+        }
+    }
+    k_idx
+}
+
+fn rank_all_pairs(
+    pool: &GreenfieldPool,
+    k_idx: &[usize],
+    t_erb: &[f32],
+    t_pow: &[f32; 384],
+    gamma: &[f32; 384],
+) -> Vec<(f32, usize, usize, u8, u8)> {
+    let k_len = k_idx.len();
+    let mut p_tilde: Vec<[f32; 384]> = Vec::with_capacity(k_len);
+    let mut g_diag = Vec::with_capacity(k_len);
+    let mut b_rhs = Vec::with_capacity(k_len);
+    let mut t_tilde = [0.0f32; 384];
+    for b in 0..384 {
+        t_tilde[b] = gamma[b] * t_pow[b];
+    }
+    for &idx in k_idx {
+        let mut pt = [0.0f32; 384];
+        let mut gd = 0.0f32;
+        let mut br = 0.0f32;
+        for b in 0..384 {
+            let v = gamma[b] * pool.pow_384[idx][b];
+            pt[b] = v;
+            gd += v * v;
+            br += v * t_tilde[b];
+        }
+        p_tilde.push(pt);
+        g_diag.push(gd.max(1e-12));
+        b_rhs.push(br);
+    }
+
+    let mut top_pairs: Vec<(f32, usize, usize, u8, u8)> = Vec::with_capacity(4096);
+    for i in 0..k_len {
+        let g11 = g_diag[i];
+        let b1 = b_rhs[i];
+        let pt1 = &p_tilde[i];
+        let p1 = &pool.pow_384[k_idx[i]];
+        for j in (i + 1)..k_len {
+            let g22 = g_diag[j];
+            let b2 = b_rhs[j];
+            let pt2 = &p_tilde[j];
+            let p2 = &pool.pow_384[k_idx[j]];
+
+            let mut g12 = 0.0f32;
+            for b in 0..384 {
+                g12 += pt1[b] * pt2[b];
+            }
+            let det = g11 * g22 - g12 * g12;
+            let (mut w1, mut w2) = if det > 1e-12 {
+                ((g22 * b1 - g12 * b2) / det, (-g12 * b1 + g11 * b2) / det)
+            } else {
+                (b1 / g11, 0.0)
+            };
+            if w1 < 0.0 {
+                w1 = 0.0;
+                w2 = (b2 / g22).max(0.0);
+            } else if w2 < 0.0 {
+                w2 = 0.0;
+                w1 = (b1 / g11).max(0.0);
+            }
+            let w_max = w1.max(w2).max(1e-12);
+            let w_min = w1.min(w2);
+            let v_star = ((15.0 * (w_min / w_max).sqrt()).round() as i32).clamp(1, 15);
+            let first_is_max = w1 >= w2;
+
+            let mut best_v_err = f32::INFINITY;
+            let mut best_v1 = 15u8;
+            let mut best_v2 = 15u8;
+            for dv in -1..=1 {
+                let v_m = (v_star + dv).clamp(1, 15) as u8;
+                let (v1, v2) = if first_is_max { (15u8, v_m) } else { (v_m, 15u8) };
+                let a1 = (v1 as f32 / 15.0).powi(2);
+                let a2 = (v2 as f32 / 15.0).powi(2);
+
+                let mut err = 0.0f32;
+                let mut env_err = 0.0f32;
+                let mut row_max_arr = [1e-9f32; 16];
+                let mut t_row_max_arr = [1e-9f32; 16];
+                let mut mix_peak = 1e-4f32;
+                let mut t_peak = 1e-4f32;
+                for t in 0..16 {
+                    let row = t * 24;
+                    let mut row_max = 1e-9f32;
+                    let mut t_row_max = 1e-9f32;
+                    for b in 0..24 {
+                        let pm = a1 * p1[row + b] + a2 * p2[row + b];
+                        if pm > row_max {
+                            row_max = pm;
+                        }
+                        if t_pow[row + b] > t_row_max {
+                            t_row_max = t_pow[row + b];
+                        }
+                    }
+                    row_max_arr[t] = row_max;
+                    t_row_max_arr[t] = t_row_max;
+                    mix_peak = mix_peak.max(row_max.sqrt());
+                    t_peak = t_peak.max(t_row_max.sqrt());
+
+                    for b in 0..24 {
+                        let pm = a1 * p1[row + b] + a2 * p2[row + b];
+                        let db_norm = power_ratio_to_erb_norm(pm / row_max);
+                        let d = db_norm - t_erb[row + b];
+                        err += if d > 0.0 { 3.0 * d * d } else { d * d };
+                    }
+                }
+                let inv_mix_peak = 1.0 / mix_peak;
+                let inv_t_peak = 1.0 / t_peak;
+                for t in 0..16 {
+                    let e_m = (row_max_arr[t].sqrt() * inv_mix_peak).max(1e-4);
+                    let e_t = (t_row_max_arr[t].sqrt() * inv_t_peak).max(1e-4);
+                    let e_diff = (e_m / e_t).ln();
+                    env_err += e_diff * e_diff;
+                }
+                let total_err = (err / 384.0) * 10.0 + (env_err / 16.0) * 1.5;
+                if total_err < best_v_err {
+                    best_v_err = total_err;
+                    best_v1 = v1;
+                    best_v2 = v2;
+                }
+            }
+            top_pairs.push((best_v_err, k_idx[i], k_idx[j], best_v1, best_v2));
+        }
+    }
+    top_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    top_pairs
+}
+
+fn build_pool_with_extra(
+    renderer: &FastGt2SidRenderer,
+    multispeed: i32,
+    anchor_pitch: i32,
+    gate_sec: f64,
+    total_sec: f64,
+    is_drum: bool,
+    extra_seeds: &[(SidGenome, FilterSpec)],
+) -> Option<(GreenfieldPool, usize)> {
+    let base_arc = get_or_build_pool(renderer, multispeed, anchor_pitch, gate_sec, total_sec, is_drum)?;
+    let base_len = base_arc.patches.len();
+    if extra_seeds.is_empty() {
+        return Some(((*base_arc).clone(), base_len));
+    }
+
+    let mut pool = (*base_arc).clone();
+    let take = extra_seeds.len().min(64);
+    let patches: Vec<(SidGenome, FilterSpec)> = extra_seeds.iter().copied().take(take).collect();
+    if let Some(extra_feats) = render_pool_patches(renderer, &patches, anchor_pitch, gate_sec, total_sec) {
+        for (i, feat) in extra_feats.into_iter().enumerate() {
+            pool.pow_384.push(feature_power_384(&feat));
+            pool.feats.push(feat);
+            pool.patches.push(patches[i]);
+        }
+    }
+    Some((pool, base_len))
+}
+
+fn select_diverse_k_with_extra(
+    pool: &GreenfieldPool,
+    t_erb: &[f32],
+    t_pow: &[f32; 384],
+    gamma: &[f32; 384],
+    per_mask: usize,
+    base_len: usize,
+) -> Vec<usize> {
+    let mut k_idx = select_diverse_k(pool, t_erb, t_pow, gamma, per_mask);
+    if pool.patches.len() > base_len {
+        for idx in base_len..pool.patches.len().min(base_len + 24) {
+            if !k_idx.contains(&idx) {
+                k_idx.push(idx);
+            }
+        }
+    }
+    k_idx
+}
+
+pub(crate) fn try_greenfield_cross2v_pairs_ex(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    current_best_loss: f32,
+    extra_seeds: &[(SidGenome, FilterSpec)],
+) -> Option<(f32, SidGenome, FilterSpec, SidGenome, FilterSpec, u8)> {
+    if samples.is_empty() || ref_feats.is_empty() {
+        return None;
+    }
+    let anchor_pitch = samples[0].midi_pitch;
+    let gate_sec = (samples[0].gate_sec as f64).clamp(0.08, 2.5);
+    let total_sec = (gate_sec * 1.55).max(gate_sec + 0.30).min(3.0);
+    let (pool, base_len) = build_pool_with_extra(renderer, multispeed, anchor_pitch, gate_sec, total_sec, false, extra_seeds)?;
+
+    let t_feat = &ref_feats[0];
+    let t_pow = feature_power_384(t_feat);
+    let max_t = t_pow.iter().copied().fold(1e-6f32, f32::max);
+    let eps = 0.03 * max_t;
+    let mut gamma = [0.0f32; 384];
+    for b in 0..384 {
+        gamma[b] = (t_pow[b] + eps).powf(-0.85);
+    }
+
+    let k_idx = select_diverse_k_with_extra(&pool, &t_feat.erb_grid_16x24, &t_pow, &gamma, 48, base_len);
+    let top_pairs = rank_all_pairs(&pool, &k_idx, &t_feat.erb_grid_16x24, &t_pow, &gamma);
+
+    let mut best_loss = current_best_loss;
+    let mut best_res: Option<(f32, SidGenome, FilterSpec, SidGenome, FilterSpec, u8)> = None;
+    for &(_, idx1, idx2, v1, v2) in top_pairs.iter().take(8) {
+        let (g1, f1, g2, f2, v_min) = if v1 >= v2 {
+            (
+                pool.patches[idx1].0,
+                pool.patches[idx1].1,
+                pool.patches[idx2].0,
+                pool.patches[idx2].1,
+                v2,
+            )
+        } else {
+            (
+                pool.patches[idx2].0,
+                pool.patches[idx2].1,
+                pool.patches[idx1].0,
+                pool.patches[idx1].1,
+                v1,
+            )
+        };
+        let f1_opt = active_filter_opt(&f1);
+        let f2_opt = active_filter_opt(&f2);
+        let l = eval_cross_sid_layers_ms_ex(
+            &[(&g1, f1_opt, 0.0, 15), (&g2, f2_opt, 0.0, v_min)],
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            false,
+        );
+        if l < best_loss {
+            best_loss = l;
+            best_res = Some((l, g1, f1, g2, f2, v_min));
+        }
+    }
+    best_res
+}
+
+pub(crate) fn build_greenfield_cross3v_beam_seeds_ex(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    extra_seeds: &[(SidGenome, FilterSpec)],
+) -> Vec<[super::cross_sid::CrossSidLayerSpec; 3]> {
+    if samples.is_empty() || ref_feats.is_empty() {
+        return Vec::new();
+    }
+    let anchor_pitch = samples[0].midi_pitch;
+    let gate_sec = (samples[0].gate_sec as f64).clamp(0.08, 2.5);
+    let total_sec = (gate_sec * 1.55).max(gate_sec + 0.30).min(3.0);
+    let Some((pool, base_len)) = build_pool_with_extra(renderer, multispeed, anchor_pitch, gate_sec, total_sec, false, extra_seeds) else {
+        return Vec::new();
+    };
+
+    let t_feat = &ref_feats[0];
+    let t_pow = feature_power_384(t_feat);
+    let max_t = t_pow.iter().copied().fold(1e-6f32, f32::max);
+    let eps = 0.03 * max_t;
+    let mut gamma = [0.0f32; 384];
+    for b in 0..384 {
+        gamma[b] = (t_pow[b] + eps).powf(-0.85);
+    }
+
+    let k_idx = select_diverse_k_with_extra(&pool, &t_feat.erb_grid_16x24, &t_pow, &gamma, 48, base_len);
+    let top_pairs = rank_all_pairs(&pool, &k_idx, &t_feat.erb_grid_16x24, &t_pow, &gamma);
+
+    // Beam: Top-24 2V pairs x all 192 3rd voices -> closed-form v3 against remaining residual
+    let mut triples: Vec<(f32, usize, usize, usize, u8, u8, u8)> = Vec::with_capacity(512);
+    for &(_, idx1, idx2, v1, v2) in top_pairs.iter().take(24) {
+        let a1 = (v1 as f32 / 15.0).powi(2);
+        let a2 = (v2 as f32 / 15.0).powi(2);
+        let p1 = &pool.pow_384[idx1];
+        let p2 = &pool.pow_384[idx2];
+
+        let mut p_mix2 = [0.0f32; 384];
+        let mut r_tilde = [0.0f32; 384];
+        for b in 0..384 {
+            let pm = a1 * p1[b] + a2 * p2[b];
+            p_mix2[b] = pm;
+            r_tilde[b] = gamma[b] * (t_pow[b] - pm).max(0.0);
+        }
+
+        for &idx3 in &k_idx {
+            if idx3 == idx1 || idx3 == idx2 {
+                continue;
+            }
+            let p3 = &pool.pow_384[idx3];
+            let mut num = 0.0f32;
+            let mut den = 1e-12f32;
+            for b in 0..384 {
+                let pt3 = gamma[b] * p3[b];
+                num += pt3 * r_tilde[b];
+                den += pt3 * pt3;
+            }
+            let w3 = (num / den).max(0.0);
+            let v3_star = ((15.0 * w3.sqrt()).round() as i32).clamp(1, 15) as u8;
+            let a3 = (v3_star as f32 / 15.0).powi(2);
+
+            let mut err = 0.0f32;
+            let mut env_err = 0.0f32;
+            let mut row_max_arr = [1e-9f32; 16];
+            let mut t_row_max_arr = [1e-9f32; 16];
+            let mut mix_peak = 1e-4f32;
+            let mut t_peak = 1e-4f32;
+            for t in 0..16 {
+                let row = t * 24;
+                let mut row_max = 1e-9f32;
+                let mut t_row_max = 1e-9f32;
+                for b in 0..24 {
+                    let pm = p_mix2[row + b] + a3 * p3[row + b];
+                    if pm > row_max {
+                        row_max = pm;
+                    }
+                    if t_pow[row + b] > t_row_max {
+                        t_row_max = t_pow[row + b];
+                    }
+                }
+                row_max_arr[t] = row_max;
+                t_row_max_arr[t] = t_row_max;
+                mix_peak = mix_peak.max(row_max.sqrt());
+                t_peak = t_peak.max(t_row_max.sqrt());
+
+                for b in 0..24 {
+                    let pm = p_mix2[row + b] + a3 * p3[row + b];
+                    let db_norm = power_ratio_to_erb_norm(pm / row_max);
+                    let d = db_norm - t_feat.erb_grid_16x24[row + b];
+                    err += if d > 0.0 { 3.0 * d * d } else { d * d };
+                }
+            }
+            let inv_mix_peak = 1.0 / mix_peak;
+            let inv_t_peak = 1.0 / t_peak;
+            for t in 0..16 {
+                let e_m = (row_max_arr[t].sqrt() * inv_mix_peak).max(1e-4);
+                let e_t = (t_row_max_arr[t].sqrt() * inv_t_peak).max(1e-4);
+                let e_diff = (e_m / e_t).ln();
+                env_err += e_diff * e_diff;
+            }
+            let total_err = (err / 384.0) * 10.0 + (env_err / 16.0) * 1.5;
+            triples.push((total_err, idx1, idx2, idx3, v1, v2, v3_star));
+        }
+    }
+    triples.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Exact reSID-fp verification of Top-4 diverse triples -> return Top-2
+    let mut evaluated: Vec<(f32, [super::cross_sid::CrossSidLayerSpec; 3])> = Vec::with_capacity(4);
+    for &(_, i1, i2, i3, v1, v2, v3) in triples.iter().take(4) {
+        let (g1, f1) = pool.patches[i1];
+        let (g2, f2) = pool.patches[i2];
+        let (g3, f3) = pool.patches[i3];
+        let l = eval_cross_sid_layers_ms_ex(
+            &[
+                (&g1, active_filter_opt(&f1), 0.0, v1),
+                (&g2, active_filter_opt(&f2), 0.0, v2),
+                (&g3, active_filter_opt(&f3), 0.0, v3),
+            ],
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            false,
+        );
+        evaluated.push((
+            l,
+            [
+                super::cross_sid::CrossSidLayerSpec {
+                    genome: g1,
+                    filter: f1,
+                    detune_cents: 0.0,
+                    vol: v1,
+                },
+                super::cross_sid::CrossSidLayerSpec {
+                    genome: g2,
+                    filter: f2,
+                    detune_cents: 0.0,
+                    vol: v2,
+                },
+                super::cross_sid::CrossSidLayerSpec {
+                    genome: g3,
+                    filter: f3,
+                    detune_cents: 0.0,
+                    vol: v3,
+                },
+            ],
+        ));
+    }
+    evaluated.sort_by(|a, b| a.0.total_cmp(&b.0));
+    evaluated.into_iter().take(2).map(|(_, s)| s).collect()
+}
+
+pub fn pack_erb_sig436(f: &AudioFeatures) -> [f32; 436] {
+    let mut out = [0.0f32; 436];
+    out[0..384].copy_from_slice(&f.erb_grid_16x24);
+    out[384..432].copy_from_slice(&f.sust_fine_spec);
+    out[432] = f.rms.first().copied().unwrap_or(f.sust_early_rms).max(0.01);
+    out[433] = f.sust_early_rms.max(0.01);
+    out[434] = f.sust_late_rms.max(0.01);
+    out[435] = f.rel_rms.max(0.01);
+    out
+}
+
+#[inline]
+fn hash_patch_64(g: &SidGenome, f: &FilterSpec) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, b: u8| {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, g.ad);
+    mix(&mut h, g.sr);
+    mix(&mut h, g.gatetimer);
+    mix(&mut h, g.firstwave);
+    mix(&mut h, g.wt_len);
+    mix(&mut h, g.wt_loop as u8);
+    for i in 0..(g.wt_len as usize).min(16) {
+        mix(&mut h, g.wt_wave[i]);
+        mix(&mut h, g.wt_note[i]);
+    }
+    for b in g.pt_init.to_le_bytes() {
+        mix(&mut h, b);
+    }
+    mix(&mut h, g.pt_att_ticks);
+    mix(&mut h, g.pt_att_delta as u8);
+    mix(&mut h, g.pt_lfo_ticks);
+    mix(&mut h, g.pt_lfo_speed as u8);
+    mix(&mut h, g.has_vib);
+    mix(&mut h, g.vibdelay);
+    mix(&mut h, g.vib_cmp);
+    mix(&mut h, g.vib_shift);
+    for b in g.ring_mod_ratio.to_bits().to_le_bytes() {
+        mix(&mut h, b);
+    }
+    mix(&mut h, f.filt_enabled);
+    if f.filt_enabled != 0 {
+        mix(&mut h, f.filt_mode);
+        mix(&mut h, f.filt_voice_mask);
+        mix(&mut h, f.filt_cutoff);
+        mix(&mut h, f.filt_res);
+        mix(&mut h, f.filt_env_start);
+        mix(&mut h, f.filt_env_ticks);
+        mix(&mut h, f.filt_env_step as u8);
+        mix(&mut h, f.filt_stage2_delay);
+        mix(&mut h, f.filt_stage2_mode);
+        mix(&mut h, f.filt_stage2_cutoff);
+        mix(&mut h, f.filt_stage2_res_mask);
+        mix(&mut h, f.filt_lfo_ticks);
+        mix(&mut h, f.filt_lfo_speed as u8);
+    }
+    h
+}
+
+pub struct DiscoverHit {
+    pub target_idx: u32,
+    pub score: f32,
+    pub patch_hash: u64,
+    pub genome: SidGenome,
+    pub filter: FilterSpec,
+    pub is_ringmod_or_sync: u8,
+}
+
+pub fn discover_score_batch(
+    seed_base: u64,
+    batch_count: usize,
+    anchor_pitch: i32,
+    gate_sec: f64,
+    total_sec: f64,
+    sr: u32,
+    is_6581: bool,
+    multispeed: i32,
+    target_sigs_436: &[f32],
+    num_targets: usize,
+    score_threshold: f32,
+    max_hits: usize,
+) -> Vec<DiscoverHit> {
+    if batch_count == 0 || num_targets == 0 || max_hits == 0 || target_sigs_436.len() < num_targets * 436 {
+        return Vec::new();
+    }
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+    let gate_sec = gate_sec.clamp(0.05, 4.0);
+    let total_sec = total_sec.clamp(gate_sec + 0.12, gate_sec + 0.45);
+    let n_frames = ((total_sec * renderer.eff_fps).round() as usize).max(6);
+    let spf = ((sr as f64 / renderer.eff_fps).round() as usize).max(16);
+    let n_out = n_frames * spf;
+    let f_anchor_hz = 440.0f32 * 2.0f32.powf((anchor_pitch as f32 - 69.0) / 12.0);
+
+    let mut rng = SmallRng::seed_from_u64(seed_base ^ ((anchor_pitch as u64) << 12));
+    let mut patches = Vec::with_capacity(batch_count);
+    for k in 0..batch_count {
+        // Emphasize role 3 (RingMod/Sync) & role 2 (multi-row transient) for exotic discovery
+        let role = match k % 5 {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 3,
+        };
+        patches.push(sample_pool_patch(&mut rng, role, f_anchor_hz, is_6581, multispeed));
+    }
+
+    let feats: Vec<AudioFeatures> = if let Some(cuda) = global_cuda_engine() {
+        let pitches = vec![anchor_pitch; batch_count];
+        let gates = vec![Some(gate_sec); batch_count];
+        let mut jobs = Vec::with_capacity(batch_count);
+        for (g, f) in &patches {
+            let vf = renderer.build_voice_frames_ex(
+                g,
+                anchor_pitch,
+                gate_sec,
+                1.0,
+                1,
+                true,
+                None,
+                Some(total_sec),
+                0.0,
+            );
+            let nf = vf.n_frames;
+            let voice_bit = 1u8 << (g.role_ch & 0x07);
+            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
+            let (frame_cut, frame_res, frame_fmode) =
+                renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf);
+            jobs.push(GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut,
+                frame_res,
+                frame_fmode,
+                voice_is_filtered,
+                trim_test_f0: vf.has_test_f0,
+                ring_mod_ratio: g.ring_mod_ratio,
+            });
+        }
+        match cuda.render_fused_features_batch_with_flags(
+            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, is_6581, false, true,
+        ) {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        let sample = NoteSample {
+            midi_pitch: anchor_pitch,
+            gate_sec: gate_sec as f32,
+            velocity_dyn: 1.0,
+        };
+        patches
+            .par_iter()
+            .map(|(g, f)| {
+                let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
+                let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                    &[(g, f_opt, 0.0, 15)],
+                    &sample,
+                    &renderer,
+                    false,
+                    Some(total_sec),
+                );
+                compute_audio_features(&wav, sr, anchor_pitch, Some(gate_sec), env_peak)
+            })
+            .collect()
+    };
+
+    let cand_sigs: Vec<[f32; 436]> = feats.iter().map(pack_erb_sig436).collect();
+    let per_target: Vec<Vec<(f32, usize)>> = (0..num_targets)
+        .into_par_iter()
+        .map(|ti| {
+            let t_sig = &target_sigs_436[ti * 436..(ti + 1) * 436];
+            let mut hits = Vec::new();
+            for ci in 0..batch_count {
+                let c_sig = &cand_sigs[ci];
+                let mut erb_err = 0.0f32;
+                for i in 0..384 {
+                    let d = c_sig[i] - t_sig[i];
+                    erb_err += if d > 0.0 { 3.0 * d * d } else { d * d };
+                }
+                let mut fine_err = 0.0f32;
+                for i in 384..432 {
+                    let d = c_sig[i] - t_sig[i];
+                    fine_err += if d > 0.0 { 4.0 * d * d } else { d * d };
+                }
+                let mut env_err = 0.0f32;
+                for i in 432..436 {
+                    let ed = (c_sig[i] / t_sig[i].max(0.01)).ln();
+                    env_err += ed * ed;
+                }
+                let score = (erb_err / 384.0) * 10.0 + (fine_err / 48.0) * 8.0 + env_err * 0.5;
+                if score < score_threshold {
+                    hits.push((score, ci));
+                }
+            }
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            hits.truncate(4);
+            hits
+        })
+        .collect();
+
+    let mut all_hits = Vec::new();
+    for (ti, list) in per_target.into_iter().enumerate() {
+        for (score, ci) in list {
+            let (g, f) = patches[ci];
+            let is_rm = (0..(g.wt_len as usize).min(16))
+                .any(|r| (g.wt_wave[r] & 0x06) != 0) as u8;
+            all_hits.push(DiscoverHit {
+                target_idx: ti as u32,
+                score,
+                patch_hash: hash_patch_64(&g, &f),
+                genome: g,
+                filter: f,
+                is_ringmod_or_sync: is_rm,
+            });
+        }
+    }
+    all_hits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    all_hits.truncate(max_hits);
+    all_hits
+}
+
+fn sample_drum_pool_patch(
+    rng: &mut SmallRng,
+    archetype: usize,
+    is_6581: bool,
+    multispeed: i32,
+) -> (SidGenome, FilterSpec) {
+    let mut g = SidGenome::default();
+    let mut f = FilterSpec::default();
+    let att = 0u8;
+    let dec = rng.random_range(1u8..=8u8);
+    let sus = rng.random_range(0u8..=4u8);
+    let rel = rng.random_range(1u8..=7u8);
+    g.ad = (att << 4) | dec;
+    g.sr = (sus << 4) | rel;
+    g.pt_init = rng.random_range(0x0180u16..=0x0D00u16);
+    g.wt_loop = -1;
+
+    match archetype {
+        0 => {
+            // Kick / Tom: fast downward pitch-drop over 3-4 rows
+            let body_w = [0x11u8, 0x41, 0x31][rng.random_range(0..3)];
+            let top_note = rng.random_range(54u8..=78u8);
+            let mid_note = top_note.saturating_sub(rng.random_range(8u8..=16u8));
+            let bot_note = mid_note.saturating_sub(rng.random_range(6u8..=14u8)).max(28);
+            g.wt_len = 4;
+            g.wt_wave[0] = if rng.random_bool(0.6) { 0x81 } else { body_w };
+            g.wt_note[0] = if g.wt_wave[0] == 0x81 { rng.random_range(0xA0..=0xD0) } else { 0x80 + top_note };
+            g.wt_wave[1] = body_w;
+            g.wt_note[1] = 0x80 + top_note;
+            g.wt_wave[2] = body_w;
+            g.wt_note[2] = 0x80 + mid_note;
+            g.wt_wave[3] = body_w;
+            g.wt_note[3] = 0x80 + bot_note;
+            if rng.random_bool(0.55) {
+                f.filt_enabled = 1;
+                f.filt_mode = 0x90; // LP
+                f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(140.0f32..1400.0), is_6581);
+                f.filt_res = rng.random_range(2..=12);
+                f.filt_voice_mask = 0x01;
+            }
+        }
+        1 => {
+            // Snare / Clap: noise burst -> pitched body -> noise tail
+            let body_w = [0x11u8, 0x41, 0x21][rng.random_range(0..3)];
+            let body_note = rng.random_range(40u8..=60u8);
+            g.wt_len = 3;
+            g.wt_wave[0] = 0x81;
+            g.wt_note[0] = rng.random_range(0xA4..=0xDC);
+            g.wt_wave[1] = body_w;
+            g.wt_note[1] = 0x80 + body_note;
+            g.wt_wave[2] = 0x81;
+            g.wt_note[2] = rng.random_range(0x98..=0xD4);
+            if rng.random_bool(0.7) {
+                f.filt_enabled = 1;
+                f.filt_mode = [0xA0u8, 0xC0, 0x90][rng.random_range(0..3)];
+                f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(400.0f32..6000.0), is_6581);
+                f.filt_res = rng.random_range(0..=12);
+                f.filt_voice_mask = 0x01;
+            }
+        }
+        2 => {
+            // Hi-Hat / Cymbal / Shaker: high-rate LFSR noise + HP/BP filter
+            g.wt_len = 2;
+            g.wt_wave[0] = 0x81;
+            g.wt_note[0] = rng.random_range(0xB8..=0xDF);
+            g.wt_wave[1] = 0x81;
+            g.wt_note[1] = rng.random_range(0xB0..=0xDF);
+            f.filt_enabled = 1;
+            f.filt_mode = if rng.random_bool(0.6) { 0xC0 } else { 0xA0 };
+            f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(2200.0f32..10500.0), is_6581);
+            f.filt_res = rng.random_range(0..=12);
+            f.filt_voice_mask = 0x01;
+        }
+        _ => {
+            // Metallic / Bell / Rim / Cowbell: RingMod or Sync + short decay
+            const RATIOS: [f32; 8] = [0.7071, 1.0, 1.4142, 1.5, 2.13, 2.8284, 3.14159, 4.17];
+            g.ring_mod_ratio = RATIOS[rng.random_range(0..RATIOS.len())] * rng.random_range(0.95f32..1.05f32);
+            let rm_w = [0x15u8, 0x55, 0x75, 0x43][rng.random_range(0..4)];
+            let note = rng.random_range(44u8..=72u8);
+            g.wt_len = 2;
+            g.wt_wave[0] = if rng.random_bool(0.4) { 0x81 } else { rm_w };
+            g.wt_note[0] = if g.wt_wave[0] == 0x81 { rng.random_range(0xB0..=0xDF) } else { 0x80 + note };
+            g.wt_wave[1] = rm_w;
+            g.wt_note[1] = 0x80 + note;
+            if rng.random_bool(0.65) {
+                f.filt_enabled = 1;
+                f.filt_mode = [0xA0u8, 0xC0, 0x90, 0xB0][rng.random_range(0..4)];
+                f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(600.0f32..8000.0), is_6581);
+                f.filt_res = rng.random_range(0..=13);
+                f.filt_voice_mask = 0x01;
+            }
+        }
+    }
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, multispeed);
+    (g, f)
+}
+
+pub fn discover_drum_score_batch(
+    seed_base: u64,
+    batch_count: usize,
+    sr: u32,
+    is_6581: bool,
+    multispeed: i32,
+    target_sigs_436: &[f32],
+    num_targets: usize,
+    score_threshold: f32,
+    max_hits: usize,
+) -> Vec<DiscoverHit> {
+    if batch_count == 0 || num_targets == 0 || max_hits == 0 || target_sigs_436.len() < num_targets * 436 {
+        return Vec::new();
+    }
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+    let anchor_pitch = 48i32;
+    let gate_sec = 0.14;
+    let total_sec = 0.32;
+    let n_frames = ((total_sec * renderer.eff_fps).round() as usize).max(6);
+    let spf = ((sr as f64 / renderer.eff_fps).round() as usize).max(16);
+    let n_out = n_frames * spf;
+
+    let mut rng = SmallRng::seed_from_u64(seed_base ^ 0xD400_5555_u64);
+    let mut patches = Vec::with_capacity(batch_count);
+    for k in 0..batch_count {
+        patches.push(sample_drum_pool_patch(&mut rng, k % 4, is_6581, multispeed));
+    }
+
+    let feats: Vec<AudioFeatures> = if let Some(cuda) = global_cuda_engine() {
+        let pitches = vec![anchor_pitch; batch_count];
+        let gates = vec![Some(gate_sec); batch_count];
+        let mut jobs = Vec::with_capacity(batch_count);
+        for (g, f) in &patches {
+            let vf = renderer.build_voice_frames_ex(
+                g,
+                anchor_pitch,
+                gate_sec,
+                1.0,
+                1,
+                true,
+                None,
+                Some(total_sec),
+                0.0,
+            );
+            let nf = vf.n_frames;
+            let voice_bit = 1u8 << (g.role_ch & 0x07);
+            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
+            let (frame_cut, frame_res, frame_fmode) =
+                renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf);
+            jobs.push(GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut,
+                frame_res,
+                frame_fmode,
+                voice_is_filtered,
+                trim_test_f0: vf.has_test_f0,
+                ring_mod_ratio: g.ring_mod_ratio,
+            });
+        }
+        match cuda.render_fused_features_batch_with_flags(
+            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, is_6581, false, true,
+        ) {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        let sample = NoteSample {
+            midi_pitch: anchor_pitch,
+            gate_sec: gate_sec as f32,
+            velocity_dyn: 1.0,
+        };
+        patches
+            .par_iter()
+            .map(|(g, f)| {
+                let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
+                let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                    &[(g, f_opt, 0.0, 15)],
+                    &sample,
+                    &renderer,
+                    false,
+                    Some(total_sec),
+                );
+                compute_audio_features(&wav, sr, anchor_pitch, Some(gate_sec), env_peak)
+            })
+            .collect()
+    };
+
+    let cand_sigs: Vec<[f32; 436]> = feats.iter().map(pack_erb_sig436).collect();
+    let per_target: Vec<Vec<(f32, usize)>> = (0..num_targets)
+        .into_par_iter()
+        .map(|ti| {
+            let t_sig = &target_sigs_436[ti * 436..(ti + 1) * 436];
+            let mut hits = Vec::new();
+            for ci in 0..batch_count {
+                let c_sig = &cand_sigs[ci];
+                let mut erb_err = 0.0f32;
+                for i in 0..384 {
+                    let d = c_sig[i] - t_sig[i];
+                    erb_err += if d > 0.0 { 3.0 * d * d } else { d * d };
+                }
+                let mut env_err = 0.0f32;
+                for i in 432..436 {
+                    let ed = (c_sig[i] / t_sig[i].max(0.01)).ln();
+                    env_err += ed * ed;
+                }
+                let score = (erb_err / 384.0) * 12.0 + env_err * 0.6;
+                if score < score_threshold {
+                    hits.push((score, ci));
+                }
+            }
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            hits.truncate(4);
+            hits
+        })
+        .collect();
+
+    let mut all_hits = Vec::new();
+    for (ti, list) in per_target.into_iter().enumerate() {
+        for (score, ci) in list {
+            let (g, f) = patches[ci];
+            let is_rm = (0..(g.wt_len as usize).min(16))
+                .any(|r| (g.wt_wave[r] & 0x06) != 0) as u8;
+            all_hits.push(DiscoverHit {
+                target_idx: ti as u32,
+                score,
+                patch_hash: hash_patch_64(&g, &f),
+                genome: g,
+                filter: f,
+                is_ringmod_or_sync: is_rm,
+            });
+        }
+    }
+    all_hits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    all_hits.truncate(max_hits);
+    all_hits
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoverMultiHit {
+    pub target_idx: u32,
+    pub voices: u8,
+    pub vol2: u8,
+    pub vol3: u8,
+    pub _pad: u8,
+    pub score: f32,
+    pub combo_hash: u64,
+    pub g1: SidGenome,
+    pub f1: FilterSpec,
+    pub g2: SidGenome,
+    pub f2: FilterSpec,
+    pub g3: SidGenome,
+    pub f3: FilterSpec,
+}
+
+fn sig436_power_384(sig: &[f32]) -> [f32; 384] {
+    let mut out = [0.0f32; 384];
+    for t in 0..16 {
+        let env = if t < 2 {
+            sig[432].max(0.02)
+        } else if t < 7 {
+            sig[433].max(0.02)
+        } else if t < 12 {
+            sig[434].max(0.02)
+        } else {
+            sig[435].max(0.01)
+        };
+        let p_scale = env * env;
+        let row = t * 24;
+        for b in 0..24 {
+            out[row + b] = erb_norm_to_power(sig[row + b]) * p_scale;
+        }
+    }
+    out
+}
+
+fn score_mixed_power_against_sig436(
+    p_mix: &[f32; 384],
+    t_sig: &[f32],
+) -> f32 {
+    let mut erb_err = 0.0f32;
+    let mut env_err = 0.0f32;
+    let mut e_sum = [0.0f32; 4];
+    for t in 0..16 {
+        let row = t * 24;
+        let mut row_max = 1e-9f32;
+        for b in 0..24 {
+            if p_mix[row + b] > row_max {
+                row_max = p_mix[row + b];
+            }
+        }
+        let rms_est = row_max.sqrt().max(1e-4);
+        if t < 2 {
+            e_sum[0] += rms_est * 0.5;
+        } else if t < 7 {
+            e_sum[1] += rms_est * 0.2;
+        } else if t < 12 {
+            e_sum[2] += rms_est * 0.2;
+        } else {
+            e_sum[3] += rms_est * 0.25;
+        }
+        for b in 0..24 {
+            let db_norm = power_ratio_to_erb_norm(p_mix[row + b] / row_max);
+            let d = db_norm - t_sig[row + b];
+            erb_err += if d > 0.0 { 3.0 * d * d } else { d * d };
+        }
+    }
+    let peak_e = e_sum.iter().copied().fold(1e-4f32, f32::max);
+    let inv_peak = 1.0 / peak_e;
+    for i in 0..4 {
+        let ed = ((e_sum[i] * inv_peak).max(1e-4) / t_sig[432 + i].max(0.01)).ln();
+        env_err += ed * ed;
+    }
+    (erb_err / 384.0) * 10.0 + env_err * 0.5
+}
+
+pub fn discover_greenfield_2v3v_batch(
+    extra_seeds: &[(SidGenome, FilterSpec)],
+    anchor_pitch: i32,
+    is_drum: bool,
+    gate_sec: f64,
+    total_sec: f64,
+    sr: u32,
+    is_6581: bool,
+    multispeed: i32,
+    target_sigs_436: &[f32],
+    num_targets: usize,
+    score_threshold: f32,
+    max_hits: usize,
+) -> Vec<DiscoverMultiHit> {
+    if num_targets == 0 || target_sigs_436.len() < num_targets * 436 || max_hits == 0 {
+        return Vec::new();
+    }
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+    let gate_sec = gate_sec.clamp(0.05, 4.0);
+    let total_sec = total_sec.clamp(gate_sec + 0.12, gate_sec + 0.45);
+    let Some((pool, base_len)) = build_pool_with_extra(&renderer, multispeed, anchor_pitch, gate_sec, total_sec, is_drum, extra_seeds) else {
+        return Vec::new();
+    };
+    let n_pool = pool.patches.len();
+    if n_pool < 3 {
+        return Vec::new();
+    }
+
+    let per_target: Vec<Vec<DiscoverMultiHit>> = (0..num_targets)
+        .into_par_iter()
+        .map(|ti| {
+            let t_sig = &target_sigs_436[ti * 436..(ti + 1) * 436];
+            let t_pow = sig436_power_384(t_sig);
+            let max_t = t_pow.iter().copied().fold(1e-6f32, f32::max);
+            let eps = 0.03 * max_t;
+            let mut gamma = [0.0f32; 384];
+            let mut t_tilde = [0.0f32; 384];
+            for b in 0..384 {
+                gamma[b] = (t_pow[b] + eps).powf(-0.85);
+                t_tilde[b] = gamma[b] * t_pow[b];
+            }
+
+            let k_idx = select_diverse_k_with_extra(&pool, &t_sig[0..384], &t_pow, &gamma, 8, base_len);
+            let top_pairs = rank_all_pairs(&pool, &k_idx, &t_sig[0..384], &t_pow, &gamma);
+            let mut out = Vec::new();
+
+            // Best 2V pairs (Option B)
+            for &(_, idx1, idx2, v1, v2) in top_pairs.iter().take(2) {
+                let (i1, i2, vol2) = if v1 >= v2 {
+                    (idx1, idx2, v2)
+                } else {
+                    (idx2, idx1, v1)
+                };
+                let a2 = (vol2 as f32 / 15.0).powi(2);
+                let mut p_mix = [0.0f32; 384];
+                for b in 0..384 {
+                    p_mix[b] = pool.pow_384[i1][b] + a2 * pool.pow_384[i2][b];
+                }
+                let score = score_mixed_power_against_sig436(&p_mix, t_sig);
+                if score < score_threshold {
+                    let (g1, f1) = pool.patches[i1];
+                    let (g2, f2) = pool.patches[i2];
+                    let h = hash_patch_64(&g1, &f1) ^ hash_patch_64(&g2, &f2).rotate_left(17) ^ ((vol2 as u64) << 56);
+                    out.push(DiscoverMultiHit {
+                        target_idx: ti as u32,
+                        voices: 2,
+                        vol2,
+                        vol3: 0,
+                        _pad: 0,
+                        score,
+                        combo_hash: h,
+                        g1,
+                        f1,
+                        g2,
+                        f2,
+                        g3: SidGenome::default(),
+                        f3: FilterSpec::default(),
+                    });
+                }
+            }
+
+            // Best 3V beam (Option C): top 8 2V pairs x k_idx
+            let mut best_3v: Option<(f32, usize, usize, usize, u8, u8)> = None;
+            for &(_, idx1, idx2, v1, v2) in top_pairs.iter().take(8) {
+                let (i1, i2, vol2) = if v1 >= v2 {
+                    (idx1, idx2, v2)
+                } else {
+                    (idx2, idx1, v1)
+                };
+                let a2 = (vol2 as f32 / 15.0).powi(2);
+                let mut p_mix2 = [0.0f32; 384];
+                let mut r_tilde = [0.0f32; 384];
+                for b in 0..384 {
+                    let pm = pool.pow_384[i1][b] + a2 * pool.pow_384[i2][b];
+                    p_mix2[b] = pm;
+                    r_tilde[b] = (t_tilde[b] - gamma[b] * pm).max(0.0);
+                }
+                for &i3 in &k_idx {
+                    if i3 == i1 || i3 == i2 {
+                        continue;
+                    }
+                    let p3 = &pool.pow_384[i3];
+                    let mut num = 0.0f32;
+                    let mut den = 1e-12f32;
+                    for b in 0..384 {
+                        let gp3 = gamma[b] * p3[b];
+                        num += gp3 * r_tilde[b];
+                        den += gp3 * gp3;
+                    }
+                    let w3 = (num / den).clamp(0.0, 1.0);
+                    let vol3 = ((15.0 * w3.sqrt()).round() as i32).clamp(2, 15) as u8;
+                    let a3 = (vol3 as f32 / 15.0).powi(2);
+                    let mut p_mix3 = [0.0f32; 384];
+                    for b in 0..384 {
+                        p_mix3[b] = p_mix2[b] + a3 * p3[b];
+                    }
+                    let score3 = score_mixed_power_against_sig436(&p_mix3, t_sig);
+                    if best_3v.map_or(true, |b| score3 < b.0) {
+                        best_3v = Some((score3, i1, i2, i3, vol2, vol3));
+                    }
+                }
+            }
+            if let Some((score3, i1, i2, i3, vol2, vol3)) = best_3v {
+                if score3 < score_threshold {
+                    let (g1, f1) = pool.patches[i1];
+                    let (g2, f2) = pool.patches[i2];
+                    let (g3, f3) = pool.patches[i3];
+                    let h = hash_patch_64(&g1, &f1)
+                        ^ hash_patch_64(&g2, &f2).rotate_left(17)
+                        ^ hash_patch_64(&g3, &f3).rotate_left(35)
+                        ^ ((vol2 as u64) << 56)
+                        ^ ((vol3 as u64) << 48);
+                    out.push(DiscoverMultiHit {
+                        target_idx: ti as u32,
+                        voices: 3,
+                        vol2,
+                        vol3,
+                        _pad: 0,
+                        score: score3,
+                        combo_hash: h,
+                        g1,
+                        f1,
+                        g2,
+                        f2,
+                        g3,
+                        f3,
+                    });
+                }
+            }
+            out
+        })
+        .collect();
+
+    let mut all_hits: Vec<DiscoverMultiHit> = per_target.into_iter().flatten().collect();
+    all_hits.sort_by(|a, b| a.score.total_cmp(&b.score));
+    all_hits.truncate(max_hits);
+    all_hits
+}

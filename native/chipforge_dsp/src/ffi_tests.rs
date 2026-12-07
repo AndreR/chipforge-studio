@@ -814,7 +814,7 @@ mod tests {
         }
         assert_eq!(std::mem::size_of::<OldSearchOptions16>(), 16);
         assert_eq!(std::mem::size_of::<OldSearchOptions20>(), 20);
-        assert_eq!(std::mem::size_of::<SearchOptions>(), 28);
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 32);
 
         let sr = 22050u32;
         let gate = 0.70f32;
@@ -2076,7 +2076,7 @@ mod tests {
         opts.max_inner_threads = 1;
         let mut out_res = CrossSidVariantsResult::default();
         let rc = unsafe {
-            chipforge_refine_cross_sid_variants_ex(
+            chipforge_refine_cross_sid_variants_with_buckets_ex(
                 &ref_g1,
                 std::ptr::null(),
                 wav_ptrs.as_ptr(),
@@ -2088,6 +2088,11 @@ mod tests {
                 1,
                 0.0,
                 &opts,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
                 &mut out_res,
             )
         };
@@ -3073,6 +3078,35 @@ mod tests {
             assert_eq!(
                 vf.frame_ctrl[d as usize], 0x41,
                 "delay={d}: frame {d} must start active waveform 0x41"
+            );
+        }
+    }
+
+    #[test]
+    fn test_discover_and_search_options_ffi_layouts() {
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 32);
+        assert_eq!(std::mem::offset_of!(SearchOptions, enable_greenfield), 22);
+        assert_eq!(std::mem::offset_of!(SearchOptions, target_loss), 24);
+        assert_eq!(std::mem::offset_of!(SearchOptions, skip_coarse_sweep), 28);
+        assert_eq!(std::mem::size_of::<NativeDiscoverHit>(), 176);
+        assert_eq!(std::mem::offset_of!(NativeDiscoverHit, patch_hash), 8);
+        assert_eq!(std::mem::offset_of!(NativeDiscoverHit, genome), 16);
+        assert_eq!(std::mem::size_of::<autotune::DiscoverMultiHit>(), 504);
+        assert_eq!(std::mem::offset_of!(autotune::DiscoverMultiHit, combo_hash), 16);
+        assert_eq!(std::mem::offset_of!(autotune::DiscoverMultiHit, g1), 24);
+
+        // FFI invalid input guards should return -1 without panicking
+        unsafe {
+            assert_eq!(chipforge_extract_ref_erb_sig(std::ptr::null(), 100, 22050, 60, 0.8, std::ptr::null_mut()), -1);
+            let sig = [0.0f32; 436];
+            let mut hit = std::mem::MaybeUninit::<NativeDiscoverHit>::uninit();
+            assert_eq!(
+                chipforge_discover_score_batch(1, 16, 60, 0.8, 1.24, 0, 0, 1, sig.as_ptr(), 1, 10.0, hit.as_mut_ptr(), 4),
+                -1
+            );
+            assert_eq!(
+                chipforge_discover_score_batch(1, 16, 60, 0.8, 1.24, 22050, 0, 1, sig.as_ptr(), i32::MAX, 10.0, hit.as_mut_ptr(), 4),
+                -1
             );
         }
     }

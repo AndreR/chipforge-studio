@@ -1129,7 +1129,20 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         global_best_loss,
     );
 
-    let mut sweep_candidates = generate_coarse_sweep_candidates_ex(seed_genome, multispeed, opts);
+    let mut sweep_candidates = if opts.skip_coarse_sweep != 0 {
+        let mut cands = Vec::with_capacity(seeds_slice.len().max(1));
+        let mut seen = HashSet::with_capacity(seeds_slice.len().max(1));
+        cands.push(*seed_genome);
+        seen.insert(genome_cache_key(seed_genome, voices_mode, multispeed));
+        for &g in seeds_slice {
+            if seen.insert(genome_cache_key(&g, voices_mode, multispeed)) {
+                cands.push(g);
+            }
+        }
+        cands
+    } else {
+        generate_coarse_sweep_candidates_ex(seed_genome, multispeed, opts)
+    };
     if seeds_slice.len() > 1 {
         let mut seen_init: HashSet<GenomeCacheKey> = sweep_candidates
             .iter()
@@ -1188,7 +1201,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
     let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
     let use_1pitch_screen = samples.len() >= 3 && compute_pitch_divergence(ref_feats) < 0.045;
     let mid_idx = samples.len() / 2;
-    if !ref_feats.is_empty() {
+    if opts.use_neural_seeds != 0 && !ref_feats.is_empty() {
         let nn_seeds = crate::nn_seed::predict_seeds_for_features(
             &ref_feats[mid_idx],
             samples[mid_idx].midi_pitch,

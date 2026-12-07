@@ -2633,12 +2633,11 @@ pub(crate) fn refine_filtered_1v_ex(
         opts.max_inner_threads,
         false,
     );
-    for &(b_idx, f_idx, fl) in &scored_grid {
-        let bg = filter_bases[b_idx];
-        let fspec = grid[f_idx];
+    let mut record_candidate = |bg: SidGenome, fspec: FilterSpec, fl: f32| {
         if fl < best_fl {
             if best_ff.filt_enabled != 0
-                && (best_ff.filt_mode != fspec.filt_mode || best_ff.filt_stage2_delay != fspec.filt_stage2_delay)
+                && (best_ff.filt_mode != fspec.filt_mode
+                    || best_ff.filt_stage2_delay != fspec.filt_stage2_delay)
                 && best_fl < best_fl2
             {
                 best_fl2 = best_fl;
@@ -2649,12 +2648,16 @@ pub(crate) fn refine_filtered_1v_ex(
             best_fg = bg;
             best_ff = fspec;
         } else if fl < best_fl2
-            && (fspec.filt_mode != best_ff.filt_mode || fspec.filt_stage2_delay != best_ff.filt_stage2_delay)
+            && (fspec.filt_mode != best_ff.filt_mode
+                || fspec.filt_stage2_delay != best_ff.filt_stage2_delay)
         {
             best_fl2 = fl;
             best_fg2 = bg;
             best_ff2 = fspec;
         }
+    };
+    for &(b_idx, f_idx, fl) in &scored_grid {
+        record_candidate(filter_bases[b_idx], grid[f_idx], fl);
     }
 
     let mut gf_cache: HashMap<GenomeFilterCacheKey, f32> = HashMap::new();
@@ -2667,6 +2670,63 @@ pub(crate) fn refine_filtered_1v_ex(
             multispeed,
         );
         gf_cache.entry(key).or_insert(fl);
+    }
+
+    if opts.use_neural_seeds != 0 && !samples.is_empty() && !ref_feats.is_empty() {
+        let mid_idx = samples.len().min(ref_feats.len()) / 2;
+        let nn_pairs = crate::nn_seed::predict_seed_pairs_for_features(
+            &ref_feats[mid_idx],
+            samples[mid_idx].midi_pitch,
+            multispeed.clamp(0, 255) as u8,
+        );
+        let mut nn_uncached: Vec<(SidGenome, FilterSpec)> = Vec::new();
+        let mut seen_nn: HashSet<GenomeFilterCacheKey> = HashSet::new();
+        for (mut ng, mut nf) in nn_pairs {
+            if nf.filt_enabled == 0 {
+                continue;
+            }
+            nf.filt_voice_mask = 0x07;
+            if renderer.is_6581 {
+                nf.filt_cutoff = crate::shared_opt::hz_to_gt2_cutoff_byte(
+                    crate::sid_model::gt2_cutoff_byte_to_hz(nf.filt_cutoff as f64, false) as f32,
+                    true,
+                );
+                if nf.filt_env_start != 0 {
+                    nf.filt_env_start = crate::shared_opt::hz_to_gt2_cutoff_byte(
+                        crate::sid_model::gt2_cutoff_byte_to_hz(nf.filt_env_start as f64, false) as f32,
+                        true,
+                    );
+                }
+            }
+            enforce_nohr_noise_invariant(&mut ng, ms);
+            crate::shared_opt::sanitize_filter_spec(&mut nf);
+            if nf.filt_enabled == 0 {
+                continue;
+            }
+            let key = genome_filter_cache_key(&ng, active_filter_opt(&nf), 1, multispeed);
+            if !gf_cache.contains_key(&key) && seen_nn.insert(key) {
+                nn_uncached.push((ng, nf));
+            }
+        }
+        if !nn_uncached.is_empty() {
+            let nn_losses = eval_genome_filter_pairs_ms_ex(
+                &nn_uncached,
+                samples,
+                ref_feats,
+                1,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+                use_par,
+                false,
+            );
+            for (fl, (bg, fspec)) in nn_losses.into_iter().zip(nn_uncached.into_iter()) {
+                let key = genome_filter_cache_key(&bg, active_filter_opt(&fspec), 1, multispeed);
+                gf_cache.insert(key, fl);
+                record_candidate(bg, fspec, fl);
+            }
+        }
     }
 
     if best_ff.filt_enabled != 0 {
