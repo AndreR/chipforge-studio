@@ -768,6 +768,8 @@ public sealed partial class SidFontBuilderService
 
             foreach (var (aliasKey, alias) in working.Aliases)
             {
+                if (alias.IsSilentProbe || string.IsNullOrWhiteSpace(alias.Target))
+                    continue;
                 if (!forceReevalAliases && alias.EvalLoss.HasValue)
                     continue;
                 if (!SidFontCellKey.TryParse(aliasKey, out string aReg, out string aDur, out string aVel, out _))

@@ -159,11 +159,15 @@ public sealed record ForgeMaxRestartChoice(int Value, string Label)
 public sealed partial class ForgeGmPickerItemVm : ObservableObject
 {
     public int Number { get; init; }
+    public string? ComboId { get; init; }
     public string Name { get; init; } = "";
     public string Category { get; init; } = "";
     public bool IsDrum { get; init; }
+    public bool IsCombo => ComboId is not null;
     [ObservableProperty] private bool _isSelected;
-    public string Label => IsDrum ? $"{Number:D2} {Name}" : $"{Number:D3} {Name}";
+    public string Label => IsCombo
+        ? $"CMB {Name}"
+        : (IsDrum ? $"{Number:D2} {Name}" : $"{Number:D3} {Name}");
 }
 
 public sealed record ForgeRunSummaryVm(
@@ -469,6 +473,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isGmPickerOpen;
     [ObservableProperty] private string _gmPickerSearch = "";
     [ObservableProperty] private bool _includeMelodic = true;
+    [ObservableProperty] private bool _includeCombos = true;
     [ObservableProperty] private bool _includeDrums = true;
     [ObservableProperty] private bool _regLow = true;
     [ObservableProperty] private bool _regMid = true;
@@ -488,6 +493,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _compact = true;
     [ObservableProperty] private bool _detectMelodicGhostHits;
     [ObservableProperty] private bool _useNeuralSeeds = true;
+    [ObservableProperty] private bool _discoverContinueWhenFull;
     [ObservableProperty] private string _selectedWorkerChoice = "2";
     [ObservableProperty] private int _workers = 2;
 
@@ -597,7 +603,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     public bool CanStart => !IsRunning;
     public bool CanEditMultispeed => CanStart && !IsTargetArchiveExisting;
-    public bool CanEditMelodicDims => CanStart && IncludeMelodic;
+    public bool CanEditMelodicDims => CanStart && (IncludeMelodic || IncludeCombos);
 
     partial void OnIsTargetArchiveExistingChanged(bool value) => OnPropertyChanged(nameof(CanEditMultispeed));
 
@@ -664,10 +670,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public bool ShowNeuralSeedsOption => ShowOptimizationOptions && !BucketDrainOnly;
     public bool ShowChipAndSpeedOptions => !IsReevaluateMode;
     public bool CanToggleDiscoverUnsupported => CanStart && !IsDiscoverMode;
-    public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
-    public string ProgramFilterPlaceholder => IncludeMelodic
-        ? Loc.Instance["ForgeFilterMelodicHint"]
-        : Loc.Instance["ForgeFilterDrumsHint"];
+    public double MelodicDimsOpacity => (IncludeMelodic || IncludeCombos) ? 1.0 : 0.42;
+    public string ProgramFilterPlaceholder => (IncludeMelodic, IncludeCombos) switch
+    {
+        (true, _) => Loc.Instance["ForgeFilterMelodicHint"],
+        (false, true) => Loc.Instance["ForgeFilterCombosHint"],
+        _ => Loc.Instance["ForgeFilterDrumsHint"],
+    };
     public bool IsBuildMode
     {
         get => !IsImproveMode && !IsReevaluateMode && !IsMultiVoiceMode && !IsAutoTrainerMode && !IsDiscoverMode;
@@ -951,9 +960,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnImproveAboveTextChanged(string value) => UpdateFilterPreview();
     partial void OnDeviationMinTextChanged(string value) => UpdateFilterPreview();
     partial void OnDeviationMetricIndexChanged(int value) => UpdateFilterPreview();
-    public string GmPickerTitle => (!IncludeMelodic && IncludeDrums)
+    public string GmPickerTitle => (!IncludeMelodic && !IncludeCombos && IncludeDrums)
         ? Loc.Instance["ForgeGmPickerDrumsTitle"]
-        : Loc.Instance["ForgeGmPickerMelodicTitle"];
+        : ((!IncludeMelodic && IncludeCombos)
+            ? Loc.Instance["ForgeGmPickerCombosTitle"]
+            : Loc.Instance["ForgeGmPickerMelodicTitle"]);
 
     partial void OnIsGmPickerOpenChanged(bool value)
     {
@@ -970,6 +981,16 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     }
 
     partial void OnIncludeMelodicChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanEditMelodicDims));
+        OnPropertyChanged(nameof(MelodicDimsOpacity));
+        OnPropertyChanged(nameof(ProgramFilterPlaceholder));
+        OnPropertyChanged(nameof(GmPickerTitle));
+        UpdateFilterPreview();
+        if (IsGmPickerOpen) RebuildGmPickerItems();
+    }
+
+    partial void OnIncludeCombosChanged(bool value)
     {
         OnPropertyChanged(nameof(CanEditMelodicDims));
         OnPropertyChanged(nameof(MelodicDimsOpacity));
@@ -1101,18 +1122,28 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             if (entry.GmPercNote is int drumNote)
             {
                 IncludeMelodic = false;
+                IncludeCombos = false;
                 IncludeDrums = true;
                 ProgramFilterText = drumNote.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
             else if (entry.GmProgram is int gmProgram)
             {
                 IncludeMelodic = true;
+                IncludeCombos = false;
                 IncludeDrums = false;
                 ProgramFilterText = gmProgram.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (entry.Id.StartsWith("combo:", StringComparison.OrdinalIgnoreCase))
+            {
+                IncludeMelodic = false;
+                IncludeCombos = true;
+                IncludeDrums = false;
+                ProgramFilterText = entry.Id;
             }
             else
             {
                 IncludeMelodic = true;
+                IncludeCombos = true;
                 IncludeDrums = true;
                 ProgramFilterText = "";
             }
@@ -1150,6 +1181,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 IsBuildMode = true;
             }
             IncludeMelodic = false;
+            IncludeCombos = false;
             IncludeDrums = false;
             ProgramFilterText = "";
             SummaryText = Loc.Format("ForgeComboReadySummary", comboSpec.Name, comboSpec.Layers.Count);
@@ -1242,7 +1274,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 {
                     foreach (var kv in item.Entry.Aliases)
                     {
-                        float aliasDev = SidFontDeviationHelper.ComputeAliasDeviation(item.Entry, kv.Value);
+                        bool isSilent = kv.Value.IsSilentProbe;
+                        float aliasDev = isSilent ? 0f : SidFontDeviationHelper.ComputeAliasDeviation(item.Entry, kv.Value);
                         _tiles.Add(new ForgeClusterTile
                         {
                             Index = idx++,
@@ -1252,8 +1285,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                             IsDrum = isDrum,
                             Category = item.Category,
                             CellKey = kv.Key,
-                            State = ForgeTileVisualState.Aliased,
-                            BestLoss = kv.Value.EvalLoss,
+                            State = isSilent ? ForgeTileVisualState.Skipped : ForgeTileVisualState.Aliased,
+                            BestLoss = isSilent ? null : kv.Value.EvalLoss,
                             DeviationMaxDelta = aliasDev,
                             DeviationAliasDelta = aliasDev,
                             DeviationOutlierDelta = 0f,
@@ -1312,7 +1345,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _ => t.DeviationMaxDelta,
     };
 
-    private (List<string> Regs, List<string> Durs, List<string> Vels, int[]? Progs, int[]? Drums, float ImproveAbove, float TargetLoss) ResolveScopeFilters()
+    private (List<string> Regs, List<string> Durs, List<string> Vels, int[]? Progs, string[]? ComboIds, int[]? Drums, float ImproveAbove, float TargetLoss) ResolveScopeFilters()
     {
         var regs = new List<string>(3);
         if (RegLow) regs.Add("low");
@@ -1333,9 +1366,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (vels.Count == 0) vels.Add("mid");
 
         bool hasRangeFilter = !string.IsNullOrWhiteSpace(ProgramFilterText);
-        int[]? progs = IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 0, 127) : [];
+        var (parsedProgs, parsedCombos) = ParseMelodicAndComboFilter(ProgramFilterText);
+        int[]? progs = IncludeMelodic ? parsedProgs : [];
+        string[]? comboIds = IncludeCombos ? parsedCombos : [];
         int[]? drums = IncludeDrums
-            ? (!IncludeMelodic ? ParseRangeFilter(ProgramFilterText, 35, 81) : (hasRangeFilter ? [] : null))
+            ? ((!IncludeMelodic && !IncludeCombos) ? ParseRangeFilter(ProgramFilterText, 35, 81) : (hasRangeFilter ? [] : null))
             : [];
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
@@ -1344,18 +1379,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tl)
             ? Math.Max(0f, tl) : 0f;
 
-        return (regs, durs, vels, progs, drums, improveAbove, targetLoss);
+        return (regs, durs, vels, progs, comboIds, drums, improveAbove, targetLoss);
     }
 
     private void UpdateFilterPreview()
     {
         if (IsRunning) return;
 
-        var (regs, durs, vels, progs, drums, improveAbove, _) = ResolveScopeFilters();
+        var (regs, durs, vels, progs, comboIds, drums, improveAbove, _) = ResolveScopeFilters();
         var regSet = new HashSet<string>(regs, StringComparer.OrdinalIgnoreCase);
         var durSet = new HashSet<string>(durs, StringComparer.OrdinalIgnoreCase);
         var velSet = new HashSet<string>(vels, StringComparer.OrdinalIgnoreCase);
         HashSet<int>? progSet = progs is not null ? [.. progs] : null;
+        HashSet<string>? comboSet = comboIds is not null ? new(comboIds, StringComparer.OrdinalIgnoreCase) : null;
         HashSet<int>? drumSet = drums is not null ? [.. drums] : null;
 
         int matchedCells = 0;
@@ -1367,19 +1403,28 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         bool isNarrowingFilter = IsImproveMode
             || IsAutoTrainerMode
             || !IncludeMelodic
+            || !IncludeCombos
             || !IncludeDrums
             || !string.IsNullOrWhiteSpace(ProgramFilterText)
             || !RegLow || !RegMid || !RegHigh
             || !DurShort || !DurLong || DurSustained
             || VelSoft || !VelMid || VelHard || IncludeLegato;
 
+        int distinctCombosInBank = 0;
+        var seenBankComboIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in _tiles)
         {
+            bool isCombo = t.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase);
+            if (isCombo && seenBankComboIds.Add(t.EntryId))
+                distinctCombosInBank++;
+
             int? gmNum = t.GmNumber ?? TryParseGmNumber(t.EntryId);
-            bool typeMatch = t.IsDrum ? IncludeDrums : IncludeMelodic;
+            bool typeMatch = t.IsDrum ? IncludeDrums : (isCombo ? IncludeCombos : IncludeMelodic);
             bool gmMatch = t.IsDrum
                 ? (drumSet is null || (gmNum.HasValue && drumSet.Contains(gmNum.Value)))
-                : (progSet is null || (gmNum.HasValue && progSet.Contains(gmNum.Value)));
+                : (isCombo
+                    ? (comboSet is null || comboSet.Contains(t.EntryId))
+                    : (progSet is null || (gmNum.HasValue && progSet.Contains(gmNum.Value))));
 
             bool dimMatch = true;
             if (!t.IsDrum)
@@ -1420,7 +1465,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         else
         {
-            int targetProgs = IncludeMelodic ? (progs?.Length ?? 128) : 0;
+            int targetProgs = (IncludeMelodic ? (progs?.Length ?? 128) : 0)
+                + (IncludeCombos ? (comboIds?.Length ?? distinctCombosInBank) : 0);
             int targetDrums = IncludeDrums ? (drums?.Length ?? 47) : 0;
             int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
             int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
@@ -1449,7 +1495,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             OutputPath = outPath;
         }
 
-        var (regs, durs, vels, progs, drums, improveAbove, targetLoss) = ResolveScopeFilters();
+        var (regs, durs, vels, progs, comboIds, drums, improveAbove, targetLoss) = ResolveScopeFilters();
 
         var effort = EffortIndex switch
         {
@@ -1468,6 +1514,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Programs = progs,
             IncludeMelodic = IncludeMelodic,
             Combos = PendingComboSpec is not null ? [PendingComboSpec] : null,
+            IncludeCombos = IncludeCombos,
+            ComboIds = comboIds,
             Drums = drums,
             IncludeDrums = IncludeDrums,
             Registers = [.. regs],
@@ -1491,6 +1539,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             BucketDrainOnly = BucketDrainOnly && ShowBucketDrainOption,
             UseNeuralSeeds = UseNeuralSeeds && !(BucketDrainOnly && ShowBucketDrainOption),
             Discover = IsDiscoverMode,
+            DiscoverContinueWhenFull = DiscoverContinueWhenFull,
             DiscoverPatchesPerRegister = Math.Clamp(DiscoverPatchBudgetIndex, 0, 4) switch
             {
                 0 => 32768,
@@ -2184,15 +2233,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
             else if (entry.Aliases is not null && entry.Aliases.TryGetValue(t.CellKey, out var alias))
             {
-                float aliasDev = SidFontDeviationHelper.ComputeAliasDeviation(entry, alias);
-                var nextState = t.State == ForgeTileVisualState.Queued ? ForgeTileVisualState.Queued : ForgeTileVisualState.Aliased;
-                if (t.State != nextState || t.BestLoss != alias.EvalLoss ||
+                bool isSilent = alias.IsSilentProbe;
+                float aliasDev = isSilent ? 0f : SidFontDeviationHelper.ComputeAliasDeviation(entry, alias);
+                var nextState = isSilent
+                    ? ForgeTileVisualState.Skipped
+                    : (t.State == ForgeTileVisualState.Queued ? ForgeTileVisualState.Queued : ForgeTileVisualState.Aliased);
+                float? nextLoss = isSilent ? null : alias.EvalLoss;
+                if (t.State != nextState || t.BestLoss != nextLoss ||
                     !string.Equals(t.AliasReason, alias.Reason, StringComparison.Ordinal) ||
                     t.TotalRestarts != alias.TotalRestarts ||
                     t.DeviationAliasDelta != aliasDev || t.DeviationOutlierDelta != 0f)
                 {
                     t.State = nextState;
-                    t.BestLoss = alias.EvalLoss;
+                    t.BestLoss = nextLoss;
                     t.AliasReason = alias.Reason;
                     t.TotalRestarts = alias.TotalRestarts;
                     t.DeviationAliasDelta = aliasDev;
@@ -2472,7 +2525,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     private void RebuildGmPickerItems()
     {
         _allGmPickerItems.Clear();
-        bool drumsOnly = !IncludeMelodic && IncludeDrums;
+        bool drumsOnly = !IncludeMelodic && !IncludeCombos && IncludeDrums;
         if (drumsOnly)
         {
             for (int n = SidFontGmCatalog.MinPercNote; n <= SidFontGmCatalog.MaxPercNote; n++)
@@ -2488,15 +2541,35 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         else
         {
-            for (int p = 0; p < 128; p++)
+            if (IncludeCombos)
             {
-                _allGmPickerItems.Add(new ForgeGmPickerItemVm
+                var seenCombos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in _tiles)
                 {
-                    Number = p,
-                    Name = SidFontGmCatalog.GetMelodicName(p),
-                    Category = SidFontCategories.ForGmProgram(p),
-                    IsDrum = false,
-                });
+                    if (t.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase) && seenCombos.Add(t.EntryId))
+                    {
+                        _allGmPickerItems.Add(new ForgeGmPickerItemVm
+                        {
+                            ComboId = t.EntryId,
+                            Name = string.IsNullOrWhiteSpace(t.EntryName) ? t.EntryId : t.EntryName,
+                            Category = "Combo",
+                            IsDrum = false,
+                        });
+                    }
+                }
+            }
+            if (IncludeMelodic || !IncludeCombos)
+            {
+                for (int p = 0; p < 128; p++)
+                {
+                    _allGmPickerItems.Add(new ForgeGmPickerItemVm
+                    {
+                        Number = p,
+                        Name = SidFontGmCatalog.GetMelodicName(p),
+                        Category = SidFontCategories.ForGmProgram(p),
+                        IsDrum = false,
+                    });
+                }
             }
         }
         SyncGmPickerSelectionFromText();
@@ -2505,13 +2578,28 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void SyncGmPickerSelectionFromText()
     {
-        bool drumsOnly = !IncludeMelodic && IncludeDrums;
-        int min = drumsOnly ? SidFontGmCatalog.MinPercNote : 0;
-        int max = drumsOnly ? SidFontGmCatalog.MaxPercNote : 127;
-        int[]? parsed = ParseRangeFilter(ProgramFilterText, min, max);
-        HashSet<int> selected = parsed is not null ? [.. parsed] : [];
+        bool drumsOnly = !IncludeMelodic && !IncludeCombos && IncludeDrums;
+        if (drumsOnly)
+        {
+            int[]? parsed = ParseRangeFilter(ProgramFilterText, SidFontGmCatalog.MinPercNote, SidFontGmCatalog.MaxPercNote);
+            HashSet<int> selected = parsed is not null ? [.. parsed] : [];
+            foreach (var item in _allGmPickerItems)
+                item.IsSelected = selected.Contains(item.Number);
+            return;
+        }
+
+        var (parsedProgs, parsedCombos) = ParseMelodicAndComboFilter(ProgramFilterText);
+        HashSet<int> selectedProgs = parsedProgs is not null ? [.. parsedProgs] : [];
+        HashSet<string>? selectedCombos = parsedCombos is not null
+            ? new(parsedCombos, StringComparer.OrdinalIgnoreCase)
+            : null;
+        bool selectAllCombos = !string.IsNullOrWhiteSpace(ProgramFilterText) && parsedCombos is null;
         foreach (var item in _allGmPickerItems)
-            item.IsSelected = selected.Contains(item.Number);
+        {
+            item.IsSelected = item.IsCombo
+                ? (selectAllCombos || (selectedCombos is not null && selectedCombos.Contains(item.ComboId!)))
+                : selectedProgs.Contains(item.Number);
+        }
     }
 
     private void FilterGmPickerItems()
@@ -2532,11 +2620,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public void ToggleGmPickerItem(ForgeGmPickerItemVm item)
     {
         item.IsSelected = !item.IsSelected;
-        var nums = _allGmPickerItems.Where(x => x.IsSelected).Select(x => x.Number).OrderBy(x => x).ToList();
+        var nums = _allGmPickerItems.Where(x => !x.IsCombo && x.IsSelected).Select(x => x.Number).OrderBy(x => x).ToList();
+        var combos = _allGmPickerItems.Where(x => x.IsCombo && x.IsSelected).Select(x => x.ComboId!).ToList();
         _suppressPickerSync = true;
         try
         {
-            ProgramFilterText = FormatCompactRanges(nums);
+            ProgramFilterText = FormatSelectionTokens(nums, combos);
         }
         finally
         {
@@ -2562,25 +2651,113 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SelectInBankInGmPicker()
     {
-        bool drumsOnly = !IncludeMelodic && IncludeDrums;
+        bool drumsOnly = !IncludeMelodic && !IncludeCombos && IncludeDrums;
         var inBank = new SortedSet<int>();
+        var combosInBank = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in _tiles)
         {
-            if (t.IsDrum != drumsOnly) continue;
-            if ((t.GmNumber ?? TryParseGmNumber(t.EntryId)) is int n)
-                inBank.Add(n);
+            if (drumsOnly)
+            {
+                if (t.IsDrum && (t.GmNumber ?? TryParseGmNumber(t.EntryId)) is int dn)
+                    inBank.Add(dn);
+            }
+            else if (!t.IsDrum)
+            {
+                if (t.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IncludeCombos)
+                        combosInBank.Add(t.EntryId);
+                }
+                else if (IncludeMelodic && (t.GmNumber ?? TryParseGmNumber(t.EntryId)) is int mn)
+                {
+                    inBank.Add(mn);
+                }
+            }
         }
         _suppressPickerSync = true;
         try
         {
             foreach (var item in _allGmPickerItems)
-                item.IsSelected = inBank.Contains(item.Number);
-            ProgramFilterText = FormatCompactRanges([.. inBank]);
+            {
+                item.IsSelected = item.IsCombo
+                    ? combosInBank.Contains(item.ComboId!)
+                    : inBank.Contains(item.Number);
+            }
+            ProgramFilterText = FormatSelectionTokens([.. inBank], [.. combosInBank.OrderBy(c => c, StringComparer.OrdinalIgnoreCase)]);
         }
         finally
         {
             _suppressPickerSync = false;
         }
+    }
+
+    private static string FormatSelectionTokens(IReadOnlyList<int> sortedNums, IReadOnlyList<string> combos)
+    {
+        string numPart = FormatCompactRanges(sortedNums);
+        if (combos.Count == 0) return numPart;
+        string comboPart = string.Join(", ", combos);
+        return string.IsNullOrEmpty(numPart) ? comboPart : $"{numPart}, {comboPart}";
+    }
+
+    private (int[]? Progs, string[]? ComboIds) ParseMelodicAndComboFilter(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return (null, null);
+
+        var progSet = new SortedSet<int>();
+        var comboSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool allCombos = false;
+
+        foreach (var rawPart in raw.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string part = rawPart.Trim();
+            if (part.Length == 0) continue;
+
+            if (part.Equals("combo", StringComparison.OrdinalIgnoreCase)
+                || part.Equals("combos", StringComparison.OrdinalIgnoreCase)
+                || part.Equals("cmb", StringComparison.OrdinalIgnoreCase))
+            {
+                allCombos = true;
+                continue;
+            }
+
+            if (part.StartsWith("combo:", StringComparison.OrdinalIgnoreCase)
+                || part.StartsWith("gm_", StringComparison.OrdinalIgnoreCase))
+            {
+                string cid = part.StartsWith("combo:", StringComparison.OrdinalIgnoreCase)
+                    ? part
+                    : $"combo:{part}";
+                comboSet.Add(cid);
+                continue;
+            }
+
+            int dash = part.IndexOf('-');
+            if (dash > 0 && int.TryParse(part[..dash], out int a) && int.TryParse(part[(dash + 1)..], out int b))
+            {
+                int lo = Math.Clamp(Math.Min(a, b), 0, 127);
+                int hi = Math.Clamp(Math.Max(a, b), 0, 127);
+                for (int p = lo; p <= hi; p++) progSet.Add(p);
+            }
+            else if (int.TryParse(part, out int single) && single >= 0 && single <= 127)
+            {
+                progSet.Add(single);
+            }
+            else
+            {
+                // Match combo by partial name if user typed text
+                foreach (var t in _tiles)
+                {
+                    if (t.EntryId.StartsWith("combo:", StringComparison.OrdinalIgnoreCase)
+                        && (t.EntryId.Contains(part, StringComparison.OrdinalIgnoreCase)
+                            || t.EntryName.Contains(part, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        comboSet.Add(t.EntryId);
+                    }
+                }
+            }
+        }
+
+        return ([.. progSet], allCombos ? null : [.. comboSet]);
     }
 
     private static string FormatCompactRanges(IReadOnlyList<int> sorted)

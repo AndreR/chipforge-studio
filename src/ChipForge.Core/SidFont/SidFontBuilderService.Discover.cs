@@ -48,26 +48,33 @@ public sealed partial class SidFontBuilderService
                 byGroup[(r, d)] = [];
 
         var comboEntries = new List<(string Id, IReadOnlyList<SidFontComboLayer> Layers)>();
-        if (options.IncludeMelodic)
+        var seenCombo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (options.Combos is { Count: > 0 })
         {
-            var seenCombo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (options.Combos is { Count: > 0 })
+            foreach (var c in options.Combos)
             {
-                foreach (var c in options.Combos)
-                {
-                    if (c.Layers is { Count: >= 2 } && seenCombo.Add(c.Id))
-                        comboEntries.Add((c.Id, c.Layers));
-                }
+                if (c.Layers is { Count: >= 2 } && seenCombo.Add(c.Id))
+                    comboEntries.Add((c.Id, c.Layers));
             }
-            if (File.Exists(options.OutputPath))
+        }
+        if (options.IncludeCombos && File.Exists(options.OutputPath))
+        {
+            HashSet<string>? comboIdFilter = options.ComboIds is not null
+                ? new HashSet<string>(options.ComboIds, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (comboIdFilter is null || comboIdFilter.Count > 0)
             {
                 try
                 {
                     var existingPack = SidFontArchive.Load(options.OutputPath);
                     foreach (var e in existingPack.Bank.Entries)
                     {
-                        if (e.ComboLayers is { Count: >= 2 } && seenCombo.Add(e.Id))
+                        if (e.ComboLayers is { Count: >= 2 }
+                            && (comboIdFilter is null || comboIdFilter.Contains(e.Id))
+                            && seenCombo.Add(e.Id))
+                        {
                             comboEntries.Add((e.Id, e.ComboLayers));
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -79,6 +86,7 @@ public sealed partial class SidFontBuilderService
 
         int totalCells = (programs.Length + comboEntries.Count) * regs.Length * durs.Length * vels.Length + drumNotes.Length;
         int prepared = 0;
+        int silentSkipped = 0;
 
         foreach (int prog in programs)
         {
@@ -111,12 +119,19 @@ public sealed partial class SidFontBuilderService
                             _ => 96,
                         };
                         float[] wav = RenderSf2Probe(options.Sf2Path, [prog], anchorPitch, gateSec, totalSec, sampleRate, isPerc: false, midiVel);
-                        float[] sig = new float[436];
-                        if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
+                        if (IsWavSilent(wav))
                         {
-                            string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
-                            byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
-                                bucketKey, prog, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                            silentSkipped++;
+                        }
+                        else
+                        {
+                            float[] sig = new float[436];
+                            if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
+                            {
+                                string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
+                                byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
+                                    bucketKey, prog, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                            }
                         }
                         prepared++;
                         if (prepared % 32 == 0)
@@ -168,12 +183,19 @@ public sealed partial class SidFontBuilderService
                             _ => 96,
                         };
                         float[] wav = RenderSf2ComboProbe(options.Sf2Path, comboLayers, anchorPitch, gateSec, totalSec, sampleRate, midiVel);
-                        float[] sig = new float[436];
-                        if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
+                        if (IsWavSilent(wav))
                         {
-                            string bucketKey = SidFontBucketStore.FormatBucketKey(comboId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
-                            byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
-                                bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                            silentSkipped++;
+                        }
+                        else
+                        {
+                            float[] sig = new float[436];
+                            if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
+                            {
+                                string bucketKey = SidFontBucketStore.FormatBucketKey(comboId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
+                                byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
+                                    bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                            }
                         }
                         prepared++;
                         if (prepared % 32 == 0)
@@ -201,11 +223,18 @@ public sealed partial class SidFontBuilderService
                 break;
             string entryId = $"perc:{note:D2}";
             float[] wav = RenderSf2Probe(options.Sf2Path, [0], note, 0.14f, 0.32f, sampleRate, isPerc: true);
-            float[] sig = new float[436];
-            if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, 48, 0.14f, sig))
+            if (IsWavSilent(wav))
             {
-                string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format("any", "short", "mid", "retrigger"));
-                drumSlots.Add(new DiscoverTargetSlot(bucketKey, note, "drums", 48, "short", 0.14f, "mid", 100, sig));
+                silentSkipped++;
+            }
+            else
+            {
+                float[] sig = new float[436];
+                if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, 48, 0.14f, sig))
+                {
+                    string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format("any", "short", "mid", "retrigger"));
+                    drumSlots.Add(new DiscoverTargetSlot(bucketKey, note, "drums", 48, "short", 0.14f, "mid", 100, sig));
+                }
             }
             prepared++;
             if (prepared % 16 == 0)
@@ -223,6 +252,9 @@ public sealed partial class SidFontBuilderService
             for (int i = 0; i < drumSlots.Count; i++)
                 Array.Copy(drumSlots[i].Sig436, 0, flatDrumSigs, i * 436, 436);
         }
+
+        if (silentSkipped > 0)
+            OnLog?.Invoke($"[sidfont-discover] Skipped {silentSkipped} silent SF2 probe(s).");
 
         int totalTargetBuckets = byGroup.Values.Sum(l => l.Count) + drumSlots.Count;
         if (totalTargetBuckets == 0)
@@ -418,7 +450,7 @@ public sealed partial class SidFontBuilderService
                     }
                 }
             }
-            if (store.CountFullBuckets(targetBucketKeys) >= targetBucketKeys.Count)
+            if (!options.DiscoverContinueWhenFull && store.CountFullBuckets(targetBucketKeys) >= targetBucketKeys.Count)
                 break;
         }
 

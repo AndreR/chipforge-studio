@@ -53,9 +53,41 @@ public sealed class ForgeClusterTile
 /// </summary>
 public sealed class ForgeClusterMapControl : Control
 {
+    private sealed class RefCountedImage(SKImage image)
+    {
+        private int _refs = 1;
+        public SKImage Image { get; } = image;
+
+        public bool TryAddRef()
+        {
+            int cur = System.Threading.Volatile.Read(ref _refs);
+            while (cur > 0)
+            {
+                if (System.Threading.Interlocked.CompareExchange(ref _refs, cur + 1, cur) == cur)
+                    return true;
+                cur = System.Threading.Volatile.Read(ref _refs);
+            }
+            return false;
+        }
+
+        public void Release()
+        {
+            if (System.Threading.Interlocked.Decrement(ref _refs) == 0)
+                Image.Dispose();
+        }
+    }
+
     private IReadOnlyList<ForgeClusterTile> _tiles = [];
     private readonly List<SKPoint> _positions = [];
     private SKPoint[] _positionsArray = [];
+    private readonly List<(int Start, int Count, bool IsDrum, float MinX, float MinY, float MaxX, float MaxY)> _hitBlocks = [];
+    private int[] _runningIndices = [];
+    private RefCountedImage? _cachedBaseImage;
+    private float _cachedImageW = -1f;
+    private float _cachedImageH = -1f;
+    private float _cachedImageScale = -1f;
+    private bool _cachedImageLight;
+    private bool _baseDirty = true;
     private float _cachedWidth = -1f;
     private float _cachedViewportH = -1f;
     private bool _layoutDirty = true;
@@ -75,11 +107,25 @@ public sealed class ForgeClusterMapControl : Control
         Cursor = new Cursor(StandardCursorType.Hand);
     }
 
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        DisposeCachedBase();
+    }
+
+    private void DisposeCachedBase()
+    {
+        _cachedBaseImage?.Release();
+        _cachedBaseImage = null;
+        _baseDirty = true;
+    }
+
     public void SetTiles(IReadOnlyList<ForgeClusterTile> tiles)
     {
         _tiles = tiles;
         _hoveredIndex = -1;
         _layoutDirty = true;
+        _baseDirty = true;
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -87,10 +133,15 @@ public sealed class ForgeClusterMapControl : Control
     public void TickPulse(double dtSec)
     {
         _pulsePhase = (_pulsePhase + dtSec * 3.2) % (Math.PI * 2.0);
-        InvalidateVisual();
+        if (_runningIndices.Length > 0)
+            InvalidateVisual();
     }
 
-    public void RefreshVisual() => InvalidateVisual();
+    public void RefreshVisual()
+    {
+        _baseDirty = true;
+        InvalidateVisual();
+    }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -117,10 +168,12 @@ public sealed class ForgeClusterMapControl : Control
         _cachedWidth = width;
         _cachedViewportH = viewportHeight;
         _layoutDirty = false;
+        _baseDirty = true;
         int n = _tiles.Count;
         _padX = 8f;
         _padY = 8f;
         _positions.Clear();
+        _hitBlocks.Clear();
         float usableW = MathF.Max(40f, width - _padX * 2f);
         float usableH = MathF.Max(80f, viewportHeight - _padY * 2f);
 
@@ -203,6 +256,12 @@ public sealed class ForgeClusterMapControl : Control
 
                 if (recordPositions)
                 {
+                    float blockMinX = curX;
+                    float blockMinY = curY;
+                    float blockMaxX = curX + bW;
+                    float blockMaxY = curY + bH;
+                    _hitBlocks.Add((b.Start, b.Count, b.IsDrum, blockMinX, blockMinY, blockMaxX, blockMaxY));
+
                     if (!b.IsDrum && b.Count == 54 && bCols == 9 && bRows == 6)
                     {
                         var occupied = new bool[54];
@@ -282,13 +341,20 @@ public sealed class ForgeClusterMapControl : Control
         float x = (float)p.X;
         float y = (float)p.Y;
         float hitPad = MathF.Max(1f, (_tilePitch - _tileSize) * 0.5f);
-        for (int i = 0; i < _positions.Count && i < _tiles.Count; i++)
+        for (int bi = 0; bi < _hitBlocks.Count; bi++)
         {
-            var pos = _positions[i];
-            if (x >= pos.X - hitPad && x <= pos.X + _tileSize + hitPad
-                && y >= pos.Y - hitPad && y <= pos.Y + _tileSize + hitPad)
+            var b = _hitBlocks[bi];
+            if (x < b.MinX - hitPad || x > b.MaxX + hitPad || y < b.MinY - hitPad || y > b.MaxY + hitPad)
+                continue;
+            int end = Math.Min(b.Start + b.Count, Math.Min(_positions.Count, _tiles.Count));
+            for (int i = b.Start; i < end; i++)
             {
-                return i;
+                var pos = _positions[i];
+                if (x >= pos.X - hitPad && x <= pos.X + _tileSize + hitPad
+                    && y >= pos.Y - hitPad && y <= pos.Y + _tileSize + hitPad)
+                {
+                    return i;
+                }
             }
         }
         return -1;
@@ -311,7 +377,9 @@ public sealed class ForgeClusterMapControl : Control
                 ForgeTileVisualState.TierImproved => "Tier verbessert △",
                 ForgeTileVisualState.Worsened => "Loss erhöht ▼",
                 ForgeTileVisualState.Aliased => $"Alias ↪ ({t.AliasReason ?? "verifiziert"})",
-                ForgeTileVisualState.Skipped => "Übersprungen",
+                ForgeTileVisualState.Skipped => string.Equals(t.AliasReason, ChipForge.Core.SidFont.SidFontCellAlias.SilentProbeReason, StringComparison.OrdinalIgnoreCase)
+                    ? "n/a (SF2-Probe stumm)"
+                    : "Übersprungen",
                 ForgeTileVisualState.Failed => "Fehler ×",
                 _ => "Warteschlange",
             };
@@ -350,13 +418,87 @@ public sealed class ForgeClusterMapControl : Control
             TileClicked?.Invoke(_tiles[idx]);
     }
 
+    private void EnsureBaseLayer(float w, float h, float scale, bool isLight)
+    {
+        if (!_baseDirty && _cachedBaseImage is not null
+            && MathF.Abs(w - _cachedImageW) < 0.5f
+            && MathF.Abs(h - _cachedImageH) < 0.5f
+            && MathF.Abs(scale - _cachedImageScale) < 0.01f
+            && isLight == _cachedImageLight)
+        {
+            return;
+        }
+
+        _cachedBaseImage?.Release();
+        _cachedBaseImage = null;
+        _baseDirty = false;
+        _cachedImageW = w;
+        _cachedImageH = h;
+        _cachedImageScale = scale;
+        _cachedImageLight = isLight;
+
+        var runningList = new List<int>(24);
+        int count = Math.Min(_tiles.Count, _positionsArray.Length);
+        for (int i = 0; i < count; i++)
+        {
+            if (_tiles[i].State == ForgeTileVisualState.Running)
+                runningList.Add(i);
+        }
+        _runningIndices = runningList.Count > 0 ? runningList.ToArray() : [];
+
+        int pxW = Math.Max(1, (int)MathF.Ceiling(w * scale));
+        int pxH = Math.Max(1, (int)MathF.Ceiling(h * scale));
+        if (pxW > 8192 || pxH > 8192)
+            return;
+
+        var info = new SKImageInfo(pxW, pxH, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var surface = SKSurface.Create(info);
+        if (surface is null)
+            return;
+
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        canvas.Scale(scale, scale);
+        ClusterDrawOp.DrawBaseLayer(canvas, w, h, _tiles, _positionsArray, _tileSize, isLight);
+        _cachedBaseImage = new RefCountedImage(surface.Snapshot());
+    }
+
+    private int[] ResolveHoveredSiblings()
+    {
+        if (_hoveredIndex < 0 || _hoveredIndex >= _tiles.Count)
+            return [];
+        string hoveredId = _tiles[_hoveredIndex].EntryId;
+        foreach (var b in _hitBlocks)
+        {
+            if (_hoveredIndex >= b.Start && _hoveredIndex < b.Start + b.Count && !b.IsDrum)
+            {
+                int end = Math.Min(b.Start + b.Count, Math.Min(_tiles.Count, _positionsArray.Length));
+                var list = new List<int>(end - b.Start);
+                for (int i = b.Start; i < end; i++)
+                {
+                    if (i != _hoveredIndex && string.Equals(_tiles[i].EntryId, hoveredId, StringComparison.Ordinal))
+                        list.Add(i);
+                }
+                return list.ToArray();
+            }
+        }
+        return [];
+    }
+
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(Bounds.Size);
         if (bounds.Width <= 4 || bounds.Height <= 4) return;
         ComputeLayout((float)bounds.Width, (float)ResolveViewportHeight(bounds.Height));
         bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
-        context.Custom(new ClusterDrawOp(bounds, _tiles, _positionsArray, _tileSize, _hoveredIndex, (float)_pulsePhase, isLight));
+        float scale = (float)(TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0);
+        if (scale <= 0f || !float.IsFinite(scale)) scale = 1f;
+        EnsureBaseLayer((float)bounds.Width, (float)bounds.Height, scale, isLight);
+        int[] siblingIndices = ResolveHoveredSiblings();
+        var retainedBase = _cachedBaseImage is { } holder && holder.TryAddRef() ? holder : null;
+        context.Custom(new ClusterDrawOp(
+            bounds, _tiles, _positionsArray, _tileSize, _hoveredIndex, siblingIndices,
+            _runningIndices, retainedBase, (float)_pulsePhase, isLight));
     }
 
     private sealed class ClusterDrawOp(
@@ -365,11 +507,14 @@ public sealed class ForgeClusterMapControl : Control
         SKPoint[] positions,
         float size,
         int hoveredIdx,
+        int[] siblingIndices,
+        int[] runningIndices,
+        RefCountedImage? baseImage,
         float pulsePhase,
         bool isLight) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
-        public void Dispose() { }
+        public void Dispose() => baseImage?.Release();
         public bool Equals(ICustomDrawOperation? other) => false;
         public bool HitTest(Point p) => bounds.Contains(p);
 
@@ -405,15 +550,69 @@ public sealed class ForgeClusterMapControl : Control
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
 
+            if (baseImage is not null)
+            {
+                canvas.DrawImage(baseImage.Image, new SKRect(0, 0, w, h));
+            }
+            else
+            {
+                DrawBaseLayer(canvas, w, h, tiles, positions, size, isLight);
+            }
+
+            if (runningIndices.Length > 0)
+            {
+                byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
+                var tilePaint = t_tilePaint ??= new SKPaint { Style = SKPaintStyle.Fill };
+                for (int ri = 0; ri < runningIndices.Length; ri++)
+                {
+                    int idx = runningIndices[ri];
+                    if ((uint)idx >= (uint)tiles.Count || (uint)idx >= (uint)positions.Length) continue;
+                    var t = tiles[idx];
+                    float x = positions[idx].X;
+                    float y = positions[idx].Y;
+                    var fillColor = ResolveTileColor(t, isLight, pulseAlpha);
+                    if (!t.IsFilterMatched)
+                        fillColor = fillColor.WithAlpha((byte)Math.Max(24, fillColor.Alpha * 0.18f));
+                    tilePaint.Color = fillColor;
+                    var rect = new SKRect(x, y, x + size, y + size);
+                    if (size <= 13f)
+                        canvas.DrawRect(rect, tilePaint);
+                    else
+                        canvas.DrawRoundRect(rect, 1.5f, 1.5f, tilePaint);
+                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, s_activeStroke);
+                }
+            }
+
+            for (int si = 0; si < siblingIndices.Length; si++)
+            {
+                int idx = siblingIndices[si];
+                if ((uint)idx >= (uint)positions.Length) continue;
+                var rect = new SKRect(positions[idx].X, positions[idx].Y, positions[idx].X + size, positions[idx].Y + size);
+                canvas.DrawRoundRect(rect, 1.5f, 1.5f, s_siblingHoverStroke);
+            }
+
+            if ((uint)hoveredIdx < (uint)positions.Length)
+            {
+                var rect = new SKRect(positions[hoveredIdx].X, positions[hoveredIdx].Y, positions[hoveredIdx].X + size, positions[hoveredIdx].Y + size);
+                canvas.DrawRoundRect(rect, 1.5f, 1.5f, s_hoverStroke);
+            }
+        }
+
+        public static void DrawBaseLayer(
+            SKCanvas canvas,
+            float w,
+            float h,
+            IReadOnlyList<ForgeClusterTile> tiles,
+            SKPoint[] positions,
+            float size,
+            bool isLight)
+        {
             var bgPaint = isLight ? s_bgPaintLight : s_bgPaintDark;
             canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 6, 6), bgPaint);
 
             var tilePaint = t_tilePaint ??= new SKPaint { Style = SKPaintStyle.Fill };
-            var activeStroke = s_activeStroke;
             var filterMatchStroke = s_filterMatchStroke;
             var improvedStroke = s_improvedStroke;
-            var hoverStroke = s_hoverStroke;
-            var siblingHoverStroke = s_siblingHoverStroke;
             var symbolFillLight = s_symbolFillLight;
             var symbolOutlineDark = s_symbolOutlineDark;
             var symbolFillDark = s_symbolFillDark;
@@ -430,17 +629,16 @@ public sealed class ForgeClusterMapControl : Control
             chkFillLight.StrokeWidth = MathF.Max(1.3f, size * 0.11f);
             var reusablePath = t_reusablePath ??= new SKPath();
 
-            byte pulseAlpha = (byte)(185 + 70 * (0.5 + 0.5 * Math.Sin(pulsePhase)));
-            string? hoveredEntryId = hoveredIdx >= 0 && hoveredIdx < tiles.Count ? tiles[hoveredIdx].EntryId : null;
-
             for (int i = 0; i < tiles.Count && i < positions.Length; i++)
             {
                 var t = tiles[i];
+                if (t.State == ForgeTileVisualState.Running)
+                    continue;
                 float x = positions[i].X;
                 float y = positions[i].Y;
                 if (y > h) continue;
 
-                var fillColor = ResolveTileColor(t, isLight, pulseAlpha);
+                var fillColor = ResolveTileColor(t, isLight, 255);
                 if (!t.IsFilterMatched)
                     fillColor = fillColor.WithAlpha((byte)Math.Max(24, fillColor.Alpha * 0.18f));
                 tilePaint.Color = fillColor;
@@ -452,7 +650,6 @@ public sealed class ForgeClusterMapControl : Control
 
                 if (t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened)
                 {
-                    // High-contrast centered triangle: ▲ best improved, △ tier improved, ▼ loss worsened
                     float lum = (0.299f * fillColor.Red + 0.587f * fillColor.Green + 0.114f * fillColor.Blue) / 255f;
                     bool brightBg = lum > 0.58f;
                     float cx = x + size * 0.5f;
@@ -474,7 +671,6 @@ public sealed class ForgeClusterMapControl : Control
                     reusablePath.Close();
                     if (t.State == ForgeTileVisualState.TierImproved)
                     {
-                        // Hollow triangle △ uses high-contrast stroke directly (dark on bright lime/yellow, white on dark green/red)
                         canvas.DrawPath(reusablePath, brightBg ? symbolOutlineDark : symbolOutlineLight);
                     }
                     else
@@ -505,18 +701,11 @@ public sealed class ForgeClusterMapControl : Control
 
                 if (t.State == ForgeTileVisualState.Aliased || (t.State == ForgeTileVisualState.Queued && t.AliasReason is { Length: > 0 }))
                 {
-                    // Fast allocation-free corner marker (no SKPath / DrawRoundRect per tile)
                     float corner = MathF.Max(2f, MathF.Round(size * 0.34f));
                     canvas.DrawRect(x + size - corner, y, corner, corner, aliasFill);
                 }
 
-                if (t.State == ForgeTileVisualState.Running)
-                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, activeStroke);
-                else if (i == hoveredIdx)
-                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, hoverStroke);
-                else if (hoveredEntryId is not null && string.Equals(t.EntryId, hoveredEntryId, StringComparison.Ordinal))
-                    canvas.DrawRoundRect(rect, 1.5f, 1.5f, siblingHoverStroke);
-                else if (t.IsFilterMatched && t.IsFilterPreviewHighlighted)
+                if (t.IsFilterMatched && t.IsFilterPreviewHighlighted)
                     canvas.DrawRoundRect(rect, 1.5f, 1.5f, filterMatchStroke);
             }
 
