@@ -47,7 +47,37 @@ public sealed partial class SidFontBuilderService
             foreach (string d in durs)
                 byGroup[(r, d)] = [];
 
-        int totalCells = programs.Length * regs.Length * durs.Length * vels.Length + drumNotes.Length;
+        var comboEntries = new List<(string Id, IReadOnlyList<SidFontComboLayer> Layers)>();
+        if (options.IncludeMelodic)
+        {
+            var seenCombo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (options.Combos is { Count: > 0 })
+            {
+                foreach (var c in options.Combos)
+                {
+                    if (c.Layers is { Count: >= 2 } && seenCombo.Add(c.Id))
+                        comboEntries.Add((c.Id, c.Layers));
+                }
+            }
+            if (File.Exists(options.OutputPath))
+            {
+                try
+                {
+                    var existingPack = SidFontArchive.Load(options.OutputPath);
+                    foreach (var e in existingPack.Bank.Entries)
+                    {
+                        if (e.ComboLayers is { Count: >= 2 } && seenCombo.Add(e.Id))
+                            comboEntries.Add((e.Id, e.ComboLayers));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    OnLog?.Invoke($"[sidfont-discover] Warning: could not read existing combos from '{options.OutputPath}': {ex.Message}");
+                }
+            }
+        }
+
+        int totalCells = (programs.Length + comboEntries.Count) * regs.Length * durs.Length * vels.Length + drumNotes.Length;
         int prepared = 0;
 
         foreach (int prog in programs)
@@ -100,6 +130,63 @@ public sealed partial class SidFontBuilderService
                                 null,
                                 null,
                                 $"Discover Prep: {entryId} ({prepared}/{totalCells})",
+                                []));
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (var (comboId, comboLayers) in comboEntries)
+        {
+            if (ct.IsCancellationRequested)
+                break;
+            int baseProg = Math.Clamp(comboLayers[0].Program, 0, 127);
+            foreach (string reg in regs)
+            {
+                int anchorPitch = reg switch
+                {
+                    "low" => 48,
+                    "high" => 79,
+                    _ => 60,
+                };
+                foreach (string dur in durs)
+                {
+                    float gateSec = dur switch
+                    {
+                        "short" => 0.18f,
+                        "sustained" => 2.40f,
+                        _ => 1.00f,
+                    };
+                    float totalSec = gateSec + 0.25f;
+                    foreach (string vel in vels)
+                    {
+                        int midiVel = vel switch
+                        {
+                            "soft" => 48,
+                            "hard" => 127,
+                            _ => 96,
+                        };
+                        float[] wav = RenderSf2ComboProbe(options.Sf2Path, comboLayers, anchorPitch, gateSec, totalSec, sampleRate, midiVel);
+                        float[] sig = new float[436];
+                        if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
+                        {
+                            string bucketKey = SidFontBucketStore.FormatBucketKey(comboId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
+                            byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
+                                bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                        }
+                        prepared++;
+                        if (prepared % 32 == 0)
+                        {
+                            OnProgress?.Invoke(new SidFontProgressSnapshot(
+                                prepared,
+                                Math.Max(1, totalCells),
+                                0,
+                                swTotal.Elapsed.TotalSeconds,
+                                prepared / Math.Max(0.01, swTotal.Elapsed.TotalMinutes),
+                                null,
+                                null,
+                                $"Discover Prep: {comboId} ({prepared}/{totalCells})",
                                 []));
                         }
                     }

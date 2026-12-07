@@ -1041,13 +1041,17 @@ public sealed partial class SidFontBuilderService : IDisposable
 
         if (!cancelled)
         {
-            bool anyPostFixed = false;
-            foreach (string eid in entryMap.Keys.ToList())
-            {
-                if (FinalizeEntryAliases(ctx, eid))
-                    anyPostFixed = true;
-            }
-            if (anyPostFixed || !File.Exists(outPath))
+            int anyPostFixedInt = 0;
+            var allEntryIds = entryMap.Keys.ToList();
+            Parallel.ForEach(
+                allEntryIds,
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 16) },
+                eid =>
+                {
+                    if (FinalizeEntryAliases(ctx, eid))
+                        Interlocked.Exchange(ref anyPostFixedInt, 1);
+                });
+            if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());
         }
         else if (!File.Exists(outPath))

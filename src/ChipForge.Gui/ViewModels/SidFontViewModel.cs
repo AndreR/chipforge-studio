@@ -201,12 +201,62 @@ public sealed record SidFontMatrixCell(
     int VelocityIndex,
     IReadOnlyList<SidFontQuadCell> Quads);
 
+public sealed record ComboGmOption(
+    int Program,
+    string Name,
+    string Family,
+    int FamilyIndex)
+{
+    public string Code => $"{Program:D3}";
+    public string DisplayLabel => $"{Program:D3} · {Name}";
+}
+
 public sealed partial class ComboLayerVm : ObservableObject
 {
+    private static readonly string[] GmShortFamilies =
+    [
+        "Piano", "Chromatic", "Organ", "Guitar", "Bass", "Strings", "Ensemble", "Brass",
+        "Reed", "Pipe", "Synth Lead", "Synth Pad", "Synth FX", "Ethnic", "Percussive", "SFX",
+    ];
+
+    public static IReadOnlyList<string> FamilyOptions =>
+    [
+        Loc.Instance["SidFontComboAllFamilies"],
+        "Piano (0–7)",
+        "Chromatic (8–15)",
+        "Organ (16–23)",
+        "Guitar (24–31)",
+        "Bass (32–39)",
+        "Strings (40–47)",
+        "Ensemble (48–55)",
+        "Brass (56–63)",
+        "Reed (64–71)",
+        "Pipe (72–79)",
+        "Synth Lead (80–87)",
+        "Synth Pad (88–95)",
+        "Synth FX (96–103)",
+        "Ethnic (104–111)",
+        "Percussive (112–119)",
+        "SFX (120–127)",
+    ];
+
+    public static IReadOnlyList<ComboGmOption> AllProgramOptions { get; } =
+        Enumerable.Range(0, 128)
+            .Select(p => new ComboGmOption(
+                p,
+                SidFontGmCatalog.GetMelodicName(p),
+                GmShortFamilies[Math.Clamp(p / 8, 0, 15)],
+                (p / 8) + 1))
+            .ToList();
+
     private int _program;
     [ObservableProperty] private int _bank;
     [ObservableProperty] private float _gain = 1.0f;
     [ObservableProperty] private int _transpose;
+    [ObservableProperty] private string _pickerSearch = "";
+    [ObservableProperty] private int _selectedFamilyIndex;
+
+    public ObservableCollection<ComboGmOption> FilteredPrograms { get; } = new(AllProgramOptions);
 
     public int Program
     {
@@ -216,29 +266,76 @@ public sealed partial class ComboLayerVm : ObservableObject
             if (value < 0) return;
             int clamped = Math.Clamp(value, 0, 127);
             if (SetProperty(ref _program, clamped))
+            {
                 OnPropertyChanged(nameof(ProgramLabel));
+                OnPropertyChanged(nameof(ProgramFamily));
+            }
         }
     }
 
-    public decimal? BankValue
+    public string BankText
     {
-        get => Bank;
-        set => Bank = value.HasValue ? Math.Clamp((int)Math.Round(value.Value), 0, 128) : 0;
+        get => Bank.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            if (int.TryParse(value?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v))
+                Bank = Math.Clamp(v, 0, 128);
+            OnPropertyChanged(nameof(BankText));
+        }
     }
 
-    public decimal? GainValue
+    public string GainText
     {
-        get => (decimal)Gain;
-        set => Gain = value.HasValue ? Math.Clamp((float)value.Value, 0.1f, 2.0f) : 1.0f;
+        get => Gain.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            string norm = (value ?? "").Trim().Replace(',', '.');
+            if (float.TryParse(norm, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v))
+                Gain = Math.Clamp((float)Math.Round(v, 2), 0.1f, 2.0f);
+            OnPropertyChanged(nameof(GainText));
+        }
     }
 
-    public decimal? TransposeValue
+    public string TransposeText
     {
-        get => Transpose;
-        set => Transpose = value.HasValue ? Math.Clamp((int)Math.Round(value.Value), -24, 24) : 0;
+        get => Transpose > 0 ? $"+{Transpose}" : Transpose.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            string norm = (value ?? "").Trim().TrimStart('+');
+            if (int.TryParse(norm, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v))
+                Transpose = Math.Clamp(v, -24, 24);
+            OnPropertyChanged(nameof(TransposeText));
+        }
     }
 
     public string ProgramLabel => $"{Program:D3} · {SidFontGmCatalog.GetMelodicName(Program)}";
+    public string ProgramFamily => GmShortFamilies[Math.Clamp(Program / 8, 0, 15)];
+
+    public void SelectProgram(int program) => Program = program;
+    public void StepBank(int delta) => Bank = Math.Clamp(Bank + delta, 0, 128);
+    public void StepGain(float delta) => Gain = Math.Clamp((float)Math.Round(Gain + delta, 2), 0.1f, 2.0f);
+    public void StepTranspose(int delta) => Transpose = Math.Clamp(Transpose + delta, -24, 24);
+
+    partial void OnPickerSearchChanged(string value) => RebuildFilteredPrograms();
+    partial void OnSelectedFamilyIndexChanged(int value) => RebuildFilteredPrograms();
+
+    private void RebuildFilteredPrograms()
+    {
+        string q = (PickerSearch ?? "").Trim();
+        int fam = SelectedFamilyIndex;
+        FilteredPrograms.Clear();
+        foreach (var opt in AllProgramOptions)
+        {
+            if (fam > 0 && opt.FamilyIndex != fam)
+                continue;
+            if (!string.IsNullOrEmpty(q)
+                && !opt.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !opt.Family.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !opt.Code.Contains(q, StringComparison.OrdinalIgnoreCase))
+                continue;
+            FilteredPrograms.Add(opt);
+        }
+    }
 
     partial void OnBankChanged(int value)
     {
@@ -248,7 +345,7 @@ public sealed partial class ComboLayerVm : ObservableObject
             Bank = clamped;
             return;
         }
-        OnPropertyChanged(nameof(BankValue));
+        OnPropertyChanged(nameof(BankText));
     }
 
     partial void OnGainChanged(float value)
@@ -259,7 +356,7 @@ public sealed partial class ComboLayerVm : ObservableObject
             Gain = clamped;
             return;
         }
-        OnPropertyChanged(nameof(GainValue));
+        OnPropertyChanged(nameof(GainText));
     }
 
     partial void OnTransposeChanged(int value)
@@ -270,7 +367,7 @@ public sealed partial class ComboLayerVm : ObservableObject
             Transpose = clamped;
             return;
         }
-        OnPropertyChanged(nameof(TransposeValue));
+        OnPropertyChanged(nameof(TransposeText));
     }
 
     public SidFontComboLayer ToModel() => new()
@@ -426,12 +523,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _isComboComposerOpen;
     [ObservableProperty] private string _comboName = "";
+    private bool _isComboNameAuto = true;
+    private bool _updatingComboNameInternal;
 
     public ObservableCollection<ComboLayerVm> ComboLayers { get; } = [];
-    public IReadOnlyList<string> GmProgramItems { get; } =
-        Enumerable.Range(0, 128)
-            .Select(p => $"{p:D3} · {SidFontGmCatalog.GetMelodicName(p)}")
-            .ToList();
 
     public bool CanPreviewComboMix => ComboLayers.Count > 0;
     public bool CanForgeCombo => ComboLayers.Count >= 2;
@@ -508,14 +603,58 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         OptimizeInForgeRequested?.Invoke(ResolveTargetPackPath(), SelectedEntry.Entry);
     }
 
+    partial void OnComboNameChanged(string value)
+    {
+        if (_updatingComboNameInternal)
+            return;
+        _isComboNameAuto = string.IsNullOrWhiteSpace(value);
+    }
+
+    private string BuildAutoComboName() =>
+        string.Join(" + ", ComboLayers.Select(l => Catalog.GmShortName(l.Program)).Distinct());
+
+    private void RefreshAutoComboName()
+    {
+        if (!_isComboNameAuto && !string.IsNullOrWhiteSpace(ComboName))
+            return;
+        _updatingComboNameInternal = true;
+        try
+        {
+            ComboName = BuildAutoComboName();
+            _isComboNameAuto = true;
+        }
+        finally
+        {
+            _updatingComboNameInternal = false;
+        }
+    }
+
+    private ComboLayerVm CreateComboLayer(int program)
+    {
+        var layer = new ComboLayerVm
+        {
+            Program = Math.Clamp(program, 0, 127),
+            Bank = 0,
+            Gain = 1.0f,
+            Transpose = 0,
+        };
+        layer.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ComboLayerVm.Program))
+                RefreshAutoComboName();
+        };
+        return layer;
+    }
+
     public void ToggleComboComposer()
     {
         if (!IsComboComposerOpen && ComboLayers.Count == 0)
         {
-            AddComboLayer(0);
-            AddComboLayer(48);
-            if (string.IsNullOrWhiteSpace(ComboName))
-                ComboName = $"{Catalog.GmShortName(0)} + {Catalog.GmShortName(48)}";
+            _isComboNameAuto = string.IsNullOrWhiteSpace(ComboName);
+            ComboLayers.Add(CreateComboLayer(0));
+            ComboLayers.Add(CreateComboLayer(48));
+            RefreshAutoComboName();
+            NotifyComboComposerChanged();
         }
         IsComboComposerOpen = !IsComboComposerOpen;
     }
@@ -524,27 +663,46 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         ComboLayers.Clear();
         foreach (int p in gmPrograms.Select(p => Math.Clamp(p, 0, 127)).Distinct())
-            ComboLayers.Add(new ComboLayerVm { Program = p, Bank = 0, Gain = 1.0f, Transpose = 0 });
+            ComboLayers.Add(CreateComboLayer(p));
         if (ComboLayers.Count == 0)
-            ComboLayers.Add(new ComboLayerVm { Program = 0, Bank = 0, Gain = 1.0f, Transpose = 0 });
+            ComboLayers.Add(CreateComboLayer(0));
 
-        ComboName = !string.IsNullOrWhiteSpace(suggestedName)
-            ? suggestedName.Trim()
-            : string.Join(" + ", ComboLayers.Select(l => Catalog.GmShortName(l.Program)).Distinct());
+        if (!string.IsNullOrWhiteSpace(suggestedName))
+        {
+            _updatingComboNameInternal = true;
+            try
+            {
+                ComboName = suggestedName.Trim();
+                _isComboNameAuto = false;
+            }
+            finally
+            {
+                _updatingComboNameInternal = false;
+            }
+        }
+        else
+        {
+            _isComboNameAuto = true;
+            RefreshAutoComboName();
+        }
         IsComboComposerOpen = true;
         NotifyComboComposerChanged();
     }
 
     public void AddComboLayer(int program = 0)
     {
-        ComboLayers.Add(new ComboLayerVm { Program = Math.Clamp(program, 0, 127), Bank = 0, Gain = 1.0f, Transpose = 0 });
+        ComboLayers.Add(CreateComboLayer(program));
+        RefreshAutoComboName();
         NotifyComboComposerChanged();
     }
 
     public void RemoveComboLayer(ComboLayerVm layer)
     {
         if (ComboLayers.Remove(layer))
+        {
+            RefreshAutoComboName();
             NotifyComboComposerChanged();
+        }
     }
 
     private void NotifyComboComposerChanged()

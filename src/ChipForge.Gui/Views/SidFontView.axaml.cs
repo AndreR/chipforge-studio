@@ -343,4 +343,67 @@ public partial class SidFontView : UserControl
     }
 
     private void OnForgeComboClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestForgeCombo();
+
+    private void OnComboProgramOptionClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ComboGmOption opt } btn)
+        {
+            var layer = FindParentComboLayer(btn);
+            layer?.SelectProgram(opt.Program);
+            CloseEnclosingFlyout(btn);
+        }
+    }
+
+    private void OnComboStepBankClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ComboLayerVm layer, CommandParameter: string s }
+            && int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int delta))
+        {
+            layer.StepBank(delta);
+        }
+    }
+
+    private void OnComboStepGainClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ComboLayerVm layer, CommandParameter: string s }
+            && float.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float delta))
+        {
+            layer.StepGain(delta);
+        }
+    }
+
+    private void OnComboStepTransposeClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ComboLayerVm layer, CommandParameter: string s }
+            && int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int delta))
+        {
+            layer.StepTranspose(delta);
+        }
+    }
+
+    private static ComboLayerVm? FindParentComboLayer(Control start)
+    {
+        StyledElement? cur = start;
+        while (cur is not null)
+        {
+            if (cur.DataContext is ComboLayerVm layer)
+                return layer;
+            cur = cur.Parent;
+        }
+        return null;
+    }
+
+    private static void CloseEnclosingFlyout(Control start)
+    {
+        StyledElement? cur = start;
+        while (cur is not null)
+        {
+            if (cur is Avalonia.Controls.Primitives.Popup popup)
+            {
+                popup.Close();
+                return;
+            }
+            cur = cur.Parent;
+        }
+    }
 }
