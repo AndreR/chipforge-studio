@@ -6,11 +6,12 @@
 - **Stop on Conflict & Mandatory Proof:** If a requirement cannot be met without losing functionality, STOP and report the conflict. Never end code changes with vague success claims; state (1) removed legacy symbols/paths, (2) for any removed condition, which code now handles that case, and (3) exact output of the build/test commands run.
 
 ## Build & Test Verification
+- **Zero-Warning Policy (C# & Rust):** Both C# (`dotnet build` / `dotnet test`) and Rust (`cargo build` / `cargo test` in `native/chipforge_dsp/`) must always finish with **0 warnings, 0 errors**. Fix all compiler warnings at the root cause rather than suppressing them (`#pragma warning disable`, `[SuppressMessage]`, `#[allow(warnings)]`).
 - **Release GUI Build (parallel-safe):**
   ```pwsh
   dotnet build src\ChipForge.Gui\ChipForge.Gui.csproj -c Release -p:UseSharedCompilation=false
   ```
-  Use `-p:UseSharedCompilation=false` to avoid `CS2012` (`VBCSCompiler` file lock) when multiple agents build `ChipForge.Core` concurrently. Always require **0 warnings, 0 errors**.
+  Use `-p:UseSharedCompilation=false` to avoid `CS2012` (`VBCSCompiler` file lock) when multiple agents build `ChipForge.Core` concurrently.
 - **Targeted xUnit v3 Tests:**
   ```pwsh
   dotnet run --project tests\ChipForge.Tests\ChipForge.Tests.csproj -- -class ChipForge.Tests.TrackerSnapshotTests
