@@ -509,9 +509,9 @@ public sealed partial class SidFontBuilderService
         uint sampleRate = options.SampleRateOverride is { } srOv
             ? Math.Max(8000u, srOv)
             : (existing.Manifest.Engine?.SampleRate is > 0 ? existing.Manifest.Engine.SampleRate : SearchOptionsPresets.Get(options.Effort).SampleRateHint);
-        int initialWorkers = Math.Clamp(options.Workers, 1, 64);
+        int initialWorkers = Math.Max(1, options.Workers);
         int workers = options.DynamicWorkers
-            ? Math.Clamp(options.MaxDynamicWorkers, initialWorkers, 64)
+            ? Math.Max(initialWorkers, options.MaxDynamicWorkers)
             : initialWorkers;
         SetTargetWorkerLimit(initialWorkers);
         NativeDsp.chipforge_set_active_workers_hint((nuint)initialWorkers);

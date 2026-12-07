@@ -531,10 +531,10 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
 
     let n_r = states.len();
     let funnel_enabled = n_r >= 6;
-    let cut1 = (steps_per_restart / 4).max(1);
-    let cut2 = ((steps_per_restart * 3) / 5).max(cut1 + 1);
-    let keep1 = (n_r + 1) / 2;
-    let keep2 = ((n_r + 3) / 4).max(2).min(keep1);
+    let cut1 = ((steps_per_restart * 35) / 100).max(1);
+    let cut2 = ((steps_per_restart * 65) / 100).max(cut1 + 1);
+    let keep1 = ((n_r * 2 + 2) / 3).min(n_r);
+    let keep2 = ((n_r + 1) / 2).max(3).min(keep1);
     let mut stage1_pruned = false;
     let mut stage2_pruned = false;
     let prune_funnel = |st_slice: &mut [RestartState], keep: usize| {
@@ -551,7 +551,6 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
 
     let explore_steps = (steps_per_restart / 5).max(4);
     let sig_patience = ((steps_per_restart * 15) / 100).max(6);
-    let mut conv_pruned = false;
     let base_pop = pop.max(8);
     let mut fast_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
     let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
@@ -559,7 +558,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
     while step_i < steps_per_restart {
         let hit_cut1 = funnel_enabled && !stage1_pruned && step_i >= cut1;
         let hit_cut2 = funnel_enabled && !stage2_pruned && step_i >= cut2;
-        if hit_cut1 || hit_cut2 || (!conv_pruned && n_r > 2 && step_i >= explore_steps) {
+        if hit_cut1 || hit_cut2 {
             let mut verify_bests: Vec<SidGenome> = Vec::with_capacity(states.len() * 2);
             for s in states.iter().filter(|s| s.active) {
                 verify_bests.push(s.restart_best_genome);
@@ -596,21 +595,6 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     }
                     st.restart_best_loss = best_l;
                     st.restart_best_genome = best_g;
-                }
-            }
-        }
-        if !conv_pruned && n_r > 2 && step_i >= explore_steps {
-            let mut top2: Vec<(f32, usize)> = states
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.active)
-                .map(|(i, s)| (s.restart_best_loss, i))
-                .collect();
-            top2.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            if top2.len() >= 2 && ((top2[0].0 - top2[1].0).abs() < 0.005 || top2[0].0 < 0.03) {
-                conv_pruned = true;
-                for &(_, idx) in top2.iter().skip(2) {
-                    states[idx].active = false;
                 }
             }
         }
@@ -2620,10 +2604,10 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         .collect();
 
     let funnel_enabled = n_r >= 6;
-    let cut1 = (steps_per_restart / 4).max(1);
-    let cut2 = ((steps_per_restart * 3) / 5).max(cut1 + 1);
-    let keep1 = (n_r + 1) / 2;
-    let keep2 = ((n_r + 3) / 4).max(2).min(keep1);
+    let cut1 = ((steps_per_restart * 35) / 100).max(1);
+    let cut2 = ((steps_per_restart * 65) / 100).max(cut1 + 1);
+    let keep1 = ((n_r * 2 + 2) / 3).min(n_r);
+    let keep2 = ((n_r + 1) / 2).max(3).min(keep1);
     let mut stage1_pruned = false;
     let mut stage2_pruned = false;
     let prune_funnel = |st_slice: &mut [PairRestartState], keep: usize| {
@@ -2640,7 +2624,6 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
 
     let explore_steps = (steps_per_restart / 5).max(4);
     let sig_patience = ((steps_per_restart * 15) / 100).max(6);
-    let mut conv_pruned = false;
     let base_pop = if use_cuda_batch { pop.max(8) } else { pop.max(1) };
     let mut fast_cache: HashMap<GenomeFilterCacheKey, f32> = HashMap::new();
     let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
@@ -2649,8 +2632,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
     while step_i < steps_per_restart {
         let hit_cut1 = funnel_enabled && !stage1_pruned && step_i >= cut1;
         let hit_cut2 = funnel_enabled && !stage2_pruned && step_i >= cut2;
-        let f2_conv_check = !conv_pruned && n_r > 2 && step_i >= explore_steps && (step_i % 6 == 0 || ref_has_vib);
-        if hit_cut1 || hit_cut2 || f2_conv_check {
+        if hit_cut1 || hit_cut2 {
             let mut verify_bests: Vec<(SidGenome, FilterSpec)> =
                 Vec::with_capacity(states.len() * 2);
             for s in states.iter().filter(|s| s.active) {
@@ -2698,21 +2680,6 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                         st.restart_best_loss = best_l;
                         st.restart_best_genome = best_g;
                     }
-                }
-            }
-        }
-        if f2_conv_check {
-            let mut top2: Vec<(f32, usize)> = states
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.active)
-                .map(|(i, s)| (s.restart_best_loss, i))
-                .collect();
-            top2.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            if top2.len() >= 2 && ((top2[0].0 - top2[1].0).abs() < 0.005 || top2[0].0 < 0.03) {
-                conv_pruned = true;
-                for &(_, idx) in top2.iter().skip(2) {
-                    states[idx].active = false;
                 }
             }
         }
