@@ -14,7 +14,7 @@ public static class SidFontArchive
     public const string BankEntryName = "bank.json";
     public const string VisualsEntryName = "visuals.bin";
 
-    public static void Save(string path, SidFontFile file)
+    public static void Save(string path, SidFontFile file, CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(file);
@@ -39,10 +39,10 @@ public static class SidFontArchive
                     Coverage = file.Manifest.Coverage ?? ComputeCoverage(file.Bank.Entries),
                 };
 
-                WriteJsonEntry(zip, ManifestEntryName, manifest, SidFontJson.Options);
-                WriteJsonEntry(zip, BankEntryName, file.Bank, SidFontJson.Options);
+                WriteJsonEntry(zip, ManifestEntryName, manifest, SidFontJson.Options, compressionLevel);
+                WriteJsonEntry(zip, BankEntryName, file.Bank, SidFontJson.Options, compressionLevel);
 
-                var visualsEntry = zip.CreateEntry(VisualsEntryName, CompressionLevel.Optimal);
+                var visualsEntry = zip.CreateEntry(VisualsEntryName, compressionLevel);
                 using var vs = visualsEntry.Open();
                 SidFontVisuals.WriteTo(vs, file.Visuals);
             }
@@ -491,9 +491,14 @@ public static class SidFontArchive
             : (values[mid - 1] + values[mid]) * 0.5f;
     }
 
-    private static void WriteJsonEntry<T>(ZipArchive zip, string entryName, T value, JsonSerializerOptions options)
+    private static void WriteJsonEntry<T>(
+        ZipArchive zip,
+        string entryName,
+        T value,
+        JsonSerializerOptions options,
+        CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
-        var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
+        var entry = zip.CreateEntry(entryName, compressionLevel);
         using var stream = entry.Open();
         JsonSerializer.Serialize(stream, value, options);
     }
