@@ -17,12 +17,21 @@ import zipfile
 from pathlib import Path
 
 MAGIC = 0x43464D4C
+MAGIC_CFBK = 0x4B424643  # "CFBK" (SidFontBucketStore FormatVersion 3)
+SIDSEEDS_FORMAT_VERSION = 3
+SIDSEEDS_MAX_RECORDS = 1_000_000
+SIDSEEDS_MAX_PAYLOAD = 1_000_000
+NATIVE_GENOME_STRUCT = struct.Struct("<9BBbB16B16BHBbBBHffiBbH16B16BfB3B")  # 108 bytes
+NATIVE_FILTER_STRUCT = struct.Struct("<7B2b7Bb16B16B")  # 49 bytes
 N_TGT = 22
 HOLDOUT_GM = {0, 4, 6, 11, 16, 19, 24, 33, 40, 48, 56, 65, 73, 80, 81, 88}
 
 WAVE_LUT = [0x11, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81, 0x17, 0x43]
 REG_TO_MIDI = {"low": 48, "mid": 60, "high": 72}
 VEL_TO_MIDI = {"soft": 64, "med": 100, "loud": 124}
+SIDSEEDS_REG_TO_MIDI = {"low": 48, "mid": 60, "high": 79}
+SIDSEEDS_VEL_TO_MIDI = {"soft": 64, "mid": 100, "med": 100, "hard": 124, "loud": 124}
+SIDSEEDS_DUR_TO_GATE = {"short": 0.20, "long": 0.80, "sustained": 0.95}
 
 
 def nearest_wave_cls(w: int) -> int:
@@ -149,12 +158,444 @@ def encode_layer_to_target(layer: dict, ms_scale: int) -> list[float] | None:
     ]
 
 
+def _map_native_wave(w: int) -> int:
+    """Normalize RingMod/Sync wave bits onto WAVE_LUT representatives (0x17, 0x43)."""
+    if w in WAVE_LUT:
+        return w
+    if (w & 0xF0) == 0x10 and (w & 0x06) != 0:
+        return 0x17
+    if (w & 0xF0) == 0x40 and (w & 0x02) != 0:
+        return 0x43
+    return w
+
+
+def encode_native_to_target(
+    g_bytes: bytes,
+    f_bytes: bytes,
+    ms_scale: int,
+    detune_cents: float = 0.0,
+    layer_vol: int = 15,
+) -> list[float] | None:
+    """Convert raw NativeSidGenome (108B) + NativeFilterSpec (49B) into a 22-float target."""
+    if len(g_bytes) != NATIVE_GENOME_STRUCT.size or len(f_bytes) != NATIVE_FILTER_STRUCT.size:
+        return None
+    g = NATIVE_GENOME_STRUCT.unpack(g_bytes)
+    flt = NATIVE_FILTER_STRUCT.unpack(f_bytes)
+
+    wt_len = min(max(int(g[9]), 0), 16)
+    wt_rows = [{"wave": _map_native_wave(int(g[12 + i])), "note": int(g[28 + i])} for i in range(wt_len)]
+    rm_ratio = float(g[50])
+    if not math.isfinite(rm_ratio):
+        rm_ratio = 1.498
+
+    layer = {
+        "detune_cents": float(detune_cents),
+        "layer_vol": int(layer_vol),
+        "genome": {
+            "ad": int(g[0]),
+            "sr": int(g[1]),
+            "has_vib": int(g[5]),
+            "wt_loop": int(g[10]),
+            "wt_rows": wt_rows,
+            "pt_init": int(g[44]),
+            "pt_att_delta": int(g[46]),
+            "ring_mod_ratio": rm_ratio,
+        },
+        "filter": {
+            "enabled": int(flt[0]),
+            "mode": int(flt[1]),
+            "cutoff": int(flt[2]),
+            "res": int(flt[3]),
+            "env_ticks": int(flt[6]),
+            "env_step": int(flt[7]),
+        },
+    }
+    return encode_layer_to_target(layer, ms_scale)
+
+
+def _normalize_bucket_key(key: str) -> str:
+    if not key or not key.strip():
+        return key
+    sep = key.find("|")
+    if sep <= 0:
+        return key
+    rest = key[sep + 1 :]
+    if "|" not in rest:
+        return key
+    return f"{key[:sep]}|{rest.replace('|', '/')}"
+
+
+def _infer_ms_scale(path: Path) -> int:
+    name = path.stem.lower()
+    if "_4x" in name:
+        return 4
+    if "_2x" in name:
+        return 2
+    return 1
+
+
+class _BinReader:
+    """Minimal safe reader matching C# BinaryReader / SidFontBucketStore FormatVersion 3."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+        self.length = len(data)
+
+    def remaining(self) -> int:
+        return self.length - self.pos
+
+    def read_fmt(self, fmt: str) -> tuple:
+        sz = struct.calcsize(fmt)
+        if self.remaining() < sz:
+            raise ValueError(f"Unexpected EOF reading {fmt} at {self.pos}/{self.length}")
+        res = struct.unpack_from(fmt, self.data, self.pos)
+        self.pos += sz
+        return res
+
+    def read_count(self, min_bytes_per_item: int) -> int:
+        if self.remaining() < 4:
+            raise ValueError(f"Unexpected EOF reading count at {self.pos}/{self.length}")
+        count = struct.unpack_from("<i", self.data, self.pos)[0]
+        self.pos += 4
+        if count < 0 or count > SIDSEEDS_MAX_RECORDS:
+            raise ValueError(f"Invalid record count {count}")
+        if count * min_bytes_per_item > self.remaining():
+            raise ValueError(f"Record count {count} exceeds remaining bytes {self.remaining()}")
+        return count
+
+    def read_string(self) -> str:
+        byte_len = 0
+        shift = 0
+        while True:
+            if self.remaining() < 1 or shift >= 35:
+                raise ValueError(f"Invalid string length prefix at {self.pos}")
+            b = self.data[self.pos]
+            self.pos += 1
+            if shift == 28 and (b & 0xF8) != 0:
+                raise ValueError(f"String length prefix overflow at {self.pos}")
+            byte_len |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                break
+            shift += 7
+        if byte_len > SIDSEEDS_MAX_PAYLOAD or byte_len > self.remaining():
+            raise ValueError(f"String byte length {byte_len} out of bounds")
+        if byte_len == 0:
+            return ""
+        raw = self.data[self.pos : self.pos + byte_len]
+        self.pos += byte_len
+        return raw.decode("utf-8")
+
+    def read_payload(self) -> bytes:
+        if self.remaining() < 4:
+            raise ValueError(f"Unexpected EOF reading payload length at {self.pos}")
+        expected_len = struct.unpack_from("<i", self.data, self.pos)[0]
+        self.pos += 4
+        if expected_len < 0 or expected_len > SIDSEEDS_MAX_PAYLOAD or expected_len > self.remaining():
+            raise ValueError(f"Invalid payload length {expected_len}")
+        if expected_len == 0:
+            return b""
+        raw = self.data[self.pos : self.pos + expected_len]
+        self.pos += expected_len
+        return raw
+
+    def read_consumed_map(self) -> dict[str, set[int]]:
+        result: dict[str, set[int]] = {}
+        n_buckets = self.read_count(min_bytes_per_item=5)
+        for _ in range(n_buckets):
+            key = _normalize_bucket_key(self.read_string())
+            hash_count = self.read_count(min_bytes_per_item=8)
+            if hash_count == 0:
+                continue
+            hashes = self.read_fmt(f"<{hash_count}Q")
+            result.setdefault(key, set()).update(hashes)
+        return result
+
+
+def read_sidseeds_v3(path: Path) -> tuple[dict[str, list], dict[str, list]]:
+    """
+    Parse a SidFontBucketStore FormatVersion 3 (.sidseeds) binary file.
+    Returns (buckets, multi_buckets), sorted by ascending score and filtered against consumed sets.
+    """
+    data = path.read_bytes()
+    if len(data) < 28:
+        raise ValueError(f"File too small for FormatVersion 3 .sidseeds: {path}")
+
+    r = _BinReader(data)
+    magic, version, _next_seed_offset = r.read_fmt("<IIQ")
+    if magic != MAGIC_CFBK:
+        raise ValueError(f"Invalid .sidseeds magic {hex(magic)} in {path} (expected {hex(MAGIC_CFBK)})")
+    if version != SIDSEEDS_FORMAT_VERSION:
+        raise ValueError(f"Unsupported .sidseeds version {version} in {path} (expected {SIDSEEDS_FORMAT_VERSION})")
+
+    consumed_by_bucket = r.read_consumed_map()
+
+    bucket_count = r.read_count(min_bytes_per_item=5)
+    buckets: dict[str, list] = {}
+    g_sz = NATIVE_GENOME_STRUCT.size
+    f_sz = NATIVE_FILTER_STRUCT.size
+    for _ in range(bucket_count):
+        key = _normalize_bucket_key(r.read_string())
+        entry_count = r.read_count(min_bytes_per_item=22)
+        consumed_set = consumed_by_bucket.get(key)
+        lst = buckets.setdefault(key, [])
+        for _ in range(entry_count):
+            score, patch_hash, is_rm, is_consumed = r.read_fmt("<fQ??")
+            g_bytes = r.read_payload()
+            f_bytes = r.read_payload()
+            if len(g_bytes) != g_sz or len(f_bytes) != f_sz or math.isnan(score):
+                raise ValueError(f"Invalid bucket entry in {path} ({key})")
+            if not is_consumed and (consumed_set is None or patch_hash not in consumed_set):
+                lst.append((float(score), int(patch_hash), bool(is_rm), g_bytes, f_bytes))
+
+    for key in list(buckets.keys()):
+        lst = buckets[key]
+        if not lst:
+            del buckets[key]
+            continue
+        lst.sort(key=lambda e: (e[0], e[1]))
+        seen_hashes: set[int] = set()
+        deduped = []
+        for e in lst:
+            if e[1] not in seen_hashes:
+                seen_hashes.add(e[1])
+                deduped.append(e)
+        buckets[key] = deduped
+
+    multi_count = r.read_count(min_bytes_per_item=5)
+    multi_buckets: dict[str, list] = {}
+    for _ in range(multi_count):
+        mkey = _normalize_bucket_key(r.read_string())
+        m_entries = r.read_count(min_bytes_per_item=39)
+        mlist = multi_buckets.setdefault(mkey, [])
+        for _ in range(m_entries):
+            voices, vol2, vol3, score, combo_hash = r.read_fmt("<3BfQ")
+            if voices not in (2, 3) or math.isnan(score):
+                raise ValueError(f"Invalid multi-bucket entry in {path} ({mkey})")
+            g1 = r.read_payload()
+            f1 = r.read_payload()
+            g2 = r.read_payload()
+            f2 = r.read_payload()
+            g3 = r.read_payload()
+            f3 = r.read_payload()
+            if len(g1) != g_sz or len(f1) != f_sz or len(g2) != g_sz or len(f2) != f_sz:
+                raise ValueError(f"Invalid 2V payload sizes in {path} ({mkey})")
+            if voices == 3:
+                if len(g3) != g_sz or len(f3) != f_sz:
+                    raise ValueError(f"Invalid 3V payload sizes in {path} ({mkey})")
+            elif len(g3) != 0 or len(f3) != 0:
+                raise ValueError(f"Unexpected 3V payload bytes on 2V entry in {path} ({mkey})")
+            mlist.append((int(voices), int(vol2), int(vol3), float(score), int(combo_hash), g1, f1, g2, f2, g3, f3))
+
+    consumed_multi_by_bucket: dict[str, set[int]] = {}
+    if r.remaining() > 0:
+        consumed_multi_by_bucket = r.read_consumed_map()
+    if r.remaining() != 0:
+        raise ValueError(f"Trailing {r.remaining()} bytes at end of {path}")
+
+    for mkey in list(multi_buckets.keys()):
+        mlist = multi_buckets[mkey]
+        cset = consumed_multi_by_bucket.get(mkey)
+        if cset:
+            mlist = [e for e in mlist if e[4] not in cset]
+        if not mlist:
+            del multi_buckets[mkey]
+            continue
+        mlist.sort(key=lambda e: (e[3], e[0], e[4]))
+        seen_multi: set[tuple[int, int]] = set()
+        deduped = []
+        for e in mlist:
+            sig = (e[0], e[4])
+            if sig not in seen_multi:
+                seen_multi.add(sig)
+                deduped.append(e)
+        multi_buckets[mkey] = deduped
+
+    return buckets, multi_buckets
+
+
+def _parse_bucket_key(key: str) -> tuple[str, int, int, int, float] | None:
+    """Parse 'gm:NNN|reg/dur/vel/trig' or 'perc:NN|reg/dur/vel/trig'."""
+    if "|" not in key:
+        return None
+    entry_id, cell = key.split("|", 1)
+    parts = cell.split("/")
+    reg = parts[0].lower() if len(parts) >= 1 else "mid"
+    dur = parts[1].lower() if len(parts) >= 2 else "long"
+    vel_band = parts[2].lower() if len(parts) >= 3 else "mid"
+    base_midi = SIDSEEDS_REG_TO_MIDI.get(reg, 60)
+    vel = SIDSEEDS_VEL_TO_MIDI.get(vel_band, 100)
+    gate = SIDSEEDS_DUR_TO_GATE.get(dur, 0.80)
+
+    if entry_id.startswith("gm:"):
+        try:
+            gm = int(entry_id[3:])
+        except ValueError:
+            return None
+        if gm < 0 or gm in HOLDOUT_GM:
+            return None
+        return ("gm", gm, base_midi, vel, gate)
+    if entry_id.startswith("perc:"):
+        try:
+            note = int(entry_id[5:])
+        except ValueError:
+            return None
+        return ("perc", note, base_midi, vel, gate)
+    return None
+
+
+def _score_to_weight(score: float) -> float:
+    loss = float(score)
+    if not math.isfinite(loss) or loss < 0.0:
+        loss = 1.0
+    return max(0.10, min(2.0, math.exp(-0.8 * loss)))
+
+
+def extract_from_sidseeds(
+    path: Path,
+    hvsc_priors: list,
+    sf2_specs: list,
+    l2_specs: list,
+    seen_progs: set[int],
+    top_k: int = 1,
+) -> dict[str, int]:
+    """
+    Export top hits from _buckets (1V Dry, 1V Filtered, RingMod/Sync, Drums)
+    and _multiBuckets (2V/3V) in a FormatVersion 3 .sidseeds store.
+    """
+    ms_scale = _infer_ms_scale(path)
+    buckets, multi_buckets = read_sidseeds_v3(path)
+    counts = {
+        "dry_1v": 0,
+        "filtered_1v": 0,
+        "ringmod_1v": 0,
+        "drums_1v": 0,
+        "multi_2v": 0,
+        "multi_3v": 0,
+        "priors_added": 0,
+        "sf2_added": 0,
+        "l2_added": 0,
+    }
+    seen_prior_hashes: set[int] = set()
+    k_limit = max(1, int(top_k))
+
+    for key, entries in buckets.items():
+        parsed = _parse_bucket_key(key)
+        if parsed is None:
+            continue
+        kind_tag, prog_or_note, base_midi, vel, gate = parsed
+
+        if kind_tag == "perc":
+            taken = 0
+            for score, patch_hash, _is_rm, g_bytes, f_bytes in entries:
+                tgt = encode_native_to_target(g_bytes, f_bytes, ms_scale)
+                if tgt is None:
+                    continue
+                counts["drums_1v"] += 1
+                if patch_hash not in seen_prior_hashes:
+                    seen_prior_hashes.add(patch_hash)
+                    hvsc_priors.append(tgt)
+                    counts["priors_added"] += 1
+                taken += 1
+                if taken >= k_limit:
+                    break
+            continue
+
+        gm = prog_or_note
+        seen_progs.add(gm)
+        cat_counts = {"dry": 0, "filtered": 0, "ringmod": 0}
+        for score, patch_hash, is_rm, g_bytes, f_bytes in entries:
+            filt_enabled = f_bytes[0] != 0
+            if is_rm:
+                cat = "ringmod"
+            elif filt_enabled:
+                cat = "filtered"
+            else:
+                cat = "dry"
+            if cat_counts[cat] >= k_limit:
+                continue
+
+            tgt = encode_native_to_target(g_bytes, f_bytes, ms_scale)
+            if tgt is None:
+                continue
+
+            cat_counts[cat] += 1
+            if cat == "dry":
+                counts["dry_1v"] += 1
+            elif cat == "filtered":
+                counts["filtered_1v"] += 1
+            else:
+                counts["ringmod_1v"] += 1
+
+            if patch_hash not in seen_prior_hashes:
+                seen_prior_hashes.add(patch_hash)
+                hvsc_priors.append(tgt)
+                counts["priors_added"] += 1
+
+            weight = _score_to_weight(score)
+            for sf2_id in (0, 1):
+                sf2_specs.append((int(gm), int(base_midi), float(gate), int(vel), sf2_id, weight, tgt))
+                counts["sf2_added"] += 1
+
+            if all(v >= k_limit for v in cat_counts.values()):
+                break
+
+    for mkey, mentries in multi_buckets.items():
+        parsed = _parse_bucket_key(mkey)
+        if parsed is None:
+            continue
+        kind_tag, prog_or_note, base_midi, vel, gate = parsed
+        v_counts = {2: 0, 3: 0}
+
+        for voices, vol2, vol3, score, combo_hash, g1, f1, g2, f2, g3, f3 in mentries:
+            if v_counts[voices] >= k_limit:
+                continue
+            t0 = encode_native_to_target(g1, f1, ms_scale, detune_cents=0.0, layer_vol=15)
+            t1 = encode_native_to_target(g2, f2, ms_scale, detune_cents=0.0, layer_vol=vol2)
+            if t0 is None or t1 is None:
+                continue
+            t2 = None
+            if voices == 3:
+                t2 = encode_native_to_target(g3, f3, ms_scale, detune_cents=0.0, layer_vol=vol3)
+                if t2 is None:
+                    continue
+
+            v_counts[voices] += 1
+            if voices == 2:
+                counts["multi_2v"] += 1
+            else:
+                counts["multi_3v"] += 1
+
+            # Include individual voices as Stage-1 priors (using combo_hash mixed with voice idx)
+            for v_idx, t_voice in enumerate((t0, t1) if t2 is None else (t0, t1, t2)):
+                hvsc_priors.append(t_voice)
+                counts["priors_added"] += 1
+
+            if kind_tag == "gm":
+                gm = prog_or_note
+                seen_progs.add(gm)
+                weight = _score_to_weight(score)
+                l2_specs.append((int(gm), int(base_midi), float(gate), int(vel), weight, t0, t1))
+                counts["l2_added"] += 1
+                if t2 is not None:
+                    l2_specs.append((int(gm), int(base_midi), float(gate), int(vel), weight * 0.85, t0, t2))
+                    counts["l2_added"] += 1
+
+            if v_counts[2] >= k_limit and v_counts[3] >= k_limit:
+                break
+
+    return counts
+
+
 def main():
     temp_dir = Path(os.environ.get("TEMP", "/tmp")) / "cf_ml"
     temp_dir.mkdir(parents=True, exist_ok=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=temp_dir)
+    ap.add_argument("--sidseeds", nargs="+", type=Path, default=None)
+    ap.add_argument("--sidseeds-top-k", type=int, default=1)
     args = ap.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
 
     sidfont_dir = Path(r"P:\GameDev\Dev\ChipForgeStudio\sidfonts")
     gm_banks = [
@@ -224,6 +665,26 @@ def main():
                         for dp in (-3, 0, 3):
                             midi = max(36, min(84, base_midi + dp))
                             l2_specs.append((int(gm), int(midi), 0.80, int(vel), weight, t0, t1))
+
+    if args.sidseeds:
+        for seeds_path in args.sidseeds:
+            if not seeds_path.exists():
+                raise FileNotFoundError(f".sidseeds file not found: {seeds_path}")
+            st = extract_from_sidseeds(
+                seeds_path,
+                hvsc_priors,
+                sf2_specs,
+                l2_specs,
+                seen_progs,
+                top_k=args.sidseeds_top_k,
+            )
+            print(
+                f"[extract-sidseeds] {seeds_path.name}: "
+                f"dry_1v={st['dry_1v']}, filt_1v={st['filtered_1v']}, "
+                f"rm_1v={st['ringmod_1v']}, drums_1v={st['drums_1v']}, "
+                f"2v={st['multi_2v']}, 3v={st['multi_3v']} | "
+                f"+priors={st['priors_added']}, +sf2={st['sf2_added']}, +l2={st['l2_added']}"
+            )
 
     # Write hvsc_priors.bin
     p_hvsc = args.out_dir / "hvsc_priors.bin"

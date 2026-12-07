@@ -22,3 +22,7 @@ Thumbs.db
 .venv-audio2sid/
 audio2sid_models/
 .agents/.lock-tests
+tools/ml/*.bin
+tools/ml/*.pt
+tools/ml/*.onnx
+*.sidseeds
