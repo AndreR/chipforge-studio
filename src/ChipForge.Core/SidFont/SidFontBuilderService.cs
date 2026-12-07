@@ -1100,6 +1100,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         public required ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>> NeighborCache { get; init; }
         public SidFontBucketStore? BucketStore { get; init; }
         public required ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
+        public ConcurrentDictionary<(string EntryId, ulong TierHash, string TargetKey), float> CrossEvalExactLossCache { get; } = new();
         public required SidFontProgressTracker Tracker { get; init; }
         public required AsyncCheckpointWriter CheckpointWriter { get; init; }
         public required Action<SidFontProgressSnapshot> EmitProgress { get; init; }
@@ -1124,11 +1125,25 @@ public sealed partial class SidFontBuilderService : IDisposable
             if (snap is null)
                 return false;
 
-            SidFontEntry? updated = FinalizeEntryAliasesCore(
+            List<CrossEvalTarget>? cachedTargets = null;
+            if (snap.GmProgram is int || snap.ComboLayers is { Count: >= 2 })
+            {
+                int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
+                var comboLayersSnap = snap.ComboLayers;
+                cachedTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
+                    entryId,
+                    _ => new Lazy<List<CrossEvalTarget>>(
+                        () => BuildCrossEvalTargets(prog, comboLayersSnap, ctx.Sf2Path, ctx.SampleRate, null),
+                        LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+            }
+
+            SidFontEntry? updated = FinalizeEntryAliasesCoreCached(
                 snap, ctx.Sf2Path, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
                 ensureCompanionLegato: ctx.Options.Legato,
                 forceReevalAliases: false,
-                useExtendedEval: false);
+                useExtendedEval: false,
+                cachedTargets: cachedTargets,
+                exactLossCache: ctx.CrossEvalExactLossCache);
             if (updated is null)
                 return false;
 
@@ -1549,7 +1564,7 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                 if (Interlocked.Exchange(ref _dirty, 0) != 0)
                 {
-                    SidFontArchive.Save(_outPath, _snapshotBuilder());
+                    SidFontArchive.Save(_outPath, _snapshotBuilder(), System.IO.Compression.CompressionLevel.Fastest);
                     _onAfterCheckpoint?.Invoke();
                 }
             }
