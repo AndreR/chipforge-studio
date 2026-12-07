@@ -1140,6 +1140,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                 ctx.EntryMap[entryId] = updated;
                 ctx.EntryVersions[entryId] = verNow + 1;
                 visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+                ctx.CheckpointWriter.RequestSave();
             }
             OnEntryUpdated?.Invoke(ctx.OutPath, updated, visualsSnap);
             return true;
