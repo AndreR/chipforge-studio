@@ -64,7 +64,7 @@ public sealed record SidFontBuildOptions
     public bool Resume { get; init; } = false;
     public int Workers { get; init; } = 4;
     public bool DynamicWorkers { get; init; } = false;
-    public int MaxDynamicWorkers { get; init; } = Math.Clamp(Environment.ProcessorCount, 4, 32);
+    public int MaxDynamicWorkers { get; init; } = Math.Max(4, Environment.ProcessorCount);
     public int IntraThreads { get; init; } = 1;
     public string? IntraThreadsMode { get; init; }
     public string SeedMode { get; init; } = "best";
@@ -280,9 +280,9 @@ public sealed partial class SidFontBuilderService : IDisposable
         string effortLabel = options.Effort.ToString().ToLowerInvariant();
         uint sampleRate = options.SampleRateOverride is { } srOv ? Math.Max(8000u, srOv) : preset.SampleRateHint;
         int iters = options.IterationsOverride is { } itOv ? Math.Max(1, itOv) : (int)preset.Iterations;
-        int initialWorkers = Math.Clamp(options.Workers, 1, 64);
+        int initialWorkers = Math.Max(1, options.Workers);
         int workers = options.DynamicWorkers
-            ? Math.Clamp(options.MaxDynamicWorkers, initialWorkers, 64)
+            ? Math.Max(initialWorkers, options.MaxDynamicWorkers)
             : initialWorkers;
         SetTargetWorkerLimit(initialWorkers);
         NativeDsp.chipforge_set_active_workers_hint((nuint)initialWorkers);
@@ -1095,7 +1095,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             var allEntryIds = entryMap.Keys.ToList();
             Parallel.ForEach(
                 allEntryIds,
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 16) },
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
                 eid =>
                 {
                     if (FinalizeEntryAliases(ctx, eid))

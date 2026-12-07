@@ -5018,7 +5018,8 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             v2_2v_a = gf_v2;
         }
     }
-    for &(eg1, ef1, eg2, ef2, ev2) in extra_2v_seeds.iter().take(6) {
+    let take_2v = (opts.restarts as usize).max(6);
+    for &(eg1, ef1, eg2, ef2, ev2) in extra_2v_seeds.iter().take(take_2v) {
         let f1_opt = active_filter_opt(&ef1);
         let f2_opt = active_filter_opt(&ef2);
         let l = eval_cross_sid_layers_ms_ex(
@@ -5140,8 +5141,8 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     let use_cuda_joint = !samples.is_empty()
         && crate::cuda_backend::cuda_microbatch_enabled()
         && crate::cuda_backend::global_cuda_engine().is_some_and(|c| c.has_cross_sid_mix_gpu());
+    let sa2_steps = ((opts.restarts as usize) * 24).max(72);
     let (sa2_g_res, sa2_s_res) = if use_cuda_joint {
-        let sa2_steps = if opts.restarts <= 6 { 96usize } else { 240usize };
         let mut res2 = joint_multi_chip_sa_lockstep_cuda(
             &[(greedy_2v, sa2_seed_g), (spec_2v, sa2_seed_s)],
             sa2_steps,
@@ -5162,7 +5163,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 joint_multi_chip_sa(
                     greedy_2v,
                     sa2_seed_g,
-                    240,
+                    sa2_steps,
                     samples,
                     ref_feats,
                     multispeed,
@@ -5175,7 +5176,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 joint_multi_chip_sa(
                     spec_2v,
                     sa2_seed_s,
-                    240,
+                    sa2_steps,
                     samples,
                     ref_feats,
                     multispeed,
@@ -5190,7 +5191,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             joint_multi_chip_sa(
                 greedy_2v,
                 sa2_seed_g,
-                240,
+                sa2_steps,
                 samples,
                 ref_feats,
                 multispeed,
@@ -5201,7 +5202,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             joint_multi_chip_sa(
                 spec_2v,
                 sa2_seed_s,
-                240,
+                sa2_steps,
                 samples,
                 ref_feats,
                 multispeed,
@@ -5533,7 +5534,8 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             ));
         }
     }
-    for (m_idx, &(eg1, ef1, eg2, ef2, eg3, ef3, ev2, ev3)) in extra_3v_seeds.iter().take(4).enumerate() {
+    let take_3v = (opts.restarts as usize / 2).max(4);
+    for (m_idx, &(eg1, ef1, eg2, ef2, eg3, ef3, ev2, ev3)) in extra_3v_seeds.iter().take(take_3v).enumerate() {
         stage_c_seeds.push((
             [
                 CrossSidLayerSpec {
@@ -5577,8 +5579,8 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     }
 
     // --- Cross-SID v3: Joint 3-Chip SA across all Stage-C seeds ---
+    let sa3_steps = ((opts.restarts as usize) * 32).max(96);
     let sa3_results: Vec<(f32, [CrossSidLayerSpec; 3])> = if use_cuda_joint {
-        let sa3_steps = if opts.restarts <= 6 { 120usize } else { 360usize };
         joint_multi_chip_sa_lockstep_cuda(
             &stage_c_seeds,
             sa3_steps,
@@ -5597,7 +5599,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 joint_multi_chip_sa(
                     seed_layers,
                     rng_seed,
-                    360,
+                    sa3_steps,
                     samples,
                     ref_feats,
                     multispeed,
@@ -5614,7 +5616,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 joint_multi_chip_sa(
                     seed_layers,
                     rng_seed,
-                    360,
+                    sa3_steps,
                     samples,
                     ref_feats,
                     multispeed,

@@ -1580,7 +1580,7 @@ impl CudaResidEngine {
             let vram_pool_budget_bytes = if let Some(get_info) = api.cu_mem_get_info {
                 let mut free_b: usize = 0;
                 let mut total_b: usize = 0;
-                if unsafe { get_info(&mut free_b, &mut total_b) } == CUDA_SUCCESS && total_b > 0 {
+                if get_info(&mut free_b, &mut total_b) == CUDA_SUCCESS && total_b > 0 {
                     (total_b / 3).clamp(512 * 1024 * 1024, 12 * 1024 * 1024 * 1024)
                 } else {
                     2 * 1024 * 1024 * 1024

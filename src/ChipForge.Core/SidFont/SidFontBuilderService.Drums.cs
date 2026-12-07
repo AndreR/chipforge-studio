@@ -250,7 +250,7 @@ public sealed partial class SidFontBuilderService
                             drumTopSeeds.Sort((a, b) => a.Loss.CompareTo(b.Loss));
                     }
 
-                    uint drumIters = (uint)Math.Clamp(ctx.Iters / 2 + Math.Max(0, drumPasses - 1) * 40, 120, 4000);
+                    uint drumIters = (uint)Math.Max(120, ctx.Iters / 2 + Math.Max(0, drumPasses - 1) * 40);
                     byte chip6581Flag = ctx.Is6581 ? (byte)1 : (byte)0;
 
                     SidFontTier? bestDryTier = null;
