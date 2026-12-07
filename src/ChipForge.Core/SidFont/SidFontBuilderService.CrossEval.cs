@@ -805,7 +805,28 @@ public sealed partial class SidFontBuilderService
 
                 int centerPitch = regSpec.Pitches[regSpec.Pitches.Length / 2];
                 var cacheKey = (aReg.ToLowerInvariant(), aDur.ToLowerInvariant(), aVel.ToLowerInvariant());
-                if (!probeCache.TryGetValue(cacheKey, out float[]? probe))
+                float[]? probe = null;
+                if (cachedTargets is not null)
+                {
+                    string expectedTargetKey = SidFontCellKey.Format(aReg, aDur, aVel, "retrigger");
+                    foreach (var ceTarget in cachedTargets)
+                    {
+                        if (string.Equals(ceTarget.RetrigKey, expectedTargetKey, StringComparison.OrdinalIgnoreCase)
+                            && ceTarget.Refs.Length > 0)
+                        {
+                            int targetCenterIdx = ceTarget.Refs.Length / 2;
+                            if (ceTarget.Samples.Length == ceTarget.Refs.Length
+                                && ceTarget.Samples[targetCenterIdx].MidiPitch == centerPitch
+                                && Math.Abs(ceTarget.Samples[targetCenterIdx].GateSec - durSpec.GateSec) < 1e-6f)
+                            {
+                                probe = ceTarget.Refs[targetCenterIdx];
+                                probeCache[cacheKey] = probe;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (probe is null && !probeCache.TryGetValue(cacheKey, out probe))
                 {
                     probe = isCombo
                         ? RenderSf2ComboProbe(

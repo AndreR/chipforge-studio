@@ -198,7 +198,16 @@ public sealed partial class SidFontBuilderService
                     ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
                     float[] wav = RenderSf2Probe(ctx.Sf2Path, [0], item.Note, 0.14f, 0.32f, ctx.SampleRate, isPerc: true);
-                    SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
+                    SidFontVisualRecord? existingDrumVis = null;
+                    if (item.ExistingCell?.VisualId is int existingDrumVisId)
+                    {
+                        lock (ctx.Sync)
+                        {
+                            if (existingDrumVisId >= 0 && existingDrumVisId < ctx.Visuals.Count)
+                                existingDrumVis = ctx.Visuals[existingDrumVisId];
+                        }
+                    }
+                    SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals && existingDrumVis is null
                         ? SidFontVisuals.ComputeVisualRecord(wav, (int)ctx.SampleRate)
                         : null;
 
@@ -577,7 +586,7 @@ public sealed partial class SidFontBuilderService
                     if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
                         drumCandidates.AddRange(item.ExistingCell.Tiers);
 
-                    SidFontVisualRecord? drumRefVis = null;
+                    SidFontVisualRecord? drumRefVis = visualRec ?? existingDrumVis;
                     List<SidFontTier> drumPruned = SidFontArchive.ParetoPruneTiers(drumCandidates)
                         .Select(t =>
                         {

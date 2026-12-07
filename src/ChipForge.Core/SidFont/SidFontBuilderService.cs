@@ -1114,12 +1114,10 @@ public sealed partial class SidFontBuilderService : IDisposable
         for (int attempt = 0; attempt < 3; attempt++)
         {
             SidFontEntry? snap;
-            IReadOnlyList<SidFontVisualRecord>? visualsSnap;
             long verBefore;
             lock (ctx.Sync)
             {
                 ctx.EntryMap.TryGetValue(entryId, out snap);
-                visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
                 verBefore = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
             }
             if (snap is null)
@@ -1147,6 +1145,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             if (updated is null)
                 return false;
 
+            IReadOnlyList<SidFontVisualRecord>? visualsSnap;
             lock (ctx.Sync)
             {
                 long verNow = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
