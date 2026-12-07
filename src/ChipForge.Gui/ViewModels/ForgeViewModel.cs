@@ -661,7 +661,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     }
     public bool ShowOptimizationOptions => !IsReevaluateMode && !IsDiscoverMode;
     public bool ShowBucketDrainOption => !IsReevaluateMode && !IsDiscoverMode;
-    public bool ShowNeuralSeedsOption => ShowOptimizationOptions;
+    public bool ShowNeuralSeedsOption => ShowOptimizationOptions && !BucketDrainOnly;
     public bool ShowChipAndSpeedOptions => !IsReevaluateMode;
     public bool CanToggleDiscoverUnsupported => CanStart && !IsDiscoverMode;
     public double MelodicDimsOpacity => IncludeMelodic ? 1.0 : 0.42;
@@ -1485,7 +1485,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             DeviationMetric = Math.Clamp(DeviationMetricIndex, 0, 2),
             AutoTrainer = IsAutoTrainerMode,
             BucketDrainOnly = BucketDrainOnly && ShowBucketDrainOption,
-            UseNeuralSeeds = UseNeuralSeeds,
+            UseNeuralSeeds = UseNeuralSeeds && !(BucketDrainOnly && ShowBucketDrainOption),
             Discover = IsDiscoverMode,
             DiscoverPatchesPerRegister = Math.Clamp(DiscoverPatchBudgetIndex, 0, 4) switch
             {
