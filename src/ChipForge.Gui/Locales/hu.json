@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Kézi hangszermódosítások/törlések elvetése és automatikus hangszerek újraszámítása",
   "PreviewNoSidFontOrInstrumentsWarning": "Nincs betöltött SidFont és nincsenek kézi hangszerek. Tölts be egy .sidfont csomagot, vagy hozz létre hangszereket a Synthben.",
   "AuditionSoloLayer": "Szóló réteg",
-  "AuditionSoloLayerTip": "Csak a kijelölt réteg előhallgatása a teljes többszólamú kombó helyett"
+  "AuditionSoloLayerTip": "Csak a kijelölt réteg előhallgatása a teljes többszólamú kombó helyett",
+  "SynthResetBaseline": "↺ Eredeti",
+  "SynthResetBaselineTip": "Hangszer visszaállítása az importáláskori/autotune-os rögzített alapállapotra",
+  "EmbedSourceMidi": "MIDI/SNG forrás beágyazása a projektbe",
+  "EmbedSourceMidiTip": "A betöltött MIDI vagy SNG fájlt közvetlenül a .chipforge projektarchívumba ágyazza"
 }

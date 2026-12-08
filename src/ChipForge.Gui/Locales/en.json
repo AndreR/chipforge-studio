@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Discard manual instrument edits/deletions and recompute auto instruments",
   "PreviewNoSidFontOrInstrumentsWarning": "No SidFont loaded and no manual instruments present. Please load a .sidfont pack or create instruments in Synth.",
   "AuditionSoloLayer": "Solo Layer",
-  "AuditionSoloLayerTip": "Audition only the selected layer instead of the full multi-voice combo"
+  "AuditionSoloLayerTip": "Audition only the selected layer instead of the full multi-voice combo",
+  "SynthResetBaseline": "↺ Original",
+  "SynthResetBaselineTip": "Reset this instrument to its frozen baseline snapshot from import/autotune",
+  "EmbedSourceMidi": "Embed MIDI/SNG source in project file",
+  "EmbedSourceMidiTip": "Embeds the loaded MIDI or SNG file directly inside the .chipforge project archive for portability"
 }

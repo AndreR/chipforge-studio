@@ -934,13 +934,17 @@ public sealed class SidFontWorkflowTests : IDisposable
             await vm.Preview.PrewarmSnapshotAsync();
             Dispatcher.UIThread.RunJobs();
 
-            // Step 6a: Slot Audition on Spur 1 (Oboe 2V)
+            // Step 6a: Slot Audition on Spur 1 (Oboe 2V) — timeline must reflect only the auditioned slot
             await vm.Preview.ToggleSlotAuditionAsync(0, vm.Arrangement.MidiVoices[1].Slot);
             Dispatcher.UIThread.RunJobs();
             Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0);
             Assert.False(vm.Preview.HasInstrumentWarning, $"SlotAudition warning: {vm.Preview.InstrumentWarningText}");
+            var slotTl = PreviewAudioService.LastPreviewTimeline;
+            Assert.Contains(slotTl, n => n.SidInstId == oboeId);
+            Assert.Contains(slotTl, n => n.SidInstId == oboeSubId);
+            Assert.DoesNotContain(slotTl, n => n.SidInstId == violinId);
 
-            // Step 6b: Big Play button (with warm _lastPreparedAlloc cache!)
+            // Step 6b: Big Play button (with warm _lastPreparedAlloc cache!) — restores full arrangement timeline
             vm.Preview.Stop();
             await vm.Preview.TogglePlayAsync();
             Dispatcher.UIThread.RunJobs();
@@ -952,8 +956,153 @@ public sealed class SidFontWorkflowTests : IDisposable
             var tl = PreviewAudioService.LastPreviewTimeline;
             int oboeL0 = tl.Count(n => n.SidInstId == oboeId);
             int oboeL1 = tl.Count(n => n.SidInstId == oboeSubId);
+            Assert.Contains(tl, n => n.SidInstId == violinId);
             Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}) notes, got {oboeL0}");
             Assert.True(oboeL1 >= 30, $"Expected >=30 Oboe L1 (#{oboeSubId}) notes (including slurs), got {oboeL1}");
+
+            // Step 6c: Deleting Oboe makes slot audition fail validation consistently with full Play
+            vm.Preview.Stop();
+            PreviewAudioService.DeleteInstrument(oboeId);
+            await vm.Preview.ToggleSlotAuditionAsync(0, vm.Arrangement.MidiVoices[1].Slot);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.HasInstrumentWarning);
+            Assert.False(PreviewAudioService.GetStatus().IsPlaying);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ProjectArchive_SaveAndLoad_PreservesFrozenInstrumentsBaselinesHardwareAndEmbeddedMidi()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "archive_roundtrip.mid");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string projPath = Path.Combine(_tempDir, "my_song.chipforge");
+        Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
+
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+
+            vm.Session.NumSidsIndex = 1; // 2 SIDs
+            vm.Session.Multispeed = 4;   // 4x
+            vm.Session.EmbedSourceMidi = true;
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            // Replace palette with Violin 1V + Oboe 2V
+            while (vm.Synth.Instruments.Count > 0)
+            {
+                vm.Synth.Selected = vm.Synth.Instruments[0];
+                vm.Synth.DeleteSelectedInstrument();
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            vm.SidFont.LoadPackFile(sfPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+            var allEntries = vm.SidFont.CategoryGroups.SelectMany(g => g.Entries).ToList();
+            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 40));
+            Dispatcher.UIThread.RunJobs();
+            vm.SidFont.SelectTierCard(SidFontTierKinds.Filtered1v);
+            vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 68));
+            Dispatcher.UIThread.RunJobs();
+            vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
+            vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
+            Dispatcher.UIThread.RunJobs();
+
+            var oboeId = vm.Synth.Selected!.Id;
+            byte origAd = vm.Synth.Selected.Def.Ad;
+            Assert.False(vm.Synth.IsSelectedModifiedFromBaseline);
+
+            // Tweak Oboe Attack knob -> must mark modified vs frozen baseline
+            vm.Synth.Attack = Math.Clamp(((origAd >> 4) & 0x0F) == 12 ? 3 : 12, 0, 15);
+            Dispatcher.UIThread.RunJobs();
+            byte editedAd = vm.Synth.Selected.Def.Ad;
+            Assert.NotEqual(origAd, editedAd);
+            Assert.True(vm.Synth.IsSelectedModifiedFromBaseline);
+
+            // Assign in Arrange
+            vm.ActiveWorkspace = Workspace.Arrangement;
+            Dispatcher.UIThread.RunJobs();
+            vm.Arrangement.MidiVoices[0].InstrumentIndex = 1;
+            vm.Arrangement.MidiVoices[1].InstrumentIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+
+            // Save .chipforge archive & delete original external MIDI to prove self-contained embedding
+            vm.Session.SaveProject(projPath);
+            Assert.True(File.Exists(projPath));
+            File.Delete(midiPath);
+
+            // Reset session completely, then load .chipforge
+            PreviewAudioService.ClearSidInstruments();
+            vm.Session.NumSidsIndex = 0;
+            vm.Session.Multispeed = 1;
+            vm.Session.LoadProject(projPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, vm.Session.NumSids);
+            Assert.Equal(4, vm.Session.Multispeed);
+            Assert.True(vm.Session.HasMidi);
+            Assert.Equal(3, PreviewAudioService.LastSidInstruments.Count);
+
+            var restoredOboe = PreviewAudioService.LastSidInstruments.First(i => i.Id == oboeId);
+            Assert.Equal(editedAd, restoredOboe.Ad);
+            Assert.True(PreviewAudioService.IsInstrumentModifiedFromBaseline(oboeId));
+
+            // Reset to frozen baseline snapshot in Synth -> restores original AD without needing .sidfont!
+            // (Synth.Instruments must already be synced automatically by LoadProject without manual RefreshInstruments!)
+            Assert.False(vm.Session.IsPlanBusy);
+            Assert.Equal(3, vm.Synth.Instruments.Count);
+            vm.Synth.Select(oboeId);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.IsSelectedModifiedFromBaseline);
+            vm.Synth.ResetSelectedToBaseline();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Synth.IsSelectedModifiedFromBaseline);
+            Assert.Equal(origAd, PreviewAudioService.LastSidInstruments.First(i => i.Id == oboeId).Ad);
+            Assert.True(vm.Session.HasUnsavedChanges);
+
+            // Full Play works immediately on the loaded project
+            await vm.Preview.TogglePlayAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.HasInstrumentWarning, $"Loaded project Play warning: {vm.Preview.InstrumentWarningText}");
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+
+            // Verify all 4 new project/baseline locale keys across all 10 languages
+            string prevLang = Loc.Instance.CurrentLanguage;
+            try
+            {
+                foreach (string lang in new[] { "de", "en", "es", "fi", "fr", "hu", "it", "nl", "pl", "sv" })
+                {
+                    Loc.Instance.SetLanguage(lang);
+                    foreach (string key in new[] { "SynthResetBaseline", "SynthResetBaselineTip", "EmbedSourceMidi", "EmbedSourceMidiTip" })
+                    {
+                        string val = Loc.Instance[key];
+                        Assert.False(string.IsNullOrWhiteSpace(val), $"Missing locale value for {lang}:{key}");
+                        Assert.NotEqual(key, val);
+                    }
+                }
+            }
+            finally
+            {
+                Loc.Instance.SetLanguage(prevLang);
+            }
         }
         finally
         {
@@ -1029,6 +1178,129 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.Null(vm.Session.StrophePlan[0].LeadSidInstrumentId);
             Assert.Null(vm.Session.StrophePlan[0].AccompanimentSlots[0].SidInstrumentId);
             Assert.Null(vm.Arrangement.MidiVoices[1].SidInstrumentId);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ProjectArchive_SamePathReload_NonEmbeddedRelativeMidi_AndEmptyReset_WorkCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "rel_song.mid");
+        string projRelPath = Path.Combine(_tempDir, "rel_project.chipforge");
+        string projEmptyPath = Path.Combine(_tempDir, "empty_project.chipforge");
+
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+
+            // 1. Save with EmbedSourceMidi = false and AutoGenerateArrangementOnLoad = true
+            vm.Session.AutoGenerateArrangementOnLoad = true;
+            vm.Session.EmbedSourceMidi = false;
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            int customId = vm.Synth.Selected!.Id;
+            vm.Session.SaveProject(projRelPath);
+            var loadedRaw = ProjectArchive.Load(projRelPath);
+            Assert.Null(loadedRaw.EmbeddedSourceBytes);
+            Assert.Equal("rel_song.mid", loadedRaw.Manifest.Source.MidiRelativePath);
+
+            // 2. Reload same MIDI project while already open + AutoGenerateArrangementOnLoad = true -> IsPlanBusy must stay false
+            vm.Session.LoadProject(projRelPath);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Session.IsPlanBusy);
+            Assert.True(vm.Session.HasMidi);
+            Assert.Contains(vm.Synth.Instruments, i => i.Id == customId);
+
+            // 3. Load an empty ("none") project -> clears previous InputPath, TrackSummaries, StrophePlan, and instruments
+            ProjectArchive.Save(projEmptyPath, new ChipForgeProjectFile
+            {
+                Manifest = new ProjectManifest { Source = new ProjectSourceSpec { InputKind = "none" } },
+            });
+            vm.Session.LoadProject(projEmptyPath);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Session.IsPlanBusy);
+            Assert.False(vm.Session.HasMidi);
+            Assert.Equal("", vm.Session.InputPath);
+            Assert.Empty(vm.Session.TrackSummaries);
+            Assert.Empty(vm.Session.StrophePlan);
+            Assert.Empty(vm.Synth.Instruments);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ProjectArchive_StandaloneMultiSubtune_ReloadWithSameIds_BaselineResetWithoutSidFont_AndCleanDirtyState()
+    {
+        PreviewAudioService.Stop();
+        PreviewAudioService.ClearSidInstruments();
+
+        var vm = new MainViewModel();
+        var win = new MainWindow { DataContext = vm };
+        win.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        string projPath = Path.Combine(_tempDir, "standalone_multi.chipforge");
+        try
+        {
+            vm.Session.StartNewStandaloneSong(bpm: 120.0, bars: 4, tsNum: 4);
+            vm.Session.Subtunes.Add(new SubtuneEntry { Name = "01 Boss", TrackerOverrides = [new TrackerCellOverride { Channel = 0, Row = 1, Data = 0x22 }] });
+            PreviewAudioService.EnsureDefaultSidInstrumentsLoaded();
+            vm.Synth.RefreshInstruments();
+            Dispatcher.UIThread.RunJobs();
+
+            var firstItem = vm.Synth.Instruments.First();
+            byte initialAd = firstItem.Def.Ad;
+            firstItem.Def.Ad = 0x99;
+            PreviewAudioService.MarkInstrumentCustomized(firstItem.Def);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Session.SaveProject(projPath);
+            vm.Session.ClearDirty();
+            Assert.False(vm.Session.HasUnsavedChanges);
+
+            // Mutate in-place again, then reload same Standalone project (same IDs/Names) -> must revert Ad and keep HasUnsavedChanges == false
+            firstItem.Def.Ad = 0xAA;
+            PreviewAudioService.MarkInstrumentCustomized(firstItem.Def);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Session.ClearDirty();
+            vm.Session.LoadProject(projPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Session.HasUnsavedChanges);
+            Assert.True(vm.Session.IsStandaloneMode);
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            var reloadedItem = vm.Synth.Instruments.First(i => i.Id == firstItem.Id);
+            Assert.Equal((byte)0x99, reloadedItem.Def.Ad);
+
+            // Reset to baseline must still work even after clearing all loaded .sidfont packs
+            vm.SidFont.ClearPacks();
+            vm.Session.ActiveSidFontStack = null;
+            vm.Session.ActiveSidFontPaths = null;
+            Assert.True(PreviewAudioService.ResetInstrumentToBaseline(firstItem.Id));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(initialAd, vm.Synth.Instruments.First(i => i.Id == firstItem.Id).Def.Ad);
         }
         finally
         {

@@ -45,7 +45,7 @@ public sealed class TrackerSnapshotTests
     }
 
     [Fact]
-    public void TrackerCellOverride_AppliesSelectivelyAndRoundTripsInProjectJson()
+    public void TrackerCellOverride_AppliesSelectivelyAndRoundTripsInProjectArchive()
     {
         var chRows = new TrackerRow[3][];
         for (int c = 0; c < 3; c++)
@@ -65,17 +65,24 @@ public sealed class TrackerSnapshotTests
         Assert.Equal(0x26, chRows[0][2].Data);
         Assert.Equal(Gt2Constants.NoteKeyOff, chRows[1][4].Note);
 
-        // .m2s.json roundtrip
-        string tmp = Path.Combine(Path.GetTempPath(), $"m2s_tracker_ov_{Guid.NewGuid():N}.m2s.json");
+        // .chipforge archive roundtrip
+        string tmp = Path.Combine(Path.GetTempPath(), $"cf_tracker_ov_{Guid.NewGuid():N}.chipforge");
         try
         {
-            var proj = new ArrangementProject { TrackerOverrides = overrides };
-            ArrangementProjectSerializer.Save(tmp, proj);
-            var loaded = ArrangementProjectSerializer.Load(tmp);
-            Assert.NotNull(loaded.TrackerOverrides);
-            Assert.Equal(2, loaded.TrackerOverrides!.Count);
-            Assert.Equal((byte)0x26, loaded.TrackerOverrides[0].Data);
-            Assert.Equal((byte)Gt2Constants.NoteKeyOff, loaded.TrackerOverrides[1].Note);
+            var proj = new ChipForgeProjectFile
+            {
+                Tracker = new ProjectTrackerData
+                {
+                    Subtunes = [new SubtuneEntry { Name = "00 Main", TrackerOverrides = overrides }],
+                }
+            };
+            ProjectArchive.Save(tmp, proj);
+            var loaded = ProjectArchive.Load(tmp);
+            Assert.Single(loaded.Tracker.Subtunes);
+            var loadedOvs = loaded.Tracker.Subtunes[0].TrackerOverrides;
+            Assert.Equal(2, loadedOvs.Count);
+            Assert.Equal((byte)0x26, loadedOvs[0].Data);
+            Assert.Equal((byte)Gt2Constants.NoteKeyOff, loadedOvs[1].Note);
         }
         finally
         {

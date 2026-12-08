@@ -1,5 +1,6 @@
 using ChipForge.Core;
 using ChipForge.Core.Accompaniment;
+using ChipForge.Core.SidFont;
 using Xunit;
 
 namespace ChipForge.Tests;
@@ -77,45 +78,50 @@ public sealed class AdvancedArrangementTests
     }
 
     [Fact]
-    public void ArrangementProjectSerializer_RoundTripsProjectJson()
+    public void ProjectArchive_RoundTripsArrangementAndTracks()
     {
-        string tmp = Path.Combine(Path.GetTempPath(), $"m2s_proj_{Guid.NewGuid():N}.m2s.json");
+        string tmp = Path.Combine(Path.GetTempPath(), $"cf_proj_{Guid.NewGuid():N}.chipforge");
         try
         {
-            var proj = new ArrangementProject
+            var proj = new ChipForgeProjectFile
             {
-                Strophes = 3,
-                Tracks =
-                [
-                    new() { TrackIndex = 0, Enabled = true, ProgramOverride = 73, Role = TrackRoleOverride.Lead },
-                    new() { TrackIndex = 1, Enabled = false, ProgramOverride = 46, Role = TrackRoleOverride.Accompaniment }
-                ],
-                StrophePlan =
-                [
-                    new()
-                    {
-                        StropheIndex = 1,
-                        LeadProgramOverride = 74,
-                        LeadOctaveShift = 0,
-                        LeadDynamicsScale = 0.95,
-                        EnableOrnament = false,
-                        AccompanimentSlots = [new() { RoleId = "bordun", ProgramOverride = 46, OctaveShift = -1, DynamicsScale = 0.8, Muted = false }]
-                    }
-                ]
+                Manifest = new ProjectManifest
+                {
+                    Engine = new ProjectEngineSpec { Strophes = 3 },
+                },
+                Arrangement = new ProjectArrangementData
+                {
+                    Tracks =
+                    [
+                        new() { TrackIndex = 0, Enabled = true, ProgramOverride = 73, Role = TrackRoleOverride.Lead },
+                        new() { TrackIndex = 1, Enabled = false, ProgramOverride = 46, Role = TrackRoleOverride.Accompaniment }
+                    ],
+                    StrophePlan =
+                    [
+                        new()
+                        {
+                            StropheIndex = 1,
+                            LeadProgramOverride = 74,
+                            LeadOctaveShift = 0,
+                            LeadDynamicsScale = 0.95,
+                            EnableOrnament = false,
+                            AccompanimentSlots = [new() { RoleId = "bordun", ProgramOverride = 46, OctaveShift = -1, DynamicsScale = 0.8, Muted = false }]
+                        }
+                    ]
+                }
             };
 
-            ArrangementProjectSerializer.Save(tmp, proj);
-            var loaded = ArrangementProjectSerializer.Load(tmp);
+            ProjectArchive.Save(tmp, proj);
+            var loaded = ProjectArchive.Load(tmp);
 
-            Assert.Equal(3, loaded.Strophes);
-            Assert.Equal(2, loaded.Tracks.Count);
-            Assert.False(loaded.Tracks[1].Enabled);
-            Assert.Equal(73, loaded.Tracks[0].ProgramOverride);
-            Assert.Equal(TrackRoleOverride.Lead, loaded.Tracks[0].Role);
-            Assert.NotNull(loaded.StrophePlan);
-            Assert.Single(loaded.StrophePlan!);
-            Assert.Equal(74, loaded.StrophePlan![0].LeadProgramOverride);
-            Assert.Equal(-1, loaded.StrophePlan![0].AccompanimentSlots[0].OctaveShift);
+            Assert.Equal(3, loaded.Manifest.Engine.Strophes);
+            Assert.Equal(2, loaded.Arrangement.Tracks.Count);
+            Assert.False(loaded.Arrangement.Tracks[1].Enabled);
+            Assert.Equal(73, loaded.Arrangement.Tracks[0].ProgramOverride);
+            Assert.Equal(TrackRoleOverride.Lead, loaded.Arrangement.Tracks[0].Role);
+            Assert.Single(loaded.Arrangement.StrophePlan);
+            Assert.Equal(74, loaded.Arrangement.StrophePlan[0].LeadProgramOverride);
+            Assert.Equal(-1, loaded.Arrangement.StrophePlan[0].AccompanimentSlots[0].OctaveShift);
         }
         finally
         {
@@ -706,39 +712,146 @@ public sealed class AdvancedArrangementTests
     }
 
     [Fact]
-    public void ArrangementProjectSerializer_RoundTripsAccompanyAndStyleAndSlotFields()
+    public void ProjectArchive_RoundTripsAccompanyAndStyleAndSlotFields()
     {
-        string tmp = Path.Combine(Path.GetTempPath(), $"m2s_proj_{Guid.NewGuid():N}.m2s.json");
+        string tmp = Path.Combine(Path.GetTempPath(), $"cf_proj_{Guid.NewGuid():N}.chipforge");
         try
         {
-            var proj = new ArrangementProject
+            var proj = new ChipForgeProjectFile
             {
-                Strophes = 2,
-                Accompany = AccompanimentMode.On,
-                AccompanyStyle = "estampie",
-                StrophePlan =
-                [
-                    new()
+                Manifest = new ProjectManifest
+                {
+                    Engine = new ProjectEngineSpec
                     {
-                        StropheIndex = 1,
-                        LeadOrnamentLevel = 2,
-                        LeadStereoPan = 2,
-                        AccompanimentSlots =
-                        [
-                            new() { RoleId = "bass", ActivityScale = 0.65, OrnamentLevel = 3, StereoPan = 1 }
-                        ]
+                        Strophes = 2,
+                        Accompany = AccompanimentMode.On,
+                        AccompanyStyle = "estampie",
                     }
-                ]
+                },
+                Arrangement = new ProjectArrangementData
+                {
+                    StrophePlan =
+                    [
+                        new()
+                        {
+                            StropheIndex = 1,
+                            LeadOrnamentLevel = 2,
+                            LeadStereoPan = 2,
+                            AccompanimentSlots =
+                            [
+                                new() { RoleId = "bass", ActivityScale = 0.65, OrnamentLevel = 3, StereoPan = 1 }
+                            ]
+                        }
+                    ]
+                }
             };
-            ArrangementProjectSerializer.Save(tmp, proj);
-            var loaded = ArrangementProjectSerializer.Load(tmp);
+            ProjectArchive.Save(tmp, proj);
+            var loaded = ProjectArchive.Load(tmp);
 
-            Assert.Equal(AccompanimentMode.On, loaded.Accompany);
-            Assert.Equal("estampie", loaded.AccompanyStyle);
-            Assert.Equal(2, loaded.StrophePlan![0].LeadOrnamentLevel);
-            Assert.Equal(2, loaded.StrophePlan![0].LeadStereoPan);
-            Assert.Equal(3, loaded.StrophePlan![0].AccompanimentSlots[0].OrnamentLevel);
-            Assert.Equal(1, loaded.StrophePlan![0].AccompanimentSlots[0].StereoPan);
+            Assert.Equal(AccompanimentMode.On, loaded.Manifest.Engine.Accompany);
+            Assert.Equal("estampie", loaded.Manifest.Engine.AccompanyStyle);
+            Assert.Equal(2, loaded.Arrangement.StrophePlan[0].LeadOrnamentLevel);
+            Assert.Equal(2, loaded.Arrangement.StrophePlan[0].LeadStereoPan);
+            Assert.Equal(3, loaded.Arrangement.StrophePlan[0].AccompanimentSlots[0].OrnamentLevel);
+            Assert.Equal(1, loaded.Arrangement.StrophePlan[0].AccompanimentSlots[0].StereoPan);
+
+            // ApplyToOptions honors BypassTrackerEdits, SoundFontPath, and Hardware/Engine fields
+            var optsBypass = new ConversionOptions();
+            var bypassProj = loaded with
+            {
+                Manifest = loaded.Manifest with
+                {
+                    Hardware = new ProjectHardwareSpec { NumSids = 2, SidModels = ["6581", "8580"], Sid2Address = "0xD440", Multispeed = 4 },
+                },
+                Tracker = new ProjectTrackerData
+                {
+                    BypassTrackerEdits = true,
+                    Subtunes = [new SubtuneEntry { Name = "00 Main", TrackerOverrides = [new TrackerCellOverride { Channel = 0, Row = 0, Data = 0x11 }] }],
+                },
+            };
+            ProjectArchive.ApplyToOptions(bypassProj, optsBypass);
+            Assert.Equal(2, optsBypass.NumSids);
+            Assert.Equal(SidChipModel.Mos6581, optsBypass.SidModel);
+            Assert.Equal(0xD440, optsBypass.Sid2Address);
+            Assert.Equal(4, optsBypass.Multispeed);
+            Assert.Null(optsBypass.TrackerOverrides);
+
+            var optsWithTrk = new ConversionOptions();
+            ProjectArchive.ApplyToOptions(bypassProj with { Tracker = bypassProj.Tracker with { BypassTrackerEdits = false } }, optsWithTrk);
+            Assert.NotNull(optsWithTrk.TrackerOverrides);
+            Assert.Single(optsWithTrk.TrackerOverrides!);
+
+            // ResolveExistingPath & ApplyToOptions with projectDir prefer relative paths
+            string subDir = Path.Combine(Path.GetTempPath(), $"cf_res_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(subDir);
+            string relTarget = Path.Combine(subDir, "song.mid");
+            string relSf2 = Path.Combine(subDir, "bank.sf2");
+            string relSidFont = Path.Combine(subDir, "pack.sidfont");
+            File.WriteAllBytes(relTarget, [0x4D, 0x54, 0x68, 0x64]);
+            File.WriteAllBytes(relSf2, [0x52, 0x49, 0x46, 0x46]);
+            File.WriteAllBytes(relSidFont, [0x50, 0x4B, 0x03, 0x04]);
+            try
+            {
+                Assert.Equal(Path.GetFullPath(relTarget), ProjectArchive.ResolveExistingPath(subDir, "song.mid", @"C:\nonexistent\song.mid"));
+                Assert.Null(ProjectArchive.ResolveExistingPath(subDir, "missing.mid", @"C:\nonexistent\missing.mid"));
+
+                var relProj = bypassProj with
+                {
+                    Manifest = bypassProj.Manifest with
+                    {
+                        Source = bypassProj.Manifest.Source with
+                        {
+                            SoundFontPath = @"C:\nonexistent\bank.sf2",
+                            SoundFontRelativePath = "bank.sf2",
+                            UseSidFont = true,
+                            SidFontRefs = [new ProjectSidFontRef { Path = @"C:\nonexistent\pack.sidfont", RelativePath = "pack.sidfont" }],
+                        }
+                    }
+                };
+                var optsRel = new ConversionOptions();
+                ProjectArchive.ApplyToOptions(relProj, optsRel, subDir);
+                Assert.Equal(Path.GetFullPath(relSf2), optsRel.SoundFontPath);
+                Assert.Equal(Path.GetFullPath(relSidFont), optsRel.SidFontPath);
+            }
+            finally
+            {
+                if (Directory.Exists(subDir)) Directory.Delete(subDir, recursive: true);
+            }
+
+            // ValueEquals, DeepClone, and IsModified detect all semantic InstrumentDef & Wavetable changes
+            var snapBase = new ProjectInstrumentSnapshot
+            {
+                Def = new InstrumentDef { Id = 1, Name = "Test", Ad = 0x12, Sr = 0x34, BaseProg = 40, LufsProfile = new LoudnessProfileEntry { AvgSustainLufs = -24.0 } },
+                Wavetable = [new SidFontWtRow(0x21, 0x00)],
+            };
+            var snapClone = snapBase.DeepClone();
+            Assert.True(snapBase.ValueEquals(snapClone));
+            var entry = new ProjectInstrumentEntry { Id = 1, Baseline = snapBase, Current = snapClone };
+            Assert.False(entry.IsModified);
+
+            snapClone.Def.AutoVariantRule = new InstrumentVariantRule { MinPitch = 60 };
+            Assert.True(entry.IsModified);
+            snapClone.Def.AutoVariantRule = null;
+            snapClone.Def.IsPerNoteFilter = true;
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.IsPerNoteFilter = false;
+            snapClone.Def.DrumLayerInstId = 5;
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.DrumLayerInstId = 0;
+            snapClone.Def.BaseProg = 41;
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.BaseProg = 40;
+            snapClone.Def.IsChord = true;
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.IsChord = false;
+            snapClone.Def.AutotuneRmVariant = new AutotuneRmVariant(0x14, 7, 0, -6.0);
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.AutotuneRmVariant = null;
+            snapClone.Def.LufsProfile = new LoudnessProfileEntry { AvgSustainLufs = -18.0 };
+            Assert.False(snapBase.ValueEquals(snapClone));
+            snapClone.Def.LufsProfile = snapBase.Def.LufsProfile;
+            snapClone.Wavetable[0] = new SidFontWtRow(0x41, 0x00);
+            Assert.False(snapBase.ValueEquals(snapClone));
         }
         finally
         {

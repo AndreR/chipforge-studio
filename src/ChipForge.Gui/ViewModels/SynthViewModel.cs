@@ -130,9 +130,35 @@ public sealed partial class SynthViewModel : ObservableObject
         _session = session;
         _preview = preview;
         _session.MidiLoaded += RefreshInstruments;
+        PreviewAudioService.InstrumentsCustomized += OnPreviewInstrumentsCustomized;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
         RefreshInstruments();
+    }
+
+    public void Shutdown()
+    {
+        _session.MidiLoaded -= RefreshInstruments;
+        PreviewAudioService.InstrumentsCustomized -= OnPreviewInstrumentsCustomized;
+    }
+
+    private void OnPreviewInstrumentsCustomized()
+    {
+        bool shouldMarkDirty = _session.HasActiveSong && !_session.IsLoadingProject;
+        void Apply()
+        {
+            if (shouldMarkDirty)
+                _session.MarkDirty();
+            var svcList = PreviewAudioService.LastSidInstruments;
+            bool listChanged = svcList.Count != Instruments.Count
+                || svcList.Any(ins => !Instruments.Any(item => ReferenceEquals(item.Def, ins)));
+            if (listChanged)
+                RefreshInstruments();
+            else
+                OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
+        }
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
+        else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
     /// <summary>Raised after the instrument list changed (names, new instruments) so dependent views can refresh.</summary>
@@ -215,6 +241,7 @@ public sealed partial class SynthViewModel : ObservableObject
     public bool IsSidFontImportMode => WorkspaceModeIndex == 2;
     public bool ShowRightWorkspace => HasSelection || IsSidFontImportMode;
     public bool IsComboInstrument => ResolveComboRoot(Current) is not null;
+    public bool IsSelectedModifiedFromBaseline => Current is { } c && PreviewAudioService.IsInstrumentModifiedFromBaseline(c.Id);
     public bool ShowEmptyState => !HasSelection && !IsSidFontImportMode;
     public string ReplaceSlotLabel => Selected is { } s
         ? Loc.Format("SynthReplaceSlot", $"#{s.Id:D2}")
@@ -352,6 +379,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(ReplaceSlotLabel));
         OnPropertyChanged(nameof(AddVariantLabel));
         OnPropertyChanged(nameof(IsComboInstrument));
+        OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
 
         var keep = prevId is { } pid ? FilteredInstruments.FirstOrDefault(i => i.Id == pid) : null;
         if (keep is null && prevId is { } childPid && Instruments.FirstOrDefault(i => i.Id == childPid) is { IsGroupChild: true } prevChild)
@@ -435,6 +463,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(ReplaceSlotLabel));
         OnPropertyChanged(nameof(AddVariantLabel));
         OnPropertyChanged(nameof(IsComboInstrument));
+        OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
         if (value is not null)
         {
             LoadEditor(value.Def);
@@ -667,6 +696,14 @@ public sealed partial class SynthViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    public void ResetSelectedToBaseline()
+    {
+        if (Current is not { } cur) return;
+        if (!PreviewAudioService.ResetInstrumentToBaseline(cur.Id)) return;
+        RefreshInstruments();
+        Select(cur.Id);
     }
 
     public void CreateFreeInstrument()

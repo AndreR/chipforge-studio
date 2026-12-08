@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia.Headless.XUnit;
@@ -37,12 +38,12 @@ public sealed class ErrorHandlingTests : IDisposable
         string badSidFont = Path.Combine(_tempDir, "corrupt.sidfont");
         string badSng = Path.Combine(_tempDir, "corrupt.sng");
         string badMidi = Path.Combine(_tempDir, "corrupt.mid");
-        string badProj = Path.Combine(_tempDir, "corrupt.m2sproj");
+        string badProj = Path.Combine(_tempDir, "corrupt.chipforge");
 
         File.WriteAllText(badSidFont, "NOT_A_ZIP_SIDFONT");
         File.WriteAllText(badSng, "BAD_SNG_HEADER_DATA");
         File.WriteAllText(badMidi, "BAD_MIDI_DATA");
-        File.WriteAllText(badProj, "{ not valid json !!!");
+        File.WriteAllText(badProj, "NOT_A_ZIP_ARCHIVE");
 
         var win = new MainWindow();
         try
@@ -73,10 +74,29 @@ public sealed class ErrorHandlingTests : IDisposable
             Assert.False(vm.Tracks.HasTracks);
             Assert.False(vm.Arrangement.HasPlan);
 
-            // 4. Corrupt .m2sproj -> throws clean JsonException without corrupting existing session state
+            // 4. Corrupt .chipforge (non-ZIP, missing manifest, bad version, corrupt JSON, missing file) -> clean exceptions without corrupting session
             vm.Session.StartNewStandaloneSong(bpm: 128.0, bars: 4, tsNum: 4);
             vm.Session.StrophesIndex = 3;
-            Assert.ThrowsAny<JsonException>(() => vm.Session.LoadProject(badProj));
+            Assert.ThrowsAny<InvalidDataException>(() => vm.Session.LoadProject(badProj));
+
+            string missingManifestZip = Path.Combine(_tempDir, "no_manifest.chipforge");
+            using (var z = ZipFile.Open(missingManifestZip, ZipArchiveMode.Create))
+                z.CreateEntry("instruments.json");
+            Assert.ThrowsAny<InvalidDataException>(() => vm.Session.LoadProject(missingManifestZip));
+
+            string badVerZip = Path.Combine(_tempDir, "bad_version.chipforge");
+            using (var z = ZipFile.Open(badVerZip, ZipArchiveMode.Create))
+            using (var sw = new StreamWriter(z.CreateEntry("manifest.json").Open()))
+                sw.Write("{\"formatVersion\":99}");
+            Assert.ThrowsAny<InvalidDataException>(() => vm.Session.LoadProject(badVerZip));
+
+            string badJsonZip = Path.Combine(_tempDir, "bad_json.chipforge");
+            using (var z = ZipFile.Open(badJsonZip, ZipArchiveMode.Create))
+            using (var sw = new StreamWriter(z.CreateEntry("manifest.json").Open()))
+                sw.Write("{ not valid json");
+            Assert.Throws<JsonException>(() => vm.Session.LoadProject(badJsonZip));
+
+            Assert.Throws<FileNotFoundException>(() => vm.Session.LoadProject(Path.Combine(_tempDir, "does_not_exist.chipforge")));
             Assert.True(vm.Session.IsStandaloneMode);
             Assert.Equal(3, vm.Session.StrophesIndex);
 

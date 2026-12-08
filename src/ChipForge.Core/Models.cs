@@ -598,22 +598,6 @@ public sealed class SubtuneEntry
     };
 }
 
-public sealed class ArrangementProject
-{
-    public int Version { get; set; } = 1;
-    public int? Strophes { get; set; }
-    public AccompanimentMode? Accompany { get; set; }
-    public string? AccompanyStyle { get; set; }
-    public List<TrackOverride> Tracks { get; set; } = [];
-    public List<StrophePlanEntry>? StrophePlan { get; set; }
-    public List<TrackerCellOverride>? TrackerOverrides { get; set; }
-    public List<TrackerBookmark>? TrackerBookmarks { get; set; }
-    public List<ChordTrackEntry>? ChordTrack { get; set; }
-    public List<SubtuneEntry>? Subtunes { get; set; }
-    public StandaloneSongSpec? StandaloneSong { get; set; }
-    public Dictionary<int, InstrumentVariantRule>? VariantRules { get; set; }
-}
-
 public sealed class ConversionOptions
 {
     public string MidiPath { get; set; } = "";

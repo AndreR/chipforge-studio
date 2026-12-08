@@ -290,7 +290,7 @@ public sealed class ShellActions
             Title = Loc.Instance["DlgLoadProject"],
             AllowMultiple = false,
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
-            FileTypeFilter = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge.json", "*.json"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge"] }, FilePickerFileTypes.All],
         });
         var path = files.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -313,15 +313,15 @@ public sealed class ShellActions
     public async Task<bool> SaveProjectAsync()
     {
         var suggested = Session.HasMidi
-            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".chipforge.json"
-            : "arrangement.chipforge.json";
+            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".chipforge"
+            : "arrangement.chipforge";
         var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.Instance["DlgSaveProject"],
             SuggestedFileName = suggested,
-            DefaultExtension = "chipforge.json",
+            DefaultExtension = "chipforge",
             SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
-            FileTypeChoices = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge.json", "*.json"] }],
+            FileTypeChoices = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge"] }],
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return false;
@@ -406,8 +406,7 @@ public sealed class ShellActions
         e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
 
     private static bool IsProjectFile(string path) =>
-        path.EndsWith(".chipforge.json", StringComparison.OrdinalIgnoreCase)
-        || Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase);
+        Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase);
 
     public async void OnDrop(DragEventArgs e)
     {

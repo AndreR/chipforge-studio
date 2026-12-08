@@ -341,7 +341,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void OnOptionsChanged()
     {
-        if (!_loadingSettings && Session.HasActiveSong)
+        if (!_loadingSettings && Session.HasActiveSong && !Session.IsLoadingProject)
             Session.MarkDirty();
         UpdateCliPreview();
         SyncPresetIndex();
@@ -535,6 +535,7 @@ public sealed partial class MainViewModel : ObservableObject
         SaveSettings();
         Conversion.Cancel();
         Preview.Shutdown();
+        Synth.Shutdown();
         (Tracker as IDisposable)?.Dispose();
         Forge.Dispose();
         SidFont.Dispose();

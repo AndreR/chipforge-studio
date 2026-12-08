@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -135,16 +136,27 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
+    private int _warningGeneration;
+
     private void OnInstrumentsReset()
     {
-        Dispatcher.UIThread.Post(() => InstrumentWarningText = "");
+        int gen = Volatile.Read(ref _warningGeneration);
+        void Apply()
+        {
+            if (gen == Volatile.Read(ref _warningGeneration))
+                InstrumentWarningText = "";
+        }
+        if (Dispatcher.UIThread.CheckAccess()) Apply();
+        else Dispatcher.UIThread.Post(Apply);
     }
 
     private void OnInstrumentsCustomized()
     {
-        Dispatcher.UIThread.Post(() =>
+        int gen = Volatile.Read(ref _warningGeneration);
+        void Apply()
         {
-            InstrumentWarningText = "";
+            if (gen == Volatile.Read(ref _warningGeneration))
+                InstrumentWarningText = "";
             _previewDirty = true;
             if (IsSidPreview && PlayingTrackIndex is null
                 && AuditioningSlot is null && !_auditioningLead
@@ -153,7 +165,9 @@ public sealed partial class PreviewController : ObservableObject
                 _reRenderTimer.Stop();
                 _reRenderTimer.Start();
             }
-        });
+        }
+        if (Dispatcher.UIThread.CheckAccess()) Apply();
+        else Dispatcher.UIThread.Post(Apply);
     }
 
     [ObservableProperty] private bool _isSidPreview = true;
@@ -417,9 +431,26 @@ public sealed partial class PreviewController : ObservableObject
             _previewDirty = true;
             return;
         }
+        while (_activeRenderTask is { IsCompleted: false } inflight)
+            await inflight;
         if (!_session.HasMidi || IsRendering)
             return;
 
+        var task = ToggleSlotAuditionCoreAsync(stropheIndex, slot);
+        _activeRenderTask = task;
+        try
+        {
+            await task;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRenderTask, task))
+                _activeRenderTask = null;
+        }
+    }
+
+    private async Task<bool> ToggleSlotAuditionCoreAsync(int stropheIndex, StropheAccompanimentSlot? slot)
+    {
         if (!IsSidPreview)
             await SetSourceAsync(isSid: true, triggerRender: false);
 
@@ -434,7 +465,7 @@ public sealed partial class PreviewController : ObservableObject
                 ? _session.StrophePlan[sIdx].AccompanimentSlots.IndexOf(slot)
                 : -1;
             if ((slot is not null && slotIdx < 0) || opts.StrophePlan is null || sIdx >= opts.StrophePlan.Count)
-                return;
+                return false;
 
             // Isolate only the chosen voice (lead or slot) in its strophe without touching the user's real plan
             var isolatedPlan = opts.StrophePlan.Select(p => p.Clone()).ToList();
@@ -447,6 +478,9 @@ public sealed partial class PreviewController : ObservableObject
             opts.StrophePlan = isolatedPlan;
             if (slot is { SourceTrackIndex: null } && opts.Accompany == AccompanimentMode.Off)
                 opts.Accompany = AccompanimentMode.On;
+
+            if (!await ValidateSidPreviewAsync(opts))
+                return false;
 
             int voiceCount = _session.VoiceCount;
             var allVoices = Enumerable.Range(0, voiceCount).ToHashSet();
@@ -466,21 +500,53 @@ public sealed partial class PreviewController : ObservableObject
                     SetLoop(startSec, endSec);
                 Seek(startSec);
                 PreviewAudioService.Play();
+                return true;
             }
             else
             {
                 Stop();
                 _previewDirty = true;
+                return false;
             }
         }
         catch (Exception ex)
         {
             _log.Append($"ERROR auditioning voice: {ex.Message}");
+            return false;
         }
         finally
         {
             IsRendering = false;
         }
+    }
+
+    private async Task<bool> ValidateSidPreviewAsync(ConversionOptions opts)
+    {
+        if (PreviewAudioService.HasMissingSidFontOrInstruments(opts))
+        {
+            Interlocked.Increment(ref _warningGeneration);
+            InstrumentWarningText = Loc.Instance["PreviewNoSidFontOrInstrumentsWarning"];
+            _log.Append($"WARNING: {InstrumentWarningText}");
+            InstrumentWarningRaised?.Invoke(InstrumentWarningText);
+            Stop();
+            _previewDirty = true;
+            return false;
+        }
+
+        var missingChs = await Task.Run(() => PreviewAudioService.ValidateSidPreviewInstruments(opts));
+        if (missingChs.Count > 0)
+        {
+            Interlocked.Increment(ref _warningGeneration);
+            InstrumentWarningText = Loc.Format("PreviewMissingInstrumentWarning", string.Join(", ", missingChs.Select(c => $"V{c}")));
+            _log.Append($"WARNING: {InstrumentWarningText}");
+            InstrumentWarningRaised?.Invoke(InstrumentWarningText);
+            Stop();
+            _previewDirty = true;
+            return false;
+        }
+
+        InstrumentWarningText = "";
+        return true;
     }
 
     public async Task<bool> AutotuneAndRefreshAsync()
@@ -550,32 +616,8 @@ public sealed partial class PreviewController : ObservableObject
 
             if (sidMode && !_session.IsStandaloneMode)
             {
-                if (PreviewAudioService.HasMissingSidFontOrInstruments(opts))
-                {
-                    InstrumentWarningText = Loc.Instance["PreviewNoSidFontOrInstrumentsWarning"];
-                    _log.Append($"WARNING: {InstrumentWarningText}");
-                    InstrumentWarningRaised?.Invoke(InstrumentWarningText);
-                    Stop();
-                    _previewDirty = true;
+                if (!await ValidateSidPreviewAsync(opts))
                     return false;
-                }
-                else
-                {
-                    var missingChs = await Task.Run(() => PreviewAudioService.ValidateSidPreviewInstruments(opts));
-                    if (missingChs.Count > 0)
-                    {
-                        InstrumentWarningText = Loc.Format("PreviewMissingInstrumentWarning", string.Join(", ", missingChs.Select(c => $"V{c}")));
-                        _log.Append($"WARNING: {InstrumentWarningText}");
-                        InstrumentWarningRaised?.Invoke(InstrumentWarningText);
-                        Stop();
-                        _previewDirty = true;
-                        return false;
-                    }
-                    else
-                    {
-                        InstrumentWarningText = "";
-                    }
-                }
             }
             else
             {

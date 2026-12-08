@@ -110,6 +110,9 @@
                 </Grid>
               </StackPanel>
 
+              <CheckBox Classes="switch" Content="{l:T EmbedSourceMidi}" IsChecked="{Binding Session.EmbedSourceMidi}"
+                        ToolTip.Tip="{l:T EmbedSourceMidiTip}" />
+
               <!-- Live MIDI summary tiles -->
               <FlexPanel Wrap="Wrap" ColumnSpacing="6" RowSpacing="6" IsVisible="{Binding Session.HasMidi}">
                 <Border Classes="statTile" Flex.Grow="1">

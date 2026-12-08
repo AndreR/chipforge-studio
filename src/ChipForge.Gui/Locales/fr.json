@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Ignorer les modifications/suppressions manuelles et recalculer les instruments auto",
   "PreviewNoSidFontOrInstrumentsWarning": "Aucun SidFont chargé et aucun instrument manuel présent. Veuillez charger un pack .sidfont ou créer des instruments dans Synth.",
   "AuditionSoloLayer": "Couche solo",
-  "AuditionSoloLayerTip": "Pré-écouter uniquement la couche sélectionnée au lieu du combo multivoix complet"
+  "AuditionSoloLayerTip": "Pré-écouter uniquement la couche sélectionnée au lieu du combo multivoix complet",
+  "SynthResetBaseline": "↺ Original",
+  "SynthResetBaselineTip": "Réinitialiser cet instrument vers sa copie de référence figée lors de l'import/autotune",
+  "EmbedSourceMidi": "Intégrer la source MIDI/SNG au projet",
+  "EmbedSourceMidiTip": "Intègre le fichier MIDI ou SNG chargé directement dans l'archive .chipforge"
 }
