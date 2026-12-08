@@ -223,6 +223,21 @@ public sealed partial class PreviewController : ObservableObject
     public IReadOnlySet<int> MutedChannelPositions =>
         Channels.Select((c, i) => (c, i)).Where(x => !x.c.IsEnabled).Select(x => x.i).ToHashSet();
 
+    public void ToggleChannelMute(int position)
+    {
+        if (position < 0 || position >= Channels.Count) return;
+        Channels[position].IsEnabled = !Channels[position].IsEnabled;
+    }
+
+    public void ToggleChannelSolo(int position)
+    {
+        if (position < 0 || position >= Channels.Count) return;
+        bool alreadySolo = Channels[position].IsEnabled
+            && Channels.Where((_, idx) => idx != position).All(c => !c.IsEnabled);
+        for (int i = 0; i < Channels.Count; i++)
+            Channels[i].IsEnabled = alreadySolo || i == position;
+    }
+
     public void Start() => _timer.Start();
 
     public void Shutdown()

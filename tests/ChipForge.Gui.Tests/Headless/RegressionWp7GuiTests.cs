@@ -622,6 +622,217 @@ public sealed class RegressionWp7GuiTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public void StageMuteAndSolo_ToggleCorrectly_AndSettingsNormalizeSid2Address()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            Assert.True(vm.Preview.Channels.Count >= 3);
+
+            // Direct V1 -> V2 Solo switch and un-solo
+            vm.Preview.ToggleChannelSolo(0);
+            Assert.True(vm.Preview.Channels[0].IsEnabled);
+            Assert.All(vm.Preview.Channels.Skip(1), ch => Assert.False(ch.IsEnabled));
+
+            vm.Preview.ToggleChannelSolo(1);
+            Assert.False(vm.Preview.Channels[0].IsEnabled);
+            Assert.True(vm.Preview.Channels[1].IsEnabled);
+            Assert.All(vm.Preview.Channels.Skip(2), ch => Assert.False(ch.IsEnabled));
+
+            vm.Preview.ToggleChannelSolo(1);
+            Assert.All(vm.Preview.Channels, ch => Assert.True(ch.IsEnabled));
+
+            // MonitorDock channel chip right-click triggers Solo on V2
+            var dock = win.GetVisualDescendants().OfType<MonitorDock>().Single();
+            var v2Chip = dock.GetVisualDescendants().OfType<ToggleButton>()
+                .First(b => b.DataContext is Services.MonitorChannel { Index: 1 });
+            var ptr = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+            var rightDownProps = new PointerPointProperties(RawInputModifiers.RightMouseButton, PointerUpdateKind.RightButtonPressed);
+            v2Chip.RaiseEvent(new PointerPressedEventArgs(v2Chip, ptr, v2Chip, new Point(4, 4), 0, rightDownProps, KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.Channels[1].IsEnabled);
+            Assert.False(vm.Preview.Channels[0].IsEnabled);
+            vm.Preview.ToggleChannelSolo(1);
+
+            // ScopeStageView + VoiceScopeStrip hit-boxes: left-click header mutes, right-click solos
+            vm.StageVfdMode = true;
+            vm.MonitorStageOpen = true;
+            Dispatcher.UIThread.RunJobs();
+            var stageView = win.GetVisualDescendants().OfType<ScopeStageView>().Single();
+            var strip = stageView.FindControl<VoiceScopeStrip>("StageScope");
+            Assert.NotNull(strip);
+            strip!.InvalidateVisual();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+            using var stageFrame = win.CaptureRenderedFrame();
+            Assert.True(strip.Bounds.Width > 100 && strip.Bounds.Height > 100);
+
+            var leftDownProps = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+            // HideGroupHeaders is bound to StageVfdMode (true by default), so Voice 1 header starts at top=12
+            var localPt = new Point(strip.Bounds.Width * 0.25, 20);
+            var winPt = strip.TranslatePoint(localPt, win)!.Value;
+            win.MouseDown(winPt, MouseButton.Left);
+            win.MouseUp(winPt, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.Channels[0].IsEnabled);
+
+            win.MouseDown(winPt, MouseButton.Right);
+            win.MouseUp(winPt, MouseButton.Right);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.Channels[0].IsEnabled);
+            Assert.False(vm.Preview.Channels[1].IsEnabled);
+
+            // Old 0xD420 setting normalizes to $D420 on ApplyTo
+            var settings = new State.GuiToolSettings { Sid2Address = "0xD460" };
+            State.SettingsStore.ApplyTo(settings, vm.Session);
+            Assert.Equal("$D460", vm.Session.Sid2Address);
+        }
+        finally
+        {
+            win.ViewModel.MonitorStageOpen = false;
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void StageVfdRightAlignedPwm_RendersWhenWideAndLeavesRoomWhenNarrow()
+    {
+        PreviewAudioService.Stop();
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            // 1. Standard LFO genome
+            PreviewAudioService.SetInstrumentGenome(1, new NativeSidGenome
+            {
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x41,
+                PtInit = 0x800,
+                PtLfoTicks = 14,
+                PtLfoSpeed = 11,
+                MaxGateSec = 4.0f,
+            });
+            Assert.True(PreviewAudioService.TryGetPulseInfo(1, out ushort pwInit, out byte pwmTicks, out byte pwmSpeed, out sbyte attDelta));
+            Assert.Equal((ushort)0x800, pwInit);
+            Assert.Equal((byte)14, pwmTicks);
+            Assert.Equal((byte)11, pwmSpeed);
+            Assert.Equal((sbyte)0, attDelta);
+
+            // 2. Fixed pulse width (PtInit only) + PtAttDelta fallback
+            PreviewAudioService.SetInstrumentGenome(2, new NativeSidGenome
+            {
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x41,
+                PtInit = 0x800,
+                PtAttDelta = 16,
+                MaxGateSec = 4.0f,
+            });
+            Assert.True(PreviewAudioService.TryGetPulseInfo(2, out ushort pw2, out byte ticks2, out byte speed2, out sbyte att2));
+            Assert.Equal((ushort)0x800, pw2);
+            Assert.Equal((byte)0, ticks2);
+            Assert.Equal((byte)0, speed2);
+            Assert.Equal((sbyte)16, att2);
+
+            // 3. Fixed pulse width (PtInit only)
+            PreviewAudioService.SetInstrumentGenome(3, new NativeSidGenome
+            {
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x41,
+                PtInit = 0x800,
+                MaxGateSec = 4.0f,
+            });
+            Assert.True(PreviewAudioService.TryGetPulseInfo(3, out ushort pw3, out byte t3, out byte s3, out sbyte a3));
+            Assert.Equal((ushort)0x800, pw3);
+            Assert.Equal((byte)0, t3);
+            Assert.Equal((byte)0, s3);
+            Assert.Equal((sbyte)0, a3);
+
+            // 4. Fallback via _lastTables + LastSidInstruments
+            PreviewAudioService.EnsureDefaultSidInstrumentsLoaded();
+            var defaultPulseInst = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.PtPtr > 0);
+            if (defaultPulseInst is not null)
+                Assert.True(PreviewAudioService.TryGetPulseInfo(defaultPulseInst.Id, out _, out _, out _, out _));
+
+            byte[] RenderVfdHeader(int width, string? rightText)
+            {
+                using var surface = SKSurface.Create(new SKImageInfo(width, 32, SKColorType.Rgba8888, SKAlphaType.Premul));
+                surface.Canvas.Clear(SKColors.Black);
+                using var fillPaint = new SKPaint { IsAntialias = true };
+                using var strokePaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
+                VfdDisplayControl.DrawVfdStripHeader(
+                    surface.Canvas,
+                    new SKRect(0, 0, width, 24),
+                    "PulseLead",
+                    VfdDisplayControl.VfdCyan,
+                    [new("PLS", true, VfdDisplayControl.VfdCyan)],
+                    fillPaint,
+                    strokePaint,
+                    segPrefixLabel: "V1",
+                    segText: "C-4",
+                    segColor: VfdDisplayControl.VfdCyan,
+                    seg2PrefixLabel: "INS",
+                    seg2Text: "01",
+                    seg2Color: VfdDisplayControl.VfdAmber,
+                    dotRightText: rightText,
+                    dotRightColor: VfdDisplayControl.VfdAmber);
+                using var img = surface.Snapshot();
+                using var bmp = SKBitmap.FromImage(img);
+                return bmp.Bytes;
+            }
+
+            byte[] widePlain = RenderVfdHeader(640, null);
+            byte[] widePwm = RenderVfdHeader(640, "PWM 11");
+            Assert.NotEqual(widePlain, widePwm);
+
+            byte[] narrowPlain = RenderVfdHeader(240, null);
+            byte[] narrowPwm = RenderVfdHeader(240, "PWM 11");
+            Assert.Equal(narrowPlain, narrowPwm);
+
+            // 5. VoiceScopeStrip renders fixed PW $80 when active and omits it when muted
+            var strip = new VoiceScopeStrip { Width = 900, Height = 560, StageMode = true, VfdMode = true };
+            var host = new Window { Width = 920, Height = 580, Content = strip };
+            try
+            {
+                host.Show();
+                Dispatcher.UIThread.RunJobs();
+
+                PreviewNoteEvent[] evs = [new(0.0, 0.5, 0, 60, 0x41, 0, SidInstId: 3, SidInstName: "PulseLead")];
+                strip.Update(0.10, 3, 1, evs, isSidMode: true, mutedVoices: null);
+                strip.InvalidateVisual();
+                Dispatcher.UIThread.RunJobs();
+                using var activeFrame = host.CaptureRenderedFrame();
+                Assert.NotNull(activeFrame);
+
+                strip.Update(0.10, 3, 1, evs, isSidMode: true, mutedVoices: new HashSet<int> { 0 });
+                strip.InvalidateVisual();
+                Dispatcher.UIThread.RunJobs();
+                using var mutedFrame = host.CaptureRenderedFrame();
+                Assert.NotNull(mutedFrame);
+
+                Assert.NotEqual(BitmapToBytes(activeFrame!), BitmapToBytes(mutedFrame!));
+            }
+            finally
+            {
+                host.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
     private static byte[] BitmapToBytes(Avalonia.Media.Imaging.WriteableBitmap bmp)
     {
         using var fb = bmp.Lock();

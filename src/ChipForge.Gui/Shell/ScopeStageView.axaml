@@ -57,6 +57,7 @@
                 <DataTemplate x:DataType="svc:MonitorChannel">
                   <ToggleButton Classes="chip" MinHeight="22" Padding="8,0" FontSize="10.5"
                                 IsChecked="{Binding IsEnabled}"
+                                PointerPressed="OnChannelChipPointerPressed"
                                 ToolTip.Tip="{l:T MonitorChannelTip}">
                     <TextBlock Classes="mono" Text="{Binding Label}" />
                   </ToggleButton>
