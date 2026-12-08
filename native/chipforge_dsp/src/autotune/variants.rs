@@ -1861,18 +1861,20 @@ pub(super) fn polish_filtered_pair(
                 clamp_cmd_setsr_invariant(&mut c);
                 all_pairs.push((c, best_f));
             }
-            if (best_g.wt_wave[0] & 0x06) != 0 {
+            if genome_has_mod_bits(&best_g) {
                 for &cstep in &[-4i32, -3, -2, -1, 1, 2, 3, 4] {
                     let mut c = best_g;
                     c.ring_mod_ratio =
                         (c.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
                     all_pairs.push((c, best_f));
                 }
-                for &n_off in &[0x00u8, 0x0C] {
-                    if n_off != best_g.wt_note[0] {
-                        let mut c = best_g;
-                        c.wt_note[0] = n_off;
-                        all_pairs.push((c, best_f));
+                if best_g.wt_wave[0] < 0xF0 && (best_g.wt_wave[0] & 0x06) != 0 {
+                    for &n_off in &[0x00u8, 0x0C] {
+                        if n_off != best_g.wt_note[0] {
+                            let mut c = best_g;
+                            c.wt_note[0] = n_off;
+                            all_pairs.push((c, best_f));
+                        }
                     }
                 }
             }
@@ -3273,8 +3275,8 @@ pub fn refine_instrument_variants_ex(
     };
 
     // --- Phase 4b: 2-Voice Variants (Track A: Ringmod/Sync, Track B: Detuned Ensemble) ---
-    // Track A: Universal 256-candidate RingMod / Hard-Sync probe (8 waves x 16 ratios x 2 attack envs)
-    // evaluated dry with FAST_F1 before expanding full 41k-job RingMod/Sync refinement.
+    // Track A: Universal RingMod / Hard-Sync search (steady + 2-phase attack + filter grid + polish),
+    // always evaluated without arbitrary pre-gate cutoffs so filtered/multi-row RingMod tones compete fairly.
     let rm_base_pt = if res.has_filtered_1v != 0 {
         res.filtered_1v_genome.pt_init.clamp(0x0040, 0x0FC0)
     } else {
@@ -3282,75 +3284,11 @@ pub fn refine_instrument_variants_ex(
     };
     let dry_env = (dry_winner.ad, dry_winner.sr);
     let rm_waves: [u8; 8] = [0x15, 0x13, 0x17, 0x43, 0x45, 0x47, 0x83, 0x23];
-    let probe_ratios: [f32; 16] = [
-        0.55,
-        0.667,
-        0.7071068,
-        0.85,
-        2.0f32.powf(5.0 / 12.0),
-        2.0f32.powf(6.0 / 12.0),
-        2.0f32.powf(7.0 / 12.0),
-        2.0f32.powf(11.0 / 12.0),
-        2.0,
-        2.0f32.powf(14.0 / 12.0),
-        2.0f32.powf(17.0 / 12.0),
-        2.0f32.powf(19.0 / 12.0),
-        1.4142135,
-        1.5,
-        1.5874011,
-        2.756,
-    ];
-    let probe_envs: [(u8, u8); 2] = [
-        dry_env,
-        if dry_env != (0x0Au8, 0x2Au8) {
-            (0x0Au8, 0x2Au8)
-        } else {
-            (0x09u8, 0x09u8)
-        },
-    ];
-    let mut rm_probe: Vec<SidGenome> = Vec::with_capacity(256);
-    for &(ad_v, sr_v) in &probe_envs {
-        for &w in &rm_waves {
-            for &ratio in &probe_ratios {
-                let mut g_rm = SidGenome::default();
-                g_rm.ad = ad_v;
-                g_rm.sr = sr_v;
-                g_rm.gatetimer = dry_winner.gatetimer;
-                g_rm.firstwave = 0xFF;
-                g_rm.pt_init = rm_base_pt;
-                g_rm.ring_mod_ratio = ratio;
-                set_wt_rows_with_loop(&mut g_rm, &[(w, 0x00)], -1);
-                enforce_nohr_noise_invariant(&mut g_rm, ms);
-                clamp_cmd_setsr_invariant(&mut g_rm);
-                rm_probe.push(g_rm);
-            }
-        }
-    }
-    let mut rm_probe_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
-    let (_, probe_best_loss) = eval_population_cached_ex(
-        &rm_probe,
-        &mut rm_probe_cache,
-        None,
-        samples,
-        ref_feats,
-        None,
-        1,
-        multispeed,
-        brightness,
-        renderer,
-        aa_decim,
-        use_par,
-        true,
-    );
-    let ref_inharm_or_noisy = ref_feats.iter().any(|rf| {
-        rf.interharm_ratio >= 0.05 || rf.sust_flatness >= 0.12 || rf.early_flatness >= 0.15
-    });
-    let run_full_rm = probe_best_loss <= best_1v_loss * 1.18 + 0.10 || ref_inharm_or_noisy;
 
     let mut best_rm_l = f32::INFINITY;
     let mut best_rm_g = *dry_winner;
     let mut best_rm_f = FilterSpec::default();
-    if run_full_rm {
+    {
         let rm_ratios: [f32; 18] = [
             0.55,
             0.667,
@@ -3426,7 +3364,7 @@ pub fn refine_instrument_variants_ex(
                 }
             }
         }
-        let mut rm_screen_cache = rm_probe_cache;
+        let mut rm_screen_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
         let _ = eval_population_cached_ex(
             &rm_screen,
             &mut rm_screen_cache,
@@ -3633,8 +3571,6 @@ pub fn refine_instrument_variants_ex(
             best_rm_g = cg;
             best_rm_f = cf;
         }
-    } else {
-        report_subprogress(SUBSTAGE_RINGMOD, 35, 1, 1, best_1v_loss);
     }
 
     // Track B: 2-Voice Detuned Ensemble (`voices_mode = 2`)
@@ -3756,5 +3692,185 @@ pub fn refine_instrument_variants_ex(
     }
 
     res
+}
+
+#[inline]
+fn genome_has_mod_bits(g: &SidGenome) -> bool {
+    let n = (g.wt_len as usize).min(16);
+    (0..n).any(|i| g.wt_wave[i] < 0xF0 && (g.wt_wave[i] & 0x06) != 0)
+}
+
+/// Polishes RingMod / Hard-Sync 1-layer seeds (`wt_wave` contains `0x02`/`0x04`)
+/// using the dedicated RingMod-aware pipeline (filter grid, `ring_mod_ratio` & ADSR/pulse
+/// coordinate polish, dynamic modulator sweeps, and tonal diff compass) while strictly
+/// preserving modulator bits.
+pub fn polish_ringmod_seeds_ex(
+    seeds: &[(SidGenome, FilterSpec)],
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> Option<(SidGenome, FilterSpec, f32)> {
+    let valid_seeds: Vec<(SidGenome, FilterSpec)> = seeds
+        .iter()
+        .copied()
+        .filter(|(g, _)| genome_has_mod_bits(g))
+        .collect();
+    if valid_seeds.is_empty() || samples.is_empty() || ref_feats.len() != samples.len() {
+        return None;
+    }
+
+    let aa_decim = false;
+    let use_par = should_use_rayon(opts.max_inner_threads);
+    let ms = multispeed.max(0);
+
+    let init_losses = eval_genome_filter_pairs_ms_ex(
+        &valid_seeds,
+        samples,
+        ref_feats,
+        1,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+        use_par,
+        false,
+    );
+
+    let mut ranked: Vec<(f32, SidGenome, FilterSpec)> = init_losses
+        .into_iter()
+        .zip(valid_seeds.into_iter())
+        .filter(|(l, _)| l.is_finite())
+        .map(|(l, (g, f))| (l, g, f))
+        .collect();
+    if ranked.is_empty() {
+        return None;
+    }
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut gf_cache: HashMap<GenomeFilterCacheKey, f32> = HashMap::new();
+    for &(l, g, f) in &ranked {
+        gf_cache
+            .entry(genome_filter_cache_key(&g, active_filter_opt(&f), 1, multispeed))
+            .or_insert(l);
+    }
+
+    let top_bases: Vec<SidGenome> = ranked.iter().take(4).map(|x| x.1).collect();
+    let grid = build_preferred_filter_grid();
+    let grid_scores = eval_multi_genome_filter_grid_ms_ex(
+        samples,
+        ref_feats,
+        &top_bases,
+        &grid,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+        opts.max_inner_threads,
+        false,
+    );
+    for &(b_idx, f_idx, fl) in &grid_scores {
+        if fl.is_finite() {
+            let g = top_bases[b_idx];
+            let f = grid[f_idx];
+            gf_cache
+                .entry(genome_filter_cache_key(&g, active_filter_opt(&f), 1, multispeed))
+                .or_insert(fl);
+            ranked.push((fl, g, f));
+        }
+    }
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Add dynamic modulator ratio sweeps for the top candidates
+    let mut sweep_cands: Vec<(SidGenome, FilterSpec)> = Vec::new();
+    for &(_, g, f) in ranked.iter().take(2) {
+        for &(end_mult, ticks) in &[(0.75f32, 10u8), (1.33f32, 10u8), (0.50f32, 16u8)] {
+            let mut c = g;
+            c.mod_ratio_end = (c.ring_mod_ratio * end_mult).clamp(0.35, 6.0);
+            c.mod_sweep_ticks = ((ticks as f64 * (ms.max(1) as f64)).round() as i32).clamp(2, 64) as u8;
+            sanitize_pulsetable(&mut c);
+            enforce_nohr_noise_invariant(&mut c, ms);
+            if genome_has_mod_bits(&c) {
+                sweep_cands.push((c, f));
+            }
+        }
+    }
+    if !sweep_cands.is_empty() {
+        let sweep_losses = eval_genome_filter_pairs_ms_ex(
+            &sweep_cands,
+            samples,
+            ref_feats,
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            use_par,
+            false,
+        );
+        for (sl, (sg, sf)) in sweep_losses.into_iter().zip(sweep_cands.into_iter()) {
+            if sl.is_finite() {
+                gf_cache
+                    .entry(genome_filter_cache_key(&sg, active_filter_opt(&sf), 1, multispeed))
+                    .or_insert(sl);
+                ranked.push((sl, sg, sf));
+            }
+        }
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    let mut best_l = f32::INFINITY;
+    let mut best_g = ranked[0].1;
+    let mut best_f = ranked[0].2;
+
+    let mut seen_polish = HashSet::new();
+    let mut polished = 0usize;
+    for &(l, g, f) in &ranked {
+        if !seen_polish.insert(genome_filter_cache_key(&g, active_filter_opt(&f), 1, multispeed)) {
+            continue;
+        }
+        let (pl, pg, pf) = polish_filtered_pair(
+            g,
+            f,
+            l,
+            &mut gf_cache,
+            samples,
+            ref_feats,
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+        );
+        let (cl, cg, cf) = compass_guided_polish_1v(
+            pg,
+            pf,
+            pl,
+            &mut gf_cache,
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+        );
+        if cl.is_finite() && genome_has_mod_bits(&cg) && cl < best_l {
+            best_l = cl;
+            best_g = cg;
+            best_f = cf;
+        }
+        polished += 1;
+        if polished >= 2 {
+            break;
+        }
+    }
+
+    if best_l.is_finite() && genome_has_mod_bits(&best_g) {
+        Some((best_g, best_f, best_l))
+    } else {
+        None
+    }
 }
 

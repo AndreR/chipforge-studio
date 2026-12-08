@@ -4059,4 +4059,96 @@ mod tests {
             "Expected missing 5 Hz slow-AM loss ({loss_flat:.4}) to exceed self-loss ({loss_self:.4})"
         );
     }
+
+    #[test]
+    fn test_chipforge_polish_ringmod_seeds_ex() {
+        let sr = 24000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut target_g = SidGenome::default();
+        target_g.ad = 0x09;
+        target_g.sr = 0xA8;
+        target_g.wt_len = 2;
+        target_g.wt_wave[0] = 0x81;
+        target_g.wt_note[0] = 0xB0;
+        target_g.wt_wave[1] = 0x15; // Tri + RingMod
+        target_g.wt_note[1] = 0x00;
+        target_g.ring_mod_ratio = 1.498;
+        let (ref_wav, _) = renderer.synthesize_genome_with_len_exact_ex(
+            &target_g, 60, 0.25, 1.0, 1, None, true, false, None, None,
+        );
+        let samples = [NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.25,
+            velocity_dyn: 1.0,
+        }];
+        let wav_ptrs = [ref_wav.as_ptr()];
+        let wav_lens = [ref_wav.len()];
+        let opts = SearchOptions::default();
+
+        // 1) Seed with ModBits on row 1 (multi-row RingMod) must be polished and keep ModBits
+        let mut rm_seed = target_g;
+        rm_seed.ring_mod_ratio = 1.40;
+        rm_seed.ad = 0x08;
+        let seed_genomes = [rm_seed];
+        let seed_filters = [FilterSpec::default()];
+        let mut out_g = SidGenome::default();
+        let mut out_f = FilterSpec::default();
+        let mut out_l = f32::INFINITY;
+        let rc = unsafe {
+            chipforge_polish_ringmod_seeds_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                seed_genomes.as_ptr(),
+                seed_filters.as_ptr(),
+                seed_genomes.len(),
+                sr,
+                0,
+                1,
+                0.0,
+                &opts,
+                &mut out_g,
+                &mut out_f,
+                &mut out_l,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(out_l.is_finite() && out_l >= 0.0);
+        let n_rows = (out_g.wt_len as usize).min(16);
+        assert!(
+            (0..n_rows).any(|i| out_g.wt_wave[i] < 0xF0 && (out_g.wt_wave[i] & 0x06) != 0),
+            "Polished RingMod seed must preserve modulator bits"
+        );
+
+        // 2) Seed without ModBits must be rejected (out_l == INFINITY)
+        let mut non_rm_seed = SidGenome::default();
+        non_rm_seed.wt_len = 1;
+        non_rm_seed.wt_wave[0] = 0x41;
+        let non_rm_genomes = [non_rm_seed];
+        let mut rej_g = SidGenome::default();
+        let mut rej_f = FilterSpec::default();
+        let mut rej_l = 0.0f32;
+        let rc2 = unsafe {
+            chipforge_polish_ringmod_seeds_ex(
+                wav_ptrs.as_ptr(),
+                wav_lens.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+                non_rm_genomes.as_ptr(),
+                seed_filters.as_ptr(),
+                non_rm_genomes.len(),
+                sr,
+                0,
+                1,
+                0.0,
+                &opts,
+                &mut rej_g,
+                &mut rej_f,
+                &mut rej_l,
+            )
+        };
+        assert_eq!(rc2, 0);
+        assert!(rej_l.is_infinite(), "Seed without modulator bits must return INFINITY");
+    }
 }

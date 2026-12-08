@@ -2587,6 +2587,114 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_pairs_ex(
     )
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_polish_ringmod_seeds_ex(
+    ref_wavs: *const *const f32,
+    ref_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    seed_genomes: *const SidGenome,
+    seed_filters: *const FilterSpec,
+    num_seeds: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_best_genome: *mut SidGenome,
+    out_best_filter: *mut FilterSpec,
+    out_best_loss: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if num_seeds == 0
+                || num_seeds > 64
+                || num_samples == 0
+                || num_samples > 64
+                || sample_rate == 0
+                || !brightness.is_finite()
+                || out_best_genome.is_null()
+                || out_best_filter.is_null()
+                || (out_best_genome as usize) % std::mem::align_of::<SidGenome>() != 0
+                || (out_best_filter as usize) % std::mem::align_of::<FilterSpec>() != 0
+            {
+                return -1;
+            }
+            if !out_best_loss.is_null()
+                && (out_best_loss as usize) % std::mem::align_of::<f32>() != 0
+            {
+                return -1;
+            }
+            let Some(gen_slice) = slice_from_raw_checked(seed_genomes, num_seeds) else {
+                return -1;
+            };
+            let Some(filt_slice) = slice_from_raw_checked(seed_filters, num_seeds) else {
+                return -1;
+            };
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wavs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+
+            let search_opts = decode_search_options(opts);
+            let Some((trimmed_refs, ref_feats_full)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+            let _ = &trimmed_refs;
+
+            let mut pairs: Vec<(SidGenome, FilterSpec)> = Vec::with_capacity(num_seeds);
+            for i in 0..num_seeds {
+                let f = if filt_slice[i].filt_enabled != 0 {
+                    filt_slice[i]
+                } else {
+                    FilterSpec::default()
+                };
+                pairs.push((gen_slice[i], f));
+            }
+
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            if let Some((best_g, best_f, best_l)) = autotune::polish_ringmod_seeds_ex(
+                &pairs,
+                samp_slice,
+                &ref_feats_full,
+                multispeed,
+                brightness,
+                &renderer,
+                &search_opts,
+            ) {
+                *out_best_genome = best_g;
+                *out_best_filter = if best_f.filt_enabled != 0 {
+                    best_f
+                } else {
+                    FilterSpec::default()
+                };
+                if !out_best_loss.is_null() {
+                    *out_best_loss = best_l;
+                }
+            } else {
+                *out_best_genome = pairs[0].0;
+                *out_best_filter = FilterSpec::default();
+                if !out_best_loss.is_null() {
+                    *out_best_loss = f32::INFINITY;
+                }
+            }
+            0
+        }),
+    )
+}
+
 /// Evaluates `N` (`num_tiers`) single- or multi-layer `(SidGenome, FilterSpec, detune_cents, layer_vol)`
 /// tiers against `M` (`num_targets`) target `(ref_wavs, samples)` sets in one FFI call using
 /// GPU-native scalar loss batching for 1-layer 1V tiers and Rayon parallelism for multi-layer/ensemble tiers.

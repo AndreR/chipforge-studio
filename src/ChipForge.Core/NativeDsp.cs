@@ -584,6 +584,24 @@ public static unsafe partial class NativeDsp
         out float outBestLoss);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_polish_ringmod_seeds_ex(
+        float** refWavs,
+        nuint* refLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        NativeSidGenome* seedGenomes,
+        NativeFilterSpec* seedFilters,
+        nuint numSeeds,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeSidGenome outBestGenome,
+        out NativeFilterSpec outBestFilter,
+        out float outBestLoss);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_eval_cross_matrix_batch_ex(
         float** targetRefWavs,
         nuint* targetRefLens,
@@ -1239,6 +1257,61 @@ public static unsafe partial class NativeDsp
                 out float bestLoss);
             if (rc != 0)
                 throw new InvalidOperationException($"chipforge_optimize_instrument_multi_seed_pairs_ex returned error code {rc}.");
+            return (bestGenome, bestFilter, bestLoss);
+        }
+    }
+
+    public static (NativeSidGenome Genome, NativeFilterSpec Filter, float Loss) PolishRingmodSeedsEx(
+        IReadOnlyList<float[]> refs,
+        ReadOnlySpan<NativeNoteSample> samples,
+        ReadOnlySpan<NativeSidGenome> seedGenomes,
+        ReadOnlySpan<NativeFilterSpec> seedFilters,
+        uint sampleRate,
+        bool is6581,
+        in NativeSearchOptions searchOptions,
+        int multispeed = 1,
+        float brightness = 0f)
+    {
+        ArgumentNullException.ThrowIfNull(refs);
+        if (refs.Count == 0 || refs.Count != samples.Length || refs.Count > 64)
+            throw new ArgumentException($"refs/samples length mismatch or out of bounds (refs={refs.Count}, samples={samples.Length}).", nameof(refs));
+        for (int i = 0; i < refs.Count; i++)
+        {
+            if (refs[i] is null || refs[i].Length == 0)
+                throw new ArgumentException($"refs[{i}] must be non-null and non-empty.", nameof(refs));
+        }
+        if (seedGenomes.Length != seedFilters.Length)
+            throw new ArgumentException($"seedGenomes length ({seedGenomes.Length}) must match seedFilters length ({seedFilters.Length}).", nameof(seedFilters));
+        if (seedGenomes.IsEmpty || seedGenomes.Length > 64)
+            throw new ArgumentOutOfRangeException(nameof(seedGenomes), seedGenomes.Length, "numSeeds must be in 1..64.");
+        if (sampleRate == 0)
+            throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "sampleRate must be > 0.");
+
+        using var waveBatch = new PinnedWaveBatch(refs);
+        fixed (float** ppRefs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
+        fixed (NativeSidGenome* pSeedGenomes = seedGenomes)
+        fixed (NativeFilterSpec* pSeedFilters = seedFilters)
+        {
+            int rc = chipforge_polish_ringmod_seeds_ex(
+                ppRefs,
+                pLens,
+                pSamples,
+                (nuint)waveBatch.Count,
+                pSeedGenomes,
+                pSeedFilters,
+                (nuint)seedGenomes.Length,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                brightness,
+                in searchOptions,
+                out NativeSidGenome bestGenome,
+                out NativeFilterSpec bestFilter,
+                out float bestLoss);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_polish_ringmod_seeds_ex returned error code {rc}.");
             return (bestGenome, bestFilter, bestLoss);
         }
     }
