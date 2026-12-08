@@ -85,6 +85,7 @@ pub struct GpuAudioFeatures {
     pub spec_roughness: f32,
     pub amp_roughness: f32,
     pub am_mod_fast: f32,
+    pub am_mod_slow: f32,
     pub fine_am_ring: f32,
     pub tick_spec_flux: f32,
     pub sust_vib_cents: f32,
@@ -95,8 +96,11 @@ pub struct GpuAudioFeatures {
     pub p95_pitch_dev_cents: f32,
     pub sub_rumble: f32,
     pub interharm_ratio: f32,
+    pub interharm_peak: f32,
     pub early_flatness: f32,
     pub sust_flatness: f32,
+    pub early_band_flatness: f32,
+    pub sust_band_flatness: f32,
     pub early_crest: f32,
     pub sust_crest: f32,
     pub early_acf: f32,
@@ -129,7 +133,7 @@ pub struct GpuAudioFeatures {
     pub _pad: [i32; 1],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_696);
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_712);
 
 impl Default for GpuAudioFeatures {
     fn default() -> Self {
@@ -187,6 +191,7 @@ impl GpuAudioFeatures {
             spec_roughness: self.spec_roughness,
             amp_roughness: self.amp_roughness,
             am_mod_fast: self.am_mod_fast,
+            am_mod_slow: self.am_mod_slow,
             fine_am_ring: self.fine_am_ring,
             tick_spec_flux: self.tick_spec_flux,
             sust_vib_cents: self.sust_vib_cents,
@@ -197,8 +202,11 @@ impl GpuAudioFeatures {
             p95_pitch_dev_cents: self.p95_pitch_dev_cents,
             sub_rumble: self.sub_rumble,
             interharm_ratio: self.interharm_ratio,
+            interharm_peak: self.interharm_peak,
             early_flatness: self.early_flatness,
             sust_flatness: self.sust_flatness,
+            early_band_flatness: self.early_band_flatness,
+            sust_band_flatness: self.sust_band_flatness,
             early_crest: self.early_crest,
             sust_crest: self.sust_crest,
             early_acf: self.early_acf,
@@ -275,6 +283,7 @@ impl GpuAudioFeatures {
         dst.spec_roughness = af.spec_roughness;
         dst.amp_roughness = af.amp_roughness;
         dst.am_mod_fast = af.am_mod_fast;
+        dst.am_mod_slow = af.am_mod_slow;
         dst.fine_am_ring = af.fine_am_ring;
         dst.tick_spec_flux = af.tick_spec_flux;
         dst.sust_vib_cents = af.sust_vib_cents;
@@ -285,8 +294,11 @@ impl GpuAudioFeatures {
         dst.p95_pitch_dev_cents = af.p95_pitch_dev_cents;
         dst.sub_rumble = af.sub_rumble;
         dst.interharm_ratio = af.interharm_ratio;
+        dst.interharm_peak = af.interharm_peak;
         dst.early_flatness = af.early_flatness;
         dst.sust_flatness = af.sust_flatness;
+        dst.early_band_flatness = af.early_band_flatness;
+        dst.sust_band_flatness = af.sust_band_flatness;
         dst.early_crest = af.early_crest;
         dst.sust_crest = af.sust_crest;
         dst.early_acf = af.early_acf;
