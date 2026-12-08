@@ -288,7 +288,7 @@ public sealed class TrackerSnapshotTests
 
             // Verify C64 raster estimate & live SID register summary
             var raster = snap.EstimateRasterTime(multispeed: 2, isNtsc: false);
-            Assert.Equal(44, raster.EstimatedLines);
+            Assert.Equal(26, raster.EstimatedLines);
             Assert.Equal(312, raster.FrameLines);
             var reg = snap.GetVoiceRegisterSummaryAt(0, 4);
             Assert.True(reg.GateOn);
@@ -304,6 +304,62 @@ public sealed class TrackerSnapshotTests
         {
             if (File.Exists(tmpMid)) File.Delete(tmpMid);
         }
+    }
+
+    [Fact]
+    public void EstimateRasterTime_SparseSongIsStrictlyFewerLinesThanDense9VoiceFilteredSongWithTables()
+    {
+        var sparseTables = new SongTables();
+        var sparseRows = Enumerable.Range(0, 3)
+            .Select(_ => Enumerable.Range(0, 16).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray())
+            .ToArray();
+        var sparseSnap = PreviewTrackerSnapshot.Build(
+            sparseRows, 16, 0.125, 16, 4, 16, 1, 4, 4, 1,
+            [SidChipModel.Mos8580],
+            [new InstrumentDef { Id = 1, Name = "Empty" }],
+            sparseTables);
+
+        var sparse3SidRows = Enumerable.Range(0, 9)
+            .Select(_ => Enumerable.Range(0, 16).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray())
+            .ToArray();
+        var sparse3SidSnap = PreviewTrackerSnapshot.Build(
+            sparse3SidRows, 16, 0.125, 16, 4, 16, 1, 4, 4, 3,
+            [SidChipModel.Mos8580, SidChipModel.Mos8580, SidChipModel.Mos8580],
+            [new InstrumentDef { Id = 1, Name = "Empty" }],
+            new SongTables());
+
+        var denseTables = new SongTables();
+        denseTables.WtL.Add(0x21); denseTables.WtR.Add(0x00); denseTables.WtL.Add(0xFF); denseTables.WtR.Add(0x00);
+        denseTables.PtL.Add(0x10); denseTables.PtR.Add(0x80); denseTables.PtL.Add(0xFF); denseTables.PtR.Add(0x00);
+        denseTables.FtL.Add(0x90); denseTables.FtR.Add(0xF7); denseTables.FtL.Add(0xFF); denseTables.FtR.Add(0x00);
+
+        var denseInst = new InstrumentDef { Id = 1, Name = "FilteredLead", WtPtr = 1, PtPtr = 1, FtPtr = 1 };
+        var denseRows = Enumerable.Range(0, 9)
+            .Select(ch => Enumerable.Range(0, 16).Select(r => r == 0
+                ? new TrackerRow
+                {
+                    Note = (byte)(Gt2Constants.NoteMin + 48 + (ch % 12)),
+                    Inst = 1,
+                    Cmd = Gt2Constants.CmdSetFilterPtr,
+                    Data = 1,
+                }
+                : new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray())
+            .ToArray();
+
+        var denseSnap = PreviewTrackerSnapshot.Build(
+            denseRows, 16, 0.125, 16, 4, 16, 1, 4, 4, 3,
+            [SidChipModel.Mos8580, SidChipModel.Mos8580, SidChipModel.Mos8580],
+            [denseInst],
+            denseTables);
+
+        var sparse1 = sparseSnap.EstimateRasterTime(multispeed: 1, isNtsc: false);
+        var sparse3 = sparse3SidSnap.EstimateRasterTime(multispeed: 1, isNtsc: false);
+        var dense = denseSnap.EstimateRasterTime(multispeed: 1, isNtsc: false);
+
+        Assert.True(sparse1.EstimatedLines < dense.EstimatedLines,
+            $"Expected sparse 1-SID ({sparse1.EstimatedLines}) < dense 9-voice filtered ({dense.EstimatedLines})");
+        Assert.True(sparse3.EstimatedLines < dense.EstimatedLines,
+            $"Expected empty 3-SID ({sparse3.EstimatedLines}) < dense 9-voice filtered ({dense.EstimatedLines})");
     }
 
     [Fact]

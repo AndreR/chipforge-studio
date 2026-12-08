@@ -1,4 +1,5 @@
 using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using ChipForge.Core;
@@ -33,6 +34,13 @@ public partial class ScopeStageView : UserControl
         if (_vm is not null) _vm.Preview.Tick -= OnTick;
         _vm = DataContext as MainViewModel;
         if (_vm is not null) _vm.Preview.Tick += OnTick;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty && IsVisible)
+            OnTick();
     }
 
     private void OnTick()
@@ -79,7 +87,7 @@ public partial class ScopeStageView : UserControl
         {
             int c = swap23 ? (visCol == 1 ? 2 : visCol == 2 ? 1 : 0) : visCol;
             var vfd = tubes[visCol];
-            string addr = c switch { 0 => "$D400", 1 => s.Sid2Address, _ => "$D440" };
+            string addr = c switch { 0 => "$D400", 1 => VoiceScopeStrip.FormatSidAddress(s.Sid2Address, "$D420"), _ => "$D440" };
             bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
             var filt = snap is not null
@@ -219,7 +227,14 @@ public partial class ScopeStageView : UserControl
         {
             if (!VfdTelemetryBar.IsVisible) return;
             string vfdSync = snap is not null && snap.TotalRows > 0 ? posText.Replace(" · ", " ") : posText;
-            string vfdClock = $"{tv} {s.MultispeedLabel.Replace("·", " ").Replace("  ", " ").Trim()}".ToUpperInvariant();
+            string speedClean = s.MultispeedLabel
+                .Replace("0.5×", "1/2X", StringComparison.OrdinalIgnoreCase)
+                .Replace("0.5x", "1/2X", StringComparison.OrdinalIgnoreCase)
+                .Replace("×", "X", StringComparison.Ordinal)
+                .Replace(" · ", " ", StringComparison.Ordinal)
+                .Replace("·", " ", StringComparison.Ordinal)
+                .Trim();
+            string vfdClock = $"{tv} {speedClean}".ToUpperInvariant();
             string vfdPeak = hasPeak
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{db:+0.0;-0.0;0.0}DB")
                 : "-INF DB";

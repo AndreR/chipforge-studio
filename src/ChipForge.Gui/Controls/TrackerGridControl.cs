@@ -47,6 +47,10 @@ public sealed class TrackerGridControl : Control
     private static readonly IBrush DkPatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(185, 22, 29, 44));
     private static readonly IBrush DkOutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(200, 248, 113, 113));
     private static readonly IBrush DkMutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#444D5E"));
+    private static readonly IBrush DkConflictBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(42, 248, 113, 113));
+    private static readonly IPen DkConflictBadgeBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(150, 248, 113, 113)), 1);
+    private static readonly IBrush DkWarnTriangleBrush = new ImmutableSolidColorBrush(Color.Parse("#F59E0B"));
+    private static readonly IPen DkWarnExclPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#131822")), 1.3);
 
     private static readonly IBrush LtBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
     private static readonly IBrush LtHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
@@ -64,6 +68,10 @@ public sealed class TrackerGridControl : Control
     private static readonly IBrush LtPatBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(220, 232, 237, 245));
     private static readonly IBrush LtOutOfScaleBrush = new ImmutableSolidColorBrush(Color.FromArgb(215, 220, 38, 38));
     private static readonly IBrush LtMutedDotBrush = new ImmutableSolidColorBrush(Color.Parse("#B0BAC9"));
+    private static readonly IBrush LtConflictBadgeBgBrush = new ImmutableSolidColorBrush(Color.FromArgb(30, 220, 38, 38));
+    private static readonly IPen LtConflictBadgeBorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(150, 220, 38, 38)), 1);
+    private static readonly IBrush LtWarnTriangleBrush = new ImmutableSolidColorBrush(Color.Parse("#D97706"));
+    private static readonly IPen LtWarnExclPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#FFFFFF")), 1.3);
 
     private IBrush BgBrush => IsLight ? LtBgBrush : DkBgBrush;
     private IBrush HeaderBgBrush => IsLight ? LtHeaderBgBrush : DkHeaderBgBrush;
@@ -81,6 +89,11 @@ public sealed class TrackerGridControl : Control
     private IBrush PatBadgeBgBrush => IsLight ? LtPatBadgeBgBrush : DkPatBadgeBgBrush;
     private IBrush OutOfScaleBrush => IsLight ? LtOutOfScaleBrush : DkOutOfScaleBrush;
     private IBrush MutedDotBrush => IsLight ? LtMutedDotBrush : DkMutedDotBrush;
+    private IBrush ConflictBadgeBgBrush => IsLight ? LtConflictBadgeBgBrush : DkConflictBadgeBgBrush;
+    private IPen ConflictBadgeBorderPen => IsLight ? LtConflictBadgeBorderPen : DkConflictBadgeBorderPen;
+    private IBrush WarnTriangleBrush => IsLight ? LtWarnTriangleBrush : DkWarnTriangleBrush;
+    private IPen WarnExclPen => IsLight ? LtWarnExclPen : DkWarnExclPen;
+    private static readonly StreamGeometry WarningTriangleGeo = BuildWarningTriangle();
     private static readonly IBrush[] ChipAccentBrushes = CreateVoiceAlphaBrushes(180);
 
     private Color BookmarkColor => IsLight ? Color.Parse("#0284C7") : Color.Parse("#38BDF8");
@@ -172,6 +185,9 @@ public sealed class TrackerGridControl : Control
     /// <summary>12-bit pitch class mask (bit 0 = C .. bit 11 = B) for scale highlighting; 0 = disabled.</summary>
     public int ScalePitchMask { get; set; }
     private readonly int[] _chipFilterConflicts = new int[3];
+    private readonly HashSet<int> _sharedPatternIds = [];
+    private readonly Dictionary<int, int> _patternChannelCounts = [];
+    private string? _lastTip;
     public int PlayheadRow { get; set; }
     public int SelectedRow { get; set; }
     public int SelectedChannel { get; set; }
@@ -242,11 +258,46 @@ public sealed class TrackerGridControl : Control
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
+    private static StreamGeometry BuildWarningTriangle()
+    {
+        var g = new StreamGeometry();
+        using var ctx = g.Open();
+        ctx.BeginFigure(new Point(5.0, 0.5), isFilled: true);
+        ctx.LineTo(new Point(9.5, 9.0));
+        ctx.LineTo(new Point(0.5, 9.0));
+        ctx.EndFigure(isClosed: true);
+        return g;
+    }
+
     public void SetSnapshot(PreviewTrackerSnapshot? snapshot)
     {
         Snapshot = snapshot;
         for (int c = 0; c < 3; c++)
             _chipFilterConflicts[c] = snapshot is not null && c < snapshot.NumSids ? snapshot.CountChipFilterConflicts(c) : 0;
+        _sharedPatternIds.Clear();
+        _patternChannelCounts.Clear();
+        if (snapshot is not null)
+        {
+            var patChans = new Dictionary<int, HashSet<int>>();
+            for (int ch = 0; ch < snapshot.ChannelOrders.Count; ch++)
+            {
+                foreach (var ord in snapshot.ChannelOrders[ch])
+                {
+                    if (!patChans.TryGetValue(ord.PatternId, out var set))
+                    {
+                        set = [];
+                        patChans[ord.PatternId] = set;
+                    }
+                    set.Add(ch);
+                }
+            }
+            foreach (var (pid, set) in patChans)
+            {
+                _patternChannelCounts[pid] = set.Count;
+                if (set.Count > 1)
+                    _sharedPatternIds.Add(pid);
+            }
+        }
         InvalidateMeasure();
         InvalidateVisual();
     }
@@ -599,8 +650,21 @@ public sealed class TrackerGridControl : Control
                 int confCount = chip >= 0 && chip < _chipFilterConflicts.Length ? _chipFilterConflicts[chip] : 0;
                 if (confCount > 0)
                 {
-                    var wFt = GetCachedText($"⚠ {confCount}", ConflictRedColor, true, 9.0, mono: true);
-                    ctx.DrawText(wFt, new Point(rightX - wFt.Width - 8, hy + 5));
+                    var cFt = GetCachedText($"{confCount}", ConflictRedColor, true, 9.0, mono: true);
+                    double pillW = 10 + 4 + cFt.Width + 10;
+                    double pillX = rightX - pillW - 6;
+                    if (pillX > cx + chipFt.Width + 14)
+                    {
+                        var pillRect = new Rect(pillX, hy + 3.5, pillW, 14);
+                        ctx.DrawRectangle(ConflictBadgeBgBrush, ConflictBadgeBorderPen, pillRect, 3, 3);
+                        using (ctx.PushTransform(Matrix.CreateTranslation(pillX + 5, hy + 5.5)))
+                        {
+                            ctx.DrawGeometry(WarnTriangleBrush, null, WarningTriangleGeo);
+                            ctx.DrawLine(WarnExclPen, new Point(5.0, 3.0), new Point(5.0, 6.2));
+                            ctx.DrawLine(WarnExclPen, new Point(5.0, 7.2), new Point(5.0, 8.2));
+                        }
+                        ctx.DrawText(cFt, new Point(pillX + 18, hy + 5));
+                    }
                 }
             }
 
@@ -625,6 +689,17 @@ public sealed class TrackerGridControl : Control
             {
                 var pFt = GetCachedText($"P{ord.PatternId:X2}", HeaderPatColor, false, 9.5, mono: true);
                 ctx.DrawText(pFt, new Point(colX + 46, hy + 24.5));
+                if (_sharedPatternIds.Contains(ord.PatternId))
+                {
+                    var shFt = GetCachedText("SH", FxSpecialColor, true, 7.5, mono: true);
+                    double shX = colX + 46 + pFt.Width + 4;
+                    if (shX + shFt.Width + 4 < colX + colW - 38)
+                    {
+                        var shRect = new Rect(shX, hy + 25.5, shFt.Width + 4, 11);
+                        ctx.DrawRectangle(PatBadgeBgBrush, null, shRect, 2, 2);
+                        ctx.DrawText(shFt, new Point(shX + 2, hy + 26));
+                    }
+                }
             }
 
             if (isMuted)
@@ -747,8 +822,13 @@ public sealed class TrackerGridControl : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_isDraggingSelection || Snapshot is not { } snap || snap.TotalRows <= 0) return;
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
         var pos = e.GetPosition(this);
+        if (!_isDraggingSelection)
+        {
+            UpdateHeaderTooltip(pos, snap);
+            return;
+        }
         var (startRow, rowCount) = GetDisplayRowRange(snap);
         var (firstCh, visVoices) = GetVisibleChannelRange(snap);
         double colW = ActiveColWidth;
@@ -760,6 +840,55 @@ public sealed class TrackerGridControl : Control
 
         if (songRow != SelectedRow || ch != SelectedChannel)
             CellClicked?.Invoke(songRow, ch, SelectedSubColumn, false, true);
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        if (_lastTip is not null)
+        {
+            _lastTip = null;
+            ToolTip.SetTip(this, null);
+        }
+    }
+
+    private void UpdateHeaderTooltip(Point pos, PreviewTrackerSnapshot snap)
+    {
+        double hy = Math.Max(0, ViewportOffsetY);
+        string? tip = null;
+        if (pos.Y >= hy && pos.Y < hy + HeaderHeight && pos.X >= GutterWidth)
+        {
+            var (firstCh, visVoices) = GetVisibleChannelRange(snap);
+            int vcIdx = (int)((pos.X - GutterWidth) / ActiveColWidth);
+            if (vcIdx >= 0 && vcIdx < visVoices)
+            {
+                int ch = firstCh + vcIdx;
+                int chip = ch / 3;
+                int confCount = chip >= 0 && chip < _chipFilterConflicts.Length ? _chipFilterConflicts[chip] : 0;
+                var parts = new List<string>(2);
+                if (confCount > 0)
+                    parts.Add(Loc.Format("TrackerFilterConflictTip", confCount));
+
+                if (pos.Y >= hy + 20)
+                {
+                    var (startRow, _) = GetDisplayRowRange(snap);
+                    bool isSingle = ViewMode == TrackerViewMode.SinglePattern;
+                    int refRow = Math.Clamp(isSingle ? startRow : (PlayheadRow > 0 ? PlayheadRow : SelectedRow), 0, snap.TotalRows - 1);
+                    var ord = snap.FindOrderEntryAtRow(ch, refRow);
+                    if (ord is not null && _patternChannelCounts.TryGetValue(ord.PatternId, out int sharedCount) && sharedCount > 1)
+                        parts.Add(Loc.Format("TrackerSharedPatternTip", $"P{ord.PatternId:X2}", sharedCount));
+                }
+
+                if (parts.Count > 0)
+                    tip = string.Join("\n", parts);
+            }
+        }
+
+        if (!string.Equals(tip, _lastTip, StringComparison.Ordinal))
+        {
+            _lastTip = tip;
+            ToolTip.SetTip(this, tip);
+        }
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -780,7 +909,7 @@ public sealed class TrackerGridControl : Control
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
-        if (e.Key == Key.F1)
+        if (e.Key == Key.F1 && shift)
         {
             ShortcutsHelpRequested?.Invoke();
             e.Handled = true;

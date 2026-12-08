@@ -47,6 +47,26 @@
       <Setter Property="Foreground" Value="{DynamicResource OkBrush}" />
       <Setter Property="FontWeight" Value="Bold" />
     </Style>
+    <Style Selector="Border.sfLeftPane">
+      <Setter Property="Width" Value="250" />
+    </Style>
+    <Style Selector="Border.sfRightPane">
+      <Setter Property="Width" Value="485" />
+    </Style>
+    <Style Selector="c|SidFontSpectrogramControl.sfCompactSpec">
+      <Setter Property="Height" Value="270" />
+    </Style>
+    <ContainerQuery Name="sidfontRoot" Query="max-width:1240">
+      <Style Selector="Border.sfLeftPane">
+        <Setter Property="Width" Value="210" />
+      </Style>
+      <Style Selector="Border.sfRightPane">
+        <Setter Property="Width" Value="340" />
+      </Style>
+      <Style Selector="c|SidFontSpectrogramControl.sfCompactSpec">
+        <Setter Property="Height" Value="200" />
+      </Style>
+    </ContainerQuery>
   </UserControl.Styles>
   <UserControl.Resources>
     <DataTemplate x:Key="TierCardTemplate" x:DataType="vm:SidFontTierCardItem">
@@ -203,7 +223,7 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,Auto,*" Margin="12,8,12,8" RowSpacing="8">
+  <Grid Container.Name="sidfontRoot" Container.Sizing="Width" RowDefinitions="Auto,Auto,*" Margin="12,8,12,8" RowSpacing="8">
 
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Classes="card" Padding="10,7">
@@ -211,7 +231,8 @@
         <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
           <TextBlock Classes="h1" Text="{l:T WsSidFont}" VerticalAlignment="Center" />
           <Button Classes="accent dense" Padding="10,4" FontSize="11"
-                  Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick" />
+                  Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick"
+                  ToolTip.Tip="{l:T SidFontOpenTip}" />
           <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                   Content="{l:T SidFontStackBtn}" Click="OnStackPackClick"
                   ToolTip.Tip="{l:T SidFontStackTip}" />
@@ -395,10 +416,10 @@
     </Border>
 
     <!-- ═════════════ Main Workspace: Left Browser + Standard OR Expanded Diagnostics ═════════════ -->
-    <Grid Grid.Row="2" ColumnDefinitions="250,6,*">
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,6,*">
 
       <!-- ── Left Pane: Pack Stack & Category Browser ── -->
-      <Border Grid.Column="0" MinWidth="210" Classes="card" Padding="8">
+      <Border Grid.Column="0" Classes="card sfLeftPane" MinWidth="170" Padding="8">
         <Grid RowDefinitions="Auto,Auto,*" RowSpacing="6">
           <TextBox Grid.Row="0" Classes="dense"
                    Text="{Binding SidFont.SearchQuery}"
@@ -538,7 +559,8 @@
 
             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
               <Button Classes="accent" Padding="16,7" FontSize="12"
-                      Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick" />
+                      Content="{l:T SidFontOpenBtn}" Click="OnOpenPackClick"
+                      ToolTip.Tip="{l:T SidFontOpenTip}" />
               <Button Classes="ghost" Padding="14,7" FontSize="12"
                       Content="{l:T SidFontImportInsBtn}" Click="OnImportInsClick" />
             </StackPanel>
@@ -549,30 +571,33 @@
         <Panel IsVisible="{Binding SidFont.HasPacks}">
 
         <!-- STANDARD MODE: Variant Matrix (Center) + Compact Diagnostics (Right) -->
-        <Grid IsVisible="{Binding !SidFont.IsExpandedDiagnostics}" ColumnDefinitions="*,485" ColumnSpacing="10">
+        <Grid IsVisible="{Binding !SidFont.IsExpandedDiagnostics}" ColumnDefinitions="*,Auto" ColumnSpacing="10">
 
-          <!-- Center Pane: Cell Selectors + 8-Tier Variant Matrix + Audition Bar -->
+          <!-- Center Pane: Scrollable Cell Selectors & 8-Tier Variant Matrix + Pinned Audition Bar -->
           <Border Grid.Column="0" Classes="card" Padding="10">
-            <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+            <Grid RowDefinitions="*,Auto" RowSpacing="8">
 
-              <!-- Treemap Sampler-Map (Melodic) OR Compact One-Shot Percussion Header (Drums) -->
-              <Border Grid.Row="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
-                <Panel>
-                  <!-- Compact One-Shot Percussion Bar for GM Drums -->
-                  <DockPanel IsVisible="{Binding SidFont.IsSelectedEntryPercussion}" Margin="2,2">
-                    <Border DockPanel.Dock="Left" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
-                            BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
-                      <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
-                                 Text="{Binding SidFont.PercussionBadgeText}" VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
-                               Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                  </DockPanel>
+              <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="8" VerticalAlignment="Top">
+                  <!-- Treemap Sampler-Map (Melodic) OR Compact One-Shot Percussion Header (Drums) -->
+                  <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
+                    <Panel>
+                      <!-- Compact One-Shot Percussion Bar for GM Drums -->
+                      <DockPanel IsVisible="{Binding SidFont.IsSelectedEntryPercussion}" Margin="2,2">
+                        <Border DockPanel.Dock="Left" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                          <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
+                                     Text="{Binding SidFont.PercussionBadgeText}" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
+                                   Text="{Binding SidFont.ActiveCellSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      </DockPanel>
 
-                  <!-- Melodic 3×3 (Tonlage × Velocity) × 3×2 (Short/Long/Sust × Retrig/Legato) Matrix -->
-                  <FlexPanel IsVisible="{Binding !SidFont.IsSelectedEntryPercussion}" Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
-                  <!-- 3x3 Key-Zone × Velocity Matrix with 3x2 Sub-Grid inside each cell -->
-                  <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="34,540" ColumnSpacing="6" RowSpacing="3">
+                      <!-- Melodic 3×3 (Tonlage × Velocity) × 3×2 (Short/Long/Sust × Retrig/Legato) Matrix -->
+                      <FlexPanel IsVisible="{Binding !SidFont.IsSelectedEntryPercussion}" Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
+                      <!-- 3x3 Key-Zone × Velocity Matrix with 3x2 Sub-Grid inside each cell -->
+                      <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                      <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="34,*" MinWidth="360" MaxWidth="574" ColumnSpacing="6" RowSpacing="3">
                     <!-- Column headers (Key Zones) -->
                     <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,*,*">
                       <TextBlock Grid.Column="0" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="LOW C2–B3" HorizontalAlignment="Center" />
@@ -629,6 +654,7 @@
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
                   </Grid>
+                  </ScrollViewer>
 
                   <!-- Right Side: 3×2 Sub-Cell Key Legend + Active Cell Summary -->
                   <StackPanel Spacing="7" VerticalAlignment="Center">
@@ -676,11 +702,8 @@
                 </Panel>
               </Border>
 
-              <Border Grid.Row="1" Height="0" />
-
-              <!-- Grouped Hardware-Topology Tier Matrix -->
-              <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                <StackPanel Spacing="8" VerticalAlignment="Top">
+                  <!-- Grouped Hardware-Topology Tier Matrix -->
+                  <StackPanel Spacing="8" VerticalAlignment="Top">
                   <!-- Group 1: 1× SID · 1 Voice (Mono) -->
                   <StackPanel Spacing="2">
                     <StackPanel Orientation="Horizontal" Spacing="6" Margin="4,0,4,0">
@@ -791,10 +814,12 @@
                     </Border>
                   </StackPanel>
                 </StackPanel>
+
+                </StackPanel>
               </ScrollViewer>
 
-              <!-- Live Stereo Audition & SF2 A/B Compare Bar -->
-              <Border Grid.Row="3" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
+              <!-- Live Stereo Audition & SF2 A/B Compare Bar (pinned at bottom) -->
+              <Border Grid.Row="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8,6">
                 <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="5">
                   <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                     <Button Classes="accent dense" Padding="10,4" FontSize="11"
@@ -867,10 +892,10 @@
           </Border>
 
           <!-- Right Pane: Compact Spectrograms & Register Inspector -->
-          <Border Grid.Column="1" Classes="card" Padding="8">
+          <Border Grid.Column="1" Classes="card sfRightPane" Padding="8">
             <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
               <Grid Grid.Row="0">
-                <c:SidFontSpectrogramControl Name="SpecControl" Height="270" />
+                <c:SidFontSpectrogramControl Name="SpecControl" Classes="sfCompactSpec" />
                 <Border IsVisible="{Binding SidFont.IsRenderingVisuals}" IsHitTestVisible="False"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
                         Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
@@ -933,10 +958,12 @@
 
         <!-- EXPANDED DIAGNOSTICS MODE: Full-Width High-Res Spectrograms + 24-Band ERB Profile + Structured Layers + Bottom Audition Bar -->
         <Border IsVisible="{Binding SidFont.IsExpandedDiagnostics}" Classes="card" Padding="10">
-          <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="8">
+          <Grid RowDefinitions="*,Auto" RowSpacing="8">
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="8">
 
             <!-- Top Strip: Cell Dimension Selectors + 8 Tier Pills -->
-            <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
+            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
               <ItemsControl ItemsSource="{Binding SidFont.TierCards}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
@@ -970,8 +997,8 @@
             </FlexPanel>
 
             <!-- Full-Width High-Res 5-Panel Diagnostics Control -->
-            <Grid Grid.Row="1">
-              <c:SidFontSpectrogramControl Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="300" />
+            <Grid>
+              <c:SidFontSpectrogramControl Name="ExpandedSpecControl" ExpandedMode="True" MinHeight="240" />
               <Border IsVisible="{Binding SidFont.IsRenderingVisuals}" IsHitTestVisible="False"
                       HorizontalAlignment="Center" VerticalAlignment="Center"
                       Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
@@ -984,7 +1011,7 @@
             </Grid>
 
             <!-- Loss Breakdown & Cell Summary -->
-            <Border Grid.Row="2" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5">
+            <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="10,5">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}"
                            Text="{Binding SidFont.ActiveCellSummary}" VerticalAlignment="Center" />
@@ -1003,7 +1030,7 @@
             </Border>
 
             <!-- Side-by-Side Structured, Readable Layer Register Cards -->
-            <ItemsControl Grid.Row="3" ItemsSource="{Binding SidFont.LayerDetails}">
+            <ItemsControl ItemsSource="{Binding SidFont.LayerDetails}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <UniformGrid Rows="1" />
@@ -1046,9 +1073,11 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+              </StackPanel>
+            </ScrollViewer>
 
             <!-- Bottom Audition & True SF2 ↔ SID A/B Compare Bar (same position as Standard Mode!) -->
-            <Border Grid.Row="4" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,7">
+            <Border Grid.Row="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,7">
               <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
                 <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                   <Button Classes="accent dense" Padding="11,4" FontSize="11"

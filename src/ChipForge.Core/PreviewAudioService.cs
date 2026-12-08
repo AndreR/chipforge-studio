@@ -2289,6 +2289,37 @@ public static unsafe class PreviewAudioService
             return _variantRules.TryGetValue(instId, out var r) ? r : null;
     }
 
+    public static bool TryGetSubInstrumentParent(int instId, out int parentInstId, out string kind)
+    {
+        if (instId > 0)
+        {
+            lock (_stateLock)
+            {
+                foreach (var ins in LastSidInstruments)
+                {
+                    if (ins.Id == instId)
+                        continue;
+                    if (ins.DualLayerInstId == instId
+                        || (ins.ExtraLayers is { Count: > 0 } && ins.ExtraLayers.Any(ex => ex.InstId == instId)))
+                    {
+                        parentInstId = ins.Id;
+                        kind = "layer";
+                        return true;
+                    }
+                }
+                if (_variantRules.TryGetValue(instId, out var vr) && vr.GroupId > 0 && vr.GroupId != instId)
+                {
+                    parentInstId = vr.GroupId;
+                    kind = "variant";
+                    return true;
+                }
+            }
+        }
+        parentInstId = 0;
+        kind = "";
+        return false;
+    }
+
     public static void SetVariantRule(int instId, InstrumentVariantRule? rule)
     {
         lock (_stateLock)

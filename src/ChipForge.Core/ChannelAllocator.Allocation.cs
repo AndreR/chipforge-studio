@@ -1996,8 +1996,7 @@ public static partial class ChannelAllocator
             int cid = instruments.Count + 1;
             cloneIns.Id = cid;
             string bNm = string.IsNullOrEmpty(baseDef.Name) ? "Mux" : baseDef.Name;
-            string cNm = (bNm.Length > 11 ? bNm[..11] : bNm) + tagSuffix;
-            cloneIns.Name = cNm.Length > 15 ? cNm[..15] : cNm;
+            cloneIns.Name = bNm + tagSuffix;
             cloneIns.WtPtr = startPtr;
             cloneIns.IsMelodicClone = true;
             cloneIns.IsWtScaled = true;

@@ -97,8 +97,15 @@ public partial class TrackerView : UserControl
         TrackerGrid.DeleteRowRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice();
         TrackerGrid.ClearSelectionRequested += () =>
         {
-            if (_vm is not null && _vm.Tracker.IsShortcutsHelpOpen)
-                _vm.Tracker.IsShortcutsHelpOpen = false;
+            if (_vm is not null)
+            {
+                if (_vm.Tracker.IsShortcutsHelpOpen)
+                    _vm.Tracker.IsShortcutsHelpOpen = false;
+                if (_vm.Tracker.IsCommandPaletteOpen)
+                    _vm.Tracker.CloseCommandPalette();
+                if (_vm.Tracker.IsFindReplaceOpen)
+                    _vm.Tracker.CloseFindReplace();
+            }
             _vm?.Tracker.ClearBlockSelection();
             RefreshControls();
         };
@@ -679,10 +686,22 @@ public partial class TrackerView : UserControl
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F1)
+        if (e.Key == Key.F1 && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
         {
             _vm.Tracker.ToggleShortcutsHelp();
             e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.F7)
+        {
+            e.Handled = true;
+            _ = RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
+            return;
+        }
+        if (e.Key == Key.F8)
+        {
+            e.Handled = true;
+            _vm.Preview.Stop();
             return;
         }
         if (ctrl && e.Key == Key.H)
@@ -898,6 +917,14 @@ public partial class TrackerView : UserControl
     {
         if (_vm is not null)
             _vm.Tracker.IsShortcutsHelpOpen = false;
+        TrackerGrid.Focus();
+    }
+
+    private void OnOverlayBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.Tracker.CloseAllOverlays();
+        e.Handled = true;
         TrackerGrid.Focus();
     }
 

@@ -6,18 +6,41 @@
              x:Class="ChipForge.Gui.Shell.HeaderBar"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
+    <Style Selector="ComboBox.preset">
+      <Setter Property="Width" Value="210" />
+    </Style>
+    <Style Selector="TextBlock#ProjectNameText">
+      <Setter Property="MaxWidth" Value="240" />
+    </Style>
+
     <!-- Container queries: the header collapses labels progressively as its own width shrinks. -->
-    <ContainerQuery Name="header" Query="max-width:1360">
+    <ContainerQuery Name="header" Query="max-width:1580">
       <Style Selector="TextBlock.hdrLabel">
         <Setter Property="IsVisible" Value="False" />
       </Style>
     </ContainerQuery>
-    <ContainerQuery Name="header" Query="max-width:1180">
+    <ContainerQuery Name="header" Query="max-width:1360">
+      <Style Selector="Border#RamBadge">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+      <Style Selector="ComboBox.preset">
+        <Setter Property="Width" Value="164" />
+      </Style>
+    </ContainerQuery>
+    <ContainerQuery Name="header" Query="max-width:1290">
       <Style Selector=":is(Control).hdrOptional">
         <Setter Property="IsVisible" Value="False" />
       </Style>
       <Style Selector="ComboBox.preset">
         <Setter Property="Width" Value="150" />
+      </Style>
+    </ContainerQuery>
+    <ContainerQuery Name="header" Query="max-width:1080">
+      <Style Selector="Border#ModeBadge">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+      <Style Selector="TextBlock#ProjectNameText">
+        <Setter Property="MaxWidth" Value="140" />
       </Style>
     </ContainerQuery>
 
@@ -35,12 +58,13 @@
           Background="{DynamicResource BgBaseBrush}"
           PointerPressed="OnHeaderPointerPressed"
           DoubleTapped="OnHeaderDoubleTapped">
-    <Grid ColumnDefinitions="128,Auto,*,Auto,192">
+    <Grid ColumnDefinitions="128,*,Auto,192">
 
       <!-- Column 0 reserves room for the native OS window title ("ChipForge Studio") -->
 
       <!-- Project context + clickable Brand Emblem (opens About Dialog) -->
-      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+      <Border Grid.Column="1" ClipToBounds="True" VerticalAlignment="Center">
+      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
         <Button Classes="ghost icon" Padding="4" VerticalAlignment="Center"
                 Click="OnAboutClick" ToolTip.Tip="{l:T AboutTip}">
           <Image Source="avares://ChipForge.Gui/Assets/chipforge_icon.png" Width="22" Height="22" />
@@ -48,7 +72,7 @@
         <Button Classes="hdrChip" ToolTip.Tip="{l:T ProjectChipTip}" MaxWidth="320">
           <StackPanel Orientation="Horizontal" Spacing="7">
             <PathIcon Data="{StaticResource IconNote}" Foreground="{DynamicResource AccentBrush}" />
-            <TextBlock Name="ProjectNameText" Classes="mono" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="240" />
+            <TextBlock Name="ProjectNameText" Classes="mono" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <Ellipse Width="6" Height="6" Fill="#FF9F2E" VerticalAlignment="Center"
                      IsVisible="{Binding Session.HasUnsavedChanges}" ToolTip.Tip="{l:T UnsavedTitle}" />
             <PathIcon Classes="sm" Data="{StaticResource IconChevronDown}" Foreground="{DynamicResource TextMutedBrush}" />
@@ -68,7 +92,7 @@
               <MenuItem Name="RecentFilesMenu" Header="{l:T RecentFilesMenu}" />
               <Separator />
               <MenuItem Header="{l:T LoadProject}" InputGesture="Ctrl+Shift+O" Click="OnLoadProjectClick">
-                <MenuItem.Icon><PathIcon Data="{StaticResource IconImport}" /></MenuItem.Icon>
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconFolderOpen}" /></MenuItem.Icon>
               </MenuItem>
               <MenuItem Header="{l:T SaveProject}" InputGesture="Ctrl+S" Click="OnSaveProjectClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconSave}" /></MenuItem.Icon>
@@ -131,14 +155,15 @@
           </StackPanel>
         </Border>
       </StackPanel>
+      </Border>
 
       <!-- Actions -->
-      <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,8,0">
-        <ComboBox Classes="preset dense" Width="210" ItemsSource="{Binding PresetNames}" SelectedIndex="{Binding PresetIndex}"
-                  ToolTip.Tip="{l:T PresetTip}" />
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,8,0">
+        <ComboBox Classes="preset dense" ItemsSource="{Binding PresetNames}" SelectedIndex="{Binding PresetIndex}"
+                  ToolTip.Tip="{l:T PresetQuickTip}" />
         <Separator Classes="v" />
         <Button Classes="ghost icon" Click="OnLoadProjectClick" ToolTip.Tip="{l:T LoadProjectTip}">
-          <PathIcon Data="{StaticResource IconImport}" />
+          <PathIcon Data="{StaticResource IconFolderOpen}" />
         </Button>
         <Button Classes="ghost icon" Click="OnSaveProjectClick" ToolTip.Tip="{l:T SaveProjectTip}">
           <PathIcon Data="{StaticResource IconSave}" />
@@ -217,7 +242,7 @@
         <Button Classes="ghost icon" FontWeight="SemiBold" FontSize="12.5" Content="?"
                 Click="OnHelpClick" ToolTip.Tip="{l:T HelpBtnTip}" />
       </StackPanel>
-      <!-- Column 4 reserves room for the OS caption buttons -->
+      <!-- Column 3 reserves room for the OS caption buttons -->
     </Grid>
   </Border>
 </UserControl>

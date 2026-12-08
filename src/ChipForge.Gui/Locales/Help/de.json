@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Konvertieren & Probehören",
-          "body": "F5 (oder 'Konvertieren') startet die Konvertierung. In der Transportleiste unten lässt sich zwischen MIDI und reSIDfp-SID-Wiedergabe umschalten, ein A/B-Loop setzen und jede Stimme V1–V9 einzeln stumm- oder soloschalten."
+          "body": "F5 (oder 'Konvertieren') startet die Konvertierung. In der Transportleiste unten lässt sich zwischen MIDI und reSIDfp-SID-Wiedergabe umschalten, ein A/B-Loop setzen und jede Stimme V1–V9 einzeln stumm- oder soloschalten. Live-Oszilloskope und die Bühne (F11) kennzeichnen Sub-Instrumente/Varianten mit einem ↳-Pfeil."
         },
         {
           "heading": "3. Exportieren & Streamen",
-          "body": "Das Export-Menü oben rechts schreibt C64-PRG (.prg), .sid, .sng (GTS5), Stereo-WAV, Einzelspur-WAV-Stems oder MP4-Oszilloskop-Videos. Mit einem Ultimate 64 im Netzwerk wird der Song direkt über die U64-Funktion gestreamt."
+          "body": "Das Export-Menü oben rechts schreibt C64-PRG (.prg), .sid, .sng (GTS5), Stereo-WAV, Einzelspur-WAV-Stems oder MP4-Oszilloskop-Videos. Für ausführbare .sid- und .prg-Exporte ist gt2reloc erforderlich (unter Tools konfigurierbar). Mit einem Ultimate 64 im Netzwerk wird der Song direkt über die U64-Funktion gestreamt."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Ansichtsmodi & Hardware-Budget",
-          "body": "Wechsle zwischen 'Patterns', 'Einzel' (Fokus auf ein Pattern) und 'Song-Fluss'. Der Budget-Streifen zeigt live Song-RAM, Pattern-Deduplizierung, Tabellen-Füllstand (WT/PT/FT) und die geschätzte C64-Rasterlast."
+          "body": "Wechsle zwischen 'Patterns', 'Einzel' (Fokus auf ein Pattern) und 'Song-Fluss'. Der Budget-Streifen zeigt live Song-RAM, Pattern-Deduplizierung, Tabellen-Füllstand (WT/PT/FT) und die geschätzte C64-Rasterlast. UI und .chipforge.json behalten über 63 Instrumente sowie unbegrenzte Instrumentennamen; die GT2-Limits (max. 63 Instrumente, 15 Zeichen) werden erst beim .sng-Export angewendet."
         },
         {
           "heading": "Edit-Modus & Live-Einspielen",
@@ -250,8 +250,20 @@
               "description": "Dieses Hilfe-Handbuch öffnen"
             },
             {
+              "key": "Shift+F1",
+              "description": "Tracker-Tastenkürzel im SID Tracker öffnen"
+            },
+            {
               "key": "F5",
               "description": "Song konvertieren (.sng / .sid)"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Ab aktueller Cursor-Zeile im Tracker abspielen"
+            },
+            {
+              "key": "F8",
+              "description": "Wiedergabe stoppen"
             },
             {
               "key": "F11",

@@ -105,7 +105,7 @@
                   Content="▶ U64" Click="OnStreamU64Click"
                   ToolTip.Tip="{l:T TrackerStreamU64Tip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
-                  Content="⌘ Ctrl+K" Click="OnOpenCommandPaletteClick"
+                  Content="{l:T TrackerCmdPaletteBtn}" Click="OnOpenCommandPaletteClick"
                   ToolTip.Tip="{l:T TrackerCmdPaletteTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="?" Click="OnToggleShortcutsHelpClick"
@@ -212,9 +212,10 @@
                        Text="{Binding Tracker.PatternsBudgetText}" VerticalAlignment="Center" />
           </StackPanel>
           <Border Width="1" Height="12" Background="{DynamicResource LineSubtleBrush}" />
-          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                      ToolTip.Tip="{l:T TrackerInstBudgetTip}">
             <TextBlock Text="INST" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-            <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextPrimaryBrush}"
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.InstStatusBrush}"
                        Text="{Binding Tracker.InstBudgetText}" VerticalAlignment="Center" />
           </StackPanel>
           <Border Width="1" Height="12" Background="{DynamicResource LineSubtleBrush}" />
@@ -245,7 +246,7 @@
 
       <!-- Left: Pattern / Order Matrix + Block Toolbar -->
       <Border Grid.Column="0"
-              IsVisible="{Binding Tracker.ShowOrderMatrix}"
+              IsVisible="{Binding Tracker.IsOrderMatrixVisible}"
               Width="{Binding Tracker.OrderMatrixWidth}" MinWidth="136" MaxWidth="420"
               Background="{DynamicResource BgCardBrush}"
               BorderBrush="{DynamicResource LineSubtleBrush}"
@@ -278,7 +279,7 @@
       </Border>
 
       <GridSplitter Grid.Column="1"
-                    IsVisible="{Binding Tracker.ShowOrderMatrix}"
+                    IsVisible="{Binding Tracker.IsOrderMatrixVisible}"
                     Width="6" Background="Transparent" ResizeDirection="Columns" />
 
       <!-- Center: 3 / 6 / 9-Column Tracker Grid -->
@@ -335,17 +336,17 @@
                     Background="{DynamicResource BgCardBrush}"
                     Opacity="0.95"
                     HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="360">
+              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" MaxWidth="520" Margin="16">
                 <PathIcon Width="30" Height="30" Data="{StaticResource IconTracker}"
                           Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
                 <TextBlock Text="{l:T TrackerEmptyTitle}" FontSize="14" FontWeight="SemiBold"
-                           HorizontalAlignment="Center" />
+                           HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" />
                 <TextBlock Text="{l:T TrackerEmptySub}" Classes="muted" FontSize="11.5"
                            TextWrapping="Wrap" TextAlignment="Center" />
                 <ProgressBar IsIndeterminate="True" Width="160" Height="6"
                              IsVisible="{Binding Preview.IsBusy}"
                              HorizontalAlignment="Center" />
-                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
+                <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="8" LineSpacing="6" Margin="0,4,0,0">
                   <Button Classes="primary"
                           Content="{l:T TrackerNewEmptySong}"
                           Click="OnNewStandaloneSongClick" />
@@ -356,145 +357,7 @@
                           Content="{l:T TrackerRenderBtn}"
                           IsEnabled="{Binding Session.HasMidi}"
                           Click="OnRenderSnapshotClick" />
-                </StackPanel>
-              </StackPanel>
-            </Border>
-
-            <!-- Command Palette Overlay (Ctrl+K) -->
-            <Border IsVisible="{Binding Tracker.IsCommandPaletteOpen}"
-                    Background="{DynamicResource BgCardBrush}"
-                    BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
-                    Padding="10" Width="480" MaxHeight="400"
-                    VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,24,0,0"
-                    BoxShadow="{DynamicResource PopupShadow}">
-              <Grid RowDefinitions="Auto,*" RowSpacing="8">
-                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                  <TextBox Grid.Column="0" Name="CommandSearchBox"
-                           Text="{Binding Tracker.CommandSearchText, Mode=TwoWay}"
-                           PlaceholderText="{l:T TrackerCmdSearchPlaceholder}"
-                           KeyDown="OnCommandSearchBoxKeyDown" />
-                  <Button Grid.Column="1" Classes="ghost dense" Padding="8,4" Content="✕"
-                          Click="OnCloseCommandPaletteClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
-                </Grid>
-
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="310">
-                  <ItemsControl ItemsSource="{Binding Tracker.FilteredCommands}">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="vm:TrackerCommandItem">
-                        <Button Classes="cmdItem" Tag="{Binding Id}" Click="OnCommandPaletteItemClick">
-                          <Grid ColumnDefinitions="84,*,Auto" ColumnSpacing="8">
-                            <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1"
-                                    CornerRadius="3" Padding="5,1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                              <TextBlock FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Category}" />
-                            </Border>
-                            <TextBlock Grid.Column="1" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}"
-                                       Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}"
-                                       Text="{Binding Shortcut}" VerticalAlignment="Center" />
-                          </Grid>
-                        </Button>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </ScrollViewer>
-              </Grid>
-            </Border>
-
-            <!-- Find & Replace Overlay (Ctrl+H) -->
-            <Border IsVisible="{Binding Tracker.IsFindReplaceOpen}"
-                    Background="{DynamicResource BgCardBrush}"
-                    BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
-                    Padding="12" Width="340"
-                    VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,20,20,0"
-                    BoxShadow="{DynamicResource PopupShadow}"
-                    KeyDown="OnFindReplaceKeyDown">
-              <StackPanel Spacing="9">
-                <DockPanel LastChildFill="False">
-                  <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerFindReplaceTitle}"
-                             FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                  <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
-                          Click="OnCloseFindReplaceClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
-                </DockPanel>
-
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                  <StackPanel Grid.Column="0" Spacing="3">
-                    <TextBlock Text="{l:T TrackerFromInstHex}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
-                    <TextBox Name="FindInstBox" Classes="mono"
-                             Text="{Binding Tracker.FindInstHex, Mode=TwoWay}" MaxLength="2" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="1" Spacing="3">
-                    <TextBlock Text="{l:T TrackerToInstHex}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
-                    <TextBox Classes="mono"
-                             Text="{Binding Tracker.ReplaceInstHex, Mode=TwoWay}" MaxLength="2" />
-                  </StackPanel>
-                </Grid>
-
-                <CheckBox Content="{l:T TrackerActiveVoiceOnly}" FontSize="11"
-                          IsChecked="{Binding Tracker.FindCurrentVoiceOnly, Mode=TwoWay}" />
-
-                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
-                  <Button Classes="primary dense" Padding="9,4" Content="{l:T TrackerReplaceInst}"
-                          Click="OnReplaceInstClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerStripFx}"
-                          Click="OnStripFxClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerNextFilterConflict}"
-                          Click="OnJumpNextConflictClick" />
-                  <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerClose}"
-                          Click="OnCloseFindReplaceClick" />
                 </WrapPanel>
-              </StackPanel>
-            </Border>
-
-            <!-- Shortcut Cheat-Sheet Overlay (F1) -->
-            <Border IsVisible="{Binding Tracker.IsShortcutsHelpOpen}"
-                    Background="{DynamicResource BgCardBrush}"
-                    BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
-                    Padding="14,12" Width="560"
-                    VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,24,0,0"
-                    BoxShadow="{DynamicResource PopupShadow}">
-              <StackPanel Spacing="10">
-                <DockPanel LastChildFill="False">
-                  <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerShortcutsTitle}"
-                             FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                  <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
-                          Click="OnCloseShortcutsHelpClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
-                </DockPanel>
-
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
-                  <Grid Grid.Column="0" ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
-                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Space" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScEditMode}" />
-                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+K" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScCmdPalette}" />
-                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+H" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScFindReplace}" />
-                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="F6" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScPlayCursor}" />
-                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Alt+Space" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScRowAudition}" />
-                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScBlockKeys}" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScBlockSelect}" />
-                    <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+C/X/V" />
-                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScCopyCutPaste}" />
-                  </Grid>
-
-                  <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
-                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Alt+↑/↓" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScTransposeSemi}" />
-                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Alt+Shift+↑/↓" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScTransposeOct}" />
-                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+I" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScFxInterp}" />
-                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScRowKeys}" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScRowInsertDel}" />
-                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Z/Y" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScUndoRedo}" />
-                    <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="1 / -" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScGateOff}" />
-                    <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text=", / ." />
-                    <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T TrackerScOctave}" />
-                  </Grid>
-                </Grid>
               </StackPanel>
             </Border>
           </Panel>
@@ -502,12 +365,12 @@
       </Border>
 
       <GridSplitter Grid.Column="3"
-                    IsVisible="{Binding Tracker.ShowInstrumentDock}"
+                    IsVisible="{Binding Tracker.IsInstrumentDockVisible}"
                     Width="6" Background="Transparent" ResizeDirection="Columns" />
 
       <!-- Right: Instrument Dock & GT2 Table Preview + Synth Shortcuts -->
       <Border Grid.Column="4"
-              IsVisible="{Binding Tracker.ShowInstrumentDock}"
+              IsVisible="{Binding Tracker.IsInstrumentDockVisible}"
               Width="278" MinWidth="220" MaxWidth="380"
               Background="{DynamicResource BgCardBrush}"
               BorderBrush="{DynamicResource LineSubtleBrush}"
@@ -669,14 +532,17 @@
     <Border Grid.Row="3" Classes="card" Padding="10,7"
             IsVisible="{Binding Tracker.ShowDrumSequencer}">
       <StackPanel Spacing="6">
-        <DockPanel LastChildFill="False">
-          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="3">
             <TextBlock Text="{l:T TrackerDrumSeqTitle}" FontSize="10" FontWeight="SemiBold"
                        Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
             <TextBlock Text="{l:T TrackerDrumSubHint}"
                        FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-          </StackPanel>
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <TextBlock Text="{l:T TrackerDrumNoPatchesHint}"
+                       IsVisible="{Binding Tracker.HasFallbackDrumInstruments}"
+                       FontSize="10" Foreground="{DynamicResource WarnBrush}" VerticalAlignment="Center" />
+          </FlexPanel>
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="4" RowSpacing="3">
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
                     Content="Estampie" Tag="estampie" Click="OnDrumPresetClick" />
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
@@ -690,9 +556,10 @@
             <Border Width="1" Height="14" Background="{DynamicResource LineSubtleBrush}" Margin="4,0" />
             <Button Classes="primary dense" Padding="9,2" MinHeight="22" FontSize="10.5"
                     Content="{l:T TrackerDrumWriteBar}" Click="OnWriteDrumPatternClick"
-                    IsEnabled="{Binding Tracker.HasSnapshot}" />
-          </StackPanel>
-        </DockPanel>
+                    IsEnabled="{Binding Tracker.HasSnapshot}"
+                    ToolTip.Tip="{Binding Tracker.DrumWriteBarTip}" />
+          </FlexPanel>
+        </FlexPanel>
 
         <ItemsControl ItemsSource="{Binding Tracker.DrumTracks}">
           <ItemsControl.ItemTemplate>
@@ -923,6 +790,155 @@
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Grid>
+    </Border>
+
+    <!-- Light-Dismiss Backdrop for Tracker Overlays -->
+    <Border Grid.Row="0" Grid.RowSpan="5"
+            Background="#01000000"
+            IsVisible="{Binding Tracker.IsAnyOverlayOpen}"
+            PointerPressed="OnOverlayBackdropPressed" />
+
+    <!-- Command Palette Overlay (Ctrl+K) -->
+    <Border Grid.Row="1" Grid.RowSpan="4"
+            IsVisible="{Binding Tracker.IsCommandPaletteOpen}"
+            Background="{DynamicResource BgCardBrush}"
+            BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
+            Padding="10" Width="480" MaxWidth="680" MaxHeight="400"
+            VerticalAlignment="Top" HorizontalAlignment="Center" Margin="16,12,16,16"
+            BoxShadow="{DynamicResource PopupShadow}">
+      <Grid RowDefinitions="Auto,*" RowSpacing="8">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox Grid.Column="0" Name="CommandSearchBox"
+                   Text="{Binding Tracker.CommandSearchText, Mode=TwoWay}"
+                   PlaceholderText="{l:T TrackerCmdSearchPlaceholder}"
+                   KeyDown="OnCommandSearchBoxKeyDown" />
+          <Button Grid.Column="1" Classes="ghost dense" Padding="8,4" Content="✕"
+                  Click="OnCloseCommandPaletteClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="310">
+          <ItemsControl ItemsSource="{Binding Tracker.FilteredCommands}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:TrackerCommandItem">
+                <Button Classes="cmdItem" Tag="{Binding Id}" Click="OnCommandPaletteItemClick">
+                  <Grid ColumnDefinitions="84,*,Auto" ColumnSpacing="8">
+                    <Border Grid.Column="0" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1"
+                            CornerRadius="3" Padding="5,1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                      <TextBlock FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Category}" />
+                    </Border>
+                    <TextBlock Grid.Column="1" FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                               Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="2" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}"
+                               Text="{Binding Shortcut}" VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+
+    <!-- Find & Replace Overlay (Ctrl+H) -->
+    <Border Grid.Row="1" Grid.RowSpan="4"
+            IsVisible="{Binding Tracker.IsFindReplaceOpen}"
+            Background="{DynamicResource BgCardBrush}"
+            BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
+            Padding="12" Width="340"
+            VerticalAlignment="Top" HorizontalAlignment="Right" Margin="16,12,20,16"
+            BoxShadow="{DynamicResource PopupShadow}"
+            KeyDown="OnFindReplaceKeyDown">
+      <StackPanel Spacing="9">
+        <DockPanel LastChildFill="False">
+          <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerFindReplaceTitle}"
+                     FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
+                  Click="OnCloseFindReplaceClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
+        </DockPanel>
+
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+          <StackPanel Grid.Column="0" Spacing="3">
+            <TextBlock Text="{l:T TrackerFromInstHex}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBox Name="FindInstBox" Classes="mono"
+                     Text="{Binding Tracker.FindInstHex, Mode=TwoWay}" MaxLength="2" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Spacing="3">
+            <TextBlock Text="{l:T TrackerToInstHex}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBox Classes="mono"
+                     Text="{Binding Tracker.ReplaceInstHex, Mode=TwoWay}" MaxLength="2" />
+          </StackPanel>
+        </Grid>
+
+        <CheckBox Content="{l:T TrackerActiveVoiceOnly}" FontSize="11"
+                  IsChecked="{Binding Tracker.FindCurrentVoiceOnly, Mode=TwoWay}" />
+
+        <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+          <Button Classes="primary dense" Padding="9,4" Content="{l:T TrackerReplaceInst}"
+                  Click="OnReplaceInstClick" />
+          <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerStripFx}"
+                  Click="OnStripFxClick" />
+          <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerNextFilterConflict}"
+                  Click="OnJumpNextConflictClick" />
+          <Button Classes="ghost dense" Padding="9,4" Content="{l:T TrackerClose}"
+                  Click="OnCloseFindReplaceClick" />
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Shortcut Cheat-Sheet Overlay (Shift+F1) -->
+    <Border Grid.Row="1" Grid.RowSpan="4"
+            IsVisible="{Binding Tracker.IsShortcutsHelpOpen}"
+            Background="{DynamicResource BgCardBrush}"
+            BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
+            Padding="14,12" Width="680" MaxWidth="720"
+            VerticalAlignment="Top" HorizontalAlignment="Center" Margin="16,12,16,16"
+            BoxShadow="{DynamicResource PopupShadow}">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="440">
+        <StackPanel Spacing="10">
+          <DockPanel LastChildFill="False">
+            <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerShortcutsTitle}"
+                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+            <Button DockPanel.Dock="Right" Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕"
+                    Click="OnCloseShortcutsHelpClick" ToolTip.Tip="{l:T TrackerCloseEscTip}" />
+          </DockPanel>
+
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
+            <Grid Grid.Column="0" ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Space" />
+              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScEditMode}" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+K" />
+              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCmdPalette}" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+H" />
+              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFindReplace}" />
+              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F6 / F7" />
+              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPlayCursor}" />
+              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+Space" />
+              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowAudition}" />
+              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScBlockKeys}" />
+              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScBlockSelect}" />
+              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+C/X/V" />
+              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCopyCutPaste}" />
+            </Grid>
+
+            <Grid Grid.Column="1" ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+↑/↓" />
+              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTransposeSemi}" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+Shift+↑/↓" />
+              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTransposeOct}" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+I" />
+              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFxInterp}" />
+              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScRowKeys}" />
+              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDel}" />
+              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Z/Y" />
+              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScUndoRedo}" />
+              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="1 / -" />
+              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScGateOff}" />
+              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text=", / ." />
+              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScOctave}" />
+            </Grid>
+          </Grid>
+        </StackPanel>
+      </ScrollViewer>
     </Border>
   </Grid>
 </UserControl>

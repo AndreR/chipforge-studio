@@ -46,6 +46,18 @@ public sealed partial class TrackerViewModel
     [ObservableProperty] private bool _findCurrentVoiceOnly;
     [ObservableProperty] private bool _isShortcutsHelpOpen;
     [ObservableProperty] private bool _showDrumSequencer;
+    [ObservableProperty] private bool _hasFallbackDrumInstruments;
+
+    public bool IsAnyOverlayOpen => IsCommandPaletteOpen || IsFindReplaceOpen || IsShortcutsHelpOpen;
+
+    public string DrumWriteBarTip => HasFallbackDrumInstruments
+        ? Loc.Instance["TrackerDrumFallbackTip"]
+        : Loc.Instance["TrackerDrumWriteBarTip"];
+
+    partial void OnIsCommandPaletteOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyOverlayOpen));
+    partial void OnIsFindReplaceOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyOverlayOpen));
+    partial void OnIsShortcutsHelpOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyOverlayOpen));
+    partial void OnHasFallbackDrumInstrumentsChanged(bool value) => OnPropertyChanged(nameof(DrumWriteBarTip));
 
     private void RebuildInstrumentCards()
     {
@@ -522,9 +534,11 @@ public sealed partial class TrackerViewModel
         string barsList = bars.Count > 0 ? string.Join(", ", bars) + (occ.Count > 6 ? ", …" : "") : "";
         string tr = entry.Transpose != 0 ? $" · {Gt2Formatter.FormatTranspose(entry.Transpose)} st" : "";
         string rep = entry.RepeatCount > 1 ? $" · ×{entry.RepeatCount}" : "";
+        int sharedChannels = occ.Select(o => o.Channel).Distinct().Count();
+        string sharedSuffix = sharedChannels > 1 ? $" · {Loc.Format("TrackerPatternSharedFmt", sharedChannels)}" : "";
         FocusedPatternHeader = Loc.Format("TrackerFocusedPatternHeader",
             $"{entry.PatternId:X2}", channel + 1, FocusedPatternLength, rep, tr,
-            snap.BarForRow(entry.StartRow), occ.Count, barsList);
+            snap.BarForRow(entry.StartRow), occ.Count, barsList) + sharedSuffix;
     }
 
     // ───────────────────────────── Order-Matrix Block Operations ─────────────────────────────
@@ -640,6 +654,9 @@ public sealed partial class TrackerViewModel
         PatternsBudgetText = $"{m.PatternCount}/{m.MaxPatterns} ({snap.ReusePct:F0}% Dedup)";
         PatternsStatusBrush = BrushForRatio(m.PatternRatio);
         InstBudgetText = $"{m.ActiveInstrumentCount}/{m.MaxInstruments}";
+        InstStatusBrush = m.ActiveInstrumentCount > m.MaxInstruments
+            ? StatusRedBrush
+            : (m.ActiveInstrumentCount >= 54 ? StatusAmberBrush : StatusNeutralBrush);
         TablesBudgetText = $"WT {m.WtRows} · PT {m.PtRows} · FT {m.FtRows} / {m.MaxTableRows}";
         OrderPeakText = $"{m.OrderPeakChannelBytes}/{m.MaxOrderBytes} B";
         OrderStatusBrush = BrushForRatio(m.OrderPeakRatio);
@@ -734,7 +751,7 @@ public sealed partial class TrackerViewModel
         new("stream_u64", Loc.Instance["TrackerCmdStreamU64"], "", Loc.Instance["TrackerCmdCatHardware"]),
         new("bypass_edits", Loc.Instance["TrackerCmdBypassEdits"], "", Loc.Instance["TrackerCmdCatEditor"]),
         new("capture_notes", Loc.Instance["TrackerCmdCaptureNotes"], "", Loc.Instance["TrackerCmdCatEditor"]),
-        new("shortcuts_help", Loc.Instance["TrackerCmdShortcutsHelp"], "F1", Loc.Instance["TrackerCmdCatHelp"]),
+        new("shortcuts_help", Loc.Instance["TrackerCmdShortcutsHelp"], "Shift+F1", Loc.Instance["TrackerCmdCatHelp"]),
     ];
 
     partial void OnCommandSearchTextChanged(string value) => RefreshFilteredCommands();
@@ -787,6 +804,13 @@ public sealed partial class TrackerViewModel
             IsFindReplaceOpen = false;
         }
         IsShortcutsHelpOpen = next;
+    }
+
+    public void CloseAllOverlays()
+    {
+        IsCommandPaletteOpen = false;
+        IsFindReplaceOpen = false;
+        IsShortcutsHelpOpen = false;
     }
 
     public bool ExecuteBuiltInCommand(string id)
@@ -974,6 +998,12 @@ public sealed partial class TrackerViewModel
         DrumTracks[1].InstId = ResolveDrumInst(snap, ["snare", "tabor", "kastagn"]);
         DrumTracks[2].InstId = ResolveDrumInst(snap, ["tamburin", "tamb"]);
         DrumTracks[3].InstId = ResolveDrumInst(snap, ["schell", "hat", "hi-hat", "hihat", "cymbal"]);
+        HasFallbackDrumInstruments = DrumTracks.All(t => t.InstId == 1)
+            && !snap.Instruments.Any(i => i.Id == 1 && (
+                i.Name.Contains("perc", StringComparison.OrdinalIgnoreCase)
+                || i.Name.Contains("drum", StringComparison.OrdinalIgnoreCase)
+                || i.Name.Contains("kick", StringComparison.OrdinalIgnoreCase)
+                || i.Name.Contains("snare", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static int ResolveDrumInst(PreviewTrackerSnapshot snap, string[] keywords)

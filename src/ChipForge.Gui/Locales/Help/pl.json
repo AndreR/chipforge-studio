@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Konwertuj i odsłuchaj",
-          "body": "Naciśnij F5 (lub Konwertuj). Na dole przełączysz się między MIDI a emulacją reSIDfp, ustawisz pętlę A/B i wyciszysz/solujesz głosy V1–V9."
+          "body": "Naciśnij F5 (lub Konwertuj). Na dole przełączysz się między oryginalnym MIDI a emulacją reSIDfp, ustawisz pętlę A/B lub wyciszysz/solujesz głosy V1–V9. Oscyloskopy na żywo i Scena (F11) oznaczają subinstrumenty oraz warianty strzałką ↳."
         },
         {
           "heading": "3. Eksportuj i streamuj",
-          "body": "Menu Eksport zapisuje .prg, .sid, .sng (GTS5), stereo WAV, ścieżki WAV lub wideo MP4 z oscyloskopem. Możesz też streamować bezpośrednio na Ultimate 64."
+          "body": "Menu Eksport zapisuje .prg, .sid, .sng (GTS5), stereo WAV, ścieżki WAV lub wideo MP4 z oscyloskopem. Eksport uruchamialnych plików .sid i .prg wymaga narzędzia gt2reloc (konfiguracja w Narzędziach). Możesz też streamować bezpośrednio do Ultimate 64."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Tryby widoku i budżet",
-          "body": "Przełączaj między Patternami, Pojedynczym patternem i Przebiegiem. Pasek budżetu pokazuje RAM, deduplikację, tabele WT/PT/FT i linie rastra."
+          "body": "Przełączaj między Patternami, Pojedynczym patternem i Przebiegiem. Pasek budżetu pokazuje RAM, deduplikację, tabele WT/PT/FT i szacowane linie rastra C64. Interfejs oraz .chipforge.json zachowują >63 instrumenty i nieograniczone nazwy; limity GT2 (maks. 63 instrumenty i nazwy do 15 znaków) są stosowane dopiero przy eksporcie .sng."
         },
         {
           "heading": "Tryb edycji i nagrywanie",
@@ -250,8 +250,20 @@
               "description": "Otwórz ten podręcznik"
             },
             {
+              "key": "Shift+F1",
+              "description": "Otwórz skróty klawiszowe SID Trackera"
+            },
+            {
               "key": "F5",
               "description": "Konwertuj utwór (.sng / .sid)"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Odtwórz od bieżącego wiersza kursora w Trackerze"
+            },
+            {
+              "key": "F8",
+              "description": "Zatrzymaj odtwarzanie"
             },
             {
               "key": "F11",

@@ -14,6 +14,7 @@ public partial class TimelineView : UserControl
     private MainViewModel? _vm;
     private bool _syncingScroll;
     private bool _didInitialRollScroll;
+    private bool _openingEmptyFile;
     private (bool ShowRoll, bool MaxRoll)? _lastLayoutMode;
 
     public TimelineView()
@@ -303,4 +304,22 @@ public partial class TimelineView : UserControl
 
     private void OnLoopSelectionClick(object? sender, RoutedEventArgs e) => _vm?.Timeline.LoopAndPlaySelection();
     private void OnResetBarsClick(object? sender, RoutedEventArgs e) => _vm?.Timeline.ResetSelectedBars();
+
+    private async void OnEmptyOpenMidiClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _openingEmptyFile) return;
+        _openingEmptyFile = true;
+        try { await _vm.Actions.OpenMidiAsync(); }
+        catch (Exception ex) { _vm.Log.Append($"ERROR: {ex.Message}"); }
+        finally { _openingEmptyFile = false; }
+    }
+
+    private async void OnEmptyOpenSngClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _openingEmptyFile) return;
+        _openingEmptyFile = true;
+        try { await _vm.Actions.OpenSngAsync(); }
+        catch (Exception ex) { _vm.Log.Append($"ERROR: {ex.Message}"); }
+        finally { _openingEmptyFile = false; }
+    }
 }

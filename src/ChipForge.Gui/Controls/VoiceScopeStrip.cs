@@ -208,7 +208,7 @@ public partial class VoiceScopeStrip : WidgetBase
         _stageNoMasterVol = noMasterVol;
     }
 
-    private static string FormatSidAddress(string? raw, string fallback)
+    internal static string FormatSidAddress(string? raw, string fallback)
     {
         if (string.IsNullOrWhiteSpace(raw)) return fallback;
         string s = raw.Trim().ToUpperInvariant();
@@ -932,6 +932,12 @@ public partial class VoiceScopeStrip : WidgetBase
             string vfdInstName = vfdMode && st.Samples is not null
                 ? (!string.IsNullOrEmpty(st.InstName) ? st.InstName : st.Wave)
                 : "";
+            if (vfdMode && st.Samples is not null && st.InstId > 0
+                && PreviewAudioService.TryGetSubInstrumentParent(st.InstId, out _, out _)
+                && !vfdInstName.StartsWith('↳'))
+            {
+                vfdInstName = $"↳ {vfdInstName}";
+            }
             string vfdInstId = st.Samples is not null && st.InstId > 0 ? $"{st.InstId:D2}" : "--";
             bool isFiltered = _sid && (chipFilterVoiceMasks[Math.Clamp(v / 3, 0, 2)] & (1 << (v % 3))) != 0;
             IReadOnlyList<VfdAnnunciator>? vfdAnns = vfdMode
@@ -1234,12 +1240,8 @@ public partial class VoiceScopeStrip : WidgetBase
         bool syn = active && ((st.ModFlags & 0x02) != 0 || (wm & 0x02) != 0 || w.Contains("SYN", StringComparison.OrdinalIgnoreCase));
         bool rng = active && ((st.ModFlags & 0x04) != 0 || (wm & 0x04) != 0 || w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase));
         var list = new List<VfdAnnunciator>(9);
-        if (active && st.InstId > 0)
-        {
-            var vr = PreviewAudioService.GetVariantRule(st.InstId);
-            if (vr is { GroupId: > 0 } && vr.GroupId != st.InstId)
-                list.Add(new($"GRP{vr.GroupId:D2}", true, VfdDisplayControl.VfdCyan));
-        }
+        if (active && st.InstId > 0 && PreviewAudioService.TryGetSubInstrumentParent(st.InstId, out int parentId, out _))
+            list.Add(new($"↳#{parentId:D2}", true, VfdDisplayControl.VfdAmber));
         list.Add(new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber));
         list.Add(new("TRI", tri, VfdDisplayControl.VfdCyan));
         list.Add(new("SAW", saw, VfdDisplayControl.VfdCyan));
@@ -1282,7 +1284,10 @@ public partial class VoiceScopeStrip : WidgetBase
         if (ev.SidInstId > 0)
         {
             string name = (ev.SidInstName ?? "").Trim();
-            return name.Length > 0 ? $"#{ev.SidInstId:D2} {name}" : $"#{ev.SidInstId:D2}";
+            string baseTag = name.Length > 0 ? $"#{ev.SidInstId:D2} {name}" : $"#{ev.SidInstId:D2}";
+            return PreviewAudioService.TryGetSubInstrumentParent(ev.SidInstId, out _, out _)
+                ? $"↳ {baseTag}"
+                : baseTag;
         }
         return FormatWave(ev.WaveMask);
     }

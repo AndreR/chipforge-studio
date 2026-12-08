@@ -1,0 +1,686 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ChipForge.Core;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.Shell;
+using ChipForge.Gui.ViewModels;
+using ChipForge.Gui.Views;
+using SkiaSharp;
+
+namespace ChipForge.Gui.Tests.Headless;
+
+public sealed class RegressionWp7GuiTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public RegressionWp7GuiTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"ChipForge_Wp7Gui_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            // Ignore transient cleanup failures.
+        }
+    }
+
+    [AvaloniaFact]
+    public void InputPath_WithValidSng_LoadsAsStandaloneSngAndUpdatesHeaderBar()
+    {
+        using var _ = new SettingsBackupScope();
+        string sngPath = Path.Combine(_tempDir, "stand_alone_wp7.sng");
+        File.WriteAllBytes(sngPath, BuildMinimalValidSng("Standalone SNG Title"));
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            string? sessionMsg = null;
+            vm.Session.Message += msg => sessionMsg = msg;
+
+            vm.Session.InputPath = sngPath;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Null(sessionMsg);
+            Assert.Equal(0, vm.Log.ErrorCount);
+            Assert.True(vm.Session.HasActiveSong);
+            Assert.False(vm.Session.HasMidi);
+            Assert.True(vm.Session.IsStandaloneMode);
+            Assert.Equal(sngPath, vm.Session.StandaloneSong?.ImportedSngPath);
+            Assert.Equal("Standalone SNG Title", vm.Session.MidiFileName);
+
+            var headerBar = win.GetVisualDescendants().OfType<HeaderBar>().Single();
+            var projectNameText = headerBar.FindControl<TextBlock>("ProjectNameText");
+            var modeText = headerBar.FindControl<TextBlock>("ModeText");
+            Assert.NotNull(projectNameText);
+            Assert.NotNull(modeText);
+            Assert.Equal(vm.Session.MidiFileName, projectNameText!.Text);
+            Assert.Equal(Loc.Instance["ModeSng"], modeText!.Text);
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SubInstrumentArrowAndVfdGlyphMappings_DetectAndRenderCorrectly()
+    {
+        try
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+
+            // Set up parent (#01), variant (#02 -> GroupId=1), and dual-layer child (#03 referenced by #01)
+            var parent = new InstrumentDef
+            {
+                Id = 1,
+                Name = "ParentLead",
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x21,
+                DualLayerInstId = 3,
+            };
+            var variantChild = new InstrumentDef
+            {
+                Id = 2,
+                Name = "VariantHigh",
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x41,
+                AutoVariantRule = new InstrumentVariantRule { GroupId = 1, GroupName = "ParentLead", MinPitch = 72, MaxPitch = 96 },
+            };
+            var layerChild = new InstrumentDef
+            {
+                Id = 3,
+                Name = "SubOctLayer",
+                Ad = 0x09,
+                Sr = 0xF4,
+                FirstWave = 0x11,
+            };
+
+            PreviewAudioService.RestoreProjectInstruments(new ProjectInstrumentsData
+            {
+                VariantRules = new Dictionary<int, InstrumentVariantRule>
+                {
+                    [2] = variantChild.AutoVariantRule,
+                },
+                Entries =
+                [
+                    new ProjectInstrumentEntry { Id = 1, Baseline = new ProjectInstrumentSnapshot { Def = parent } },
+                    new ProjectInstrumentEntry { Id = 2, Baseline = new ProjectInstrumentSnapshot { Def = variantChild } },
+                    new ProjectInstrumentEntry { Id = 3, Baseline = new ProjectInstrumentSnapshot { Def = layerChild } },
+                ],
+            });
+
+            Assert.False(PreviewAudioService.TryGetSubInstrumentParent(1, out _, out _));
+
+            Assert.True(PreviewAudioService.TryGetSubInstrumentParent(2, out int varParent, out string varKind));
+            Assert.Equal(1, varParent);
+            Assert.Equal("variant", varKind);
+
+            Assert.True(PreviewAudioService.TryGetSubInstrumentParent(3, out int layParent, out string layKind));
+            Assert.Equal(1, layParent);
+            Assert.Equal("layer", layKind);
+
+            // VoiceScopeStrip.FormatSidAddress normalizes hex addresses
+            Assert.Equal("$D420", VoiceScopeStrip.FormatSidAddress("0xD420", "$D420"));
+            Assert.Equal("$D440", VoiceScopeStrip.FormatSidAddress("d440", "$D420"));
+            Assert.Equal("$D460", VoiceScopeStrip.FormatSidAddress("$D460", "$D420"));
+            Assert.Equal("$D420", VoiceScopeStrip.FormatSidAddress(null, "$D420"));
+
+            // VfdDisplayControl maps '↳' in Font5x7Map and '×' in Seg14Map (identical 14-seg glyph to 'X')
+            Assert.True(VfdDisplayControl.VfdDrawOp.Font5x7Map.TryGetValue('↳', out byte[]? arrowCols));
+            Assert.Equal([0x0F, 0x08, 0x2A, 0x1C, 0x08], arrowCols);
+
+            byte[] RenderVfdSegAndDot(string segText, string dotText)
+            {
+                using var surface = SKSurface.Create(new SKImageInfo(320, 102, SKColorType.Rgba8888, SKAlphaType.Premul));
+                var op = new VfdDisplayControl.VfdDrawOp(
+                    new Rect(0, 0, 320, 102),
+                    [new VfdAnnunciator("↳#01", true, VfdDisplayControl.VfdAmber)],
+                    [new VfdSegmentField("SPD", segText, VfdDisplayControl.VfdCyan, 2)],
+                    dotText,
+                    VfdDisplayControl.VfdCyan,
+                    [],
+                    brightAmbient: false);
+                surface.Canvas.Clear(SKColors.Black);
+                op.RenderSkia(surface.Canvas);
+                using var img = surface.Snapshot();
+                using var bmp = SKBitmap.FromImage(img);
+                return bmp.Bytes;
+            }
+
+            // Warm up thread-static SKPaint state before comparing pixel output of '×' vs 'X'
+            _ = RenderVfdSegAndDot("2 ", "   #01 SUB");
+            byte[] pxTimes = RenderVfdSegAndDot("2×", "↳ #01 SUB");
+            byte[] pxLetterX = RenderVfdSegAndDot("2X", "↳ #01 SUB");
+            byte[] pxBlank = RenderVfdSegAndDot("2 ", "   #01 SUB");
+            Assert.Equal(pxLetterX, pxTimes);
+            Assert.NotEqual(pxBlank, pxTimes);
+
+            // ScopeDrawOperation renders "↳ " header prefix and "↳#01" sub-instrument annunciator cleanly
+            byte[] RenderScopeCell(string? headerText, IReadOnlyList<VfdAnnunciator>? anns)
+            {
+                using var surface = SKSurface.Create(new SKImageInfo(420, 140, SKColorType.Rgba8888, SKAlphaType.Premul));
+                var samples = new float[128];
+                for (int i = 0; i < samples.Length; i++) samples[i] = MathF.Sin(i * 0.2f) * 0.5f;
+                var cell = new ScopeCell
+                {
+                    Frame = new Rect(8, 8, 404, 124),
+                    Body = new Rect(10, 30, 400, 99),
+                    Color = VfdDisplayControl.VfdCyan,
+                    Samples = samples,
+                    Led = 1f,
+                    LedPos = new Point(20, 19),
+                    Highlight = true,
+                    VfdHeaderText = headerText,
+                    VfdHeaderColor = VfdDisplayControl.VfdCyan,
+                    VfdHeaderAnnunciators = anns,
+                    VfdSegPrefix = "V1",
+                    VfdSegText = "C-4",
+                    VfdSegColor = VfdDisplayControl.VfdCyan,
+                    VfdSeg2Prefix = "INS",
+                    VfdSeg2Text = "03",
+                    VfdSeg2Color = VfdDisplayControl.VfdAmber,
+                };
+                var frame = new ScopeFrame
+                {
+                    Bounds = new Rect(0, 0, 420, 140),
+                    Background = Color.Parse("#080B12"),
+                    CellBackground = Color.Parse("#0D121E"),
+                    Grid = Color.Parse("#192234"),
+                    Frame = Color.Parse("#26344E"),
+                    Accent = Color.Parse("#46FAE0"),
+                    Cells = [cell],
+                    Groups = [],
+                    StageMode = true,
+                    VfdMode = true,
+                };
+                surface.Canvas.Clear(SKColors.Black);
+                new ScopeDrawOperation(frame).RenderSkia(surface.Canvas);
+                using var img = surface.Snapshot();
+                using var bmp = SKBitmap.FromImage(img);
+                return bmp.Bytes;
+            }
+
+            byte[] scopePlain = RenderScopeCell("SubOctLayer", [new("FLT", false, VfdDisplayControl.VfdAmber)]);
+            byte[] scopeArrowOnly = RenderScopeCell("↳ SubOctLayer", [new("FLT", false, VfdDisplayControl.VfdAmber)]);
+            byte[] scopeWithBadge = RenderScopeCell("SubOctLayer", [new("↳#01", true, VfdDisplayControl.VfdAmber), new("FLT", false, VfdDisplayControl.VfdAmber)]);
+            Assert.NotEqual(scopePlain, scopeArrowOnly);
+            Assert.NotEqual(scopePlain, scopeWithBadge);
+
+            // VoiceScopeStrip renders distinct non-empty frames in Stage VFD and compact modes
+            var subScope = new VoiceScopeStrip
+            {
+                Width = 900,
+                Height = 560,
+                StageMode = true,
+                VfdMode = true,
+            };
+            var host = new Window { Width = 920, Height = 580, Content = subScope };
+            try
+            {
+                host.Show();
+                Dispatcher.UIThread.RunJobs();
+
+                subScope.Update(
+                    0.10, 3, 1,
+                    [new PreviewNoteEvent(0.0, 0.5, 0, 60, 0x21, 0, SidInstId: 3, SidInstName: "SubOctLayer")],
+                    isSidMode: true,
+                    mutedVoices: null);
+                subScope.InvalidateVisual();
+                Dispatcher.UIThread.RunJobs();
+                using var frameStage = host.CaptureRenderedFrame();
+                Assert.NotNull(frameStage);
+
+                subScope.StageMode = false;
+                subScope.InvalidateVisual();
+                Dispatcher.UIThread.RunJobs();
+                using var frameCompact = host.CaptureRenderedFrame();
+                Assert.NotNull(frameCompact);
+
+                byte[] stageBytes = BitmapToBytes(frameStage!);
+                byte[] compactBytes = BitmapToBytes(frameCompact!);
+                Assert.NotEmpty(stageBytes);
+                Assert.NotEqual(stageBytes, compactBytes);
+            }
+            finally
+            {
+                host.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            // ScopeStageView formats SID2 address via VoiceScopeStrip.FormatSidAddress immediately when opened
+            using var settingsScope = new SettingsBackupScope();
+            var main = new MainWindow();
+            try
+            {
+                main.Show();
+                Dispatcher.UIThread.RunJobs();
+                main.ViewModel.Session.NumSidsIndex = 1; // 2x SID
+                main.ViewModel.Session.Sid2Address = "0xD460";
+                main.ViewModel.StageVfdMode = true;
+                main.ViewModel.MonitorStageOpen = true;
+                Dispatcher.UIThread.RunJobs();
+
+                var stageView = main.GetVisualDescendants().OfType<ScopeStageView>().Single();
+                var vfdChip1 = stageView.FindControl<VfdDisplayControl>("VfdChip1");
+                Assert.NotNull(vfdChip1);
+                Assert.Contains(vfdChip1!.Annunciators ?? [], a => a.Label == "$D460" && a.Active);
+            }
+            finally
+            {
+                main.ViewModel.MonitorStageOpen = false;
+                main.ViewModel.Session.ClearDirty();
+                main.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1024, 680)]
+    [InlineData(1280, 800)]
+    public void MainWindow_ResponsiveLayout_HeaderActionsAndLeftRailFitBounds(int width, int height)
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Width = width;
+            win.Height = height;
+            win.Show();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotNull(win.CaptureRenderedFrame());
+
+            var headerBar = win.GetVisualDescendants().OfType<HeaderBar>().Single();
+            var convertBtn = headerBar.FindControl<Button>("ConvertButton");
+            Assert.NotNull(convertBtn);
+            Assert.True(convertBtn!.Bounds.Width > 0);
+
+            var actionsPanel = convertBtn.GetVisualParent() as StackPanel;
+            Assert.NotNull(actionsPanel);
+
+            var actionsRightEdge = actionsPanel!.TranslatePoint(new Point(actionsPanel.Bounds.Width, 0), headerBar);
+            Assert.NotNull(actionsRightEdge);
+            double captionReserveStart = headerBar.Bounds.Width - 192.0;
+            Assert.True(
+                actionsRightEdge!.Value.X <= captionReserveStart + 0.5,
+                $"Header actions right edge ({actionsRightEdge.Value.X:F1}) collided with caption reserve ({captionReserveStart:F1}) at {width}x{height}");
+
+            var railToggles = win.GetVisualDescendants()
+                .OfType<ToggleButton>()
+                .Where(tb => tb.Classes.Contains("chip")
+                    && Math.Abs(tb.Width - 40.0) < 0.1
+                    && Math.Abs(tb.Height - 30.0) < 0.1)
+                .ToList();
+            Assert.Equal(2, railToggles.Count);
+
+            foreach (var toggle in railToggles)
+            {
+                var topLeft = toggle.TranslatePoint(new Point(0, 0), win);
+                var bottomRight = toggle.TranslatePoint(new Point(toggle.Bounds.Width, toggle.Bounds.Height), win);
+                Assert.NotNull(topLeft);
+                Assert.NotNull(bottomRight);
+                Assert.True(topLeft!.Value.Y >= 0.0, $"Rail toggle top Y ({topLeft.Value.Y:F1}) < 0 at {width}x{height}");
+                Assert.True(bottomRight!.Value.Y <= win.Bounds.Height + 0.5,
+                    $"Rail toggle bottom Y ({bottomRight.Value.Y:F1}) exceeded window height ({win.Bounds.Height:F1}) at {width}x{height}");
+                Assert.True(bottomRight.Value.Y <= height + 0.5,
+                    $"Rail toggle bottom Y ({bottomRight.Value.Y:F1}) exceeded target height ({height})");
+            }
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerView_ShiftF1TogglesShortcutsOverlay_BareF1DoesNot_AndBackdropDismissesOverlays()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 4, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            Assert.False(vm.Tracker.IsShortcutsHelpOpen);
+
+            // 1. Shift+F1 toggles IsShortcutsHelpOpen open and closed
+            win.KeyPressQwerty(PhysicalKey.F1, RawInputModifiers.Shift);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.IsShortcutsHelpOpen);
+            Assert.True(vm.Tracker.IsAnyOverlayOpen);
+
+            win.KeyPressQwerty(PhysicalKey.F1, RawInputModifiers.Shift);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Tracker.IsShortcutsHelpOpen);
+
+            // 2. Bare F1 does NOT toggle IsShortcutsHelpOpen (opens HelpWindow instead)
+            win.KeyPressQwerty(PhysicalKey.F1, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Tracker.IsShortcutsHelpOpen);
+            var helpWin = win.OwnedWindows.OfType<HelpWindow>().SingleOrDefault();
+            Assert.NotNull(helpWin);
+            helpWin!.Close();
+            Dispatcher.UIThread.RunJobs();
+
+            // 3. Clicking Light-Dismiss backdrop closes open overlays
+            win.KeyPressQwerty(PhysicalKey.F1, RawInputModifiers.Shift);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.IsShortcutsHelpOpen);
+            Assert.True(vm.Tracker.IsAnyOverlayOpen);
+
+            var backdrop = trackerView.GetVisualDescendants()
+                .OfType<Border>()
+                .First(b => b.Background is ISolidColorBrush sb && sb.Color == Color.Parse("#01000000"));
+            Assert.True(backdrop.IsVisible);
+
+            var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+            backdrop.RaiseEvent(new PointerPressedEventArgs(
+                backdrop,
+                pointer,
+                win,
+                new Point(12, 12),
+                0,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Tracker.IsShortcutsHelpOpen);
+            Assert.False(vm.Tracker.IsAnyOverlayOpen);
+
+            // Also verify backdrop closes Command Palette
+            vm.Tracker.OpenCommandPalette();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.IsCommandPaletteOpen);
+            Assert.True(backdrop.IsVisible);
+
+            backdrop.RaiseEvent(new PointerPressedEventArgs(
+                backdrop,
+                pointer,
+                win,
+                new Point(12, 12),
+                0,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                KeyModifiers.None));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Tracker.IsCommandPaletteOpen);
+            Assert.False(vm.Tracker.IsAnyOverlayOpen);
+        }
+        finally
+        {
+            foreach (var owned in win.OwnedWindows.ToList())
+                owned.Close();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task MainWindow_WiresConfirmOverwriteAsync_AndReturningFalseAbortsWithoutOverwriting()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "overwrite_test.mid");
+        string sngPath = Path.Combine(_tempDir, "overwrite_out.sng");
+        string sidPath = Path.ChangeExtension(sngPath, ".sid");
+
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+        byte[] origSng = Encoding.ASCII.GetBytes("ORIGINAL_SNG_SENTINEL");
+        byte[] origSid = Encoding.ASCII.GetBytes("ORIGINAL_SID_SENTINEL");
+        File.WriteAllBytes(sngPath, origSng);
+        File.WriteAllBytes(sidPath, origSid);
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            Assert.NotNull(vm.Conversion.ConfirmOverwriteAsync);
+
+            vm.Session.SetMidiInput(midiPath);
+            vm.Session.OutputPath = sngPath;
+            Dispatcher.UIThread.RunJobs();
+
+            bool sawDialogWithTargetFile = false;
+            var convertTask = vm.Conversion.ConvertAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            var dlg = Assert.Single(win.OwnedWindows);
+            Assert.Equal(Loc.Instance["ConfirmOverwriteTitle"], dlg.Title);
+            sawDialogWithTargetFile = dlg.GetVisualDescendants()
+                .OfType<TextBlock>()
+                .Any(tb => tb.Text?.Contains(Path.GetFileName(sngPath), StringComparison.OrdinalIgnoreCase) == true);
+
+            var cancelBtn = dlg.GetVisualDescendants()
+                .OfType<Button>()
+                .Single(b => b.IsCancel);
+            cancelBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            await convertTask;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(sawDialogWithTargetFile);
+            Assert.Equal(Loc.Instance["StatusCancelled"], vm.Conversion.StatusText);
+            Assert.False(vm.Conversion.HasResult);
+            Assert.Equal(origSng, File.ReadAllBytes(sngPath));
+            Assert.Equal(origSid, File.ReadAllBytes(sidPath));
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void InputPath_WithCorruptSng_ResetsInputPathAndHasMidiFalse()
+    {
+        using var _ = new SettingsBackupScope();
+        string corruptSng = Path.Combine(_tempDir, "corrupt.sng");
+        File.WriteAllBytes(corruptSng, Encoding.ASCII.GetBytes("NOT_GTS5_CORRUPT"));
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var session = win.ViewModel.Session;
+            session.InputPath = corruptSng;
+            Assert.False(session.HasMidi);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal("", session.InputPath);
+            Assert.False(session.HasMidi);
+            Assert.False(session.IsStandaloneMode);
+
+            // Superseded .sng load must not clobber a newer .mid assignment
+            string validMid = Path.Combine(_tempDir, "newer.mid");
+            File.WriteAllBytes(validMid, BuildSmfType0CMajor());
+            session.InputPath = corruptSng;
+            session.InputPath = validMid;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(validMid, session.InputPath);
+            Assert.True(session.HasMidi);
+            Assert.False(session.IsStandaloneMode);
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ConvertAsync_WithInvalidOutputPathChars_LogsErrorWithoutThrowing()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "valid.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            vm.Session.OutputPath = Path.Combine(_tempDir, "bad\0name.sng");
+            Dispatcher.UIThread.RunJobs();
+
+            await vm.Conversion.ConvertAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Conversion.IsConverting);
+            Assert.True(vm.Log.ErrorCount > 0);
+            Assert.Contains(vm.Log.Visible, line => line.Text.Contains("ERROR:", StringComparison.Ordinal));
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SidFontView_ContainerQuery_AppliesCompactPaneSizesAt1024x680()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { Width = 1024, Height = 680 };
+        try
+        {
+            win.Show();
+            win.ViewModel.ActiveWorkspace = Workspace.SidFont;
+            Dispatcher.UIThread.RunJobs();
+
+            var sfView = win.GetVisualDescendants().OfType<SidFontView>().Single();
+            var leftPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfLeftPane"));
+            var rightPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfRightPane"));
+
+            Assert.Equal(210, leftPane.Bounds.Width, 1.0);
+            Assert.Equal(340, rightPane.Bounds.Width, 1.0);
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static byte[] BitmapToBytes(Avalonia.Media.Imaging.WriteableBitmap bmp)
+    {
+        using var fb = bmp.Lock();
+        byte[] bytes = new byte[fb.RowBytes * fb.Size.Height];
+        System.Runtime.InteropServices.Marshal.Copy(fb.Address, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    private static byte[] BuildMinimalValidSng(string title)
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.WtL.Add(0xFF); tables.WtR.Add(0x00);
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Lead", Ad = 0x09, Sr = 0xF4, WtPtr = 1, FirstWave = 0x21 },
+        };
+        var pat = new TrackerRow[16];
+        Array.Fill(pat, TrackerRow.Empty);
+        pat[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 };
+
+        return DualSid.SerializeSng(
+            title,
+            "Wp7Test",
+            "2026",
+            instruments,
+            [pat],
+            [[0, 0xFF, 0], [0, 0xFF, 0], [0, 0xFF, 0]],
+            tables,
+            numSids: 1,
+            sidModel: "8580",
+            multispeed: 1);
+    }
+
+    private static byte[] BuildSmfType0CMajor()
+    {
+        var track = new List<byte>
+        {
+            0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
+            0x00, 0xC0, 0x00,
+        };
+        byte[] notes = [60, 64, 67, 72];
+        foreach (byte note in notes)
+        {
+            track.AddRange([0x00, 0x90, note, 0x64]);
+            track.AddRange([0x83, 0x60, 0x80, note, 0x40]);
+        }
+        track.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+
+        var midi = new List<byte>();
+        midi.AddRange(Encoding.ASCII.GetBytes("MThd"));
+        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]);
+        midi.AddRange(Encoding.ASCII.GetBytes("MTrk"));
+        int len = track.Count;
+        midi.Add((byte)((len >> 24) & 0xFF));
+        midi.Add((byte)((len >> 16) & 0xFF));
+        midi.Add((byte)((len >> 8) & 0xFF));
+        midi.Add((byte)(len & 0xFF));
+        midi.AddRange(track);
+        return midi.ToArray();
+    }
+}

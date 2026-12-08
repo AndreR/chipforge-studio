@@ -41,9 +41,11 @@
                   Content="{Binding Session.ViceStereoLabel}"
                   ToolTip.Tip="{l:T ViceStereoTip}" />
           <ToggleButton Classes="chip" Name="RollToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
-                        IsChecked="True" Content="{l:T MonitorRoll}" />
+                        IsChecked="True" Content="{l:T MonitorRoll}"
+                        ToolTip.Tip="{l:T MonitorRollTip}" />
           <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="20" Padding="7,0" FontSize="10.5"
-                        IsChecked="True" Content="{l:T MonitorSpectrum}" />
+                        IsChecked="True" Content="{l:T MonitorSpectrum}"
+                        ToolTip.Tip="{l:T MonitorSpectrumTip}" />
           <ToggleButton Classes="chip" MinHeight="20" Padding="7,0" FontSize="10.5"
                         IsChecked="{Binding MonitorStageOpen}"
                         Content="{l:T MonitorStageBtn}"

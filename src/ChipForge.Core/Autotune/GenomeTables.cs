@@ -711,7 +711,7 @@ public static class GenomeTables
         instruments.Add(new InstrumentDef
         {
             Id = newId,
-            Name = name.Length > 15 ? name[..15] : name,
+            Name = name,
             Ad = g.Ad,
             Sr = g.Sr,
             WtPtr = wtPtr,

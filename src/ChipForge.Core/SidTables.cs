@@ -675,7 +675,7 @@ public static class SidTables
             instruments.Add(new InstrumentDef
             {
                 Id = instId,
-                Name = name.Length > 15 ? name[..15] : name,
+                Name = name,
                 Ad = ad,
                 Sr = sr,
                 WtPtr = wPtr,

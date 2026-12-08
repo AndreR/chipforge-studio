@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Convertir y escuchar",
-          "body": "Pulsa F5 (o Convertir) para iniciar la conversión. En la barra inferior puedes alternar entre MIDI y emulación reSIDfp, fijar bucles A/B o silenciar/aislar voces V1–V9."
+          "body": "Pulsa F5 (o Convertir) para iniciar la conversión. En la barra inferior puedes alternar entre MIDI original y emulación SID reSIDfp en vivo, fijar bucles A/B o silenciar/aislar voces V1–V9. Los osciloscopios en vivo y el Escenario (F11) marcan los subinstrumentos/variantes con una flecha ↳."
         },
         {
           "heading": "3. Exportar y transmitir",
-          "body": "El menú Exportar arriba a la derecha guarda .prg, .sid, .sng (GTS5), WAV estéreo, pistas WAV o vídeo MP4 con osciloscopios. Transmite directo a un Ultimate 64."
+          "body": "El menú Exportar arriba a la derecha guarda .prg, .sid, .sng (GTS5), WAV estéreo, pistas WAV individuales o vídeo MP4 con osciloscopio. Exportar archivos .sid y .prg ejecutables requiere gt2reloc (configurable en Herramientas). Transmite directamente a un Ultimate 64 con 1 clic."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Modos de vista y presupuesto",
-          "body": "Alterna entre Patrones, Patrón único y Flujo. La barra de presupuesto muestra RAM, deduplicación, uso WT/PT/FT y líneas raster estimadas."
+          "body": "Alterna entre Patrones, Patrón único y Flujo. La barra de presupuesto muestra RAM, deduplicación, uso de tablas WT/PT/FT y líneas raster C64 estimadas. La interfaz y .chipforge.json conservan >63 instrumentos y nombres sin límite; los límites GT2 (máx. 63 instrumentos y nombres de 15 caracteres) solo se aplican al exportar .sng."
         },
         {
           "heading": "Modo Edición y entrada en vivo",
@@ -250,8 +250,20 @@
               "description": "Abrir este manual de ayuda"
             },
             {
+              "key": "Shift+F1",
+              "description": "Abrir atajos del Tracker SID"
+            },
+            {
               "key": "F5",
               "description": "Convertir canción (.sng / .sid)"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Reproducir desde la fila del cursor en el Tracker"
+            },
+            {
+              "key": "F8",
+              "description": "Detener reproducción"
             },
             {
               "key": "F11",

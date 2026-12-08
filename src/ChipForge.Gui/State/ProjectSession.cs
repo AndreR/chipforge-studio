@@ -82,6 +82,7 @@ public sealed partial class ProjectSession : ObservableObject
     public event Action? TracksChanged;
     /// <summary>Informational messages for the console (e.g. preset applied, drop handled).</summary>
     public event Action<string>? Message;
+    internal void NotifyMessage(string text) => Message?.Invoke(text);
 
     // ───────────────────────────── Input / Output ─────────────────────────────
 
@@ -98,7 +99,7 @@ public sealed partial class ProjectSession : ObservableObject
     [ObservableProperty] private int _sid1ModelIndex;        // 0 = 8580, 1 = 6581
     [ObservableProperty] private int _sid2ModelIndex;
     [ObservableProperty] private int _sid3ModelIndex;
-    [ObservableProperty] private string _sid2Address = "0xD420";
+    [ObservableProperty] private string _sid2Address = "$D420";
     [ObservableProperty] private int _stereoStageIndex;      // orchestral, spectral
     [ObservableProperty] private int _viceStereoModeIndex;   // 0 = Mono, 1 = VICE Stereo (100/0), 2 = Headphone Crossfeed (85/25)
 
@@ -233,7 +234,9 @@ public sealed partial class ProjectSession : ObservableObject
 
     public void NotifyTrackerOverridesChanged() => OptionsChanged?.Invoke();
 
-    public bool HasMidi => !IsBatch && File.Exists(InputPath?.Trim() ?? "");
+    public bool HasMidi => !IsBatch
+        && !string.Equals(Path.GetExtension((InputPath ?? "").Trim()), ".sng", StringComparison.OrdinalIgnoreCase)
+        && File.Exists(InputPath?.Trim() ?? "");
     public bool IsStandaloneMode => StandaloneSong is not null;
     public bool HasActiveSong => HasMidi || IsStandaloneMode;
     public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
@@ -404,11 +407,11 @@ public sealed partial class ProjectSession : ObservableObject
                     AccompanyModeIndex = 0; AccompanyStyleIndex = 0;
                     break;
                 case PresetMulti2:
-                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "0xD420"; Multispeed = 1;
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "$D420"; Multispeed = 1;
                     MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetMulti3:
-                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "0xD420";
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "$D420";
                     Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetRomBudget:
@@ -468,9 +471,38 @@ public sealed partial class ProjectSession : ObservableObject
         OutputPath = folder;
     }
 
+    private int _inputUpdateSeq;
+
     private void OnInputPathUpdated()
     {
+        int seq = ++_inputUpdateSeq;
         string path = InputPath?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(path)
+            && File.Exists(path)
+            && Path.GetExtension(path).Equals(".sng", StringComparison.OrdinalIgnoreCase))
+        {
+            IsBatch = false;
+            OnPropertyChanged(nameof(HasMidi));
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(HasActiveSong));
+            OnPropertyChanged(nameof(MidiFileName));
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (seq != _inputUpdateSeq || !string.Equals(InputPath?.Trim(), path, StringComparison.OrdinalIgnoreCase))
+                    return;
+                try
+                {
+                    LoadSngFile(path);
+                }
+                catch (Exception ex)
+                {
+                    Message?.Invoke($"ERROR loading .sng '{Path.GetFileName(path)}': {ex.Message}");
+                    if (seq == _inputUpdateSeq && string.Equals(InputPath?.Trim(), path, StringComparison.OrdinalIgnoreCase))
+                        InputPath = "";
+                }
+            });
+            return;
+        }
         IsBatch = !string.IsNullOrEmpty(path) && Directory.Exists(path);
         OnPropertyChanged(nameof(HasMidi));
         OnPropertyChanged(nameof(IsStandaloneMode));
@@ -1164,7 +1196,7 @@ public sealed partial class ProjectSession : ObservableObject
         {
             if (!TryParseHexOrDec(sid2AddrText, out sid2Addr) || sid2Addr < 0xD400 || sid2Addr > 0xD7E0)
             {
-                error = $"Invalid SID 2 Address '{sid2AddrText}' (expected e.g. 0xD420).";
+                error = $"Invalid SID 2 Address '{sid2AddrText}' (expected e.g. $D420).";
                 return false;
             }
         }
@@ -1304,6 +1336,16 @@ public sealed partial class ProjectSession : ObservableObject
 
     public string BuildCliPreview()
     {
+        if (IsStandaloneMode)
+        {
+            if (!string.IsNullOrWhiteSpace(StandaloneSong?.ImportedSngPath))
+                return $"# Standalone SNG: {Path.GetFileName(StandaloneSong.ImportedSngPath)}";
+            string standaloneTitle = NullIfBlank(SongTitle) ?? "Untitled SID";
+            return string.Format(CultureInfo.InvariantCulture,
+                "# Standalone SID: {0} ({1}x SID, {2:F0} BPM, {3}/{4})",
+                standaloneTitle, NumSids, StandaloneSong?.Bpm ?? 120.0, StandaloneSong?.TsNum ?? 4, StandaloneSong?.TsDen ?? 4);
+        }
+
         var args = new List<string> { "chipforge" };
         args.Add(QuoteArg(NullIfBlank(InputPath) ?? "<input.mid>"));
 
@@ -1322,7 +1364,9 @@ public sealed partial class ProjectSession : ObservableObject
             var sid3 = ModelName(Sid3ModelIndex);
             args.Add(NumSids == 2 ? $"--sid-models {sid1},{sid2}" : $"--sid-models {sid1},{sid2},{sid3}");
             var addr = NullIfBlank(Sid2Address);
-            if (addr is not null && !addr.Equals("0xD420", StringComparison.OrdinalIgnoreCase))
+            if (addr is not null
+                && !addr.Equals("$D420", StringComparison.OrdinalIgnoreCase)
+                && !addr.Equals("0xD420", StringComparison.OrdinalIgnoreCase))
                 args.Add($"--sid2-addr {addr}");
             if (StereoStageIndex == 1) args.Add("--stereo-stage spectral");
         }

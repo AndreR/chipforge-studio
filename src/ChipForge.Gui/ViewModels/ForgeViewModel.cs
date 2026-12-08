@@ -1707,7 +1707,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 : (IsAutoTrainerMode ? Loc.Instance["ForgeAutoTrainerSuffix"] : "");
             FilterMatchSummary = _tiles.Count == 0
                 ? Loc.Instance["ForgeMatchesNoBank"]
-                : Loc.Format("ForgeMatchesSummary", matchedCells, _tiles.Count, matchedMelodicIds.Count, matchedDrumIds.Count, suffix);
+                : Loc.Format(_tiles.Count == 1 ? "ForgeMatchesSummarySingular" : "ForgeMatchesSummary", matchedCells, _tiles.Count, matchedMelodicIds.Count, matchedDrumIds.Count, suffix);
         }
         else
         {
@@ -1717,8 +1717,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
             int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
             FilterMatchSummary = _tiles.Count > 0
-                ? Loc.Format("ForgeScopeSummaryWithBank", targetCells, targetProgs, targetDrums, matchedCells)
-                : Loc.Format("ForgeScopeSummary", targetCells, targetProgs, targetDrums);
+                ? Loc.Format(targetCells == 1 ? "ForgeScopeSummaryWithBankSingular" : "ForgeScopeSummaryWithBank", targetCells, targetProgs, targetDrums, matchedCells)
+                : Loc.Format(targetCells == 1 ? "ForgeScopeSummarySingular" : "ForgeScopeSummary", targetCells, targetProgs, targetDrums);
         }
 
         TilesUpdated?.Invoke();

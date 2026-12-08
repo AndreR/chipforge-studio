@@ -361,14 +361,14 @@ public static partial class ChannelAllocator
         tables.WtL.Add(Gt2Constants.TableEndJump);
         tables.WtR.Add(0x00);
 
-        string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : (baseIns.Name.Length > 8 ? baseIns.Name[..8] : baseIns.Name).TrimEnd();
+        string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : baseIns.Name.TrimEnd();
         string ivTag = $"+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
         string fullNm = $"{baseNm} {ivTag}";
         int newId = instruments.Count + 1;
         instruments.Add(new InstrumentDef
         {
             Id = newId,
-            Name = fullNm.Length > 15 ? fullNm[..15] : fullNm,
+            Name = fullNm,
             Ad = baseIns.Ad,
             Sr = baseIns.Sr,
             WtPtr = newWp,

@@ -46,7 +46,7 @@
                            Value="{Binding Session.Brightness}" Height="26" />
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" Spacing="4">
+                <StackPanel Grid.Column="1" Spacing="4" ToolTip.Tip="{l:T FilterRoutingTip}">
                   <TextBlock Classes="label" Text="{l:T FilterRouting}" />
                   <Border Classes="segGroup" HorizontalAlignment="Stretch">
                     <UniformGrid Columns="3">
@@ -74,31 +74,31 @@
               </DockPanel>
             </Border>
             <StackPanel Grid.Row="1" Spacing="8" Margin="12">
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2RelocTip}">
                 <Border Grid.Column="0" Classes="led" Name="LedGt2Reloc" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="gt2reloc" />
                 <TextBox Grid.Column="2" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseGt2RelocClick" />
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolZx02Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedZx02" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="zx02" />
                 <TextBox Grid.Column="2" Text="{Binding Session.Zx02Path}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseZx02Click" />
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolVsidTip}">
                 <Border Grid.Column="0" Classes="led" Name="LedVsid" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="vsid" />
                 <TextBox Grid.Column="2" Text="{Binding Session.VsidPath}" PlaceholderText="{l:T ToolVsidPlaceholder}" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseVsidClick" />
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8">
+              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedGt2" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="GoatTracker2" />
                 <TextBox Grid.Column="2" Text="{Binding Session.Gt2ExePath}" PlaceholderText="{l:T ToolGt2Placeholder}" LostFocus="OnToolLostFocus" />
                 <Button Grid.Column="3" Content="..." Click="OnBrowseGt2Click" />
               </Grid>
-              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8">
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolU64Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedU64" />
                 <TextBlock Grid.Column="1" Classes="label" Text="Ultimate 64 IP" />
                 <TextBox Grid.Column="2" Classes="mono" Text="{Binding Session.Ultimate64Host}" PlaceholderText="{l:T ToolU64Placeholder}" LostFocus="OnToolLostFocus" />

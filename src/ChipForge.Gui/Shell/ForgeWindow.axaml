@@ -27,13 +27,13 @@
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Button Classes="primary dense" Padding="12,4" FontSize="11.5"
-                  Content="{l:T ForgeStartBtn}" Click="OnStartClick"
+                  Content="{l:T ForgeStartBtn}" ToolTip.Tip="{l:T ForgeStartTip}" Click="OnStartClick"
                   IsEnabled="{Binding CanStart}" />
           <Button Classes="dense" Padding="10,4" FontSize="11"
-                  Content="{Binding PauseButtonLabel}" Click="OnPauseClick"
+                  Content="{Binding PauseButtonLabel}" ToolTip.Tip="{l:T ForgePauseTip}" Click="OnPauseClick"
                   IsEnabled="{Binding IsRunning}" />
           <Button Classes="ghost dense" Padding="10,4" FontSize="11"
-                  Content="{l:T ForgeStopBtn}" Click="OnCancelClick"
+                  Content="{l:T ForgeStopBtn}" ToolTip.Tip="{l:T ForgeStopTip}" Click="OnCancelClick"
                   IsEnabled="{Binding IsRunning}" />
           <ToggleButton Classes="chip" Padding="8,0" Content="{l:T ForgeSummaryBtn}"
                         IsVisible="{Binding HasRunSummary}" IsChecked="{Binding ShowRunSummary}" />
@@ -75,7 +75,7 @@
       <!-- Left: Compact Studio Job Configuration -->
       <Border Grid.Column="0" Classes="card" Padding="10,8">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="7" Margin="0,0,4,0">
+          <StackPanel Spacing="7" Margin="0,0,4,10">
             <TextBlock Classes="section" Text="{l:T ForgeSectionSourceTarget}" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto" RowSpacing="5">
               <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding Sf2Path}"
@@ -91,12 +91,16 @@
             </Grid>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="4">
-              <Button Grid.Column="0" Classes="dense" HorizontalAlignment="Stretch" Padding="6,3" FontSize="10"
-                      Content="{l:T ForgeSyncFromBaseBtn}" ToolTip.Tip="{l:T ForgeSyncFromBaseTip}"
-                      Click="OnSyncFromBaseClick" IsEnabled="{Binding CanStart}" />
-              <Button Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch" Padding="6,3" FontSize="10"
-                      Content="{l:T ForgeBackportBtn}" ToolTip.Tip="{l:T ForgeBackportTip}"
-                      Click="OnBackportFromHigherClick" IsEnabled="{Binding CanStart}" />
+              <Button Grid.Column="0" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="6,3" FontSize="10"
+                      ToolTip.Tip="{l:T ForgeSyncFromBaseTip}"
+                      Click="OnSyncFromBaseClick" IsEnabled="{Binding CanStart}">
+                <TextBlock Text="{l:T ForgeSyncFromBaseBtn}" TextWrapping="Wrap" TextAlignment="Center" />
+              </Button>
+              <Button Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="6,3" FontSize="10"
+                      ToolTip.Tip="{l:T ForgeBackportTip}"
+                      Click="OnBackportFromHigherClick" IsEnabled="{Binding CanStart}">
+                <TextBlock Text="{l:T ForgeBackportBtn}" TextWrapping="Wrap" TextAlignment="Center" />
+              </Button>
             </Grid>
 
             <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
@@ -147,13 +151,14 @@
               </StackPanel>
             </Grid>
 
-            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="4" ColumnSpacing="4">
-              <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
-                       PlaceholderText="{Binding ProgramFilterPlaceholder}" IsEnabled="{Binding CanStart}" />
-              <ToggleButton Grid.Row="0" Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
+            <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="4" ColumnSpacing="4">
+              <TextBlock Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Classes="muted" FontSize="10" Text="{l:T ForgeProgramFilterLbl}" />
+              <TextBox Grid.Row="1" Grid.Column="0" Classes="dense mono" FontSize="10.5" Text="{Binding ProgramFilterText}"
+                       PlaceholderText="{Binding ProgramFilterPlaceholder}" ToolTip.Tip="{l:T ForgeProgramFilterTip}" IsEnabled="{Binding CanStart}" />
+              <ToggleButton Grid.Row="1" Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
                             IsChecked="{Binding IsGmPickerOpen, Mode=TwoWay}" IsEnabled="{Binding CanStart}"
                             ToolTip.Tip="{l:T ForgeGmPickerTip}" />
-              <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicToggle}" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeCombosToggle}" IsChecked="{Binding IncludeCombos}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeDrumsToggle}" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
@@ -265,17 +270,18 @@
                 <TextBox Classes="dense mono" Text="{Binding TargetLossText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
-              <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding ShowOptimizationOptions}">
+              <WrapPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4" IsVisible="{Binding ShowOptimizationOptions}">
                 <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
                               ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
                 <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicGhostBtn}" IsChecked="{Binding DetectMelodicGhostHits}" IsEnabled="{Binding CanStart}"
                               ToolTip.Tip="{l:T ForgeMelodicGhostTip}" />
-              </StackPanel>
+              </WrapPanel>
             </Grid>
 
-            <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}" Margin="0,2,0,0" />
+            <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}"
+                      ToolTip.Tip="{l:T ForgeAutoPauseTip}" Margin="0,2,0,0" />
             <CheckBox Classes="switch" Content="{l:T ForgeBucketDrainChk}" IsChecked="{Binding BucketDrainOnly}" IsEnabled="{Binding CanStart}" IsVisible="{Binding ShowBucketDrainOption}"
                       ToolTip.Tip="{l:T ForgeBucketDrainTip}" Margin="0,1,0,0" />
             <CheckBox Classes="switch" Content="{l:T ForgeNeuralSeedsChk}" IsChecked="{Binding UseNeuralSeeds}" IsEnabled="{Binding CanStart}" IsVisible="{Binding ShowNeuralSeedsOption}"

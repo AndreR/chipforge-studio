@@ -85,6 +85,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _session.MidiLoaded += OnDataInvalidated;
         _preview.SidInstrumentsRefreshed += RefreshFromPreview;
         _midiIn.NoteOn += (pitch, _) => Dispatcher.UIThread.Post(() => HandleMidiKeyboardNoteOn(pitch));
+        Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
         InitializeDrumTracks();
         RefreshFilteredCommands();
         RefreshMidiInputDevices();
@@ -97,7 +98,15 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _disposed = true;
         _session.MidiLoaded -= OnDataInvalidated;
         _preview.SidInstrumentsRefreshed -= RefreshFromPreview;
+        Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
         _midiIn.Dispose();
+    }
+
+    private void OnLocalePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        RefreshFilteredCommands();
+        OnPropertyChanged(nameof(DrumWriteBarTip));
+        UpdateCellSummary();
     }
 
     public ProjectSession Session => _session;
@@ -140,6 +149,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _patternsBudgetText = "—";
     [ObservableProperty] private IBrush _patternsStatusBrush = StatusNeutralBrush;
     [ObservableProperty] private string _instBudgetText = "—";
+    [ObservableProperty] private IBrush _instStatusBrush = StatusNeutralBrush;
     [ObservableProperty] private string _tablesBudgetText = "—";
     [ObservableProperty] private string _orderPeakText = "—";
     [ObservableProperty] private IBrush _orderStatusBrush = StatusNeutralBrush;
@@ -199,6 +209,18 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         VisualsChanged?.Invoke();
     }
 
+    public bool IsOrderMatrixVisible => HasSnapshot && ShowOrderMatrix;
+    public bool IsInstrumentDockVisible => HasSnapshot && ShowInstrumentDock;
+
+    partial void OnHasSnapshotChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsOrderMatrixVisible));
+        OnPropertyChanged(nameof(IsInstrumentDockVisible));
+    }
+
+    partial void OnShowOrderMatrixChanged(bool value) => OnPropertyChanged(nameof(IsOrderMatrixVisible));
+    partial void OnShowInstrumentDockChanged(bool value) => OnPropertyChanged(nameof(IsInstrumentDockVisible));
+
     partial void OnIsWideModeChanged(bool value) => VisualsChanged?.Invoke();
     partial void OnHexRowNumbersChanged(bool value) => VisualsChanged?.Invoke();
     partial void OnHoveredPatternIdChanged(int value) => VisualsChanged?.Invoke();
@@ -250,6 +272,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             StatsText = _session.HasMidi ? Loc.Instance["TrackerNoSnapshotHint"] : Loc.Instance["NoMidiLoaded"];
             SelectedCellSummary = "";
             LiveRegisterStrip = "";
+            InstStatusBrush = StatusNeutralBrush;
             RasterBudgetText = "—";
             ClearFocusedInstrument();
         }
@@ -375,7 +398,17 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         int bar = snap.BarForRow(SelectedRow);
         string rowLbl = HexRowNumbers ? $"{SelectedRow:X3}" : $"{SelectedRow:D4}";
         var ord = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
-        string patLbl = ord is not null ? $"P{ord.PatternId:X2}" : "—";
+        string patLbl = "—";
+        if (ord is not null)
+        {
+            patLbl = $"P{ord.PatternId:X2}";
+            int sharedChannels = snap.FindPatternOccurrences(ord.PatternId)
+                .Select(o => o.Channel)
+                .Distinct()
+                .Count();
+            if (sharedChannels > 1)
+                patLbl = $"{patLbl} ({Loc.Format("TrackerPatternSharedFmt", sharedChannels)})";
+        }
         string noteLbl = Gt2Formatter.FormatNote(row.Note);
 
         var parts = new List<string>

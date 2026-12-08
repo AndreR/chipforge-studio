@@ -46,11 +46,19 @@ public partial class HeaderBar : UserControl
     {
         if (_vm is null) return;
         var s = _vm.Session;
-        ProjectNameText.Text = string.IsNullOrWhiteSpace(s.InputPath)
-            ? Loc.Instance["NoProject"]
-            : System.IO.Path.GetFileName(s.InputPath.TrimEnd('\\', '/'));
+        ProjectNameText.Text = s.HasActiveSong
+            ? s.MidiFileName
+            : (s.IsBatch && !string.IsNullOrWhiteSpace(s.InputPath)
+                ? System.IO.Path.GetFileName(s.InputPath.TrimEnd('\\', '/'))
+                : Loc.Instance["NoProject"]);
 
-        ModeText.Text = s.IsBatch ? Loc.Instance["ModeBatch"] : Loc.Instance["ModeSingle"];
+        ModeText.Text = s.IsBatch
+            ? Loc.Instance["ModeBatch"]
+            : s.StandaloneSong?.ImportedSngPath is not null
+                ? Loc.Instance["ModeSng"]
+                : s.IsStandaloneMode
+                    ? Loc.Instance["ModeStandalone"]
+                    : Loc.Instance["ModeSingle"];
         ModeBadge.Classes.Set("accent", s.IsBatch);
 
         var c = _vm.Conversion;

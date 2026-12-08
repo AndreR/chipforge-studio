@@ -33,21 +33,24 @@
       <Border Grid.Column="0" Classes="segGroup" ToolTip.Tip="{l:T SourceAbTip}">
         <StackPanel Orientation="Horizontal">
           <RadioButton Classes="seg" GroupName="tpSource" Content="MIDI" FontWeight="SemiBold"
-                       IsChecked="{Binding !Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceMidiClick" />
+                       IsEnabled="{Binding Session.HasMidi}"
+                       IsChecked="{Binding !Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceMidiClick"
+                       ToolTip.Tip="{l:T SourceMidiTip}" />
           <RadioButton Classes="seg" GroupName="tpSource" Content="SID" FontWeight="SemiBold"
-                       IsChecked="{Binding Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceSidClick" />
+                       IsChecked="{Binding Preview.IsSidPreview, Mode=OneWay}" Click="OnSourceSidClick"
+                       ToolTip.Tip="{l:T SourceSidTip}" />
         </StackPanel>
       </Border>
 
       <!-- Transport buttons -->
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-        <Button Classes="tp" Click="OnRewindClick" ToolTip.Tip="{l:T RewindTip}">
+        <Button Classes="tp" Click="OnRewindClick" IsEnabled="{Binding Session.HasActiveSong}" ToolTip.Tip="{l:T RewindTip}">
           <PathIcon Classes="sm" Data="{StaticResource IconSkipBack}" />
         </Button>
-        <Button Classes="tp play primary" Name="PlayButton" Click="OnPlayClick" ToolTip.Tip="{l:T PlayPreviewTip}">
+        <Button Classes="tp play primary" Name="PlayButton" Click="OnPlayClick" IsEnabled="{Binding Session.HasActiveSong}" ToolTip.Tip="{l:T PlayPreviewTip}">
           <PathIcon Name="PlayIcon" Data="{StaticResource IconPlay}" />
         </Button>
-        <Button Classes="tp" Click="OnStopClick" ToolTip.Tip="{l:T StopPreview}">
+        <Button Classes="tp" Click="OnStopClick" IsEnabled="{Binding Session.HasActiveSong}" ToolTip.Tip="{l:T StopPreview}">
           <PathIcon Classes="sm" Data="{StaticResource IconStop}" />
         </Button>
       </StackPanel>
@@ -73,11 +76,14 @@
       <Border Grid.Column="4" Classes="segGroup tpOptional" ToolTip.Tip="{l:T SpeedTip}">
         <StackPanel Orientation="Horizontal">
           <RadioButton Classes="seg" GroupName="tpSpeed" Content="0.5×" Padding="7,0"
-                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=50}" />
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=50}"
+                       ToolTip.Tip="{l:T SpeedHalfTip}" />
           <RadioButton Classes="seg" GroupName="tpSpeed" Content="0.75×" Padding="7,0"
-                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=75}" />
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=75}"
+                       ToolTip.Tip="{l:T SpeedThreeQuarterTip}" />
           <RadioButton Classes="seg" GroupName="tpSpeed" Content="1×" Padding="7,0"
-                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=100}" />
+                       IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=100}"
+                       ToolTip.Tip="{l:T SpeedNormalTip}" />
         </StackPanel>
       </Border>
 

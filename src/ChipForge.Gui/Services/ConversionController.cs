@@ -34,8 +34,11 @@ public sealed partial class ConversionController : ObservableObject
 {
     private readonly ProjectSession _session;
     private readonly LogService _log;
+    private readonly HashSet<string> _sessionOwnedOutputs = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
     private ConversionOptions? _advisorOptions;
+
+    public Func<IReadOnlyList<string>, Task<bool>>? ConfirmOverwriteAsync { get; set; }
 
     public ConversionController(ProjectSession session, LogService log)
     {
@@ -45,7 +48,10 @@ public sealed partial class ConversionController : ObservableObject
         {
             if (e.PropertyName is nameof(ProjectSession.VsidPath) or nameof(ProjectSession.Gt2ExePath) or nameof(ProjectSession.Ultimate64Host))
                 RefreshActionStates();
+            else if (e.PropertyName == nameof(ProjectSession.InputPath))
+                _sessionOwnedOutputs.Clear();
         };
+        _session.MidiLoaded += () => _sessionOwnedOutputs.Clear();
     }
 
     [ObservableProperty] private bool _isConverting;
@@ -102,7 +108,7 @@ public sealed partial class ConversionController : ObservableObject
         var inputPath = _session.InputPath?.Trim() ?? "";
         if (!_session.IsStandaloneMode && string.IsNullOrWhiteSpace(inputPath))
         {
-            _log.Append("ERROR: Please select a MIDI file or batch folder first.");
+            _log.Append($"ERROR: {Loc.Instance["ConvErrNoInput"]}");
             return;
         }
         if (!_session.TryBuildOptions(out var baseOptions, out var optError) || baseOptions is null)
@@ -112,6 +118,7 @@ public sealed partial class ConversionController : ObservableObject
         }
 
         List<(string MidiPath, string? SngPath)> jobs = [];
+        var collisions = new List<string>();
         try
         {
             if (_session.IsStandaloneMode)
@@ -127,7 +134,6 @@ public sealed partial class ConversionController : ObservableObject
             else if (Directory.Exists(inputPath))
             {
                 var outDir = ProjectSession.NullIfBlank(_session.OutputPath) ?? inputPath;
-                Directory.CreateDirectory(outDir);
                 var searchOpt = _session.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
                 var midiFiles = Directory.EnumerateFiles(inputPath, "*.mid", searchOpt)
                     .Concat(Directory.EnumerateFiles(inputPath, "*.midi", searchOpt))
@@ -135,14 +141,13 @@ public sealed partial class ConversionController : ObservableObject
                     .ToList();
                 if (midiFiles.Count == 0)
                 {
-                    _log.Append($"ERROR: No .mid or .midi files found in '{inputPath}'.");
+                    _log.Append($"ERROR: {Loc.Format("ConvErrNoMidiInFolder", inputPath)}");
                     return;
                 }
                 foreach (var mf in midiFiles)
                 {
                     var relDir = Path.GetDirectoryName(Path.GetRelativePath(inputPath, mf)) ?? "";
                     var targetSubDir = string.IsNullOrEmpty(relDir) || relDir == "." ? outDir : Path.Combine(outDir, relDir);
-                    Directory.CreateDirectory(targetSubDir);
                     jobs.Add((mf, Path.Combine(targetSubDir, Path.GetFileNameWithoutExtension(mf) + ".sng")));
                 }
             }
@@ -152,14 +157,44 @@ public sealed partial class ConversionController : ObservableObject
             }
             else
             {
-                _log.Append($"ERROR: Input path does not exist: '{inputPath}'.");
+                _log.Append($"ERROR: {Loc.Format("ConvErrInputNotFound", inputPath)}");
                 return;
+            }
+
+            bool willWriteSid = baseOptions.NumSids >= 2
+                ? DualSid.FindGtUltraReloc() is not null
+                : File.Exists(ExternalTools.ResolveExecutable(baseOptions.Gt2RelocPath, "GT2RELOC", "gt2reloc", MidiParser.Gt2RelocExe));
+
+            var seenCollisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (midi, sng) in jobs)
+            {
+                string rawSng = sng ?? Path.ChangeExtension(midi, ".sng");
+                if (rawSng.EndsWith(".sid", StringComparison.OrdinalIgnoreCase))
+                    rawSng = Path.ChangeExtension(rawSng, ".sng");
+                string targetSng = Path.GetFullPath(SidTables.MakeGt2SafeSngPath(rawSng));
+                if (File.Exists(targetSng) && !_sessionOwnedOutputs.Contains(targetSng) && seenCollisions.Add(targetSng))
+                    collisions.Add(targetSng);
+                if (willWriteSid)
+                {
+                    string targetSid = Path.GetFullPath(Path.ChangeExtension(targetSng, ".sid"));
+                    if (File.Exists(targetSid) && !_sessionOwnedOutputs.Contains(targetSid) && seenCollisions.Add(targetSid))
+                        collisions.Add(targetSid);
+                }
             }
         }
         catch (Exception ex)
         {
             _log.Append($"ERROR: {ex.Message}");
             return;
+        }
+
+        if (collisions.Count > 0 && ConfirmOverwriteAsync is not null)
+        {
+            if (!await ConfirmOverwriteAsync(collisions))
+            {
+                StatusText = Loc.Instance["StatusCancelled"];
+                return;
+            }
         }
 
         _cts?.Dispose();
@@ -193,6 +228,7 @@ public sealed partial class ConversionController : ObservableObject
             bool ramBudgetExceeded = false;
             int exceededBytes = 0;
             var batchItems = new List<(string MidiPath, ConversionResult Res)>();
+            var writtenOutputs = new List<string>();
 
             await Task.Run(() =>
             {
@@ -213,6 +249,13 @@ public sealed partial class ConversionController : ObservableObject
                         Dispatcher.UIThread.Post(() => StatusText = $"{Loc.Instance["Converting"]} {idx + 1}/{jobs.Count}");
                     }
 
+                    if (!string.IsNullOrWhiteSpace(sng))
+                    {
+                        string? sngDir = Path.GetDirectoryName(Path.GetFullPath(sng));
+                        if (!string.IsNullOrEmpty(sngDir))
+                            Directory.CreateDirectory(sngDir);
+                    }
+
                     var jobOpts = ProjectSession.CloneOptions(baseOptions, midi, sng);
                     try
                     {
@@ -220,6 +263,13 @@ public sealed partial class ConversionController : ObservableObject
                         lastResult = res;
                         succeeded++;
                         batchItems.Add((midi, res));
+
+                        if (!string.IsNullOrWhiteSpace(res.SngPath) && File.Exists(res.SngPath))
+                            writtenOutputs.Add(Path.GetFullPath(res.SngPath));
+                        if (!string.IsNullOrWhiteSpace(res.SidPath) && File.Exists(res.SidPath))
+                            writtenOutputs.Add(Path.GetFullPath(res.SidPath));
+                        if (!string.IsNullOrWhiteSpace(res.Zx02Path) && File.Exists(res.Zx02Path))
+                            writtenOutputs.Add(Path.GetFullPath(res.Zx02Path));
 
                         _log.Post($"  -> SNG:  {res.SngPath}");
                         if (res.SidPath is not null)
@@ -246,6 +296,9 @@ public sealed partial class ConversionController : ObservableObject
                 }
             }, ct);
 
+            foreach (var wp in writtenOutputs)
+                _sessionOwnedOutputs.Add(wp);
+
             // Let pending log posts flush before summarising.
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
 
@@ -263,7 +316,19 @@ public sealed partial class ConversionController : ObservableObject
             if (lastResult is not null)
                 ApplyResult(lastResult, baseOptions);
 
-            StatusText = lastResult is not null ? Loc.Instance["StatusDone"] : Loc.Instance["StatusFailed"];
+            if (lastResult is null)
+            {
+                StatusText = Loc.Instance["StatusFailed"];
+            }
+            else if (!lastResult.RelocSucceeded)
+            {
+                StatusText = Loc.Instance["StatusDoneNoSid"];
+                _log.Append($"WARN: {Loc.Instance["LogSidRelocHint"]}");
+            }
+            else
+            {
+                StatusText = Loc.Instance["StatusDone"];
+            }
         }
         catch (OperationCanceledException)
         {
@@ -336,6 +401,12 @@ public sealed partial class ConversionController : ObservableObject
                     LastResult = fitted;
                     LastSidPath = fitted.SidPath;
                     LastSngPath = fitted.SngPath;
+                    if (!string.IsNullOrWhiteSpace(fitted.SngPath) && File.Exists(fitted.SngPath))
+                        _sessionOwnedOutputs.Add(Path.GetFullPath(fitted.SngPath));
+                    if (!string.IsNullOrWhiteSpace(fitted.SidPath) && File.Exists(fitted.SidPath))
+                        _sessionOwnedOutputs.Add(Path.GetFullPath(fitted.SidPath));
+                    if (!string.IsNullOrWhiteSpace(fitted.Zx02Path) && File.Exists(fitted.Zx02Path))
+                        _sessionOwnedOutputs.Add(Path.GetFullPath(fitted.Zx02Path));
                     RefreshActionStates();
                 }
                 else
