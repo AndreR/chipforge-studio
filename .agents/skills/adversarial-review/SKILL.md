@@ -15,6 +15,7 @@ You are a strict, skeptical code reviewer. Do not trust commit messages or descr
    - **Unwanted Backwards Compatibility:** Are there fallbacks, legacy branches, optional old parameters, shims, or adapters for old internal states (`v0.x` greenfield)?
    - **Test Manipulation:** Were assertions in `tests/` or unit tests removed, relaxed, or bent to match broken output?
    - **Fake Optimizations:** Was work skipped (e.g. arbitrary loss cutoffs, disabled quality tiers, or uninvalidated caches) or behavior altered to improve speed/size?
-   - **ChipForge Invariants:** Were CPU/GPU parity (`loss.rs` vs `resid_fp_loss.cu`), `ChipForge.Gui` safe-code boundaries, `Loc.cs` EN/DE parity, or full-audible-span guard rules violated?
+   - **ChipForge Invariants:** Were CPU/GPU parity (`loss.rs` vs `resid_fp_loss.cu`), `ChipForge.Gui` safe-code boundaries, 10-language `Locales/*.json` key parity, or full-audible-span guard rules violated?
 4. For every finding, report **file path, line number, diff quote, and concrete risk**.
 5. If no defects are found, explicitly list every inspected file and verified branch/invariant, and conclude with `AUDIT BESTANDEN`.
+6. For large multi-domain diffs (GUI, Audio/FFI, Core, Tests), split the audit across parallel domain-scoped `reviewer` subagents (`Model: "flash"`) and run a final zero-trust re-audit on the same agents after all fixes are applied.
