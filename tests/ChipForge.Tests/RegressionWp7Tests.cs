@@ -267,6 +267,33 @@ public sealed class RegressionWp7Tests : IDisposable
         Assert.Equal(sentinel, File.ReadAllBytes(sidPath));
     }
 
+    [Fact]
+    public unsafe void TryGetPulseInfo_HandlesRaw4RowPtblGenome()
+    {
+        PreviewAudioService.Stop();
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            var rawGenome = new NativeSidGenome { Ad = 0x09, Sr = 0xF4, FirstWave = 0x41, PtLen = 4, PtLoop = 2, MaxGateSec = 4.0f };
+            rawGenome.PtL[0] = 0x88; rawGenome.PtR[0] = 0x00; // $800 init
+            rawGenome.PtL[1] = 0x03; rawGenome.PtR[1] = 0x10; // attack ramp +16
+            rawGenome.PtL[2] = 0x0A; rawGenome.PtR[2] = 0x07; // LFO +7
+            rawGenome.PtL[3] = 0x0A; rawGenome.PtR[3] = 0xF9; // LFO -7
+            PreviewAudioService.SetInstrumentGenome(2, rawGenome);
+
+            Assert.True(PreviewAudioService.TryGetPulseInfo(2, out ushort pwInit, out byte pwmTicks, out byte pwmSpeed, out sbyte attDelta));
+            Assert.Equal((ushort)0x800, pwInit);
+            Assert.Equal((byte)10, pwmTicks);
+            Assert.Equal((byte)7, pwmSpeed);
+            Assert.Equal((sbyte)16, attDelta);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
     private static string CreateFakeNonPsidRelocExecutable(string dir)
     {
         string payload = new string('A', 140);

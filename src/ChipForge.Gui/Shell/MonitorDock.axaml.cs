@@ -18,6 +18,21 @@ public partial class MonitorDock : UserControl
     private void OnCycleViceStereoClick(object? sender, RoutedEventArgs e) =>
         _vm?.Session.CycleViceStereoMode();
 
+    private void OnChannelChipPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        if (_vm is null || sender is not Control { DataContext: Services.MonitorChannel ch })
+            return;
+        if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
+        {
+            int pos = _vm.Preview.Channels.IndexOf(ch);
+            if (pos >= 0)
+            {
+                _vm.Preview.ToggleChannelSolo(pos);
+                e.Handled = true;
+            }
+        }
+    }
+
     protected override void OnDataContextChanged(System.EventArgs e)
     {
         base.OnDataContextChanged(e);

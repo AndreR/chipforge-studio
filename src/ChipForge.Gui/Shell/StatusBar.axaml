@@ -12,7 +12,8 @@
       <!-- Status LED + text + conversion progress -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
         <Border Classes="led" Name="StatusLed" />
-        <TextBlock Name="StatusLabel" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+        <TextBlock Name="StatusLabel" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
+                   VerticalAlignment="Center" PointerPressed="OnStatusLabelPointerPressed" />
         <ProgressBar Width="90" IsVisible="{Binding Conversion.IsConverting}"
                      IsIndeterminate="{Binding Conversion.IsIndeterminate}"
                      Maximum="{Binding Conversion.ProgressMax}"

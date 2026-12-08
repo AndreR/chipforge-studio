@@ -156,7 +156,7 @@ internal static class SettingsStore
             if (s.NumSidsIndex is >= 0 and <= 2) p.NumSidsIndex = s.NumSidsIndex.Value;
             if (s.Sid2ModelIndex is >= 0 and <= 1) p.Sid2ModelIndex = s.Sid2ModelIndex.Value;
             if (s.Sid3ModelIndex is >= 0 and <= 1) p.Sid3ModelIndex = s.Sid3ModelIndex.Value;
-            if (s.Sid2Address is not null) p.Sid2Address = s.Sid2Address;
+            if (s.Sid2Address is not null) p.Sid2Address = Controls.VoiceScopeStrip.FormatSidAddress(s.Sid2Address, "$D420");
             if (s.Multispeed is int ms) p.Multispeed = Math.Clamp(ms, 0, 16);
             if (s.VideoStandardIndex is >= 0 and <= 1) p.VideoStandardIndex = s.VideoStandardIndex.Value;
             if (s.Autotune is bool at) p.Autotune = at;

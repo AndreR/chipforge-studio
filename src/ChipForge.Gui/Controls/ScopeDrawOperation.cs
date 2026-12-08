@@ -70,6 +70,8 @@ internal sealed class ScopeCell
     public bool IsModulatorOnly { get; init; }
     public string? VfdHeaderText { get; init; }
     public Color? VfdHeaderColor { get; init; }
+    public string? VfdHeaderRightText { get; init; }
+    public Color? VfdHeaderRightColor { get; init; }
     public IReadOnlyList<VfdAnnunciator>? VfdHeaderAnnunciators { get; init; }
     public float VfdRightReserved { get; init; }
     public string? VfdSegPrefix { get; init; }
@@ -416,7 +418,9 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     c.VfdSeg2Text,
                     c.VfdSeg2Color,
                     topCornerRadius: _f.StageMode ? 6f : 3f,
-                    busMeterLevel: c.VfdBusMeterLevel);
+                    busMeterLevel: c.VfdBusMeterLevel,
+                    dotRightText: c.VfdHeaderRightText,
+                    dotRightColor: c.VfdHeaderRightColor);
             }
             // LED (minimal mode)
             else if (c.LedPos != default)

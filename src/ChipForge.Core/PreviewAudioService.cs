@@ -2289,6 +2289,129 @@ public static unsafe class PreviewAudioService
             return _variantRules.TryGetValue(instId, out var r) ? r : null;
     }
 
+    public static unsafe bool TryGetPulseInfo(int instId, out ushort pulseInit, out byte pwmTicks, out byte pwmSpeed, out sbyte attDelta)
+    {
+        pulseInit = 0;
+        pwmTicks = 0;
+        pwmSpeed = 0;
+        attDelta = 0;
+        if (instId <= 0) return false;
+
+        static bool IsOppositePair(byte a, byte b, out byte speed)
+        {
+            int sa = unchecked((sbyte)a);
+            int sb = unchecked((sbyte)b);
+            if (sa != 0 && sa == -sb && sa != -128)
+            {
+                speed = (byte)Math.Abs(sa);
+                return true;
+            }
+            speed = 0;
+            return false;
+        }
+
+        static bool ExtractFromPtRows(ReadOnlySpan<(byte L, byte R)> rows, int jumpOffset0Based,
+            out ushort init, out byte ticks, out byte speed, out sbyte att)
+        {
+            init = 0;
+            ticks = 0;
+            speed = 0;
+            att = 0;
+            if (rows.Length == 0 || rows[0].L < 0x80 || rows[0].L == 0xFF)
+                return false;
+
+            init = (ushort)(((rows[0].L & 0x0F) << 8) | rows[0].R);
+            if (rows.Length == 2 && jumpOffset0Based < 0 && rows[1].L is >= 1 and < 0x80 && rows[1].R != 0)
+            {
+                att = unchecked((sbyte)rows[1].R);
+            }
+            else if (rows.Length == 3 && jumpOffset0Based == 1
+                     && rows[1].L is >= 1 and < 0x80 && rows[2].L == rows[1].L
+                     && IsOppositePair(rows[1].R, rows[2].R, out byte sp3))
+            {
+                ticks = rows[1].L;
+                speed = sp3;
+            }
+            else if (rows.Length == 4 && jumpOffset0Based == 2
+                     && rows[1].L is >= 1 and < 0x80
+                     && rows[2].L is >= 1 and < 0x80 && rows[3].L == rows[2].L
+                     && IsOppositePair(rows[2].R, rows[3].R, out byte sp4))
+            {
+                att = unchecked((sbyte)rows[1].R);
+                ticks = rows[2].L;
+                speed = sp4;
+            }
+            else if (rows.Length >= 2)
+            {
+                // Generic raw PTBL: prefer a looped modulation step if present, else first step
+                int start = jumpOffset0Based >= 1 && jumpOffset0Based < rows.Length ? jumpOffset0Based : 1;
+                for (int i = start; i < rows.Length; i++)
+                {
+                    if (rows[i].L is >= 1 and < 0x80 && rows[i].R != 0)
+                    {
+                        if (i + 1 < rows.Length && rows[i + 1].L == rows[i].L
+                            && IsOppositePair(rows[i].R, rows[i + 1].R, out byte spPair))
+                        {
+                            ticks = rows[i].L;
+                            speed = spPair;
+                        }
+                        else
+                        {
+                            att = unchecked((sbyte)rows[i].R);
+                        }
+                        break;
+                    }
+                }
+            }
+            return init > 0 || speed > 0 || att != 0;
+        }
+
+        lock (_stateLock)
+        {
+            if (_customGenomes.TryGetValue(instId, out var g))
+            {
+                if (g.PtLen > 0)
+                {
+                    int len = Math.Clamp((int)g.PtLen, 1, 16);
+                    Span<(byte L, byte R)> raw = stackalloc (byte, byte)[16];
+                    for (int i = 0; i < len; i++)
+                        raw[i] = (g.PtL[i], g.PtR[i]);
+                    return ExtractFromPtRows(raw[..len], g.PtLoop, out pulseInit, out pwmTicks, out pwmSpeed, out attDelta);
+                }
+                pulseInit = g.PtInit;
+                pwmTicks = g.PtLfoTicks;
+                pwmSpeed = g.PtLfoSpeed;
+                attDelta = g.PtAttDelta;
+                return pulseInit > 0 || pwmSpeed > 0 || attDelta != 0;
+            }
+            if (_lastTables is { } tables)
+            {
+                var ins = LastSidInstruments.FirstOrDefault(i => i.Id == instId);
+                if (ins is not null && ins.PtPtr >= 1 && ins.PtPtr <= tables.PtL.Count && ins.PtPtr <= tables.PtR.Count)
+                {
+                    Span<(byte L, byte R)> rows = stackalloc (byte, byte)[16];
+                    int count = 0;
+                    int jumpOffset = -1;
+                    for (int idx0 = ins.PtPtr - 1; idx0 < tables.PtL.Count && idx0 < tables.PtR.Count; idx0++)
+                    {
+                        byte l = tables.PtL[idx0];
+                        byte r = tables.PtR[idx0];
+                        if (l == 0xFF)
+                        {
+                            if (r >= ins.PtPtr && r < ins.PtPtr + count)
+                                jumpOffset = r - ins.PtPtr;
+                            break;
+                        }
+                        if (count >= 16) break;
+                        rows[count++] = (l, r);
+                    }
+                    return ExtractFromPtRows(rows[..count], jumpOffset, out pulseInit, out pwmTicks, out pwmSpeed, out attDelta);
+                }
+            }
+        }
+        return false;
+    }
+
     public static bool TryGetSubInstrumentParent(int instId, out int parentInstId, out string kind)
     {
         if (instId > 0)

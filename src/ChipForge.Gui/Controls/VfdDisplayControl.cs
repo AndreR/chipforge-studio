@@ -533,7 +533,9 @@ public sealed partial class VfdDisplayControl : Control
         int drawCols,
         SKColor onCol,
         SKColor offCol,
-        bool useBlur = true)
+        bool useBlur = true,
+        string? rightText = null,
+        SKColor? rightOnCol = null)
     {
         var (fill, stroke, glow, _, _, onPath) = GetThreadResources();
         onPath.Rewind();
@@ -544,47 +546,66 @@ public sealed partial class VfdDisplayControl : Control
 
         fill.IsAntialias = true;
 
-        int textCols = Math.Min(drawCols, txt.Length);
-        for (int ci = 0; ci < textCols; ci++)
+        int rightStartCol = !string.IsNullOrEmpty(rightText) && drawCols >= rightText.Length + 8
+            ? drawCols - rightText.Length
+            : -1;
+        int leftLimit = rightStartCol > 0
+            ? Math.Min(txt.Length, rightStartCol - 1)
+            : Math.Min(drawCols, txt.Length);
+
+        static void AddDotGlyphs(SKPath path, string text, int count, int colOffset, float baseX, float baseY, float cellW, float dotPitch, float size)
         {
-            char ch = txt[ci];
-            if (ch == ' ') continue;
-            if (!VfdDrawOp.Font5x7Map.TryGetValue(ch, out var cols))
-                cols = VfdDrawOp.Font5x7Map[' '];
-            float cx = startX + ci * charW;
-            for (int c = 0; c < 5; c++)
+            for (int i = 0; i < count; i++)
             {
-                byte bits = cols[c];
-                if (bits == 0) continue;
-                float dx = cx + c * pitch;
-                for (int r = 0; r < 7; r++)
+                char ch = text[i];
+                if (ch == ' ') continue;
+                if (!VfdDrawOp.Font5x7Map.TryGetValue(ch, out var cols))
+                    cols = VfdDrawOp.Font5x7Map[' '];
+                float cx = baseX + (colOffset + i) * cellW;
+                for (int c = 0; c < 5; c++)
                 {
-                    if (((bits >> r) & 1) != 0)
+                    byte bits = cols[c];
+                    if (bits == 0) continue;
+                    float dx = cx + c * dotPitch;
+                    for (int r = 0; r < 7; r++)
                     {
-                        float dy = dotY + r * pitch;
-                        onPath.AddRect(new SKRect(dx, dy, dx + dotSize, dy + dotSize));
+                        if (((bits >> r) & 1) != 0)
+                        {
+                            float dy = baseY + r * dotPitch;
+                            path.AddRect(new SKRect(dx, dy, dx + size, dy + size));
+                        }
                     }
                 }
             }
         }
 
-        if (!onPath.IsEmpty)
+        static void FlushDotPath(SKCanvas c, SKPath path, SKPaint f, SKPaint st, SKPaint gl, SKColor col, float size, bool blur)
         {
-            if (useBlur)
+            if (path.IsEmpty) return;
+            if (blur)
             {
-                glow.Color = onCol.WithAlpha(155);
-                canvas.DrawPath(onPath, glow);
+                gl.Color = col.WithAlpha(155);
+                c.DrawPath(path, gl);
             }
             else
             {
-                stroke.StrokeWidth = Math.Max(1.6f, dotSize * 1.2f);
-                stroke.StrokeCap = SKStrokeCap.Square;
-                stroke.Color = onCol.WithAlpha(65);
-                canvas.DrawPath(onPath, stroke);
+                st.StrokeWidth = Math.Max(1.6f, size * 1.2f);
+                st.StrokeCap = SKStrokeCap.Square;
+                st.Color = col.WithAlpha(65);
+                c.DrawPath(path, st);
             }
+            f.Color = col;
+            c.DrawPath(path, f);
+        }
 
-            fill.Color = onCol;
-            canvas.DrawPath(onPath, fill);
+        AddDotGlyphs(onPath, txt, leftLimit, 0, startX, dotY, charW, pitch, dotSize);
+        FlushDotPath(canvas, onPath, fill, stroke, glow, onCol, dotSize, useBlur);
+
+        if (rightStartCol > 0 && rightText is not null)
+        {
+            onPath.Rewind();
+            AddDotGlyphs(onPath, rightText, rightText.Length, rightStartCol, startX, dotY, charW, pitch, dotSize);
+            FlushDotPath(canvas, onPath, fill, stroke, glow, rightOnCol ?? onCol, dotSize, useBlur);
         }
         fill.IsAntialias = true;
     }
@@ -730,7 +751,9 @@ public sealed partial class VfdDisplayControl : Control
         string? seg2Text = null,
         Color? seg2Color = null,
         float topCornerRadius = 6f,
-        float? busMeterLevel = null)
+        float? busMeterLevel = null,
+        string? dotRightText = null,
+        Color? dotRightColor = null)
     {
         if (rect.Width < 24f || rect.Height < 12f) return;
 
@@ -779,6 +802,11 @@ public sealed partial class VfdDisplayControl : Control
                     : offPhosphor;
                 if (a.Boxed)
                 {
+                    if (a.Active && a.Label.Length > 0 && a.Label[0] == '↳')
+                    {
+                        fill.Color = col.WithAlpha(46);
+                        canvas.DrawRect(ar, fill);
+                    }
                     if (a.Active)
                     {
                         if (a.OnColor == VfdRed) annGlowRed.AddRect(ar);
@@ -866,7 +894,9 @@ public sealed partial class VfdDisplayControl : Control
             int maxChars = Math.Max(1, (int)(textAvailW / charW));
             float dotY = rect.MidY - (7 * pitch) * 0.5f;
             var onCol = new SKColor(dotColor.R, dotColor.G, dotColor.B, dotColor.A);
-            DrawBatchedDotMatrix(canvas, txt, leftCursor, dotY, pitch, dotSize, charGap, maxChars, onCol, offPhosphor, useBlur: false);
+            SKColor? onColRight = dotRightColor is { } rc ? new SKColor(rc.R, rc.G, rc.B, rc.A) : null;
+            DrawBatchedDotMatrix(canvas, txt, leftCursor, dotY, pitch, dotSize, charGap, maxChars, onCol, offPhosphor, useBlur: false,
+                rightText: dotRightText, rightOnCol: onColRight);
         }
 
         // Optional right-side 12-segment VFD Bus VU meter (batched by color, drawn BEFORE anode mesh & heater wire!)

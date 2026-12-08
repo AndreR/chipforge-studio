@@ -18,6 +18,23 @@ public partial class ScopeStageView : UserControl
     public ScopeStageView()
     {
         InitializeComponent();
+        StageScope.VoiceMuteToggled += v => _vm?.Preview.ToggleChannelMute(v);
+        StageScope.VoiceSoloToggled += v => _vm?.Preview.ToggleChannelSolo(v);
+    }
+
+    private void OnChannelChipPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        if (_vm is null || sender is not Control { DataContext: Services.MonitorChannel ch })
+            return;
+        if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
+        {
+            int pos = _vm.Preview.Channels.IndexOf(ch);
+            if (pos >= 0)
+            {
+                _vm.Preview.ToggleChannelSolo(pos);
+                e.Handled = true;
+            }
+        }
     }
 
     private void OnCycleViceStereoClick(object? sender, RoutedEventArgs e) =>
@@ -254,7 +271,7 @@ public partial class ScopeStageView : UserControl
 
                 var r = snap.EstimateRasterTime(s.Multispeed, s.VideoStandardIndex == 1);
                 rasterText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{r.EstimatedLines}/{r.FrameLines} {r.CpuPct:F0}%");
+                    $"{r.EstimatedLines}/{r.FrameLines}  {r.CpuPct:F0}%");
                 rasterStatus = r.CpuPct > 70.0 ? 2 : (r.CpuPct >= 40.0 ? 1 : 0);
             }
 

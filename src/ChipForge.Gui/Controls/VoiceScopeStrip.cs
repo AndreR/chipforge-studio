@@ -163,6 +163,10 @@ public partial class VoiceScopeStrip : WidgetBase
     private byte[] _latchedModFlags = [];
     private PreviewTrackerSnapshot? _stageSnapshot;
     private string _stageSid2Address = "$D420";
+    private readonly List<(Rect Frame, double HeaderBottom, int VoiceIdx)> _stageVoiceHitBoxes = [];
+
+    public event Action<int>? VoiceMuteToggled;
+    public event Action<int>? VoiceSoloToggled;
     private bool _stageNoMasterVol;
 
     /// <summary>Live smoothed Master Peak (0..1) for external dB/clip telemetry.</summary>
@@ -242,11 +246,39 @@ public partial class VoiceScopeStrip : WidgetBase
     public VoiceScopeStrip()
     {
         PointerMoved += OnStripPointerMoved;
+        PointerPressed += OnStripPointerPressed;
         PointerExited += (_, _) =>
         {
             _hoveredChipIdx = -1;
             ToolTip.SetTip(this, null);
         };
+    }
+
+    private void OnStripPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        if (!StageMode || _stageVoiceHitBoxes.Count == 0)
+            return;
+
+        var pt = e.GetPosition(this);
+        var props = e.GetCurrentPoint(this).Properties;
+        foreach (var (frame, headerBottom, voiceIdx) in _stageVoiceHitBoxes)
+        {
+            if (!frame.Contains(pt)) continue;
+
+            if (props.IsRightButtonPressed || (props.IsLeftButtonPressed && e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control)))
+            {
+                VoiceSoloToggled?.Invoke(voiceIdx);
+                e.Handled = true;
+                return;
+            }
+            if (props.IsLeftButtonPressed && pt.Y <= headerBottom)
+            {
+                VoiceMuteToggled?.Invoke(voiceIdx);
+                e.Handled = true;
+                return;
+            }
+            break;
+        }
     }
 
     private void OnStripPointerMoved(object? sender, Avalonia.Input.PointerEventArgs e)
@@ -917,6 +949,7 @@ public partial class VoiceScopeStrip : WidgetBase
             for (int c = 0; c < Math.Min(3, cols); c++)
                 chipFilterVoiceMasks[c] = fSnap.GetChipFilterStateAt(c, fRow).FilteredVoiceMask;
         }
+        _stageVoiceHitBoxes.Clear();
         for (int v = 0; v < n; v++)
         {
             int rawCol = _sid ? v / 3 : v % cols;
@@ -925,6 +958,7 @@ public partial class VoiceScopeStrip : WidgetBase
             double x = pad + col * (cellW + colGap);
             double y = top + row * (cellH + gap);
             var fr = new Rect(x, y, cellW, cellH);
+            _stageVoiceHitBoxes.Add((fr, fr.Y + headerH, v));
             var st = v < states.Length ? states[v] : new VoiceState(null, "---", "", 0, _muted?.Contains(v) == true, false);
             bool isModOnly = st.ModTargetVoice >= 0;
             string vName = _sid ? $"V{v + 1}" : $"T{v + 1}";
@@ -943,6 +977,21 @@ public partial class VoiceScopeStrip : WidgetBase
             IReadOnlyList<VfdAnnunciator>? vfdAnns = vfdMode
                 ? BuildVoiceVfdAnnunciators(st, isFiltered)
                 : null;
+            string? vfdRightDotText = null;
+            if (vfdMode && st.Samples is not null && !st.Muted && st.InstId > 0)
+            {
+                bool hasPulse = (st.WaveMask & 0x40) != 0
+                    || st.Wave.Contains("PLS", StringComparison.OrdinalIgnoreCase)
+                    || st.Wave.Contains("PUL", StringComparison.OrdinalIgnoreCase);
+                if (hasPulse && PreviewAudioService.TryGetPulseInfo(st.InstId, out ushort pwInit, out _, out byte pwmSpeed, out sbyte attDelta))
+                {
+                    vfdRightDotText = pwmSpeed > 0
+                        ? $"PWM {pwmSpeed}"
+                        : attDelta != 0
+                            ? $"PWM {(attDelta >= 0 ? "+" : "-")}{Math.Abs((int)attDelta)}"
+                            : $"PW ${(pwInit >> 4):X2}";
+                }
+            }
             cells.Add(new ScopeCell
             {
                 Frame = fr,
@@ -956,6 +1005,8 @@ public partial class VoiceScopeStrip : WidgetBase
                 IsModulatorOnly = isModOnly,
                 VfdHeaderText = vfdMode ? vfdInstName : null,
                 VfdHeaderColor = st.Muted ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan,
+                VfdHeaderRightText = vfdRightDotText,
+                VfdHeaderRightColor = VfdDisplayControl.VfdAmber,
                 VfdHeaderAnnunciators = vfdAnns,
                 VfdSegPrefix = vfdMode ? vName : null,
                 VfdSegText = vfdMode ? vfdNote : null,

@@ -8,6 +8,7 @@ namespace ChipForge.Gui.Shell;
 /// <summary>Bottom 26 px status strip: conversion state, warn/error badges, score summary and CLI preview.</summary>
 public partial class StatusBar : UserControl
 {
+    private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
     private MainViewModel? _vm;
 
     public StatusBar()
@@ -54,6 +55,11 @@ public partial class StatusBar : UserControl
         ForgeLed.Classes.Set("warn", _vm.Forge.IsRunning && _vm.Forge.IsPaused);
         ForgeLed.Classes.Set("ok", !_vm.Forge.IsRunning && _vm.Forge.CompletedCount > 0);
 
+        if (_vm.Conversion.LastResult is { RelocSucceeded: false } && !_vm.Conversion.IsConverting)
+            StatusLabel.Cursor = HandCursor;
+        else
+            StatusLabel.Cursor = Avalonia.Input.Cursor.Default;
+
         if (c.LastScore is { } s)
         {
             ScorePillText.Text = $"Score {s.Total:F1} · {s.Tier}";
@@ -77,6 +83,17 @@ public partial class StatusBar : UserControl
     private void OnOpenForgeClick(object? sender, RoutedEventArgs e)
     {
         _vm?.Forge.RequestOpenWindow();
+    }
+
+    private void OnStatusLabelPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        if (_vm is null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+        if (_vm.Conversion.LastResult is { RelocSucceeded: false } && !_vm.Conversion.IsConverting)
+        {
+            _vm.ActiveWorkspace = Workspace.Tools;
+            e.Handled = true;
+        }
     }
 
     private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
