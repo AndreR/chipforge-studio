@@ -494,11 +494,18 @@ public static class DualSid
         int numSids = 2,
         int sid2Addr = DefaultSid2Address,
         bool commit = true,
-        IEnumerable<string>? sidModels = null)
+        IEnumerable<string>? sidModels = null,
+        Action<string>? log = null,
+        string? gtUltraRelocExplicit = null)
     {
-        string? gtultraReloc = FindGtUltraReloc();
+        string? gtultraReloc = !string.IsNullOrWhiteSpace(gtUltraRelocExplicit)
+            ? (File.Exists(gtUltraRelocExplicit) ? gtUltraRelocExplicit : null)
+            : FindGtUltraReloc();
         if (gtultraReloc is null)
+        {
+            log?.Invoke("  -> WARN: GTUltra gt2reloc executable not found; .sid relocation skipped (configure GTULTRA_RELOC or PATH).");
             return (false, sidPath, 0, 0);
+        }
 
         byte sid2Byte = EncodePsidSidAddr(sid2Addr);
         if (sid2Addr != DefaultSid2Address)
@@ -528,26 +535,48 @@ public static class DualSid
         {
             File.WriteAllBytes(tmpSng, sngBytes);
 
-            if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpBinN} {uFlag} -B1 -W10 -ZFE {msFlag}") || !File.Exists(tmpBin))
+            if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpBinN} {uFlag} -B1 -W10 -ZFE {msFlag}")
+                || !File.Exists(tmpBin)
+                || new FileInfo(tmpBin).Length == 0)
+            {
+                log?.Invoke("  -> ERROR running GTUltra gt2reloc (BIN); .sid not written (check GTULTRA_RELOC or PATH).");
                 return (false, sidPath, 0, 0);
+            }
 
             binSize = (int)new FileInfo(tmpBin).Length;
 
             if (commit)
             {
-                if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpSidN} {uFlag} -B1 -W10 -ZFE {msFlag}") || !File.Exists(tmpSid))
+                if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpSidN} {uFlag} -B1 -W10 -ZFE {msFlag}")
+                    || !File.Exists(tmpSid)
+                    || new FileInfo(tmpSid).Length == 0)
+                {
+                    log?.Invoke("  -> ERROR running GTUltra gt2reloc (SID); .sid not written (check GTULTRA_RELOC or PATH).");
                     return (false, sidPath, 0, 0);
+                }
 
                 byte[] rawSid = File.ReadAllBytes(tmpSid);
+                if (rawSid.Length < Gt2Constants.PsidHeaderMinBytes)
+                {
+                    log?.Invoke($"  -> ERROR running GTUltra gt2reloc: produced invalid/empty .sid ({rawSid.Length} B); check GTULTRA_RELOC or PATH.");
+                    return (false, sidPath, 0, 0);
+                }
+
                 byte[] patchedSid = PatchPsidHeaderFlags(rawSid, sidModel, numSids, sid2Addr, DefaultSid3Address, sidModels);
 
-                if (patchedSid.Length < 124 || patchedSid[0] != (byte)'P' || patchedSid[1] != (byte)'S' || patchedSid[2] != (byte)'I' || patchedSid[3] != (byte)'D')
+                if (patchedSid.Length < Gt2Constants.PsidHeaderMinBytes || patchedSid[0] != (byte)'P' || patchedSid[1] != (byte)'S' || patchedSid[2] != (byte)'I' || patchedSid[3] != (byte)'D')
+                {
+                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: invalid PSID output header; .sid not written (check GTULTRA_RELOC or PATH).");
                     return (false, sidPath, 0, 0);
+                }
 
                 ushort ver = BinaryPrimitives.ReadUInt16BigEndian(patchedSid.AsSpan(4, 2));
                 int expVer = numSids == 2 ? 3 : 4;
                 if (ver != expVer || patchedSid[0x7A] != sid2Byte)
+                {
+                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: unexpected PSID version/SID2 address; .sid not written.");
                     return (false, sidPath, 0, 0);
+                }
 
                 File.WriteAllBytes(sngPath, sngBytes);
                 File.WriteAllBytes(sidPath, patchedSid);

@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Konvertera & provlyssna",
-          "body": "Tryck F5 (eller Konvertera). Längst ned kan du växla mellan MIDI och reSIDfp-emulering, sätta A/B-loop och muta/soloa rösterna V1–V9."
+          "body": "Tryck F5 (eller Konvertera). Längst ned kan du växla mellan original-MIDI och live reSIDfp-emulering, sätta A/B-loop eller tysta/sola rösterna V1–V9. Live-oscilloskopen och Scenen (F11) markerar subinstrument och varianter med en ↳-pil."
         },
         {
           "heading": "3. Exportera & streama",
-          "body": "Exportera uppe till höger till .prg, .sid, .sng (GTS5), stereo-WAV, separata WAV-stems eller oscilloskop-MP4. Streama direkt till en Ultimate 64."
+          "body": "Exportera uppe till höger till C64 .prg, .sid, .sng (GTS5), stereo-WAV, separata WAV-stems eller oscilloskop-MP4-video. Export av spelbara .sid- och .prg-filer kräver gt2reloc (konfigureras under Verktyg). Strömma direkt till en Ultimate 64 med ett klick."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Vylägen & hårdvarubudget",
-          "body": "Växla mellan Mönster, Enskilt mönster och Låtflöde. Budgetraden visar RAM, deduplicering, WT/PT/FT-tabeller och uppskattade rasterlinjer."
+          "body": "Växla mellan Mönster, Enskilt mönster och Låtflöde. Budgetraden visar RAM, deduplicering, WT/PT/FT-tabeller och uppskattad C64-rastertid. Gränssnittet och .chipforge.json behåller >63 instrument och obegränsade namn; GT2-gränserna (max 63 instrument och 15 tecken i namn) tillämpas först vid .sng-export."
         },
         {
           "heading": "Redigeringsläge & live-inmatning",
@@ -250,16 +250,28 @@
               "description": "Öppna denna handbok"
             },
             {
+              "key": "Shift+F1",
+              "description": "Öppna kortkommandon för SID Tracker"
+            },
+            {
               "key": "F5",
               "description": "Konvertera låt (.sng / .sid)"
             },
             {
+              "key": "F6 / F7",
+              "description": "Spela från aktuell markörrad i Trackern"
+            },
+            {
+              "key": "F8",
+              "description": "Stoppa uppspelning"
+            },
+            {
               "key": "F11",
-              "description": "Växla helskärms-oscilloskop"
+              "description": "Växla helskärms-oscilloskopscen"
             },
             {
               "key": "Esc",
-              "description": "Avsluta helskärm / avbryt konvertering"
+              "description": "Avsluta scenen / avbryt konvertering"
             },
             {
               "key": "Ctrl+O",

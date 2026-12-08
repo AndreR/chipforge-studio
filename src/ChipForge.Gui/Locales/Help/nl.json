@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Converteren & beluisteren",
-          "body": "Druk op F5 (of Converteren). Onderin schakel je tussen MIDI en live reSIDfp-emulatie, stel je A/B-loops in en mute/solo je stemmen V1–V9."
+          "body": "Druk op F5 (of Converteren). Onderin schakel je tussen originele MIDI en live reSIDfp-emulatie, stel je A/B-loops in en mute/solo je stemmen V1–V9. Live-oscilloscopen en het Podium (F11) markeren sub-instrumenten en varianten met een ↳-pijl."
         },
         {
           "heading": "3. Exporteren & streamen",
-          "body": "Exporteer rechtsboven naar .prg, .sid, .sng (GTS5), stereo WAV, losse WAV-stems of oscilloscoop-MP4. Stream direct naar een Ultimate 64."
+          "body": "Exporteer rechtsboven naar C64 .prg, .sid, .sng (GTS5), stereo WAV, losse WAV-stems of oscilloscoop-MP4-video. Voor afspeelbare .sid- en .prg-exports is gt2reloc vereist (in te stellen onder Extra). Stream met één klik rechtstreeks naar een Ultimate 64."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Weergaven & hardwarebudget",
-          "body": "Wissel tussen Patterns, Enkel pattern en Song-verloop. De budgetbalk toont live RAM, deduplicatie, WT/PT/FT-gebruik en rasterlijnen."
+          "body": "Wissel tussen Patterns, Enkel pattern en Song-verloop. De budgetbalk toont live RAM, deduplicatie, WT/PT/FT-tabellen en geschatte C64-rasterlijnen. De UI en .chipforge.json behouden >63 instrumenten en onbeperkte namen; de GT2-limieten (max. 63 instrumenten en 15 tekens per naam) gelden pas bij .sng-export."
         },
         {
           "heading": "Bewerkmodus & live invoer",
@@ -250,16 +250,28 @@
               "description": "Dit helphandboek openen"
             },
             {
+              "key": "Shift+F1",
+              "description": "Tracker-sneltoetsen openen"
+            },
+            {
               "key": "F5",
               "description": "Nummer converteren (.sng / .sid)"
             },
             {
+              "key": "F6 / F7",
+              "description": "Afspelen vanaf cursorrij in de Tracker"
+            },
+            {
+              "key": "F8",
+              "description": "Afspelen stoppen"
+            },
+            {
               "key": "F11",
-              "description": "Volledig scherm oscilloscoop aan/uit"
+              "description": "Volledig scherm oscilloscooppodium aan/uit"
             },
             {
               "key": "Esc",
-              "description": "Volledig scherm sluiten / conversie annuleren"
+              "description": "Podium sluiten / conversie annuleren"
             },
             {
               "key": "Ctrl+O",

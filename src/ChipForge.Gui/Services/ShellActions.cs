@@ -174,12 +174,20 @@ public sealed class ShellActions
         var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
         if (string.IsNullOrWhiteSpace(path)) return;
 
-        PickerFolderHelper.Remember("sng", path);
-        await _vm.Tracker.ImportSngFileAsync(path);
-        Session.ClearDirty();
-        _vm.AddRecentFile(path);
-        _vm.ActiveWorkspace = Workspace.Tracker;
-        _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+        try
+        {
+            PickerFolderHelper.Remember("sng", path);
+            await _vm.Tracker.ImportSngFileAsync(path);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
+            _vm.ActiveWorkspace = Workspace.Tracker;
+            _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
+        }
     }
 
     public async Task OpenRecentFileAsync(string path)
@@ -206,11 +214,20 @@ public sealed class ShellActions
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
             if (!await ConfirmReplaceActiveAsync()) return;
-            await _vm.Tracker.ImportSngFileAsync(path);
-            Session.ClearDirty();
-            _vm.AddRecentFile(path);
-            _vm.ActiveWorkspace = Workspace.Tracker;
-            _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+            try
+            {
+                PickerFolderHelper.Remember("sng", path);
+                await _vm.Tracker.ImportSngFileAsync(path);
+                Session.ClearDirty();
+                _vm.AddRecentFile(path);
+                _vm.ActiveWorkspace = Workspace.Tracker;
+                _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
+            }
+            catch (Exception ex)
+            {
+                _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
+                _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
+            }
         }
         else if (ext.Equals(".sidfont", StringComparison.OrdinalIgnoreCase))
         {
@@ -406,7 +423,8 @@ public sealed class ShellActions
         e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
 
     private static bool IsProjectFile(string path) =>
-        Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase);
+        Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".chipforge.json", StringComparison.OrdinalIgnoreCase);
 
     public async void OnDrop(DragEventArgs e)
     {
@@ -461,7 +479,6 @@ public sealed class ShellActions
             {
                 if (!await ConfirmReplaceActiveAsync()) return;
                 PickerFolderHelper.Remember("sng", path);
-                _vm.AddRecentFile(path);
                 _vm.Log.Append($"[Drop] GoatTracker2 Song: {Path.GetFileName(path)}");
                 await ImportDroppedSngAsync(path);
             }
@@ -491,11 +508,15 @@ public sealed class ShellActions
         try
         {
             await _vm.Tracker.ImportSngFileAsync(path);
+            _vm.AddRecentFile(path);
+            Session.ClearDirty();
             _vm.ActiveWorkspace = Workspace.Tracker;
+            _vm.ShowToast($"SNG: {Path.GetFileName(path)}");
         }
         catch (Exception ex)
         {
             _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
         }
     }
 }

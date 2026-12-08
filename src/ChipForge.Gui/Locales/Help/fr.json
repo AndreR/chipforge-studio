@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Convertir et écouter",
-          "body": "Appuyez sur F5 (ou Convertir) pour lancer la conversion. La barre de transport en bas permet de basculer entre MIDI et émulation reSIDfp, définir une boucle A/B et couper/isoler les voix V1–V9."
+          "body": "Appuyez sur F5 (ou Convertir) pour lancer la conversion. La barre de transport en bas permet de basculer entre MIDI original et émulation SID reSIDfp, de définir des boucles A/B ou de mettre en solo/muet les voix V1–V9. Les oscilloscopes et la Scène (F11) signalent les sous-instruments et variantes par une flèche ↳."
         },
         {
           "heading": "3. Exporter et diffuser",
-          "body": "Le menu Exporter en haut à droite enregistre en .prg, .sid, .sng (GTS5), WAV stéréo, pistes WAV séparées ou vidéo MP4 oscilloscope. Diffusez directement vers un Ultimate 64 via le streaming U64."
+          "body": "Le menu Exporter en haut à droite enregistre en .prg, .sid, .sng (GTS5), WAV stéréo, pistes WAV séparées ou vidéo MP4 oscilloscope. L'export de fichiers .sid et .prg exécutables nécessite gt2reloc (configurable sous Outils). Diffusez directement vers un Ultimate 64 en un clic."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Modes d'affichage & budget matériel",
-          "body": "Basculez entre Patterns, Pattern unique et Flux du morceau. La barre de budget affiche la RAM en direct, la déduplication, l'occupation WT/PT/FT et les lignes raster estimées."
+          "body": "Basculez entre Patterns, Pattern unique et Flux du morceau. La barre de budget affiche la RAM, la déduplication, les tables WT/PT/FT et l'estimation des lignes raster C64. L'interface et .chipforge.json conservent >63 instruments et des noms illimités ; les limites GT2 (max. 63 instruments, noms à 15 caractères) ne s'appliquent qu'à l'export .sng."
         },
         {
           "heading": "Mode Édition & saisie en direct",
@@ -250,8 +250,20 @@
               "description": "Ouvrir ce manuel d'aide"
             },
             {
+              "key": "Shift+F1",
+              "description": "Ouvrir les raccourcis du Tracker SID"
+            },
+            {
               "key": "F5",
               "description": "Convertir le morceau (.sng / .sid)"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Lire depuis la ligne du curseur dans le Tracker"
+            },
+            {
+              "key": "F8",
+              "description": "Arrêter la lecture"
             },
             {
               "key": "F11",

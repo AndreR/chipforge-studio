@@ -74,7 +74,7 @@
             <ToggleButton Classes="chip" Name="SwapSid23Toggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsVisible="{Binding Session.IsTripleSid}"
                           IsChecked="{Binding StageSwapSid23}" Content="SID 2↔3"
-                          ToolTip.Tip="SID 2 und SID 3 visuell tauschen (L / C / R im 3-SID-Modus)" />
+                          ToolTip.Tip="{l:T StageSwapSid23Tip}" />
             <ToggleButton Classes="chip" Name="HudToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="{Binding StageHud}" Content="{l:T MonitorStageHud}"
                           ToolTip.Tip="{l:T MonitorStageHudTip}" />
@@ -92,9 +92,11 @@
                           IsChecked="{Binding StageChipBus}" Content="{l:T MonitorChipBus}"
                           ToolTip.Tip="{l:T MonitorChipBusTip}" />
             <ToggleButton Classes="chip" Name="RollToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="{Binding StageRoll}" Content="{l:T MonitorRoll}" />
+                          IsChecked="{Binding StageRoll}" Content="{l:T MonitorRoll}"
+                          ToolTip.Tip="{l:T MonitorRollTip}" />
             <ToggleButton Classes="chip" Name="SpecToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
-                          IsChecked="{Binding StageSpectrum}" Content="{l:T MonitorSpectrum}" />
+                          IsChecked="{Binding StageSpectrum}" Content="{l:T MonitorSpectrum}"
+                          ToolTip.Tip="{l:T MonitorSpectrumTip}" />
             <Button Classes="ghost dense" MinHeight="22" Padding="9,0" FontSize="10.5"
                     Foreground="#DCE5F3" Background="#161D2B" BorderBrush="#2A364F" BorderThickness="1"
                     Content="{l:T MonitorStageExit}"

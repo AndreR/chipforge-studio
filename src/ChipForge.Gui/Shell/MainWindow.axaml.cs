@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -32,6 +35,7 @@ public partial class MainWindow : Window
             ConfirmDiscardChangesAsync = ConfirmDiscardOrSaveAsync,
         };
         _vm.ConfirmReduceSidCountAsync = ConfirmReduceSidCountAsync;
+        _vm.Conversion.ConfirmOverwriteAsync = ConfirmOverwriteFilesAsync;
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         _vm.Forge.PropertyChanged += OnForgePropertyChanged;
         DataContext = _vm;
@@ -201,6 +205,65 @@ public partial class MainWindow : Window
         return confirmed;
     }
 
+    private async Task<bool> ConfirmOverwriteFilesAsync(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+            return true;
+
+        const int maxShown = 6;
+        string list = string.Join("\n", paths.Take(maxShown).Select(p => "• " + Path.GetFileName(p)));
+        if (paths.Count > maxShown)
+            list += $"\n… (+{paths.Count - maxShown})";
+
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Title = Loc.Instance["ConfirmOverwriteTitle"],
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
+            dlg.Background = bgBrush;
+
+        var btnOverwrite = new Button { Content = Loc.Instance["ConfirmOverwriteYes"], Padding = new Thickness(14, 6), MinWidth = 100 };
+        btnOverwrite.Classes.Add("accent");
+        btnOverwrite.Click += (_, _) => { confirmed = true; dlg.Close(); };
+
+        var btnCancel = new Button { Content = Loc.Instance["CancelBtn"], Padding = new Thickness(12, 6), MinWidth = 90, IsCancel = true };
+        btnCancel.Classes.Add("ghost");
+        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
+
+        dlg.Content = new Border
+        {
+            Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = Loc.Format("ConfirmOverwritePrompt", paths.Count, list),
+                        FontSize = 12.5,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnCancel, btnOverwrite },
+                    },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(this);
+        return confirmed;
+    }
+
     private async Task PromptUnsavedAndCloseAsync()
     {
         _showingClosePrompt = true;
@@ -259,6 +322,10 @@ public partial class MainWindow : Window
             case Key.S when ctrl:
                 e.Handled = true;
                 await _vm.Actions.SaveProjectAsync();
+                break;
+            case Key.F1 when e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _vm.IsTracker:
+                e.Handled = true;
+                _vm.Tracker.ToggleShortcutsHelp();
                 break;
             case Key.F1:
                 e.Handled = true;

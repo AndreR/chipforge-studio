@@ -116,11 +116,15 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
     }
 
     // --------------------------------------------------------------------------- Skia path
+    private static readonly SKTypeface SharedVfdTypeface = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
     [ThreadStatic] private static SKPaint? t_fill, t_stroke, t_glow, t_stageGlow;
+    [ThreadStatic] private static SKPaint? t_vfdLabelPaint, t_expTextPaint, t_expGlowPaint;
+    [ThreadStatic] private static SKFont? t_vfdFont, t_expFontTitle, t_expFontVal, t_expFontMicro;
     [ThreadStatic] private static SKPathEffect? t_modDash;
     [ThreadStatic] private static byte[]? t_rollGrid;
     [ThreadStatic] private static SKPath[]? t_dimPaths, t_litPaths;
     [ThreadStatic] private static SKPath? t_specCyanPath, t_specAmberPath, t_specRedPath;
+    [ThreadStatic] private static SKPath? t_tracePath, t_vuMeshPath, t_curvePath, t_areaPath;
     private static readonly Dictionary<(int Cols, int Rows, int W, int H), SKImage> SpecGridCache = [];
     private static readonly System.Threading.Lock SpecGridCacheLock = new();
     private static readonly SKMaskFilter GlowBlur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.4f);
@@ -159,9 +163,8 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         }
         else if (_f.StageMode && _f.ChipTelemetry is { Length: > 0 } chips)
         {
-            using var vfdTypeface = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
-            using var vfdFont = new SKFont(vfdTypeface, 8.2f);
-            using var vfdLabelPaint = new SKPaint
+            var vfdFont = t_vfdFont ??= new SKFont(SharedVfdTypeface, 8.2f);
+            var vfdLabelPaint = t_vfdLabelPaint ??= new SKPaint
             {
                 IsAntialias = true,
                 Color = new SKColor(125, 165, 190, 210),
@@ -307,7 +310,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             }
         }
 
-        using var path = new SKPath();
+        var path = t_tracePath ??= new SKPath();
         foreach (var c in _f.Cells)
         {
             var fr = Sk(c.Frame);
@@ -348,7 +351,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
             // Trace
             double dim = c.Muted ? 0.35 : 1.0;
-            path.Reset();
+            path.Rewind();
             if (c.Samples is { Length: > 1 } s)
             {
                 double amp = b.Height * (_f.StageMode ? 0.43 : 0.42);
@@ -523,7 +526,8 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 }
                 if (_f.VfdMode)
                 {
-                    using var vuMesh = new SKPath();
+                    var vuMesh = t_vuMeshPath ??= new SKPath();
+                    vuMesh.Rewind();
                     for (float gx = x0; gx < x0 + totalW; gx += 6f)
                         vuMesh.AddRect(new SKRect(gx, y0, gx + 1f, y0 + segH));
                     if (!vuMesh.IsEmpty)
@@ -790,8 +794,10 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             }
 
             // Build smooth quadratic-midpoint curve path + closed area fill path
-            using var curvePath = new SKPath();
-            using var areaPath = new SKPath();
+            var curvePath = t_curvePath ??= new SKPath();
+            var areaPath = t_areaPath ??= new SKPath();
+            curvePath.Rewind();
+            areaPath.Rewind();
             curvePath.MoveTo(xs[0], ys[0]);
             areaPath.MoveTo(xs[0], bottom);
             areaPath.LineTo(xs[0], ys[0]);
@@ -961,12 +967,11 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
     private static void DrawExpandedVfdHeaders(SKCanvas canvas, StageChipTelemetry[] chips, SKPaint fill, SKPaint stroke)
     {
-        using var vfdTypeface = SKTypeface.FromFamilyName("Consolas", SKFontStyle.Bold);
-        using var fontTitle = new SKFont(vfdTypeface, 11.0f);
-        using var fontVal = new SKFont(vfdTypeface, 9.8f);
-        using var fontMicro = new SKFont(vfdTypeface, 8.0f);
-        using var textPaint = new SKPaint { IsAntialias = true };
-        using var glowPaint = new SKPaint { IsAntialias = true, MaskFilter = LedBlur };
+        var fontTitle = t_expFontTitle ??= new SKFont(SharedVfdTypeface, 11.0f);
+        var fontVal = t_expFontVal ??= new SKFont(SharedVfdTypeface, 9.8f);
+        var fontMicro = t_expFontMicro ??= new SKFont(SharedVfdTypeface, 8.0f);
+        var textPaint = t_expTextPaint ??= new SKPaint { IsAntialias = true };
+        var glowPaint = t_expGlowPaint ??= new SKPaint { IsAntialias = true, MaskFilter = LedBlur };
 
         var vfdCyan = new SKColor(54, 245, 202, 255);
         var vfdAmber = new SKColor(255, 176, 59, 255);

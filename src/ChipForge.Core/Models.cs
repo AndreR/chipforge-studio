@@ -678,6 +678,7 @@ public sealed class ConversionResult
     public int RelocatedBytes { get; init; }
     public int Zx02Bytes { get; init; }
     public QualityScoreReport? ScoreReport { get; init; }
+    public bool RelocSucceeded { get; init; }
 }
 
 /// <summary>

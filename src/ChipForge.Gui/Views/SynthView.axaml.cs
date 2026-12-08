@@ -70,6 +70,7 @@ public partial class SynthView : UserControl
     {
         if (Vm is null) return;
         SynthSpectrogram.SidVisual = Vm.Synth.LiveSpecVisual;
+        SynthSpectrogram.RefVisual = Vm.Synth.LiveRefVisual;
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;

@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Convert & Audition",
-          "body": "Press F5 (or click Convert) to run the conversion pipeline. Use the transport bar at the bottom to toggle between original MIDI and live reSIDfp SID emulation, set A/B loops, or solo/mute voices V1–V9."
+          "body": "Press F5 (or click Convert) to run the conversion pipeline. Use the transport bar at the bottom to toggle between original MIDI and live reSIDfp SID emulation, set A/B loops, or solo/mute voices V1–V9. Live oscilloscopes and the Stage (F11) mark split/variant sub-instruments with a ↳ arrow indicator."
         },
         {
           "heading": "3. Export & Stream",
-          "body": "Use the top-right Export menu to save C64 .prg, .sid, .sng (GTS5), stereo WAV, per-voice WAV stems, or an oscilloscope MP4 video. Stream directly to an Ultimate 64 via 1-click U64 streaming."
+          "body": "Use the top-right Export menu to save C64 .prg, .sid, .sng (GTS5), stereo WAV, per-voice WAV stems, or an oscilloscope MP4 video. Exporting playable .sid and .prg files requires gt2reloc (configured under Tools). Stream directly to an Ultimate 64 via 1-click U64 streaming."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "View Modes & Hardware Budget",
-          "body": "Switch between Patterns, Single Pattern, and Song Flow. The budget strip displays live Song RAM, pattern deduplication, WT/PT/FT table usage, and estimated C64 rasterlines."
+          "body": "Switch between Patterns, Single Pattern, and Song Flow. The budget strip displays live Song RAM, pattern deduplication, WT/PT/FT table usage, and estimated C64 rasterlines. The UI and .chipforge.json preserve >63 instruments and unlimited instrument names; GT2 limits (max 63 instruments and 15-character names) are applied only on .sng export."
         },
         {
           "heading": "Edit Mode & Live Input",
@@ -250,8 +250,20 @@
               "description": "Open this Help Manual"
             },
             {
+              "key": "Shift+F1",
+              "description": "Open Tracker Keyboard Shortcuts"
+            },
+            {
               "key": "F5",
               "description": "Convert song (.sng / .sid)"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Play from current cursor row in Tracker"
+            },
+            {
+              "key": "F8",
+              "description": "Stop playback"
             },
             {
               "key": "F11",

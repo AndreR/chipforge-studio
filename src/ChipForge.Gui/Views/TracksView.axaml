@@ -38,8 +38,10 @@
                   IsVisible="{Binding Tracks.HasTracks}"
                   IsEnabled="{Binding Tracks.CanCreateComboFromSelection}"
                   ToolTip.Tip="{l:T TracksComboFromSelectionTip}" />
-          <Button Classes="dense" Content="{l:T EnableAllTracks}" Click="OnEnableAllClick" IsVisible="{Binding Tracks.HasTracks}" />
-          <Button Classes="dense" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" />
+          <Button Classes="dense" Content="{l:T EnableAllTracks}" Click="OnEnableAllClick" IsVisible="{Binding Tracks.HasTracks}"
+                  ToolTip.Tip="{l:T EnableAllTracksTip}" />
+          <Button Classes="dense" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick"
+                  ToolTip.Tip="{l:T BrowseMidiTip}" />
         </StackPanel>
       </DockPanel>
 
@@ -48,13 +50,14 @@
         <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="420">
           <PathIcon Classes="lg" Data="{StaticResource IconTracks}" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
           <TextBlock Classes="hint" Text="{l:T NoMidiLoadedHint}" TextAlignment="Center" />
-          <Button Classes="primary" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" HorizontalAlignment="Center" />
+          <Button Classes="primary" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick" HorizontalAlignment="Center"
+                  ToolTip.Tip="{l:T BrowseMidiTip}" />
         </StackPanel>
       </Border>
 
       <!-- Column header + strip list (SharedSizeGroup guarantees aligned columns, never clipped) -->
       <Grid Grid.Row="1" IsVisible="{Binding Tracks.HasTracks}" Grid.IsSharedSizeScope="True">
-        <Grid ColumnDefinitions="6,96,56,165,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
+        <Grid ColumnDefinitions="6,96,56,180,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
           <TextBlock Grid.Column="1" Classes="section" Text="{l:T ColTrack}" />
           <TextBlock Grid.Column="2" Classes="section" Text="{l:T ColMs}" />
           <TextBlock Grid.Column="3" Classes="section" Text="{l:T ColDetails}" />
@@ -74,7 +77,7 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:TrackVm">
               <Border Classes="strip" Classes.disabled="{Binding IsMuted}">
-                <Grid ColumnDefinitions="6,96,56,165,*,36,136" ColumnSpacing="8">
+                <Grid ColumnDefinitions="6,96,56,180,*,36,136" ColumnSpacing="8">
                   <!-- Track color stripe -->
                   <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
 
@@ -97,7 +100,7 @@
                   </StackPanel>
 
                   <!-- Notes count + visual pitch RangeBar -->
-                  <StackPanel Grid.Column="3" Spacing="3" VerticalAlignment="Center">
+                  <StackPanel Grid.Column="3" Spacing="3" VerticalAlignment="Center" Margin="0,0,8,0">
                     <DockPanel>
                       <TextBlock DockPanel.Dock="Left" Classes="mono muted" FontSize="10.5" Text="{Binding NotesText}" />
                       <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Text="{Binding RangeText}" HorizontalAlignment="Right" />
@@ -164,7 +167,8 @@
         <StackPanel Grid.Row="1" Spacing="10" Margin="12">
           <StackPanel Spacing="4">
             <TextBlock Classes="label" Text="{l:T VoiceAlloc}" />
-            <ComboBox HorizontalAlignment="Stretch" SelectedIndex="{Binding Session.VoiceAllocIndex}">
+            <ComboBox HorizontalAlignment="Stretch" SelectedIndex="{Binding Session.VoiceAllocIndex}"
+                      ToolTip.Tip="{l:T VoiceAllocTip}">
               <ComboBoxItem Content="auto" />
               <ComboBoxItem Content="fixed" />
               <ComboBoxItem Content="poly" />
@@ -199,10 +203,12 @@
 
           <StackPanel Spacing="4">
             <TextBlock Classes="label" Text="{l:T TempoOverride}" />
-            <TextBox Classes="mono" Text="{Binding Session.TempoText}" PlaceholderText="Auto" />
+            <TextBox Classes="mono" Text="{Binding Session.TempoText}" PlaceholderText="Auto"
+                     ToolTip.Tip="{l:T TempoTip}" />
           </StackPanel>
 
-          <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}" />
+          <CheckBox Classes="switch" Content="{l:T Layering}" IsChecked="{Binding Session.Layering}"
+                    ToolTip.Tip="{l:T MultiSidLayeringTip}" />
         </StackPanel>
       </Grid>
     </Border>

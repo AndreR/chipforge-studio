@@ -549,8 +549,7 @@ public static partial class Stage3Fx
                 var cIns = srcDef.Clone();
                 cIns.Id = instruments.Count + 1;
                 string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Bell" : srcDef.Name;
-                string rmNm = (baseNm.Length > 12 ? baseNm[..12] : baseNm) + " RM";
-                cIns.Name = rmNm.Length > 15 ? rmNm[..15] : rmNm;
+                cIns.Name = baseNm + " RM";
                 cIns.WtPtr = carrierWp;
                 cIns.PtPtr = effPwPtr;
                 cIns.FtPtr = 0;
@@ -950,8 +949,7 @@ public static partial class Stage3Fx
             int echoId = instruments.Count + 1;
             echoIns.Id = echoId;
             string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Echo" : srcDef.Name;
-            string halNm = (baseNm.Length > 11 ? baseNm[..11] : baseNm) + " Hal";
-            echoIns.Name = halNm.Length > 15 ? halNm[..15] : halNm;
+            echoIns.Name = baseNm + " Hal";
             echoIns.Ad = 0x80;
             echoIns.Sr = echoR;
             echoIns.WtPtr = echoWp;

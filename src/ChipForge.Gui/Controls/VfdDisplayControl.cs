@@ -178,6 +178,7 @@ public sealed partial class VfdDisplayControl : Control
         ['V'] = 0x0C30,
         ['W'] = 0x2836,
         ['X'] = 0x2D00,
+        ['×'] = 0x2D00,
         ['Y'] = 0x1500,
         ['Z'] = 0x0C09,
     };
@@ -313,6 +314,7 @@ public sealed partial class VfdDisplayControl : Control
     private static readonly Dictionary<(int W, int H), SKImage> HeaderMeshCache = [];
     private static readonly Dictionary<(int Cols, int PitchQ, int DotQ, int GapQ, uint Col), SKImage> DotOffImageCache = [];
     private static readonly Dictionary<(string Label, int SizeQ), float> AnnWidthCache = [];
+    private static readonly Dictionary<string, string> AnnArrowRestCache = [];
     private static readonly System.Threading.Lock OverlayCacheLock = new();
 
     [ThreadStatic] private static SKPaint? t_fill;
@@ -321,6 +323,7 @@ public sealed partial class VfdDisplayControl : Control
     [ThreadStatic] private static SKPaint? t_glowStroke;
     [ThreadStatic] private static SKPath? t_offPath;
     [ThreadStatic] private static SKPath? t_onPath;
+    [ThreadStatic] private static SKPath? t_annArrowPath;
     [ThreadStatic] private static SKPath? t_barOff;
     [ThreadStatic] private static SKPath? t_barCyan;
     [ThreadStatic] private static SKPath? t_barAmber;
@@ -328,7 +331,7 @@ public sealed partial class VfdDisplayControl : Control
     [ThreadStatic] private static SKFont? t_annFont;
     [ThreadStatic] private static SKFont? t_scaleFont;
 
-    private static (SKPaint Fill, SKPaint Stroke, SKPaint Glow, SKPaint GlowStroke, SKPath OffPath, SKPath OnPath) GetThreadResources()
+    internal static (SKPaint Fill, SKPaint Stroke, SKPaint Glow, SKPaint GlowStroke, SKPath OffPath, SKPath OnPath) GetThreadResources()
     {
         t_fill ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
         t_stroke ??= new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
@@ -441,6 +444,19 @@ public sealed partial class VfdDisplayControl : Control
         }
     }
 
+    private static string GetAnnArrowRest(string label)
+    {
+        lock (OverlayCacheLock)
+        {
+            if (AnnArrowRestCache.TryGetValue(label, out var rest))
+                return rest;
+            if (AnnArrowRestCache.Count >= 256) AnnArrowRestCache.Clear();
+            rest = label[1..];
+            AnnArrowRestCache[label] = rest;
+            return rest;
+        }
+    }
+
     private static float MeasureCachedAnnWidth(SKFont font, string label)
     {
         var key = (label, (int)MathF.Round(font.Size * 10f));
@@ -449,10 +465,61 @@ public sealed partial class VfdDisplayControl : Control
             if (AnnWidthCache.TryGetValue(key, out float w))
                 return w;
             if (AnnWidthCache.Count >= 256) AnnWidthCache.Clear();
-            w = font.MeasureText(label);
+            w = label.Length > 0 && label[0] == '↳'
+                ? font.Size * 0.85f + font.MeasureText(GetAnnArrowRest(label))
+                : font.MeasureText(label);
             AnnWidthCache[key] = w;
             return w;
         }
+    }
+
+    private static void DrawSubArrowGlyph(SKCanvas canvas, float x, float baselineY, float fontSize, SKColor col, SKPaint stroke)
+    {
+        float h = fontSize * 0.72f;
+        float top = baselineY - h;
+        float stemX = x + fontSize * 0.16f;
+        float midY = baselineY - h * 0.28f;
+        float tipX = x + fontSize * 0.72f;
+        float head = fontSize * 0.22f;
+
+        var prevCap = stroke.StrokeCap;
+        var prevJoin = stroke.StrokeJoin;
+        float prevW = stroke.StrokeWidth;
+        var prevCol = stroke.Color;
+
+        stroke.StrokeCap = SKStrokeCap.Round;
+        stroke.StrokeJoin = SKStrokeJoin.Round;
+        stroke.StrokeWidth = Math.Max(1.0f, fontSize * 0.13f);
+        stroke.Color = col;
+
+        var p = t_annArrowPath ??= new SKPath();
+        p.Rewind();
+        p.MoveTo(stemX, top);
+        p.LineTo(stemX, midY);
+        p.LineTo(tipX, midY);
+        p.MoveTo(tipX - head, midY - head);
+        p.LineTo(tipX, midY);
+        p.LineTo(tipX - head, midY + head);
+        canvas.DrawPath(p, stroke);
+
+        stroke.StrokeCap = prevCap;
+        stroke.StrokeJoin = prevJoin;
+        stroke.StrokeWidth = prevW;
+        stroke.Color = prevCol;
+    }
+
+    private static void DrawAnnLabel(SKCanvas canvas, string label, float x, float baselineY, SKFont font, SKPaint textPaint, SKPaint arrowStroke, SKColor col)
+    {
+        textPaint.Color = col;
+        if (label.Length > 0 && label[0] == '↳')
+        {
+            DrawSubArrowGlyph(canvas, x, baselineY, font.Size, col, arrowStroke);
+            string rest = GetAnnArrowRest(label);
+            if (rest.Length > 0)
+                canvas.DrawText(rest, x + font.Size * 0.85f, baselineY, SKTextAlign.Left, font, textPaint);
+            return;
+        }
+        canvas.DrawText(label, x, baselineY, SKTextAlign.Left, font, textPaint);
     }
 
     private static void DrawBatchedDotMatrix(
@@ -724,8 +791,7 @@ public sealed partial class VfdDisplayControl : Control
                 }
                 float tx = ar.MidX - tw * 0.5f;
                 float ty = ar.MidY + annFont.Size * 0.36f;
-                fill.Color = col;
-                canvas.DrawText(a.Label, tx, ty, SKTextAlign.Left, annFont, fill);
+                DrawAnnLabel(canvas, a.Label, tx, ty, annFont, fill, stroke, col);
                 ax -= aw + 3f;
                 annUsedW += aw + 3f;
             }
@@ -757,17 +823,18 @@ public sealed partial class VfdDisplayControl : Control
             float tw = annFont.MeasureText(segPrefixLabel);
             fill.Color = bCol;
             canvas.DrawText(segPrefixLabel, br.MidX - tw * 0.5f, br.MidY + annFont.Size * 0.36f, SKTextAlign.Left, annFont, fill);
-            leftCursor += bw + 6f;
+            leftCursor += bw + 8f;
         }
         if (!string.IsNullOrEmpty(segText) && availW > 120f)
         {
             float segH = Math.Clamp(rect.Height - 7f, 9f, 13f);
             float segW = segH * 0.58f;
             float segGap = 3.2f;
+            float slant = segH * 0.08f;
             var sc = segColor ?? VfdCyan;
             var scSk = new SKColor(sc.R, sc.G, sc.B, sc.A);
             DrawBatched14Seg(canvas, segText, 3, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, scSk, offPhosphor, useBlur: false);
-            leftCursor += 3 * (segW + segGap) + 7f;
+            leftCursor += 3 * (segW + segGap) + slant + 10f;
         }
         if (!string.IsNullOrEmpty(seg2Text) && availW > 180f)
         {
@@ -775,15 +842,16 @@ public sealed partial class VfdDisplayControl : Control
             {
                 fill.Color = new SKColor(92, 142, 154, 210);
                 canvas.DrawText(seg2PrefixLabel, leftCursor, rect.MidY + annFont.Size * 0.35f, SKTextAlign.Left, annFont, fill);
-                leftCursor += annFont.MeasureText(seg2PrefixLabel) + 3.5f;
+                leftCursor += annFont.MeasureText(seg2PrefixLabel) + 5f;
             }
             float segH = Math.Clamp(rect.Height - 7f, 9f, 13f);
             float segW = segH * 0.58f;
             float segGap = 3.0f;
+            float slant2 = segH * 0.08f;
             var sc2 = seg2Color ?? VfdAmber;
             var sc2Sk = new SKColor(sc2.R, sc2.G, sc2.B, sc2.A);
             DrawBatched14Seg(canvas, seg2Text, 2, leftCursor, rect.MidY - segH * 0.5f, segW, segH, segGap, sc2Sk, offPhosphor, useBlur: false);
-            leftCursor += 2 * (segW + segGap) + 7f;
+            leftCursor += 2 * (segW + segGap) + slant2 + 8f;
         }
 
         // Full-width 5x7 dot-matrix zone (pads remaining cells with unlit dots for true VFD shimmer!)
@@ -899,6 +967,8 @@ public sealed partial class VfdDisplayControl : Control
             ['%'] = [0x23, 0x13, 0x08, 0x64, 0x62],
             ['°'] = [0x00, 0x06, 0x09, 0x06, 0x00],
             ['·'] = [0x00, 0x00, 0x08, 0x00, 0x00],
+            ['↳'] = [0x0F, 0x08, 0x2A, 0x1C, 0x08],
+            ['→'] = [0x08, 0x08, 0x2A, 0x1C, 0x08],
             ['a'] = [0x20, 0x54, 0x54, 0x54, 0x78],
             ['b'] = [0x7F, 0x48, 0x44, 0x44, 0x38],
             ['c'] = [0x38, 0x44, 0x44, 0x44, 0x20],
@@ -1011,14 +1081,14 @@ public sealed partial class VfdDisplayControl : Control
                 float totalNominal = 0f;
                 foreach (var a in annunciators)
                 {
-                    float aw = a.Width > 0 ? (float)a.Width : (annFont.MeasureText(a.Label) + (a.Boxed ? 10f : 4f));
+                    float aw = a.Width > 0 ? (float)a.Width : (MeasureCachedAnnWidth(annFont, a.Label) + (a.Boxed ? 10f : 4f));
                     totalNominal += aw + 3.5f;
                 }
                 float scaleX = totalNominal > innerW ? innerW / totalNominal : 1.0f;
                 float ax = padX;
                 foreach (var a in annunciators)
                 {
-                    float aw = (a.Width > 0 ? (float)a.Width : (annFont.MeasureText(a.Label) + (a.Boxed ? 10f : 4f))) * scaleX;
+                    float aw = (a.Width > 0 ? (float)a.Width : (MeasureCachedAnnWidth(annFont, a.Label) + (a.Boxed ? 10f : 4f))) * scaleX;
                     var ar = new SKRect(ax, ay, ax + aw, ay + ah);
                     SKColor col = a.Active ? Sk(a.OnColor) : offPhosphor;
 
@@ -1034,16 +1104,15 @@ public sealed partial class VfdDisplayControl : Control
                         canvas.DrawRect(ar, stroke);
                     }
 
-                    float tw = annFont.MeasureText(a.Label);
+                    float tw = MeasureCachedAnnWidth(annFont, a.Label);
                     float tx = ar.MidX - tw * 0.5f;
                     float ty = ar.MidY + 3.2f;
                     if (a.Active)
                     {
-                        glow.Color = Sk(a.OnColor, 0.60);
-                        canvas.DrawText(a.Label, tx, ty, SKTextAlign.Left, annFont, glow);
+                        var glowCol = Sk(a.OnColor, 0.60);
+                        DrawAnnLabel(canvas, a.Label, tx, ty, annFont, glow, glowStroke, glowCol);
                     }
-                    fill.Color = col;
-                    canvas.DrawText(a.Label, tx, ty, SKTextAlign.Left, annFont, fill);
+                    DrawAnnLabel(canvas, a.Label, tx, ty, annFont, fill, stroke, col);
                     ax += aw + 3.5f * scaleX;
                 }
             }
@@ -1448,7 +1517,8 @@ public sealed class VfdTimecodeControl : Control
         {
 
             float w = (float)bounds.Width, h = (float)bounds.Height;
-            using var fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = new SKColor(4, 9, 12, 255) };
+            var (fill, wire, _, _, _, _) = VfdDisplayControl.GetThreadResources();
+            fill.Color = new SKColor(4, 9, 12, 255);
             canvas.DrawRoundRect(new SKRect(0, 0, w, h), 3, 3, fill);
 
             var offCol = new SKColor(65, 98, 92, 72);
@@ -1467,7 +1537,8 @@ public sealed class VfdTimecodeControl : Control
             float durX = slashX + chW + 3f;
             VfdDisplayControl.Draw14SegDirect(canvas, dur, durX, y0, chW * 0.90f, chH, gap * 0.85f, amber, offCol);
 
-            using var wire = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 0.65f, Color = new SKColor(170, 95, 55, 42) };
+            wire.StrokeWidth = 0.65f;
+            wire.Color = new SKColor(170, 95, 55, 42);
             canvas.DrawLine(2f, h * 0.5f, w - 2f, h * 0.5f, wire);
         }
     }

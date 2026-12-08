@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Konvertálás és meghallgatás",
-          "body": "Nyomd meg az F5-öt (vagy Konvertálás). Az alsó sávban válthatsz a MIDI és a reSIDfp emuláció között, A/B loopot állíthatsz be és némíthatod/szólózhatod a V1–V9 sávokat."
+          "body": "Nyomd meg az F5 billentyűt (vagy a Konvertálás gombot). Az alsó vezérlősávon válthatsz az eredeti MIDI és az élő reSIDfp SID emuláció között, A/B loopot állíthatsz be vagy némíthatod/szólózhatod a V1–V9 szólamokat. Az élő oszcilloszkópok és a Színpad (F11) a ↳ nyíllal jelölik az al-hangszereket és variánsokat."
         },
         {
           "heading": "3. Exportálás és streamelés",
-          "body": "A jobb felső Export menüvel .prg, .sid, .sng (GTS5), sztereó WAV, sávonkénti WAV vagy oszcilloszkópos MP4 videó menthető. Streamelj közvetlenül Ultimate 64-re."
+          "body": "A jobb felső Export menü C64 .prg, .sid, .sng (GTS5), sztereó WAV, sávonkénti WAV stem vagy oszcilloszkóp MP4 videó formátumba ment. A lejátszható .sid és .prg exporthoz a gt2reloc szükséges (az Eszközök fülön állítható be). Egy kattintással streamelhető Ultimate 64-re."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Nézetek és hardverkeret",
-          "body": "Válts a Patternek, Egyetlen pattern és Dalmenet között. A keretsáv mutatja a RAM-ot, deduplikációt, WT/PT/FT táblákat és a becsült rasztersorokat."
+          "body": "Válts a Patternek, Egyetlen pattern és Dalmenet nézetek között. A keretsáv élőben mutatja a Song RAM-ot, a deduplikálást, a WT/PT/FT táblákat és a becsült C64 raszterterhelést. A felület és a .chipforge.json korlátlan hangszernevet és >63 hangszert is megőriz; a GT2 korlátai (max. 63 hangszer, 15 karakteres nevek) csak .sng exportkor lépnek érvénybe."
         },
         {
           "heading": "Szerkesztő mód és élő bevitel",
@@ -250,16 +250,28 @@
               "description": "Súgó kézikönyv megnyitása"
             },
             {
+              "key": "Shift+F1",
+              "description": "Tracker billentyűparancsok megnyitása"
+            },
+            {
               "key": "F5",
               "description": "Dal konvertálása (.sng / .sid)"
             },
             {
+              "key": "F6 / F7",
+              "description": "Lejátszás a kurzor sorától a Trackerben"
+            },
+            {
+              "key": "F8",
+              "description": "Lejátszás leállítása"
+            },
+            {
               "key": "F11",
-              "description": "Teljes képernyős oszcilloszkóp be/ki"
+              "description": "Teljes képernyős oszcilloszkóp színpad be/ki"
             },
             {
               "key": "Esc",
-              "description": "Kilépés / konvertálás megszakítása"
+              "description": "Kilépés a színpadról / konvertálás megszakítása"
             },
             {
               "key": "Ctrl+O",

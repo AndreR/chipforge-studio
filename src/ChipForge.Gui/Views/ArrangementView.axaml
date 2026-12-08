@@ -110,13 +110,16 @@
           <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <TextBlock Classes="label" Text="{l:T Strophes}" />
             <ComboBox Classes="dense" Width="105" ItemsSource="{Binding Arrangement.StrophesItems}"
-                      SelectedIndex="{Binding Session.StrophesIndex}" />
+                      SelectedIndex="{Binding Session.StrophesIndex}"
+                      ToolTip.Tip="{l:T StrophesTip}" />
           </StackPanel>
 
           <Button Classes="dense" Content="{l:T RegenerateAutoPlan}" Click="OnRegenerateClick"
-                  IsEnabled="{Binding Session.HasMidi}" />
+                  IsEnabled="{Binding Session.HasMidi}"
+                  ToolTip.Tip="{l:T RegenerateAutoPlanTip}" />
           <Button Classes="dense primary" Content="{l:T AddStrophe}" Click="OnAddStropheClick"
-                  IsEnabled="{Binding Session.HasMidi}" />
+                  IsEnabled="{Binding Session.HasMidi}"
+                  ToolTip.Tip="{l:T AddStropheTip}" />
         </FlexPanel>
       </FlexPanel>
 

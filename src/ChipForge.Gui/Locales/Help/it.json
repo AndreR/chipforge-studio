@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Converti e ascolta",
-          "body": "Premi F5 (o Converti) per avviare la conversione. Nella barra inferiore puoi alternare MIDI ed emulazione reSIDfp, impostare loop A/B e silenziare/isolare V1–V9."
+          "body": "Premi F5 (o Converti) per avviare la conversione. Usa la barra inferiore per alternare tra MIDI originale ed emulazione SID reSIDfp live, impostare loop A/B o mettere in solo/mute le voci V1–V9. Gli oscilloscopi live e il Palco (F11) contrassegnano i sotto-strumenti e le varianti con la freccia ↳."
         },
         {
           "heading": "3. Esporta e trasmetti",
-          "body": "Il menu Esporta in alto a destra salva .prg, .sid, .sng (GTS5), WAV stereo, stem WAV o video MP4 oscilloscopio. Trasmetti direttamente a un Ultimate 64."
+          "body": "Usa il menu Esporta in alto a destra per salvare C64 .prg, .sid, .sng (GTS5), WAV stereo, stem WAV per voce o video MP4 oscilloscopio. L'esportazione di file .sid e .prg eseguibili richiede gt2reloc (configurabile in Strumenti). Trasmetti direttamente a un Ultimate 64 con un clic."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Viste e budget hardware",
-          "body": "Passa tra Pattern, Pattern singolo e Flusso brano. La barra budget mostra RAM, deduplicazione, tabelle WT/PT/FT e rasterline stimate."
+          "body": "Alterna tra Pattern, Singolo pattern e Flusso brano. La barra del budget mostra RAM live, deduplicazione, uso delle tabelle WT/PT/FT e linee raster C64 stimate. L'interfaccia e .chipforge.json mantengono >63 strumenti e nomi illimitati; i limiti GT2 (max 63 strumenti e nomi da 15 caratteri) si applicano solo all'esportazione .sng."
         },
         {
           "heading": "Modalità Modifica & live input",
@@ -250,16 +250,28 @@
               "description": "Apri questo manuale"
             },
             {
+              "key": "Shift+F1",
+              "description": "Apri scorciatoie del SID Tracker"
+            },
+            {
               "key": "F5",
               "description": "Converti brano (.sng / .sid)"
             },
             {
+              "key": "F6 / F7",
+              "description": "Riproduci dalla riga del cursore nel Tracker"
+            },
+            {
+              "key": "F8",
+              "description": "Arresta riproduzione"
+            },
+            {
               "key": "F11",
-              "description": "Attiva/disattiva oscilloscopio a schermo intero"
+              "description": "Attiva/disattiva palco oscilloscopio a schermo intero"
             },
             {
               "key": "Esc",
-              "description": "Esci da schermo intero / annulla conversione"
+              "description": "Esci dal palco / annulla conversione"
             },
             {
               "key": "Ctrl+O",

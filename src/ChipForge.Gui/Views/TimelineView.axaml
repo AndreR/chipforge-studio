@@ -10,6 +10,7 @@
 
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Background="{DynamicResource BgSurfaceBrush}"
+            IsVisible="{Binding Session.HasActiveSong}"
             BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
             Padding="14,7">
       <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="5">
@@ -21,8 +22,10 @@
         <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
           <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
             <TextBlock Classes="muted" FontSize="10.5" Text="Zoom" VerticalAlignment="Center" Margin="0,0,4,0" />
-            <Button Classes="ghost" Padding="7,3" Content="−" Click="OnZoomOutClick" />
-            <Button Classes="ghost" Padding="7,3" Content="+" Click="OnZoomInClick" />
+            <Button Classes="ghost" Padding="7,3" Content="−" Click="OnZoomOutClick"
+                    ToolTip.Tip="{l:T TimelineZoomOutTip}" />
+            <Button Classes="ghost" Padding="7,3" Content="+" Click="OnZoomInClick"
+                    ToolTip.Tip="{l:T TimelineZoomInTip}" />
           </StackPanel>
 
           <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
@@ -42,13 +45,16 @@
                         ToolTip.Tip="{l:T TimelineRollEditTip}" />
 
           <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
-                        IsChecked="{Binding Timeline.ShowPianoRoll}" Content="{l:T TimelinePianoRoll}" />
+                        IsChecked="{Binding Timeline.ShowPianoRoll}" Content="{l:T TimelinePianoRoll}"
+                        ToolTip.Tip="{l:T TimelinePianoRollTip}" />
           <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
-                        IsChecked="{Binding Timeline.PianoRollMaximized}" Content="{l:T TimelineFullscreen}" />
+                        IsChecked="{Binding Timeline.PianoRollMaximized}" Content="{l:T TimelineFullscreen}"
+                        ToolTip.Tip="{l:T TimelineFullscreenTip}" />
           <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
                         IsChecked="{Binding Timeline.ShowGhostNotes}"
                         IsVisible="{Binding Timeline.ShowPianoRoll}"
-                        Content="{l:T TimelineGhostNotes}" />
+                        Content="{l:T TimelineGhostNotes}"
+                        ToolTip.Tip="{l:T TimelineGhostNotesTip}" />
           <ToggleButton Classes="chip" Padding="9,4" FontSize="11"
                         IsChecked="{Binding Timeline.ShowAutomationLane}"
                         IsVisible="{Binding Timeline.ShowPianoRoll}"
@@ -57,17 +63,38 @@
           <ComboBox Classes="dense" Width="126"
                     IsVisible="{Binding Timeline.ShowAutomationLane}"
                     ItemsSource="{Binding Timeline.AutomationModeItems}"
-                    SelectedIndex="{Binding Timeline.AutomationMode}" />
+                    SelectedIndex="{Binding Timeline.AutomationMode}"
+                    ToolTip.Tip="{l:T TimelineAutomationModeTip}" />
           <ComboBox Classes="dense" Width="122"
                     IsVisible="{Binding Timeline.ShowPianoRoll}"
                     ItemsSource="{Binding Timeline.VoiceFilterItems}"
-                    SelectedIndex="{Binding Timeline.VoiceFilterIndex}" />
+                    SelectedIndex="{Binding Timeline.VoiceFilterIndex}"
+                    ToolTip.Tip="{l:T TimelineVoiceFilterTip}" />
         </FlexPanel>
       </FlexPanel>
     </Border>
 
+    <!-- ═════════════ Empty State (No Active Song) ═════════════ -->
+    <Border Grid.Row="1" Classes="card" Padding="24" Margin="16,14"
+            IsVisible="{Binding !Session.HasActiveSong}"
+            VerticalAlignment="Center" HorizontalAlignment="Center">
+      <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="440">
+        <PathIcon Classes="lg" Data="{StaticResource IconTimeline}" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+        <TextBlock Classes="hint" Text="{l:T NoMidiLoadedHint}" TextAlignment="Center" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+          <Button Classes="primary" Content="{l:T BrowseMidi}"
+                  Click="OnEmptyOpenMidiClick"
+                  ToolTip.Tip="{l:T BrowseMidiTip}" />
+          <Button Classes="ghost" Content="{l:T TrackerOpenSng}"
+                  Click="OnEmptyOpenSngClick"
+                  ToolTip.Tip="{l:T TrackerOpenSngTip}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
     <!-- ═════════════ Main Split: Playlist (Top) + Piano Roll (Bottom) ═════════════ -->
-    <Grid Grid.Row="1" x:Name="SplitGrid" RowDefinitions="*,Auto,*">
+    <Grid Grid.Row="1" x:Name="SplitGrid" RowDefinitions="*,Auto,*"
+          IsVisible="{Binding Session.HasActiveSong}">
 
       <!-- Top: DAW Playlist (Spuren × Takte) -->
       <ScrollViewer Grid.Row="0" x:Name="PlaylistScroll"
@@ -116,7 +143,8 @@
     </Grid>
 
     <!-- ═════════════ Compact Clip Inspector (for selected bar(s)) ═════════════ -->
-    <Border Grid.Row="2" Background="{DynamicResource BgSurfaceBrush}"
+    <Panel Grid.Row="2" IsVisible="{Binding Session.HasActiveSong}">
+    <Border Background="{DynamicResource BgSurfaceBrush}"
             BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,1,0,0"
             Padding="14,8"
             IsVisible="{Binding Timeline.HasSelection}">
@@ -192,5 +220,6 @@
         </WrapPanel>
       </DockPanel>
     </Border>
+    </Panel>
   </Grid>
 </UserControl>

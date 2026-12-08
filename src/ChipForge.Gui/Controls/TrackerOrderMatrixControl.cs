@@ -319,7 +319,14 @@ public sealed class TrackerOrderMatrixControl : Control
             }
             string rep = entry.RepeatCount > 1 ? $" · ×{entry.RepeatCount}" : "";
             string tr = entry.Transpose != 0 ? $" · {Gt2Formatter.FormatTranspose(entry.Transpose)} st" : "";
-            ToolTip.SetTip(this, $"SID {(ch / 3) + 1} V{(ch % 3) + 1} · Pattern {entry.PatternId:X2} (Takt {snap.BarForRow(entry.StartRow)}, {entry.PatternLength} Rows{rep}{tr})");
+            int sharedChannels = snap.FindPatternOccurrences(entry.PatternId)
+                .Select(o => o.Channel)
+                .Distinct()
+                .Count();
+            string sharedHint = sharedChannels > 1
+                ? $"\n{Loc.Format("TrackerSharedPatternTip", $"P{entry.PatternId:X2}", sharedChannels)}"
+                : "";
+            ToolTip.SetTip(this, $"SID {(ch / 3) + 1} V{(ch % 3) + 1} · Pattern {entry.PatternId:X2} (Takt {snap.BarForRow(entry.StartRow)}, {entry.PatternLength} Rows{rep}{tr}){sharedHint}");
         }
         else if (HoveredPatternId != -1)
         {

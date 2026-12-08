@@ -40,39 +40,38 @@
 
       <!-- Workspace title + preset strip -->
       <StackPanel Spacing="8">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <TextBlock Classes="title" Text="{l:T WsProject}" />
-            <TextBlock Classes="muted" Text="{l:T DropHint}" />
-          </StackPanel>
-          <Border DockPanel.Dock="Right" Name="CustomPresetBadge" Classes="badge" IsVisible="False" HorizontalAlignment="Right">
-            <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetCustom}" />
-          </Border>
-        </DockPanel>
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock Classes="title" Text="{l:T WsProject}" />
+          <TextBlock Classes="muted" Text="{l:T DropHint}" />
+        </StackPanel>
 
         <FlexPanel Wrap="Wrap" ColumnSpacing="8" RowSpacing="8">
-          <Button Name="PresetStdBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetStdClick">
+          <Button Name="PresetStdBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetStdClick"
+                  ToolTip.Tip="{l:T PresetStandardTip}">
             <StackPanel Spacing="2">
-              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetStandard1Sid}" />
-              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetStandardDesc}" />
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetStandard1Sid}" TextWrapping="Wrap" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetStandardDesc}" TextWrapping="Wrap" />
             </StackPanel>
           </Button>
-          <Button Name="PresetMulti2Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti2Click">
+          <Button Name="PresetMulti2Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti2Click"
+                  ToolTip.Tip="{l:T PresetMulti2Tip}">
             <StackPanel Spacing="2">
-              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid2}" />
-              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti2Desc}" />
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid2}" TextWrapping="Wrap" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti2Desc}" TextWrapping="Wrap" />
             </StackPanel>
           </Button>
-          <Button Name="PresetMulti3Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti3Click">
+          <Button Name="PresetMulti3Btn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetMulti3Click"
+                  ToolTip.Tip="{l:T PresetMulti3Tip}">
             <StackPanel Spacing="2">
-              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid3}" />
-              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti3Desc}" />
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetMultiSid3}" TextWrapping="Wrap" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetMulti3Desc}" TextWrapping="Wrap" />
             </StackPanel>
           </Button>
-          <Button Name="PresetRomBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetRomClick">
+          <Button Name="PresetRomBtn" Classes="presetCard" Flex.Grow="1" Flex.Basis="210" Click="OnPresetRomClick"
+                  ToolTip.Tip="{l:T PresetRomTip}">
             <StackPanel Spacing="2">
-              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetRomBudget}" />
-              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetRomDesc}" />
+              <TextBlock FontSize="12" FontWeight="SemiBold" Text="{l:T PresetRomBudget}" TextWrapping="Wrap" />
+              <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetRomDesc}" TextWrapping="Wrap" />
             </StackPanel>
           </Button>
         </FlexPanel>
@@ -155,8 +154,13 @@
           <Grid RowDefinitions="Auto,*">
             <Border Classes="cardHeader">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionHardware}" />
-                <TextBlock DockPanel.Dock="Right" Classes="value" Text="{Binding Session.HardwareSummary}" HorizontalAlignment="Right" />
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionHardware}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <Border Name="CustomPresetBadge" Classes="badge" IsVisible="False" VerticalAlignment="Center">
+                    <TextBlock Classes="muted" FontSize="10.5" Text="{l:T PresetCustom}" />
+                  </Border>
+                  <TextBlock Classes="value" Text="{Binding Session.HardwareSummary}" VerticalAlignment="Center" />
+                </StackPanel>
               </DockPanel>
             </Border>
             <StackPanel Grid.Row="1" Spacing="10" Margin="12">
@@ -247,7 +251,7 @@
               <Grid ColumnDefinitions="120,*" ColumnSpacing="10" IsVisible="{Binding Session.IsMultiSid}">
                 <StackPanel Grid.Column="0" Spacing="4">
                   <TextBlock Classes="label" Text="{l:T Sid2Addr}" />
-                  <TextBox Classes="mono" Text="{Binding Session.Sid2Address}" />
+                  <TextBox Classes="mono" Text="{Binding Session.Sid2Address}" PlaceholderText="$D420" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Spacing="4">
                   <TextBlock Classes="label" Text="{l:T StereoStage}" />

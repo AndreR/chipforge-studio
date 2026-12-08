@@ -11,11 +11,11 @@
         },
         {
           "heading": "2. Muunna ja kuuntele",
-          "body": "Paina F5 (tai Muunna). Alapalkista voit vaihtaa MIDI:n ja reSIDfp-emulaation välillä, asettaa A/B-silmukan ja mykistää/soolota äänet V1–V9."
+          "body": "Paina F5 (tai Muunna) käynnistääksesi muunnoksen. Alareunan kuljetuspalkista voit vaihtaa alkuperäisen MIDI:n ja reSIDfp-SID-emuloinnin välillä, asettaa A/B-silmukan tai mykistää/soolota äänet V1–V9. Live-oskilloskoopit ja Näyttämö (F11) merkitsevät alisointimet ja variantit ↳-nuolella."
         },
         {
           "heading": "3. Vie ja suoratoista",
-          "body": "Vie oikean yläkulman valikosta .prg-, .sid-, .sng- (GTS5), stereo-WAV-, raita-WAV- tai oskilloskooppi-MP4-muotoon. Striimaa suoraan Ultimate 64:ään."
+          "body": "Oikean yläkulman Vie-valikko tallentaa C64 .prg-, .sid-, .sng (GTS5)-, stereo-WAV-, raitakohtaiset WAV-stem- tai MP4-oskilloskooppivideotiedostot. Toistettavien .sid- ja .prg-tiedostojen vienti edellyttää gt2reloc-työkalua (määritettävissä Työkalut-välilehdellä). Voit myös suoratoistaa suoraan Ultimate 64:lle."
         }
       ],
       "workspace": "Project"
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Näkymät & laitebudjetti",
-          "body": "Vaihda Kuviot-, Yksittäinen kuvio- ja Kappalevirta-näkymien välillä. Budjettipalkki näyttää RAM:n, deduplikoinnin, WT/PT/FT-taulukot ja rasteriarvion."
+          "body": "Vaihda Patternit-, Yksittäinen- ja Lähde-/Kappalekulku-tilojen välillä. Budjettirivi näyttää RAM-muistin, deduplikoinnin, WT/PT/FT-taulukot ja C64-rasteriajan. Käyttöliittymä ja .chipforge.json säilyttävät yli 63 soitinta ja rajoittamattomat nimet; GT2-rajat (enint. 63 soitinta ja 15 merkin nimet) käytetään vasta .sng-viennissä."
         },
         {
           "heading": "Muokkaustila & live-syöttö",
@@ -250,12 +250,24 @@
               "description": "Avaa tämä ohjekirja"
             },
             {
+              "key": "Shift+F1",
+              "description": "Avaa SID-trackerin pikanäppäimet"
+            },
+            {
               "key": "F5",
               "description": "Muunna kappale (.sng / .sid)"
             },
             {
+              "key": "F6 / F7",
+              "description": "Toista nykyiseltä kursoririviltä trackerissa"
+            },
+            {
+              "key": "F8",
+              "description": "Pysäytä toisto"
+            },
+            {
               "key": "F11",
-              "description": "Koko näytön oskilloskooppinäkymä"
+              "description": "Koko näytön oskilloskooppinäyttämö"
             },
             {
               "key": "Esc",

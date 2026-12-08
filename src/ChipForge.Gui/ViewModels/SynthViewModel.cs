@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
@@ -124,12 +126,14 @@ public sealed partial class SynthViewModel : ObservableObject
     private readonly PreviewController _preview;
     private bool _loading;
     private bool _suppressSelectionClear;
+    private CancellationTokenSource? _liveSpecCts;
 
     public SynthViewModel(ProjectSession session, PreviewController preview)
     {
         _session = session;
         _preview = preview;
         _session.MidiLoaded += RefreshInstruments;
+        _session.PropertyChanged += OnSessionPropertyChanged;
         PreviewAudioService.InstrumentsCustomized += OnPreviewInstrumentsCustomized;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
@@ -139,7 +143,20 @@ public sealed partial class SynthViewModel : ObservableObject
     public void Shutdown()
     {
         _session.MidiLoaded -= RefreshInstruments;
+        _session.PropertyChanged -= OnSessionPropertyChanged;
         PreviewAudioService.InstrumentsCustomized -= OnPreviewInstrumentsCustomized;
+        _liveSpecCts?.Cancel();
+        _liveSpecCts?.Dispose();
+        _liveSpecCts = null;
+    }
+
+    private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ProjectSession.SoundFontPath) or nameof(ProjectSession.HasSoundFont)
+            && IsSpectrogramMode && HasSelection)
+        {
+            _ = RefreshLiveSpectrogramAsync();
+        }
     }
 
     private void OnPreviewInstrumentsCustomized()
@@ -213,6 +230,7 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private bool _isBuildingSf2;
     [ObservableProperty] private int _workspaceModeIndex;
     [ObservableProperty] private SidFontVisualRecord? _liveSpecVisual;
+    [ObservableProperty] private SidFontVisualRecord? _liveRefVisual;
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _proRoutingMode;
     [ObservableProperty] private bool _hasVariantRouting;
@@ -757,12 +775,21 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public async Task RefreshLiveSpectrogramAsync()
     {
+        _liveSpecCts?.Cancel();
+        _liveSpecCts?.Dispose();
+        _liveSpecCts = null;
+
         if (Selected is not { } item)
         {
             LiveSpecVisual = null;
+            LiveRefVisual = null;
             VisualsUpdated?.Invoke();
             return;
         }
+        var cts = new CancellationTokenSource();
+        _liveSpecCts = cts;
+        var ct = cts.Token;
+
         var ins = item.Def;
         var genome = PreviewAudioService.GetInstrumentGenome(ins.Id, ins);
         var filter = PreviewAudioService.GetInstrumentFilter(ins.Id);
@@ -777,20 +804,111 @@ public sealed partial class SynthViewModel : ObservableObject
             NeedsFilter = filter.FiltEnabled != 0,
             Layers = [layer],
         };
+
+        string? sf2Path = _session.HasSoundFont ? _session.SoundFontPath : null;
+        bool isPerc = ins.IsAutotunedPerc || (ins.BaseProg is int bp && bp >= GmPrograms.PercTimpani);
+        int? gmProg = isPerc ? 0 : ResolveGmProgramForInstrument(ins);
+        int refPitch = isPerc ? (ResolvePercNoteForInstrument(ins) ?? 38) : 60;
+
         IsRenderingVisuals = true;
         try
         {
-            var (_, vis) = await Task.Run(() => SidFontRenderer.RenderTierMonoAndVisual(tier, 60, 0.85f, 0.85f, ms));
-            if (ReferenceEquals(Selected, item))
+            var (vis, refVis) = await Task.Run(() =>
+            {
+                var (_, sidVis) = SidFontRenderer.RenderTierMonoAndVisual(tier, 60, 0.85f, 0.85f, ms);
+                SidFontVisualRecord? sf2Vis = null;
+                if (!string.IsNullOrWhiteSpace(sf2Path) && gmProg is int prog)
+                {
+                    float[] sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(
+                        sf2Path, prog, isPerc, refPitch, 0.85f,
+                        SidFontRenderer.DefaultSampleRate, midiVelocity: 96, legato: false);
+                    if (sf2Mono.Length > 0)
+                        sf2Vis = SidFontVisuals.ComputeVisualRecord(sf2Mono, (int)SidFontRenderer.DefaultSampleRate);
+                }
+                return (sidVis, sf2Vis);
+            }, ct);
+
+            if (!ct.IsCancellationRequested && ReferenceEquals(Selected, item))
             {
                 LiveSpecVisual = vis;
+                LiveRefVisual = refVis;
                 VisualsUpdated?.Invoke();
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer selection or SF2 change
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested && ReferenceEquals(Selected, item))
+            {
+                LiveSpecVisual = null;
+                LiveRefVisual = null;
+                VisualsUpdated?.Invoke();
+            }
+            _session.NotifyMessage($"ERROR rendering spectrogram: {ex.Message}");
+        }
         finally
         {
-            IsRenderingVisuals = false;
+            if (ReferenceEquals(_liveSpecCts, cts))
+                IsRenderingVisuals = false;
         }
+    }
+
+    private static int? ResolveGmProgramForInstrument(InstrumentDef ins)
+    {
+        if (ins.BaseProg is int bp and >= 0 and <= 127)
+            return bp;
+
+        foreach (var ev in PreviewAudioService.LastPreviewTimeline)
+        {
+            if (ev.SidInstId == ins.Id && ev.Prog is >= 0 and <= 127)
+                return ev.Prog;
+        }
+
+        string name = ins.Name?.Trim() ?? "";
+        if (name.Length == 0)
+            return null;
+
+        if (name.Length >= 3 && int.TryParse(name.AsSpan(0, 3), NumberStyles.Integer, CultureInfo.InvariantCulture, out int prefixProg)
+            && prefixProg is >= 0 and <= 127)
+        {
+            return prefixProg;
+        }
+
+        int? bestProg = null;
+        int bestLen = 0;
+        for (int p = 0; p < Catalog.GmNames.Length; p++)
+        {
+            string shortName = Catalog.GmShortName(p);
+            if (shortName.Length > bestLen && name.Contains(shortName, StringComparison.OrdinalIgnoreCase))
+            {
+                bestLen = shortName.Length;
+                bestProg = p;
+            }
+        }
+        return bestProg;
+    }
+
+    private static int? ResolvePercNoteForInstrument(InstrumentDef ins)
+    {
+        foreach (var ev in PreviewAudioService.LastPreviewTimeline)
+        {
+            if (ev.SidInstId == ins.Id && ev.Pitch is >= 27 and <= 87)
+                return ev.Pitch;
+        }
+        return ins.BaseProg switch
+        {
+            GmPrograms.PercTimpani => 47,
+            GmPrograms.PercSnare => 38,
+            GmPrograms.PercCymbal => 49,
+            GmPrograms.PercHighBell => 56,
+            GmPrograms.PercWoodblock => 76,
+            GmPrograms.PercShaker => 70,
+            GmPrograms.PercTambourine => 54,
+            _ => 38,
+        };
     }
 
     public async Task BuildFromSf2Async()

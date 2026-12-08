@@ -407,15 +407,68 @@ public sealed class PreviewTrackerSnapshot
 
     /// <summary>
     /// Estimates C64 rasterlines consumed per video frame by the GoatTracker 2 player
-    /// (1-SID ~22 lines/call, 2-SID ~38 lines/call, 3-SID ~54 lines/call, multiplied by multispeed).
+    /// from active voice channels, chip filter usage, modulation tables, and multispeed.
     /// </summary>
     public C64RasterEstimate EstimateRasterTime(int multispeed, bool isNtsc = false)
     {
         int frameLines = isNtsc ? 263 : 312;
         int callsPerFrame = multispeed == 0 ? 1 : Math.Clamp(multispeed, 1, 8);
-        int baseLinesPerCall = NumSids switch { 1 => 22, 2 => 38, _ => 54 };
-        // Slight reduction for 0.5x (25 Hz) averaged across frames
-        int est = multispeed == 0 ? baseLinesPerCall / 2 : baseLinesPerCall * callsPerFrame;
+        int baseLinesPerCall = NumSids switch { 1 => 10, 2 => 16, _ => 22 };
+
+        int activeChannels = 0;
+        int activeFilterChips = 0;
+        for (int chip = 0; chip < NumSids; chip++)
+        {
+            bool chipUsesFilter = false;
+            int baseCh = chip * 3;
+            for (int v = 0; v < 3; v++)
+            {
+                int ch = baseCh + v;
+                if (ch >= ChannelRows.Length)
+                    break;
+                var rows = ChannelRows[ch];
+                bool chActive = false;
+                int activeInst = 0;
+                for (int r = 0; r < rows.Length; r++)
+                {
+                    var cell = rows[r];
+                    if (cell.Inst > 0)
+                        activeInst = cell.Inst;
+
+                    bool hasNoteOrGate = (cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                        || cell.Note == Gt2Constants.NoteKeyOff
+                        || cell.Note == Gt2Constants.NoteKeyOn;
+                    if (hasNoteOrGate || cell.Cmd != Gt2Constants.CmdNone || cell.Data != 0)
+                        chActive = true;
+
+                    if ((cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
+                        || (cell.Cmd == Gt2Constants.CmdStopFilter && cell.Data > 0))
+                    {
+                        chipUsesFilter = true;
+                    }
+                    else if (!chipUsesFilter && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax && activeInst > 0)
+                    {
+                        var ins = FindInstrument(activeInst);
+                        if (ins is { FtPtr: > 0 })
+                            chipUsesFilter = true;
+                    }
+                }
+                if (chActive)
+                    activeChannels++;
+            }
+            if (chipUsesFilter)
+                activeFilterChips++;
+        }
+
+        if (activeFilterChips == 0 && Tables.FtL.Count > 0)
+            activeFilterChips = 1;
+
+        int modLines = (Tables.PtL.Count > 0 ? 3 : 0) + (Tables.WtL.Count > 0 ? 2 : 0);
+        int linesPerCall = baseLinesPerCall + activeChannels * 3 + activeFilterChips * 5 + modLines;
+
+        int est = multispeed == 0
+            ? Math.Max(1, linesPerCall / 2)
+            : Math.Clamp(linesPerCall * callsPerFrame, 1, frameLines * 8);
         double pct = Math.Min(100.0, (est / (double)frameLines) * 100.0);
         return new C64RasterEstimate(est, frameLines, pct, callsPerFrame);
     }

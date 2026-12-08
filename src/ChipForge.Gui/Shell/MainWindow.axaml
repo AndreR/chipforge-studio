@@ -16,6 +16,29 @@
         DragDrop.AllowDrop="True"
         WindowStartupLocation="CenterScreen">
 
+  <Window.Styles>
+    <Style Selector="StackPanel.railItems">
+      <Setter Property="Spacing" Value="2" />
+      <Setter Property="Margin" Value="0,6,0,0" />
+    </Style>
+    <Style Selector="RadioButton.rail > StackPanel">
+      <Setter Property="Spacing" Value="3" />
+    </Style>
+    <ContainerQuery Name="rail" Query="max-height:520">
+      <Style Selector="StackPanel.railItems">
+        <Setter Property="Spacing" Value="1" />
+        <Setter Property="Margin" Value="0,4,0,0" />
+      </Style>
+      <Style Selector="RadioButton.rail">
+        <Setter Property="MinHeight" Value="44" />
+        <Setter Property="Height" Value="44" />
+      </Style>
+      <Style Selector="RadioButton.rail > StackPanel">
+        <Setter Property="Spacing" Value="1" />
+      </Style>
+    </ContainerQuery>
+  </Window.Styles>
+
   <Grid RowDefinitions="44,*,Auto,Auto,Auto,26">
 
     <!-- ═════════════ Unified Header / Title Bar ═════════════ -->
@@ -23,59 +46,62 @@
 
     <!-- ═════════════ Rail + workspace ═════════════ -->
     <Grid Grid.Row="1" ColumnDefinitions="56,*">
-      <Border Grid.Column="0" Background="{DynamicResource BgBaseBrush}">
-        <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,6,0,0">
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsProject}" ToolTip.Tip="{l:T WsProjectTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconDocument}" />
-                <TextBlock Text="{l:T RailProject}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTracks}" ToolTip.Tip="{l:T WsTracksTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconTracks}" />
-                <TextBlock Text="{l:T RailTracks}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsArrangement}" ToolTip.Tip="{l:T WsArrangementTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconArrange}" />
-                <TextBlock Text="{l:T RailArrangement}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTimeline}" ToolTip.Tip="{l:T WsTimelineTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconTimeline}" />
-                <TextBlock Text="{l:T RailTimeline}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTracker}" ToolTip.Tip="{l:T WsTrackerTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconTracker}" />
-                <TextBlock Text="{l:T RailTracker}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSynth}" ToolTip.Tip="{l:T WsSynthTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconChip}" />
-                <TextBlock Text="{l:T RailSynth}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSidFont}" ToolTip.Tip="{l:T WsSidFontTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconNote}" />
-                <TextBlock Text="{l:T RailSidFont}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-            <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTools}" ToolTip.Tip="{l:T WsToolsTip}">
-              <StackPanel Spacing="3" HorizontalAlignment="Center">
-                <PathIcon Classes="lg" Data="{StaticResource IconWrench}" />
-                <TextBlock Text="{l:T RailTools}" FontSize="9.5" HorizontalAlignment="Center" />
-              </StackPanel>
-            </RadioButton>
-          </StackPanel>
-          <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom" Spacing="2" Margin="0,0,0,8">
+      <Border Grid.Column="0" Background="{DynamicResource BgBaseBrush}"
+              Container.Name="rail" Container.Sizing="Height">
+        <Grid RowDefinitions="*,Auto">
+          <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Classes="railItems">
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsProject}" ToolTip.Tip="{l:T WsProjectTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconDocument}" />
+                  <TextBlock Text="{l:T RailProject}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTracks}" ToolTip.Tip="{l:T WsTracksTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconTracks}" />
+                  <TextBlock Text="{l:T RailTracks}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsArrangement}" ToolTip.Tip="{l:T WsArrangementTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconArrange}" />
+                  <TextBlock Text="{l:T RailArrangement}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTimeline}" ToolTip.Tip="{l:T WsTimelineTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconTimeline}" />
+                  <TextBlock Text="{l:T RailTimeline}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTracker}" ToolTip.Tip="{l:T WsTrackerTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconTracker}" />
+                  <TextBlock Text="{l:T RailTracker}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSynth}" ToolTip.Tip="{l:T WsSynthTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconChip}" />
+                  <TextBlock Text="{l:T RailSynth}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsSidFont}" ToolTip.Tip="{l:T WsSidFontTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconNote}" />
+                  <TextBlock Text="{l:T RailSidFont}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+              <RadioButton Classes="rail" GroupName="ws" IsChecked="{Binding IsTools}" ToolTip.Tip="{l:T WsToolsTip}">
+                <StackPanel HorizontalAlignment="Center">
+                  <PathIcon Classes="lg" Data="{StaticResource IconWrench}" />
+                  <TextBlock Text="{l:T RailTools}" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </RadioButton>
+            </StackPanel>
+          </ScrollViewer>
+          <StackPanel Grid.Row="1" Spacing="2" Margin="0,4,0,8">
             <ToggleButton Classes="chip" Width="40" Height="30" CornerRadius="6" Padding="0" HorizontalAlignment="Center"
                           IsChecked="{Binding MonitorOpen}" ToolTip.Tip="{l:T ToggleMonitorTip}">
               <PathIcon Data="{StaticResource IconMonitor}" />
@@ -85,7 +111,7 @@
               <PathIcon Data="{StaticResource IconTerminal}" />
             </ToggleButton>
           </StackPanel>
-        </DockPanel>
+        </Grid>
       </Border>
 
       <Border Grid.Column="1"
@@ -120,8 +146,8 @@
     <Border Grid.Row="1"
             IsVisible="{Binding IsToastVisible}"
             IsHitTestVisible="False"
-            HorizontalAlignment="Right" VerticalAlignment="Bottom"
-            Margin="0,0,18,16"
+            HorizontalAlignment="Right" VerticalAlignment="Top"
+            Margin="0,12,18,0"
             Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
             CornerRadius="7" Padding="14,8"
             BoxShadow="0 6 20 0 #55000000">

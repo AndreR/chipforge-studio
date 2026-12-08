@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -39,6 +40,7 @@ public partial class App : Application
                     desktop.MainWindow = main;
                     main.Show();
                     splash.Close();
+                    await OpenStartupArgAsync(main, desktop.Args);
                 }
                 catch
                 {
@@ -46,10 +48,30 @@ public partial class App : Application
                     desktop.MainWindow = fallback;
                     fallback.Show();
                     splash.Close();
+                    await OpenStartupArgAsync(fallback, desktop.Args);
                 }
             }, DispatcherPriority.Background);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task OpenStartupArgAsync(MainWindow main, string[]? args)
+    {
+        if (args is not { Length: > 0 } || string.IsNullOrWhiteSpace(args[0]))
+            return;
+
+        string rawArg = args[0].Trim();
+        if (!File.Exists(rawArg))
+            return;
+
+        try
+        {
+            await main.ViewModel.Actions.OpenRecentFileAsync(Path.GetFullPath(rawArg));
+        }
+        catch (Exception ex)
+        {
+            main.ViewModel.Log.Append($"ERROR opening startup argument '{rawArg}': {ex.Message}");
+        }
     }
 }
