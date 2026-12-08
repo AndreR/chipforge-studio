@@ -63,6 +63,8 @@ public static unsafe class PreviewAudioService
     private static readonly Dictionary<int, string> _customRegressionInfo = [];
     private static readonly Dictionary<int, InstrumentVariantRule> _variantRules = [];
     private static readonly Dictionary<int, InstrumentDef> _customizedInstruments = [];
+    private static readonly Dictionary<int, ProjectInstrumentSnapshot> _instrumentBaselines = [];
+    private static readonly Dictionary<int, ProjectInstrumentProvenance> _instrumentProvenance = [];
     private static readonly HashSet<int> _manualAllowedIds = [];
     private static bool _manualInstrumentMode;
     private static bool _suppressAutoAllocation;
@@ -110,6 +112,8 @@ public static unsafe class PreviewAudioService
                 if (!_customGenomes.ContainsKey(ins.Id))
                     _customGenomes[ins.Id] = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
             }
+            if (!_instrumentBaselines.ContainsKey(ins.Id))
+                RecordBaselineLocked(ins, "autotune", _customRegressionInfo.GetValueOrDefault(ins.Id), overwrite: false);
         }
     }
 
@@ -125,6 +129,8 @@ public static unsafe class PreviewAudioService
         lock (_stateLock)
         {
             _customizedInstruments.Clear();
+            _instrumentBaselines.Clear();
+            _instrumentProvenance.Clear();
             _manualAllowedIds.Clear();
             _manualInstrumentMode = false;
             _suppressAutoAllocation = false;
@@ -212,15 +218,7 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = remaining;
             _suppressAutoAllocation = true;
             foreach (int id in idsToRemove)
-            {
-                _manualAllowedIds.Remove(id);
-                _customizedInstruments.Remove(id);
-                _customWavetables.Remove(id);
-                _customGenomes.Remove(id);
-                _customFilters.Remove(id);
-                _customRegressionInfo.Remove(id);
-                _variantRules.Remove(id);
-            }
+                RemoveInstrumentStateLocked(id);
             foreach (var cust in _customizedInstruments.Values)
                 ClearRemovedLayerRefs(cust, idsToRemove);
             _lastPreparedAlloc = null;
@@ -315,15 +313,7 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = remaining;
             _suppressAutoAllocation = true;
             foreach (int id in idsToRemove)
-            {
-                _manualAllowedIds.Remove(id);
-                _customizedInstruments.Remove(id);
-                _customWavetables.Remove(id);
-                _customGenomes.Remove(id);
-                _customFilters.Remove(id);
-                _customRegressionInfo.Remove(id);
-                _variantRules.Remove(id);
-            }
+                RemoveInstrumentStateLocked(id);
             foreach (var cust in _customizedInstruments.Values)
             {
                 if (idsToRemove.Contains(cust.DualLayerInstId))
@@ -993,6 +983,11 @@ public static unsafe class PreviewAudioService
                     _variantRules.TryAdd(ins.Id, ar);
             }
             _lastTables = alloc.Tables;
+            foreach (var ins in LastSidInstruments)
+            {
+                if (!_instrumentBaselines.ContainsKey(ins.Id))
+                    RecordBaselineLocked(ins, "autotune", _customRegressionInfo.GetValueOrDefault(ins.Id), overwrite: false);
+            }
         }
 
         int barRowsEff = Math.Max(4, prep.Meter.BarRows);
@@ -1352,10 +1347,19 @@ public static unsafe class PreviewAudioService
         if (opts.StandaloneSong is not null || string.IsNullOrWhiteSpace(opts.MidiPath))
             return 0;
 
+        long capturedEpoch;
+        lock (_stateLock)
+            capturedEpoch = _stateEpoch;
         var prep = PrepareSidAllocationCore(opts);
         ApplyCustomizedInstruments(prep.Alloc.Instruments, prep.Alloc.Tables);
         TrackerCellOverride.ApplyTo(prep.Alloc.ChRows, opts.TrackerOverrides);
-        var (previewNotes, voiceIndices, _) = BuildSidPreviewEvents(opts, prep, activeVoices);
+        var (previewNotes, voiceIndices, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices);
+        LastSidPreviewChipCount = 0;
+        lock (_stateLock)
+        {
+            if (_stateEpoch == capturedEpoch)
+                LastPreviewTimeline = timeline;
+        }
         if (previewNotes.Count == 0)
         {
             NativeDsp.chipforge_audio_stop();
@@ -1463,6 +1467,8 @@ public static unsafe class PreviewAudioService
                 instruments = instruments.Where(ins => _manualAllowedIds.Contains(ins.Id)).ToList();
             LastSidInstruments = instruments;
             _lastTables = tables;
+            foreach (var ins in instruments)
+                RecordBaselineLocked(ins, "standalone", null, overwrite: false);
             customGenomesSnap = new Dictionary<int, NativeSidGenome>(_customGenomes);
             customWavetablesSnap = _customWavetables.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
             customFiltersSnap = new Dictionary<int, NativeFilterSpec>(_customFilters);
@@ -1837,6 +1843,8 @@ public static unsafe class PreviewAudioService
             _customRegressionInfo.Clear();
             _variantRules.Clear();
             _customizedInstruments.Clear();
+            _instrumentBaselines.Clear();
+            _instrumentProvenance.Clear();
             _manualAllowedIds.Clear();
             _manualInstrumentMode = false;
             _suppressAutoAllocation = false;
@@ -1855,6 +1863,8 @@ public static unsafe class PreviewAudioService
             var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), is6581 ? "6581" : "8580", multispeed);
             LastSidInstruments = built.Instruments;
             _lastTables = built.Tables;
+            foreach (var ins in built.Instruments)
+                RecordBaselineLocked(ins, "default", null, overwrite: false);
             _stateEpoch++;
         }
     }
@@ -1930,6 +1940,7 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = list;
             _manualAllowedIds.Add(ins.Id);
             _customizedInstruments[ins.Id] = ins.Clone();
+            RecordBaselineLocked(ins, "custom", overwrite: true);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2196,6 +2207,7 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = list;
             _manualAllowedIds.Add(ins.Id);
             _customizedInstruments[ins.Id] = ins.Clone();
+            RecordBaselineLocked(ins, "sf2", _customRegressionInfo.GetValueOrDefault(ins.Id), overwrite: true);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2361,6 +2373,7 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = list;
             _manualAllowedIds.Add(clone.Id);
             _customizedInstruments[clone.Id] = clone.Clone();
+            RecordBaselineLocked(clone, "variant", _customRegressionInfo.GetValueOrDefault(clone.Id), overwrite: true);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2465,15 +2478,7 @@ public static unsafe class PreviewAudioService
                 {
                     list.RemoveAll(i => oldSubLayerIds.Contains(i.Id));
                     foreach (int oldSubId in oldSubLayerIds)
-                    {
-                        _manualAllowedIds.Remove(oldSubId);
-                        _customizedInstruments.Remove(oldSubId);
-                        _customWavetables.Remove(oldSubId);
-                        _customGenomes.Remove(oldSubId);
-                        _customFilters.Remove(oldSubId);
-                        _customRegressionInfo.Remove(oldSubId);
-                        _variantRules.Remove(oldSubId);
-                    }
+                        RemoveInstrumentStateLocked(oldSubId);
                 }
             }
 
@@ -2493,6 +2498,7 @@ public static unsafe class PreviewAudioService
                     list.Add(subDef);
                     _manualAllowedIds.Add(subDef.Id);
                     _customizedInstruments[subDef.Id] = subDef.Clone();
+                    RecordBaselineLocked(subDef, "sidfont", regInfo, overwrite: true);
                     extraSpecs.Add(new ExtraVoiceLayerSpec(
                         InstId: subId,
                         CrossChip: isCrossSid,
@@ -2543,12 +2549,238 @@ public static unsafe class PreviewAudioService
             LastSidInstruments = list;
             _manualAllowedIds.Add(ins.Id);
             _customizedInstruments[ins.Id] = ins.Clone();
+            RecordBaselineLocked(ins, "sidfont", regInfo, overwrite: true);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
         }
         InstrumentsCustomized?.Invoke();
         return ins;
+    }
+
+    private static void RemoveInstrumentStateLocked(int id)
+    {
+        _manualAllowedIds.Remove(id);
+        _customizedInstruments.Remove(id);
+        _instrumentBaselines.Remove(id);
+        _instrumentProvenance.Remove(id);
+        _customWavetables.Remove(id);
+        _customGenomes.Remove(id);
+        _customFilters.Remove(id);
+        _customRegressionInfo.Remove(id);
+        _variantRules.Remove(id);
+    }
+
+    private static ProjectInstrumentSnapshot CaptureSnapshotLocked(InstrumentDef ins)
+    {
+        var tables = _lastTables ?? new SongTables();
+        List<SidFont.SidFontWtRow> wtRows;
+        if (_customWavetables.TryGetValue(ins.Id, out var cwt))
+        {
+            wtRows = cwt.Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note)).ToList();
+        }
+        else if (ins.WtPtr > 0)
+        {
+            wtRows = [];
+            int idx = ins.WtPtr - 1;
+            int step = 0;
+            while (idx < tables.WtL.Count && step < 32)
+            {
+                byte w = tables.WtL[idx];
+                byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
+                if (w == 0xFF)
+                {
+                    byte loopRel = n > 0
+                        ? (byte)Math.Clamp(n - ins.WtPtr + 1, 1, Math.Max(1, wtRows.Count))
+                        : (byte)0;
+                    wtRows.Add(new SidFont.SidFontWtRow(0xFF, loopRel));
+                    break;
+                }
+                wtRows.Add(new SidFont.SidFontWtRow(w, n));
+                idx++;
+                step++;
+            }
+        }
+        else
+        {
+            wtRows = [];
+        }
+
+        var g = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
+        var f = _customFilters.TryGetValue(ins.Id, out var cf) ? cf : default;
+        return new ProjectInstrumentSnapshot
+        {
+            Def = ins.Clone(),
+            Wavetable = wtRows,
+            Genome = SidFont.SidFontGenomeData.FromNative(in g),
+            Filter = SidFont.SidFontFilterData.FromNative(in f),
+        };
+    }
+
+    private static void RecordBaselineLocked(InstrumentDef ins, string sourceKind, string? info = null, bool overwrite = false)
+    {
+        if (!overwrite && _instrumentBaselines.ContainsKey(ins.Id))
+            return;
+        _instrumentBaselines[ins.Id] = CaptureSnapshotLocked(ins);
+        _instrumentProvenance[ins.Id] = new ProjectInstrumentProvenance
+        {
+            SourceKind = sourceKind,
+            Info = info ?? (_customRegressionInfo.TryGetValue(ins.Id, out var ri) ? ri : null),
+            ImportedUtc = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+    }
+
+    public static bool IsInstrumentModifiedFromBaseline(int instId)
+    {
+        lock (_stateLock)
+        {
+            if (!_instrumentBaselines.TryGetValue(instId, out var baseline))
+                return false;
+            var ins = LastSidInstruments.FirstOrDefault(i => i.Id == instId);
+            if (ins is null)
+                return false;
+            return !CaptureSnapshotLocked(ins).ValueEquals(baseline);
+        }
+    }
+
+    public static bool ResetInstrumentToBaseline(int instId)
+    {
+        lock (_stateLock)
+        {
+            if (!_instrumentBaselines.TryGetValue(instId, out var baseline))
+                return false;
+            int idx = LastSidInstruments.FindIndex(i => i.Id == instId);
+            if (idx < 0)
+                return false;
+
+            var restored = baseline.Def.Clone();
+            var list = LastSidInstruments.ToList();
+            list[idx] = restored;
+            LastSidInstruments = list;
+
+            EnterManualModeLocked();
+            _manualAllowedIds.Add(restored.Id);
+            _customizedInstruments[restored.Id] = restored.Clone();
+            if (baseline.Wavetable.Count > 0)
+                _customWavetables[restored.Id] = baseline.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
+            else
+                _customWavetables.Remove(restored.Id);
+            _customGenomes[restored.Id] = baseline.Genome.ToNative();
+            if (baseline.Filter.Enabled != 0)
+                _customFilters[restored.Id] = baseline.Filter.ToNative();
+            else
+                _customFilters.Remove(restored.Id);
+            if (restored.AutoVariantRule is { } avr)
+                _variantRules[restored.Id] = avr;
+            else
+                _variantRules.Remove(restored.Id);
+            if (_instrumentProvenance.TryGetValue(restored.Id, out var prov) && !string.IsNullOrWhiteSpace(prov.Info))
+                _customRegressionInfo[restored.Id] = prov.Info;
+
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+        InstrumentsCustomized?.Invoke();
+        return true;
+    }
+
+    public static ProjectInstrumentsData ExportProjectInstruments()
+    {
+        lock (_stateLock)
+        {
+            var entries = new List<ProjectInstrumentEntry>(LastSidInstruments.Count);
+            foreach (var ins in LastSidInstruments)
+            {
+                var curSnap = CaptureSnapshotLocked(ins);
+                var baseSnap = _instrumentBaselines.TryGetValue(ins.Id, out var b)
+                    ? b.DeepClone()
+                    : curSnap.DeepClone();
+                _instrumentProvenance.TryGetValue(ins.Id, out var prov);
+                bool modified = !curSnap.ValueEquals(baseSnap);
+                entries.Add(new ProjectInstrumentEntry
+                {
+                    Id = ins.Id,
+                    Provenance = prov ?? new ProjectInstrumentProvenance
+                    {
+                        SourceKind = _manualInstrumentMode ? "manual" : "auto",
+                        Info = _customRegressionInfo.GetValueOrDefault(ins.Id),
+                    },
+                    Baseline = baseSnap,
+                    Current = modified ? curSnap : null,
+                });
+            }
+
+            return new ProjectInstrumentsData
+            {
+                ManualInstrumentMode = _manualInstrumentMode,
+                SuppressAutoAllocation = _suppressAutoAllocation,
+                ManualAllowedIds = [.. _manualAllowedIds.OrderBy(x => x)],
+                VariantRules = new Dictionary<int, InstrumentVariantRule>(_variantRules),
+                Entries = entries,
+            };
+        }
+    }
+
+    public static void RestoreProjectInstruments(ProjectInstrumentsData? data)
+    {
+        if (data is null)
+            return;
+
+        lock (_stateLock)
+        {
+            _customizedInstruments.Clear();
+            _instrumentBaselines.Clear();
+            _instrumentProvenance.Clear();
+            _customWavetables.Clear();
+            _customGenomes.Clear();
+            _customFilters.Clear();
+            _customRegressionInfo.Clear();
+            _variantRules.Clear();
+            _manualAllowedIds.Clear();
+
+            _manualInstrumentMode = data.ManualInstrumentMode || data.Entries.Count > 0;
+            _suppressAutoAllocation = data.SuppressAutoAllocation;
+            foreach (int id in data.ManualAllowedIds)
+                _manualAllowedIds.Add(id);
+
+            foreach (var (id, rule) in data.VariantRules)
+                _variantRules[id] = rule;
+
+            var list = new List<InstrumentDef>(data.Entries.Count);
+            foreach (var entry in data.Entries)
+            {
+                var baseline = entry.Baseline.DeepClone();
+                var eff = entry.Effective.DeepClone();
+                var def = eff.Def.Clone();
+                if (_variantRules.TryGetValue(def.Id, out var vr))
+                    def.AutoVariantRule = vr;
+
+                list.Add(def);
+                _manualAllowedIds.Add(def.Id);
+                _customizedInstruments[def.Id] = def.Clone();
+                _instrumentBaselines[def.Id] = baseline;
+                if (entry.Provenance is not null)
+                    _instrumentProvenance[def.Id] = entry.Provenance;
+                if (eff.Wavetable.Count > 0)
+                    _customWavetables[def.Id] = eff.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
+                _customGenomes[def.Id] = eff.Genome.ToNative();
+                if (eff.Filter.Enabled != 0)
+                    _customFilters[def.Id] = eff.Filter.ToNative();
+                if (!string.IsNullOrWhiteSpace(entry.Provenance?.Info))
+                    _customRegressionInfo[def.Id] = entry.Provenance.Info;
+            }
+
+            LastSidInstruments = list;
+            LastPreviewTimeline = [];
+            LastTimelineMeta = null;
+            LastTrackerSnapshot = null;
+            _lastTables = null;
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+        InstrumentsCustomized?.Invoke();
     }
 
     public static bool ExportWav(string path) =>

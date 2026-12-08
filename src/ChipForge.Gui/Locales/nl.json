@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Handmatige instrumentbewerkingen/-verwijderingen negeren en automatisch opnieuw berekenen",
   "PreviewNoSidFontOrInstrumentsWarning": "Geen SidFont geladen en geen handmatige instrumenten aanwezig. Laad een .sidfont-pakket of maak instrumenten aan in Synth.",
   "AuditionSoloLayer": "Solo-laag",
-  "AuditionSoloLayerTip": "Alleen de geselecteerde laag voorbeluisteren in plaats van de volledige meerstemmige combo"
+  "AuditionSoloLayerTip": "Alleen de geselecteerde laag voorbeluisteren in plaats van de volledige meerstemmige combo",
+  "SynthResetBaseline": "↺ Origineel",
+  "SynthResetBaselineTip": "Herstel dit instrument naar de bevroren basiskopie van import/autotune",
+  "EmbedSourceMidi": "MIDI/SNG-bron insluiten in projectbestand",
+  "EmbedSourceMidiTip": "Sluit het geladen MIDI- of SNG-bestand direct in het .chipforge-projectarchief in"
 }

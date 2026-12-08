@@ -171,6 +171,11 @@
                   </StackPanel>
 
                   <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button Classes="dense"
+                            IsVisible="{Binding Synth.IsSelectedModifiedFromBaseline}"
+                            Content="{l:T SynthResetBaseline}"
+                            ToolTip.Tip="{l:T SynthResetBaselineTip}"
+                            Click="OnResetBaselineClick" />
                     <ToggleButton Classes="chip"
                                   IsChecked="{Binding Synth.AuditionSelectedLayerOnly}"
                                   IsVisible="{Binding Synth.IsComboInstrument}"

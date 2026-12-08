@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Hylkää manuaaliset soitinmuokkaukset ja laske automaattiset soittimet uudelleen",
   "PreviewNoSidFontOrInstrumentsWarning": "SidFont-pakettia ei ole ladattu eikä käsin luotuja soittimia ole. Lataa .sidfont-paketti tai luo soittimet Synthissä.",
   "AuditionSoloLayer": "Soolokerros",
-  "AuditionSoloLayerTip": "Esikuuntele vain valittu kerros koko moniäänisen yhdistelmän sijaan"
+  "AuditionSoloLayerTip": "Esikuuntele vain valittu kerros koko moniäänisen yhdistelmän sijaan",
+  "SynthResetBaseline": "↺ Alkuperäinen",
+  "SynthResetBaselineTip": "Palauta tämä soitin tuonnin/autotunen tallennettuun alkuperäistilaan",
+  "EmbedSourceMidi": "Upota MIDI/SNG-lähde projektitiedostoon",
+  "EmbedSourceMidiTip": "Upottaa ladatun MIDI- tai SNG-tiedoston suoraan .chipforge-projektiarkistoon"
 }

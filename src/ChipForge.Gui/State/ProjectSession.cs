@@ -135,6 +135,7 @@ public sealed partial class ProjectSession : ObservableObject
     // ───────────────────────────── Autotune / DSP / SidFont ─────────────────────────────
     [ObservableProperty] private bool _autotune;
     [ObservableProperty] private bool _useSidFont = true;
+    [ObservableProperty] private bool _embedSourceMidi = true;
     [ObservableProperty] private bool _autoGenerateArrangementOnLoad;
     [ObservableProperty] private bool _autotuneAlways;
     [ObservableProperty] private string _soundFontPath = "";
@@ -622,7 +623,7 @@ public sealed partial class ProjectSession : ObservableObject
         OnPropertyChanged(nameof(MidiFileName));
         MidiLoaded?.Invoke();
         TracksChanged?.Invoke();
-        if (hasMidi && AutoGenerateArrangementOnLoad)
+        if (hasMidi && AutoGenerateArrangementOnLoad && !_loadingProject)
         {
             StrophePlanReplaced?.Invoke();
             RegenerateDefaultPlanAsync(markEdited: false).FireAndForget(context: "Session");
@@ -745,10 +746,13 @@ public sealed partial class ProjectSession : ObservableObject
             || !string.IsNullOrWhiteSpace(o.SidFontEntryId)
             || !string.IsNullOrWhiteSpace(o.SidFontTierKind));
 
-    // ───────────────────────────── Project files (.chipforge.json) ─────────────────────────────
+    // ───────────────────────────── Project files (.chipforge) ─────────────────────────────
 
     public static string AutoSavePath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "autosave.chipforge.json");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "autosave.chipforge");
+
+    public static string ProjectSourceCacheDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "project_cache");
 
     public bool HasAutoSaveRecovery => File.Exists(AutoSavePath);
 
@@ -782,31 +786,154 @@ public sealed partial class ProjectSession : ObservableObject
         }
     }
 
+    private bool _loadingProject;
+    internal bool IsLoadingProject => _loadingProject;
+
     public void LoadProject(string path)
     {
-        var proj = ArrangementProjectSerializer.Load(path);
-        if (proj.StandaloneSong is not null && !string.IsNullOrEmpty(InputPath))
+        var proj = ProjectArchive.Load(path);
+        string? projectDir = Path.GetDirectoryName(Path.GetFullPath(path));
+        var m = proj.Manifest;
+        var src = m.Source;
+
+        string? resolvedSngPath = null;
+        string? resolvedMidiPath = null;
+        if (proj.EmbeddedSourceBytes is { Length: > 0 } raw)
         {
-            InputPath = "";
-            OutputPath = "";
+            string defaultName = string.Equals(src.InputKind, "sng", StringComparison.OrdinalIgnoreCase) ? "song.sng" : "song.mid";
+            string rawName = !string.IsNullOrWhiteSpace(src.OriginalFileName)
+                ? Path.GetFileName(src.OriginalFileName)
+                : "";
+            string fileName = (string.IsNullOrWhiteSpace(rawName) || rawName is "." or "..") ? defaultName : rawName;
+            string hexSha = string.Concat((src.MidiSha256 ?? "").Where(Uri.IsHexDigit));
+            string subKey = hexSha.Length >= 8
+                ? hexSha[..Math.Min(12, hexSha.Length)].ToLowerInvariant()
+                : Guid.NewGuid().ToString("N")[..12];
+            string cacheDir = Path.Combine(ProjectSourceCacheDir, subKey);
+            Directory.CreateDirectory(cacheDir);
+            string extractedPath = Path.Combine(cacheDir, fileName);
+            File.WriteAllBytes(extractedPath, raw);
+            if (string.Equals(src.InputKind, "sng", StringComparison.OrdinalIgnoreCase))
+                resolvedSngPath = extractedPath;
+            else
+                resolvedMidiPath = extractedPath;
+        }
+        else if (string.Equals(src.InputKind, "midi", StringComparison.OrdinalIgnoreCase)
+            || (!string.Equals(src.InputKind, "sng", StringComparison.OrdinalIgnoreCase)
+                && (!string.IsNullOrWhiteSpace(src.MidiPath) || !string.IsNullOrWhiteSpace(src.MidiRelativePath))))
+        {
+            resolvedMidiPath = ProjectArchive.ResolveExistingPath(projectDir, src.MidiRelativePath, src.MidiPath);
+        }
+        else if (string.Equals(src.InputKind, "sng", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedSngPath = ProjectArchive.ResolveExistingPath(projectDir, src.MidiRelativePath, proj.Tracker.StandaloneSong?.ImportedSngPath);
         }
 
         _suspendOptionEvents = true;
+        _loadingProject = true;
         try
         {
-            StrophesIndex = proj.Strophes is >= 1 and <= 6 ? proj.Strophes.Value : 0;
-            if (proj.Accompany is { } acc)
-                AccompanyModeIndex = acc switch { AccompanimentMode.On => 1, AccompanimentMode.Off => 2, _ => 0 };
-            if (!string.IsNullOrWhiteSpace(proj.AccompanyStyle))
+        try
+        {
+            // Reset all transient session state first so same-path reloads, "none", or missing sources never leave stale data.
+            _planRequestId++;
+            IsPlanBusy = false;
+            PreviewAudioService.ClearSidInstruments();
+            InputPath = "";
+            OutputPath = "";
+            StandaloneSong = null;
+            SourceAudioPath = null;
+            ActiveAudioRefMap = null;
+            ActiveAudioRefMapPath = null;
+            MidiStats = null;
+            MidiInfo = null;
+            TrackSummaries = [];
+            TrackOverrides = [];
+            StrophePlan = [];
+            TrackerOverrides = [];
+            TrackerBookmarks = [];
+            ChordTrack = [];
+            Subtunes = [new SubtuneEntry { Name = "00 Main" }];
+
+            if (!string.IsNullOrWhiteSpace(resolvedSngPath) && File.Exists(resolvedSngPath))
+            {
+                LoadSngFile(resolvedSngPath);
+            }
+            else if (!string.IsNullOrWhiteSpace(resolvedMidiPath) && File.Exists(resolvedMidiPath))
+            {
+                InputPath = resolvedMidiPath;
+            }
+            _planRequestId++;
+
+            // Restore hardware & engine settings
+            NumSidsIndex = Math.Clamp(m.Hardware.NumSids - 1, 0, 2);
+            if (m.Hardware.SidModels.Count > 0)
+                Sid1ModelIndex = string.Equals(m.Hardware.SidModels[0], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            if (m.Hardware.SidModels.Count > 1)
+                Sid2ModelIndex = string.Equals(m.Hardware.SidModels[1], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            if (m.Hardware.SidModels.Count > 2)
+                Sid3ModelIndex = string.Equals(m.Hardware.SidModels[2], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            if (!string.IsNullOrWhiteSpace(m.Hardware.Sid2Address))
+                Sid2Address = m.Hardware.Sid2Address;
+            VideoStandardIndex = m.Hardware.VideoStandard == VideoStandard.Ntsc ? 1 : 0;
+            Multispeed = Math.Clamp(m.Hardware.Multispeed, 0, 16);
+            ViceStereoModeIndex = Math.Clamp(m.Hardware.ViceStereoPreviewMode, 0, 2);
+
+            StrophesIndex = m.Engine.Strophes is >= 1 and <= 6 ? m.Engine.Strophes.Value : 0;
+            AccompanyModeIndex = m.Engine.Accompany switch { AccompanimentMode.On => 1, AccompanimentMode.Off => 2, _ => 0 };
+            if (!string.IsNullOrWhiteSpace(m.Engine.AccompanyStyle))
             {
                 int styleIdx = StyleOptions.ToList().FindIndex(s =>
-                    string.Equals(s.Id, proj.AccompanyStyle, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(s.Id, m.Engine.AccompanyStyle, StringComparison.OrdinalIgnoreCase));
                 if (styleIdx >= 0) AccompanyStyleIndex = styleIdx;
             }
-        }
-        finally { _suspendOptionEvents = false; }
+            VoiceAllocIndex = m.Engine.VoiceAlloc switch { VoiceAllocationMode.Fixed => 1, VoiceAllocationMode.Poly => 2, _ => 0 };
+            StereoStageIndex = m.Engine.StereoStage == StereoStageMode.Spectral ? 1 : 0;
+            FilterRoutingIndex = Math.Clamp((int)m.Engine.FilterRouting, 0, 2);
+            AudibilityIndex = m.Engine.AudibilityMode == AudibilityMode.Relaxed ? 1 : 0;
+            Layering = m.Engine.Layering;
+            ReverbIndex = m.Engine.Reverb switch { true => 1, false => 2, _ => 0 };
+            Brightness = m.Engine.Brightness;
+            NoMasterVol = m.Engine.NoMasterVol;
+            Score = m.Engine.Score;
+            Autotune = m.Engine.Autotune;
+            AutotuneAlways = m.Engine.AutotuneAlways;
+            TempoText = m.Engine.TrackerTempo?.ToString() ?? "";
+            MaxRamBytesText = m.Engine.MaxRamBytes?.ToString() ?? "";
 
-        var byTrk = (proj.Tracks ?? []).ToDictionary(t => t.TrackIndex);
+            SongTitle = m.SongTitle ?? "";
+            Author = m.Author ?? "";
+            Copyright = m.Copyright ?? "";
+            if (!string.IsNullOrWhiteSpace(src.OutputPath))
+                OutputPath = src.OutputPath;
+
+            if (ProjectArchive.ResolveExistingPath(projectDir, src.SoundFontRelativePath, src.SoundFontPath) is { } sf2Path)
+                SoundFontPath = sf2Path;
+            UseSidFont = src.UseSidFont;
+            EmbedSourceMidi = src.EmbedSourceMidi;
+            if (src.SidFontRefs.Count > 0)
+            {
+                var resolvedPacks = src.SidFontRefs
+                    .Select(r => ProjectArchive.ResolveExistingPath(projectDir, r.RelativePath, r.Path))
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .ToList();
+                ActiveSidFontPaths = resolvedPacks.Count > 0 ? string.Join(";", resolvedPacks!) : null;
+                ActiveSidFontStack = !string.IsNullOrWhiteSpace(ActiveSidFontPaths)
+                    ? SidFontStack.LoadFromPathSpec(ActiveSidFontPaths)
+                    : null;
+            }
+            else
+            {
+                ActiveSidFontPaths = null;
+                ActiveSidFontStack = null;
+            }
+        }
+        finally
+        {
+            _suspendOptionEvents = false;
+        }
+
+        var byTrk = proj.Arrangement.Tracks.ToDictionary(t => t.TrackIndex);
         foreach (var ov in TrackOverrides)
         {
             if (byTrk.TryGetValue(ov.TrackIndex, out var loaded))
@@ -819,54 +946,185 @@ public sealed partial class ProjectSession : ObservableObject
                 ov.SidFontTierKind = loaded.SidFontTierKind;
             }
         }
-        if (proj.StrophePlan is { Count: > 0 })
+        if (TrackOverrides.Count == 0 && proj.Arrangement.Tracks.Count > 0)
+            TrackOverrides = proj.Arrangement.Tracks.Select(t => t.Clone()).ToList();
+
+        if (proj.Arrangement.StrophePlan.Count > 0)
         {
             _planRequestId++;
-            StrophePlan = proj.StrophePlan.Select(s => s.Clone()).ToList();
+            StrophePlan = proj.Arrangement.StrophePlan.Select(s => s.Clone()).ToList();
             _arrangementEdited = true;
             StrophePlanReplaced?.Invoke();
         }
-        TrackerOverrides = proj.TrackerOverrides?.Select(o => o.Clone()).ToList() ?? [];
-        TrackerBookmarks = proj.TrackerBookmarks?.Select(b => b.Clone()).ToList() ?? [];
-        ChordTrack = proj.ChordTrack?.Select(c => c.Clone()).ToList() ?? [];
-        Subtunes = proj.Subtunes is { Count: > 0 }
-            ? proj.Subtunes.Select(s => s.Clone()).ToList()
-            : [new SubtuneEntry { Name = "00 Main" }];
-        ActiveSubtuneIndex = 0;
-        OnPropertyChanged(nameof(ActiveSubtuneIndex));
-        BypassTrackerEdits = false;
-        if (proj.StandaloneSong is not null)
+        else if (TrackSummaries.Count == 0)
         {
-            StandaloneSong = proj.StandaloneSong.Clone();
+            StrophePlan = [];
+            StrophePlanReplaced?.Invoke();
+        }
+
+        TrackerBookmarks = proj.Arrangement.TrackerBookmarks.Select(b => b.Clone()).ToList();
+        ChordTrack = proj.Arrangement.ChordTrack.Select(c => c.Clone()).ToList();
+        Subtunes = proj.Tracker.Subtunes.Count > 0
+            ? proj.Tracker.Subtunes.Select(s => s.Clone()).ToList()
+            : [new SubtuneEntry { Name = "00 Main" }];
+        if (!string.IsNullOrWhiteSpace(resolvedSngPath))
+        {
+            foreach (var sub in Subtunes)
+            {
+                if (sub.StandaloneSong is not null && !string.IsNullOrWhiteSpace(sub.StandaloneSong.ImportedSngPath))
+                    sub.StandaloneSong.ImportedSngPath = resolvedSngPath;
+            }
+        }
+        ActiveSubtuneIndex = Math.Clamp(m.ActiveSubtuneIndex, 0, Math.Max(0, Subtunes.Count - 1));
+        if (ActiveSubtuneIndex < Subtunes.Count)
+        {
+            var curSub = Subtunes[ActiveSubtuneIndex];
+            TrackerOverrides = curSub.TrackerOverrides.Select(o => o.Clone()).ToList();
+            if (curSub.Bookmarks.Count > 0) TrackerBookmarks = curSub.Bookmarks.Select(b => b.Clone()).ToList();
+            if (curSub.Chords.Count > 0) ChordTrack = curSub.Chords.Select(c => c.Clone()).ToList();
+        }
+        else
+        {
+            TrackerOverrides = [];
+        }
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        BypassTrackerEdits = proj.Tracker.BypassTrackerEdits;
+        if (proj.Tracker.StandaloneSong is not null)
+        {
+            StandaloneSong = proj.Tracker.StandaloneSong.Clone();
+            if (!string.IsNullOrWhiteSpace(resolvedSngPath))
+                StandaloneSong.ImportedSngPath = resolvedSngPath;
             OnPropertyChanged(nameof(IsStandaloneMode));
             OnPropertyChanged(nameof(HasActiveSong));
             OnPropertyChanged(nameof(MidiFileName));
         }
-        PreviewAudioService.RestoreVariantRules(proj.VariantRules);
+        else
+        {
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(HasActiveSong));
+            OnPropertyChanged(nameof(MidiFileName));
+        }
+
+        PreviewAudioService.RestoreProjectInstruments(proj.Instruments);
         TracksChanged?.Invoke();
         OptionsChanged?.Invoke();
+        }
+        finally
+        {
+            _loadingProject = false;
+        }
     }
 
     public void SaveProject(string path)
     {
         SaveCurrentToActiveSubtune();
-        var proj = new ArrangementProject
+        string? projectDir = Path.GetDirectoryName(Path.GetFullPath(path));
+
+        string inputKind = IsStandaloneMode
+            ? (!string.IsNullOrWhiteSpace(StandaloneSong?.ImportedSngPath) ? "sng" : "standalone")
+            : (HasMidi ? "midi" : "none");
+
+        string? srcFilePath = inputKind switch
         {
-            Strophes = StrophesValue,
-            Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
-            AccompanyStyle = AccompanyStyleId,
-            Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
-            StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
-            TrackerOverrides = TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
-            TrackerBookmarks = TrackerBookmarks.Count > 0 ? TrackerBookmarks.Select(b => b.Clone()).ToList() : null,
-            ChordTrack = ChordTrack.Count > 0 ? ChordTrack.Select(c => c.Clone()).ToList() : null,
-            Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
-            StandaloneSong = StandaloneSong?.Clone(),
-            VariantRules = PreviewAudioService.GetAllVariantRules() is { Count: > 0 } vr
-                ? new Dictionary<int, InstrumentVariantRule>(vr)
-                : null,
+            "midi" when !string.IsNullOrWhiteSpace(InputPath) && File.Exists(InputPath) => InputPath,
+            "sng" when !string.IsNullOrWhiteSpace(StandaloneSong?.ImportedSngPath) && File.Exists(StandaloneSong.ImportedSngPath) => StandaloneSong.ImportedSngPath,
+            _ => null,
         };
-        ArrangementProjectSerializer.Save(path, proj);
+
+        byte[]? embeddedBytes = null;
+        string? embeddedEntry = null;
+        if (EmbedSourceMidi && srcFilePath is not null)
+        {
+            embeddedBytes = File.ReadAllBytes(srcFilePath);
+            embeddedEntry = inputKind == "sng" ? "source/song.sng" : "source/song.mid";
+        }
+
+        var sidFontRefs = (ActiveSidFontPaths ?? "")
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => new ProjectSidFontRef
+            {
+                Path = p,
+                RelativePath = ProjectArchive.MakeRelativePathSafe(projectDir, p),
+            })
+            .ToList();
+
+        TryBuildOptions(out var opts, out _);
+        var proj = new ChipForgeProjectFile
+        {
+            Manifest = new ProjectManifest
+            {
+                SongTitle = NullIfBlank(SongTitle),
+                Author = NullIfBlank(Author),
+                Copyright = NullIfBlank(Copyright),
+                ActiveSubtuneIndex = ActiveSubtuneIndex,
+                Source = new ProjectSourceSpec
+                {
+                    InputKind = inputKind,
+                    EmbeddedSourceEntry = embeddedEntry,
+                    OriginalFileName = srcFilePath is not null ? Path.GetFileName(srcFilePath) : null,
+                    MidiPath = NullIfBlank(srcFilePath ?? InputPath),
+                    MidiRelativePath = ProjectArchive.MakeRelativePathSafe(projectDir, srcFilePath ?? NullIfBlank(InputPath)),
+                    MidiSha256 = ProjectArchive.ComputeFileSha256(srcFilePath),
+                    OutputPath = NullIfBlank(OutputPath),
+                    SoundFontPath = NullIfBlank(SoundFontPath),
+                    SoundFontRelativePath = ProjectArchive.MakeRelativePathSafe(projectDir, NullIfBlank(SoundFontPath)),
+                    AudioRefMapPath = NullIfBlank(ActiveAudioRefMapPath),
+                    UseSidFont = UseSidFont,
+                    EmbedSourceMidi = EmbedSourceMidi,
+                    SidFontRefs = sidFontRefs,
+                },
+                Hardware = new ProjectHardwareSpec
+                {
+                    NumSids = NumSids,
+                    SidModels =
+                    [
+                        Sid1ModelIndex == 1 ? "6581" : "8580",
+                        Sid2ModelIndex == 1 ? "6581" : "8580",
+                        Sid3ModelIndex == 1 ? "6581" : "8580",
+                    ],
+                    Sid2Address = Sid2Address,
+                    VideoStandard = VideoStandardIndex == 1 ? VideoStandard.Ntsc : VideoStandard.Pal,
+                    Multispeed = Multispeed,
+                    ViceStereoPreviewMode = ViceStereoModeIndex,
+                },
+                Engine = new ProjectEngineSpec
+                {
+                    Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },
+                    AccompanyStyle = AccompanyStyleId,
+                    Strophes = StrophesValue,
+                    VoiceAlloc = VoiceAllocIndex switch { 1 => VoiceAllocationMode.Fixed, 2 => VoiceAllocationMode.Poly, _ => VoiceAllocationMode.Auto },
+                    StereoStage = StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral,
+                    FilterRouting = (FilterRoutingMode)Math.Clamp(FilterRoutingIndex, 0, 2),
+                    AudibilityMode = AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative,
+                    Layering = Layering,
+                    Reverb = ReverbIndex switch { 1 => true, 2 => false, _ => null },
+                    Brightness = Math.Round(Brightness, 2),
+                    NoMasterVol = NoMasterVol,
+                    Score = Score,
+                    Autotune = opts?.Autotune ?? Autotune,
+                    AutotuneAlways = AutotuneAlways,
+                    TrackerTempo = opts?.TrackerTempo,
+                    PatternLen = opts?.PatternLen,
+                    MaxRamBytes = opts?.MaxRamBytes,
+                },
+            },
+            Instruments = PreviewAudioService.ExportProjectInstruments(),
+            Arrangement = new ProjectArrangementData
+            {
+                Tracks = TrackOverrides.Select(t => t.Clone()).ToList(),
+                StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
+                ChordTrack = ChordTrack.Select(c => c.Clone()).ToList(),
+                TrackerBookmarks = TrackerBookmarks.Select(b => b.Clone()).ToList(),
+            },
+            Tracker = new ProjectTrackerData
+            {
+                Subtunes = Subtunes.Select(s => s.Clone()).ToList(),
+                BypassTrackerEdits = BypassTrackerEdits,
+                StandaloneSong = StandaloneSong?.Clone(),
+            },
+            EmbeddedSourceBytes = embeddedBytes,
+        };
+        ProjectArchive.Save(path, proj);
     }
 
     // ───────────────────────────── Options building ─────────────────────────────

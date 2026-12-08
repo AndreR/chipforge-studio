@@ -156,6 +156,8 @@ public partial class SynthView : UserControl
 
     private void OnDeleteInstrumentClick(object? sender, RoutedEventArgs e) => Vm?.Synth.DeleteSelectedInstrument();
 
+    private void OnResetBaselineClick(object? sender, RoutedEventArgs e) => Vm?.Synth.ResetSelectedToBaseline();
+
     private async void OnResetAutoClick(object? sender, RoutedEventArgs e)
     {
         if (Vm is not { } vm || vm.Synth.IsBusy) return;

@@ -301,8 +301,9 @@ public static class Program
                 }
                 case "--arrangement":
                 {
-                    var proj = ArrangementProjectSerializer.Load(Next());
-                    ArrangementProjectSerializer.ApplyToOptions(proj, opts);
+                    string arrPath = Next();
+                    var proj = ProjectArchive.Load(arrPath);
+                    ProjectArchive.ApplyToOptions(proj, opts, Path.GetDirectoryName(Path.GetFullPath(arrPath)));
                     break;
                 }
                 case "--gt2reloc":
@@ -334,7 +335,7 @@ public static class Program
         Console.WriteLine("         --accompany|--no-accompany, --accompany-style auto|bordun|discantus|estampie|organum|arpeggio|none,");
         Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --brightness N,");
         Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
-        Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge.json>,");
+        Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge>,");
         Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --score");
         Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
     }

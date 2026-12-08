@@ -1026,5 +1026,9 @@
   "SynthResetAutoTip": "Ignorera manuella instrumentändringar/borttagningar och räkna om automatiska instrument",
   "PreviewNoSidFontOrInstrumentsWarning": "Ingen SidFont laddad och inga manuella instrument finns. Ladda ett .sidfont-paket eller skapa instrument i Synth.",
   "AuditionSoloLayer": "Sololager",
-  "AuditionSoloLayerTip": "Förhandslyssna bara på det valda lagret i stället för hela flerrösts-kombon"
+  "AuditionSoloLayerTip": "Förhandslyssna bara på det valda lagret i stället för hela flerrösts-kombon",
+  "SynthResetBaseline": "↺ Original",
+  "SynthResetBaselineTip": "Återställ detta instrument till dess frysta originalkopia från import/autotune",
+  "EmbedSourceMidi": "Bädda in MIDI/SNG-källa i projektfilen",
+  "EmbedSourceMidiTip": "Bäddar in den laddade MIDI- eller SNG-filen direkt i .chipforge-projektarkivet"
 }
