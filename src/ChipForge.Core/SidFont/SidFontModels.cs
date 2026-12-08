@@ -55,6 +55,18 @@ public static class SidFontTierKinds
         CrossSid6v => 9,
         _ => 99,
     };
+
+    /// <summary>
+    /// Computes the peak simultaneous voices consumed on a single SID chip for a tier
+    /// (<c>1</c> for 1V / CrossSid2v / CrossSid3v, <c>2</c> for SameChip2v / CrossSid4v / CrossSid6v,
+    /// <c>3</c> for SameChip3v).
+    /// </summary>
+    public static int ComputeMaxVoicesPerChip(int voices, int chipCount)
+    {
+        int v = Math.Max(1, voices);
+        int c = Math.Max(1, chipCount);
+        return (v + c - 1) / c;
+    }
 }
 
 /// <summary>

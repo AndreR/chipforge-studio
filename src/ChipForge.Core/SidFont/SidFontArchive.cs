@@ -191,6 +191,7 @@ public static class SidFontArchive
         var ordered = bestByKind
             .OrderBy(c => c.Cost.ChipCount)
             .ThenBy(c => c.Cost.Voices)
+            .ThenBy(c => c.Cost.MaxVoicesPerChip)
             .ThenBy(c => c.Cost.NeedsFilter)
             .ThenBy(c => c.Cost.WtRows)
             .ThenBy(c => c.Cost.KindRank)
@@ -514,22 +515,24 @@ public static class SidFontArchive
         return JsonSerializer.Deserialize<T>(stream, SidFontJson.Options);
     }
 
-    private readonly record struct TierCostKey(int ChipCount, int Voices, int NeedsFilter, int WtRows, int KindRank);
+    private readonly record struct TierCostKey(int ChipCount, int Voices, int MaxVoicesPerChip, int NeedsFilter, int WtRows, int KindRank);
     private sealed record TierCandidate(SidFontTier Tier, TierCostKey Cost, string Signature);
 
     private static TierCostKey GetCost(SidFontTier tier)
     {
         int chipCount = tier.Chips is { Count: > 0 } ? tier.Chips.Count : 1;
         int voices = Math.Max(1, tier.Voices);
+        int maxVoicesPerChip = SidFontTierKinds.ComputeMaxVoicesPerChip(voices, chipCount);
         int needsFilter = tier.NeedsFilter ? 1 : 0;
         int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
         int kindRank = SidFontTierKinds.GetOrderRank(tier.Kind);
-        return new TierCostKey(chipCount, voices, needsFilter, wtRows, kindRank);
+        return new TierCostKey(chipCount, voices, maxVoicesPerChip, needsFilter, wtRows, kindRank);
     }
 
     private static bool IsCostLessOrEqual(TierCostKey a, TierCostKey b) =>
         a.ChipCount <= b.ChipCount
         && a.Voices <= b.Voices
+        && a.MaxVoicesPerChip <= b.MaxVoicesPerChip
         && a.NeedsFilter <= b.NeedsFilter
         && a.WtRows <= b.WtRows;
 

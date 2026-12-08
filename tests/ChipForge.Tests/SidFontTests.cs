@@ -377,6 +377,88 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public void ParetoPruneTiers_DoesNotLetHigherPerChipVoicesDominateCrossSidTiers()
+    {
+        var g1 = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var g2 = MakeSampleGenome(ad: 0x08, sr: 0x84, ptInit: 0x0400, wtWave0: 0x15, wtNote0: 0x00, wtWave1: 0x15, wtNote1: 0x00);
+        var g3 = MakeSampleGenome(ad: 0x0A, sr: 0x74, ptInit: 0x0600, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x41, wtNote1: 0x0C);
+        var fOn = MakeSampleFilter(mode: Gt2Constants.FilterLp, cutoff: 0x60, res: 4, mask: 0x01);
+
+        var l1 = SidFontLayer.FromNative(in g1, in fOn, "8580");
+        var l2 = SidFontLayer.FromNative(in g2, in fOn, "8580");
+        var l3 = SidFontLayer.FromNative(in g3, in fOn, "8580");
+
+        var candidates = new List<SidFontTier>
+        {
+            // Filtered1v (1 chip, 1V, 1V/chip) — baseline
+            new() { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.500f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1] },
+            // SameChip2v (1 chip, 2V, 2V/chip) — lower loss than CrossSid2v, must NOT prune CrossSid2v
+            new() { Kind = SidFontTierKinds.SameChip2v, Voices = 2, Chips = ["8580"], NeedsFilter = true, Loss = 0.350f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l2] },
+            // SameChip3v (1 chip, 3V, 3V/chip) — lower loss than CrossSid3v & CrossSid4v, must NOT prune them
+            new() { Kind = SidFontTierKinds.SameChip3v, Voices = 3, Chips = ["8580"], NeedsFilter = true, Loss = 0.300f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l2, l3] },
+            // CrossSid2v (2 chips, 2V, 1V/chip) — beats Filtered1v (0.420 vs 0.500) -> MUST survive!
+            new() { Kind = SidFontTierKinds.CrossSid2v, Voices = 2, Chips = ["8580", "8580"], NeedsFilter = true, Loss = 0.420f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l3] },
+            // CrossSid3v (3 chips, 3V, 1V/chip) — beats CrossSid2v (0.380 vs 0.420) -> MUST survive!
+            new() { Kind = SidFontTierKinds.CrossSid3v, Voices = 3, Chips = ["8580", "8580", "8580"], NeedsFilter = true, Loss = 0.380f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l3, l2] },
+            // CrossSid4v (2 chips, 4V, 2V/chip) — beats SameChip2v & CrossSid2v (0.330 vs 0.350) -> MUST survive despite SameChip3v (0.300)!
+            new() { Kind = SidFontTierKinds.CrossSid4v, Voices = 4, Chips = ["8580", "8580"], NeedsFilter = true, Loss = 0.330f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l2, l3] },
+        };
+
+        List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates);
+        string[] kinds = pruned.Select(t => t.Kind).ToArray();
+        Assert.Contains(SidFontTierKinds.Filtered1v, kinds);
+        Assert.Contains(SidFontTierKinds.SameChip2v, kinds);
+        Assert.Contains(SidFontTierKinds.SameChip3v, kinds);
+        Assert.Contains(SidFontTierKinds.CrossSid2v, kinds);
+        Assert.Contains(SidFontTierKinds.CrossSid3v, kinds);
+        Assert.Contains(SidFontTierKinds.CrossSid4v, kinds);
+
+        // Conversely, if CrossSid2v does NOT beat Filtered1v, Filtered1v (1V/chip) MUST still prune it.
+        var prunedVs1v = SidFontArchive.ParetoPruneTiers(
+        [
+            new() { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.400f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1] },
+            new() { Kind = SidFontTierKinds.CrossSid2v, Voices = 2, Chips = ["8580", "8580"], NeedsFilter = true, Loss = 0.405f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l3] },
+        ]);
+        Assert.Equal([SidFontTierKinds.Filtered1v], prunedVs1v.Select(t => t.Kind).ToArray());
+    }
+
+    [Fact]
+    public void SelectBestTier_RespectsMaxVoicesPerChipForCrossSidFallbacks()
+    {
+        var g1 = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var g2 = MakeSampleGenome(ad: 0x08, sr: 0x84, ptInit: 0x0400, wtWave0: 0x15, wtNote0: 0x00, wtWave1: 0x15, wtNote1: 0x00);
+        var fOn = MakeSampleFilter(mode: Gt2Constants.FilterLp, cutoff: 0x60, res: 4, mask: 0x01);
+        var l1 = SidFontLayer.FromNative(in g1, in fOn, "8580");
+        var l2 = SidFontLayer.FromNative(in g2, in fOn, "8580");
+
+        var cell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "long",
+            Tiers =
+            [
+                new() { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.450f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1] },
+                new() { Kind = SidFontTierKinds.SameChip2v, Voices = 2, Chips = ["8580"], NeedsFilter = true, Loss = 0.350f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l2] },
+                new() { Kind = SidFontTierKinds.SameChip3v, Voices = 3, Chips = ["8580"], NeedsFilter = true, Loss = 0.250f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l2, l1] },
+            ],
+        };
+
+        // CrossSid2v / CrossSid3v budget (1V/chip): must fall back to Filtered1v, NOT SameChip2v / SameChip3v
+        var fb2v = SidFontStack.SelectBestTier(cell, availableVoices: 2, availableChips: ["8580", "8580"], filterAllowed: true, maxWtRows: 16, maxVoicesPerChip: 1);
+        Assert.NotNull(fb2v);
+        Assert.Equal(SidFontTierKinds.Filtered1v, fb2v!.Tier.Kind);
+
+        var fb3v = SidFontStack.SelectBestTier(cell, availableVoices: 3, availableChips: ["8580", "8580", "8580"], filterAllowed: true, maxWtRows: 16, maxVoicesPerChip: 1);
+        Assert.NotNull(fb3v);
+        Assert.Equal(SidFontTierKinds.Filtered1v, fb3v!.Tier.Kind);
+
+        // CrossSid4v budget (2V/chip): may use SameChip2v, must NOT use SameChip3v (3V/chip)
+        var fb4v = SidFontStack.SelectBestTier(cell, availableVoices: 4, availableChips: ["8580", "8580"], filterAllowed: true, maxWtRows: 16, maxVoicesPerChip: 2);
+        Assert.NotNull(fb4v);
+        Assert.Equal(SidFontTierKinds.SameChip2v, fb4v!.Tier.Kind);
+    }
+
+    [Fact]
     public void ParetoPruneTiers_CollapsesDuplicateKindsKeepingLowestLossTier()
     {
         var gCheap = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);

@@ -1698,7 +1698,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             if (!string.Equals(spec.Kind, tierKind, StringComparison.OrdinalIgnoreCase))
                 continue;
             string[] availChips = Enumerable.Repeat(primaryChip, spec.Chips).ToArray();
-            if (SidFontStack.SelectBestTier(cell, spec.Voices, availChips, spec.Filter, spec.MaxWt)?.Tier is { } best)
+            int maxVpc = SidFontTierKinds.ComputeMaxVoicesPerChip(spec.Voices, spec.Chips);
+            if (SidFontStack.SelectBestTier(cell, spec.Voices, availChips, spec.Filter, spec.MaxWt, maxVoicesPerChip: maxVpc)?.Tier is { } best)
                 return best;
             break;
         }
@@ -2231,7 +2232,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             bool isSelected = string.Equals(SelectedTierKind, spec.Kind, StringComparison.OrdinalIgnoreCase);
 
             string[] availChips = Enumerable.Repeat(primaryChip, spec.Chips).ToArray();
-            SidFontTierSelection? sel = SidFontStack.SelectBestTier(cell, spec.Voices, availChips, spec.Filter, spec.MaxWt);
+            int maxVpc = SidFontTierKinds.ComputeMaxVoicesPerChip(spec.Voices, spec.Chips);
+            SidFontTierSelection? sel = SidFontStack.SelectBestTier(cell, spec.Voices, availChips, spec.Filter, spec.MaxWt, maxVoicesPerChip: maxVpc);
             SidFontTier? effective = isStored ? storedTier : sel?.Tier;
 
             if (isSelected)
