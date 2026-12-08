@@ -95,65 +95,62 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     public void UpdateLiveLoss(float? candidateLoss, bool isSurrogate = false)
     {
         string prevText = LossText;
-        if (isSurrogate)
+        if (isSurrogate && candidateLoss is { } sc && float.IsFinite(sc))
         {
-            if (candidateLoss is { } sc && float.IsFinite(sc))
+            HasImprovedLive = false;
+            if (BaselineLoss is { } baseL)
             {
-                HasImprovedLive = false;
-                if (BaselineLoss is { } baseL)
+                LossText = $"~{sc:F3} / {baseL:F3}";
+                LossTooltip = Loc.Format("ForgeWorkerBestRunTip", sc, baseL);
+            }
+            else
+            {
+                LossText = $"~{sc:F3}";
+                LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", sc);
+            }
+        }
+        else
+        {
+            if (candidateLoss is { } c && float.IsFinite(c))
+            {
+                if (BestRunLoss is not { } cur || c < cur)
+                    BestRunLoss = c;
+            }
+
+            if (BaselineLoss is { } b && BestRunLoss is { } best)
+            {
+                float delta = best - b;
+                if (delta < -0.0005f)
                 {
-                    LossText = $"~{sc:F3} / {baseL:F3}";
-                    LossTooltip = Loc.Format("ForgeWorkerBestRunTip", sc, baseL);
+                    HasImprovedLive = true;
+                    LossText = $"▲ {best:F3} ({delta:+0.00;-0.00})";
+                    LossTooltip = Loc.Format("ForgeWorkerNewBestTip", b, best, delta);
                 }
                 else
                 {
-                    LossText = $"~{sc:F3}";
-                    LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", sc);
+                    HasImprovedLive = false;
+                    LossText = $"{best:F3} / {b:F3}";
+                    LossTooltip = Loc.Format("ForgeWorkerBestRunTip", best, b);
                 }
-                if (prevText != LossText)
-                    OnPropertyChanged(nameof(HasImprovedLive));
-                return;
             }
-        }
-        if (candidateLoss is { } c && float.IsFinite(c))
-        {
-            if (BestRunLoss is not { } cur || c < cur)
-                BestRunLoss = c;
-        }
-
-        if (BaselineLoss is { } b && BestRunLoss is { } best)
-        {
-            float delta = best - b;
-            if (delta < -0.0005f)
+            else if (BestRunLoss is { } bestOnly)
             {
-                HasImprovedLive = true;
-                LossText = $"▲ {best:F3} ({delta:+0.00;-0.00})";
-                LossTooltip = Loc.Format("ForgeWorkerNewBestTip", b, best, delta);
+                HasImprovedLive = false;
+                LossText = $"{bestOnly:F3}";
+                LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", bestOnly);
+            }
+            else if (BaselineLoss is { } baseOnly)
+            {
+                HasImprovedLive = false;
+                LossText = Loc.Format("ForgeWorkerTargetLoss", baseOnly);
+                LossTooltip = Loc.Format("ForgeWorkerPrevBestTip", baseOnly);
             }
             else
             {
                 HasImprovedLive = false;
-                LossText = $"{best:F3} / {b:F3}";
-                LossTooltip = Loc.Format("ForgeWorkerBestRunTip", best, b);
+                LossText = "—";
+                LossTooltip = "";
             }
-        }
-        else if (BestRunLoss is { } bestOnly)
-        {
-            HasImprovedLive = false;
-            LossText = $"{bestOnly:F3}";
-            LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", bestOnly);
-        }
-        else if (BaselineLoss is { } baseOnly)
-        {
-            HasImprovedLive = false;
-            LossText = Loc.Format("ForgeWorkerTargetLoss", baseOnly);
-            LossTooltip = Loc.Format("ForgeWorkerPrevBestTip", baseOnly);
-        }
-        else
-        {
-            HasImprovedLive = false;
-            LossText = "—";
-            LossTooltip = "";
         }
 
         if (IsActive && LossText != "—" && !string.Equals(prevText, LossText, StringComparison.Ordinal))
