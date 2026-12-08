@@ -3,6 +3,10 @@ using Xunit;
 
 namespace ChipForge.Tests;
 
+[CollectionDefinition("PreviewAudioService", DisableParallelization = true)]
+public sealed class PreviewAudioServiceCollectionDefinition;
+
+[Collection("PreviewAudioService")]
 public sealed class TrackerSnapshotTests
 {
     [Fact]
@@ -375,5 +379,423 @@ public sealed class TrackerSnapshotTests
         Assert.Equal(0.36, snap.TimeForRow(4), 4);
         Assert.Equal(4, snap.RowForTime(0.40));
         Assert.Equal(6, snap.RowForTime(0.50));
+    }
+
+    [Fact]
+    public void InstrumentDef_Clone_PreservesAutoVariantRule()
+    {
+        var orig = new InstrumentDef
+        {
+            Id = 5,
+            Name = "SF Violin",
+            AutoVariantRule = new InstrumentVariantRule
+            {
+                GroupId = 2,
+                GroupName = "Violin",
+                MinPitch = 52,
+                MaxPitch = 84,
+                MinVelocity = 32,
+                MaxVelocity = 110,
+                MinDurationSec = 0.25f,
+                MaxDurationSec = 3.5f,
+                Articulation = "legato",
+            },
+        };
+        var copy = orig.Clone();
+        Assert.NotNull(copy.AutoVariantRule);
+        Assert.Equal(2, copy.AutoVariantRule!.GroupId);
+        Assert.Equal("Violin", copy.AutoVariantRule.GroupName);
+        Assert.Equal(52, copy.AutoVariantRule.MinPitch);
+        Assert.Equal(84, copy.AutoVariantRule.MaxPitch);
+        Assert.Equal(32, copy.AutoVariantRule.MinVelocity);
+        Assert.Equal(110, copy.AutoVariantRule.MaxVelocity);
+        Assert.Equal(0.25f, copy.AutoVariantRule.MinDurationSec);
+        Assert.Equal(3.5f, copy.AutoVariantRule.MaxDurationSec);
+        Assert.Equal("legato", copy.AutoVariantRule.Articulation);
+    }
+
+    [Fact]
+    public unsafe void PreviewAudioService_PreservesCustomizedAndMultiLayerSidFontInstrumentsAcrossReRenders()
+    {
+        string tmpMidi = Path.Combine(Path.GetTempPath(), $"cf_cust_inst_{Guid.NewGuid():N}.mid");
+        try
+        {
+            // Minimal Format 1 MIDI: 2 tracks (Track 0 meta, Track 1 Violin prog 40, Track 2 Recorder prog 74)
+            var midi = new List<byte>();
+            midi.AddRange("MThd"u8);
+            midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]); // format 1, 3 tracks, div 480
+            void AddTrack(params byte[] evBytes)
+            {
+                midi.AddRange("MTrk"u8);
+                int len = evBytes.Length + 4;
+                midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+                midi.AddRange(evBytes);
+                midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+            }
+            AddTrack(0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20); // 120 BPM
+            AddTrack(0x00, 0xC0, 40, 0x00, 0x90, 69, 100, 0x83, 0x60, 0x80, 69, 0);
+            AddTrack(0x00, 0xC1, 74, 0x00, 0x91, 64, 96, 0x83, 0x60, 0x81, 64, 0);
+            File.WriteAllBytes(tmpMidi, [.. midi]);
+
+            PreviewAudioService.ClearSidInstruments();
+            var opts = new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                SidModel = SidChipModel.Mos8580,
+                NumSids = 1,
+                Multispeed = 1,
+            };
+
+            // Without SidFont/Autotune or manual instruments, no Classic GM instruments are auto-created
+            Assert.True(PreviewAudioService.HasMissingSidFontOrInstruments(opts));
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            Assert.Empty(PreviewAudioService.LastSidInstruments);
+
+            // Creating a manual instrument satisfies the prerequisite without creating Classic GM fallback slots
+            var initManual = PreviewAudioService.CreateCustomInstrument("Init Manual");
+            Assert.False(PreviewAudioService.HasMissingSidFontOrInstruments(opts));
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            Assert.True(PreviewAudioService.LastSidInstruments.Count >= 1);
+            int targetId = PreviewAudioService.LastSidInstruments[0].Id;
+
+            var g1 = new NativeSidGenome { Ad = 0x19, Sr = 0xA4, GateTimer = 0x02, FirstWave = 0x09, WtLen = 1, WtLoop = -1 };
+            g1.WtWave[0] = 0x41; g1.WtNote[0] = 0x00;
+            var g2 = new NativeSidGenome { Ad = 0x19, Sr = 0xA4, GateTimer = 0x02, FirstWave = 0x09, WtLen = 1, WtLoop = -1 };
+            g2.WtWave[0] = 0x21; g2.WtNote[0] = 0x00;
+            var f = new NativeFilterSpec { FiltEnabled = 1, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 4, FiltVoiceMask = 0x07 };
+            var l1 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g1, in f, "8580");
+            var l2 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g2, in f, "8580") with { DetuneCents = 7f, LayerVol = 12 };
+
+            var twoVoiceTier = new ChipForge.Core.SidFont.SidFontTier
+            {
+                Kind = ChipForge.Core.SidFont.SidFontTierKinds.SameChip2v,
+                Voices = 2,
+                Chips = ["8580"],
+                NeedsFilter = true,
+                Loss = 0.12f,
+                Layers = [l1, l2],
+            };
+
+            var replaced = PreviewAudioService.ImportOrReplaceFromSidFontTier(twoVoiceTier, "Oboe 2V", replaceInstrumentId: targetId);
+            Assert.NotNull(replaced);
+            Assert.Equal(targetId, replaced!.Id);
+            Assert.NotNull(replaced.ExtraLayers);
+            Assert.Single(replaced.ExtraLayers!);
+            int subId = replaced.ExtraLayers[0].InstId;
+            var rules = PreviewAudioService.GetAllVariantRules();
+            Assert.False(rules.ContainsKey(subId));
+            Assert.Equal(targetId, PreviewAudioService.ResolveVariantInstrumentId(targetId, 60, 100, 0.5f, false));
+            Assert.Equal(subId, PreviewAudioService.ResolveVariantInstrumentId(subId, 60, 100, 0.5f, false));
+
+            // Replacing the 2V instrument with a 1V tier must clean up the old SL1 sub-layer
+            var oneVoiceTier = new ChipForge.Core.SidFont.SidFontTier
+            {
+                Kind = ChipForge.Core.SidFont.SidFontTierKinds.Filtered1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = true,
+                Loss = 0.20f,
+                Layers = [l1],
+            };
+            var replaced1v = PreviewAudioService.ImportOrReplaceFromSidFontTier(oneVoiceTier, "Violin 1V", replaceInstrumentId: targetId);
+            Assert.NotNull(replaced1v);
+            Assert.Null(replaced1v!.ExtraLayers);
+            Assert.Equal(0, replaced1v.DualLayerInstId);
+            Assert.Null(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == subId));
+
+            // Re-import 2V tier for the rest of the test
+            replaced = PreviewAudioService.ImportOrReplaceFromSidFontTier(twoVoiceTier, "Oboe 2V", replaceInstrumentId: targetId)!;
+            subId = replaced.ExtraLayers![0].InstId;
+
+            // Re-running PrewarmSidSnapshot (as Play/Render does) must NOT overwrite or drop the customized 2V instrument!
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            var afterPrimary = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == targetId);
+            var afterSub = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == subId);
+            Assert.NotNull(afterPrimary);
+            Assert.NotNull(afterSub);
+            Assert.Equal("Oboe 2V", afterPrimary!.Name);
+            Assert.Equal(0x19, afterPrimary.Ad);
+            Assert.Equal(subId, afterPrimary.DualLayerInstId);
+
+            // Add another instrument so deleting targetId+subId still leaves >= 1 instrument
+            var extra = PreviewAudioService.CreateCustomInstrument("KeepMe");
+            Assert.True(PreviewAudioService.DeleteInstrument(targetId));
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            Assert.Null(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == targetId));
+            Assert.Null(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == subId));
+            Assert.NotNull(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == extra.Id));
+            Assert.NotEmpty(PreviewAudioService.ValidateSidPreviewInstruments(opts));
+
+            // Even if StrophePlan changes (forcing PrepareSidAllocationCore), no new Classic GM or unrequested SidFont instruments are added in manual mode
+            int countBeforePlanChange = PreviewAudioService.LastSidInstruments.Count;
+            var optsWithPlan = new ConversionOptions
+            {
+                MidiPath = opts.MidiPath,
+                SidModel = opts.SidModel,
+                NumSids = opts.NumSids,
+                Multispeed = opts.Multispeed,
+                StrophePlan =
+                [
+                    new StrophePlanEntry
+                    {
+                        StropheIndex = 0,
+                        LeadSidInstrumentId = PreviewAudioService.LastSidInstruments[0].Id,
+                        AccompanimentSlots = [new StropheAccompanimentSlot { SourceTrackIndex = 2, SidInstrumentId = targetId }],
+                    }
+                ],
+            };
+            PreviewAudioService.PrewarmSidSnapshot(optsWithPlan);
+            Assert.Equal(countBeforePlanChange, PreviewAudioService.LastSidInstruments.Count);
+
+            // Deleting the last remaining instrument is also allowed and leaves an empty palette
+            while (PreviewAudioService.LastSidInstruments.Count > 0)
+                Assert.True(PreviewAudioService.DeleteInstrument(PreviewAudioService.LastSidInstruments[^1].Id));
+            Assert.Empty(PreviewAudioService.LastSidInstruments);
+
+            // Resetting customizations without a SidFont leaves no Classic GM instruments (requires SidFont or manual creation)
+            PreviewAudioService.ResetInstrumentCustomizations();
+            Assert.True(PreviewAudioService.HasMissingSidFontOrInstruments(opts));
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            Assert.Empty(PreviewAudioService.LastSidInstruments);
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
+
+    [Fact]
+    public void CustomSidFont2V_HighWtNoteOffset_FoldsDownOctavesInPreviewAndLayering()
+    {
+        string tmpMidi = Path.Combine(Path.GetTempPath(), $"chipforge_oboe_fold_{Guid.NewGuid():N}.mid");
+        var midi = new List<byte>();
+        midi.AddRange("MThd"u8);
+        midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]); // format 1, 3 tracks, div 480
+        void AddTrack(params byte[] evBytes)
+        {
+            midi.AddRange("MTrk"u8);
+            int len = evBytes.Length + 4;
+            midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+            midi.AddRange(evBytes);
+            midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+        }
+        AddTrack(0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20); // 120 BPM
+        AddTrack(
+            0x00, 0xC0, 40,
+            0x00, 0x90, 67, 100, 0x81, 0x70, 0x80, 67, 0,
+            0x00, 0x90, 69, 100, 0x83, 0x60, 0x80, 69, 0,
+            0x00, 0x90, 71, 100, 0x83, 0x60, 0x80, 71, 0,
+            0x00, 0x90, 72, 100, 0x83, 0x60, 0x80, 72, 0);
+        AddTrack(
+            0x00, 0xC1, 74,
+            0x00, 0x91, 94, 96, 0x81, 0x70, 0x81, 94, 0,
+            0x00, 0x91, 96, 96, 0x83, 0x60, 0x81, 96, 0,
+            0x00, 0x91, 98, 96, 0x83, 0x60, 0x81, 98, 0,
+            0x00, 0x91, 101, 96, 0x83, 0x60, 0x81, 101, 0);
+        File.WriteAllBytes(tmpMidi, [.. midi]);
+
+        var g0 = new NativeSidGenome { Ad = 0x4F, Sr = 0xC6, GateTimer = 0x02, FirstWave = 0x21, WtLen = 1, WtLoop = -1 };
+        var g1 = new NativeSidGenome { Ad = 0x4F, Sr = 0xC6, GateTimer = 0x02, FirstWave = 0x11, WtLen = 2, WtLoop = -1 };
+        unsafe
+        {
+            g0.WtWave[0] = 0x21; g0.WtNote[0] = 0x00;
+            g1.WtWave[0] = 0xE0; g1.WtNote[0] = 0x80;
+            g1.WtWave[1] = 0x11; g1.WtNote[1] = 0x18; // +24 semitones
+        }
+        var f = new NativeFilterSpec();
+        var layer0 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g0, in f, "8580");
+        var layer1 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g1, in f, "8580") with { DetuneCents = 10f, LayerVol = 15 };
+        var tier1v = new ChipForge.Core.SidFont.SidFontTier { Kind = "filtered_1v", Voices = 1, Chips = ["8580"], Layers = [layer0] };
+        var tier2v = new ChipForge.Core.SidFont.SidFontTier { Kind = "same_chip_2v", Voices = 2, Chips = ["8580"], Layers = [layer0, layer1] };
+
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            // Simulate opening a MIDI/project before importing manual instruments (populates _lastPreparedAlloc)
+            PreviewAudioService.PrewarmSidSnapshot(new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                Autotune = true,
+                NumSids = 2,
+                Multispeed = 4,
+            });
+
+            var violin = PreviewAudioService.ImportOrReplaceFromSidFontTier(tier1v, "Violin")!;
+            var oboe = PreviewAudioService.ImportOrReplaceFromSidFontTier(tier2v, "Oboe")!;
+            int subId = oboe.DualLayerInstId;
+            Assert.True(subId > 0);
+            var subDef = PreviewAudioService.LastSidInstruments.First(i => i.Id == subId);
+
+            var opts = new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                Autotune = true,
+                NumSids = 2,
+                Multispeed = 4,
+                Layering = true,
+                Accompany = AccompanimentMode.On,
+                StrophePlan =
+                [
+                    new StrophePlanEntry
+                    {
+                        StropheIndex = 1,
+                        LeadSidInstrumentId = oboe.Id,
+                        AccompanimentSlots = [new StropheAccompanimentSlot { RoleId = "discantus", SourceTrackIndex = 0, SidInstrumentId = violin.Id }],
+                    }
+                ],
+            };
+            Assert.Empty(PreviewAudioService.ValidateSidPreviewInstruments(opts));
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+            var tl = PreviewAudioService.LastPreviewTimeline;
+            var primaryNotes = tl.Where(n => n.SidInstId == oboe.Id).ToList();
+            var subNotes = tl.Where(n => n.SidInstId == subId).ToList();
+            Assert.True(primaryNotes.Count > 0, $"Expected primary Oboe (#{oboe.Id}) notes, got {primaryNotes.Count} / total={tl.Count}");
+            Assert.True(subNotes.Count > 0, $"Expected SL1 Oboe (#{subId}) notes, got {subNotes.Count} / total={tl.Count}: [{string.Join(", ", tl.Take(6).Select(n => $"ch{n.VoiceIdx}:#{n.SidInstId}({n.Pitch})"))}]");
+            Assert.True(primaryNotes.Select(n => n.VoiceIdx).Distinct().Union(subNotes.Select(n => n.VoiceIdx).Distinct()).Count() >= 2,
+                "Expected primary and sub-layer of 2V Oboe to play on two distinct SID voices.");
+
+            // Legacy .chipforge.json files that stored subId in VariantRules before primaryId must still resolve to primaryId!
+            PreviewAudioService.RestoreVariantRules(new Dictionary<int, InstrumentVariantRule>
+            {
+                [subId] = new InstrumentVariantRule { GroupId = oboe.Id, GroupName = "Oboe" },
+                [oboe.Id] = new InstrumentVariantRule { GroupId = oboe.Id, GroupName = "Oboe" },
+            });
+            Assert.Equal(oboe.Id, PreviewAudioService.ResolveVariantInstrumentId(oboe.Id, 72, 96, 0.5f, false));
+            Assert.Equal(subId, PreviewAudioService.ResolveVariantInstrumentId(subId, 72, 96, 0.5f, false));
+
+            // Deleting an unrelated instrument and reassigning tracks in StrophePlan must not leave stale unassigned-cell errors
+            var tempInst = PreviewAudioService.CreateCustomInstrument("TempToDelete");
+            Assert.True(PreviewAudioService.DeleteInstrument(tempInst.Id));
+            Assert.Empty(PreviewAudioService.ValidateSidPreviewInstruments(opts));
+            foreach (var n in subNotes)
+            {
+                Assert.True(n.Pitch + 24 <= Gt2Constants.MidiNoteOffset + Gt2Constants.MaxFreqTableIndex,
+                    $"Expected SL1 Oboe note {n.Pitch} + 24 wtNote to fold within SID frequency range, got {n.Pitch + 24}.");
+            }
+
+            PreviewAudioService.AuditionSidInstrumentLayers([(oboe, 0f, (byte)15), (subDef, 10f, (byte)15)], 60, is6581: false, multispeed: 4, gateSec: 0.05f);
+            PreviewAudioService.ReleaseAuditionNote(60);
+            PreviewAudioService.ReleaseAudition();
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
+
+    [Fact]
+    public void LiveAudition_HighPitchWithWtNote24_FoldsDownAndReleaseNoteIsSymmetric()
+    {
+        var g0 = new NativeSidGenome { Ad = 0x4F, Sr = 0xC6, GateTimer = 0x02, FirstWave = 0x21, WtLen = 1, WtLoop = -1 };
+        var g1 = new NativeSidGenome { Ad = 0x4F, Sr = 0xC6, GateTimer = 0x02, FirstWave = 0x11, WtLen = 2, WtLoop = -1 };
+        unsafe
+        {
+            g0.WtWave[0] = 0x21; g0.WtNote[0] = 0x00;
+            g1.WtWave[0] = 0xE0; g1.WtNote[0] = 0x80;
+            g1.WtWave[1] = 0x11; g1.WtNote[1] = 0x18; // +24 semitones
+        }
+        var f = new NativeFilterSpec();
+        var layer0 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g0, in f, "8580");
+        var layer1 = ChipForge.Core.SidFont.SidFontLayer.FromNative(in g1, in f, "8580") with { DetuneCents = 0f, LayerVol = 15 };
+        var tier2v = new ChipForge.Core.SidFont.SidFontTier { Kind = "same_chip_2v", Voices = 2, Chips = ["8580"], Layers = [layer0, layer1] };
+
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            var oboe = PreviewAudioService.ImportOrReplaceFromSidFontTier(tier2v, "Oboe HighFold")!;
+            var subDef = PreviewAudioService.LastSidInstruments.First(i => i.Id == oboe.DualLayerInstId);
+
+            // Verify high pitch (84) with wtNote +24 folds down cleanly within GT2 frequency table bounds
+            var builtNotes = PreviewAudioService.BuildLiveAuditionNotes(
+                [(oboe, 0f, (byte)15), (subDef, 0f, (byte)15)],
+                pitch: 84, multispeed: 4, gateSec: 0.0f);
+            Assert.Equal(2, builtNotes.Length);
+            Assert.Equal(84, builtNotes[0].Pitch);
+            Assert.True(builtNotes[1].Pitch < 84, $"Expected high pitch 84 + wtNote 24 to fold down, got {builtNotes[1].Pitch}");
+            Assert.True(builtNotes[1].Pitch + 24 <= Gt2Constants.MidiNoteOffset + Gt2Constants.MaxFreqTableIndex);
+
+            PreviewAudioService.AuditionSidInstrumentLayers(
+                [(oboe, 0f, (byte)15), (subDef, 0f, (byte)15)],
+                pitch: 84, is6581: false, multispeed: 4, gateSec: 0.0f);
+            PreviewAudioService.ReleaseAuditionNote(84);
+
+            // Clamped keyPitch symmetry for out-of-range pitches (100 -> 96, 20 -> 24)
+            var highNotes = PreviewAudioService.BuildLiveAuditionNotes([(oboe, 0f, (byte)15)], pitch: 100, multispeed: 4, gateSec: 0.0f);
+            Assert.Single(highNotes);
+            Assert.InRange(highNotes[0].Pitch, 12, 108);
+            var lowNotes = PreviewAudioService.BuildLiveAuditionNotes([(oboe, 0f, (byte)15)], pitch: 20, multispeed: 4, gateSec: 0.0f);
+            Assert.Single(lowNotes);
+            Assert.InRange(lowNotes[0].Pitch, 12, 108);
+
+            PreviewAudioService.AuditionSidInstrument(oboe, pitch: 100, is6581: false, multispeed: 4, gateSec: 0.0f);
+            PreviewAudioService.ReleaseAuditionNote(100);
+            PreviewAudioService.AuditionSidInstrument(oboe, pitch: 20, is6581: false, multispeed: 4, gateSec: 0.0f);
+            PreviewAudioService.ReleaseAuditionNote(20);
+            PreviewAudioService.ReleaseAudition();
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
+    [Fact]
+    public void AllocateThreeChannels_NoClassicFallback_DoesNotCrashInSplitOrOpportunisticAndPreservesManualInstruments()
+    {
+        var manualInst = new InstrumentDef
+        {
+            Id = 1,
+            Name = "Manual Lead",
+            Ad = 0x19,
+            Sr = 0xA4,
+            FirstWave = 0x41,
+            GateTimer = 0x02,
+        };
+
+        // 5 simultaneous high-dynamics melodic events + 2 percussion events on a single SID (3 channels)
+        // triggers droppedMelEvents -> FillOpportunisticVoiceSlots and Stage2Percussion with allowClassicFallback=false.
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 8, Pitch = 72, Vel = 110, Dyn = 0.90, Trk = 1, Prog = 40, Progs = new HashSet<int> { 40 }, ForcedInst = 1 },
+            new() { Id = 2, R0 = 0, R1 = 8, Pitch = 64, Vel = 100, Dyn = 0.85, Trk = 2, Prog = 48, Progs = new HashSet<int> { 48 } },
+            new() { Id = 3, R0 = 0, R1 = 8, Pitch = 60, Vel = 95, Dyn = 0.80, Trk = 3, Prog = 48, Progs = new HashSet<int> { 48 } },
+            new() { Id = 4, R0 = 0, R1 = 8, Pitch = 55, Vel = 90, Dyn = 0.75, Trk = 4, Prog = 48, Progs = new HashSet<int> { 48 } },
+            new() { Id = 5, R0 = 0, R1 = 8, Pitch = 48, Vel = 90, Dyn = 0.70, Trk = 5, Prog = 43, Progs = new HashSet<int> { 43 } },
+            // Gap at rows 8..16 on channel 1/2 allows opportunistic fill / split-and-resume for a second cluster
+            new() { Id = 6, R0 = 10, R1 = 14, Pitch = 67, Vel = 100, Dyn = 0.85, Trk = 2, Prog = 48, Progs = new HashSet<int> { 48 } },
+            // Percussion events (must NOT inject Classic GM IDs 23/28/46/47/54/55/64 when allowClassicFallback == false)
+            new() { Id = 7, R0 = 0, R1 = 1, Pitch = 38, Vel = 100, Dyn = 0.90, Trk = 9, Prog = GmPrograms.PercSnare, Progs = new HashSet<int> { GmPrograms.PercSnare }, IsDrum = true, RawDrumNote = 38 },
+            new() { Id = 8, R0 = 4, R1 = 5, Pitch = 36, Vel = 100, Dyn = 0.90, Trk = 9, Prog = 118, Progs = new HashSet<int> { 118 }, IsDrum = true, RawDrumNote = 36 },
+        };
+
+        var res = ChannelAllocator.AllocateThreeChannels(
+            events,
+            totalRows: 16,
+            returnSounding: true,
+            autotune: false,
+            secPerRow: 0.125,
+            sidModel: "8580",
+            barRows: 16,
+            numSids: 1,
+            maxRamBytes: null,
+            allowClassicFallback: false,
+            preseededInstruments: [manualInst]);
+
+        Assert.Single(res.Instruments);
+        Assert.Equal(1, res.Instruments[0].Id);
+        Assert.Equal("Manual Lead", res.Instruments[0].Name);
+
+        int missingSentinel = Gt2Constants.MaxInstruments + 1;
+        for (int ch = 0; ch < res.ChRows.Length; ch++)
+        {
+            for (int r = 0; r < res.ChRows[ch].Length; r++)
+            {
+                byte inst = res.ChRows[ch][r].Inst;
+                Assert.True(inst == 0 || inst == 1 || inst == missingSentinel,
+                    $"Unexpected Inst {inst} at ch={ch}, r={r} when allowClassicFallback=false (only 0, 1, or missingSentinel={missingSentinel} allowed).");
+            }
+        }
     }
 }

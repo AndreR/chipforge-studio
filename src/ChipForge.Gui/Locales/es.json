@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 evento",
   "ForgeAuditEventPlural": "{0} eventos",
-  "ForgeAuditDismissGroupTip": "Eliminar grupo completado del registro"
+  "ForgeAuditDismissGroupTip": "Eliminar grupo completado del registro",
+  "SynthDeleteInst": "Eliminar",
+  "SynthDeleteInstTip": "Eliminar el instrumento seleccionado de la canción",
+  "PreviewMissingInstrumentWarning": "La pista/voz {0} tiene notas sin instrumento válido asignado. Asigna un instrumento en Tracker/Synth o usa Auto-Reset.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Descartar ediciones/eliminaciones manuales y recalcular instrumentos automáticos",
+  "PreviewNoSidFontOrInstrumentsWarning": "No hay ningún SidFont cargado ni instrumentos manuales. Carga un paquete .sidfont o crea instrumentos en Synth.",
+  "AuditionSoloLayer": "Capa en solo",
+  "AuditionSoloLayerTip": "Preescuchar solo la capa seleccionada en lugar de todo el combo multivoz"
 }

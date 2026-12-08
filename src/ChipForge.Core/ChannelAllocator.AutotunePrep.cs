@@ -44,39 +44,44 @@ public static partial class ChannelAllocator
         }
         if (autotune && autotuneHook is not null)
         {
-            var extraRmProgs = percEvents.Select(ev => ev.Prog).ToHashSet();
-            var req = new AutotuneRequest(
-                activeCleanEvents,
-                instruments,
-                tables,
-                fxPtrs,
-                songLufsProfile,
-                secPerRow,
-                sidModel,
-                barRows,
-                multispeed,
-                brightness,
-                filterRouting,
-                extraRmProgs,
-                percEvents,
-                numSids,
-                chipModels,
-                stereoStage,
-                layering && maxRamBytes is null,
-                autotuneMaxClusters,
-                autotuneCache?.State,
-                autotuneCache is not null && autotuneCache.State is null
-            );
-            autotuneRes = autotuneHook.AutotuneSongInstruments(req);
-            if (autotuneCache is not null && autotuneRes.State is not null)
-                autotuneCache.State = autotuneRes.State;
-            if (autotuneRes.LufsProfiles is { Count: > 0 } lufsProfiles)
+            var autoMelEvents = activeCleanEvents.Where(e => e.ForcedInst is not >= 1).ToList();
+            var autoPercEvents = percEvents.Where(e => e.ForcedInst is not >= 1).ToList();
+            if (autoMelEvents.Count > 0 || autoPercEvents.Count > 0)
             {
-                foreach (var (instKey, lpEntry) in lufsProfiles)
+                var extraRmProgs = autoPercEvents.Select(ev => ev.Prog).ToHashSet();
+                var req = new AutotuneRequest(
+                    autoMelEvents,
+                    instruments,
+                    tables,
+                    fxPtrs,
+                    songLufsProfile,
+                    secPerRow,
+                    sidModel,
+                    barRows,
+                    multispeed,
+                    brightness,
+                    filterRouting,
+                    extraRmProgs,
+                    autoPercEvents,
+                    numSids,
+                    chipModels,
+                    stereoStage,
+                    layering && maxRamBytes is null,
+                    autotuneMaxClusters,
+                    autotuneCache?.State,
+                    autotuneCache is not null && autotuneCache.State is null
+                );
+                autotuneRes = autotuneHook.AutotuneSongInstruments(req);
+                if (autotuneCache is not null && autotuneRes.State is not null)
+                    autotuneCache.State = autotuneRes.State;
+                if (autotuneRes.LufsProfiles is { Count: > 0 } lufsProfiles)
                 {
-                    songLufsProfile[instKey] = lpEntry;
-                    if (int.TryParse(instKey, out int instId) && instId >= 1 && instId <= instruments.Count)
-                        instruments[instId - 1].LufsProfile = lpEntry;
+                    foreach (var (instKey, lpEntry) in lufsProfiles)
+                    {
+                        songLufsProfile[instKey] = lpEntry;
+                        if (int.TryParse(instKey, out int instId) && instId >= 1 && instId <= instruments.Count)
+                            instruments[instId - 1].LufsProfile = lpEntry;
+                    }
                 }
             }
         }
@@ -183,6 +188,58 @@ public static partial class ChannelAllocator
         return 0;
     }
 
+    private static int ResolveVariantFromInstruments(
+        IReadOnlyList<InstrumentDef>? instruments,
+        int primaryOrAnyInstId,
+        int pitch,
+        int velocity,
+        float durationSec,
+        bool isLegato)
+    {
+        if (instruments is null || instruments.Count == 0)
+            return primaryOrAnyInstId;
+
+        var subLayerIds = new HashSet<int>();
+        InstrumentVariantRule? baseRule = null;
+        foreach (var ins in instruments)
+        {
+            if (ins.Id == primaryOrAnyInstId)
+                baseRule = ins.AutoVariantRule;
+            if (ins.DualLayerInstId > 0) subLayerIds.Add(ins.DualLayerInstId);
+            if (ins.ExtraLayers is { Count: > 0 })
+            {
+                foreach (var ex in ins.ExtraLayers)
+                    if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
+            }
+        }
+
+        // If the caller explicitly targeted a sub-layer instrument, honor it directly.
+        if (subLayerIds.Contains(primaryOrAnyInstId))
+            return primaryOrAnyInstId;
+
+        if (baseRule is not { GroupId: > 0 })
+            return primaryOrAnyInstId;
+
+        int gid = baseRule.GroupId;
+        int bestId = primaryOrAnyInstId;
+        double bestScore = double.MaxValue;
+        foreach (var cand in instruments)
+        {
+            if (cand.Id < 1 || cand.Id > instruments.Count) continue;
+            if (cand.AutoVariantRule is not { } rule || rule.GroupId != gid) continue;
+            if (subLayerIds.Contains(cand.Id)) continue;
+            if (!rule.Matches(pitch, velocity, durationSec, isLegato)) continue;
+            double sc = rule.SpecificityScore();
+            if (sc < bestScore || (sc == bestScore && cand.Id == primaryOrAnyInstId))
+            {
+                bestScore = sc;
+                bestId = cand.Id;
+            }
+        }
+
+        return (bestId >= 1 && bestId <= instruments.Count) ? bestId : primaryOrAnyInstId;
+    }
+
     private static (int InstId, int? TunedInst) ResolveInstForEvent(
         QuantizedEvent evCand,
         int chCand,
@@ -191,10 +248,17 @@ public static partial class ChannelAllocator
         bool isTuttiVal,
         AutotuneResult? autotuneRes,
         double secPerRow,
-        bool homogeneousEnsemble)
+        bool homogeneousEnsemble,
+        bool allowClassicFallback = true,
+        IReadOnlyList<InstrumentDef>? instruments = null)
     {
         if (evCand.ForcedInst is { } forcedId && forcedId >= 1)
-            return (forcedId, forcedId);
+        {
+            float durSec = (float)(Math.Max(1, evCand.R1 - evCand.R0) * secPerRow);
+            int resolved = ResolveVariantFromInstruments(instruments, forcedId, evCand.Pitch, evCand.Vel, durSec, evCand.Legato);
+            int finalId = (resolved >= 1 && (instruments is null || resolved <= instruments.Count)) ? resolved : forcedId;
+            return (finalId, finalId);
+        }
 
         if (autotuneRes is { EventInstMap: { Count: > 0 } evMap } && evMap.TryGetValue(evCand.Id, out int evInst))
             return (evInst, evInst);
@@ -220,6 +284,9 @@ public static partial class ChannelAllocator
                 return (ti, ti);
             }
         }
+
+        if (!allowClassicFallback)
+            return (0, null);
 
         bool d2fl = fluteCntVal >= 2 && localCh > 0 && evCand.Progs.Overlaps(GmPrograms.Flutes);
         return (SidTables.MapProgsAndRoleToInst(

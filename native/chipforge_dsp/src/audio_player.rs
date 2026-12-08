@@ -649,6 +649,14 @@ enum LiveSynthCmd {
         multispeed: i32,
         auto_release_sec: f32,
     },
+    NotesOn {
+        notes: [SidPreviewNote; 6],
+        count: usize,
+        key_pitch: i32,
+        is_6581: bool,
+        multispeed: i32,
+        auto_release_sec: f32,
+    },
     NoteOff {
         pitch: i32,
     },
@@ -688,6 +696,24 @@ pub fn live_note_on(note: &SidPreviewNote, is_6581: bool, multispeed: i32, auto_
     ensure_audio_thread_started();
     let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NoteOn {
         note: *note,
+        is_6581,
+        multispeed,
+        auto_release_sec,
+    });
+}
+
+pub fn live_notes_on(notes: &[SidPreviewNote], key_pitch: i32, is_6581: bool, multispeed: i32, auto_release_sec: f32) {
+    if notes.is_empty() {
+        return;
+    }
+    ensure_audio_thread_started();
+    let count = notes.len().min(6);
+    let mut buf = [notes[0]; 6];
+    buf[..count].copy_from_slice(&notes[..count]);
+    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NotesOn {
+        notes: buf,
+        count,
+        key_pitch,
         is_6581,
         multispeed,
         auto_release_sec,
@@ -858,6 +884,17 @@ fn ensure_audio_thread_started() -> bool {
                                 auto_release_sec,
                             } => {
                                 live_synth.note_on(&note, is_6581, multispeed, auto_release_sec);
+                            }
+                            LiveSynthCmd::NotesOn {
+                                notes,
+                                count,
+                                key_pitch,
+                                is_6581,
+                                multispeed,
+                                auto_release_sec,
+                            } => {
+                                let n = count.min(notes.len());
+                                live_synth.notes_on(&notes[..n], key_pitch, is_6581, multispeed, auto_release_sec);
                             }
                             LiveSynthCmd::NoteOff { pitch } => {
                                 live_synth.note_off(pitch);

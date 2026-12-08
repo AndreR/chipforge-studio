@@ -217,6 +217,7 @@ public sealed class InstrumentDef
         ExtraLayers = ExtraLayers is null ? null : [.. ExtraLayers],
         AutotuneRmVariant = AutotuneRmVariant,
         LufsProfile = LufsProfile,
+        AutoVariantRule = AutoVariantRule is null ? null : AutoVariantRule with { },
     };
 }
 

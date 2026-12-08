@@ -677,10 +677,10 @@ public static partial class Stage3Fx
             for (int ch = 0; ch < numCh; ch++)
             {
                 var rowC = chRows[ch][r];
-                if (rowC.Note < Gt2Constants.NoteMin || rowC.Note > Gt2Constants.NoteMax || rowC.Inst <= 0)
+                if (rowC.Note < Gt2Constants.NoteMin || rowC.Note > Gt2Constants.NoteMax)
                     continue;
-                int srcId = rowC.Inst;
-                if (srcId > instruments.Count)
+                int srcId = rowC.Inst > 0 ? rowC.Inst : chInstAt[ch][r];
+                if (srcId <= 0 || srcId > instruments.Count)
                     continue;
                 var srcDef = instruments[srcId - 1];
                 IReadOnlyList<ExtraVoiceLayerSpec>? layerSpecs = srcDef.ExtraLayers is { Count: > 0 } el
@@ -778,6 +778,19 @@ public static partial class Stage3Fx
                         {
                             if (c != ch && c < numCh)
                                 candChs.Add(c);
+                        }
+                        if (numSids >= 2)
+                        {
+                            for (int ci = 0; ci < numSids; ci++)
+                            {
+                                if (ci == ownChip) continue;
+                                var (oc0, oc1, oc2) = DualSid.ChipChannels(ci);
+                                foreach (int c in new[] { oc0, oc1, oc2 })
+                                {
+                                    if (c < numCh)
+                                        candChs.Add(c);
+                                }
+                            }
                         }
                     }
 

@@ -7,28 +7,44 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
 using ChipForge.Core.SidFont;
+using ChipForge.Gui.Services;
 using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
-public sealed record InstrumentItem(
+public sealed class InstrumentItem(
     InstrumentDef Def,
     InstrumentVariantRule? Rule = null,
     bool IsGroupChild = false,
     bool IsGroupHeader = false,
     int GroupVariantCount = 1,
-    bool IsCollapsed = false)
+    bool IsCollapsed = false,
+    int GroupKey = 0,
+    bool IsSubLayer = false) : ObservableObject
 {
+    public InstrumentDef Def { get; } = Def;
+    public InstrumentVariantRule? Rule { get; } = Rule;
+    public bool IsGroupChild { get; } = IsGroupChild;
+    public bool IsGroupHeader { get; } = IsGroupHeader;
+    public int GroupVariantCount { get; } = GroupVariantCount;
+    public bool IsCollapsed { get; } = IsCollapsed;
+    public int GroupKey { get; } = GroupKey;
+    public bool IsSubLayer { get; } = IsSubLayer;
+
     public int Id => Def.Id;
     public string IdText => IsGroupChild ? $"↳ #{Def.Id:D2}" : $"#{Def.Id:D2}";
     public string Name => Def.Name;
     public string AdsrText => $"{Def.Ad:X2}·{Def.Sr:X2}";
-    public string VariantBadge => Rule is { } r && (IsGroupChild || IsGroupHeader) ? r.FormatBadge() : "";
+    public string VariantBadge => IsSubLayer
+        ? "Layer"
+        : (Rule is { } r && (IsGroupChild || IsGroupHeader) ? r.FormatBadge() : "");
     public bool HasVariantBadge => !string.IsNullOrEmpty(VariantBadge);
     public double LeftIndent => IsGroupChild ? 14.0 : 0.0;
     public Avalonia.Thickness LeftIndentMargin => new(LeftIndent, 0, 0, 0);
     public bool ShowGroupExpander => IsGroupHeader && GroupVariantCount > 1;
     public string GroupExpanderLabel => $"{(IsCollapsed ? "▸" : "▾")} {GroupVariantCount}×";
+
+    internal void NotifyAdsrChanged() => OnPropertyChanged(nameof(AdsrText));
 }
 
 /// <summary>One row of the wavetable / arpeggio sequencer.</summary>
@@ -105,11 +121,14 @@ public sealed partial class WtStepVm : ObservableObject
 public sealed partial class SynthViewModel : ObservableObject
 {
     private readonly ProjectSession _session;
+    private readonly PreviewController _preview;
     private bool _loading;
+    private bool _suppressSelectionClear;
 
-    public SynthViewModel(ProjectSession session)
+    public SynthViewModel(ProjectSession session, PreviewController preview)
     {
         _session = session;
+        _preview = preview;
         _session.MidiLoaded += RefreshInstruments;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
@@ -126,7 +145,18 @@ public sealed partial class SynthViewModel : ObservableObject
     public List<string> Sf2ProgramsOptional { get; }
 
     [ObservableProperty] private string _searchText = "";
-    [ObservableProperty] private InstrumentItem? _selected;
+    private InstrumentItem? _selected;
+    public InstrumentItem? Selected
+    {
+        get => _selected;
+        set
+        {
+            if (_suppressSelectionClear && value is null)
+                return;
+            if (SetProperty(ref _selected, value))
+                OnSelectedChanged(value);
+        }
+    }
     [ObservableProperty] private bool _hasSelection;
     [ObservableProperty] private string _idText = "";
     [ObservableProperty] private string _instName = "";
@@ -171,6 +201,7 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private double _ruleMinDurSec;
     [ObservableProperty] private double _ruleMaxDurSec = 99.0;
     [ObservableProperty] private int _auditionVelocity = 96;
+    [ObservableProperty] private bool _auditionSelectedLayerOnly;
 
     private bool _loadingRule;
 
@@ -183,6 +214,7 @@ public sealed partial class SynthViewModel : ObservableObject
     public bool IsSpectrogramMode => WorkspaceModeIndex == 1;
     public bool IsSidFontImportMode => WorkspaceModeIndex == 2;
     public bool ShowRightWorkspace => HasSelection || IsSidFontImportMode;
+    public bool IsComboInstrument => ResolveComboRoot(Current) is not null;
     public bool ShowEmptyState => !HasSelection && !IsSidFontImportMode;
     public string ReplaceSlotLabel => Selected is { } s
         ? Loc.Format("SynthReplaceSlot", $"#{s.Id:D2}")
@@ -215,8 +247,8 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public void ToggleGroupCollapse(InstrumentItem? item)
     {
-        if (item?.Rule is not { GroupId: > 0 } r) return;
-        int gid = r.GroupId;
+        int gid = item?.GroupKey > 0 ? item.GroupKey : (item?.Rule?.GroupId ?? 0);
+        if (gid <= 0) return;
         if (!_collapsedGroups.Add(gid))
             _collapsedGroups.Remove(gid);
         RefreshInstruments();
@@ -226,45 +258,108 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         var insts = PreviewAudioService.LastSidInstruments;
         var rules = PreviewAudioService.GetAllVariantRules();
-        int? prevId = Selected?.Id;
-        Instruments.Clear();
-
-        // Group variants next to their primary slot while preserving song order
-        var emitted = new HashSet<int>();
-        foreach (var i in insts)
+        var subLayerToParent = new Dictionary<int, int>();
+        foreach (var ins in insts)
         {
-            if (!emitted.Add(i.Id)) continue;
-            rules.TryGetValue(i.Id, out var r);
-            int gid = r?.GroupId > 0 ? r.GroupId : 0;
-            if (gid > 0)
+            if (ins.DualLayerInstId > 0)
+                subLayerToParent.TryAdd(ins.DualLayerInstId, ins.Id);
+            if (ins.ExtraLayers is { Count: > 0 })
             {
-                var members = insts.Where(x => rules.TryGetValue(x.Id, out var xr) && xr.GroupId == gid).ToList();
-                bool isMulti = members.Count > 1;
-                if (isMulti && _knownGroups.Add(gid))
-                    _collapsedGroups.Add(gid);
-                bool collapsed = isMulti && _collapsedGroups.Contains(gid);
-                Instruments.Add(new InstrumentItem(i, r, IsGroupChild: isMulti && i.Id != gid, IsGroupHeader: isMulti && i.Id == gid, GroupVariantCount: members.Count, IsCollapsed: collapsed));
-                foreach (var m in members)
-                {
-                    if (!emitted.Add(m.Id)) continue;
-                    rules.TryGetValue(m.Id, out var mr);
-                    Instruments.Add(new InstrumentItem(m, mr, IsGroupChild: isMulti && m.Id != gid, IsGroupHeader: false, GroupVariantCount: members.Count, IsCollapsed: collapsed));
-                }
-            }
-            else
-            {
-                Instruments.Add(new InstrumentItem(i));
+                foreach (var ex in ins.ExtraLayers)
+                    if (ex.InstId > 0) subLayerToParent.TryAdd(ex.InstId, ins.Id);
             }
         }
 
-        ApplyFilter();
+        int? prevId = Selected?.Id;
+        _suppressSelectionClear = true;
+        try
+        {
+            Instruments.Clear();
+
+            // Group variants and multi-voice sub-layers next to their primary slot while preserving song order
+            var emitted = new HashSet<int>();
+            foreach (var i in insts)
+            {
+                if (!emitted.Add(i.Id)) continue;
+                rules.TryGetValue(i.Id, out var r);
+                int ruleGid = r?.GroupId > 0 ? r.GroupId : 0;
+
+                var children = new List<(InstrumentDef Def, InstrumentVariantRule? Rule, bool IsSub)>();
+                if (ruleGid > 0)
+                {
+                    foreach (var m in insts)
+                    {
+                        if (m.Id == i.Id) continue;
+                        if (subLayerToParent.ContainsKey(m.Id)) continue;
+                        if (rules.TryGetValue(m.Id, out var mr) && mr.GroupId == ruleGid)
+                            children.Add((m, mr, false));
+                    }
+                }
+
+                // Collect sub-layers belonging to i (and any variant members in i's group)
+                var groupMemberIds = new HashSet<int> { i.Id };
+                foreach (var c in children) groupMemberIds.Add(c.Def.Id);
+                foreach (var m in insts)
+                {
+                    if (m.Id == i.Id || children.Any(c => c.Def.Id == m.Id)) continue;
+                    if (subLayerToParent.TryGetValue(m.Id, out int parentId) && groupMemberIds.Contains(parentId))
+                        children.Add((m, null, true));
+                }
+
+                int groupKey = ruleGid > 0 ? ruleGid : (children.Count > 0 ? i.Id : 0);
+                int totalCount = 1 + children.Count;
+                bool isMulti = totalCount > 1;
+                if (isMulti && groupKey > 0 && _knownGroups.Add(groupKey))
+                    _collapsedGroups.Add(groupKey);
+                bool collapsed = isMulti && groupKey > 0 && _collapsedGroups.Contains(groupKey);
+
+                Instruments.Add(new InstrumentItem(
+                    i,
+                    r,
+                    IsGroupChild: isMulti && ruleGid > 0 && i.Id != ruleGid,
+                    IsGroupHeader: isMulti && (ruleGid <= 0 || i.Id == ruleGid),
+                    GroupVariantCount: totalCount,
+                    IsCollapsed: collapsed,
+                    GroupKey: groupKey,
+                    IsSubLayer: subLayerToParent.ContainsKey(i.Id)));
+
+                foreach (var (m, mr, isSub) in children)
+                {
+                    if (!emitted.Add(m.Id)) continue;
+                    Instruments.Add(new InstrumentItem(
+                        m,
+                        mr,
+                        IsGroupChild: true,
+                        IsGroupHeader: false,
+                        GroupVariantCount: totalCount,
+                        IsCollapsed: collapsed,
+                        GroupKey: groupKey,
+                        IsSubLayer: isSub));
+                }
+            }
+
+            ApplyFilterCore();
+        }
+        finally
+        {
+            _suppressSelectionClear = false;
+        }
+
         OnPropertyChanged(nameof(HasInstruments));
+        OnPropertyChanged(nameof(CanDeleteSelected));
         OnPropertyChanged(nameof(ShowRightWorkspace));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(ReplaceSlotLabel));
         OnPropertyChanged(nameof(AddVariantLabel));
-        var keep = Instruments.FirstOrDefault(i => i.Id == prevId) ?? Instruments.FirstOrDefault();
-        Selected = null;
+        OnPropertyChanged(nameof(IsComboInstrument));
+
+        var keep = prevId is { } pid ? FilteredInstruments.FirstOrDefault(i => i.Id == pid) : null;
+        if (keep is null && prevId is { } childPid && Instruments.FirstOrDefault(i => i.Id == childPid) is { IsGroupChild: true } prevChild)
+        {
+            int gk = prevChild.GroupKey > 0 ? prevChild.GroupKey : (prevChild.Rule?.GroupId ?? 0);
+            keep = FilteredInstruments.FirstOrDefault(x => x.IsGroupHeader && (x.GroupKey == gk || x.Id == gk));
+        }
+        keep ??= FilteredInstruments.FirstOrDefault() ?? Instruments.FirstOrDefault();
         Selected = keep;
         InstrumentsChanged?.Invoke();
     }
@@ -274,13 +369,44 @@ public sealed partial class SynthViewModel : ObservableObject
     private void ApplyFilter()
     {
         var sel = Selected;
+        _suppressSelectionClear = true;
+        try
+        {
+            ApplyFilterCore();
+        }
+        finally
+        {
+            _suppressSelectionClear = false;
+        }
+        if (sel is not null)
+        {
+            if (FilteredInstruments.Contains(sel))
+            {
+                if (ReferenceEquals(Selected, sel))
+                    OnPropertyChanged(nameof(Selected));
+                else
+                    Selected = sel;
+            }
+            else if (string.IsNullOrWhiteSpace(SearchText) && sel.IsGroupChild)
+            {
+                int gk = sel.GroupKey > 0 ? sel.GroupKey : (sel.Rule?.GroupId ?? 0);
+                var header = FilteredInstruments.FirstOrDefault(x => x.IsGroupHeader && (x.GroupKey == gk || x.Id == gk));
+                if (header is not null)
+                    Selected = header;
+            }
+        }
+    }
+
+    private void ApplyFilterCore()
+    {
         FilteredInstruments.Clear();
         string q = SearchText?.Trim() ?? "";
         foreach (var i in Instruments)
         {
             if (q.Length == 0)
             {
-                if (i.IsGroupChild && i.Rule is { GroupId: > 0 } r && _collapsedGroups.Contains(r.GroupId))
+                int gk = i.GroupKey > 0 ? i.GroupKey : (i.Rule?.GroupId ?? 0);
+                if (i.IsGroupChild && gk > 0 && _collapsedGroups.Contains(gk))
                     continue;
                 FilteredInstruments.Add(i);
             }
@@ -289,8 +415,6 @@ public sealed partial class SynthViewModel : ObservableObject
                 FilteredInstruments.Add(i);
             }
         }
-        if (sel is not null && FilteredInstruments.Contains(sel))
-            Selected = sel;
     }
 
     public void Select(int? id)
@@ -302,13 +426,15 @@ public sealed partial class SynthViewModel : ObservableObject
         }
     }
 
-    partial void OnSelectedChanged(InstrumentItem? value)
+    private void OnSelectedChanged(InstrumentItem? value)
     {
         HasSelection = value is not null;
+        OnPropertyChanged(nameof(CanDeleteSelected));
         OnPropertyChanged(nameof(ShowRightWorkspace));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(ReplaceSlotLabel));
         OnPropertyChanged(nameof(AddVariantLabel));
+        OnPropertyChanged(nameof(IsComboInstrument));
         if (value is not null)
         {
             LoadEditor(value.Def);
@@ -448,6 +574,101 @@ public sealed partial class SynthViewModel : ObservableObject
         Select(cloned.Id);
     }
 
+    public bool CanDeleteSelected => Selected is not null;
+
+    public void DeleteSelectedInstrument()
+    {
+        if (Selected is not { } item || !CanDeleteSelected)
+            return;
+        int idx = Instruments.IndexOf(item);
+        var beforeIds = PreviewAudioService.LastSidInstruments.Select(i => i.Id).ToHashSet();
+        bool ok = item.IsGroupHeader && item.Rule is { GroupId: > 0 } r
+            ? PreviewAudioService.DeleteInstrumentGroup(r.GroupId)
+            : PreviewAudioService.DeleteInstrument(item.Id);
+        if (!ok)
+            return;
+
+        var afterIds = PreviewAudioService.LastSidInstruments.Select(i => i.Id).ToHashSet();
+        beforeIds.ExceptWith(afterIds);
+        if (beforeIds.Count > 0)
+            CleanupDeletedInstrumentReferences(beforeIds);
+
+        RefreshInstruments();
+        if (Instruments.Count > 0)
+        {
+            int nextIdx = Math.Clamp(idx, 0, Instruments.Count - 1);
+            Select(Instruments[nextIdx].Id);
+        }
+    }
+
+    private void CleanupDeletedInstrumentReferences(HashSet<int> removedIds)
+    {
+        foreach (var entry in _session.StrophePlan)
+        {
+            if (entry.LeadSidInstrumentId is { } lid && removedIds.Contains(lid))
+                entry.LeadSidInstrumentId = null;
+
+            if (entry.LeadBarOverrides is { Count: > 0 } leadBars)
+            {
+                foreach (var b in leadBars)
+                    if (b.SidInstrumentId is { } bid && removedIds.Contains(bid))
+                        b.SidInstrumentId = null;
+                leadBars.RemoveAll(b => !b.HasAnyOverride);
+                if (leadBars.Count == 0)
+                    entry.LeadBarOverrides = null;
+            }
+
+            foreach (var slot in entry.AccompanimentSlots)
+            {
+                if (slot.SidInstrumentId is { } sid && removedIds.Contains(sid))
+                    slot.SidInstrumentId = null;
+
+                if (slot.BarOverrides is { Count: > 0 } slotBars)
+                {
+                    foreach (var b in slotBars)
+                        if (b.SidInstrumentId is { } bid && removedIds.Contains(bid))
+                            b.SidInstrumentId = null;
+                    slotBars.RemoveAll(b => !b.HasAnyOverride);
+                    if (slotBars.Count == 0)
+                        slot.BarOverrides = null;
+                }
+            }
+        }
+
+        bool trackerChanged = false;
+        foreach (var ov in _session.TrackerOverrides)
+        {
+            if (ov.Inst is { } instId && removedIds.Contains(instId))
+            {
+                ov.Inst = null;
+                trackerChanged = true;
+            }
+        }
+        if (trackerChanged)
+        {
+            _session.TrackerOverrides.RemoveAll(ov => !ov.HasAnyChange);
+            _session.NotifyTrackerOverridesChanged();
+        }
+    }
+
+    public async Task ResetAutoInstrumentsAsync()
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            if (_session.HasMidi)
+                await _preview.AutotuneAndRefreshAsync();
+            else
+                RefreshInstruments();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     public void CreateFreeInstrument()
     {
         var created = PreviewAudioService.CreateCustomInstrument(Loc.Format("SynthCustomInstName", PreviewAudioService.LastSidInstruments.Count + 1));
@@ -565,13 +786,11 @@ public sealed partial class SynthViewModel : ObservableObject
     /// <summary>Renders the SID preview (runs autotune when enabled) and refreshes the instrument list.</summary>
     public async Task AutotuneAllAsync()
     {
-        if (!_session.HasMidi) return;
+        if (!_session.HasMidi || IsBusy) return;
         IsBusy = true;
         try
         {
-            var opts = _session.BuildPreviewOptions();
-            await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
-            RefreshInstruments();
+            await _preview.AutotuneAndRefreshAsync();
         }
         finally
         {
@@ -630,6 +849,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         if (_loading || Current is null || string.IsNullOrWhiteSpace(InstName)) return;
         Current.Name = InstName.Trim();
+        PreviewAudioService.MarkInstrumentCustomized(Current);
         RefreshInstruments();
     }
 
@@ -644,7 +864,9 @@ public sealed partial class SynthViewModel : ObservableObject
         int a = Math.Clamp(Attack, 0, 15), d = Math.Clamp(Decay, 0, 15), s = Math.Clamp(Sustain, 0, 15), r = Math.Clamp(Release, 0, 15);
         Current.Ad = (byte)((a << 4) | d);
         Current.Sr = (byte)((s << 4) | r);
+        PreviewAudioService.MarkInstrumentCustomized(Current);
         UpdateRegisterHex(Current);
+        Selected?.NotifyAdsrChanged();
     }
 
     partial void OnFilterEnabledChanged(bool value) => ApplyFilter2();
@@ -664,8 +886,8 @@ public sealed partial class SynthViewModel : ObservableObject
         filt.FiltCutoff = cutoff;
         filt.FiltRes = res;
         filt.FiltVoiceMask = 0x07;
-        PreviewAudioService.SetInstrumentFilter(Current.Id, filt);
         Current.FtPtr = FilterEnabled ? Math.Max(1, Current.FtPtr) : 0;
+        PreviewAudioService.SetInstrumentFilter(Current.Id, filt);
     }
 
     partial void OnPulseWidthChanged(double value) => ApplyPulse();
@@ -680,8 +902,8 @@ public sealed partial class SynthViewModel : ObservableObject
         g.PtInit = pw;
         g.PtLfoSpeed = lfo;
         g.PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0;
-        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
         Current.PtPtr = pw > 0 ? Math.Max(1, Current.PtPtr) : 0;
+        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
     }
 
     partial void OnVibratoEnabledChanged(bool value) => ApplyVibrato();
@@ -700,8 +922,8 @@ public sealed partial class SynthViewModel : ObservableObject
         g.VibDelay = hasVib ? delay : (byte)0;
         g.VibShift = gt2Shift;
         g.VibCmp = hasVib ? (byte)(g.VibCmp >= 2 ? (g.VibCmp & 0x7E) : 4) : (byte)0;
-        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
         Current.VibDelay = hasVib ? delay : (byte)0;
+        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
         _loading = true;
         try { VibDelayText = $"0x{Current.VibDelay:X2}"; }
         finally { _loading = false; }
@@ -713,6 +935,7 @@ public sealed partial class SynthViewModel : ObservableObject
         if (TryParseHexByte(FirstWaveText, out byte fw)) Current.FirstWave = fw;
         if (TryParseHexByte(GateTimerText, out byte gt)) Current.GateTimer = gt;
         if (TryParseHexByte(VibDelayText, out byte vd)) Current.VibDelay = vd;
+        PreviewAudioService.MarkInstrumentCustomized(Current);
         FirstWaveText = $"0x{Current.FirstWave:X2}";
         GateTimerText = $"0x{Current.GateTimer:X2}";
         VibDelayText = $"0x{Current.VibDelay:X2}";
@@ -846,11 +1069,45 @@ public sealed partial class SynthViewModel : ObservableObject
 
     // ───────────────────────────── Audition ─────────────────────────────
 
+    private static InstrumentDef? ResolveComboRoot(InstrumentDef? ins)
+    {
+        if (ins is null)
+            return null;
+        if (ins.ExtraLayers is { Count: > 0 } || ins.DualLayerInstId > 0)
+            return ins;
+        return PreviewAudioService.LastSidInstruments.FirstOrDefault(p =>
+            p.DualLayerInstId == ins.Id || (p.ExtraLayers?.Any(e => e.InstId == ins.Id) ?? false));
+    }
+
     public void Audition(int midi, float autoReleaseSec = 0.0f)
     {
         if (Current is null) return;
         int resolvedId = PreviewAudioService.ResolveVariantInstrumentId(Current.Id, midi, AuditionVelocity, 0.75f, false);
-        var resolvedDef = PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == resolvedId) ?? Current;
+        var all = PreviewAudioService.LastSidInstruments;
+        var resolvedDef = all.FirstOrDefault(i => i.Id == resolvedId) ?? Current;
+
+        if (!AuditionSelectedLayerOnly && ResolveComboRoot(resolvedDef) is { } comboRoot)
+        {
+            var layers = new List<(InstrumentDef Ins, float DetuneCents, byte LayerVol)>
+            {
+                (comboRoot, 0.0f, (byte)15)
+            };
+            if (comboRoot.ExtraLayers is { Count: > 0 } extra)
+            {
+                foreach (var ex in extra)
+                {
+                    if (all.FirstOrDefault(i => i.Id == ex.InstId) is { } subDef)
+                        layers.Add((subDef, ex.DetuneCents, ex.LayerVol));
+                }
+            }
+            else if (comboRoot.DualLayerInstId > 0 && all.FirstOrDefault(i => i.Id == comboRoot.DualLayerInstId) is { } dualDef)
+            {
+                layers.Add((dualDef, 0.0f, (byte)15));
+            }
+            PreviewAudioService.AuditionSidInstrumentLayers(layers, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
+            return;
+        }
+
         PreviewAudioService.AuditionSidInstrument(resolvedDef, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
     }
 

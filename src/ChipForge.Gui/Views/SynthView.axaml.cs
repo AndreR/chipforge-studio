@@ -24,8 +24,16 @@ public partial class SynthView : UserControl
         Keyboard.OctavesChanged += (_, _) => PianoRangeText.Text = Keyboard.RangeLabel;
         PianoRangeText.Text = Keyboard.RangeLabel;
 
-        AttachedToVisualTree += (_, _) => HookTopLevel();
-        DetachedFromVisualTree += (_, _) => UnhookTopLevel();
+        AttachedToVisualTree += (_, _) =>
+        {
+            HookTopLevel();
+            HookSynthVisuals();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            UnhookTopLevel();
+            UnhookSynthVisuals();
+        };
         DataContextChanged += (_, _) => HookSynthVisuals();
     }
 
@@ -42,14 +50,20 @@ public partial class SynthView : UserControl
 
     private void HookSynthVisuals()
     {
-        if (_visualsVm is not null)
-            _visualsVm.VisualsUpdated -= OnSynthVisualsUpdated;
+        UnhookSynthVisuals();
         _visualsVm = Vm?.Synth;
         if (_visualsVm is not null)
         {
             _visualsVm.VisualsUpdated += OnSynthVisualsUpdated;
             OnSynthVisualsUpdated();
         }
+    }
+
+    private void UnhookSynthVisuals()
+    {
+        if (_visualsVm is null) return;
+        _visualsVm.VisualsUpdated -= OnSynthVisualsUpdated;
+        _visualsVm = null;
     }
 
     private void OnSynthVisualsUpdated()
@@ -139,6 +153,21 @@ public partial class SynthView : UserControl
     }
 
     private void OnNewFreeClick(object? sender, RoutedEventArgs e) => Vm?.Synth.CreateFreeInstrument();
+
+    private void OnDeleteInstrumentClick(object? sender, RoutedEventArgs e) => Vm?.Synth.DeleteSelectedInstrument();
+
+    private async void OnResetAutoClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || vm.Synth.IsBusy) return;
+        try
+        {
+            await vm.Synth.ResetAutoInstrumentsAsync();
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR resetting instruments: {ex.Message}");
+        }
+    }
 
     private async void OnBuildFromSf2Click(object? sender, RoutedEventArgs e)
     {

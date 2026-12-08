@@ -38,7 +38,7 @@ public sealed partial class MainViewModel : ObservableObject
         Arrangement = new ArrangementViewModel(Session);
         Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview);
-        Synth = new SynthViewModel(Session);
+        Synth = new SynthViewModel(Session, Preview);
         SidFont = new SidFontViewModel(Session);
         Forge = new ForgeViewModel(Session, Preview, SidFont);
 
@@ -80,7 +80,13 @@ public sealed partial class MainViewModel : ObservableObject
         };
         Session.StrophePlanReplaced += Preview.NotifySectionsChanged;
         Synth.InstrumentsChanged += Arrangement.RefreshInstrumentItems;
+        Synth.InstrumentsChanged += Timeline.RefreshInstrumentItems;
         Preview.SidInstrumentsRefreshed += Synth.RefreshInstruments;
+        Preview.InstrumentWarningRaised += msg =>
+        {
+            if (!string.IsNullOrWhiteSpace(msg))
+                ShowToast(msg);
+        };
         Arrangement.EditInstrumentRequested += id =>
         {
             CanReturnToTracker = false;

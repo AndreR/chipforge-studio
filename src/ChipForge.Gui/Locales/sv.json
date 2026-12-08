@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 händelse",
   "ForgeAuditEventPlural": "{0} händelser",
-  "ForgeAuditDismissGroupTip": "Ta bort slutförd grupp från loggen"
+  "ForgeAuditDismissGroupTip": "Ta bort slutförd grupp från loggen",
+  "SynthDeleteInst": "Ta bort",
+  "SynthDeleteInstTip": "Ta bort valt instrument från låten",
+  "PreviewMissingInstrumentWarning": "Spår/röst {0} har noter utan giltigt instrument. Tilldela ett instrument i Tracker/Synth eller använd Auto-Reset.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Ignorera manuella instrumentändringar/borttagningar och räkna om automatiska instrument",
+  "PreviewNoSidFontOrInstrumentsWarning": "Ingen SidFont laddad och inga manuella instrument finns. Ladda ett .sidfont-paket eller skapa instrument i Synth.",
+  "AuditionSoloLayer": "Sololager",
+  "AuditionSoloLayerTip": "Förhandslyssna bara på det valda lagret i stället för hela flerrösts-kombon"
 }
