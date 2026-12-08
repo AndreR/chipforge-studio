@@ -156,6 +156,26 @@ pub fn generate_coarse_sweep_candidates_ex(
         vec![(0x11, 0x00), (d4, 0x80), (0x51, 0x00), (d6, 0x80), (0x21, 0x00)],
         vec![(0x11, 0x00), (d3, 0x80), (0x41, 0x00), (d5, 0x80), (0x61, 0x00)],
         vec![(0x11, 0x00), (d4, 0x80), (0x21, 0x00)],
+        // Membran- / Pauken-Pitch-Drops (ohne Loop)
+        vec![(0x81, 0xA4), (0x11, 12), (0x11, 5), (0x11, 0)],
+        vec![(0x11, 12), (0x11, 7), (0x11, 3), (0x11, 0)],
+        vec![(0x81, 0x9C), (0x21, 7), (0x11, 0)],
+        vec![(0x11, 5), (0x11, 2), (0x11, 0)],
+        // Oktav- & Orgel-Fußlagen-Sustain (+12 = 4', +19 = 2 2/3' Nazard, +24 = 2' Piccolo) + Percussive-Organ-Attack
+        vec![(0x11, 0x0C)],
+        vec![(0x11, 0x18)],
+        vec![(0x11, 0x13)],
+        vec![(0x41, 0x13), (d3, 0x80), (0x11, 0x00)],
+        // RingMod-Glocken & Bell-Pluck
+        vec![(0x15, 0x00)],
+        vec![(0x15, 0x0C), (d3, 0x80), (0x11, 0x0C)],
+        vec![(0x15, 0x18), (d3, 0x80), (0x11, 0x00)],
+        // Reines Sustain-Noise (immer aktiv, z.B. Reverse Cymbal, Breath Noise, Seashore, Gunshot)
+        vec![(0x81, 0xC8)],
+        vec![(0x81, 0xA8)],
+        // Combo-1V-Hybrid-Morph (harter Pluck/Attack -> gehaltener weicher Body per 0xF6 SETSR)
+        vec![(0x41, 0x00), (d5, 0x80), (0xF6, 0xC8), (0x11, 0x00)],
+        vec![(0x21, 0x0C), (d4, 0x80), (0xF6, 0xB8), (0x41, 0x00)],
     ];
     if seed_genome.wt_len > 0 && seed_genome.wt_wave[0] == 0x81 {
         wt_archetypes.push(vec![(0x81, 0x9C)]);
@@ -203,7 +223,7 @@ pub fn generate_coarse_sweep_candidates_ex(
     ];
 
     let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
-    let env_archetypes: [(u8, u8, u8, u8); 9] = [
+    let env_archetypes: [(u8, u8, u8, u8); 10] = [
         (seed_genome.ad, seed_genome.sr, seed_genome.gatetimer, seed_genome.firstwave),
         (0x06, 0x28, gt_hr, 0x09),
         (0x08, 0x29, gt_hr, 0xFF),
@@ -213,6 +233,7 @@ pub fn generate_coarse_sweep_candidates_ex(
         (0x48, 0xE8, gt_nohr, 0xFF),
         (0x78, 0xF8, gt_nohr, 0xFF),
         (0x98, 0xF8, gt_nohr, 0xFF),
+        (0xB0, 0xF2, gt_nohr, 0xFF),
     ];
 
     for wt_seq in &wt_archetypes {
@@ -223,10 +244,13 @@ pub fn generate_coarse_sweep_candidates_ex(
             pw_archetypes[0]
         };
         let is_morph = wt_seq.len() >= 3;
-        let envs_for_wt: &[usize] = if is_morph {
+        let has_setsr = wt_seq.iter().any(|&(w, _)| w == 0xF6);
+        let envs_for_wt: &[usize] = if is_morph && has_setsr {
             &[0, 4, 5, 6]
+        } else if is_morph {
+            &[0, 1, 4, 6]
         } else {
-            &[0, 1, 2, 3, 4, 5, 6, 7, 8]
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
         };
         for &ei in envs_for_wt {
             let (ad_val, sr_val, gt_val, fw_val) = env_archetypes[ei];

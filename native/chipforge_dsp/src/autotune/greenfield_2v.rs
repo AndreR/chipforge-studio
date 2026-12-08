@@ -51,6 +51,128 @@ fn cutoff_hz_to_reg(hz: f32, is_6581: bool) -> u8 {
     crate::shared_opt::hz_to_gt2_cutoff_byte(hz, is_6581)
 }
 
+fn sample_wildcard_patch(
+    rng: &mut SmallRng,
+    is_drum: bool,
+    f_anchor_hz: f32,
+    multispeed: i32,
+) -> (SidGenome, FilterSpec) {
+    const ALL_WAVES: [u8; 16] = [
+        0x11, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81,
+        0x15, 0x35, 0x55, 0x75, 0x13, 0x23, 0x43, 0x63,
+    ];
+    const REL_OFFSETS: [u8; 6] = [0x00, 0x07, 0x0C, 0x13, 0x18, 0x80];
+    const FILT_MODES: [u8; 7] = [0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+
+    let mut g = SidGenome::default();
+    let ms_scale = multispeed.max(1) as u8;
+    let target_len = rng.random_range(1usize..=12usize);
+
+    let pick_wave_note = |rng: &mut SmallRng, w: u8, allow_hold: bool| -> u8 {
+        if w == 0x81 {
+            rng.random_range(0x88u8..=0xDFu8)
+        } else if is_drum || rng.random_bool(0.25) {
+            rng.random_range(0x88u8..=0xDFu8)
+        } else if allow_hold {
+            REL_OFFSETS[rng.random_range(0..REL_OFFSETS.len())]
+        } else {
+            REL_OFFSETS[rng.random_range(0..(REL_OFFSETS.len() - 1))]
+        }
+    };
+
+    let w0 = ALL_WAVES[rng.random_range(0..ALL_WAVES.len())];
+    g.wt_wave[0] = w0;
+    g.wt_note[0] = pick_wave_note(rng, w0, false);
+    let mut has_mod = (w0 & 0x06) != 0;
+
+    for row in 1..target_len {
+        let pick = rng.random_range(0..100usize);
+        if pick < 25 {
+            g.wt_wave[row] = (rng.random_range(1u8..=12u8) * ms_scale).clamp(1, 0x0F);
+            g.wt_note[row] = 0x80;
+        } else if pick < 45 {
+            let cmd = [0xF1u8, 0xF2, 0xF5, 0xF6][rng.random_range(0..4)];
+            g.wt_wave[row] = cmd;
+            g.wt_note[row] = match cmd {
+                0xF1 | 0xF2 => rng.random_range(1u8..=64u8),
+                0xF5 => (rng.random_range(0u8..=7u8) << 4) | rng.random_range(0u8..=14u8),
+                _ => (rng.random_range(0u8..=14u8) << 4) | rng.random_range(0u8..=13u8),
+            };
+        } else {
+            let w = ALL_WAVES[rng.random_range(0..ALL_WAVES.len())];
+            g.wt_wave[row] = w;
+            g.wt_note[row] = pick_wave_note(rng, w, true);
+            if (w & 0x06) != 0 {
+                has_mod = true;
+            }
+        }
+    }
+    g.wt_len = target_len as u8;
+
+    if target_len >= 2 && rng.random_bool(0.25) {
+        let ls = rng.random_range(0usize..(target_len - 1));
+        let loop_has_adsr = (ls..target_len).any(|i| g.wt_wave[i] == 0xF5 || g.wt_wave[i] == 0xF6);
+        g.wt_loop = if !loop_has_adsr && (g.wt_wave[ls] & 0xF0) != 0x80 {
+            ls as i8
+        } else {
+            -1
+        };
+    } else {
+        g.wt_loop = -1;
+    }
+
+    if has_mod {
+        let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(5.5).max(0.35);
+        g.ring_mod_ratio = rng.random_range(0.35f32..=max_r);
+    }
+
+    let att = rng.random_range(0u8..=13u8);
+    let dec = rng.random_range(0u8..=14u8);
+    let sus = rng.random_range(0u8..=15u8);
+    let rel = rng.random_range(0u8..=13u8);
+    g.ad = (att << 4) | dec;
+    g.sr = (sus << 4) | rel;
+    if att >= 4 {
+        g.firstwave = 0xFF;
+    }
+
+    g.pt_init = rng.random_range(0x0040u16..=0x0EC0u16);
+    if rng.random_bool(0.55) {
+        g.pt_att_ticks = rng.random_range(1u8..=12u8);
+        g.pt_att_delta = rng.random_range(-32i8..=32i8);
+    }
+    if rng.random_bool(0.45) {
+        g.pt_lfo_ticks = rng.random_range(4u8..=32u8);
+        g.pt_lfo_speed = rng.random_range(1u8..=24u8);
+    }
+    if rng.random_bool(0.25) {
+        g.has_vib = 1;
+        g.vibdelay = rng.random_range(0u8..=16u8) * ms_scale.min(4);
+        g.vib_cmp = rng.random_range(2u8..=10u8);
+        g.vib_shift = rng.random_range(2u8..=6u8);
+    }
+    sanitize_pulsetable(&mut g);
+    enforce_nohr_noise_invariant(&mut g, multispeed);
+
+    let mut f = FilterSpec::default();
+    if rng.random_bool(0.85) {
+        f.filt_enabled = 1;
+        f.filt_mode = FILT_MODES[rng.random_range(0..FILT_MODES.len())];
+        f.filt_cutoff = rng.random_range(0u8..=255u8);
+        f.filt_res = rng.random_range(0u8..=15u8);
+        f.filt_voice_mask = 0x01;
+        if rng.random_bool(0.35) {
+            f.filt_env_start = rng.random_range(20u8..=250u8);
+            f.filt_env_ticks = rng.random_range(2u8..=20u8);
+            f.filt_env_step = rng.random_range(-16i8..=16i8);
+        } else if rng.random_bool(0.25) {
+            f.filt_lfo_ticks = rng.random_range(4u8..=24u8);
+            f.filt_lfo_speed = rng.random_range(1u8..=8u8);
+        }
+    }
+    (g, f)
+}
+
 fn sample_pool_patch(
     rng: &mut SmallRng,
     role: usize,
@@ -58,158 +180,320 @@ fn sample_pool_patch(
     is_6581: bool,
     multispeed: i32,
 ) -> (SidGenome, FilterSpec) {
+    if rng.random_bool(0.07) {
+        return sample_wildcard_patch(rng, false, f_anchor_hz, multispeed);
+    }
     let mut g = SidGenome::default();
     let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
     let is_ring = role == 3 && rng.random_bool(0.35);
     let is_sync = role == 3 && !is_ring && rng.random_bool(0.30);
-    let sust_wave = if is_ring {
-        [0x15u8, 0x35, 0x55, 0x75][rng.random_range(0..4)]
-    } else if is_sync {
-        [0x13u8, 0x23, 0x43, 0x63][rng.random_range(0..4)]
-    } else {
-        match role {
-            0 => [0x11u8, 0x31, 0x41, 0x51][rng.random_range(0..4)],
-            1 => [0x21u8, 0x41, 0x61, 0x71][rng.random_range(0..4)],
-            _ => waves[rng.random_range(0..waves.len())],
-        }
-    };
-
-    // Weighted wavetable length (1..16): shorter tables more frequent than long ones
-    // ~45% short (1..3), ~35% medium (4..8), ~20% long (9..16)
-    let len_bucket = rng.random_range(0..100usize);
-    let target_len: usize = if role == 2 {
-        if len_bucket < 40 {
-            rng.random_range(2..=4)
-        } else if len_bucket < 80 {
-            rng.random_range(5..=9)
-        } else {
-            rng.random_range(10..=16)
-        }
-    } else if len_bucket < 45 {
-        rng.random_range(1..=3)
-    } else if len_bucket < 80 {
-        rng.random_range(4..=8)
-    } else {
-        rng.random_range(9..=16)
-    };
-
     let ms_scale = multispeed.max(1) as u8;
-    let rel_offsets = [0x80u8, 0x80, 0x80, 0x00, 0x07, 0x0C, 0x13, 0x18];
-    let mut row = 0usize;
 
-    // Optional opening transient (noise burst, pitch-offset pulse/saw, or portamento scoop)
-    if target_len >= 2 && (role == 2 || rng.random_bool(0.55)) {
-        if rng.random_bool(0.45) {
+    let mut force_filt_on = false;
+    let mut filt_mode_override: Option<u8> = None;
+    let mut prefer_filt_decay = false;
+
+    let (att, dec, sus, rel) = if role == 2 && rng.random_bool(0.25) {
+        // Membran- / Pauken-Pitch-Drop: optionaler tiefer Noise-Impact + 2..4 monoton fallende Halbtöne -> 0x00
+        let body_w = [0x11u8, 0x21, 0x41][rng.random_range(0..3)];
+        let mut row = 0usize;
+        if rng.random_bool(0.55) {
             g.wt_wave[row] = 0x81;
-            g.wt_note[row] = rng.random_range(0x88..=0xD0);
+            g.wt_note[row] = rng.random_range(0x88u8..=0xB4u8);
             row += 1;
-            // Optional delay after noise burst
-            if row + 2 <= target_len && rng.random_bool(0.45) {
-                let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+        }
+        let n_steps = rng.random_range(2usize..=4usize);
+        let top = rng.random_range(5u8..=14u8);
+        let steps: Vec<u8> = match n_steps {
+            2 => vec![top, 0x00],
+            3 => vec![top, rng.random_range(1u8..top), 0x00],
+            _ => {
+                let mid1 = rng.random_range(2u8..top);
+                let mid2 = rng.random_range(1u8..mid1);
+                vec![top, mid1, mid2, 0x00]
+            }
+        };
+        for st in steps {
+            g.wt_wave[row] = body_w;
+            g.wt_note[row] = st;
+            row += 1;
+        }
+        g.wt_len = (row as u8).clamp(1, 16);
+        g.wt_loop = -1;
+        filt_mode_override = Some(0x90);
+        prefer_filt_decay = true;
+        (
+            0u8,
+            rng.random_range(4u8..=10u8),
+            rng.random_range(0u8..=4u8),
+            rng.random_range(4u8..=10u8),
+        )
+    } else if !is_ring && !is_sync && rng.random_bool(0.06) {
+        // Reines gefiltertes Sustain-Noise (0x81 auf 0x90..=0xDF), optional mit Gate-ON/OFF-Rotor-Loop
+        let nf = rng.random_range(0x90u8..=0xDFu8);
+        force_filt_on = true;
+        filt_mode_override = Some([0x90u8, 0xA0, 0xC0, 0xB0][rng.random_range(0..4)]);
+        if rng.random_bool(0.35) {
+            let d1 = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+            let d2 = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+            g.wt_wave[..4].copy_from_slice(&[0x81, d1, 0x80, d2]);
+            g.wt_note[..4].copy_from_slice(&[nf, 0x80, 0x80, 0x80]);
+            g.wt_len = 4;
+            g.wt_loop = 0;
+            g.firstwave = 0xFF;
+            (
+                rng.random_range(0u8..=2u8),
+                rng.random_range(2u8..=6u8),
+                rng.random_range(10u8..=15u8),
+                rng.random_range(3u8..=7u8),
+            )
+        } else {
+            g.wt_wave[0] = 0x81;
+            g.wt_note[0] = nf;
+            g.wt_len = 1;
+            g.wt_loop = -1;
+            let att_n = if rng.random_bool(0.45) {
+                rng.random_range(7u8..=13u8)
+            } else {
+                rng.random_range(0u8..=6u8)
+            };
+            if att_n >= 4 {
+                g.firstwave = 0xFF;
+            }
+            (
+                att_n,
+                rng.random_range(1u8..=9u8),
+                rng.random_range(8u8..=15u8),
+                rng.random_range(2u8..=12u8),
+            )
+        }
+    } else if !is_ring && !is_sync && rng.random_bool(0.065) {
+        // Gezielte Orgel-Fußlagen / Mixturen (+7, +12, +19, +24, +28) auf reiner Welle
+        const ORGAN_FOOTAGES: [u8; 5] = [7, 12, 19, 24, 28];
+        let org_w = [0x11u8, 0x41, 0x21][rng.random_range(0..3)];
+        let footage = ORGAN_FOOTAGES[rng.random_range(0..ORGAN_FOOTAGES.len())];
+        if rng.random_bool(0.55) {
+            let click_w = [0x41u8, 0x11, 0x81][rng.random_range(0..3)];
+            let click_n = if click_w == 0x81 {
+                rng.random_range(0xB0u8..=0xD4u8)
+            } else if rng.random_bool(0.5) {
+                19
+            } else {
+                12
+            };
+            g.wt_wave[0] = click_w;
+            g.wt_note[0] = click_n;
+            g.wt_wave[1] = org_w;
+            g.wt_note[1] = footage;
+            g.wt_len = 2;
+        } else {
+            g.wt_wave[0] = org_w;
+            g.wt_note[0] = footage;
+            g.wt_len = 1;
+        }
+        g.wt_loop = -1;
+        (
+            rng.random_range(0u8..=1u8),
+            rng.random_range(0u8..=3u8),
+            rng.random_range(13u8..=15u8),
+            rng.random_range(2u8..=6u8),
+        )
+    } else if (role == 2 || role == 3) && !is_ring && !is_sync && rng.random_bool(0.05) {
+        // Geloopte 2-Ton-Triller (+0 <-> +1/+2 HT mit 1..=3 * ms_scale Delay)
+        let trill_w = [0x11u8, 0x41, 0x21][rng.random_range(0..3)];
+        let interval = if rng.random_bool(0.5) { 1u8 } else { 2u8 };
+        let d = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+        g.wt_wave[..4].copy_from_slice(&[trill_w, d, trill_w, d]);
+        g.wt_note[..4].copy_from_slice(&[0x00, 0x80, interval, 0x80]);
+        g.wt_len = 4;
+        g.wt_loop = 0;
+        (
+            rng.random_range(0u8..=1u8),
+            rng.random_range(2u8..=6u8),
+            rng.random_range(11u8..=15u8),
+            rng.random_range(3u8..=8u8),
+        )
+    } else {
+        let sust_wave = if is_ring {
+            [0x15u8, 0x35, 0x55, 0x75][rng.random_range(0..4)]
+        } else if is_sync {
+            [0x13u8, 0x23, 0x43, 0x63][rng.random_range(0..4)]
+        } else {
+            match role {
+                0 => [0x11u8, 0x31, 0x41, 0x51][rng.random_range(0..4)],
+                1 => [0x21u8, 0x41, 0x61, 0x71][rng.random_range(0..4)],
+                _ => waves[rng.random_range(0..waves.len())],
+            }
+        };
+
+        // Weighted wavetable length (1..16): shorter tables more frequent than long ones
+        // ~45% short (1..3), ~35% medium (4..8), ~20% long (9..16)
+        let len_bucket = rng.random_range(0..100usize);
+        let target_len: usize = if role == 2 {
+            if len_bucket < 40 {
+                rng.random_range(2..=4)
+            } else if len_bucket < 80 {
+                rng.random_range(5..=9)
+            } else {
+                rng.random_range(10..=16)
+            }
+        } else if len_bucket < 45 {
+            rng.random_range(1..=3)
+        } else if len_bucket < 80 {
+            rng.random_range(4..=8)
+        } else {
+            rng.random_range(9..=16)
+        };
+
+        let rel_offsets = [0x80u8, 0x80, 0x80, 0x00, 0x07, 0x0C, 0x13, 0x18];
+        let mut row = 0usize;
+
+        // Optional opening transient (noise burst, pitch-offset pulse/saw, or portamento scoop)
+        if target_len >= 2 && (role == 2 || rng.random_bool(0.55)) {
+            if rng.random_bool(0.45) {
+                g.wt_wave[row] = 0x81;
+                g.wt_note[row] = rng.random_range(0x88..=0xD0);
+                row += 1;
+                // Optional delay after noise burst
+                if row + 2 <= target_len && rng.random_bool(0.45) {
+                    let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+                    g.wt_wave[row] = d_ticks;
+                    g.wt_note[row] = 0x80;
+                    row += 1;
+                }
+            } else {
+                g.wt_wave[row] = [0x41u8, 0x21, 0x61, 0x31][rng.random_range(0..4)];
+                g.wt_note[row] = rel_offsets[rng.random_range(0..rel_offsets.len())];
+                row += 1;
+                // Optional delay after transient
+                if row + 2 <= target_len && rng.random_bool(0.45) {
+                    let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+                    g.wt_wave[row] = d_ticks;
+                    g.wt_note[row] = 0x80;
+                    row += 1;
+                }
+            }
+        }
+
+        // Optional portamento scoop (0xF1/0xF2) on medium/long tables (incl. fast chirps 25..=75)
+        if row + 3 <= target_len && rng.random_bool(0.22) {
+            g.wt_wave[row] = if rng.random_bool(0.5) { 0xF1 } else { 0xF2 };
+            g.wt_note[row] = if rng.random_bool(0.20) {
+                rng.random_range(25u8..=75u8)
+            } else {
+                rng.random_range(3u8..=20u8)
+            };
+            row += 1;
+            if row + 2 <= target_len {
+                let d_ticks = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
                 g.wt_wave[row] = d_ticks;
                 g.wt_note[row] = 0x80;
                 row += 1;
             }
-        } else {
-            g.wt_wave[row] = [0x41u8, 0x21, 0x61, 0x31][rng.random_range(0..4)];
-            g.wt_note[row] = rel_offsets[rng.random_range(0..rel_offsets.len())];
+            g.wt_wave[row] = 0xF1;
+            g.wt_note[row] = 0x00; // Stop portamento
             row += 1;
-            // Optional delay after transient
-            if row + 2 <= target_len && rng.random_bool(0.45) {
-                let d_ticks = (rng.random_range(1u8..=4u8) * ms_scale).clamp(1, 0x0F);
+        }
+
+        // Fill intermediate timbre evolution rows (waves, delays, SETAD/SETSR)
+        while row + 1 < target_len {
+            let pick = rng.random_range(0..100usize);
+            if pick < 35 {
+                // Delay row (hold current wave)
+                let d_ticks = (rng.random_range(1u8..=5u8) * ms_scale).clamp(1, 0x0F);
                 g.wt_wave[row] = d_ticks;
                 g.wt_note[row] = 0x80;
-                row += 1;
+            } else if pick < 50 {
+                // Mid-note SETAD / SETSR envelope shaping
+                g.wt_wave[row] = if rng.random_bool(0.55) { 0xF6 } else { 0xF5 };
+                g.wt_note[row] = if g.wt_wave[row] == 0xF6 {
+                    (rng.random_range(3u8..=11) << 4) | rng.random_range(4u8..=10)
+                } else {
+                    (rng.random_range(0u8..=3) << 4) | rng.random_range(4u8..=10)
+                };
+            } else {
+                // Intermediate waveform / harmonic texture row
+                g.wt_wave[row] = waves[rng.random_range(0..waves.len())];
+                g.wt_note[row] = if rng.random_bool(0.25) {
+                    rel_offsets[rng.random_range(0..rel_offsets.len())]
+                } else {
+                    0x80
+                };
             }
-        }
-    }
-
-    // Optional portamento scoop (0xF1/0xF2) on medium/long tables
-    if row + 3 <= target_len && rng.random_bool(0.22) {
-        g.wt_wave[row] = if rng.random_bool(0.5) { 0xF1 } else { 0xF2 };
-        g.wt_note[row] = rng.random_range(3u8..=20u8);
-        row += 1;
-        if row + 2 <= target_len {
-            let d_ticks = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
-            g.wt_wave[row] = d_ticks;
-            g.wt_note[row] = 0x80;
             row += 1;
         }
-        g.wt_wave[row] = 0xF1;
-        g.wt_note[row] = 0x00; // Stop portamento
-        row += 1;
-    }
 
-    // Fill intermediate timbre evolution rows (waves, delays, SETAD/SETSR)
-    while row + 1 < target_len {
-        let pick = rng.random_range(0..100usize);
-        if pick < 35 {
-            // Delay row (hold current wave)
-            let d_ticks = (rng.random_range(1u8..=5u8) * ms_scale).clamp(1, 0x0F);
-            g.wt_wave[row] = d_ticks;
-            g.wt_note[row] = 0x80;
-        } else if pick < 50 {
-            // Mid-note SETAD / SETSR envelope shaping
-            g.wt_wave[row] = if rng.random_bool(0.55) { 0xF6 } else { 0xF5 };
-            g.wt_note[row] = if g.wt_wave[row] == 0xF6 {
-                (rng.random_range(3u8..=11) << 4) | rng.random_range(4u8..=10)
-            } else {
-                (rng.random_range(0u8..=3) << 4) | rng.random_range(4u8..=10)
-            };
+        // Final sustain row: 0x00 or +12/+24 octave footage (~8% regular, ~25% on RingMod for Harp/Glockenspiel combos)
+        let sust_note = if (is_ring && rng.random_bool(0.25)) || (!is_ring && rng.random_bool(0.08)) {
+            if rng.random_bool(0.60) { 0x0C } else { 0x18 }
         } else {
-            // Intermediate waveform / harmonic texture row
-            g.wt_wave[row] = waves[rng.random_range(0..waves.len())];
-            g.wt_note[row] = if rng.random_bool(0.25) {
-                rel_offsets[rng.random_range(0..rel_offsets.len())]
-            } else {
-                0x80
-            };
+            0x00
+        };
+        if row < 16 {
+            g.wt_wave[row] = sust_wave;
+            g.wt_note[row] = sust_note;
+            row += 1;
         }
-        row += 1;
-    }
+        let is_bell_oct = sust_note >= 0x0C;
+        g.wt_len = (row as u8).clamp(1, 16);
 
-    // Final sustain row (reset pitch to 0x00 so prior noise bursts or pitch offsets don't detune sustain)
-    if row < 16 {
-        g.wt_wave[row] = sust_wave;
-        g.wt_note[row] = 0x00;
-        row += 1;
-    }
-    g.wt_len = (row as u8).clamp(1, 16);
-
-    if g.wt_len >= 4 && rng.random_bool(0.22) {
-        // Loop over the last 2..4 rows (e.g. wave/delay/harmonic shimmer)
-        let span = rng.random_range(2u8..=4u8).min(g.wt_len - 1);
-        let loop_start = g.wt_len - span;
-        // Ensure loop doesn't start on a noise-lock or SETAD/SETSR only
-        if (g.wt_wave[loop_start as usize] & 0xF0) != 0x80 {
-            g.wt_loop = loop_start as i8;
+        if g.wt_len >= 4 && rng.random_bool(0.22) {
+            // Loop over the last 2..4 rows (e.g. wave/delay/harmonic shimmer)
+            let span = rng.random_range(2u8..=4u8).min(g.wt_len - 1);
+            let loop_start = g.wt_len - span;
+            // Ensure loop doesn't start on a noise-lock or SETAD/SETSR only
+            if (g.wt_wave[loop_start as usize] & 0xF0) != 0x80 {
+                g.wt_loop = loop_start as i8;
+            } else {
+                g.wt_loop = -1;
+            }
         } else {
             g.wt_loop = -1;
         }
-    } else {
-        g.wt_loop = -1;
-    }
 
-    // Optional organic vibrato for strings, brass, leads, pads
-    if !is_ring && rng.random_bool(0.25) {
-        g.has_vib = 1;
-        g.vibdelay = rng.random_range(2u8..=12u8) * ms_scale.min(4);
-        g.vib_cmp = rng.random_range(2u8..=8u8);
-        g.vib_shift = rng.random_range(3u8..=6u8);
-    }
+        // Optional organic vibrato for strings, brass, leads, pads
+        if !is_ring && rng.random_bool(0.25) {
+            g.has_vib = 1;
+            g.vibdelay = rng.random_range(2u8..=12u8) * ms_scale.min(4);
+            g.vib_cmp = rng.random_range(2u8..=8u8);
+            g.vib_shift = rng.random_range(3u8..=6u8);
+        }
 
-    if is_ring || is_sync {
-        const RATIOS: [f32; 8] = [0.5, 0.7071, 1.0, 1.4142, 1.5, 2.0, 2.5, 3.0];
-        let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(10.0);
-        let base = RATIOS[rng.random_range(0..RATIOS.len())];
-        g.ring_mod_ratio = (base * rng.random_range(0.97f32..1.03f32)).clamp(0.35, max_r);
-    }
+        if is_ring || is_sync {
+            const RATIOS: [f32; 11] = [0.5, 0.7071, 1.0, 1.4142, 1.5, 1.5874, 2.0, 2.5, 2.756, 3.0, 3.14159];
+            let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(10.0);
+            let base = RATIOS[rng.random_range(0..RATIOS.len())];
+            g.ring_mod_ratio = (base * rng.random_range(0.97f32..1.03f32)).clamp(0.35, max_r);
+        }
 
-    let is_perc = rng.random_bool(0.32);
-    let att = if role == 2 || is_perc { 0 } else { rng.random_range(0u8..=6) };
-    let dec = if is_perc { rng.random_range(4u8..=11) } else { rng.random_range(2u8..=10) };
-    let sus = if is_perc { rng.random_range(0u8..=4) } else { rng.random_range(5u8..=15) };
-    let rel = rng.random_range(3u8..=10);
+        let is_perc = rng.random_bool(0.32);
+        let att_r = if role == 2 || is_perc {
+            0
+        } else if rng.random_bool(0.15) {
+            rng.random_range(7u8..=13u8)
+        } else {
+            rng.random_range(0u8..=6u8)
+        };
+        let dec_r = if is_perc {
+            rng.random_range(4u8..=11u8)
+        } else {
+            rng.random_range(2u8..=10u8)
+        };
+        let sus_r = if is_perc {
+            rng.random_range(0u8..=4u8)
+        } else {
+            rng.random_range(5u8..=15u8)
+        };
+        let rel_r = if is_ring && is_bell_oct {
+            rng.random_range(10u8..=13u8)
+        } else if is_ring || is_sync || is_bell_oct {
+            rng.random_range(3u8..=13u8)
+        } else {
+            rng.random_range(3u8..=10u8)
+        };
+        (att_r, dec_r, sus_r, rel_r)
+    };
+
     g.ad = (att << 4) | dec;
     g.sr = (sus << 4) | rel;
     g.pt_init = rng.random_range(0x0100u16..=0x0E80u16);
@@ -223,28 +507,44 @@ fn sample_pool_patch(
     enforce_nohr_noise_invariant(&mut g, multispeed);
 
     let mut f = FilterSpec::default();
-    let use_filt = match role {
-        0 => rng.random_bool(0.85),
-        1 => rng.random_bool(0.90),
-        _ => rng.random_bool(0.75),
+    let use_filt = if force_filt_on {
+        true
+    } else if prefer_filt_decay {
+        rng.random_bool(0.85)
+    } else {
+        match role {
+            0 => rng.random_bool(0.85),
+            1 => rng.random_bool(0.90),
+            _ => rng.random_bool(0.75),
+        }
     };
     if use_filt {
         f.filt_enabled = 1;
-        f.filt_mode = match role {
+        f.filt_mode = filt_mode_override.unwrap_or_else(|| match role {
             0 => 0x90,
             1 => [0xA0u8, 0xC0, 0xB0, 0xD0][rng.random_range(0..4)],
             _ => [0x90u8, 0xA0, 0xC0, 0xB0, 0xD0][rng.random_range(0..5)],
-        };
-        let (lo_hz, hi_hz) = match role {
-            0 => (80.0f32, (4.0 * f_anchor_hz).min(2000.0).max(160.0)),
-            1 => ((2.0 * f_anchor_hz).max(400.0).min(8000.0), 10000.0f32),
-            _ => (60.0f32, 10000.0f32),
+        });
+        let (lo_hz, hi_hz) = if prefer_filt_decay {
+            (80.0f32, (6.0 * f_anchor_hz).max(240.0).min(3000.0))
+        } else {
+            match role {
+                0 => (80.0f32, (4.0 * f_anchor_hz).min(2000.0).max(160.0)),
+                1 => ((2.0 * f_anchor_hz).max(400.0).min(8000.0), 10000.0f32),
+                _ => (60.0f32, 10000.0f32),
+            }
         };
         let cut_hz = rng.random_range(lo_hz.ln()..hi_hz.ln()).exp();
         f.filt_cutoff = cutoff_hz_to_reg(cut_hz, is_6581);
         f.filt_res = rng.random_range(0..=14);
         f.filt_voice_mask = 0x01;
-        if rng.random_bool(0.45) {
+        if prefer_filt_decay {
+            if rng.random_bool(0.60) {
+                f.filt_env_start = rng.random_range(80..=220);
+                f.filt_env_ticks = rng.random_range(3..=14);
+                f.filt_env_step = rng.random_range(-16..=-3);
+            }
+        } else if rng.random_bool(0.45) {
             f.filt_env_start = rng.random_range(60..=240);
             f.filt_env_ticks = rng.random_range(3..=16);
             f.filt_env_step = rng.random_range(-14..=10);
@@ -401,11 +701,10 @@ fn get_or_build_pool(
     );
     let mut patches = Vec::with_capacity(POOL_N);
     for k in 0..POOL_N {
-        let role = k % 4;
         let (g, f) = if is_drum {
-            sample_drum_pool_patch(&mut rng, role, renderer.is_6581, multispeed)
+            sample_drum_pool_patch(&mut rng, k % 6, renderer.is_6581, multispeed)
         } else {
-            sample_pool_patch(&mut rng, role, f_anchor_hz, renderer.is_6581, multispeed)
+            sample_pool_patch(&mut rng, k % 4, f_anchor_hz, renderer.is_6581, multispeed)
         };
         patches.push((g, f));
     }
@@ -1092,7 +1391,7 @@ pub fn discover_score_batch(
         for (score, ci) in list {
             let (g, f) = patches[ci];
             let is_rm = (0..(g.wt_len as usize).min(16))
-                .any(|r| (g.wt_wave[r] & 0x06) != 0) as u8;
+                .any(|r| (0x10..0xF0).contains(&g.wt_wave[r]) && (g.wt_wave[r] & 0x06) != 0) as u8;
             all_hits.push(DiscoverHit {
                 target_idx: ti as u32,
                 score,
@@ -1114,16 +1413,24 @@ fn sample_drum_pool_patch(
     is_6581: bool,
     multispeed: i32,
 ) -> (SidGenome, FilterSpec) {
+    if rng.random_bool(0.08) {
+        return sample_wildcard_patch(rng, true, 130.81, multispeed);
+    }
     let mut g = SidGenome::default();
     let mut f = FilterSpec::default();
     let att = 0u8;
     let dec = rng.random_range(1u8..=8u8);
     let sus = rng.random_range(0u8..=4u8);
-    let rel = rng.random_range(1u8..=7u8);
+    let rel = if archetype == 2 || archetype == 3 {
+        rng.random_range(1u8..=12u8)
+    } else {
+        rng.random_range(1u8..=7u8)
+    };
     g.ad = (att << 4) | dec;
     g.sr = (sus << 4) | rel;
     g.pt_init = rng.random_range(0x0180u16..=0x0D00u16);
     g.wt_loop = -1;
+    let ms_scale = multispeed.max(1) as u8;
 
     match archetype {
         0 => {
@@ -1181,12 +1488,12 @@ fn sample_drum_pool_patch(
             f.filt_res = rng.random_range(0..=12);
             f.filt_voice_mask = 0x01;
         }
-        _ => {
-            // Metallic / Bell / Rim / Cowbell: RingMod or Sync + short decay
+        3 => {
+            // Metallic / Bell / Rim / Cowbell / Triangle / Ride Bell / Agogo: RingMod or Sync (incl. 3-6 kHz)
             const RATIOS: [f32; 8] = [0.7071, 1.0, 1.4142, 1.5, 2.13, 2.8284, 3.14159, 4.17];
             g.ring_mod_ratio = RATIOS[rng.random_range(0..RATIOS.len())] * rng.random_range(0.95f32..1.05f32);
             let rm_w = [0x15u8, 0x55, 0x75, 0x43][rng.random_range(0..4)];
-            let note = rng.random_range(44u8..=72u8);
+            let note = rng.random_range(44u8..=95u8);
             g.wt_len = 2;
             g.wt_wave[0] = if rng.random_bool(0.4) { 0x81 } else { rm_w };
             g.wt_note[0] = if g.wt_wave[0] == 0x81 { rng.random_range(0xB0..=0xDF) } else { 0x80 + note };
@@ -1197,6 +1504,93 @@ fn sample_drum_pool_patch(
                 f.filt_mode = [0xA0u8, 0xC0, 0x90, 0xB0][rng.random_range(0..4)];
                 f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(600.0f32..8000.0), is_6581);
                 f.filt_res = rng.random_range(0..=13);
+                f.filt_voice_mask = 0x01;
+            }
+        }
+        4 => {
+            // Multi-Burst / Ratchet (Hand Clap, Vibraslap, Short/Long Guiro, Tambourine):
+            // 3-5 schnelle Noise-Bursts (0x81 <-> Gate-Drop 0x80 oder 0xF6 SETSR-Retrigger) + BP/HP-Filter
+            let n_bursts = rng.random_range(3usize..=5usize);
+            let use_setsr = rng.random_bool(0.40);
+            let base_nf = rng.random_range(0xA4u8..=0xDFu8);
+            let mut row = 0usize;
+            for b in 0..n_bursts {
+                if row >= 16 {
+                    break;
+                }
+                let nf = (base_nf as i32 + rng.random_range(-6i32..=6i32)).clamp(0x98, 0xDF) as u8;
+                g.wt_wave[row] = 0x81;
+                g.wt_note[row] = nf;
+                row += 1;
+                if b + 1 < n_bursts {
+                    let rem_after = n_bursts - b - 1;
+                    // Reserve at least 2 rows per remaining burst (0x81 + gap) except final burst (1 row)
+                    let min_tail_rows = rem_after * 2 - 1;
+                    if row + 1 + min_tail_rows < 16 && rng.random_bool(0.45) {
+                        let d_on = (rng.random_range(1u8..=2u8) * ms_scale).clamp(1, 0x0F);
+                        g.wt_wave[row] = d_on;
+                        g.wt_note[row] = 0x80;
+                        row += 1;
+                    }
+                    if row + min_tail_rows < 16 {
+                        g.wt_wave[row] = 0x80;
+                        g.wt_note[row] = 0x80;
+                        row += 1;
+                    }
+                    if use_setsr && row + min_tail_rows < 16 {
+                        let sr_burst = (rng.random_range(0u8..=3u8) << 4) | rng.random_range(3u8..=7u8);
+                        g.wt_wave[row] = 0xF6;
+                        g.wt_note[row] = sr_burst;
+                        row += 1;
+                    }
+                    if row + min_tail_rows < 16 && rng.random_bool(0.75) {
+                        let d_off = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+                        g.wt_wave[row] = d_off;
+                        g.wt_note[row] = 0x80;
+                        row += 1;
+                    }
+                }
+            }
+            g.wt_len = (row as u8).clamp(1, 16);
+            f.filt_enabled = 1;
+            f.filt_mode = if rng.random_bool(0.55) { 0xA0 } else { 0xC0 };
+            f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(900.0f32..7500.0), is_6581);
+            f.filt_res = rng.random_range(2..=12);
+            f.filt_voice_mask = 0x01;
+        }
+        _ => {
+            // High-Whistle & Pitch-Bend Drum (Short Whistle, Mute/Open Cuica, Conga)
+            let w = if rng.random_bool(0.55) { 0x11u8 } else { 0x41u8 };
+            let note = rng.random_range(68u8..=95u8);
+            g.wt_wave[0] = w;
+            g.wt_note[0] = 0x80 + note;
+            if rng.random_bool(0.65) {
+                g.wt_wave[1] = if rng.random_bool(0.5) { 0xF1 } else { 0xF2 };
+                g.wt_note[1] = rng.random_range(12u8..=64u8);
+                if rng.random_bool(0.45) {
+                    let d_ticks = (rng.random_range(2u8..=6u8) * ms_scale).clamp(1, 0x0F);
+                    g.wt_wave[2] = d_ticks;
+                    g.wt_note[2] = 0x80;
+                    g.wt_wave[3] = 0xF1;
+                    g.wt_note[3] = 0x00;
+                    g.wt_len = 4;
+                } else {
+                    g.wt_len = 2;
+                }
+            } else {
+                g.wt_len = 1;
+                if rng.random_bool(0.70) {
+                    g.has_vib = 1;
+                    g.vibdelay = rng.random_range(0u8..=4u8) * ms_scale.min(4);
+                    g.vib_cmp = rng.random_range(2u8..=6u8);
+                    g.vib_shift = rng.random_range(2u8..=5u8);
+                }
+            }
+            if rng.random_bool(0.40) {
+                f.filt_enabled = 1;
+                f.filt_mode = if rng.random_bool(0.6) { 0x90 } else { 0xA0 };
+                f.filt_cutoff = cutoff_hz_to_reg(rng.random_range(1500.0f32..9000.0), is_6581);
+                f.filt_res = rng.random_range(0..=10);
                 f.filt_voice_mask = 0x01;
             }
         }
@@ -1231,7 +1625,7 @@ pub fn discover_drum_score_batch(
     let mut rng = SmallRng::seed_from_u64(seed_base ^ 0xD400_5555_u64);
     let mut patches = Vec::with_capacity(batch_count);
     for k in 0..batch_count {
-        patches.push(sample_drum_pool_patch(&mut rng, k % 4, is_6581, multispeed));
+        patches.push(sample_drum_pool_patch(&mut rng, k % 6, is_6581, multispeed));
     }
 
     let feats: Vec<AudioFeatures> = if let Some(cuda) = global_cuda_engine() {
@@ -1331,7 +1725,7 @@ pub fn discover_drum_score_batch(
         for (score, ci) in list {
             let (g, f) = patches[ci];
             let is_rm = (0..(g.wt_len as usize).min(16))
-                .any(|r| (g.wt_wave[r] & 0x06) != 0) as u8;
+                .any(|r| (0x10..0xF0).contains(&g.wt_wave[r]) && (g.wt_wave[r] & 0x06) != 0) as u8;
             all_hits.push(DiscoverHit {
                 target_idx: ti as u32,
                 score,
