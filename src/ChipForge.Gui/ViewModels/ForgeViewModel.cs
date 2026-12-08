@@ -274,6 +274,7 @@ public sealed partial class ForgeAuditWorkerGroupVm : ObservableObject
     public bool ShowLiveTelemetry => HasWorker && IsActive;
     public bool HasEvents => FilteredCount > 0;
     public bool ShowEventsBody => IsExpanded && HasEvents;
+    public CornerRadius HeaderCornerRadius => ShowEventsBody ? new CornerRadius(4, 4, 0, 0) : new CornerRadius(4);
     public double GroupOpacity => Worker is null || IsActive ? 1.0 : 0.72;
     public IBrush GroupBorderBrush => IsActive ? ActiveBorder : SubtleBorder;
     public IBrush GroupHeaderBackground => IsActive ? ActiveHeaderBg : IdleHeaderBg;
@@ -346,12 +347,14 @@ public sealed partial class ForgeAuditWorkerGroupVm : ObservableObject
         OnPropertyChanged(nameof(CountText));
         OnPropertyChanged(nameof(HasEvents));
         OnPropertyChanged(nameof(ShowEventsBody));
+        OnPropertyChanged(nameof(HeaderCornerRadius));
     }
 
     partial void OnIsExpandedChanged(bool value)
     {
         OnPropertyChanged(nameof(ExpandChevron));
         OnPropertyChanged(nameof(ShowEventsBody));
+        OnPropertyChanged(nameof(HeaderCornerRadius));
     }
 
     [RelayCommand]
@@ -3540,6 +3543,17 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             if (curIdx >= 0 && curIdx != targetIdx)
                 AuditWorkerGroups.Move(curIdx, targetIdx);
         }
+    }
+
+    [RelayCommand]
+    private void DismissAuditGroup(ForgeAuditWorkerGroupVm? group)
+    {
+        if (group is null || group.IsActive) return;
+        AuditWorkerGroups.Remove(group);
+        if (_lastJobGroupByWorker.TryGetValue(group.WorkerId, out var last) && ReferenceEquals(last, group))
+            _lastJobGroupByWorker.Remove(group.WorkerId);
+        if (SelectedMutationRow is not null && group.AllRows.Contains(SelectedMutationRow))
+            SelectedMutationRow = AuditWorkerGroups.SelectMany(g => g.FilteredRows).FirstOrDefault();
     }
 
     [RelayCommand]

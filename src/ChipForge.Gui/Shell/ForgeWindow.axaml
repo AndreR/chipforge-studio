@@ -376,9 +376,9 @@
                               Background="{DynamicResource BgPanelBrush}" BorderBrush="{Binding GroupBorderBrush}" BorderThickness="1">
                         <StackPanel>
                           <!-- Group Header with embedded Worker Telemetry & ProgressBar -->
-                          <Border Background="{Binding GroupHeaderBackground}" Padding="8,5" CornerRadius="4,4,0,0">
+                          <Border Background="{Binding GroupHeaderBackground}" Padding="8,5" CornerRadius="{Binding HeaderCornerRadius}">
                             <StackPanel Spacing="3">
-                              <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="6">
                                 <Panel Grid.Column="0" Width="18" VerticalAlignment="Center">
                                   <Button Classes="ghost dense" Padding="4,0" FontSize="10"
                                           IsVisible="{Binding HasEvents}"
@@ -420,6 +420,11 @@
                                         IsVisible="{Binding HasEvents}">
                                   <TextBlock Classes="mono muted" FontSize="9" Text="{Binding CountText}" />
                                 </Border>
+                                <Button Grid.Column="7" Classes="ghost dense" Padding="4,0" FontSize="9.5" Content="✕"
+                                        IsVisible="{Binding !IsActive}"
+                                        ToolTip.Tip="{l:T ForgeAuditDismissGroupTip}"
+                                        Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).DismissAuditGroupCommand}"
+                                        CommandParameter="{Binding}" />
                               </Grid>
 
                               <!-- Monotonic Overall ProgressBar + Step/T + Loss + Top Restarts directly in active header -->
