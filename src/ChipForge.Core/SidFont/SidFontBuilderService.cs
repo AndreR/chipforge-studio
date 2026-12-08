@@ -197,7 +197,7 @@ public sealed record SidFontBuildSummary(
 /// </summary>
 public sealed partial class SidFontBuilderService : IDisposable
 {
-    public const string CurrentLossVersion = "v8.3";
+    public const string CurrentLossVersion = "v8.4";
 
     private static readonly Dictionary<string, (int Order, int[] Pitches)> RegisterSpecs = new(StringComparer.OrdinalIgnoreCase)
     {

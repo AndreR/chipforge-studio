@@ -148,6 +148,7 @@ struct GpuAudioFeatures {
     float spec_roughness;
     float amp_roughness;
     float am_mod_fast;
+    float am_mod_slow;
     float fine_am_ring;
     float tick_spec_flux;
     float sust_vib_cents;
@@ -158,8 +159,11 @@ struct GpuAudioFeatures {
     float p95_pitch_dev_cents;
     float sub_rumble;
     float interharm_ratio;
+    float interharm_peak;
     float early_flatness;
     float sust_flatness;
+    float early_band_flatness;
+    float sust_band_flatness;
     float early_crest;
     float sust_crest;
     float early_acf;

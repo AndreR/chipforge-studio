@@ -20,7 +20,7 @@ use autotune::{
     coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
     eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel, eval_genome_filter_pairs_ms_ex,
     eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
-    optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
+    ms_u8, optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
     optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_top_k,
     optimize_melodic_same_chip_ex, refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
     refine_instrument_variants_ex, refine_legato_retrigger, render_cross_sid_mix,
@@ -32,7 +32,7 @@ use drums::{
     optimize_drum_cross_sid_3v, optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult,
     Drum3SidResult,
 };
-use loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
+use loss::{compute_audio_features, compute_patch_loss_ms, AudioFeatures};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
@@ -756,15 +756,17 @@ pub unsafe extern "C" fn chipforge_eval_loss_ex(
                 return -1.0;
             };
             let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
-            eval_single_genome_ex(
+            eval_single_genome_ms_ex(
                 g,
                 samp_slice,
                 &ref_feats,
                 f_opt,
                 voices_mode,
+                multispeed,
                 brightness,
                 &renderer,
                 enable_aa_decimation != 0,
+                false,
             )
         }),
     )
@@ -902,15 +904,17 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
             let aa_decim = enable_aa_decimation != 0;
 
             if num_layers == 1 {
-                return eval_single_genome_ex(
+                return eval_single_genome_ms_ex(
                     layers[0].0,
                     samp_slice,
                     &ref_feats,
                     layers[0].1,
                     voices_mode,
+                    multispeed,
                     brightness,
                     &renderer,
                     aa_decim,
+                    false,
                 );
             }
 
@@ -927,7 +931,7 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
                 ));
                 dyns.push(s.velocity_dyn);
             }
-            compute_patch_loss(&ref_feats, &cand_feats, layers[0].0, &dyns, brightness)
+            compute_patch_loss_ms(&ref_feats, &cand_feats, layers[0].0, &dyns, brightness, ms_u8(multispeed))
         }),
     )
 }

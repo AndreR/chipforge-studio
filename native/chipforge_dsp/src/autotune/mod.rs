@@ -298,7 +298,7 @@ impl Default for SearchOptions {
 }
 
 #[inline]
-fn ms_u8(multispeed: i32) -> u8 {
+pub(crate) fn ms_u8(multispeed: i32) -> u8 {
     multispeed.clamp(1, 255) as u8
 }
 

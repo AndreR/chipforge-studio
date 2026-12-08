@@ -549,8 +549,9 @@ pub fn compute_audio_features_with_flags(
         0.0
     };
 
-    // Fast AM-Tremolo / PWM-Flutter (8.0..=25.0 Hz) via linearly-detrended sustain+release envelope FFT
+    // Fast (8.0..=25.0 Hz) and Slow (2.5..8.0 Hz) AM-Tremolo / Envelope Modulation via linearly-detrended sustain+release envelope FFT
     let mut am_mod_fast = 0.0f32;
+    let mut am_mod_slow = 0.0f32;
     if last_aud_f >= sust_s0 + 8 {
         let env_sl = &norm_rms[sust_s0..last_aud_f];
         let n_am = env_sl.len();
@@ -578,13 +579,19 @@ pub fn compute_audio_features_with_flags(
         let _ = fft_am.process_with_scratch(&mut a_in, &mut a_out, &mut a_scr);
         let a_df = PAL_FPS as f32 / n_am as f32;
         let mut sum_a2 = 0.0f32;
+        let mut sum_slow2 = 0.0f32;
         for (b, c) in a_out.iter().enumerate() {
             let af = b as f32 * a_df;
-            if (8.0..=25.0).contains(&af) {
-                sum_a2 += c.re * c.re + c.im * c.im;
+            let p2 = c.re * c.re + c.im * c.im;
+            if (2.5..8.0).contains(&af) {
+                sum_slow2 += p2;
+            } else if (8.0..=25.0).contains(&af) {
+                sum_a2 += p2;
             }
         }
-        am_mod_fast = ((sum_a2 * 2.0).sqrt() / ((n_am as f32) * 0.612).max(1.0)).min(1.0);
+        let am_norm = ((n_am as f32) * 0.612).max(1.0);
+        am_mod_fast = ((sum_a2 * 2.0).sqrt() / am_norm).min(1.0);
+        am_mod_slow = ((sum_slow2 * 2.0).sqrt() / am_norm).min(1.0);
     }
 
     // 3b. Direct Vibrato Depth (1.8..=9.0 Hz), Fast-FM Gargle (9.0..=24.0 Hz), Rate & Pitch Stability (incl. release tails & short notes)
@@ -832,46 +839,64 @@ pub fn compute_audio_features_with_flags(
         }
     }
 
-    // 4. Sub-Fundamental Rumble & Interharmonic Sideband Ratio (all audible post-attack frames; sustain fallback)
+    // 4. Sub-Fundamental Rumble, Interharmonic Sideband Ratio & Interharmonic Peak (all audible post-attack frames; sustain fallback)
     let has_sub = masks.sub_mask.iter().any(|&v| v);
     let has_inter = masks.interharm_mask.iter().any(|&v| v);
     let mut sub_rumble = 0.0f32;
     let mut interharm_ratio = 0.0f32;
+    let mut interharm_peak = 0.0f32;
     if (has_sub || has_inter) && n_frames > 0 {
         let mut sum_sub = 0.0f32;
         let mut sum_inter = 0.0f32;
+        let mut sum_inter_peak = 0.0f32;
         let mut aud_cnt = 0usize;
-        let frame_ratios = |f: usize| -> (f32, f32) {
+        let frame_ratios = |f: usize| -> (f32, f32, f32) {
             let row = &spec_pow[f * n_bins..(f + 1) * n_bins];
             let mut tot = 1e-8f32;
             let mut s_sub = 0.0f32;
             let mut s_int = 0.0f32;
+            let mut max_tot_p = 0.0f32;
+            let mut max_int_p = 0.0f32;
             for b in 0..n_bins {
                 let p = row[b];
                 tot += p;
+                if p > max_tot_p {
+                    max_tot_p = p;
+                }
                 if has_sub && masks.sub_mask[b] {
                     s_sub += p;
                 }
                 if has_inter && masks.interharm_mask[b] {
                     s_int += p;
+                    if p > max_int_p {
+                        max_int_p = p;
+                    }
                 }
             }
-            (s_sub / tot, s_int / tot)
+            let frame_inter_peak = if has_inter {
+                let peak_db = (10.0 * ((max_int_p / max_tot_p.max(1e-12)).max(1e-5)).log10()).clamp(-45.0, 0.0);
+                ((peak_db + 45.0) / 45.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (s_sub / tot, s_int / tot, frame_inter_peak)
         };
         let aud_end = last_aud_f.min(n_frames);
         for f in att_end..aud_end {
             if norm_rms[f] >= 0.04 {
-                let (sr_f, ir_f) = frame_ratios(f);
+                let (sr_f, ir_f, ip_f) = frame_ratios(f);
                 sum_sub += sr_f;
                 sum_inter += ir_f;
+                sum_inter_peak += ip_f;
                 aud_cnt += 1;
             }
         }
         if aud_cnt == 0 && sust_s1 > sust_s0 {
             for f in sust_s0..sust_s1 {
-                let (sr_f, ir_f) = frame_ratios(f);
+                let (sr_f, ir_f, ip_f) = frame_ratios(f);
                 sum_sub += sr_f;
                 sum_inter += ir_f;
+                sum_inter_peak += ip_f;
                 aud_cnt += 1;
             }
         }
@@ -882,6 +907,7 @@ pub fn compute_audio_features_with_flags(
             }
             if has_inter {
                 interharm_ratio = sum_inter / cnt;
+                interharm_peak = sum_inter_peak / cnt;
             }
         }
     }
@@ -958,6 +984,98 @@ pub fn compute_audio_features_with_flags(
             sust_crest = early_crest;
         }
     }
+
+    // 4b-ter. Active-Span Spectral Flatness ([50 Hz .. max(1200 Hz, f_98%)] capped at 9500 Hz, full audible span)
+    let (early_band_flatness, sust_band_flatness) = if flat_b1 > flat_b0 + 1 {
+        let mut b_act_end = flat_b0;
+        let mut b_min_hi = usize::MAX;
+        for b in flat_b0..flat_b1 {
+            let fr = masks.freqs[b];
+            if fr <= 9500.0 {
+                b_act_end = b + 1;
+                if b_min_hi == usize::MAX && fr >= 1200.0 {
+                    b_min_hi = b;
+                }
+            }
+        }
+        if b_act_end > flat_b0 + 1 {
+            let b_min_hi = if b_min_hi == usize::MAX || b_min_hi >= b_act_end {
+                b_act_end - 1
+            } else {
+                b_min_hi
+            };
+            let early_flat_end = gate_f.min(7);
+            let aud_end = last_aud_f.min(n_frames);
+            let mut early_bf_sum = 0.0f32;
+            let mut early_bf_cnt = 0usize;
+            let mut sust_bf_sum = 0.0f32;
+            let mut sust_bf_cnt = 0usize;
+            for f in 0..n_frames {
+                let in_early = f < early_flat_end && norm_rms[f] >= 0.05;
+                let in_sust = f >= sust_s0 && f < aud_end && norm_rms[f] >= 0.04;
+                if !in_early && !in_sust {
+                    continue;
+                }
+                let p_row = &spec_pow[f * n_bins..(f + 1) * n_bins];
+                let m_row = &spec_mat[f * n_bins..(f + 1) * n_bins];
+                let mut tot_p_act = 0.0f32;
+                for b in flat_b0..b_act_end {
+                    tot_p_act += p_row[b];
+                }
+                if tot_p_act <= 1e-18 {
+                    continue;
+                }
+                let target_p = 0.98f32 * tot_p_act;
+                let mut cum_p = 0.0f32;
+                let mut b_hi = b_act_end - 1;
+                for b in flat_b0..b_act_end {
+                    cum_p += p_row[b];
+                    if cum_p >= target_p && b >= b_min_hi {
+                        b_hi = b;
+                        break;
+                    }
+                }
+                let cnt_act = (b_hi - flat_b0 + 1) as f32;
+                let inv_cnt = 1.0f32 / cnt_act;
+                let mut sum_m = 0.0f32;
+                for b in flat_b0..=b_hi {
+                    sum_m += m_row[b];
+                }
+                let mean_m = sum_m * inv_cnt;
+                if mean_m > 1e-9 {
+                    let m_floor = mean_m * 1e-4;
+                    let mut sum_log = 0.0f32;
+                    for b in flat_b0..=b_hi {
+                        sum_log += m_row[b].max(m_floor).ln();
+                    }
+                    let frame_bf = ((sum_log * inv_cnt).exp() / mean_m).clamp(0.0, 1.0);
+                    if in_early {
+                        early_bf_sum += frame_bf;
+                        early_bf_cnt += 1;
+                    }
+                    if in_sust {
+                        sust_bf_sum += frame_bf;
+                        sust_bf_cnt += 1;
+                    }
+                }
+            }
+            let ebf = if early_bf_cnt > 0 {
+                early_bf_sum / early_bf_cnt as f32
+            } else {
+                0.0f32
+            };
+            let sbf = if sust_bf_cnt > 0 {
+                sust_bf_sum / sust_bf_cnt as f32
+            } else {
+                ebf
+            };
+            (ebf, sbf)
+        } else {
+            (0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0)
+    };
 
     // 4b-bis. Non-overlapping 1-Tick (20 ms) Spectral Alternation (50..6000 Hz)
     let mut tick_spec_flux = 0.0f32;
@@ -1604,6 +1722,7 @@ pub fn compute_audio_features_with_flags(
         spec_roughness,
         amp_roughness,
         am_mod_fast,
+        am_mod_slow,
         fine_am_ring,
         tick_spec_flux,
         sust_vib_cents,
@@ -1614,8 +1733,11 @@ pub fn compute_audio_features_with_flags(
         p95_pitch_dev_cents,
         sub_rumble,
         interharm_ratio,
+        interharm_peak,
         early_flatness,
         sust_flatness,
+        early_band_flatness,
+        sust_band_flatness,
         early_crest,
         sust_crest,
         early_acf,

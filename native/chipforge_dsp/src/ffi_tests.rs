@@ -3827,4 +3827,236 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_inband_flatness_rejects_triangle_chord_on_lowmid_broadband_drum() {
+        use crate::loss::compute_patch_loss_ms;
+        let sr = 48_000u32;
+        let gate_sec = 0.70f64;
+        let midi_pitch = 48i32; // C3 = 130.8 Hz
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let total_samples = ((gate_sec + 0.35) * sr as f64).round() as usize;
+
+        // Synthetic 50..1500 Hz decaying broadband noise burst (mimicking Taiko Drum)
+        let mut rng_state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next_noise = || -> f32 {
+            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let v = ((rng_state >> 33) as f32) / (u32::MAX as f32 / 2.0) - 0.5;
+            v * 2.0
+        };
+        let biquad_lp = |buf: &mut [f32], fc_hz: f64| {
+            let w0 = 2.0 * std::f64::consts::PI * fc_hz / sr as f64;
+            let alpha = w0.sin() / (2.0 * 0.70710678);
+            let cos_w0 = w0.cos();
+            let a0 = 1.0 + alpha;
+            let b0 = ((1.0 - cos_w0) * 0.5) / a0;
+            let b1 = (1.0 - cos_w0) / a0;
+            let b2 = b0;
+            let a1 = (-2.0 * cos_w0) / a0;
+            let a2 = (1.0 - alpha) / a0;
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for s in buf.iter_mut() {
+                let x0 = *s as f64;
+                let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+                *s = y0 as f32;
+            }
+        };
+        let biquad_hp = |buf: &mut [f32], fc_hz: f64| {
+            let w0 = 2.0 * std::f64::consts::PI * fc_hz / sr as f64;
+            let alpha = w0.sin() / (2.0 * 0.70710678);
+            let cos_w0 = w0.cos();
+            let a0 = 1.0 + alpha;
+            let b0 = ((1.0 + cos_w0) * 0.5) / a0;
+            let b1 = -(1.0 + cos_w0) / a0;
+            let b2 = b0;
+            let a1 = (-2.0 * cos_w0) / a0;
+            let a2 = (1.0 - alpha) / a0;
+            let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for s in buf.iter_mut() {
+                let x0 = *s as f64;
+                let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+                *s = y0 as f32;
+            }
+        };
+
+        let mut drum_ref = Vec::with_capacity(total_samples);
+        for _ in 0..total_samples {
+            drum_ref.push(next_noise());
+        }
+        biquad_hp(&mut drum_ref, 55.0);
+        biquad_lp(&mut drum_ref, 1250.0);
+        biquad_lp(&mut drum_ref, 1250.0);
+        let mut pk = 1e-6f32;
+        for (i, s) in drum_ref.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let env = (-t / 0.14).exp() as f32 * (t / 0.004).min(1.0) as f32;
+            *s *= env;
+            pk = pk.max(s.abs());
+        }
+        for s in drum_ref.iter_mut() {
+            *s *= 0.95 / pk;
+        }
+        let f_drum = compute_audio_features(&drum_ref, sr, midi_pitch, Some(gate_sec), 0.95);
+
+        // Candidate A: Tonal Triangle chord (3-note triad on Triangle 0x11) with envelope matched to drum_ref
+        let mut g_tri = SidGenome::default();
+        g_tri.ad = 0x06;
+        g_tri.sr = 0x00;
+        g_tri.gatetimer = 0x02;
+        g_tri.firstwave = 0xFF;
+        g_tri.wt_len = 1;
+        g_tri.wt_wave[0] = 0x11;
+        let (w_tri_root, ep_r) = renderer.synthesize_genome_ex(&g_tri, midi_pitch, gate_sec, 1.0, 1, None, false, true);
+        let (w_tri_3rd, ep_3) = renderer.synthesize_genome_ex(&g_tri, midi_pitch + 4, gate_sec, 1.0, 1, None, false, true);
+        let (w_tri_5th, ep_5) = renderer.synthesize_genome_ex(&g_tri, midi_pitch + 7, gate_sec, 1.0, 1, None, false, true);
+        let n_tri = w_tri_root.len().min(w_tri_3rd.len()).min(w_tri_5th.len());
+        let mut w_tri_chord: Vec<f32> = (0..n_tri)
+            .map(|i| (w_tri_root[i] + w_tri_3rd[i] + w_tri_5th[i]) / 3.0)
+            .collect();
+        let tri_pk = w_tri_chord.iter().copied().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+        for s in w_tri_chord.iter_mut() {
+            *s *= 0.95 / tri_pk;
+        }
+        let f_tri = compute_audio_features(
+            &w_tri_chord,
+            sr,
+            midi_pitch,
+            Some(gate_sec),
+            ep_r.max(ep_3).max(ep_5),
+        );
+
+        // Candidate B: Broadband percussive SID noise patch with high-clocked LFSR + LP filter (~1 kHz)
+        let mut g_noise = SidGenome::default();
+        g_noise.ad = 0x06;
+        g_noise.sr = 0x00;
+        g_noise.gatetimer = 0x02;
+        g_noise.firstwave = 0xFF;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        g_noise.wt_note[0] = 0x30;
+        let f_lp_drum = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x14,
+            filt_res: 2,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let (w_noise, ep_n) = renderer.synthesize_genome_ex(
+            &g_noise, midi_pitch, gate_sec, 1.0, 1, Some(&f_lp_drum), false, true,
+        );
+        let f_noise = compute_audio_features(&w_noise, sr, midi_pitch, Some(gate_sec), ep_n);
+
+        assert!(
+            f_drum.early_flatness < 0.20,
+            "Expected global 50..10500Hz early_flatness on dark low-mid drum to stay low (<0.20), got {:.4}",
+            f_drum.early_flatness
+        );
+        assert!(
+            f_drum.early_band_flatness - f_tri.early_band_flatness > 0.35,
+            "Expected active-span flatness of low-mid broadband drum ({:.4}) to exceed Triangle chord ({:.4}) by > 0.35",
+            f_drum.early_band_flatness, f_tri.early_band_flatness
+        );
+
+        let loss_tri = compute_patch_loss_ms(&[f_drum.clone()], &[f_tri], &g_tri, &[1.0], 0.0, 1);
+        let loss_noise = compute_patch_loss_ms(&[f_drum], &[f_noise], &g_noise, &[1.0], 0.0, 1);
+        assert!(
+            loss_tri > loss_noise + 0.50,
+            "Expected tonal Triangle chord loss ({loss_tri:.4}) to significantly exceed percussive SID noise loss ({loss_noise:.4})"
+        );
+    }
+
+    #[test]
+    fn test_interharm_peak_and_am_mod_slow_distinguish_detuned_peak_and_flat_amp() {
+        let sr = 48000u32;
+        let gate_sec = 0.80f64;
+        let midi_pitch = 60i32; // C4 = 261.6256 Hz
+        let f0 = 440.0f64 * 2.0f64.powf((midi_pitch as f64 - 69.0) / 12.0);
+        let dur_sec = 1.05f64;
+        let n_samp = (sr as f64 * dur_sec) as usize;
+        let two_pi = 2.0f64 * std::f64::consts::PI;
+
+        // Clean harmonic reference (1st + 0.5*2nd + 0.25*3rd) with 5.0 Hz slow amplitude modulation (e.g. Flute/Bassoon)
+        let mut ref_wav = vec![0.0f32; n_samp];
+        for i in 0..n_samp {
+            let t = i as f64 / sr as f64;
+            let env = if t < 0.03 {
+                t / 0.03
+            } else if t < gate_sec {
+                1.0
+            } else {
+                ((dur_sec - t) / (dur_sec - gate_sec)).max(0.0)
+            };
+            let am = 1.0 + 0.28 * (two_pi * 5.0 * t).sin();
+            let sig = (two_pi * f0 * t).sin()
+                + 0.45 * (two_pi * 2.0 * f0 * t).sin()
+                + 0.20 * (two_pi * 3.0 * f0 * t).sin();
+            ref_wav[i] = (0.45 * env * am * sig) as f32;
+        }
+        let f_ref = compute_audio_features(&ref_wav, sr, midi_pitch, Some(gate_sec), 0.95);
+
+        // Candidate A: Same harmonic balance + 5 Hz AM, PLUS a stray interharmonic resonant peak at 1.47 * f0 (~384.6 Hz, dead-center valley)
+        let mut cand_inter = vec![0.0f32; n_samp];
+        for i in 0..n_samp {
+            let t = i as f64 / sr as f64;
+            let env = if t < 0.03 {
+                t / 0.03
+            } else if t < gate_sec {
+                1.0
+            } else {
+                ((dur_sec - t) / (dur_sec - gate_sec)).max(0.0)
+            };
+            let am = 1.0 + 0.28 * (two_pi * 5.0 * t).sin();
+            let sig = (two_pi * f0 * t).sin()
+                + 0.45 * (two_pi * 2.0 * f0 * t).sin()
+                + 0.20 * (two_pi * 3.0 * f0 * t).sin()
+                + 0.45 * (two_pi * 1.47 * f0 * t).sin();
+            cand_inter[i] = (0.42 * env * am * sig) as f32;
+        }
+        let f_inter = compute_audio_features(&cand_inter, sr, midi_pitch, Some(gate_sec), 0.95);
+
+        // Candidate B: Clean harmonics, but completely flat envelope (no 5 Hz AM)
+        let mut cand_flat = vec![0.0f32; n_samp];
+        for i in 0..n_samp {
+            let t = i as f64 / sr as f64;
+            let env = if t < 0.03 {
+                t / 0.03
+            } else if t < gate_sec {
+                1.0
+            } else {
+                ((dur_sec - t) / (dur_sec - gate_sec)).max(0.0)
+            };
+            let sig = (two_pi * f0 * t).sin()
+                + 0.45 * (two_pi * 2.0 * f0 * t).sin()
+                + 0.20 * (two_pi * 3.0 * f0 * t).sin();
+            cand_flat[i] = (0.45 * env * sig) as f32;
+        }
+        let f_flat = compute_audio_features(&cand_flat, sr, midi_pitch, Some(gate_sec), 0.95);
+
+        assert!(
+            f_ref.am_mod_slow > 0.12 && f_ref.am_mod_slow > f_flat.am_mod_slow + 0.10,
+            "Expected 5 Hz AM reference am_mod_slow ({:.4}) to clearly exceed flat-envelope candidate ({:.4})",
+            f_ref.am_mod_slow, f_flat.am_mod_slow
+        );
+        assert!(
+            f_inter.interharm_peak > f_ref.interharm_peak + 0.25,
+            "Expected interharmonic resonant peak candidate interharm_peak ({:.4}) to strongly exceed clean harmonic ref ({:.4})",
+            f_inter.interharm_peak, f_ref.interharm_peak
+        );
+
+        let g_dummy = SidGenome::default();
+        let loss_self = compute_patch_loss_ms(&[f_ref.clone()], &[f_ref.clone()], &g_dummy, &[0.95], 0.0, 1);
+        let loss_inter = compute_patch_loss_ms(&[f_ref.clone()], &[f_inter], &g_dummy, &[0.95], 0.0, 1);
+        let loss_flat = compute_patch_loss_ms(&[f_ref], &[f_flat], &g_dummy, &[0.95], 0.0, 1);
+        assert!(
+            loss_inter > loss_self + 0.25,
+            "Expected interharmonic resonant peak loss ({loss_inter:.4}) to exceed self-loss ({loss_self:.4})"
+        );
+        assert!(
+            loss_flat > loss_self + 0.10,
+            "Expected missing 5 Hz slow-AM loss ({loss_flat:.4}) to exceed self-loss ({loss_self:.4})"
+        );
+    }
 }

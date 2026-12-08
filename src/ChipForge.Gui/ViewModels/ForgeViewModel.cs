@@ -92,9 +92,29 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     partial void OnStageIndexChanged(int value) => OnPropertyChanged(nameof(OverallPercent));
     partial void OnStageFillChanged(double value) => OnPropertyChanged(nameof(OverallPercent));
 
-    public void UpdateLiveLoss(float? candidateLoss)
+    public void UpdateLiveLoss(float? candidateLoss, bool isSurrogate = false)
     {
         string prevText = LossText;
+        if (isSurrogate)
+        {
+            if (candidateLoss is { } sc && float.IsFinite(sc))
+            {
+                HasImprovedLive = false;
+                if (BaselineLoss is { } baseL)
+                {
+                    LossText = $"~{sc:F3} / {baseL:F3}";
+                    LossTooltip = Loc.Format("ForgeWorkerBestRunTip", sc, baseL);
+                }
+                else
+                {
+                    LossText = $"~{sc:F3}";
+                    LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", sc);
+                }
+                if (prevText != LossText)
+                    OnPropertyChanged(nameof(HasImprovedLive));
+                return;
+            }
+        }
         if (candidateLoss is { } c && float.IsFinite(c))
         {
             if (BestRunLoss is not { } cur || c < cur)
@@ -2610,7 +2630,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     w.StageFill = Math.Max(w.StageFill, segFill);
                 }
                 if (sp.BestLoss is { } bl)
-                    w.UpdateLiveLoss(bl);
+                {
+                    bool isSurrogateStage = sp.SubStage is "Cross2v" or "Cross3v" or "FilterGrid";
+                    w.UpdateLiveLoss(bl, isSurrogateStage);
+                }
             }
             var det = SidFontBuilderService.ReadWorkerDetail(i);
             if (det is { } wd && wd.TotalSteps > 0)
@@ -3287,10 +3310,17 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (ev.BeforeLoss is { } bl && ev.AfterLoss is { } al)
         {
             float d = al - bl;
-            deltaTxt = $"{d:+0.000;-0.000;0.000}";
-            deltaBrush = d < -1e-4f
-                ? new SolidColorBrush(Color.Parse("#10B981"))
-                : (d > 1e-4f ? new SolidColorBrush(Color.Parse("#F59E0B")) : new SolidColorBrush(Color.Parse("#64748B")));
+            if (ev.Kind == SidFontMutationKind.NoImprovement && MathF.Abs(d) <= 1e-4f)
+            {
+                deltaTxt = "—";
+            }
+            else
+            {
+                deltaTxt = $"{d:+0.000;-0.000;0.000}";
+                deltaBrush = d < -1e-4f
+                    ? new SolidColorBrush(Color.Parse("#10B981"))
+                    : (d > 1e-4f ? new SolidColorBrush(Color.Parse("#F59E0B")) : new SolidColorBrush(Color.Parse("#64748B")));
+            }
         }
         else if (ev.AfterLoss is { } alOnly)
         {

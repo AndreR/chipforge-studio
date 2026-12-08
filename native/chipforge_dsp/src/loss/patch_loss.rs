@@ -407,12 +407,15 @@ pub fn compute_patch_loss_ms(
             rel_h_sum += dr * dr;
         }
         let mut sust_fine_excess_max = 0.0f64;
+        let mut sust_fine_excess_sq_sum = 0.0f64;
         for b in 0..48 {
             let ex_f = ((cand_f.sust_fine_spec[b] - ref_f.sust_fine_spec[b]) as f64 - 0.10).max(0.0);
             if ex_f > sust_fine_excess_max {
                 sust_fine_excess_max = ex_f;
             }
+            sust_fine_excess_sq_sum += ex_f * ex_f;
         }
+        let sust_fine_excess_mean_sq = sust_fine_excess_sq_sum / 48.0;
         let early_h_loss = early_h_sum / 16.0;
         let sust_h_loss = sust_h_sum / 16.0;
         let rel_h_loss = rel_h_sum / 16.0;
@@ -538,6 +541,8 @@ pub fn compute_patch_loss_ms(
         } else {
             0.0
         };
+        let am_slow_ex = (cand_f.am_mod_slow as f64 - ref_f.am_mod_slow as f64 * 1.15 - 0.015).max(0.0);
+        let am_slow_def = (ref_f.am_mod_slow as f64 * 0.80 - cand_f.am_mod_slow as f64 - 0.012).max(0.0);
         let tick_flux_ex = (cand_f.tick_spec_flux as f64 - ref_f.tick_spec_flux as f64 * 1.15 - 0.04).max(0.0);
         let tick_flux_def = if ref_f.tick_spec_flux > 0.08 {
             (ref_f.tick_spec_flux as f64 * 0.75 - cand_f.tick_spec_flux as f64).max(0.0)
@@ -552,28 +557,87 @@ pub fn compute_patch_loss_ms(
             + 12.0 * amp_rough_def * amp_rough_def;
         let am_fast_loss = 0.75 * am_fast_ex + 6.5 * am_fast_ex * am_fast_ex
             + 1.8 * am_fast_def + 10.0 * am_fast_def * am_fast_def;
+        let am_slow_loss = 0.70 * am_slow_ex + 5.0 * am_slow_ex * am_slow_ex
+            + 1.10 * am_slow_def + 7.5 * am_slow_def * am_slow_def;
         let tick_flux_loss = 1.8 * tick_flux_ex + 5.5 * tick_flux_ex * tick_flux_ex
             + 1.6 * tick_flux_def + 6.0 * tick_flux_def * tick_flux_def;
 
-        let sub_excess = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.006).max(0.0);
-        let inter_excess = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.025).max(0.0);
-        let inter_match = ((ref_f.interharm_ratio - cand_f.interharm_ratio) as f64).powi(2);
-        let impurity_loss = 6.0 * sub_excess
-            + 40.0 * sub_excess * sub_excess
-            + 2.5 * inter_excess
-            + 12.0 * inter_excess * inter_excess;
+        let sub_ex = (cand_f.sub_rumble as f64 - ref_f.sub_rumble as f64 - 0.008).max(0.0);
+        let inter_ex = (cand_f.interharm_ratio as f64 - ref_f.interharm_ratio as f64 - 0.020).max(0.0);
+        let inter_def = (ref_f.interharm_ratio as f64 - cand_f.interharm_ratio as f64 - 0.025).max(0.0);
+        let ipeak_ex = (cand_f.interharm_peak as f64 - ref_f.interharm_peak as f64 - 0.06).max(0.0);
+        let impurity_loss = 1.2 * sub_ex
+            + 8.0 * sub_ex * sub_ex
+            + 0.85 * inter_ex
+            + 4.5 * inter_ex * inter_ex
+            + 0.45 * inter_def
+            + 2.0 * inter_def * inter_def
+            + 0.65 * ipeak_ex
+            + 2.4 * ipeak_ex * ipeak_ex;
 
         let early_flat_ex = ((cand_f.early_flatness - ref_f.early_flatness).abs() as f64 - 0.08).max(0.0);
         let sust_flat_ex = ((cand_f.sust_flatness - ref_f.sust_flatness).abs() as f64 - 0.08).max(0.0);
+        let eb_ex = ((cand_f.early_band_flatness - ref_f.early_band_flatness).abs() as f64 - 0.04).max(0.0);
+        let sb_ex = ((cand_f.sust_band_flatness - ref_f.sust_band_flatness).abs() as f64 - 0.04).max(0.0);
         let early_crest_ex = ((cand_f.early_crest - ref_f.early_crest).abs() as f64 - 0.10).max(0.0);
         let sust_crest_ex = ((cand_f.sust_crest - ref_f.sust_crest).abs() as f64 - 0.10).max(0.0);
         let early_acf_ex = ((cand_f.early_acf - ref_f.early_acf).abs() as f64 - 0.12).max(0.0);
         let sust_acf_ex = ((cand_f.sust_acf - ref_f.sust_acf).abs() as f64 - 0.12).max(0.0);
         let flatness_crest_loss = 2.8 * (early_flat_ex * early_flat_ex + sust_flat_ex * sust_flat_ex)
             + 0.25 * (early_flat_ex + sust_flat_ex)
+            + 0.65 * (eb_ex + sb_ex)
+            + 2.8 * (eb_ex * eb_ex + sb_ex * sb_ex)
             + 1.2 * (early_crest_ex * early_crest_ex + sust_crest_ex * sust_crest_ex)
             + 2.5 * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
             + 0.45 * (early_acf_ex + sust_acf_ex);
+
+        // 16x24 2D-ERB Structural Match (SpecDelta + Pearson 2D-Correlation + Sustain Band Excess)
+        let n_2d = ref_f.erb_grid_16x24.len();
+        let (mut sum_x_2d, mut sum_y_2d) = (0.0f64, 0.0f64);
+        let (mut act_sq_2d, mut act_cnt_2d) = (0.0f64, 0usize);
+        for i in 0..n_2d {
+            let x = ref_f.erb_grid_16x24[i] as f64;
+            let y = cand_f.erb_grid_16x24[i] as f64;
+            sum_x_2d += x;
+            sum_y_2d += y;
+            if x > 0.10 || y > 0.10 {
+                let d = y - x;
+                act_sq_2d += d * d;
+                act_cnt_2d += 1;
+            }
+        }
+        let spec_delta = if act_cnt_2d > 0 { (act_sq_2d / act_cnt_2d as f64).sqrt() } else { 0.0 };
+        let mean_x_2d = sum_x_2d / n_2d as f64;
+        let mean_y_2d = sum_y_2d / n_2d as f64;
+        let (mut cov_2d, mut var_x_2d, mut var_y_2d) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n_2d {
+            let dx = ref_f.erb_grid_16x24[i] as f64 - mean_x_2d;
+            let dy = cand_f.erb_grid_16x24[i] as f64 - mean_y_2d;
+            cov_2d += dx * dy;
+            var_x_2d += dx * dx;
+            var_y_2d += dy * dy;
+        }
+        let denom_2d = (var_x_2d * var_y_2d).sqrt();
+        let corr_2d = if denom_2d > 1e-9 { (cov_2d / denom_2d).clamp(-1.0, 1.0) } else { 0.0 };
+        let corr_d = (1.0 - corr_2d).clamp(0.0, 2.0);
+        let mut sust_band_ex_max = 0.0f64;
+        if n_2d == 16 * 24 {
+            for b in 0..24 {
+                let mut ex_sum = 0.0f64;
+                for t in 4..16 {
+                    let idx_2d = t * 24 + b;
+                    ex_sum += (cand_f.erb_grid_16x24[idx_2d] as f64) - (ref_f.erb_grid_16x24[idx_2d] as f64);
+                }
+                let ex_mean = (ex_sum / 12.0 - 0.05).max(0.0);
+                if ex_mean > sust_band_ex_max {
+                    sust_band_ex_max = ex_mean;
+                }
+            }
+        }
+        let erb_2d_loss = 0.28 * corr_d
+            + 0.65 * corr_d * corr_d
+            + 0.45 * spec_delta * spec_delta
+            + 0.65 * sust_band_ex_max * sust_band_ex_max;
 
         let vib_active = ref_f.sust_vib_cents > 0.0
             || cand_f.sust_vib_cents > 0.0
@@ -672,6 +736,7 @@ pub fn compute_patch_loss_ms(
             + 0.15 * sust_h_loss
             + 0.45 * sust_h_invented_max * sust_h_invented_max
             + 0.75 * sust_fine_excess_max * sust_fine_excess_max
+            + 0.60 * sust_fine_excess_mean_sq
             + 0.12 * low_h14_loss
             + 0.03 * rel_h_loss
             + 0.22 * sust_erb_loss
@@ -684,15 +749,16 @@ pub fn compute_patch_loss_ms(
             + 0.16 * hf_missing_loss
             + roughness_loss
             + am_fast_loss
+            + am_slow_loss
             + tick_flux_loss
-            + 0.04 * impurity_loss
-            + 0.22 * inter_match
+            + impurity_loss
             + flatness_crest_loss
             + 0.14 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
             + 0.04 * c_drop_loss
-            + smoothness_guard_loss;
+            + smoothness_guard_loss
+            + erb_2d_loss;
 
         total_loss += sample_loss * dur_weight;
         total_weight += dur_weight;
@@ -702,7 +768,7 @@ pub fn compute_patch_loss_ms(
 }
 
 /// Stage-2 Coarse-to-Fine Top-K rescore penalty:
-/// combines fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS) and 16x24 2D-ERB structural match (SpecDelta + 2D-Corr).
+/// fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS).
 pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_list: &[AudioFeatures]) -> f32 {
     let mut sum = 0.0f64;
     let mut total_weight = 0.0f64;
@@ -717,52 +783,6 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
             let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
             s_pen += 1.4 * def + 8.0 * def * def + 0.8 * ex + 4.0 * ex * ex;
         }
-
-        // 16x24 2D-ERB SpecDelta + Pearson 2D-Correlation
-        let n = rf.erb_grid_16x24.len();
-        let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
-        let (mut act_sq, mut act_cnt) = (0.0f64, 0usize);
-        for i in 0..n {
-            let x = rf.erb_grid_16x24[i] as f64;
-            let y = cf.erb_grid_16x24[i] as f64;
-            sum_x += x;
-            sum_y += y;
-            if x > 0.10 || y > 0.10 {
-                let d = y - x;
-                act_sq += d * d;
-                act_cnt += 1;
-            }
-        }
-        let spec_delta = if act_cnt > 0 { (act_sq / act_cnt as f64).sqrt() } else { 0.0 };
-        let mean_x = sum_x / n as f64;
-        let mean_y = sum_y / n as f64;
-        let (mut cov, mut var_x, mut var_y) = (0.0f64, 0.0f64, 0.0f64);
-        for i in 0..n {
-            let dx = rf.erb_grid_16x24[i] as f64 - mean_x;
-            let dy = cf.erb_grid_16x24[i] as f64 - mean_y;
-            cov += dx * dy;
-            var_x += dx * dx;
-            var_y += dy * dy;
-        }
-        let denom = (var_x * var_y).sqrt();
-        let corr_2d = if denom > 1e-9 { (cov / denom).clamp(-1.0, 1.0) } else { 0.0 };
-        let mut sust_band_ex_max = 0.0f64;
-        if n == 16 * 24 {
-            for b in 0..24 {
-                let mut ex_sum = 0.0f64;
-                for t in 4..16 {
-                    let idx_2d = t * 24 + b;
-                    ex_sum += (cf.erb_grid_16x24[idx_2d] as f64) - (rf.erb_grid_16x24[idx_2d] as f64);
-                }
-                let ex_mean = (ex_sum / 12.0 - 0.05).max(0.0);
-                if ex_mean > sust_band_ex_max {
-                    sust_band_ex_max = ex_mean;
-                }
-            }
-        }
-        s_pen += 0.35 * (1.0 - corr_2d).max(0.0)
-            + 0.60 * spec_delta * spec_delta
-            + 0.80 * sust_band_ex_max * sust_band_ex_max;
 
         sum += s_pen * dur_weight;
         total_weight += dur_weight;
