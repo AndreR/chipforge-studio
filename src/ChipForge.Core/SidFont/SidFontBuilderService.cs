@@ -220,6 +220,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         lock (_dynamicWorkerLock)
         {
             _targetWorkerLimit = clamped;
+            NativeDsp.chipforge_set_active_workers_hint((nuint)clamped);
             Monitor.PulseAll(_dynamicWorkerLock);
         }
     }

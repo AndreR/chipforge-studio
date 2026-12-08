@@ -291,11 +291,22 @@ pub(super) fn try_eval_note_losses_cuda(
         min_nf = min_nf.min(nf);
         max_nf = max_nf.max(nf);
     }
-    if !canonical || max_nf == 0 || max_nf > 256 || (max_nf - min_nf) > 2 {
+    if !canonical || max_nf == 0 || (max_nf - min_nf) > 2 {
+        return None;
+    }
+    let n_out = max_nf.checked_mul(renderer.samples_per_frame)?;
+    let sr = renderer.sr.max(8000);
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let win_len = hop * 2;
+    let n_frames_est = if n_out >= win_len {
+        (n_out - win_len) / hop + 1
+    } else {
+        1
+    };
+    if n_frames_est > crate::cuda_backend::RESID_FEAT_MAX_FRAMES {
         return None;
     }
     trace_gpu_dispatch(&GPU_LOSS_DISPATCH_COUNT, "try_eval_note_losses_cuda", total, min_nf, max_nf);
-    let n_out = max_nf * renderer.samples_per_frame;
     let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
         jobs_with_idx.iter().map(|(_, j)| j.clone()).collect();
     if crate::cuda_backend::cuda_microbatch_enabled()

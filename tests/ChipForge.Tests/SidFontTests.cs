@@ -337,6 +337,46 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public void ParetoPruneTiers_ScalesRequiredGainProportionallyAtLowLoss()
+    {
+        var gBase = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var gRm = MakeSampleGenome(ad: 0x08, sr: 0x84, ptInit: 0x0400, wtWave0: 0x15, wtNote0: 0x00, wtWave1: 0x15, wtNote1: 0x00);
+
+        var layerBase = SidFontLayer.FromNative(in gBase, default, "8580");
+        var layerRm = SidFontLayer.FromNative(in gRm, default, "8580");
+
+        var candidates = new List<SidFontTier>
+        {
+            new()
+            {
+                Kind = SidFontTierKinds.Dry1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = false,
+                Loss = 0.080f,
+                TableCost = new SidFontTableCost { WtRows = 2 },
+                Layers = [layerBase],
+            },
+            // 0.006 improvement at 0.080 loss is 7.5% (> 2.5% proportional threshold = 0.002) -> kept!
+            new()
+            {
+                Kind = SidFontTierKinds.SameChip2v,
+                Voices = 2,
+                Chips = ["8580"],
+                NeedsFilter = false,
+                Loss = 0.074f,
+                TableCost = new SidFontTableCost { WtRows = 2 },
+                Layers = [layerRm],
+            },
+        };
+
+        List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates);
+        Assert.Equal(2, pruned.Count);
+        Assert.Equal([SidFontTierKinds.Dry1v, SidFontTierKinds.SameChip2v],
+            pruned.Select(t => t.Kind).ToArray());
+    }
+
+    [Fact]
     public void ParetoPruneTiers_CollapsesDuplicateKindsKeepingLowestLossTier()
     {
         var gCheap = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);

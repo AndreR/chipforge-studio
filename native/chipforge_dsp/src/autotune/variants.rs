@@ -3334,37 +3334,183 @@ pub fn refine_instrument_variants_ex(
             atk_specs.push(Some((0x04, body_w)));
             atk_specs.push(Some((0x08, body_w)));
         }
-        let mut rm_screen: Vec<SidGenome> =
-            Vec::with_capacity(rm_ratios.len() * 8 * rm_envs.len() * atk_specs.len());
-        for &(ad_v, sr_v) in &rm_envs {
-            for &w in &rm_waves {
-                for &wt_n in &[0x00u8, 0x0Cu8] {
-                    for &ratio in &rm_ratios {
-                        for &atk in &atk_specs {
-                            let mut g_rm = SidGenome::default();
-                            g_rm.ad = ad_v;
-                            g_rm.sr = sr_v;
-                            g_rm.gatetimer = dry_winner.gatetimer;
-                            g_rm.firstwave = 0xFF;
-                            g_rm.pt_init = rm_base_pt;
-                            g_rm.ring_mod_ratio = ratio;
-                            match atk {
-                                None => set_wt_rows_with_loop(&mut g_rm, &[(w, wt_n)], -1),
-                                Some((d, bw)) => set_wt_rows_with_loop(
-                                    &mut g_rm,
-                                    &[(w, wt_n), (d, 0x80), (bw, 0x00)],
-                                    -1,
-                                ),
-                            }
-                            enforce_nohr_noise_invariant(&mut g_rm, ms);
-                            clamp_cmd_setsr_invariant(&mut g_rm);
-                            rm_screen.push(g_rm);
-                        }
-                    }
+        let make_rm_cand =
+            |w: u8, wt_n: u8, ratio: f32, ad_v: u8, sr_v: u8, atk: Option<(u8, u8)>| -> SidGenome {
+                let mut g_rm = SidGenome::default();
+                g_rm.ad = ad_v;
+                g_rm.sr = sr_v;
+                g_rm.gatetimer = dry_winner.gatetimer;
+                g_rm.firstwave = 0xFF;
+                g_rm.pt_init = rm_base_pt;
+                g_rm.ring_mod_ratio = ratio;
+                match atk {
+                    None => set_wt_rows_with_loop(&mut g_rm, &[(w, wt_n)], -1),
+                    Some((d, bw)) => set_wt_rows_with_loop(
+                        &mut g_rm,
+                        &[(w, wt_n), (d, 0x80), (bw, 0x00)],
+                        -1,
+                    ),
+                }
+                enforce_nohr_noise_invariant(&mut g_rm, ms);
+                clamp_cmd_setsr_invariant(&mut g_rm);
+                g_rm
+            };
+
+        let rm_screen_filt = if res.has_filtered_1v != 0 && res.filtered_1v_filter.filt_enabled != 0 {
+            res.filtered_1v_filter
+        } else {
+            best_lp_ff
+        };
+
+        // Stage 1: Screen all 18 ratios * 8 waves * 2 wt_n (= 288 base combinations) both as
+        // steady 1-row (atk = None) and representative 2-phase attack (Some((0x04, body_w))),
+        // dry AND (if active) under rm_screen_filt in one batched evaluation each.
+        let mut stage1_specs: Vec<(u8, u8, f32)> = Vec::with_capacity(rm_ratios.len() * rm_waves.len() * 2);
+        for &w in &rm_waves {
+            for &wt_n in &[0x00u8, 0x0Cu8] {
+                for &ratio in &rm_ratios {
+                    stage1_specs.push((w, wt_n, ratio));
                 }
             }
         }
+        let n_s1 = stage1_specs.len();
+        let s1_atk = Some((0x04u8, body_w));
+        let build_s1_pop = |ad_v: u8, sr_v: u8| -> Vec<SidGenome> {
+            let mut pop = Vec::with_capacity(n_s1 * 2);
+            for &(w, wt_n, ratio) in &stage1_specs {
+                pop.push(make_rm_cand(w, wt_n, ratio, ad_v, sr_v, None));
+            }
+            for &(w, wt_n, ratio) in &stage1_specs {
+                pop.push(make_rm_cand(w, wt_n, ratio, ad_v, sr_v, s1_atk));
+            }
+            pop
+        };
+        let rank_s1_half = |pop: &[SidGenome], cache: &HashMap<GenomeCacheKey, f32>| -> Vec<(f32, usize)> {
+            let mut v: Vec<(f32, usize)> = pop
+                .iter()
+                .enumerate()
+                .map(|(idx, &g_c)| (cache[&genome_cache_key(&g_c, 1, multispeed)], idx))
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+
+        let s1_dry_pop = build_s1_pop(dry_env.0, dry_env.1);
         let mut rm_screen_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+        let _ = eval_population_cached_ex(
+            &s1_dry_pop,
+            &mut rm_screen_cache,
+            None,
+            samples,
+            ref_feats,
+            None,
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            use_par,
+            true,
+        );
+        let ranked_s1_dry_steady = rank_s1_half(&s1_dry_pop[..n_s1], &rm_screen_cache);
+        let ranked_s1_dry_atk = rank_s1_half(&s1_dry_pop[n_s1..], &rm_screen_cache);
+
+        let mut rm_filt_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
+        let mut ranked_s1_filt_steady: Vec<(f32, usize)> = Vec::new();
+        let mut ranked_s1_filt_atk: Vec<(f32, usize)> = Vec::new();
+        if rm_screen_filt.filt_enabled != 0 {
+            let s1_filt_env = if res.has_filtered_1v != 0 { filt_env } else { dry_env };
+            let s1_filt_pop_owned: Option<Vec<SidGenome>> = if s1_filt_env == dry_env {
+                None
+            } else {
+                Some(build_s1_pop(s1_filt_env.0, s1_filt_env.1))
+            };
+            let s1_filt_pop: &[SidGenome] = s1_filt_pop_owned.as_deref().unwrap_or(&s1_dry_pop);
+            let _ = eval_population_cached_ex(
+                s1_filt_pop,
+                &mut rm_filt_cache,
+                None,
+                samples,
+                ref_feats,
+                Some(&rm_screen_filt),
+                1,
+                multispeed,
+                brightness,
+                renderer,
+                aa_decim,
+                use_par,
+                true,
+            );
+            ranked_s1_filt_steady = rank_s1_half(&s1_filt_pop[..n_s1], &rm_filt_cache);
+            ranked_s1_filt_atk = rank_s1_half(&s1_filt_pop[n_s1..], &rm_filt_cache);
+        }
+
+        let select_diverse_specs = |ranked: &[(f32, usize)], k: usize| -> Vec<usize> {
+            let mut chosen: Vec<usize> = Vec::with_capacity(k);
+            let mut used = vec![false; n_s1];
+            for &(_, idx) in ranked.iter().take(3) {
+                if chosen.len() < k && !used[idx] {
+                    used[idx] = true;
+                    chosen.push(idx);
+                }
+            }
+            let mut per_wave_octave: HashMap<(u8, u8), usize> = HashMap::new();
+            for &idx in &chosen {
+                let (w, wt_n, _) = stage1_specs[idx];
+                *per_wave_octave.entry((w, wt_n)).or_insert(0) += 1;
+            }
+            for &(_, idx) in ranked {
+                if chosen.len() >= k {
+                    break;
+                }
+                if used[idx] {
+                    continue;
+                }
+                let (w, wt_n, _) = stage1_specs[idx];
+                let cnt = per_wave_octave.entry((w, wt_n)).or_insert(0);
+                if *cnt < 2 {
+                    *cnt += 1;
+                    used[idx] = true;
+                    chosen.push(idx);
+                }
+            }
+            for &(_, idx) in ranked {
+                if chosen.len() >= k {
+                    break;
+                }
+                if !used[idx] {
+                    used[idx] = true;
+                    chosen.push(idx);
+                }
+            }
+            chosen
+        };
+
+        let mut stage2_spec_indices: Vec<usize> = Vec::with_capacity(32);
+        let mut s2_seen = vec![false; n_s1];
+        for idx in select_diverse_specs(&ranked_s1_dry_steady, 8)
+            .into_iter()
+            .chain(select_diverse_specs(&ranked_s1_dry_atk, 8))
+            .chain(select_diverse_specs(&ranked_s1_filt_steady, 8))
+            .chain(select_diverse_specs(&ranked_s1_filt_atk, 8))
+        {
+            if !s2_seen[idx] {
+                s2_seen[idx] = true;
+                stage2_spec_indices.push(idx);
+            }
+        }
+
+        // Stage 2: Expand top diverse dry + filtered Stage-1 winners across all rm_envs and atk_specs
+        let mut rm_screen: Vec<SidGenome> =
+            Vec::with_capacity(stage2_spec_indices.len() * rm_envs.len() * atk_specs.len());
+        for &idx in &stage2_spec_indices {
+            let (w, wt_n, ratio) = stage1_specs[idx];
+            for &(ad_v, sr_v) in &rm_envs {
+                for &atk in &atk_specs {
+                    rm_screen.push(make_rm_cand(w, wt_n, ratio, ad_v, sr_v, atk));
+                }
+            }
+        }
         let _ = eval_population_cached_ex(
             &rm_screen,
             &mut rm_screen_cache,
@@ -3389,15 +3535,9 @@ pub fn refine_instrument_variants_ex(
             .collect();
         ranked_rm.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        // Also screen under the active 1V filter (filtered_1v_filter or best_lp_ff) so filter-dependent RingMod tones rank fairly
-        let rm_screen_filt = if res.has_filtered_1v != 0 && res.filtered_1v_filter.filt_enabled != 0 {
-            res.filtered_1v_filter
-        } else {
-            best_lp_ff
-        };
+        // Also score Stage-2 candidates under the active 1V filter so filter-dependent RingMod tones rank fairly
         let mut ranked_rm_filt: Vec<(f32, SidGenome)> = Vec::new();
         if rm_screen_filt.filt_enabled != 0 {
-            let mut rm_filt_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
             let _ = eval_population_cached_ex(
                 &rm_screen,
                 &mut rm_filt_cache,
