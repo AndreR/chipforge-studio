@@ -21,10 +21,11 @@
   dotnet test tests\ChipForge.Gui.Tests\ChipForge.Gui.Tests.csproj -c Release -p:UseSharedCompilation=false
   ```
   OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
+- **Sequential `dotnet test` / `dotnet run`:** Never launch multiple `dotnet test` / `dotnet run` commands concurrently against `ChipForge.Core` / `ChipForge.Tests` (can trigger `MSBUILD : error MSB4166` child-node crashes); run them sequentially.
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
-- **Bilingual Localization (`Loc.cs`):** Every new user-facing string in `ChipForge.Gui` must be added to **both** the English and German dictionaries in `src\ChipForge.Gui\Loc.cs` (use `{l:T KeyName}` in XAML).
+- **10-Language Localization (`Locales/*.json`):** Every new user-facing string in `ChipForge.Gui` must be added with identical keys to **all 10** locale files under `src\ChipForge.Gui\Locales\` (`de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `sv`; use `{l:T KeyName}` in XAML and `Loc.Instance[...]` / `Loc.Format(...)` in code).
 
 ## Avalonia 12 UI & Responsive Layout Rules
 - **Avalonia 12 API:** Use `PlaceholderText` (not obsolete `Watermark`) on `TextBox`, and declare `xmlns:*` only on root `<UserControl>` / `<Window>`.
