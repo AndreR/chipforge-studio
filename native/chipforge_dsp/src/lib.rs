@@ -190,6 +190,34 @@ pub extern "C" fn chipforge_get_worker_subprogress(slot: i32) -> u64 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_get_worker_detail(
+    slot: i32,
+    out_step_temp: *mut u64,
+    out_top_losses: *mut f32,
+    max_losses: i32,
+) -> i32 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let cap = if max_losses > 0 && !out_top_losses.is_null() {
+                (max_losses as usize).min(8)
+            } else {
+                0
+            };
+            let mut buf = [0.0f32; 8];
+            let (packed, cnt) = autotune::get_worker_detail(slot, &mut buf[..cap]);
+            if !out_step_temp.is_null() {
+                *out_step_temp = packed;
+            }
+            for i in 0..cnt {
+                *out_top_losses.add(i) = buf[i];
+            }
+            cnt as i32
+        }),
+    )
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     sf2_path: *const c_char,
     notes: *const MidiPreviewNote,

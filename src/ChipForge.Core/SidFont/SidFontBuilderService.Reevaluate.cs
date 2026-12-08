@@ -252,7 +252,7 @@ public sealed partial class SidFontBuilderService
                                     forceNativeOverride: chosen.IsAlias || coldStart,
                                     mvOnlyOverride: mvOnly,
                                     ignoreWarmSeedOverride: coldStart);
-                                FinalizeEntryAliases(ctx, chosen.EntryId);
+                                FinalizeEntryAliases(ctx, chosen.EntryId, workerId);
                             }
                             else if (chosen.Drum is { } d)
                             {

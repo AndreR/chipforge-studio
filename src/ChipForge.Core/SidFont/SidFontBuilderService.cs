@@ -148,6 +148,38 @@ public sealed record SidFontAutoTrainerStats(
     IReadOnlyList<SidFontAutoTrainerHit> TopGains,
     IReadOnlyList<SidFontAutoTrainerHit> RecentGains);
 
+public enum SidFontMutationKind
+{
+    CellImproved,
+    TierImproved,
+    NoImprovement,
+    AliasBreak,
+    CrossEvalAlias,
+    CrossEvalTierSplit,
+    CrossEvalRelocation,
+    CrossEntryInherited,
+    SilentSkipped,
+}
+
+public sealed record SidFontTierDiff(
+    string Kind,
+    float? BeforeLoss,
+    float? AfterLoss,
+    string Action);
+
+public sealed record SidFontMutationEvent(
+    DateTime TimestampUtc,
+    string EntryId,
+    string EntryName,
+    string CellKey,
+    SidFontMutationKind Kind,
+    string? SourceKey,
+    float? BeforeLoss,
+    float? AfterLoss,
+    string Summary,
+    IReadOnlyList<SidFontTierDiff> TierDiffs,
+    int WorkerId = -1);
+
 public sealed record SidFontBuildSummary(
     string OutputPath,
     int ComputedCells,
@@ -223,6 +255,8 @@ public sealed partial class SidFontBuilderService : IDisposable
     public event Action<SidFontProgressSnapshot>? OnProgress;
     public event Action<SidFontAutoTrainerStats>? OnAutoTrainerStats;
     public event Action<int, string>? OnAutoTrainerWorkerAssigned;
+    public event Action<int, string, string>? OnWorkerStageChanged;
+    public event Action<SidFontMutationEvent>? OnMutation;
     public event Action<string>? OnLog;
 
     public void Pause()
@@ -1101,6 +1135,8 @@ public sealed partial class SidFontBuilderService : IDisposable
                     if (FinalizeEntryAliases(ctx, eid))
                         Interlocked.Exchange(ref anyPostFixedInt, 1);
                 });
+            if (ApplyCrossEntryTierInheritance(ctx) > 0)
+                anyPostFixedInt = 1;
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());
         }
@@ -1163,57 +1199,77 @@ public sealed partial class SidFontBuilderService : IDisposable
         public int StoppedByTimeLimit;
     }
 
-    private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId)
+    private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId, int workerId = -1)
     {
-        for (int attempt = 0; attempt < 3; attempt++)
+        bool stageNotified = false;
+        try
         {
-            SidFontEntry? snap;
-            long verBefore;
-            lock (ctx.Sync)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                ctx.EntryMap.TryGetValue(entryId, out snap);
-                verBefore = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
-            }
-            if (snap is null)
-                return false;
+                SidFontEntry? snap;
+                long verBefore;
+                lock (ctx.Sync)
+                {
+                    ctx.EntryMap.TryGetValue(entryId, out snap);
+                    verBefore = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
+                }
+                if (snap is null)
+                    return false;
 
-            List<CrossEvalTarget>? cachedTargets = null;
-            if (snap.GmProgram is int || snap.ComboLayers is { Count: >= 2 })
-            {
-                int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
-                var comboLayersSnap = snap.ComboLayers;
-                cachedTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
-                    entryId,
-                    _ => new Lazy<List<CrossEvalTarget>>(
-                        () => BuildCrossEvalTargets(prog, comboLayersSnap, ctx.Sf2Path, ctx.SampleRate, null),
-                        LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-            }
+                if (workerId >= 0 && !stageNotified)
+                {
+                    stageNotified = true;
+                    OnWorkerStageChanged?.Invoke(workerId, snap.Name, "Cross-Eval / Aliase");
+                }
 
-            SidFontEntry? updated = FinalizeEntryAliasesCoreCached(
-                snap, ctx.Sf2Path, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                ensureCompanionLegato: ctx.Options.Legato,
-                forceReevalAliases: false,
-                useExtendedEval: false,
-                cachedTargets: cachedTargets,
-                exactLossCache: ctx.CrossEvalExactLossCache);
-            if (updated is null)
-                return false;
+                List<CrossEvalTarget>? cachedTargets = null;
+                if (snap.GmProgram is int || snap.ComboLayers is { Count: >= 2 })
+                {
+                    int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
+                    var comboLayersSnap = snap.ComboLayers;
+                    cachedTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
+                        entryId,
+                        _ => new Lazy<List<CrossEvalTarget>>(
+                            () => BuildCrossEvalTargets(prog, comboLayersSnap, ctx.Sf2Path, ctx.SampleRate, null),
+                            LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                }
 
-            IReadOnlyList<SidFontVisualRecord>? visualsSnap;
-            lock (ctx.Sync)
-            {
-                long verNow = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
-                if (verNow != verBefore)
-                    continue;
-                ctx.EntryMap[entryId] = updated;
-                ctx.EntryVersions[entryId] = verNow + 1;
-                visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
-                ctx.CheckpointWriter.RequestSave();
+                Action<SidFontMutationEvent>? taggedMut = OnMutation is { } mut
+                    ? ev => mut(ev with { WorkerId = workerId })
+                    : null;
+
+                SidFontEntry? updated = FinalizeEntryAliasesCoreCached(
+                    snap, ctx.Sf2Path, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                    ensureCompanionLegato: ctx.Options.Legato,
+                    forceReevalAliases: false,
+                    useExtendedEval: false,
+                    cachedTargets: cachedTargets,
+                    exactLossCache: ctx.CrossEvalExactLossCache,
+                    onMutation: taggedMut);
+                if (updated is null)
+                    return false;
+
+                IReadOnlyList<SidFontVisualRecord>? visualsSnap;
+                lock (ctx.Sync)
+                {
+                    long verNow = ctx.EntryVersions.GetValueOrDefault(entryId, 0);
+                    if (verNow != verBefore)
+                        continue;
+                    ctx.EntryMap[entryId] = updated;
+                    ctx.EntryVersions[entryId] = verNow + 1;
+                    visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+                    ctx.CheckpointWriter.RequestSave();
+                }
+                OnEntryUpdated?.Invoke(ctx.OutPath, updated, visualsSnap);
+                return true;
             }
-            OnEntryUpdated?.Invoke(ctx.OutPath, updated, visualsSnap);
-            return true;
+            return false;
         }
-        return false;
+        finally
+        {
+            if (stageNotified && workerId >= 0)
+                OnWorkerStageChanged?.Invoke(workerId, "", "");
+        }
     }
 
     private void FinalizeAndSaveEntryIfDone(
@@ -1449,6 +1505,62 @@ public sealed partial class SidFontBuilderService : IDisposable
         int hrs = mins / 60;
         int remMins = mins % 60;
         return $"{hrs}h{remMins:D2}m";
+    }
+
+    internal static List<SidFontTierDiff> BuildTierDiffs(
+        IReadOnlyList<SidFontTier>? beforeTiers,
+        IReadOnlyList<SidFontTier>? afterTiers,
+        IReadOnlySet<string>? inheritedKinds = null)
+    {
+        var beforeMap = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        if (beforeTiers is not null)
+        {
+            foreach (var t in beforeTiers)
+            {
+                if (!beforeMap.TryGetValue(t.Kind, out float cur) || t.Loss < cur)
+                    beforeMap[t.Kind] = t.Loss;
+            }
+        }
+        var afterMap = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
+        if (afterTiers is not null)
+        {
+            foreach (var t in afterTiers)
+            {
+                if (!afterMap.TryGetValue(t.Kind, out var cur) || t.Loss < cur.Loss)
+                    afterMap[t.Kind] = t;
+            }
+        }
+
+        var allKinds = beforeMap.Keys
+            .Concat(afterMap.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(SidFontTierKinds.GetOrderRank)
+            .ThenBy(k => k, StringComparer.OrdinalIgnoreCase);
+
+        var diffs = new List<SidFontTierDiff>();
+        foreach (string kind in allKinds)
+        {
+            bool hasB = beforeMap.TryGetValue(kind, out float bLoss);
+            bool hasA = afterMap.TryGetValue(kind, out var aTier);
+            if (hasB && hasA)
+            {
+                bool isInh = (inheritedKinds is not null && inheritedKinds.Contains(kind)) || aTier!.IsInherited;
+                string action = aTier!.Loss < bLoss - 1e-4f
+                    ? (isInh ? "inherited" : "improved")
+                    : "kept";
+                diffs.Add(new SidFontTierDiff(kind, bLoss, aTier.Loss, action));
+            }
+            else if (hasA)
+            {
+                bool isInh = (inheritedKinds is not null && inheritedKinds.Contains(kind)) || aTier!.IsInherited;
+                diffs.Add(new SidFontTierDiff(kind, null, aTier!.Loss, isInh ? "inherited" : "new"));
+            }
+            else if (hasB)
+            {
+                diffs.Add(new SidFontTierDiff(kind, bLoss, null, "pruned"));
+            }
+        }
+        return diffs;
     }
 
     internal static bool IsWavSilent(ReadOnlySpan<float> wav, float minPeak = 1e-4f)

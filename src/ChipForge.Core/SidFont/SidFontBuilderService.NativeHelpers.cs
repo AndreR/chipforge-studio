@@ -69,6 +69,27 @@ public sealed partial class SidFontBuilderService
             float.IsFinite(bestLoss) ? bestLoss : null);
     }
 
+    public readonly record struct SidFontWorkerDetail(
+        int Step,
+        int TotalSteps,
+        float Temperature,
+        float[] TopRestartLosses);
+
+    public static unsafe SidFontWorkerDetail? ReadWorkerDetail(int workerId)
+    {
+        float* buf = stackalloc float[8];
+        int cnt = NativeDsp.chipforge_get_worker_detail(workerId, out ulong packed, buf, 8);
+        if (packed == 0 && cnt <= 0)
+            return null;
+        int step = (int)(packed & 0xFFFF);
+        int totalSteps = (int)((packed >> 16) & 0xFFFF);
+        float temp = ((packed >> 32) & 0xFFFF) / 1000f;
+        var losses = cnt > 0 ? new float[cnt] : [];
+        for (int i = 0; i < cnt; i++)
+            losses[i] = buf[i];
+        return new SidFontWorkerDetail(step, totalSteps, temp, losses);
+    }
+
     private static (long SizeBytes, string Sha256First1MbPlusSize) ComputeSf2Fingerprint(string sf2Path)
     {
         var fi = new FileInfo(sf2Path);

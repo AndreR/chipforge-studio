@@ -34,6 +34,8 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     [ObservableProperty] private string _lossText = "—";
     [ObservableProperty] private string _lossTooltip = "";
     [ObservableProperty] private string _elapsedText = "—";
+    [ObservableProperty] private string _stepTempText = "—";
+    [ObservableProperty] private string _topRestartsText = "";
     [ObservableProperty] private bool _hasImprovedLive;
     [ObservableProperty] private bool _isLossFlashing;
 
@@ -69,12 +71,26 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
     }
 
     public string? AutoTrainerReason { get; set; }
+    public bool IsInExternalStage { get; set; }
     public DateTime StartedUtc { get; set; }
     public float? BaselineLoss { get; set; }
     public float? BestRunLoss { get; set; }
 
+    [ObservableProperty] private string? _currentEntryId;
+    [ObservableProperty] private string? _currentCellKey;
+    public bool HasPlayableCell => !string.IsNullOrWhiteSpace(CurrentEntryId) && !string.IsNullOrWhiteSpace(CurrentCellKey);
+    partial void OnCurrentEntryIdChanged(string? value) => OnPropertyChanged(nameof(HasPlayableCell));
+    partial void OnCurrentCellKeyChanged(string? value) => OnPropertyChanged(nameof(HasPlayableCell));
+
     public double RowOpacity => IsActive ? 1.0 : 0.42;
-    partial void OnIsActiveChanged(bool value) => OnPropertyChanged(nameof(RowOpacity));
+    public double OverallPercent => IsActive ? OverallCellFraction * 100.0 : 0.0;
+    partial void OnIsActiveChanged(bool value)
+    {
+        OnPropertyChanged(nameof(RowOpacity));
+        OnPropertyChanged(nameof(OverallPercent));
+    }
+    partial void OnStageIndexChanged(int value) => OnPropertyChanged(nameof(OverallPercent));
+    partial void OnStageFillChanged(double value) => OnPropertyChanged(nameof(OverallPercent));
 
     public void UpdateLiveLoss(float? candidateLoss)
     {
@@ -188,6 +204,163 @@ public sealed record ForgeRunSummaryVm(
     string HardwareText,
     IReadOnlyList<ForgeSummaryCellItem> BestCells,
     IReadOnlyList<ForgeSummaryCellItem> WorstCells);
+
+public sealed partial class ForgeAuditTierStatVm : ObservableObject
+{
+    public string Kind { get; init; } = "";
+    [ObservableProperty] private int _newCount;
+    [ObservableProperty] private int _improvedCount;
+    [ObservableProperty] private int _inheritedCount;
+    [ObservableProperty] private int _keptCount;
+    [ObservableProperty] private int _prunedCount;
+}
+
+public sealed record ForgeMutationTierDiffVm(
+    string Kind,
+    string BeforeText,
+    string AfterText,
+    string Action,
+    IBrush ActionBrush);
+
+public sealed record ForgeMutationRowVm(
+    string TimestampText,
+    string EntryId,
+    string EntryName,
+    string CellKey,
+    SidFontMutationKind Kind,
+    string KindLabel,
+    IBrush KindBrush,
+    string SourceText,
+    string DeltaText,
+    IBrush DeltaBrush,
+    string Summary,
+    string TierSummaryText,
+    IReadOnlyList<ForgeMutationTierDiffVm> TierDiffs,
+    int WorkerId = -1);
+
+public sealed partial class ForgeAuditWorkerGroupVm : ObservableObject
+{
+    private static readonly IBrush ActiveBorder = new SolidColorBrush(Color.Parse("#38BDF8"));
+    private static readonly IBrush SubtleBorder = new SolidColorBrush(Color.Parse("#263042"));
+    private static readonly IBrush ActiveHeaderBg = new SolidColorBrush(Color.Parse("#132238"));
+    private static readonly IBrush IdleHeaderBg = new SolidColorBrush(Color.Parse("#0F172A"));
+    private static readonly IBrush BadgeActiveFg = new SolidColorBrush(Color.Parse("#38BDF8"));
+    private static readonly IBrush BadgeOkFg = new SolidColorBrush(Color.Parse("#10B981"));
+    private static readonly IBrush BadgeMutedFg = new SolidColorBrush(Color.Parse("#94A3B8"));
+    private static readonly IBrush BadgeFailFg = new SolidColorBrush(Color.Parse("#F2555A"));
+
+    public long Sequence { get; }
+    public int WorkerId { get; }
+    public ForgeWorkerVm? Worker { get; }
+    public string? EntryId { get; set; }
+    public string? CellKey { get; set; }
+    public bool HasWorker => Worker is not null;
+    public bool HasPlayableCell => !string.IsNullOrWhiteSpace(EntryId) && !string.IsNullOrWhiteSpace(CellKey);
+
+    public List<ForgeMutationRowVm> AllRows { get; } = [];
+    public ObservableCollection<ForgeMutationRowVm> FilteredRows { get; } = [];
+
+    [ObservableProperty] private bool _isActive;
+    [ObservableProperty] private bool _isCompleted;
+    [ObservableProperty] private bool _isExpanded = true;
+    [ObservableProperty] private int _filteredCount;
+    [ObservableProperty] private string _badgeText;
+    [ObservableProperty] private IBrush _badgeForeground;
+    [ObservableProperty] private string _completedTitle = "";
+    [ObservableProperty] private string _completedStatusText = "";
+    [ObservableProperty] private string _completedElapsed = "—";
+    [ObservableProperty] private string _completedLoss = "—";
+
+    public bool ShowLiveTelemetry => HasWorker && IsActive;
+    public bool HasEvents => FilteredCount > 0;
+    public bool ShowEventsBody => IsExpanded && HasEvents;
+    public double GroupOpacity => Worker is null || IsActive ? 1.0 : 0.72;
+    public IBrush GroupBorderBrush => IsActive ? ActiveBorder : SubtleBorder;
+    public IBrush GroupHeaderBackground => IsActive ? ActiveHeaderBg : IdleHeaderBg;
+    public string CountText => FilteredCount == 1
+        ? Loc.Instance["ForgeAuditEventSingular"]
+        : Loc.Format("ForgeAuditEventPlural", FilteredCount);
+    public string ExpandChevron => IsExpanded ? "▾" : "▸";
+
+    private string? _savedCompletedBadge;
+    private IBrush? _savedCompletedBadgeFg;
+
+    public void ReactivateForExternalStage(string workerTag)
+    {
+        _savedCompletedBadge ??= BadgeText;
+        _savedCompletedBadgeFg ??= BadgeForeground;
+        IsActive = true;
+        IsCompleted = false;
+        BadgeText = workerTag;
+        BadgeForeground = BadgeActiveFg;
+    }
+
+    public void RestoreCompletedAfterExternalStage()
+    {
+        IsActive = false;
+        IsCompleted = true;
+        if (_savedCompletedBadge is not null)
+            BadgeText = _savedCompletedBadge;
+        if (_savedCompletedBadgeFg is not null)
+            BadgeForeground = _savedCompletedBadgeFg;
+        _savedCompletedBadge = null;
+        _savedCompletedBadgeFg = null;
+    }
+
+    public ForgeAuditWorkerGroupVm(long sequence, int workerId, ForgeWorkerVm? worker, string? entryId, string? cellKey, string title)
+    {
+        Sequence = sequence;
+        WorkerId = workerId;
+        Worker = worker;
+        EntryId = entryId;
+        CellKey = cellKey;
+        _badgeText = worker is not null ? worker.WorkerTag : "Post";
+        _badgeForeground = worker is not null ? BadgeActiveFg : BadgeMutedFg;
+        _completedTitle = title;
+        _isActive = worker?.IsActive ?? false;
+    }
+
+    public void MarkCompleted(string title, string statusText, string elapsed, string loss, bool improved, bool failed)
+    {
+        IsActive = false;
+        IsCompleted = true;
+        IsExpanded = false;
+        CompletedTitle = title;
+        CompletedStatusText = statusText;
+        CompletedElapsed = elapsed;
+        CompletedLoss = loss;
+        BadgeText = failed ? "✗" : "✓";
+        BadgeForeground = failed ? BadgeFailFg : (improved ? BadgeOkFg : BadgeMutedFg);
+    }
+
+    partial void OnIsActiveChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowLiveTelemetry));
+        OnPropertyChanged(nameof(GroupOpacity));
+        OnPropertyChanged(nameof(GroupBorderBrush));
+        OnPropertyChanged(nameof(GroupHeaderBackground));
+    }
+
+    partial void OnFilteredCountChanged(int value)
+    {
+        OnPropertyChanged(nameof(CountText));
+        OnPropertyChanged(nameof(HasEvents));
+        OnPropertyChanged(nameof(ShowEventsBody));
+    }
+
+    partial void OnIsExpandedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ExpandChevron));
+        OnPropertyChanged(nameof(ShowEventsBody));
+    }
+
+    [RelayCommand]
+    private void ToggleExpanded()
+    {
+        if (FilteredCount == 0) return;
+        IsExpanded = !IsExpanded;
+    }
+}
 
 /// <summary>
 /// ViewModel for the background Win95/98-Defrag-inspired SidFont Forge engine.
@@ -308,6 +481,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         new(128, "128"),
     ];
     public ObservableCollection<ForgeWorkerVm> ActiveWorkers { get; } = [];
+    public ObservableCollection<ForgeAuditWorkerGroupVm> AuditWorkerGroups { get; } = [];
+    private readonly Dictionary<int, ForgeAuditWorkerGroupVm> _activeJobGroupByWorker = [];
+    private readonly Dictionary<int, ForgeAuditWorkerGroupVm> _lastJobGroupByWorker = [];
+    private long _jobGroupSeq;
+    private readonly Dictionary<string, SidFontEntry> _entryCache = new(StringComparer.Ordinal);
     public ObservableCollection<ForgeGmPickerItemVm> FilteredGmPickerItems { get; } = [];
     private readonly List<ForgeGmPickerItemVm> _allGmPickerItems = [];
     private bool _suppressPickerSync;
@@ -355,8 +533,49 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     ];
     public bool ShowDeviationFilter => IsImproveMode || IsAutoTrainerMode;
     public bool ShowAutoTrainerStats => IsAutoTrainerMode && IsRunning;
-    public bool ShowClusterMap => !IsDiscoverMode;
+    public bool ShowClusterMap => !IsDiscoverMode && !ShowAuditLog;
+    public bool ShowAuditView => !IsDiscoverMode && ShowAuditLog;
     public bool ShowDiscoverOverview => IsDiscoverMode;
+
+    [ObservableProperty] private bool _showAuditLog;
+    partial void OnShowAuditLogChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
+    }
+
+    [ObservableProperty] private string _auditSearchText = "";
+    partial void OnAuditSearchTextChanged(string value) => RebuildFilteredMutationRows();
+    [ObservableProperty] private int _auditKindFilterIndex;
+    partial void OnAuditKindFilterIndexChanged(int value) => RebuildFilteredMutationRows();
+    public IReadOnlyList<string> AuditKindFilterOptions { get; } =
+    [
+        Loc.Instance["ForgeAuditFilterAll"],
+        Loc.Instance["ForgeAuditFilterChanges"],
+        Loc.Instance["ForgeAuditFilterSplits"],
+        Loc.Instance["ForgeAuditFilterCrossEval"],
+        Loc.Instance["ForgeAuditFilterCrossEntry"],
+        Loc.Instance["ForgeAuditFilterAliasBreak"],
+        Loc.Instance["ForgeAuditFilterNoGain"],
+    ];
+    [ObservableProperty] private string _auditCountersText = "Splits: 0 · Upgrades: 0 · Reloc: 0 · Cross-Entry: 0 · Alias-Break: 0 · No-Gain: 0";
+    [ObservableProperty] private ForgeMutationRowVm? _selectedMutationRow;
+    public ObservableCollection<ForgeAuditTierStatVm> AuditTierStats { get; } =
+    [
+        new() { Kind = SidFontTierKinds.Minimal },
+        new() { Kind = SidFontTierKinds.Compact },
+        new() { Kind = SidFontTierKinds.Dry1v },
+        new() { Kind = SidFontTierKinds.Filtered1v },
+        new() { Kind = SidFontTierKinds.SameChip2v },
+        new() { Kind = SidFontTierKinds.SameChip3v },
+        new() { Kind = SidFontTierKinds.CrossSid2v },
+        new() { Kind = SidFontTierKinds.CrossSid3v },
+        new() { Kind = SidFontTierKinds.CrossSid4v },
+        new() { Kind = SidFontTierKinds.CrossSid6v },
+    ];
+    private readonly List<ForgeMutationRowVm> _allMutationRows = [];
+    public ObservableCollection<ForgeMutationRowVm> FilteredMutationRows { get; } = [];
+    private int _mutImproved, _mutTierImproved, _mutSplits, _mutAliases, _mutReloc, _mutCrossEntry, _mutAliasBreak, _mutNoGain, _mutSilent;
     [ObservableProperty] private string _discoverBucketSummaryText = Loc.Instance["ForgeDiscoverNoSeeds"];
     [ObservableProperty] private int _discoverPatchBudgetIndex = 2;
     [ObservableProperty] private int _discoverSortModeIndex;
@@ -712,6 +931,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
         OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
@@ -733,6 +953,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
         OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
@@ -754,6 +975,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
         OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
@@ -776,6 +998,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
         OnPropertyChanged(nameof(ShowWorkerPanel));
         OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
         UpdateFilterPreview();
     }
@@ -802,6 +1025,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
         OnPropertyChanged(nameof(ShowWorkerPanel));
         OnPropertyChanged(nameof(ShowClusterMap));
+        OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
         if (value) RefreshDiscoverBucketsFromDisk();
         UpdateFilterPreview();
@@ -1028,12 +1252,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
         string idleTxt = Loc.Instance["ForgeWorkerIdle"];
         string pausedTxt = Loc.Instance["ForgeWorkerPausedOverload"];
+        int effectiveLimit = (_builder is not null && IsRunning && IsAutoWorkers) ? _builder.TargetWorkerLimit : target;
         for (int i = 0; i < ActiveWorkers.Count; i++)
         {
             var row = ActiveWorkers[i];
             if (!row.IsActive)
-                row.CellLabel = (IsRunning && IsAutoWorkers && i >= target) ? pausedTxt : idleTxt;
+                row.CellLabel = (IsRunning && IsAutoWorkers && i >= effectiveLimit) ? pausedTxt : idleTxt;
         }
+        SyncAuditWorkerGroups();
     }
 
     partial void OnIsRunningChanged(bool value)
@@ -1563,6 +1789,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _pausedByPlayback = false;
         _workerToSlot.Clear();
         _slotToTileIndex.Clear();
+        _entryCache.Clear();
         _runSampleCount = 0;
         _runGpuUtilSum = 0;
         _runCpuUtilSum = 0;
@@ -1579,6 +1806,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         AutoTrainerMedianPoints = [];
         AutoTrainerTopGains.Clear();
         AutoTrainerRecentGains.Clear();
+        ResetAuditTelemetry();
         ShowRunSummary = false;
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
         CompletedCount = 0;
@@ -1606,9 +1834,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed) return;
+                _entryCache[entry.Id] = entry;
                 SyncEntryTiles(entry);
                 EntryUpdated?.Invoke(path, entry, visuals);
             });
+        builder.OnWorkerStageChanged += (workerId, label, stageText) =>
+            Dispatcher.UIThread.Post(() => { if (!_disposed) HandleWorkerStageChanged(workerId, label, stageText); });
+        builder.OnMutation += ev => Dispatcher.UIThread.Post(() => { if (!_disposed) HandleMutation(ev); });
         builder.OnLog += line => Dispatcher.UIThread.Post(() => { if (!_disposed) LastLogLine = line; });
         builder.OnAutoTrainerWorkerAssigned += (workerId, reason) =>
             Dispatcher.UIThread.Post(() =>
@@ -2092,6 +2324,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void HandleCellStarted(int slotIdx, int workerId, string entryId, string cellKey)
     {
+        if (workerId >= ActiveWorkers.Count)
+            SyncWorkerRows(workerId + 1);
+
         if (_slotToTileIndex.TryGetValue(slotIdx, out int tileIdx) && tileIdx >= 0 && tileIdx < _tiles.Count)
         {
             var t = _tiles[tileIdx];
@@ -2102,12 +2337,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             t.ActiveWorkerId = workerId;
             _workerToSlot[workerId] = slotIdx;
 
-            if (workerId >= ActiveWorkers.Count)
-                SyncWorkerRows(workerId + 1);
             if (workerId >= 0 && workerId < ActiveWorkers.Count)
             {
                 var w = ActiveWorkers[workerId];
+                w.IsInExternalStage = false;
                 w.IsActive = true;
+                w.CurrentEntryId = entryId;
+                w.CurrentCellKey = cellKey;
                 w.CurrentPass = 1;
                 w.TotalPasses = 1;
                 w.BaselineLoss = t.BestLoss;
@@ -2122,10 +2358,83 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 w.StageIndex = 0;
                 w.StageFill = 0.04;
                 w.UpdateLiveLoss(null);
+                StartAuditJobGroup(workerId, w, entryId, cellKey, w.CellLabel);
             }
+            SyncAuditWorkerGroups();
             TilesUpdated?.Invoke();
             UpdateStatusBarText();
         }
+        else if (workerId >= 0 && workerId < ActiveWorkers.Count)
+        {
+            var w = ActiveWorkers[workerId];
+            w.IsInExternalStage = false;
+            w.IsActive = true;
+            w.CurrentEntryId = entryId;
+            w.CurrentCellKey = cellKey;
+            w.CurrentPass = 1;
+            w.TotalPasses = 1;
+            w.BaselineLoss = null;
+            w.BestRunLoss = null;
+            w.StartedUtc = DateTime.UtcNow;
+            w.ElapsedText = "0:00";
+            string reasonTag = !string.IsNullOrWhiteSpace(w.AutoTrainerReason) ? $" [{w.AutoTrainerReason}]" : "";
+            w.CellLabel = $"{entryId} · {cellKey}{reasonTag}";
+            w.StageText = Loc.Instance["ForgeWorkerStarting"];
+            w.SubPercent = 0;
+            w.StageIndex = 0;
+            w.StageFill = 0.04;
+            w.UpdateLiveLoss(null);
+            StartAuditJobGroup(workerId, w, entryId, cellKey, w.CellLabel);
+            SyncAuditWorkerGroups();
+            UpdateStatusBarText();
+        }
+    }
+
+    private void HandleWorkerStageChanged(int workerId, string label, string stageText)
+    {
+        if (workerId < 0) return;
+        if (workerId >= ActiveWorkers.Count)
+            SyncWorkerRows(workerId + 1);
+        if (workerId >= ActiveWorkers.Count) return;
+
+        var w = ActiveWorkers[workerId];
+        if (!string.IsNullOrWhiteSpace(stageText))
+        {
+            w.IsInExternalStage = true;
+            w.IsActive = true;
+            if (!string.IsNullOrWhiteSpace(label))
+                w.CellLabel = $"{label} · {stageText}";
+            w.StageText = stageText;
+            w.StageIndex = 3;
+            w.StageFill = 1.0;
+            w.SubPercent = 100;
+            w.StepTempText = "Cross-Eval";
+            w.TopRestartsText = "";
+            if (!_activeJobGroupByWorker.ContainsKey(workerId) && _lastJobGroupByWorker.TryGetValue(workerId, out var lastGrp))
+            {
+                lastGrp.ReactivateForExternalStage(w.WorkerTag);
+                _activeJobGroupByWorker[workerId] = lastGrp;
+            }
+        }
+        else
+        {
+            w.IsInExternalStage = false;
+            w.IsActive = false;
+            w.StageIndex = -1;
+            w.StageFill = 0;
+            w.StageText = "—";
+            w.SubPercent = 0;
+            w.StepTempText = "—";
+            w.TopRestartsText = "";
+            if (_activeJobGroupByWorker.Remove(workerId, out var activeGrp))
+            {
+                activeGrp.RestoreCompletedAfterExternalStage();
+                _lastJobGroupByWorker[workerId] = activeGrp;
+            }
+            SyncWorkerRows(Workers);
+        }
+        SyncAuditWorkerGroups();
+        UpdateStatusBarText();
     }
 
     private void HandleWorkerPassChanged(int workerId, int pass, int totalPasses, float? bestSoFar)
@@ -2145,6 +2454,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void HandleCellCompleted(int slotIdx, int workerId, SidFontClusterState state, float? bestLoss, string? aliasReason, bool wasImproved, int totalRestarts)
     {
+        string cleanTitle = "";
         if (_slotToTileIndex.TryGetValue(slotIdx, out int tileIdx) && tileIdx >= 0 && tileIdx < _tiles.Count)
         {
             var t = _tiles[tileIdx];
@@ -2154,10 +2464,15 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             t.AliasReason = aliasReason;
             t.TotalRestarts = totalRestarts;
             t.ActiveWorkerId = -1;
+            cleanTitle = t.IsDrum ? t.EntryName : $"{t.EntryName} · {t.CellKey}";
         }
         if (workerId >= 0 && workerId < ActiveWorkers.Count)
         {
             var w = ActiveWorkers[workerId];
+            string finishedTitle = !string.IsNullOrWhiteSpace(cleanTitle) ? cleanTitle : w.CellLabel;
+            string finishedElapsed = w.ElapsedText;
+            CompleteAuditJobGroup(workerId, finishedTitle, state, w.BaselineLoss, bestLoss, aliasReason, finishedElapsed, wasImproved);
+
             w.AutoTrainerReason = null;
             w.IsActive = false;
             w.StageText = "—";
@@ -2273,12 +2588,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             w.ElapsedText = elapsed.TotalMinutes >= 60
                 ? $"{(int)elapsed.TotalHours}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}"
                 : $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+            if (w.IsInExternalStage) continue;
             var sub = SidFontBuilderService.ReadWorkerSubProgress(i);
             if (sub is { } sp)
             {
                 string passPrefix = w.TotalPasses > 1 ? Loc.Format("ForgeWorkerPassShort", w.CurrentPass, w.TotalPasses) : "";
                 string stageDesc = FormatSubStage(sp.SubStage, sp.FunnelActive, sp.FunnelTotal);
-                w.StageText = $"{passPrefix}{stageDesc}";
+                w.StageText = $"{passPrefix}{stageDesc} ({sp.SubPercent}%)";
                 w.SubPercent = sp.SubPercent;
                 (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
                 if (segIdx > w.StageIndex || (segIdx == 0 && w.StageIndex >= 2))
@@ -2292,6 +2608,30 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 }
                 if (sp.BestLoss is { } bl)
                     w.UpdateLiveLoss(bl);
+            }
+            var det = SidFontBuilderService.ReadWorkerDetail(i);
+            if (det is { } wd && wd.TotalSteps > 0)
+            {
+                w.StepTempText = $"Step {wd.Step}/{wd.TotalSteps} · T={wd.Temperature:F2}";
+                if (wd.TopRestartLosses.Length > 0)
+                {
+                    var sb = new System.Text.StringBuilder(64);
+                    for (int ri = 0; ri < wd.TopRestartLosses.Length; ri++)
+                    {
+                        if (ri > 0) sb.Append("  ·  ");
+                        sb.Append('R').Append(ri + 1).Append(':').Append(' ').Append(wd.TopRestartLosses[ri].ToString("F3"));
+                    }
+                    w.TopRestartsText = sb.ToString();
+                }
+                else
+                {
+                    w.TopRestartsText = "";
+                }
+            }
+            else if (!w.IsInExternalStage)
+            {
+                w.StepTempText = "—";
+                w.TopRestartsText = "";
             }
         }
         RecomputeEffectiveProgress();
@@ -2311,7 +2651,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (IsRunning)
         {
             foreach (var w in ActiveWorkers)
-                if (w.IsActive)
+                if (w.IsActive && !w.IsInExternalStage)
                     inFlight += w.OverallCellFraction;
         }
         double effective = Math.Min(TotalCount, CompletedCount + inFlight);
@@ -2860,6 +3200,484 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             pts.Add(new Avalonia.Point(x, y));
         }
         return pts;
+    }
+
+    [RelayCommand]
+    private void CloseAuditLog() => ShowAuditLog = false;
+
+    [RelayCommand]
+    private void ClearAuditLog() => ResetAuditTelemetry();
+
+    private void ResetAuditTelemetry()
+    {
+        _mutImproved = _mutTierImproved = _mutSplits = _mutAliases = _mutReloc = _mutCrossEntry = _mutAliasBreak = _mutNoGain = _mutSilent = 0;
+        _allMutationRows.Clear();
+        FilteredMutationRows.Clear();
+        _activeJobGroupByWorker.Clear();
+        _lastJobGroupByWorker.Clear();
+        AuditWorkerGroups.Clear();
+        SelectedMutationRow = null;
+        foreach (var ts in AuditTierStats)
+        {
+            ts.NewCount = 0;
+            ts.ImprovedCount = 0;
+            ts.InheritedCount = 0;
+            ts.KeptCount = 0;
+            ts.PrunedCount = 0;
+        }
+        UpdateAuditCountersText();
+    }
+
+    private void UpdateAuditCountersText()
+    {
+        AuditCountersText = Loc.Format(
+            "ForgeAuditCountersFmt",
+            _mutSplits, _mutAliases, _mutReloc, _mutCrossEntry, _mutAliasBreak,
+            _mutTierImproved, _mutImproved, _mutNoGain, _mutSilent);
+    }
+
+    private void HandleMutation(SidFontMutationEvent ev)
+    {
+        switch (ev.Kind)
+        {
+            case SidFontMutationKind.CellImproved: _mutImproved++; break;
+            case SidFontMutationKind.TierImproved: _mutTierImproved++; break;
+            case SidFontMutationKind.CrossEvalTierSplit: _mutSplits++; break;
+            case SidFontMutationKind.CrossEvalAlias: _mutAliases++; break;
+            case SidFontMutationKind.CrossEvalRelocation: _mutReloc++; break;
+            case SidFontMutationKind.CrossEntryInherited: _mutCrossEntry++; break;
+            case SidFontMutationKind.AliasBreak: _mutAliasBreak++; break;
+            case SidFontMutationKind.NoImprovement: _mutNoGain++; break;
+            case SidFontMutationKind.SilentSkipped: _mutSilent++; break;
+        }
+        UpdateAuditCountersText();
+
+        foreach (var td in ev.TierDiffs)
+        {
+            var stat = AuditTierStats.FirstOrDefault(s => string.Equals(s.Kind, td.Kind, StringComparison.OrdinalIgnoreCase));
+            if (stat is null) continue;
+            switch (td.Action)
+            {
+                case "new": stat.NewCount++; break;
+                case "improved": stat.ImprovedCount++; break;
+                case "inherited": stat.InheritedCount++; break;
+                case "kept": stat.KeptCount++; break;
+                case "pruned": stat.PrunedCount++; break;
+            }
+        }
+
+        var (kindLabel, kindHex) = ev.Kind switch
+        {
+            SidFontMutationKind.CellImproved => ("Best+", "#10B981"),
+            SidFontMutationKind.TierImproved => ("Tier+", "#84CC16"),
+            SidFontMutationKind.AliasBreak => ("Alias-Break", "#38BDF8"),
+            SidFontMutationKind.CrossEvalTierSplit => ("Tier-Split", "#A78BFA"),
+            SidFontMutationKind.CrossEvalAlias => ("Cross-Alias", "#60A5FA"),
+            SidFontMutationKind.CrossEvalRelocation => ("Relocation", "#F59E0B"),
+            SidFontMutationKind.CrossEntryInherited => ("Cross-Entry", "#2DD4BF"),
+            SidFontMutationKind.SilentSkipped => ("n/a", "#64748B"),
+            _ => ("No-Gain", "#64748B"),
+        };
+
+        string deltaTxt = "—";
+        IBrush deltaBrush = new SolidColorBrush(Color.Parse("#64748B"));
+        if (ev.BeforeLoss is { } bl && ev.AfterLoss is { } al)
+        {
+            float d = al - bl;
+            deltaTxt = $"{d:+0.000;-0.000;0.000}";
+            deltaBrush = d < -1e-4f
+                ? new SolidColorBrush(Color.Parse("#10B981"))
+                : (d > 1e-4f ? new SolidColorBrush(Color.Parse("#F59E0B")) : new SolidColorBrush(Color.Parse("#64748B")));
+        }
+        else if (ev.AfterLoss is { } alOnly)
+        {
+            deltaTxt = $"{alOnly:F3}";
+            deltaBrush = new SolidColorBrush(Color.Parse("#38BDF8"));
+        }
+
+        var diffVms = new List<ForgeMutationTierDiffVm>(ev.TierDiffs.Count);
+        var tierShortParts = new List<string>(ev.TierDiffs.Count);
+        foreach (var td in ev.TierDiffs)
+        {
+            IBrush aBrush = td.Action switch
+            {
+                "improved" => new SolidColorBrush(Color.Parse("#10B981")),
+                "inherited" => new SolidColorBrush(Color.Parse("#2DD4BF")),
+                "new" => new SolidColorBrush(Color.Parse("#38BDF8")),
+                "pruned" => new SolidColorBrush(Color.Parse("#F59E0B")),
+                _ => new SolidColorBrush(Color.Parse("#94A3B8")),
+            };
+            diffVms.Add(new ForgeMutationTierDiffVm(
+                td.Kind,
+                td.BeforeLoss is { } tb ? $"{tb:F3}" : "—",
+                td.AfterLoss is { } ta ? $"{ta:F3}" : "—",
+                td.Action,
+                aBrush));
+            if (td.Action is not "kept")
+                tierShortParts.Add($"{td.Kind}:{td.Action}");
+        }
+
+        var row = new ForgeMutationRowVm(
+            ev.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
+            ev.EntryId,
+            ev.EntryName,
+            ev.CellKey,
+            ev.Kind,
+            kindLabel,
+            new SolidColorBrush(Color.Parse(kindHex)),
+            ev.SourceKey ?? "—",
+            deltaTxt,
+            deltaBrush,
+            ev.Summary,
+            tierShortParts.Count > 0 ? string.Join(" · ", tierShortParts) : ev.Summary,
+            diffVms,
+            ev.WorkerId);
+
+        _allMutationRows.Insert(0, row);
+        if (_allMutationRows.Count > 2000)
+            _allMutationRows.RemoveRange(2000, _allMutationRows.Count - 2000);
+
+        var grp = GetOrCreateAuditWorkerGroup(ev.WorkerId);
+        grp.AllRows.Insert(0, row);
+        if (grp.AllRows.Count > 400)
+            grp.AllRows.RemoveRange(400, grp.AllRows.Count - 400);
+
+        if (MatchesAuditFilter(row))
+        {
+            FilteredMutationRows.Insert(0, row);
+            if (FilteredMutationRows.Count > 500)
+                FilteredMutationRows.RemoveAt(FilteredMutationRows.Count - 1);
+            grp.FilteredRows.Insert(0, row);
+            if (grp.FilteredRows.Count > 120)
+                grp.FilteredRows.RemoveAt(grp.FilteredRows.Count - 1);
+            grp.FilteredCount = grp.FilteredRows.Count;
+            SelectedMutationRow ??= row;
+        }
+    }
+
+    private bool MatchesAuditFilter(ForgeMutationRowVm row)
+    {
+        bool kindOk = AuditKindFilterIndex switch
+        {
+            1 => row.Kind is not (SidFontMutationKind.NoImprovement or SidFontMutationKind.SilentSkipped),
+            2 => row.Kind == SidFontMutationKind.CrossEvalTierSplit,
+            3 => row.Kind is SidFontMutationKind.CrossEvalAlias or SidFontMutationKind.CrossEvalRelocation,
+            4 => row.Kind == SidFontMutationKind.CrossEntryInherited,
+            5 => row.Kind == SidFontMutationKind.AliasBreak,
+            6 => row.Kind == SidFontMutationKind.NoImprovement,
+            _ => true,
+        };
+        if (!kindOk) return false;
+        string q = (AuditSearchText ?? "").Trim();
+        if (q.Length == 0) return true;
+        return row.EntryName.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || row.CellKey.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || row.SourceText.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || row.Summary.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RebuildFilteredMutationRows()
+    {
+        FilteredMutationRows.Clear();
+        foreach (var row in _allMutationRows)
+        {
+            if (MatchesAuditFilter(row))
+            {
+                FilteredMutationRows.Add(row);
+                if (FilteredMutationRows.Count >= 500)
+                    break;
+            }
+        }
+        foreach (var grp in AuditWorkerGroups)
+        {
+            grp.FilteredRows.Clear();
+            foreach (var row in grp.AllRows)
+            {
+                if (MatchesAuditFilter(row))
+                {
+                    grp.FilteredRows.Add(row);
+                    if (grp.FilteredRows.Count >= 120)
+                        break;
+                }
+            }
+            grp.FilteredCount = grp.FilteredRows.Count;
+        }
+    }
+
+    private void StartAuditJobGroup(int workerId, ForgeWorkerVm worker, string entryId, string cellKey, string title)
+    {
+        if (_activeJobGroupByWorker.TryGetValue(workerId, out var prev) && prev.IsActive)
+        {
+            prev.MarkCompleted(prev.CompletedTitle, Loc.Instance["ForgeAuditStatusCompleted"], worker.ElapsedText, worker.LossText, improved: false, failed: false);
+            _lastJobGroupByWorker[workerId] = prev;
+        }
+        var created = new ForgeAuditWorkerGroupVm(++_jobGroupSeq, workerId, worker, entryId, cellKey, title);
+        _activeJobGroupByWorker[workerId] = created;
+        _lastJobGroupByWorker[workerId] = created;
+        AuditWorkerGroups.Insert(0, created);
+        TrimCompletedAuditGroups();
+    }
+
+    private void CompleteAuditJobGroup(
+        int workerId,
+        string title,
+        SidFontClusterState state,
+        float? baselineLoss,
+        float? bestLoss,
+        string? aliasReason,
+        string elapsed,
+        bool wasImproved)
+    {
+        if (!_activeJobGroupByWorker.Remove(workerId, out var grp))
+            return;
+
+        bool improved = wasImproved || state is SidFontClusterState.Improved or SidFontClusterState.TierImproved;
+        bool failed = state == SidFontClusterState.Failed;
+        string lossStr = bestLoss is { } bl ? $"{bl:F3}" : "—";
+        string status;
+        if (failed)
+        {
+            status = Loc.Instance["ForgeAuditStatusFailed"];
+        }
+        else if (state == SidFontClusterState.Skipped)
+        {
+            status = aliasReason switch
+            {
+                "mv_not_needed" => Loc.Instance["ForgeAuditStatusMvNotNeeded"],
+                SidFontCellAlias.SilentProbeReason => Loc.Instance["ForgeAuditStatusSilentProbe"],
+                _ => Loc.Instance["ForgeAuditStatusSkipped"],
+            };
+        }
+        else if (state == SidFontClusterState.Aliased)
+        {
+            status = aliasReason switch
+            {
+                "percussive_decay" => Loc.Format("ForgeAuditStatusAliasDecay", lossStr),
+                "velocity_invariant" => Loc.Format("ForgeAuditStatusAliasVel", lossStr),
+                "cross_cell_invariant" => Loc.Format("ForgeAuditStatusAliasCross", lossStr),
+                _ => Loc.Format("ForgeAuditStatusAliasKept", lossStr),
+            };
+        }
+        else if (improved)
+        {
+            if (state == SidFontClusterState.TierImproved && !wasImproved)
+                status = bestLoss is { } ta
+                    ? Loc.Format("ForgeAuditStatusTierGainBest", $"{ta:F3}")
+                    : Loc.Instance["ForgeAuditStatusTierGain"];
+            else if (baselineLoss is { } b && bestLoss is { } a)
+                status = Loc.Format("ForgeAuditStatusImprovedDelta", $"{b:F3}", $"{a:F3}", $"{a - b:+0.000;-0.000}");
+            else
+                status = Loc.Format("ForgeAuditStatusImproved", lossStr);
+        }
+        else
+        {
+            status = Loc.Format("ForgeAuditStatusUnchanged", lossStr);
+        }
+
+        grp.MarkCompleted(title, status, elapsed, lossStr, improved, failed);
+        _lastJobGroupByWorker[workerId] = grp;
+        SortAuditWorkerGroups();
+    }
+
+    private void TrimCompletedAuditGroups()
+    {
+        const int maxGroups = 80;
+        while (AuditWorkerGroups.Count > maxGroups)
+        {
+            int idx = -1;
+            for (int i = AuditWorkerGroups.Count - 1; i >= 0; i--)
+            {
+                if (!AuditWorkerGroups[i].IsActive && AuditWorkerGroups[i].WorkerId >= 0)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) break;
+            AuditWorkerGroups.RemoveAt(idx);
+        }
+    }
+
+    private ForgeAuditWorkerGroupVm GetOrCreateAuditWorkerGroup(int workerId)
+    {
+        if (workerId >= 0)
+        {
+            if (_activeJobGroupByWorker.TryGetValue(workerId, out var active))
+                return active;
+            if (_lastJobGroupByWorker.TryGetValue(workerId, out var recent))
+                return recent;
+        }
+
+        var global = AuditWorkerGroups.FirstOrDefault(g => g.WorkerId < 0);
+        if (global is not null)
+            return global;
+
+        var created = new ForgeAuditWorkerGroupVm(++_jobGroupSeq, -1, null, null, null, Loc.Instance["ForgeAuditPostPassTitle"]);
+        AuditWorkerGroups.Add(created);
+        SortAuditWorkerGroups();
+        return created;
+    }
+
+    private void SyncAuditWorkerGroups()
+    {
+        foreach (var kv in _activeJobGroupByWorker)
+            kv.Value.IsActive = kv.Value.Worker?.IsActive ?? false;
+        SortAuditWorkerGroups();
+    }
+
+    private void SortAuditWorkerGroups()
+    {
+        var sorted = AuditWorkerGroups
+            .OrderByDescending(g => g.IsActive)
+            .ThenBy(g => g.IsActive ? g.WorkerId : 0)
+            .ThenBy(g => g.WorkerId < 0 ? 1 : 0)
+            .ThenByDescending(g => g.Sequence)
+            .ToList();
+
+        for (int targetIdx = 0; targetIdx < sorted.Count; targetIdx++)
+        {
+            int curIdx = AuditWorkerGroups.IndexOf(sorted[targetIdx]);
+            if (curIdx >= 0 && curIdx != targetIdx)
+                AuditWorkerGroups.Move(curIdx, targetIdx);
+        }
+    }
+
+    [RelayCommand]
+    private void PlayMutationSid(ForgeMutationRowVm? row)
+    {
+        if (row is null) return;
+        PlayCellAudioAsync(row.EntryId, row.CellKey, abCompare: false).FireAndForget();
+    }
+
+    [RelayCommand]
+    private void PlayMutationAb(ForgeMutationRowVm? row)
+    {
+        if (row is null) return;
+        PlayCellAudioAsync(row.EntryId, row.CellKey, abCompare: true).FireAndForget();
+    }
+
+    [RelayCommand]
+    private void PlayWorkerSid(ForgeAuditWorkerGroupVm? group)
+    {
+        if (group is null) return;
+        string? entryId = group.EntryId ?? group.Worker?.CurrentEntryId;
+        string? cellKey = group.CellKey ?? group.Worker?.CurrentCellKey;
+        if (!string.IsNullOrWhiteSpace(entryId) && !string.IsNullOrWhiteSpace(cellKey))
+            PlayCellAudioAsync(entryId, cellKey, abCompare: false).FireAndForget();
+    }
+
+    [RelayCommand]
+    private void PlayWorkerAb(ForgeAuditWorkerGroupVm? group)
+    {
+        if (group is null) return;
+        string? entryId = group.EntryId ?? group.Worker?.CurrentEntryId;
+        string? cellKey = group.CellKey ?? group.Worker?.CurrentCellKey;
+        if (!string.IsNullOrWhiteSpace(entryId) && !string.IsNullOrWhiteSpace(cellKey))
+            PlayCellAudioAsync(entryId, cellKey, abCompare: true).FireAndForget();
+    }
+
+    [RelayCommand]
+    private void PlaySummaryCellSid(ForgeSummaryCellItem? item)
+    {
+        if (item is null) return;
+        PlayCellAudioAsync(item.EntryId, item.CellKey, abCompare: false).FireAndForget();
+    }
+
+    [RelayCommand]
+    private void PlaySummaryCellAb(ForgeSummaryCellItem? item)
+    {
+        if (item is null) return;
+        PlayCellAudioAsync(item.EntryId, item.CellKey, abCompare: true).FireAndForget();
+    }
+
+    private async Task PlayCellAudioAsync(string entryId, string cellKey, bool abCompare)
+    {
+        if (string.IsNullOrWhiteSpace(entryId) || string.IsNullOrWhiteSpace(cellKey))
+            return;
+
+        string outPath = OutputPath;
+        string sf2 = Sf2Path;
+        int ms = IndexToMultispeed(MultispeedIndex);
+        int stereoMode = _session.ViceStereoModeIndex;
+
+        _entryCache.TryGetValue(entryId, out SidFontEntry? cachedEntry);
+
+        float[]? stereo = await Task.Run(() =>
+        {
+            SidFontEntry? entry = cachedEntry;
+            if (entry is null && !string.IsNullOrWhiteSpace(outPath) && File.Exists(outPath))
+            {
+                try
+                {
+                    var pack = SidFontArchive.Load(outPath);
+                    ms = pack.Manifest.Multispeed;
+                    entry = pack.Bank.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+            if (entry is null)
+                return null;
+
+            string reg = "mid", dur = "short", vel = "mid", art = "retrigger";
+            if (!SidFontCellKey.TryParse(cellKey, out reg, out dur, out vel, out art))
+            {
+                var firstCell = entry.Cells.FirstOrDefault(c => c.Tiers.Count > 0);
+                if (firstCell is not null)
+                {
+                    reg = firstCell.Register;
+                    dur = firstCell.Duration;
+                    vel = firstCell.VelocityBand;
+                    art = firstCell.Articulation;
+                }
+            }
+
+            var resolved = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
+            var tier = resolved?.Cell.Tiers.OrderBy(t => t.Loss).FirstOrDefault()
+                ?? entry.Cells.SelectMany(c => c.Tiers).OrderBy(t => t.Loss).FirstOrDefault();
+            if (tier is null)
+                return null;
+
+            bool isPerc = entry.GmPercNote is not null;
+            int pitch = isPerc
+                ? (entry.GmPercNote ?? 36)
+                : (reg.ToLowerInvariant() switch { "low" => 48, "high" => 72, _ => 60 });
+            float gate = isPerc
+                ? 0.14f
+                : (dur.ToLowerInvariant() switch { "long" => 0.55f, "sustained" => 1.05f, _ => 0.22f });
+            float velDyn = vel.ToLowerInvariant() switch { "soft" => 0.48f, "hard" => 0.98f, _ => 0.78f };
+            byte midiVel = (byte)(vel.ToLowerInvariant() switch { "soft" => 52, "hard" => 122, _ => 96 });
+            bool isLegato = string.Equals(art, "legato", StringComparison.OrdinalIgnoreCase);
+
+            float[] sidStereo = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, velDyn, ms);
+            if (!abCompare || string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+                return sidStereo;
+
+            float[] sf2Mono;
+            if (entry.ComboLayers is { Count: >= 2 } comboLayers)
+            {
+                sf2Mono = SidFontRenderer.RenderSf2ComboReferenceMono(
+                    sf2, comboLayers, pitch, gate,
+                    MathF.Max(0.35f, gate + 0.55f),
+                    SidFontAuditionService.SampleRate,
+                    midiVel);
+            }
+            else
+            {
+                int progOrPerc = entry.GmPercNote ?? entry.GmProgram ?? 0;
+                sf2Mono = SidFontRenderer.RenderSf2ReferenceMono(
+                    sf2, progOrPerc, isPerc, pitch, gate, midiVelocity: midiVel, legato: isLegato);
+            }
+            if (sf2Mono.Length == 0)
+                return sidStereo;
+            var sf2Stereo = SidFontRenderer.MonoToStereo(sf2Mono);
+            return SidFontRenderer.ConcatStereoWithGap(sf2Stereo, sidStereo, gapSec: 0.22f);
+        });
+
+        if (!_disposed && stereo is { Length: >= 2 })
+            PreviewAudioService.LoadStereoPcmAndPlay(stereo, SidFontAuditionService.SampleRate, stereoMode);
     }
 
     public void Dispose()

@@ -461,6 +461,39 @@ pub(super) fn run_sa_restart(
     (restart_best_loss, restart_best_genome)
 }
 
+#[inline]
+fn report_worker_top_losses(
+    step: usize,
+    total_steps: usize,
+    temp: f64,
+    losses: impl Iterator<Item = f32>,
+) {
+    let mut top_buf = [f32::INFINITY; 8];
+    let mut top_n = 0usize;
+    for l in losses {
+        if !l.is_finite() {
+            continue;
+        }
+        if top_n < 8 {
+            top_buf[top_n] = l;
+            top_n += 1;
+            let mut j = top_n - 1;
+            while j > 0 && top_buf[j] < top_buf[j - 1] {
+                top_buf.swap(j, j - 1);
+                j -= 1;
+            }
+        } else if l < top_buf[7] {
+            top_buf[7] = l;
+            let mut j = 7;
+            while j > 0 && top_buf[j] < top_buf[j - 1] {
+                top_buf.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+    }
+    report_worker_detail(step, total_steps, temp, &top_buf[..top_n]);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_sa_restarts_lockstep_cuda(
     starts: Vec<(f32, SidGenome, SmallRng)>,
@@ -630,6 +663,12 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
             n_active.min(255) as u8,
             n_r.min(255) as u8,
             cur_best_l,
+        );
+        report_worker_top_losses(
+            step_i + 1,
+            steps_per_restart,
+            temp,
+            states.iter().filter(|s| s.active).map(|s| s.restart_best_loss),
         );
         if opts.target_loss > 0.0 && cur_best_l.is_finite() && cur_best_l <= opts.target_loss {
             break;
@@ -2715,6 +2754,12 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
             n_active.min(255) as u8,
             n_r.min(255) as u8,
             cur_best_l,
+        );
+        report_worker_top_losses(
+            step_i + 1,
+            steps_per_restart,
+            temp,
+            states.iter().filter(|s| s.active).map(|s| s.restart_best_loss),
         );
         if opts.target_loss > 0.0 && cur_best_l.is_finite() && cur_best_l <= opts.target_loss {
             break;

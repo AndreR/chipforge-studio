@@ -701,6 +701,13 @@ public static unsafe partial class NativeDsp
     public static extern ulong chipforge_get_worker_subprogress(int slot);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_get_worker_detail(
+        int slot,
+        out ulong outStepTemp,
+        float* outTopLosses,
+        int maxLosses);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_render_cross_sid_note(
         NativeSidGenome* genomes,
         NativeFilterSpec* filters,
