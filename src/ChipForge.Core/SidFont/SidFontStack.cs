@@ -549,7 +549,8 @@ public sealed class SidFontStack
         string[] availableChips,
         bool filterAllowed,
         int maxWtRows,
-        string? preferredTierKind = null)
+        string? preferredTierKind = null,
+        int? maxVoicesPerChip = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
         ArgumentNullException.ThrowIfNull(availableChips);
@@ -563,6 +564,12 @@ public sealed class SidFontStack
             int voices = Math.Max(1, tier.Voices);
             if (voices > availableVoices)
                 continue;
+            if (maxVoicesPerChip is { } maxVpc && maxVpc > 0)
+            {
+                int tierChips = tier.Chips is { Count: > 0 } ? tier.Chips.Count : 1;
+                if (SidFontTierKinds.ComputeMaxVoicesPerChip(voices, tierChips) > maxVpc)
+                    continue;
+            }
             if (tier.NeedsFilter && !filterAllowed)
                 continue;
             int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
