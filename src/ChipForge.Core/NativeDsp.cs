@@ -987,6 +987,15 @@ public static unsafe partial class NativeDsp
         float autoReleaseSec);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern unsafe void chipforge_audio_live_notes_on(
+        NativeSidPreviewNote* notes,
+        nuint count,
+        int keyPitch,
+        byte is6581,
+        int multispeed,
+        float autoReleaseSec);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_live_note_off(int pitch);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

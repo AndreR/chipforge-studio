@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 event",
   "ForgeAuditEventPlural": "{0} events",
-  "ForgeAuditDismissGroupTip": "Voltooide groep uit logboek verwijderen"
+  "ForgeAuditDismissGroupTip": "Voltooide groep uit logboek verwijderen",
+  "SynthDeleteInst": "Verwijderen",
+  "SynthDeleteInstTip": "Het geselecteerde instrument uit het nummer verwijderen",
+  "PreviewMissingInstrumentWarning": "Spoor/stem {0} heeft noten zonder geldig instrument. Wijs een instrument toe in Tracker/Synth of gebruik Auto-Reset.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Handmatige instrumentbewerkingen/-verwijderingen negeren en automatisch opnieuw berekenen",
+  "PreviewNoSidFontOrInstrumentsWarning": "Geen SidFont geladen en geen handmatige instrumenten aanwezig. Laad een .sidfont-pakket of maak instrumenten aan in Synth.",
+  "AuditionSoloLayer": "Solo-laag",
+  "AuditionSoloLayerTip": "Alleen de geselecteerde laag voorbeluisteren in plaats van de volledige meerstemmige combo"
 }

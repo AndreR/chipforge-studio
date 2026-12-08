@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 Event",
   "ForgeAuditEventPlural": "{0} Events",
-  "ForgeAuditDismissGroupTip": "Abgeschlossene Gruppe aus dem Log entfernen"
+  "ForgeAuditDismissGroupTip": "Abgeschlossene Gruppe aus dem Log entfernen",
+  "SynthDeleteInst": "Löschen",
+  "SynthDeleteInstTip": "Ausgewähltes Instrument aus dem Song entfernen",
+  "PreviewMissingInstrumentWarning": "Spur/Kanal {0} hat Noten ohne gültiges Instrument. Bitte im Tracker/Synth ein Instrument zuweisen oder Auto-Reset nutzen.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Manuelle Instrument-Änderungen/Löschungen verwerfen und Automatik neu berechnen",
+  "PreviewNoSidFontOrInstrumentsWarning": "Kein SidFont geladen und keine manuellen Instrumente vorhanden. Bitte ein .sidfont-Pack laden oder im Synth Instrumente anlegen.",
+  "AuditionSoloLayer": "Solo-Layer",
+  "AuditionSoloLayerTip": "Nur den gewählten Layer statt der gesamten Multi-Voice-Kombi vorhören"
 }

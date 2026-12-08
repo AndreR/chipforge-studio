@@ -1150,7 +1150,8 @@ public sealed class ConversionPipeline
                 effort: opts.AutotuneEffort,
                 sidFontStack: sidFontStack,
                 audioRefMap: audioRefMap,
-                autotuneAlways: opts.AutotuneAlways);
+                autotuneAlways: opts.AutotuneAlways,
+                trackOverrides: opts.TrackOverrides);
         }
         if (sidFontStack is not null && opts.AutotuneAlways)
         {
@@ -1160,7 +1161,8 @@ public sealed class ConversionPipeline
                 seed: (ulong)opts.AutotuneSeed,
                 effort: opts.AutotuneEffort,
                 sidFontStack: sidFontStack,
-                autotuneAlways: true);
+                autotuneAlways: true,
+                trackOverrides: opts.TrackOverrides);
         }
         if (sidFontStack is not null)
         {

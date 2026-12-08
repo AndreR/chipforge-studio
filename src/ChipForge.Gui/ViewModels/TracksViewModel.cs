@@ -120,7 +120,7 @@ public sealed partial class TracksViewModel : ObservableObject
     {
         _session = session;
         _preview = preview;
-        _session.MidiLoaded += Rebuild;
+        _session.MidiLoaded += () => Rebuild();
         _session.OptionsChanged += () => { foreach (var t in Tracks) t.RefreshState(); };
         _session.TracksChanged += () =>
         {
@@ -278,9 +278,35 @@ public sealed partial class TracksViewModel : ObservableObject
     {
         if (PickingForTrack is not { } t || sidFontVm.SelectedEntry is not { } entryItem)
             return;
+        if (!_session.UseSidFont)
+            _session.UseSidFont = true;
+        if (sidFontVm.ActiveTier is { } tier && tier.Chips.Count > _session.NumSids)
+            _session.NumSidsIndex = Math.Clamp(tier.Chips.Count - 1, 0, 2);
+
         t.Override.SidFontEntryId = entryItem.Entry.Id;
         t.Override.SidFontEntryName = entryItem.Entry.Name;
         t.Override.SidFontTierKind = sidFontVm.ActiveTier?.Kind;
+
+        if (PreviewAudioService.IsAutoAllocationSuppressed && sidFontVm.ActiveTier is { } activeTier)
+        {
+            var imported = PreviewAudioService.ImportOrReplaceFromSidFontTier(activeTier, entryItem.Entry.Name);
+            if (imported is not null && _session.StrophePlan.Count > 0)
+            {
+                bool isLead = t.TrackIndex == DetectedLeadTrackIndex || t.Override.Role == TrackRoleOverride.Lead;
+                foreach (var sp in _session.StrophePlan)
+                {
+                    if (isLead)
+                        sp.LeadSidInstrumentId = imported.Id;
+                    foreach (var slot in sp.AccompanimentSlots)
+                    {
+                        if (slot.SourceTrackIndex == t.TrackIndex)
+                            slot.SidInstrumentId = imported.Id;
+                    }
+                }
+                _session.MarkArrangementEdited();
+            }
+        }
+
         t.RefreshState();
         PickingForTrack = null;
         OnTrackEdited();

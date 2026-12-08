@@ -131,6 +131,7 @@ struct LiveVoice {
     active: bool,
     gate_held: bool,
     midi_pitch: i32,
+    key_pitch: i32,
     age: u64,
     auto_release_rem: usize,
 
@@ -194,6 +195,7 @@ impl LiveVoice {
             active: false,
             gate_held: false,
             midi_pitch: -1,
+            key_pitch: -1,
             age: 0,
             auto_release_rem: 0,
             genome: SidGenome::default(),
@@ -244,6 +246,7 @@ impl LiveVoice {
     fn trigger(
         &mut self,
         note: &SidPreviewNote,
+        key_pitch: i32,
         is_6581: bool,
         multispeed: i32,
         auto_release_sec: f32,
@@ -268,6 +271,7 @@ impl LiveVoice {
         self.active = true;
         self.gate_held = true;
         self.midi_pitch = note.pitch.clamp(12, 108);
+        self.key_pitch = key_pitch;
         self.age = age;
         self.auto_release_rem = if auto_release_sec > 0.0 {
             ((auto_release_sec as f64) * sr).round() as usize
@@ -634,45 +638,61 @@ impl LiveSidSynth {
         multispeed: i32,
         auto_release_sec: f32,
     ) {
-        self.age_counter = self.age_counter.wrapping_add(1);
-        let age = self.age_counter;
-        let pitch = note.pitch.clamp(12, 108);
+        self.notes_on(std::slice::from_ref(note), note.pitch, is_6581, multispeed, auto_release_sec);
+    }
 
+    pub fn notes_on(
+        &mut self,
+        notes: &[SidPreviewNote],
+        key_pitch: i32,
+        is_6581: bool,
+        multispeed: i32,
+        auto_release_sec: f32,
+    ) {
+        if notes.is_empty() {
+            return;
+        }
+        let key_pitch = key_pitch.clamp(12, 108);
         for v in &mut self.voices {
-            if v.active && v.gate_held && v.midi_pitch == pitch {
+            if v.active && v.gate_held && v.key_pitch == key_pitch {
                 v.release();
             }
         }
 
-        let slot = self
-            .voices
-            .iter()
-            .position(|v| !v.active)
-            .or_else(|| {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| !v.gate_held)
-                    .min_by_key(|(_, v)| v.sid.env.envelope_counter)
-                    .map(|(i, _)| i)
-            })
-            .unwrap_or_else(|| {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, v)| v.age)
-                    .map(|(i, _)| i)
-                    .unwrap_or(0)
-            });
+        for note in notes {
+            self.age_counter = self.age_counter.wrapping_add(1);
+            let age = self.age_counter;
+            let slot = self
+                .voices
+                .iter()
+                .position(|v| !v.active)
+                .or_else(|| {
+                    self.voices
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| !v.gate_held)
+                        .min_by_key(|(_, v)| v.sid.env.envelope_counter)
+                        .map(|(i, _)| i)
+                })
+                .unwrap_or_else(|| {
+                    self.voices
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| v.age)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                });
 
-        self.voices[slot].trigger(
-            note,
-            is_6581,
-            multispeed,
-            auto_release_sec,
-            self.sample_rate,
-            age,
-        );
+            self.voices[slot].trigger(
+                note,
+                key_pitch,
+                is_6581,
+                multispeed,
+                auto_release_sec,
+                self.sample_rate,
+                age,
+            );
+        }
     }
 
     pub fn note_off(&mut self, pitch: i32) {
@@ -680,8 +700,9 @@ impl LiveSidSynth {
             self.all_notes_off();
             return;
         }
+        let pitch = pitch.clamp(12, 108);
         for v in &mut self.voices {
-            if v.active && v.gate_held && v.midi_pitch == pitch {
+            if v.active && v.gate_held && v.key_pitch == pitch {
                 v.release();
             }
         }
@@ -893,5 +914,25 @@ mod tests {
         }
         let env_cos = dot / (na.sqrt() * nb_sq.sqrt()).max(1e-12);
         assert!(env_cos > 0.98, "expected LiveSidSynth and FastGt2SidRenderer envelopes to match (>0.98), got {env_cos}");
+    }
+
+    #[test]
+    fn note_off_clamps_out_of_range_pitch_symmetrically() {
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        let note_high = make_test_note(0x06, 0xA6, 0x21);
+        let note_low = make_test_note(0x06, 0xA6, 0x41);
+
+        synth.notes_on(std::slice::from_ref(&note_high), 120, false, 1, 0.0);
+        synth.notes_on(std::slice::from_ref(&note_low), 5, false, 1, 0.0);
+        assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 108));
+        assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 12));
+
+        synth.note_off(120);
+        assert!(synth.voices.iter().all(|v| !(v.gate_held && v.key_pitch == 108)));
+        assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 12));
+
+        synth.note_off(5);
+        assert!(synth.voices.iter().all(|v| !v.gate_held));
     }
 }

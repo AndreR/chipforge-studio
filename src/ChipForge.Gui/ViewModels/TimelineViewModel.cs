@@ -62,7 +62,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private string _selectionHeader = "";
     [ObservableProperty] private bool _isSelectedSynthSlot;
     [ObservableProperty] private bool _clipMuted;
-    [ObservableProperty] private int _clipInstrumentIndex; // 0 = Inherit (Strophe), 1 = Auto (GM), 2.. = SID inst
+    [ObservableProperty] private int _clipInstrumentIndex; // 0 = Inherit (Strophe), 1.. = SID inst
     [ObservableProperty] private int _clipOctaveIndex;     // 0 = Inherit, 1=-2, 2=-1, 3=0, 4=+1, 5=+2
     [ObservableProperty] private int _clipActivityIndex;   // 0 = Inherit, 1=Sparsam, 2=Ruhig, 3=Normal, 4=Bewegt, 5=Lebendig
     [ObservableProperty] private int _clipDynamicsIndex;   // 0 = Inherit, 1=60%, 2=75%, 3=90%, 4=100%, 5=115%, 6=125%
@@ -70,7 +70,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     [ObservableProperty] private int _clipPanIndex;        // 0 = Inherit, 1=Auto, 2=L, 3=C, 4=R
     [ObservableProperty] private bool _hasSelectionOverrides;
 
-    public List<string> ClipInstrumentItems { get; private set; } = [Loc.Instance["TimelineInheritStropheLong"], "Auto (GM)"];
+    public List<string> ClipInstrumentItems { get; private set; } = [Loc.Instance["TimelineInheritStropheLong"]];
     public IReadOnlyList<string> ClipOctaveItems => [Loc.Instance["TimelineInheritStrophe"], "-2 Oct", "-1 Oct", "±0 Oct", "+1 Oct", "+2 Oct"];
     public IReadOnlyList<string> ClipActivityItems => [
         Loc.Instance["TimelineInheritStrophe"],
@@ -151,7 +151,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     public void RefreshInstrumentItems()
     {
-        var list = new List<string> { Loc.Instance["TimelineInheritStropheLong"], "Auto (GM)" };
+        var list = new List<string> { Loc.Instance["TimelineInheritStropheLong"] };
         foreach (var ins in PreviewAudioService.LastSidInstruments)
             list.Add($"#{ins.Id:D2} {ins.Name}");
         if (list.SequenceEqual(ClipInstrumentItems))
@@ -732,7 +732,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
             HasSelectionOverrides = ov is not null;
             ClipMuted = ov?.Muted ?? defaultMuted;
-            ClipInstrumentIndex = ov?.SidInstrumentId is { } sidId ? Math.Max(0, ArrangementViewModel.FindInstrumentIndex(sidId) + 1) : 0;
+            ClipInstrumentIndex = ov?.SidInstrumentId is { } sidId ? ArrangementViewModel.FindInstrumentIndex(sidId) : 0;
             ClipOctaveIndex = ov?.OctaveShift is { } oct ? Math.Clamp(oct + 3, 1, 5) : 0;
             ClipActivityIndex = ov?.ActivityScale is { } act ? act switch { < 0.55 => 1, < 0.85 => 2, <= 1.15 => 3, < 1.35 => 4, _ => 5 } : 0;
             ClipDynamicsIndex = ov?.DynamicsScale is { } dyn ? dyn switch { <= 0.67 => 1, <= 0.82 => 2, <= 0.95 => 3, <= 1.07 => 4, <= 1.20 => 5, _ => 6 } : 0;
@@ -755,9 +755,9 @@ public sealed partial class TimelineViewModel : ObservableObject
     partial void OnClipInstrumentIndexChanged(int value)
     {
         if (_syncingInspector || value < 0 || Selection is not { } sel) return;
-        int? sidId = value <= 1 ? null : ArrangementViewModel.InstrumentIdAt(value - 1);
+        int? sidId = value == 0 ? null : ArrangementViewModel.InstrumentIdAt(value);
         ApplyBarMutation(sel.LaneIndex, sel.StropheIndex, sel.StartBar, sel.EndBar, (ov, _) =>
-            ov.SidInstrumentId = value == 0 ? null : sidId);
+            ov.SidInstrumentId = sidId);
     }
 
     partial void OnClipOctaveIndexChanged(int value)

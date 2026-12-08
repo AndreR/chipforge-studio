@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 zdarzenie",
   "ForgeAuditEventPlural": "{0} zdarzeń",
-  "ForgeAuditDismissGroupTip": "Usuń zakończoną grupę z dziennika"
+  "ForgeAuditDismissGroupTip": "Usuń zakończoną grupę z dziennika",
+  "SynthDeleteInst": "Usuń",
+  "SynthDeleteInstTip": "Usuń wybrany instrument z utworu",
+  "PreviewMissingInstrumentWarning": "Ścieżka/głos {0} zawiera nuty bez przypisanego prawidłowego instrumentu. Przypisz instrument w Trackerze/Synth lub użyj Auto-Reset.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Odrzuć ręczne zmiany/usunięcia instrumentów i przelicz automatyczne instrumenty",
+  "PreviewNoSidFontOrInstrumentsWarning": "Nie załadowano SidFont ani nie utworzono ręcznych instrumentów. Załaduj pakiet .sidfont lub utwórz instrumenty w Synth.",
+  "AuditionSoloLayer": "Warstwa solo",
+  "AuditionSoloLayerTip": "Odsłuchaj tylko wybraną warstwę zamiast całego wielogłosowego zestawu"
 }

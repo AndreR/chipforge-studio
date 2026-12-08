@@ -399,10 +399,13 @@ public sealed partial class TrackerViewModel
             ins.FirstWave = e.FirstWave;
             if (e.WtSteps is { Count: > 0 })
                 PreviewAudioService.SetInstrumentWavetableSteps(ins, e.WtSteps.Select(a => (a[0], a[1])).ToList());
+            PreviewAudioService.MarkInstrumentCustomized(ins);
             added++;
         }
         ShowAllInstruments = true;
         RebuildInstrumentCards();
+        if (added > 0)
+            _preview.NotifySidInstrumentsRefreshed();
         return added;
     }
 

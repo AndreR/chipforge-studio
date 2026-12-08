@@ -573,6 +573,468 @@ public sealed class SidFontWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task MidiTrackSidFontAndSynthCustomization_SurvivePreviewRenderAndPlayback()
+    {
+        using var _ = new SettingsBackupScope();
+        string sidFontPath = Path.Combine(_tempDir, "workflow_test.sidfont");
+        var pack = BuildSyntheticPack();
+        foreach (var cell in pack.Bank.Entries[0].Cells)
+        {
+            if (cell.Tiers.Count == 0 || cell.Tiers[0].Layers.Count == 0) continue;
+            var cross2vLayer0 = cell.Tiers[0].Layers[0];
+            var cross2vLayer1 = cross2vLayer0 with { DetuneCents = 6f, LayerVol = 13 };
+            cell.Tiers.Add(new SidFontTier
+            {
+                Kind = SidFontTierKinds.CrossSid2v,
+                Voices = 2,
+                Chips = ["8580", "8580"],
+                NeedsFilter = true,
+                Loss = 0.08f,
+                Layers = [cross2vLayer0, cross2vLayer1],
+            });
+        }
+        SidFontArchive.Save(sidFontPath, pack);
+
+        string midiPath = Path.Combine(_tempDir, "two_track.mid");
+        var midi = new List<byte>();
+        midi.AddRange("MThd"u8);
+        midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]);
+        void AddTrack(params byte[] evBytes)
+        {
+            midi.AddRange("MTrk"u8);
+            int len = evBytes.Length + 4;
+            midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+            midi.AddRange(evBytes);
+            midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+        }
+        AddTrack(0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20);
+        AddTrack(0x00, 0xC0, 40, 0x00, 0x90, 69, 100, 0x83, 0x60, 0x80, 69, 0);
+        AddTrack(0x00, 0xC1, 68, 0x00, 0x91, 64, 96, 0x83, 0x60, 0x81, 64, 0);
+        File.WriteAllBytes(midiPath, [.. midi]);
+
+        var win = new MainWindow();
+        win.ViewModel.ThemeIndex = 0;
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+            vm.SidFont.LoadPackFile(sidFontPath, append: false);
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            // 1. Assign a 2-SID Cross-SID tier in TracksView when UseSidFont was off & NumSids == 1
+            Assert.Equal(2, vm.Tracks.Tracks.Count);
+            vm.Session.UseSidFont = false;
+            vm.Session.NumSidsIndex = 0;
+            vm.SidFont.SelectTierCard(SidFontTierKinds.CrossSid2v);
+            vm.Tracks.PickingForTrack = vm.Tracks.Tracks[1];
+            vm.Tracks.AssignSidFontToPickingTrack(vm.SidFont);
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(vm.Session.UseSidFont);
+            Assert.True(vm.Session.NumSids >= 2);
+            Assert.False(string.IsNullOrWhiteSpace(vm.Tracks.Tracks[1].Override.SidFontEntryId));
+
+            // 2. Customize an instrument in SynthView and verify Play/Render preserves it instead of overwriting
+            Assert.True(vm.Synth.Instruments.Count >= 1);
+            vm.Synth.Select(vm.Synth.Instruments[0].Id);
+            int editedId = vm.Synth.Selected!.Id;
+            vm.Synth.InstName = "Custom Violine";
+            vm.Synth.CommitName();
+            vm.Synth.Attack = 3;
+            Dispatcher.UIThread.RunJobs();
+
+            await vm.Preview.RenderAndLoadAsync(0.0, autoPlay: false);
+            Dispatcher.UIThread.RunJobs();
+
+            var preserved = Assert.Single(vm.Synth.Instruments, i => i.Id == editedId);
+            Assert.Equal("Custom Violine", preserved.Name);
+            Assert.Equal(0x30, preserved.Def.Ad & 0xF0);
+
+            // Verify Arrangement dropdown clearly labels 2V-Layer primary vs Sub-Layer and can assign to accompaniment only
+            vm.Arrangement.RefreshInstrumentItems();
+            Assert.Contains(vm.Arrangement.InstrumentItems, x => x.Contains("2V-Layer", StringComparison.Ordinal));
+            Assert.Contains(vm.Arrangement.InstrumentItems, x => x.Contains("Sub-Layer", StringComparison.Ordinal));
+            Assert.True(vm.Arrangement.MidiVoices.Count >= 2);
+            vm.Arrangement.MidiVoices[1].InstrumentIndex = 1;
+            Assert.Equal(editedId, vm.Arrangement.MidiVoices[1].SidInstrumentId);
+            Assert.Null(vm.Arrangement.MidiVoices[0].SidInstrumentId);
+
+            // Auditioning a single slot in manual mode must produce audio frames and preserve LastSidInstruments
+            int instCountBeforeAudition = vm.Synth.Instruments.Count;
+            await vm.Preview.ToggleSlotAuditionAsync(0, vm.Arrangement.MidiVoices[1].Slot);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PreviewAudioService.LastPreviewTimeline.Count > 0);
+            Assert.Equal(instCountBeforeAudition, vm.Synth.Instruments.Count);
+            vm.Preview.Stop();
+
+            // 3. Create a freehand instrument and then delete it via SynthViewModel
+            vm.Synth.CreateFreeInstrument();
+            Dispatcher.UIThread.RunJobs();
+            int freeId = vm.Synth.Selected!.Id;
+            Assert.NotEqual(editedId, freeId);
+            Assert.True(vm.Synth.CanDeleteSelected);
+            vm.Synth.DeleteSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(vm.Synth.Instruments, i => i.Id == freeId);
+
+            // 4. Deleting a single member via DeleteInstrument promotes the next remaining variant;
+            //    deleting a selected group header via SynthViewModel deletes the entire group!
+            vm.Synth.Select(editedId);
+            var v1 = PreviewAudioService.CloneAsVariant(editedId, new InstrumentVariantRule { MinPitch = 60, MaxPitch = 96 });
+            var v2 = PreviewAudioService.CloneAsVariant(editedId, new InstrumentVariantRule { MinPitch = 24, MaxPitch = 59 });
+            Assert.NotNull(v1);
+            Assert.NotNull(v2);
+            vm.Synth.RefreshInstruments();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(PreviewAudioService.DeleteInstrument(editedId));
+            vm.Synth.RefreshInstruments();
+            Dispatcher.UIThread.RunJobs();
+
+            int expectedHeaderId = v1!.Id;
+            var promoted = Assert.Single(vm.Synth.Instruments, i => i.Id == expectedHeaderId);
+            Assert.True(promoted.IsGroupHeader);
+            Assert.False(promoted.IsGroupChild);
+            Assert.Equal(expectedHeaderId, promoted.Rule?.GroupId);
+            Assert.Contains(vm.Synth.FilteredInstruments, i => i.Id == expectedHeaderId);
+            var child = Assert.Single(vm.Synth.Instruments, i => i.Id == v2!.Id);
+            Assert.True(child.IsGroupChild);
+            Assert.Equal(expectedHeaderId, child.Rule?.GroupId);
+
+            // Add an outside instrument, then select the group header and delete the entire group
+            vm.Synth.CreateFreeInstrument();
+            int outsideId = vm.Synth.Selected!.Id;
+            vm.Synth.Select(expectedHeaderId);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.CanDeleteSelected);
+            vm.Synth.DeleteSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(vm.Synth.Instruments, i => i.Id == expectedHeaderId || i.Id == v1!.Id || i.Id == v2!.Id);
+            Assert.Contains(vm.Synth.Instruments, i => i.Id == outsideId);
+
+            // 5. Deleting an instrument used by an active voice blocks autoPlay with a warning instead of resurrecting it
+            await vm.Synth.ResetAutoInstrumentsAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.HasInstrumentWarning);
+
+            int usedInstId = vm.Synth.Instruments[0].Id;
+            if (vm.Synth.Instruments.Count < 2)
+                vm.Synth.CreateFreeInstrument();
+            vm.Synth.Select(usedInstId);
+            vm.Synth.DeleteSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+
+            await vm.Preview.RenderAndLoadAsync(0.0, autoPlay: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.HasInstrumentWarning);
+            Assert.DoesNotContain(vm.Synth.Instruments, i => i.Id == usedInstId);
+
+            await vm.Synth.ResetAutoInstrumentsAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.HasInstrumentWarning);
+            Assert.Contains(vm.Synth.Instruments, i => i.Id == usedInstId);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    private static string WriteDeterministicMultiTrackMidi(string directory, string fileName)
+    {
+        string midiPath = Path.Combine(directory, fileName);
+        var midi = new List<byte>();
+        midi.AddRange("MThd"u8);
+        midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]); // Format 1, 3 tracks, div 480
+
+        void AddTrack(params byte[] evBytes)
+        {
+            midi.AddRange("MTrk"u8);
+            int len = evBytes.Length + 4;
+            midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+            midi.AddRange(evBytes);
+            midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+        }
+
+        // Track 0: 120 BPM
+        AddTrack(0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20);
+
+        // Track 1 (Lead, ch 0, GM 40 Violin): 36 quarter notes (9 bars)
+        var t1 = new List<byte> { 0x00, 0xC0, 40 };
+        byte[] leadPitches = [69, 71, 72, 74];
+        for (int i = 0; i < 36; i++)
+        {
+            byte p = leadPitches[i % leadPitches.Length];
+            t1.AddRange([0x00, 0x90, p, 100, 0x83, 0x60, 0x80, p, 0]);
+        }
+        AddTrack([.. t1]);
+
+        // Track 2 (Accompaniment, ch 1, GM 68 Oboe): 36 quarter notes (9 bars)
+        var t2 = new List<byte> { 0x00, 0xC1, 68 };
+        byte[] accPitches = [64, 65, 67, 69];
+        for (int i = 0; i < 36; i++)
+        {
+            byte p = accPitches[i % accPitches.Length];
+            t2.AddRange([0x00, 0x91, p, 96, 0x83, 0x60, 0x81, p, 0]);
+        }
+        AddTrack([.. t2]);
+
+        File.WriteAllBytes(midiPath, [.. midi]);
+        return midiPath;
+    }
+
+    [AvaloniaFact]
+    public async Task C166_SlotAuditionAndFullPlay_WorkWithoutWarning()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_slot_audition.mid");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
+
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+            vm.SidFont.LoadPackFile(sfPath, append: false);
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            var sf = SidFontArchive.Load(sfPath);
+            var violin = sf.Bank.Entries.First(e => e.Id == "gm:040").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 1);
+            var oboe2v = sf.Bank.Entries.First(e => e.Id == "gm:068").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 2);
+            var violinDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(violin, "Violin")!;
+            var oboeDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(oboe2v, "Oboe")!;
+            vm.Synth.RefreshInstruments();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assign Violin and Oboe in Strophe 1 using the actual returned IDs
+            Assert.True(vm.Session.StrophePlan.Count > 0);
+            Assert.True(vm.Session.StrophePlan[0].AccompanimentSlots.Count > 0);
+            vm.Session.StrophePlan[0].LeadSidInstrumentId = violinDef.Id;
+            vm.Session.StrophePlan[0].AccompanimentSlots[0].SidInstrumentId = oboeDef.Id;
+
+            // 1. Audition Spur 2 (AccompanimentSlots[0]) — must play both Oboe primary and SL1 Oboe 2V layer
+            var slot = vm.Session.StrophePlan[0].AccompanimentSlots[0];
+            await vm.Preview.ToggleSlotAuditionAsync(0, slot);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0, "Slot audition produced 0 frames.");
+
+            // 2. Stop slot audition, then click bottom Play button (TogglePlayAsync) -> must render & play full arrangement without warning
+            vm.Preview.Stop();
+            await vm.Preview.TogglePlayAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Preview.HasInstrumentWarning, $"Unexpected warning: {vm.Preview.InstrumentWarningText}");
+            Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0, "Full play produced 0 frames.");
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying, "Full play did not start.");
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == violinDef.Id);
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == oboeDef.Id);
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == oboeDef.DualLayerInstId);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task C166_DeletePredefined_ImportViolinAndOboe2V_PrewarmAndPlay_WorksWithoutWarning()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_delete_import.mid");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
+
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+
+            // Match user's toolbar: 2x 8580/8580 · PAL · 4x, Accompany = On
+            vm.Session.NumSidsIndex = 1; // 2 SIDs
+            vm.Session.Multispeed = 4; // 4x
+            vm.Session.AccompanyModeIndex = 1; // Ein (On)
+            Dispatcher.UIThread.RunJobs();
+
+            // Step 1: Load deterministic multi-track MIDI
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            // Step 2: Delete all predefined instrument groups via Synth UI
+            while (vm.Synth.Instruments.Count > 0)
+            {
+                vm.Synth.Selected = vm.Synth.Instruments[0];
+                vm.Synth.DeleteSelectedInstrument();
+                Dispatcher.UIThread.RunJobs();
+            }
+            Assert.Empty(PreviewAudioService.LastSidInstruments);
+
+            // Step 3 & 4: Import Violin 1V Filtered & Oboe 2V Same Chip
+            vm.SidFont.LoadPackFile(sfPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+            var allEntries = vm.SidFont.CategoryGroups.SelectMany(g => g.Entries).ToList();
+            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 40));
+            Dispatcher.UIThread.RunJobs();
+            vm.SidFont.SelectTierCard(SidFontTierKinds.Filtered1v);
+            vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
+            Dispatcher.UIThread.RunJobs();
+            int violinId = vm.Synth.Selected!.Id;
+
+            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 68));
+            Dispatcher.UIThread.RunJobs();
+            vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
+            vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
+            Dispatcher.UIThread.RunJobs();
+            var oboeDef = vm.Synth.Selected!.Def;
+            int oboeId = oboeDef.Id;
+            int oboeSubId = oboeDef.DualLayerInstId;
+            Assert.True(oboeSubId > 0, "Expected 2V Oboe to allocate a sub-layer instrument.");
+
+            // Step 5: Assign Violin and Oboe (2V-Layer) in Arrange
+            vm.ActiveWorkspace = Workspace.Arrangement;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Arrangement.MidiVoices.Count >= 2);
+            vm.Arrangement.MidiVoices[0].InstrumentIndex = 1; // #01 Violin
+            vm.Arrangement.MidiVoices[1].InstrumentIndex = 2; // #02 Oboe (2V-Layer)
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(violinId, vm.Arrangement.MidiVoices[0].SidInstrumentId);
+            Assert.Equal(oboeId, vm.Arrangement.MidiVoices[1].SidInstrumentId);
+
+            // Simulate the 500ms background prewarm populating _lastPreparedAlloc BEFORE the user clicks Play!
+            await vm.Preview.PrewarmSnapshotAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            // Step 6a: Slot Audition on Spur 1 (Oboe 2V)
+            await vm.Preview.ToggleSlotAuditionAsync(0, vm.Arrangement.MidiVoices[1].Slot);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0);
+            Assert.False(vm.Preview.HasInstrumentWarning, $"SlotAudition warning: {vm.Preview.InstrumentWarningText}");
+
+            // Step 6b: Big Play button (with warm _lastPreparedAlloc cache!)
+            vm.Preview.Stop();
+            await vm.Preview.TogglePlayAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Preview.HasInstrumentWarning, $"FullPlay warning: {vm.Preview.InstrumentWarningText}");
+            Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0);
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+
+            var tl = PreviewAudioService.LastPreviewTimeline;
+            int oboeL0 = tl.Count(n => n.SidInstId == oboeId);
+            int oboeL1 = tl.Count(n => n.SidInstId == oboeSubId);
+            Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}) notes, got {oboeL0}");
+            Assert.True(oboeL1 >= 30, $"Expected >=30 Oboe L1 (#{oboeSubId}) notes (including slurs), got {oboeL1}");
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void LocaleKeys_AuditionSoloLayer_ResolvedInEnAndDe()
+    {
+        string prevLang = Loc.Instance.CurrentLanguage;
+        try
+        {
+            foreach (string lang in new[] { "en", "de" })
+            {
+                Loc.Instance.SetLanguage(lang);
+                string label = Loc.Instance["AuditionSoloLayer"];
+                string tip = Loc.Instance["AuditionSoloLayerTip"];
+                Assert.False(string.IsNullOrWhiteSpace(label), $"AuditionSoloLayer empty for {lang}");
+                Assert.NotEqual("AuditionSoloLayer", label);
+                Assert.False(string.IsNullOrWhiteSpace(tip), $"AuditionSoloLayerTip empty for {lang}");
+                Assert.NotEqual("AuditionSoloLayerTip", tip);
+            }
+        }
+        finally
+        {
+            Loc.Instance.SetLanguage(prevLang);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task DeleteSelectedInstrument_CleansUpOrphanedArrangementAndStrophePlanIds()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "delete_cleanup.mid");
+        string sidFontPath = Path.Combine(_tempDir, "delete_cleanup.sidfont");
+        SidFontArchive.Save(sidFontPath, BuildSyntheticPack());
+
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+            vm.SidFont.LoadPackFile(sidFontPath, append: false);
+            vm.Session.InputPath = midiPath;
+            Dispatcher.UIThread.RunJobs();
+            await vm.Preview.WaitForPrewarmAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            Dispatcher.UIThread.RunJobs();
+            int customId = vm.Synth.Selected!.Id;
+
+            Assert.True(vm.Session.StrophePlan.Count > 0);
+            Assert.True(vm.Arrangement.MidiVoices.Count >= 2);
+            vm.Session.StrophePlan[0].LeadSidInstrumentId = customId;
+            vm.Session.StrophePlan[0].AccompanimentSlots[0].SidInstrumentId = customId;
+            vm.Arrangement.RefreshInstrumentItems();
+            int arrIdx = vm.Arrangement.MidiVoices[1].InstrumentIndex;
+            Assert.True(arrIdx > 0, "Expected Arrangement ComboBox index > 0 for assigned custom instrument.");
+            Assert.Equal(customId, vm.Session.StrophePlan[0].AccompanimentSlots[0].SidInstrumentId);
+
+            vm.Synth.Select(customId);
+            vm.Synth.DeleteSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.DoesNotContain(vm.Synth.Instruments, i => i.Id == customId);
+            Assert.Null(vm.Session.StrophePlan[0].LeadSidInstrumentId);
+            Assert.Null(vm.Session.StrophePlan[0].AccompanimentSlots[0].SidInstrumentId);
+            Assert.Null(vm.Arrangement.MidiVoices[1].SidInstrumentId);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            Dispatcher.UIThread.RunJobs();
             win.Close();
         }
     }

@@ -41,6 +41,7 @@ public sealed partial class PreviewController : ObservableObject
     private bool _previewDirty = true;
     private bool _sidCountDirty;
     private bool _auditioningLead;
+    private Task<bool>? _activeRenderTask;
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
 
@@ -51,6 +52,7 @@ public sealed partial class PreviewController : ObservableObject
         _session.MidiLoaded += () =>
         {
             _previewDirty = true;
+            InstrumentWarningText = "";
             Stop();
             RebuildChannels();
             SchedulePrewarmSnapshot();
@@ -68,6 +70,8 @@ public sealed partial class PreviewController : ObservableObject
                 SchedulePrewarmSnapshot();
         };
         _session.OptionsChanged += OnSessionOptionsChanged;
+        PreviewAudioService.InstrumentsCustomized += OnInstrumentsCustomized;
+        PreviewAudioService.InstrumentsReset += OnInstrumentsReset;
         _session.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
@@ -77,7 +81,7 @@ public sealed partial class PreviewController : ObservableObject
                 {
                     _sidCountDirty = true;
                     _previewDirty = true;
-                    if (IsSidPreview && PlayingTrackIndex is null)
+                    if (IsSidPreview && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
                     {
                         _reRenderTimer?.Stop();
                         _reRenderTimer?.Start();
@@ -97,7 +101,9 @@ public sealed partial class PreviewController : ObservableObject
             {
                 var st = PreviewAudioService.GetStatus();
                 bool forcePausedSid = _sidCountDirty && _session.HasActiveSong;
-                if (IsSidPreview && PlayingTrackIndex is null && (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid))
+                if (IsSidPreview && PlayingTrackIndex is null
+                    && AuditioningSlot is null && !_auditioningLead
+                    && (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid))
                 {
                     _sidCountDirty = false;
                     await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
@@ -120,11 +126,34 @@ public sealed partial class PreviewController : ObservableObject
     private void OnSessionOptionsChanged()
     {
         _previewDirty = true;
-        if (IsSidPreview && PlayingTrackIndex is null && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+        if (IsSidPreview && PlayingTrackIndex is null
+            && AuditioningSlot is null && !_auditioningLead
+            && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
         {
             _reRenderTimer.Stop();
             _reRenderTimer.Start();
         }
+    }
+
+    private void OnInstrumentsReset()
+    {
+        Dispatcher.UIThread.Post(() => InstrumentWarningText = "");
+    }
+
+    private void OnInstrumentsCustomized()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            InstrumentWarningText = "";
+            _previewDirty = true;
+            if (IsSidPreview && PlayingTrackIndex is null
+                && AuditioningSlot is null && !_auditioningLead
+                && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+            {
+                _reRenderTimer.Stop();
+                _reRenderTimer.Start();
+            }
+        });
     }
 
     [ObservableProperty] private bool _isSidPreview = true;
@@ -149,6 +178,9 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private int? _playingTrackIndex;
     [ObservableProperty] private StropheAccompanimentSlot? _auditioningSlot;
     [ObservableProperty] private bool _isExporting;
+    [ObservableProperty] private string _instrumentWarningText = "";
+    public bool HasInstrumentWarning => !string.IsNullOrWhiteSpace(InstrumentWarningText);
+    partial void OnInstrumentWarningTextChanged(string value) => OnPropertyChanged(nameof(HasInstrumentWarning));
 
     public ObservableCollection<MonitorChannel> Channels { get; } = [];
 
@@ -168,6 +200,10 @@ public sealed partial class PreviewController : ObservableObject
     public event Action? Tick;
     /// <summary>Raised after a SID render (instrument list may have changed due to autotune).</summary>
     public event Action? SidInstrumentsRefreshed;
+    /// <summary>Raised whenever an instrument warning is produced during render/play, even if the message text repeats.</summary>
+    public event Action<string>? InstrumentWarningRaised;
+
+    public void NotifySidInstrumentsRefreshed() => SidInstrumentsRefreshed?.Invoke();
 
     public int MonitorVoiceCount => IsSidPreview ? _session.VoiceCount : Math.Clamp(_session.TrackSummaries.Count, 1, 9);
     public IReadOnlySet<int> MutedChannelPositions =>
@@ -177,8 +213,11 @@ public sealed partial class PreviewController : ObservableObject
 
     public void Shutdown()
     {
+        PreviewAudioService.InstrumentsCustomized -= OnInstrumentsCustomized;
+        PreviewAudioService.InstrumentsReset -= OnInstrumentsReset;
         _timer.Stop();
         _reRenderTimer.Stop();
+        _prewarmTimer.Stop();
         PreviewAudioService.Stop();
     }
 
@@ -338,7 +377,10 @@ public sealed partial class PreviewController : ObservableObject
 
         var st = PreviewAudioService.GetStatus();
         if (_previewDirty || st.TotalFrames == 0 || PlayingTrackIndex is not null)
-            await RenderAndLoadAsync(0.0, autoPlay: false);
+        {
+            if (!await RenderAndLoadAsync(0.0, autoPlay: false))
+                return;
+        }
 
         st = PreviewAudioService.GetStatus();
         if (st.TotalFrames == 0) return;
@@ -408,14 +450,15 @@ public sealed partial class PreviewController : ObservableObject
 
             int voiceCount = _session.VoiceCount;
             var allVoices = Enumerable.Range(0, voiceCount).ToHashSet();
-            ulong totalFrames = await Task.Run(() => PreviewAudioService.LoadSidPreview(opts, allVoices).TotalFrames);
+            ulong totalFrames = await Task.Run(() => PreviewAudioService.LoadSidSlotAuditionPreview(opts, allVoices));
 
-            PlayingTrackIndex = null;
-            AuditioningSlot = slot;
-            _auditioningLead = slot is null;
-            _previewDirty = true; // Next normal Play will restore the full arrangement
             if (totalFrames > 0)
             {
+                InstrumentWarningText = "";
+                PlayingTrackIndex = null;
+                AuditioningSlot = slot;
+                _auditioningLead = slot is null;
+                _previewDirty = true; // Next normal Play will restore the full arrangement
                 double totalSec = totalFrames / (double)PreviewAudioService.DefaultSampleRate;
                 double startSec = totalSec * sIdx / n;
                 double endSec = totalSec * (sIdx + 1) / n;
@@ -424,7 +467,11 @@ public sealed partial class PreviewController : ObservableObject
                 Seek(startSec);
                 PreviewAudioService.Play();
             }
-            SidInstrumentsRefreshed?.Invoke();
+            else
+            {
+                Stop();
+                _previewDirty = true;
+            }
         }
         catch (Exception ex)
         {
@@ -436,16 +483,62 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
-    public async Task RenderAndLoadAsync(double seekSec, bool autoPlay)
+    public async Task<bool> AutotuneAndRefreshAsync()
     {
-        if (!_session.HasActiveSong || IsRendering)
-            return;
+        if (!_session.HasMidi || IsRendering)
+            return false;
+        if (IsSidPreview)
+            return await RenderAndLoadAsync(0.0, autoPlay: false);
 
+        IsRendering = true;
+        _reRenderTimer.Stop();
+        try
+        {
+            var opts = _session.BuildPreviewOptions();
+            await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
+            SidInstrumentsRefreshed?.Invoke();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Append($"ERROR autotuning SID instruments: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            IsRendering = false;
+        }
+    }
+
+    public async Task<bool> RenderAndLoadAsync(double seekSec, bool autoPlay)
+    {
+        while (_activeRenderTask is { IsCompleted: false } inflight)
+            await inflight;
+
+        if (!_session.HasActiveSong || IsRendering)
+            return false;
+
+        var task = RenderAndLoadCoreAsync(seekSec, autoPlay);
+        _activeRenderTask = task;
+        try
+        {
+            return await task;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRenderTask, task))
+                _activeRenderTask = null;
+        }
+    }
+
+    private async Task<bool> RenderAndLoadCoreAsync(double seekSec, bool autoPlay)
+    {
         if (_session.IsStandaloneMode && !IsSidPreview)
             IsSidPreview = true;
 
         IsRendering = true;
         _previewDirty = false;
+        _sidCountDirty = false;
         _reRenderTimer.Stop();
         try
         {
@@ -454,6 +547,40 @@ public sealed partial class PreviewController : ObservableObject
             var muted = Channels.Where(c => !c.IsEnabled).Select(c => c.Index).ToHashSet();
             int voiceCount = _session.VoiceCount;
             var trackIdx = _session.TrackSummaries.Select(t => t.TrackIndex).ToList();
+
+            if (sidMode && !_session.IsStandaloneMode)
+            {
+                if (PreviewAudioService.HasMissingSidFontOrInstruments(opts))
+                {
+                    InstrumentWarningText = Loc.Instance["PreviewNoSidFontOrInstrumentsWarning"];
+                    _log.Append($"WARNING: {InstrumentWarningText}");
+                    InstrumentWarningRaised?.Invoke(InstrumentWarningText);
+                    Stop();
+                    _previewDirty = true;
+                    return false;
+                }
+                else
+                {
+                    var missingChs = await Task.Run(() => PreviewAudioService.ValidateSidPreviewInstruments(opts));
+                    if (missingChs.Count > 0)
+                    {
+                        InstrumentWarningText = Loc.Format("PreviewMissingInstrumentWarning", string.Join(", ", missingChs.Select(c => $"V{c}")));
+                        _log.Append($"WARNING: {InstrumentWarningText}");
+                        InstrumentWarningRaised?.Invoke(InstrumentWarningText);
+                        Stop();
+                        _previewDirty = true;
+                        return false;
+                    }
+                    else
+                    {
+                        InstrumentWarningText = "";
+                    }
+                }
+            }
+            else
+            {
+                InstrumentWarningText = "";
+            }
 
             ulong totalFrames = await Task.Run(() =>
             {
@@ -480,10 +607,12 @@ public sealed partial class PreviewController : ObservableObject
             }
             if (sidMode)
                 SidInstrumentsRefreshed?.Invoke();
+            return totalFrames > 0;
         }
         catch (Exception ex)
         {
             _log.Append($"ERROR rendering preview: {ex.Message}");
+            return false;
         }
         finally
         {

@@ -68,12 +68,13 @@ public sealed partial class MidiVoiceVm : ObservableObject
         get => ArrangementViewModel.FindInstrumentIndex(SidInstrumentId);
         set
         {
-            if (value < 0) return;
+            if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (SidInstrumentId == id) return;
             if (IsLead) _entry.LeadSidInstrumentId = id;
             else if (Slot is not null) Slot.SidInstrumentId = id;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(SidFontProposalText));
             _owner.OnEdited();
         }
     }
@@ -178,11 +179,19 @@ public sealed partial class MidiVoiceVm : ObservableObject
 
     internal void RefreshLists()
     {
-        OnPropertyChanged(nameof(InstrumentItems));
-        OnPropertyChanged(nameof(SidFontProposalText));
-        OnPropertyChanged(nameof(InstrumentIndex));
-        OnPropertyChanged(nameof(OrnamentTooltip));
-        OnPropertyChanged(nameof(PanTooltip));
+        _owner._suppressInstrumentIndexSet = true;
+        try
+        {
+            OnPropertyChanged(nameof(InstrumentItems));
+            OnPropertyChanged(nameof(SidFontProposalText));
+            OnPropertyChanged(nameof(InstrumentIndex));
+            OnPropertyChanged(nameof(OrnamentTooltip));
+            OnPropertyChanged(nameof(PanTooltip));
+        }
+        finally
+        {
+            _owner._suppressInstrumentIndexSet = false;
+        }
     }
 }
 
@@ -356,7 +365,7 @@ public sealed partial class SlotVm : ObservableObject
         get => Slot.SourceTrackIndex is { } st ? Math.Max(0, _owner.TrackIndices.IndexOf(st) + 1) : 0;
         set
         {
-            if (value < 0) return;
+            if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? src = value > 0 && value - 1 < _owner.TrackIndices.Count ? _owner.TrackIndices[value - 1] : null;
             if (Slot.SourceTrackIndex == src) return;
             Slot.SourceTrackIndex = src;
@@ -370,7 +379,7 @@ public sealed partial class SlotVm : ObservableObject
         get => ArrangementViewModel.FindInstrumentIndex(Slot.SidInstrumentId);
         set
         {
-            if (value < 0) return;
+            if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (Slot.SidInstrumentId == id) return;
             Slot.SidInstrumentId = id;
@@ -400,11 +409,19 @@ public sealed partial class SlotVm : ObservableObject
 
     internal void RefreshLists()
     {
-        OnPropertyChanged(nameof(SourceItems));
-        OnPropertyChanged(nameof(InstrumentItems));
-        OnPropertyChanged(nameof(SourceIndex));
-        OnPropertyChanged(nameof(InstrumentIndex));
-        OnPropertyChanged(nameof(ActivityLabel));
+        _owner._suppressInstrumentIndexSet = true;
+        try
+        {
+            OnPropertyChanged(nameof(SourceItems));
+            OnPropertyChanged(nameof(InstrumentItems));
+            OnPropertyChanged(nameof(SourceIndex));
+            OnPropertyChanged(nameof(InstrumentIndex));
+            OnPropertyChanged(nameof(ActivityLabel));
+        }
+        finally
+        {
+            _owner._suppressInstrumentIndexSet = false;
+        }
     }
 }
 
@@ -451,7 +468,7 @@ public sealed partial class StropheVm : ObservableObject
         get => ArrangementViewModel.FindInstrumentIndex(Entry.LeadSidInstrumentId);
         set
         {
-            if (value < 0) return;
+            if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (Entry.LeadSidInstrumentId == id) return;
             Entry.LeadSidInstrumentId = id;
@@ -551,6 +568,7 @@ public sealed record StropheLane(string Role, string Instrument, IBrush Brush, b
 public sealed partial class ArrangementViewModel : ObservableObject
 {
     private readonly ProjectSession _session;
+    internal bool _suppressInstrumentIndexSet;
 
     public ArrangementViewModel(ProjectSession session)
     {
@@ -561,7 +579,13 @@ public sealed partial class ArrangementViewModel : ObservableObject
             RefreshSources();
             OnPropertyChanged(nameof(ShowMidiLoadedNoPlan));
         };
-        _session.TracksChanged += RefreshLeadSourceSummary;
+        _session.TracksChanged += () =>
+        {
+            RefreshLeadSourceSummary();
+            _suppressInstrumentIndexSet = true;
+            try { PopulateSelectedStropheLists(Selected); }
+            finally { _suppressInstrumentIndexSet = false; }
+        };
         _session.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ProjectSession.NumSidsIndex) or nameof(ProjectSession.VoiceCount))
@@ -590,7 +614,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
     [ObservableProperty] private List<string> _ornamentLevelItems = [];
     [ObservableProperty] private StropheVm? _selected;
     [ObservableProperty] private List<string> _sourceItems = ["Auto"];
-    [ObservableProperty] private List<string> _instrumentItems = ["Auto (GM)"];
+    [ObservableProperty] private List<string> _instrumentItems = ["Auto (SidFont / Spur)"];
     [ObservableProperty] private bool _showMidiTracks;
     [ObservableProperty] private string _leadSourceSummary = "";
 
@@ -741,12 +765,64 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     public void RefreshInstrumentItems()
     {
-        var items = new List<string> { "Auto (GM)" };
-        items.AddRange(PreviewAudioService.LastSidInstruments.Select(i => $"#{i.Id:D2}  {i.Name}"));
-        InstrumentItems = items;
-        foreach (var mv in MidiVoices) mv.RefreshLists();
-        foreach (var s in Slots) s.RefreshLists();
-        foreach (var s in Strophes) s.RefreshSummary();
+        var insts = PreviewAudioService.LastSidInstruments;
+        var rules = PreviewAudioService.GetAllVariantRules();
+        var subLayerIds = new HashSet<int>();
+        foreach (var ins in insts)
+        {
+            if (ins.DualLayerInstId > 0) subLayerIds.Add(ins.DualLayerInstId);
+            if (ins.ExtraLayers is { Count: > 0 })
+            {
+                foreach (var ex in ins.ExtraLayers)
+                    if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
+            }
+        }
+
+        var items = new List<string>(insts.Count + 1) { "Auto (SidFont / Spur)" };
+        foreach (var i in insts)
+        {
+            int extraCount = i.ExtraLayers is { Count: > 0 } el
+                ? el.Count
+                : (i.DualLayerInstId > 0 ? 1 : 0);
+            rules.TryGetValue(i.Id, out var r);
+            int gid = r?.GroupId > 0 ? r.GroupId : 0;
+
+            if (subLayerIds.Contains(i.Id))
+            {
+                items.Add($"  ↳ #{i.Id:D2}  {i.Name} (Sub-Layer)");
+                continue;
+            }
+            if (gid > 0 && gid != i.Id)
+            {
+                items.Add($"  ↳ #{i.Id:D2}  {i.Name} (Variante)");
+                continue;
+            }
+
+            int varCount = gid > 0
+                ? insts.Count(x => !subLayerIds.Contains(x.Id) && rules.TryGetValue(x.Id, out var xr) && xr.GroupId == gid)
+                : 0;
+
+            string tag = (extraCount > 0, varCount > 1) switch
+            {
+                (true, true) => $" ({1 + extraCount}V-Layer · Gruppe {varCount}×)",
+                (true, false) => $" ({1 + extraCount}V-Layer)",
+                (false, true) => $" (Gruppe · {varCount} Var.)",
+                _ => "",
+            };
+            items.Add($"#{i.Id:D2}  {i.Name}{tag}");
+        }
+        _suppressInstrumentIndexSet = true;
+        try
+        {
+            InstrumentItems = items;
+            foreach (var mv in MidiVoices) mv.RefreshLists();
+            foreach (var s in Slots) s.RefreshLists();
+            foreach (var s in Strophes) s.RefreshSummary();
+        }
+        finally
+        {
+            _suppressInstrumentIndexSet = false;
+        }
     }
 
     private void RefreshSources()

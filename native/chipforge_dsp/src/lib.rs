@@ -391,6 +391,26 @@ pub unsafe extern "C" fn chipforge_audio_live_note_on(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_live_notes_on(
+    notes: *const SidPreviewNote,
+    count: usize,
+    key_pitch: i32,
+    is_6581: u8,
+    multispeed: i32,
+    auto_release_sec: f32,
+) {
+    ffi_guard(
+        (),
+        AssertUnwindSafe(|| {
+            let Some(slice) = slice_from_raw_checked(notes, count) else {
+                return;
+            };
+            audio_player::live_notes_on(slice, key_pitch, is_6581 != 0, multispeed, auto_release_sec);
+        }),
+    );
+}
+
+#[no_mangle]
 pub extern "C" fn chipforge_audio_live_note_off(pitch: i32) {
     ffi_guard(
         (),

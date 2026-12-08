@@ -14,6 +14,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
     private readonly SidFontStack? _sidFontStack;
     private readonly AudioRefMap? _audioRefMap;
     private readonly bool _autotuneAlways;
+    private readonly IReadOnlyList<TrackOverride>? _trackOverrides;
     private readonly int _iterations;
     private readonly ulong _seed;
     private readonly uint _sampleRate;
@@ -27,12 +28,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
         AutotuneEffort? effort = null,
         SidFontStack? sidFontStack = null,
         AudioRefMap? audioRefMap = null,
-        bool autotuneAlways = false)
+        bool autotuneAlways = false,
+        IReadOnlyList<TrackOverride>? trackOverrides = null)
     {
         _soundFontPath = soundFontPath;
         _sidFontStack = sidFontStack;
         _audioRefMap = audioRefMap;
         _autotuneAlways = autotuneAlways;
+        _trackOverrides = trackOverrides;
         _seed = seed;
         if (effort is { } eff)
         {
@@ -70,13 +73,72 @@ public sealed class RustAutotuneHook : IAutotuneHook
         IReadOnlyList<QuantizedEvent> melodicEvents = request.ActiveCleanEvents;
         IReadOnlyList<QuantizedEvent> percEvents = request.PercEvents;
 
+        Dictionary<(int SecId, string ProgKey), int>? sfTrackChipAffinity = null;
+        Dictionary<int, int>? sfTrackSectionFtPtrs = null;
+        Dictionary<int, Dictionary<int, int>>? sfTrackSectionFtPtrsByChip = null;
+
+        // Always honor explicit per-track SidFont overrides from TracksView even when AutotuneAlways is active.
+        if (_sidFontStack is not null && _trackOverrides is { Count: > 0 })
+        {
+            var explicitTrks = _trackOverrides
+                .Where(o => !string.IsNullOrWhiteSpace(o.SidFontEntryId) || !string.IsNullOrWhiteSpace(o.SidFontTierKind))
+                .Select(o => o.TrackIndex)
+                .ToHashSet();
+            if (explicitTrks.Count > 0)
+            {
+                var explicitMel = melodicEvents.Where(e => explicitTrks.Contains(e.Trk)).ToList();
+                var explicitPerc = percEvents.Where(e => explicitTrks.Contains(e.Trk)).ToList();
+                if (explicitMel.Count > 0 || explicitPerc.Count > 0)
+                {
+                    var sfTrackHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
+                    var sfTrackRes = sfTrackHook.AutotuneSongInstruments(request with
+                    {
+                        ActiveCleanEvents = explicitMel,
+                        PercEvents = explicitPerc,
+                    });
+                    bool allExplicitMelCoveredByEventMap = explicitMel.All(e =>
+                        sfTrackRes.EventInstMap is not null && sfTrackRes.EventInstMap.ContainsKey(e.Id));
+                    if (!allExplicitMelCoveredByEventMap)
+                    {
+                        foreach (var kv in sfTrackRes.InstMap) instMap.TryAdd(kv.Key, kv.Value);
+                    }
+                    if (sfTrackRes.EventInstMap is not null)
+                        foreach (var kv in sfTrackRes.EventInstMap) eventInstMap.TryAdd(kv.Key, kv.Value);
+                    if (sfTrackRes.PercInstMap is not null)
+                        foreach (var kv in sfTrackRes.PercInstMap) percInstMap.TryAdd(kv.Key, kv.Value);
+                    if (sfTrackRes.LufsProfiles is not null)
+                        foreach (var kv in sfTrackRes.LufsProfiles) lufsProfiles.TryAdd(kv.Key, kv.Value);
+                    sfTrackChipAffinity = sfTrackRes.ChipAffinityMap;
+                    sfTrackSectionFtPtrs = sfTrackRes.SectionFtPtrs;
+                    sfTrackSectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip;
+
+                    melodicEvents = melodicEvents.Where(e => !eventInstMap.ContainsKey(e.Id)).ToList();
+                    percEvents = percEvents.Where(e => e.RawDrumNote is not int dn || !percInstMap.ContainsKey(dn)).ToList();
+                    if (melodicEvents.Count == 0 && percEvents.Count == 0)
+                    {
+                        return new AutotuneResult
+                        {
+                            InstMap = instMap,
+                            EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
+                            Sections = sfTrackRes.Sections,
+                            ChipAffinityMap = sfTrackRes.ChipAffinityMap,
+                            SectionFtPtrs = sfTrackRes.SectionFtPtrs,
+                            SectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip,
+                            PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
+                            LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                        };
+                    }
+                }
+            }
+        }
+
         // When AudioRefMap is paired with a SidFontStack (and not AutotuneAlways),
         // resolve programs/drums absent from AudioRefMap via SidFontStack first, then fall back to SF2 for anything remaining.
         if (_audioRefMap is not null && _sidFontStack is not null && !_autotuneAlways)
         {
             var coveredMelodic = new List<QuantizedEvent>();
             var uncoveredMelodic = new List<QuantizedEvent>();
-            foreach (var ev in request.ActiveCleanEvents)
+            foreach (var ev in melodicEvents)
             {
                 if (_audioRefMap.TryGetMelodicSnippets(ev.Prog, ev.Progs, out _))
                     coveredMelodic.Add(ev);
@@ -86,7 +148,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
             var coveredPerc = new List<QuantizedEvent>();
             var uncoveredPerc = new List<QuantizedEvent>();
-            foreach (var ev in request.PercEvents)
+            foreach (var ev in percEvents)
             {
                 if (ev.RawDrumNote is int dn && _audioRefMap.TryGetDrumSnippet(dn, out _))
                     coveredPerc.Add(ev);
@@ -96,7 +158,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
             if (uncoveredMelodic.Count > 0 || uncoveredPerc.Count > 0)
             {
-                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null);
+                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
                 var sfRes = sidFontHook.AutotuneSongInstruments(request with
                 {
                     ActiveCleanEvents = uncoveredMelodic,
@@ -1118,9 +1180,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
             InstMap = instMap,
             EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
             Sections = sections,
-            ChipAffinityMap = chipAffinity is { Count: > 0 } ? chipAffinity : null,
-            SectionFtPtrs = sectionFtPtrs.Count > 0 ? sectionFtPtrs : null,
-            SectionFtPtrsByChip = sectionFtPtrsByChip.Values.Any(d => d.Count > 0) ? sectionFtPtrsByChip : null,
+            ChipAffinityMap = chipAffinity is { Count: > 0 } ? chipAffinity : sfTrackChipAffinity,
+            SectionFtPtrs = sectionFtPtrs.Count > 0 ? sectionFtPtrs : sfTrackSectionFtPtrs,
+            SectionFtPtrsByChip = sectionFtPtrsByChip.Values.Any(d => d.Count > 0) ? sectionFtPtrsByChip : sfTrackSectionFtPtrsByChip,
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
         };

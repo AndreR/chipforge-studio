@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 esemény",
   "ForgeAuditEventPlural": "{0} esemény",
-  "ForgeAuditDismissGroupTip": "Kész csoport eltávolítása a naplóból"
+  "ForgeAuditDismissGroupTip": "Kész csoport eltávolítása a naplóból",
+  "SynthDeleteInst": "Törlés",
+  "SynthDeleteInstTip": "A kijelölt hangszer eltávolítása a dalból",
+  "PreviewMissingInstrumentWarning": "A(z) {0} sáv/hang nem rendelkezik érvényes hangszerrel. Rendelj hozzá hangszert a Trackerben/Synthben, vagy használd az Auto-Resetet.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Kézi hangszermódosítások/törlések elvetése és automatikus hangszerek újraszámítása",
+  "PreviewNoSidFontOrInstrumentsWarning": "Nincs betöltött SidFont és nincsenek kézi hangszerek. Tölts be egy .sidfont csomagot, vagy hozz létre hangszereket a Synthben.",
+  "AuditionSoloLayer": "Szóló réteg",
+  "AuditionSoloLayerTip": "Csak a kijelölt réteg előhallgatása a teljes többszólamú kombó helyett"
 }

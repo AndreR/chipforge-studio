@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 événement",
   "ForgeAuditEventPlural": "{0} événements",
-  "ForgeAuditDismissGroupTip": "Retirer le groupe terminé du journal"
+  "ForgeAuditDismissGroupTip": "Retirer le groupe terminé du journal",
+  "SynthDeleteInst": "Supprimer",
+  "SynthDeleteInstTip": "Supprimer l'instrument sélectionné du morceau",
+  "PreviewMissingInstrumentWarning": "La piste/voix {0} contient des notes sans instrument valide. Assignez un instrument dans Tracker/Synth ou utilisez Auto-Reset.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Ignorer les modifications/suppressions manuelles et recalculer les instruments auto",
+  "PreviewNoSidFontOrInstrumentsWarning": "Aucun SidFont chargé et aucun instrument manuel présent. Veuillez charger un pack .sidfont ou créer des instruments dans Synth.",
+  "AuditionSoloLayer": "Couche solo",
+  "AuditionSoloLayerTip": "Pré-écouter uniquement la couche sélectionnée au lieu du combo multivoix complet"
 }

@@ -139,7 +139,8 @@ public static class Stage2Percussion
         SongTables? tables = null,
         int multispeed = 1,
         IReadOnlyDictionary<int, Dictionary<int, int>>? secFtMapByChip = null,
-        Func<int, int>? getSecIdFn = null)
+        Func<int, int>? getSecIdFn = null,
+        bool allowClassicFallback = true)
     {
         if (percEvents.Count == 0 || totalRows <= 0)
             return;
@@ -220,16 +221,21 @@ public static class Stage2Percussion
             bool isShaker = GmPrograms.Shaker.Contains(pr);
             bool isAccent = isTimp || isSnare || isCymbal || isBell;
 
-            int pInst = isTimp ? 23
-                : isSnare ? 46
-                : isCymbal ? 47
-                : isBell ? 54
-                : isWood ? 55
-                : isShaker ? 64
-                : 28;
+            int pInst = allowClassicFallback
+                ? (isTimp ? 23
+                    : isSnare ? 46
+                    : isCymbal ? 47
+                    : isBell ? 54
+                    : isWood ? 55
+                    : isShaker ? 64
+                    : 28)
+                : 0;
 
             if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
-                pInst = mappedInst;
+            {
+                if (allowClassicFallback || (mappedInst >= 1 && mappedInst <= instruments.Count))
+                    pInst = mappedInst;
+            }
             if (pev.ForcedInst is { } forcedId && forcedId >= 1 && forcedId <= instruments.Count)
                 pInst = forcedId;
 
@@ -459,6 +465,8 @@ public static class Stage2Percussion
                     {
                         int r = pev.R0;
                         var (pr, pInst, effPPitch, pNote, pDur, isAccent) = ResolvePercParams(pev);
+                        if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
+                            continue;
                         int pevVel = pev.Vel;
                         bool isHf = pr == GmPrograms.PercCymbal || pr == GmPrograms.PercSnare ||
                                     GmPrograms.HighBells.Contains(pr) || GmPrograms.Shaker.Contains(pr);
@@ -569,6 +577,8 @@ public static class Stage2Percussion
                         {
                             int r = pev.R0;
                             var (pr, pInst, effPPitch, pNote, pDur, isAccent) = ResolvePercParams(pev);
+                            if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
+                                continue;
                             int pevVel = pev.Vel;
                             int[] coreOrd;
                             if (pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh)
@@ -623,6 +633,8 @@ public static class Stage2Percussion
                             {
                                 int r = pev.R0;
                                 var (pr, pInst, effPPitch, pNote, pDur, isAccent) = ResolvePercParams(pev);
+                                if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
+                                    continue;
                                 int pevVel = pev.Vel;
                                 int[] phraseOrd = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
                                     ? [lockedC]
@@ -772,18 +784,25 @@ public static class Stage2Percussion
                 bool isShaker = GmPrograms.Shaker.Contains(pr);
                 bool isAccentPerc = isTimp || isSnare || isCymbal || isBell;
 
-                int pInst = isTimp ? 23
-                    : isSnare ? 46
-                    : isCymbal ? 47
-                    : isBell ? 54
-                    : isWood ? 55
-                    : isShaker ? 64
-                    : 28;
+                int pInst = allowClassicFallback
+                    ? (isTimp ? 23
+                        : isSnare ? 46
+                        : isCymbal ? 47
+                        : isBell ? 54
+                        : isWood ? 55
+                        : isShaker ? 64
+                        : 28)
+                    : 0;
 
                 if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
-                    pInst = mappedInst;
+                {
+                    if (allowClassicFallback || (mappedInst >= 1 && mappedInst <= instruments.Count))
+                        pInst = mappedInst;
+                }
                 if (pev.ForcedInst is { } forcedId && forcedId >= 1 && forcedId <= instruments.Count)
                     pInst = forcedId;
+                if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
+                    continue;
 
                 int effPPitch = (isTimp && pev.Pitch > 72) ? (36 + MusicMath.Mod(pev.Pitch, 12)) : pev.Pitch;
                 if (isBell && effPPitch > 71)
@@ -857,7 +876,7 @@ public static class Stage2Percussion
                     }
                 }
 
-                if (placed || fusedOnRow || numCh >= 6)
+                if (placed || fusedOnRow || numCh >= 6 || !allowClassicFallback)
                     continue;
                 if (pev.Vel <= 52)
                     continue;
@@ -875,7 +894,7 @@ public static class Stage2Percussion
 
                 void ApplyFusedSr(int chIdx, int rowIdx, int fInst, int origInst = 0)
                 {
-                    if (chIdx != 1 && chIdx != 2)
+                    if ((chIdx != 1 && chIdx != 2) || fInst < 1 || fInst > instruments.Count)
                         return;
                     var insDF = instruments[fInst - 1];
                     int origBaseS = (origInst > 0 && origInst <= instruments.Count) ? instruments[origInst - 1].BaseS : insDF.BaseS;
@@ -1299,6 +1318,11 @@ public static class Stage2Percussion
                     int flCnt = actsR.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
                     bool isTutti = barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(r0E, barRows), false);
                     var (instId, _) = resolveInstFn(ev, candC, getSecIdFn(r0E), flCnt, isTutti);
+                    if (instId < 1 || instId > instruments.Count)
+                    {
+                        budgetOk = false;
+                        break;
+                    }
                     if (!usedInstsNow.Contains(instId) && !newInstsNeeded.Contains(instId))
                     {
                         if (usedInstsNow.Count + newInstsNeeded.Count >= 58)

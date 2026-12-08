@@ -1018,5 +1018,13 @@
   "ForgeAuditPostPassTitle": "Global / Cross-Entry & Post-Pass",
   "ForgeAuditEventSingular": "1 tapahtuma",
   "ForgeAuditEventPlural": "{0} tapahtumaa",
-  "ForgeAuditDismissGroupTip": "Poista valmis ryhmä lokista"
+  "ForgeAuditDismissGroupTip": "Poista valmis ryhmä lokista",
+  "SynthDeleteInst": "Poista",
+  "SynthDeleteInstTip": "Poista valittu soitin kappaleesta",
+  "PreviewMissingInstrumentWarning": "Raidalla/äänellä {0} on nuotteja ilman kelvollista soitinta. Määritä soitin Trackerissa/Synthissä tai käytä Auto-Reset-toimintoa.",
+  "SynthResetAuto": "Auto-Reset",
+  "SynthResetAutoTip": "Hylkää manuaaliset soitinmuokkaukset ja laske automaattiset soittimet uudelleen",
+  "PreviewNoSidFontOrInstrumentsWarning": "SidFont-pakettia ei ole ladattu eikä käsin luotuja soittimia ole. Lataa .sidfont-paketti tai luo soittimet Synthissä.",
+  "AuditionSoloLayer": "Soolokerros",
+  "AuditionSoloLayerTip": "Esikuuntele vain valittu kerros koko moniäänisen yhdistelmän sijaan"
 }
