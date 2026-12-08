@@ -180,6 +180,10 @@ public sealed partial class SidFontBuilderService
                     ctx.Tracker.MarkSkipped(1);
                     ctx.EmitProgress(ctx.Tracker.GetSnapshot());
                     OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, false, 0);
+                    OnMutation?.Invoke(new SidFontMutationEvent(
+                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                        SidFontMutationKind.SilentSkipped, null, null, null,
+                        "SF2-Probe stumm (n/a)", [], workerId));
                     return;
                 }
 
@@ -252,6 +256,10 @@ public sealed partial class SidFontBuilderService
                         OnCellCompleted?.Invoke(
                             item.SlotIndex, workerId, item.EntryId, item.CellKey,
                             SidFontClusterState.Skipped, exBest, "mv_not_needed", false, item.ExistingCell.TotalRestarts);
+                        OnMutation?.Invoke(new SidFontMutationEvent(
+                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                            SidFontMutationKind.NoImprovement, null, exBest, exBest,
+                            $"MV nicht nötig (1V bereits {exBest:F3})", [], workerId));
                         return;
                     }
                 }
@@ -1388,6 +1396,10 @@ public sealed partial class SidFontBuilderService
                     var skipSnap = ctx.Tracker.MarkCompleted(workerId, label, fallbackLoss ?? float.NaN);
                     ctx.EmitProgress(skipSnap);
                     OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, fallbackLoss, item.ExistingAlias?.Reason, false, item.ExistingCell?.TotalRestarts ?? 0);
+                    OnMutation?.Invoke(new SidFontMutationEvent(
+                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                        SidFontMutationKind.NoImprovement, item.ExistingAlias?.Target, fallbackLoss, fallbackLoss,
+                        "Kein gültiger Kandidat (Bestand behalten)", [], workerId));
                     if (entryDoneSkip)
                         OnInstrumentCompleted?.Invoke(item.EntryId, skipEntryName, skipEntryBest, skipEntryCells, ctx.OutPath);
                     return;
@@ -1499,6 +1511,11 @@ public sealed partial class SidFontBuilderService
                         OnCellCompleted?.Invoke(
                             item.SlotIndex, workerId, item.EntryId, item.CellKey,
                             SidFontClusterState.Aliased, oldAliasLoss, item.ExistingAlias.Reason, false, aliasRestarts);
+                        OnMutation?.Invoke(new SidFontMutationEvent(
+                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                            SidFontMutationKind.NoImprovement, item.ExistingAlias.Target,
+                            oldAliasLoss, oldAliasLoss,
+                            $"Alias behalten ({oldAliasLoss:F3} vs {prunedBestLoss:F3})", [], workerId));
                         if (entryDoneKeepAlias)
                             OnInstrumentCompleted?.Invoke(item.EntryId, keepAliasName, keepAliasBest, keepAliasCount, ctx.OutPath);
                         return;
@@ -1758,6 +1775,31 @@ public sealed partial class SidFontBuilderService
                 OnCellCompleted?.Invoke(
                     item.SlotIndex, workerId, item.EntryId, item.CellKey,
                     doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
+                if (OnMutation is not null)
+                {
+                    bool wasAliasBreak = item.ExistingCell is null && item.ExistingAlias is not null;
+                    float? beforeBest = item.ExistingCell is { Tiers.Count: > 0 }
+                        ? item.ExistingCell.Tiers.Min(t => t.Loss)
+                        : item.ExistingAlias?.EvalLoss;
+                    SidFontMutationKind mKind = wasAliasBreak
+                        ? SidFontMutationKind.AliasBreak
+                        : (wasImproved
+                            ? SidFontMutationKind.CellImproved
+                            : (wasTierImproved ? SidFontMutationKind.TierImproved : SidFontMutationKind.NoImprovement));
+                    var diffs = BuildTierDiffs(item.ExistingCell?.Tiers, pruned);
+                    string mSummary = mKind switch
+                    {
+                        SidFontMutationKind.AliasBreak => $"Alias -> eigene Zelle ({beforeBest:F3} -> {prunedBestLoss:F3})",
+                        SidFontMutationKind.CellImproved => beforeBest.HasValue
+                            ? $"Best-Loss {beforeBest.Value:F3} -> {prunedBestLoss:F3}"
+                            : $"Neu gebaut ({prunedBestLoss:F3})",
+                        SidFontMutationKind.TierImproved => $"Tier-Gewinn (Best {prunedBestLoss:F3})",
+                        _ => $"Keine Verbesserung ({prunedBestLoss:F3})",
+                    };
+                    OnMutation.Invoke(new SidFontMutationEvent(
+                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                        mKind, item.ExistingAlias?.Target, beforeBest, prunedBestLoss, mSummary, diffs, workerId));
+                }
                 if (entryDone)
                     OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
             }

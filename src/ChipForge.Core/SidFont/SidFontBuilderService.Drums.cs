@@ -617,6 +617,10 @@ public sealed partial class SidFontBuilderService
                         var skipSnap = ctx.Tracker.MarkCompleted(workerId, label, fallbackLoss ?? float.NaN);
                         ctx.EmitProgress(skipSnap);
                         OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, fallbackLoss, null, false, prevRestarts);
+                        OnMutation?.Invoke(new SidFontMutationEvent(
+                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                            SidFontMutationKind.NoImprovement, null, fallbackLoss, fallbackLoss,
+                            "Kein gültiger Drum-Kandidat (Bestand behalten)", [], workerId));
                         return;
                     }
 
@@ -706,6 +710,27 @@ public sealed partial class SidFontBuilderService
                     OnCellCompleted?.Invoke(
                         item.SlotIndex, workerId, item.EntryId, item.CellKey,
                         doneState, drumPrunedBest, null, wasImproved, drumRestarts);
+                    if (OnMutation is not null)
+                    {
+                        float? beforeBest = item.ExistingCell is { Tiers.Count: > 0 }
+                            ? item.ExistingCell.Tiers.Min(t => t.Loss)
+                            : null;
+                        SidFontMutationKind mKind = wasImproved
+                            ? SidFontMutationKind.CellImproved
+                            : (wasTierImproved ? SidFontMutationKind.TierImproved : SidFontMutationKind.NoImprovement);
+                        var diffs = BuildTierDiffs(item.ExistingCell?.Tiers, drumPruned);
+                        string mSummary = mKind switch
+                        {
+                            SidFontMutationKind.CellImproved => beforeBest.HasValue
+                                ? $"Drum Best-Loss {beforeBest.Value:F3} -> {drumPrunedBest:F3}"
+                                : $"Drum neu ({drumPrunedBest:F3})",
+                            SidFontMutationKind.TierImproved => $"Drum Tier-Gewinn ({drumPrunedBest:F3})",
+                            _ => $"Drum unverändert ({drumPrunedBest:F3})",
+                        };
+                        OnMutation.Invoke(new SidFontMutationEvent(
+                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+                            mKind, null, beforeBest, drumPrunedBest, mSummary, diffs, workerId));
+                    }
                     if (entryDone)
                         OnInstrumentCompleted?.Invoke(item.EntryId, item.EntryName, drumPrunedBest, entryCellsCountSnap, ctx.OutPath);
                 }

@@ -301,6 +301,9 @@
                   <Button Classes="dense" Padding="6,1" FontSize="10" Content="{l:T ForgeFullBankBtn}"
                           Command="{Binding ShowFullBankCommand}" IsEnabled="{Binding CanStart}"
                           ToolTip.Tip="{l:T ForgeFullBankTip}" />
+                  <ToggleButton Classes="chip" Padding="7,1" FontSize="10" Content="{l:T ForgeAuditLogToggle}"
+                                IsChecked="{Binding ShowAuditLog, Mode=TwoWay}"
+                                ToolTip.Tip="{l:T ForgeAuditLogTip}" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
@@ -319,6 +322,204 @@
               <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                 <c:ForgeClusterMapControl Name="ClusterMap" />
               </ScrollViewer>
+            </Grid>
+
+            <!-- Live Audit & Tier-Diff Inspector (Worker-Grouped) -->
+            <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6" IsVisible="{Binding ShowAuditView}">
+              <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock Classes="section" Text="{l:T ForgeAuditLogTitle}" VerticalAlignment="Center" />
+                  <Button Classes="dense" Padding="7,1" FontSize="10" Content="{l:T ForgeClusterMapTitle}"
+                          Command="{Binding CloseAuditLogCommand}" />
+                  <Button Classes="dense" Padding="7,1" FontSize="10" Content="{l:T ForgeAuditBackToMapBtn}"
+                          Command="{Binding ClearAuditLogCommand}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBox Classes="dense" Width="170" FontSize="10.5" Text="{Binding AuditSearchText}"
+                           PlaceholderText="{l:T ForgeAuditSearchHint}" />
+                  <ComboBox Classes="dense" Width="145" ItemsSource="{Binding AuditKindFilterOptions}"
+                            SelectedIndex="{Binding AuditKindFilterIndex}" />
+                </StackPanel>
+              </FlexPanel>
+
+              <!-- 10-Tier Breakdown -->
+              <ItemsControl Grid.Row="1" ItemsSource="{Binding AuditTierStats}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <UniformGrid Columns="5" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ForgeAuditTierStatVm">
+                    <Border Margin="2" Padding="6,3" CornerRadius="4"
+                            Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
+                      <StackPanel Spacing="1">
+                        <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Text="{Binding Kind}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                          <TextBlock Classes="mono" FontSize="9" Foreground="#38BDF8" VerticalAlignment="Center" Text="{Binding NewCount, StringFormat={}+{0}}" ToolTip.Tip="{l:T ForgeAuditTierNewTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="#10B981" VerticalAlignment="Center" Text="{Binding ImprovedCount, StringFormat={}▲{0}}" ToolTip.Tip="{l:T ForgeAuditTierImprovedTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="#2DD4BF" VerticalAlignment="Center" Text="{Binding InheritedCount, StringFormat={}→{0}}" ToolTip.Tip="{l:T ForgeAuditTierInheritedTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="#F59E0B" VerticalAlignment="Center" Text="{Binding PrunedCount, StringFormat={}×{0}}" ToolTip.Tip="{l:T ForgeAuditTierPrunedTip}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <!-- Worker-Grouped Event Stream (Active on top & highlighted, Completed/Idle pushed below) -->
+              <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding AuditWorkerGroups}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ForgeAuditWorkerGroupVm">
+                      <Border Margin="0,0,0,6" CornerRadius="5" ClipToBounds="True" Opacity="{Binding GroupOpacity}"
+                              Background="{DynamicResource BgPanelBrush}" BorderBrush="{Binding GroupBorderBrush}" BorderThickness="1">
+                        <StackPanel>
+                          <!-- Group Header with embedded Worker Telemetry & ProgressBar -->
+                          <Border Background="{Binding GroupHeaderBackground}" Padding="8,5" CornerRadius="4,4,0,0">
+                            <StackPanel Spacing="3">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+                                <Panel Grid.Column="0" Width="18" VerticalAlignment="Center">
+                                  <Button Classes="ghost dense" Padding="4,0" FontSize="10"
+                                          IsVisible="{Binding HasEvents}"
+                                          Content="{Binding ExpandChevron}" Command="{Binding ToggleExpandedCommand}" />
+                                </Panel>
+                                <Border Grid.Column="1" Background="#1E293B" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
+                                        ToolTip.Tip="{l:T ForgeAuditWorkerBadgeTip}">
+                                  <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding BadgeForeground}" Text="{Binding BadgeText}" />
+                                </Border>
+                                <Panel Grid.Column="2" VerticalAlignment="Center">
+                                  <TextBlock FontSize="10.5" FontWeight="SemiBold" Text="{Binding Worker.CellLabel}" TextTrimming="CharacterEllipsis"
+                                             IsVisible="{Binding ShowLiveTelemetry}" />
+                                  <TextBlock FontSize="10.5" FontWeight="SemiBold" Text="{Binding CompletedTitle}" TextTrimming="CharacterEllipsis"
+                                             IsVisible="{Binding !ShowLiveTelemetry}" />
+                                </Panel>
+                                <Panel Grid.Column="3" VerticalAlignment="Center">
+                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="#A78BFA" Text="{Binding Worker.StageText}"
+                                             ToolTip.Tip="{l:T ForgeAuditStageTip}"
+                                             IsVisible="{Binding ShowLiveTelemetry}" />
+                                  <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding !ShowLiveTelemetry}">
+                                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{Binding BadgeForeground}" Text="{Binding CompletedStatusText}" />
+                                  </StackPanel>
+                                </Panel>
+                                <Panel Grid.Column="4" VerticalAlignment="Center" ToolTip.Tip="{l:T ForgeAuditElapsedTip}">
+                                  <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding Worker.ElapsedText}"
+                                             IsVisible="{Binding ShowLiveTelemetry}" />
+                                  <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding CompletedElapsed}"
+                                             IsVisible="{Binding !ShowLiveTelemetry}" />
+                                </Panel>
+                                <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="3" IsVisible="{Binding HasPlayableCell}">
+                                  <Button Classes="dense" Padding="5,0" FontSize="9.5" Content="▶" ToolTip.Tip="{l:T ForgeAuditPlaySidTip}"
+                                          Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayWorkerSidCommand}"
+                                          CommandParameter="{Binding}" />
+                                  <Button Classes="dense" Padding="5,0" FontSize="9.5" Content="A/B" ToolTip.Tip="{l:T ForgeAuditPlayAbTip}"
+                                          Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayWorkerAbCommand}"
+                                          CommandParameter="{Binding}" />
+                                </StackPanel>
+                                <Border Grid.Column="6" Background="{DynamicResource BgControlBrush}" CornerRadius="3" Padding="5,1" VerticalAlignment="Center"
+                                        IsVisible="{Binding HasEvents}">
+                                  <TextBlock Classes="mono muted" FontSize="9" Text="{Binding CountText}" />
+                                </Border>
+                              </Grid>
+
+                              <!-- Monotonic Overall ProgressBar + Step/T + Loss + Top Restarts directly in active header -->
+                              <StackPanel Spacing="2" IsVisible="{Binding ShowLiveTelemetry}">
+                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                  <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding Worker.OverallPercent}" Height="4" VerticalAlignment="Center"
+                                               ToolTip.Tip="{l:T ForgeAuditOverallProgressTip}" />
+                                  <TextBlock Grid.Column="1" Classes="mono muted" FontSize="9" Text="{Binding Worker.StepTempText}" VerticalAlignment="Center"
+                                             ToolTip.Tip="{l:T ForgeAuditStepTempTip}" />
+                                  <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{Binding Worker.LossForeground}" Text="{Binding Worker.LossText}" VerticalAlignment="Center"
+                                             ToolTip.Tip="{Binding Worker.LossTooltip}" />
+                                </Grid>
+                                <TextBlock Classes="mono muted" FontSize="9" Text="{Binding Worker.TopRestartsText}" TextTrimming="CharacterEllipsis"
+                                           ToolTip.Tip="{l:T ForgeAuditTopRestartsTip}"
+                                           IsVisible="{Binding Worker.TopRestartsText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                              </StackPanel>
+                            </StackPanel>
+                          </Border>
+
+                          <!-- Group Events -->
+                          <ListBox ItemsSource="{Binding FilteredRows}"
+                                   SelectedItem="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).SelectedMutationRow, Mode=TwoWay}"
+                                   IsVisible="{Binding ShowEventsBody}"
+                                   Grid.IsSharedSizeScope="True"
+                                   MaxHeight="220" Background="Transparent" BorderThickness="0" Padding="2">
+                            <ListBox.ItemTemplate>
+                              <DataTemplate x:DataType="vm:ForgeMutationRowVm">
+                                <Grid ColumnSpacing="10" Margin="2,1">
+                                  <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="AuditColTime" />
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="AuditColEntry" />
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="AuditColKind" />
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="AuditColCell" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="AuditColDelta" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                  </Grid.ColumnDefinitions>
+                                  <TextBlock Grid.Column="0" Classes="mono muted" FontSize="9.5" Text="{Binding TimestampText}" VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="1" FontSize="10" Text="{Binding EntryName}" MaxWidth="190" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{Binding KindBrush}" Text="{Binding KindLabel}" VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="3" Classes="mono muted" FontSize="9.5" Text="{Binding CellKey}" VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="4" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding TierSummaryText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="5" Classes="mono" FontSize="9.5" Foreground="{Binding DeltaBrush}" Text="{Binding DeltaText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                  <Button Grid.Column="6" Classes="ghost dense" Padding="4,0" FontSize="9" Content="▶" ToolTip.Tip="{l:T ForgeAuditPlaySidTip}"
+                                          Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayMutationSidCommand}"
+                                          CommandParameter="{Binding}" />
+                                  <Button Grid.Column="7" Classes="ghost dense" Padding="4,0" FontSize="9" Content="A/B" ToolTip.Tip="{l:T ForgeAuditPlayAbTip}"
+                                          Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayMutationAbCommand}"
+                                          CommandParameter="{Binding}" />
+                                </Grid>
+                              </DataTemplate>
+                            </ListBox.ItemTemplate>
+                          </ListBox>
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+
+              <!-- Selected Event Before/After Tier Diff Inspector -->
+              <Border Grid.Row="3" Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1"
+                      CornerRadius="4" Padding="8,6" IsVisible="{Binding SelectedMutationRow, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <StackPanel Spacing="4" DataContext="{Binding SelectedMutationRow}">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" Margin="8,0,0,0" VerticalAlignment="Center">
+                      <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding SourceText, StringFormat={}Src: {0}}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                      <Button Classes="dense" Padding="6,0" FontSize="9.5" Content="▶ SID" ToolTip.Tip="{l:T ForgeAuditPlaySidTip}"
+                              Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayMutationSidCommand}"
+                              CommandParameter="{Binding}" />
+                      <Button Classes="dense" Padding="6,0" FontSize="9.5" Content="A/B SF2" ToolTip.Tip="{l:T ForgeAuditPlayAbTip}"
+                              Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlayMutationAbCommand}"
+                              CommandParameter="{Binding}" />
+                    </StackPanel>
+                    <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                               Text="{Binding Summary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  </DockPanel>
+                  <ItemsControl ItemsSource="{Binding TierDiffs}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4" />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ForgeMutationTierDiffVm">
+                        <Border Padding="6,2" CornerRadius="3" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
+                          <StackPanel Orientation="Horizontal" Spacing="5">
+                            <TextBlock Classes="mono" FontSize="9.5" Text="{Binding Kind}" />
+                            <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding BeforeText}" />
+                            <TextBlock Classes="mono muted" FontSize="9.5" Text="→" />
+                            <TextBlock Classes="mono" FontSize="9.5" Text="{Binding AfterText}" />
+                            <TextBlock Classes="mono" FontSize="9" Foreground="{Binding ActionBrush}" Text="{Binding Action}" />
+                          </StackPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
             </Grid>
 
             <Grid RowDefinitions="Auto,*" RowSpacing="8" IsVisible="{Binding ShowDiscoverOverview}">
@@ -450,7 +651,12 @@
           <Border Classes="card" Padding="10,8" IsVisible="{Binding ShowWorkerPanel}">
             <StackPanel Spacing="5">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
+                  <ToggleButton Classes="chip" Padding="7,0" FontSize="9.5" Content="{l:T ForgeAuditLogToggle}"
+                                IsChecked="{Binding ShowAuditLog, Mode=TwoWay}" IsVisible="{Binding !IsDiscoverMode}"
+                                ToolTip.Tip="{l:T ForgeAuditLogTip}" />
+                </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#38BDF8" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Sweep" /></StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#A78BFA" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Funnel" /></StackPanel>
@@ -458,6 +664,7 @@
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
                 </StackPanel>
               </DockPanel>
+              <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding AuditCountersText}" TextTrimming="CharacterEllipsis" IsVisible="{Binding !IsDiscoverMode}" />
               <StackPanel Spacing="6" IsVisible="{Binding ShowAutoTrainerStats}">
                 <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4">
                   <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding AutoTrainerStatsText}" TextTrimming="CharacterEllipsis" />
@@ -491,13 +698,21 @@
                         <ItemsControl ItemsSource="{Binding AutoTrainerTopGains}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
-                              <Button Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                      Tag="{Binding}" Click="OnSummaryCellClick">
-                                <DockPanel>
-                                  <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#10B981" Text="{Binding LossText}" Margin="6,0,0,0" />
-                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                                </DockPanel>
-                              </Button>
+                              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="2">
+                                <Button Grid.Column="0" Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        Tag="{Binding}" Click="OnSummaryCellClick">
+                                  <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#10B981" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                                  </DockPanel>
+                                </Button>
+                                <Button Grid.Column="1" Classes="ghost dense" Padding="4,0" FontSize="9" Content="▶" ToolTip.Tip="{l:T ForgeAuditPlaySidTip}"
+                                        Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlaySummaryCellSidCommand}"
+                                        CommandParameter="{Binding}" />
+                                <Button Grid.Column="2" Classes="ghost dense" Padding="4,0" FontSize="9" Content="A/B" ToolTip.Tip="{l:T ForgeAuditPlayAbTip}"
+                                        Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlaySummaryCellAbCommand}"
+                                        CommandParameter="{Binding}" />
+                              </Grid>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -512,13 +727,21 @@
                         <ItemsControl ItemsSource="{Binding AutoTrainerRecentGains}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:ForgeSummaryCellItem">
-                              <Button Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                      Tag="{Binding}" Click="OnSummaryCellClick">
-                                <DockPanel>
-                                  <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#38BDF8" Text="{Binding LossText}" Margin="6,0,0,0" />
-                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
-                                </DockPanel>
-                              </Button>
+                              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="2">
+                                <Button Grid.Column="0" Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        Tag="{Binding}" Click="OnSummaryCellClick">
+                                  <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#38BDF8" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                    <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                                  </DockPanel>
+                                </Button>
+                                <Button Grid.Column="1" Classes="ghost dense" Padding="4,0" FontSize="9" Content="▶" ToolTip.Tip="{l:T ForgeAuditPlaySidTip}"
+                                        Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlaySummaryCellSidCommand}"
+                                        CommandParameter="{Binding}" />
+                                <Button Grid.Column="2" Classes="ghost dense" Padding="4,0" FontSize="9" Content="A/B" ToolTip.Tip="{l:T ForgeAuditPlayAbTip}"
+                                        Command="{Binding $parent[Window].((vm:ForgeViewModel)DataContext).PlaySummaryCellAbCommand}"
+                                        CommandParameter="{Binding}" />
+                              </Grid>
                             </DataTemplate>
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>

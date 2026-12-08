@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const SUBSTAGE_IDLE: u8 = 0;
 pub const SUBSTAGE_COARSE_SWEEP: u8 = 1;
@@ -33,8 +33,13 @@ pub const SUBSTAGE_CROSS_2V: u8 = 9;
 pub const SUBSTAGE_CROSS_3V: u8 = 10;
 
 const MAX_WORKER_SUBPROGRESS_SLOTS: usize = 64;
+const MAX_WORKER_TOP_LOSSES: usize = 8;
 static WORKER_SUBPROGRESS: [AtomicU64; MAX_WORKER_SUBPROGRESS_SLOTS] =
     [const { AtomicU64::new(0) }; MAX_WORKER_SUBPROGRESS_SLOTS];
+static WORKER_STEP_TEMP: [AtomicU64; MAX_WORKER_SUBPROGRESS_SLOTS] =
+    [const { AtomicU64::new(0) }; MAX_WORKER_SUBPROGRESS_SLOTS];
+static WORKER_TOP_LOSSES: [[AtomicU32; MAX_WORKER_TOP_LOSSES]; MAX_WORKER_SUBPROGRESS_SLOTS] =
+    [const { [const { AtomicU32::new(0) }; MAX_WORKER_TOP_LOSSES] }; MAX_WORKER_SUBPROGRESS_SLOTS];
 
 thread_local! {
     static CURRENT_WORKER_SLOT: Cell<i32> = const { Cell::new(-1) };
@@ -46,9 +51,11 @@ pub fn set_worker_slot(slot: i32) {
         let prev = c.get();
         if prev >= 0 && (prev as usize) < MAX_WORKER_SUBPROGRESS_SLOTS && prev != slot {
             WORKER_SUBPROGRESS[prev as usize].store(0, Ordering::Relaxed);
+            WORKER_STEP_TEMP[prev as usize].store(0, Ordering::Relaxed);
         }
         if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
             WORKER_SUBPROGRESS[slot as usize].store(0, Ordering::Relaxed);
+            WORKER_STEP_TEMP[slot as usize].store(0, Ordering::Relaxed);
             c.set(slot);
         } else {
             c.set(-1);
@@ -81,6 +88,43 @@ pub(crate) fn report_subprogress(
             | ((total_restarts as u64) << 48)
             | ((sub_stage as u64) << 56);
         WORKER_SUBPROGRESS[slot as usize].store(packed, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub fn get_worker_detail(slot: i32, out_losses: &mut [f32]) -> (u64, usize) {
+    if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+        let idx = slot as usize;
+        let packed = WORKER_STEP_TEMP[idx].load(Ordering::Acquire);
+        let cnt = ((packed >> 48) as usize).min(MAX_WORKER_TOP_LOSSES).min(out_losses.len());
+        for i in 0..cnt {
+            out_losses[i] = f32::from_bits(WORKER_TOP_LOSSES[idx][i].load(Ordering::Relaxed));
+        }
+        (packed, cnt)
+    } else {
+        (0, 0)
+    }
+}
+
+#[inline]
+pub(crate) fn report_worker_detail(
+    step: usize,
+    total_steps: usize,
+    temp: f64,
+    top_losses: &[f32],
+) {
+    let slot = CURRENT_WORKER_SLOT.with(|c| c.get());
+    if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+        let idx = slot as usize;
+        let cnt = top_losses.len().min(MAX_WORKER_TOP_LOSSES);
+        for i in 0..cnt {
+            WORKER_TOP_LOSSES[idx][i].store(top_losses[i].to_bits(), Ordering::Relaxed);
+        }
+        let s16 = step.min(u16::MAX as usize) as u64;
+        let t16 = total_steps.min(u16::MAX as usize) as u64;
+        let temp_milli = (temp.clamp(0.0, 65.535) * 1000.0).round() as u64;
+        let packed = s16 | (t16 << 16) | (temp_milli << 32) | ((cnt as u64) << 48);
+        WORKER_STEP_TEMP[idx].store(packed, Ordering::Release);
     }
 }
 
