@@ -528,7 +528,7 @@ pub(crate) use search_1v::{
     optimize_instrument_sa_multi_seed_ex,
 };
 #[allow(unused_imports)]
-pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, refine_instrument_variants_ex};
+pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, polish_ringmod_seeds_ex, refine_instrument_variants_ex};
 #[allow(unused_imports)]
 pub(crate) use variants::{build_preferred_filter_grid, refine_filtered_1v_ex};
 #[allow(unused_imports)]
