@@ -72,7 +72,9 @@ public sealed class PreviewTrackerSnapshot
     public required SongTables Tables { get; init; }
 
     public int TotalVoices => NumSids * 3;
-    public double TotalSec => TotalRows * SecPerRow;
+    public double TotalSec => RowTimesSec is { Length: > 0 } rt
+        ? rt[Math.Min(TotalRows, rt.Length - 1)]
+        : TotalRows * SecPerRow;
 
     public double[]? RowTimesSec { get; init; }
 
