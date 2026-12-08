@@ -536,6 +536,7 @@ public static unsafe class PreviewAudioService
         int NumSids,
         string[] ChipModels,
         int Ms,
+        double[]? RowTimesSec = null,
         long StateEpoch = 0);
 
     private static string ComputeStructuralAllocKey(ConversionOptions opts)
@@ -590,6 +591,9 @@ public static unsafe class PreviewAudioService
             opts.AutotuneIterations.ToString(CultureInfo.InvariantCulture),
             opts.AutotuneSeed.ToString(CultureInfo.InvariantCulture),
             opts.StereoStage,
+            opts.TrackerTempo?.ToString(CultureInfo.InvariantCulture) ?? "",
+            opts.NoMasterVol,
+            opts.VideoStandard,
             trkParts, planParts, manualKey, variantKey);
     }
 
@@ -658,8 +662,37 @@ public static unsafe class PreviewAudioService
         CompactUsedInstruments(chRows, instruments, preservedIds, keepStableIds: manualMode);
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
+        double[]? rowTimes = basePrep.RowTimesSec;
+        if (opts.TrackerOverrides is { Count: > 0 })
+            rowTimes = ComputeSidAllocationRowTimes(chRows, tables, basePrep.TotRows, basePrep.Ms, opts.VideoStandard, basePrep.SecPerRow);
+
         var finalAlloc = new AllocationResult(chRows, instruments, tables, sounding);
-        return basePrep with { Alloc = finalAlloc, StateEpoch = capturedEpoch };
+        return basePrep with { Alloc = finalAlloc, RowTimesSec = rowTimes, StateEpoch = capturedEpoch };
+    }
+
+    private static double[] ComputeSidAllocationRowTimes(
+        TrackerRow[][] chRows,
+        SongTables tables,
+        int totalRows,
+        int ms,
+        VideoStandard videoStandard,
+        double fallbackSecPerRow)
+    {
+        double frameHz = videoStandard == VideoStandard.Ntsc ? 60.0 : GmPrograms.PalFps;
+        double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
+        int fallbackTicks = Math.Clamp((int)Math.Round(fallbackSecPerRow * tickHz), 2, 127);
+        return SngReader.ComputeRowTimestamps(chRows, tables, totalRows, tickHz, fallbackTicks);
+    }
+
+    private static double RowTimeAt(double[]? rowTimes, int row, double fallbackSecPerRow)
+    {
+        if (rowTimes is { Length: > 0 })
+        {
+            if (row <= 0) return rowTimes[0];
+            if (row < rowTimes.Length) return rowTimes[row];
+            return rowTimes[^1] + (row - (rowTimes.Length - 1)) * fallbackSecPerRow;
+        }
+        return row * fallbackSecPerRow;
     }
 
     private static PreparedSidAllocation PrepareSidAllocationCore(ConversionOptions opts)
@@ -670,7 +703,7 @@ public static unsafe class PreviewAudioService
         int numSids = Math.Clamp(opts.NumSids, 1, 3);
 
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 6000);
-        var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
+        var (baseEvents, minT, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
             tracks, grid: grid, division: parsed.Division, tempos: parsed.Tempos, multispeed: ms, trackPan: trackPan, numSids: numSids);
         ConversionPipeline.ApplyTrackRolesToQuantizedEvents(baseEvents, opts.TrackOverrides);
 
@@ -782,7 +815,26 @@ public static unsafe class PreviewAudioService
             preseededInstruments: preseeded,
             preseededWavetables: preseededWavetables);
 
-        return new PreparedSidAllocation(alloc, totRows, secPerRow, meter, stropheStrideRows, origTotalRows, numSids, chipModels, ms);
+        var soundingQ = (alloc.SoundingEvents ?? [])
+            .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
+            .ToList();
+
+        ChannelAllocator.ApplyExpressiveMidiTempos(
+            alloc.ChRows, parsed.Tempos, minT, grid, parsed.Division, totRows,
+            overrideTempo: opts.TrackerTempo,
+            quantizedEvents: soundingQ,
+            origTotalRows: origTotalRows,
+            stropheStride: stropheStrideRows,
+            enableMicroEq: true,
+            noMasterVol: opts.NoMasterVol,
+            tables: alloc.Tables,
+            multispeed: ms,
+            sidModel: sidModelStr,
+            instruments: alloc.Instruments,
+            sidModels: chipModels);
+
+        double[] rowTimes = ComputeSidAllocationRowTimes(alloc.ChRows, alloc.Tables, totRows, ms, opts.VideoStandard, secPerRow);
+        return new PreparedSidAllocation(alloc, totRows, secPerRow, meter, stropheStrideRows, origTotalRows, numSids, chipModels, ms, rowTimes);
     }
 
     private static HashSet<int> CollectPreservedInstrumentIds(ConversionOptions opts, List<InstrumentDef> instruments)
@@ -995,12 +1047,17 @@ public static unsafe class PreviewAudioService
         int strideEff = prep.StropheStrideRows is > 0 ? prep.StropheStrideRows.Value : prep.OrigTotalRows;
         int barsPerStrophe = Math.Max(1, (int)Math.Round(strideEff / (double)barRowsEff));
         int totalBarsEff = Math.Max(barsPerStrophe, barsPerStrophe * stropheCountEff);
-        double barDurSec = (strideEff / (double)barsPerStrophe) * prep.SecPerRow;
+        double[]? rowTimes = prep.RowTimesSec;
+        double totalDurSec = rowTimes is { Length: > 0 } && rowTimes.Length > prep.TotRows
+            ? rowTimes[prep.TotRows]
+            : totalBarsEff * ((strideEff / (double)barsPerStrophe) * prep.SecPerRow);
+        double avgSecPerRow = prep.TotRows > 0 && totalDurSec > 0 ? totalDurSec / prep.TotRows : prep.SecPerRow;
+        double barDurSec = totalBarsEff > 0 ? totalDurSec / totalBarsEff : barRowsEff * prep.SecPerRow;
         LastTimelineMeta = new PreviewTimelineMeta(
             barsPerStrophe,
             stropheCountEff,
             totalBarsEff,
-            totalBarsEff * barDurSec,
+            totalDurSec,
             barDurSec,
             prep.Meter.TsNum,
             prep.Meter.TsDen);
@@ -1011,7 +1068,7 @@ public static unsafe class PreviewAudioService
         LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
             alloc.ChRows,
             prep.TotRows,
-            prep.SecPerRow,
+            avgSecPerRow,
             barRowsEff,
             prep.Meter.BeatRows,
             strideEff,
@@ -1022,7 +1079,8 @@ public static unsafe class PreviewAudioService
             chipModelEnums,
             alloc.Instruments,
             alloc.Tables,
-            opts.PatternLen);
+            opts.PatternLen,
+            rowTimes);
     }
 
     /// <summary>
@@ -1151,8 +1209,9 @@ public static unsafe class PreviewAudioService
             int durRows = Math.Max(1, endRowEff - ev.R0);
             var genome = BuildGenomeFromInstrumentLocked(ins, alloc.Tables, durRows, customGenomesSnap, customWavetablesSnap);
             var hasFilt = customFiltersSnap.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-            double startSec = ev.R0 * secPerRow;
-            double durSec = Math.Max(0.03, durRows * secPerRow);
+            double startSec = RowTimeAt(prep.RowTimesSec, ev.R0, secPerRow);
+            double endSec = RowTimeAt(prep.RowTimesSec, ev.R0 + durRows, secPerRow);
+            double durSec = Math.Max(0.03, endSec - startSec);
             int effectivePitch = ev.Pitch;
             if (ev.Ch < alloc.ChRows.Length && ev.R0 < alloc.ChRows[ev.Ch].Length)
             {
@@ -1212,8 +1271,9 @@ public static unsafe class PreviewAudioService
                 int durRows = Math.Max(1, endR - r);
                 var genome = BuildGenomeFromInstrumentLocked(ins, alloc.Tables, durRows, customGenomesSnap, customWavetablesSnap);
                 var hasFilt = customFiltersSnap.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-                double startSec = r * secPerRow;
-                double durSec = Math.Max(0.03, durRows * secPerRow);
+                double startSec = RowTimeAt(prep.RowTimesSec, r, secPerRow);
+                double endSec = RowTimeAt(prep.RowTimesSec, r + durRows, secPerRow);
+                double durSec = Math.Max(0.03, endSec - startSec);
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
                 double dyn = 0.85;
                 if (row.Cmd == Gt2Constants.CmdSetSr && ins.BaseS > 0)
@@ -1353,6 +1413,13 @@ public static unsafe class PreviewAudioService
         var prep = PrepareSidAllocationCore(opts);
         ApplyCustomizedInstruments(prep.Alloc.Instruments, prep.Alloc.Tables);
         TrackerCellOverride.ApplyTo(prep.Alloc.ChRows, opts.TrackerOverrides);
+        if (opts.TrackerOverrides is { Count: > 0 })
+        {
+            prep = prep with
+            {
+                RowTimesSec = ComputeSidAllocationRowTimes(prep.Alloc.ChRows, prep.Alloc.Tables, prep.TotRows, prep.Ms, opts.VideoStandard, prep.SecPerRow)
+            };
+        }
         var (previewNotes, voiceIndices, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices);
         LastSidPreviewChipCount = 0;
         lock (_stateLock)

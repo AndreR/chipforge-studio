@@ -805,4 +805,109 @@ public sealed class TrackerSnapshotTests
             }
         }
     }
+
+    [Fact]
+    public void PrewarmSidSnapshot_AppliesMidiTempoSlowdownToSnapshotAndTimeline()
+    {
+        string tmpMidi = Path.Combine(Path.GetTempPath(), $"cf_tempo_slow_{Guid.NewGuid():N}.mid");
+        try
+        {
+            static void WriteVarLen(List<byte> buf, int val)
+            {
+                var stack = new Stack<byte>();
+                stack.Push((byte)(val & 0x7F));
+                val >>= 7;
+                while (val > 0)
+                {
+                    stack.Push((byte)((val & 0x7F) | 0x80));
+                    val >>= 7;
+                }
+                while (stack.Count > 0)
+                    buf.Add(stack.Pop());
+            }
+
+            var midi = new List<byte>();
+            midi.AddRange("MThd"u8);
+            midi.AddRange([0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0]); // format 1, 2 tracks, div 480
+
+            void AddTrack(List<byte> evBytes)
+            {
+                midi.AddRange("MTrk"u8);
+                int len = evBytes.Count + 4;
+                midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+                midi.AddRange(evBytes);
+                midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+            }
+
+            // Track 0: 132 BPM (454545 us = 0x06EF91) at tick 0, then slowdown to 40 BPM (1500000 us = 0x16E360) at tick 3840
+            var t0 = new List<byte>();
+            t0.AddRange([0x00, 0xFF, 0x51, 0x03, 0x06, 0xEF, 0x91]);
+            WriteVarLen(t0, 3840);
+            t0.AddRange([0xFF, 0x51, 0x03, 0x16, 0xE3, 0x60]);
+            AddTrack(t0);
+
+            // Track 1: 8 quarter notes (ticks 0..3840 at 132 BPM) + 4 quarter notes (ticks 3840..5760 at 40 BPM)
+            var t1 = new List<byte>();
+            t1.AddRange([0x00, 0xC0, 40]);
+            for (int i = 0; i < 12; i++)
+            {
+                t1.Add(0x00);
+                t1.AddRange([0x90, (byte)(60 + (i % 5)), 100]);
+                WriteVarLen(t1, 480);
+                t1.AddRange([0x80, (byte)(60 + (i % 5)), 0]);
+            }
+            AddTrack(t1);
+            File.WriteAllBytes(tmpMidi, [.. midi]);
+
+            PreviewAudioService.ClearSidInstruments();
+            var opts = new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                SidModel = SidChipModel.Mos8580,
+                NumSids = 1,
+                Multispeed = 1,
+                Autotune = true,
+                AutotuneIterations = 1,
+                Accompany = AccompanimentMode.Off,
+                Strophes = 1,
+            };
+
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+
+            var snap = PreviewAudioService.LastTrackerSnapshot;
+            Assert.NotNull(snap);
+            Assert.NotNull(snap!.RowTimesSec);
+            Assert.True(snap.TotalRows >= 40);
+
+            bool hasTempoCmd = false;
+            for (int ch = 0; ch < snap.ChannelRows.Length; ch++)
+            {
+                for (int r = 0; r < snap.TotalRows; r++)
+                {
+                    if (snap.ChannelRows[ch][r].Cmd is Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo)
+                    {
+                        hasTempoCmd = true;
+                        break;
+                    }
+                }
+            }
+            Assert.True(hasTempoCmd, "Expected expressive MIDI tempo commands in ChannelRows.");
+
+            double earlyRowDt = snap.TimeForRow(1) - snap.TimeForRow(0);
+            int lastRow = snap.TotalRows - 1;
+            double lateRowDt = snap.TimeForRow(lastRow) - snap.TimeForRow(lastRow - 1);
+            Assert.True(lateRowDt > earlyRowDt * 2.5,
+                $"Expected late row duration ({lateRowDt:F4}s) to reflect 40 BPM slowdown vs early row ({earlyRowDt:F4}s).");
+
+            var lastEv = PreviewAudioService.LastPreviewTimeline.OrderBy(e => e.StartSec).LastOrDefault();
+            Assert.NotNull(lastEv);
+            Assert.True(lastEv!.StartSec > snap.TotalRows * earlyRowDt * 0.8,
+                $"Expected final timeline event StartSec ({lastEv.StartSec:F2}s) to reflect cumulative slowdown.");
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
 }
