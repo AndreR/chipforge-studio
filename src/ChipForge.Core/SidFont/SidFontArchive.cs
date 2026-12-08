@@ -171,7 +171,8 @@ public static class SidFontArchive
 
     /// <summary>
     /// Removes duplicate <c>(genome, filter)</c> tiers and Pareto-dominated tiers so cost -&gt; loss
-    /// strictly improves by at least <paramref name="minGain"/> over cheaper-or-equal alternatives.
+    /// strictly improves by at least a loss-proportional threshold (capped at <paramref name="minGain"/>,
+    /// floored at <c>0.002</c> when <paramref name="minGain"/> &gt; 0) over cheaper-or-equal alternatives.
     /// </summary>
     public static List<SidFontTier> ParetoPruneTiers(IEnumerable<SidFontTier> candidates, float minGain = 0.010f)
     {
@@ -226,8 +227,9 @@ public static class SidFontArchive
                 }
                 else
                 {
+                    float requiredGain = MathF.Min(minGain, MathF.Max(0.002f, prev.Tier.Loss * 0.025f));
                     float improvement = prev.Tier.Loss - cand.Tier.Loss;
-                    if (improvement + eps < minGain)
+                    if (improvement + eps < requiredGain)
                     {
                         dominated = true;
                         break;
