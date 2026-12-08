@@ -4151,4 +4151,90 @@ mod tests {
         assert_eq!(rc2, 0);
         assert!(rej_l.is_infinite(), "Seed without modulator bits must return INFINITY");
     }
+
+    #[test]
+    fn test_compute_genome_pitch_penalty_portamento_tracking() {
+        use crate::loss::compute_genome_pitch_penalty;
+
+        let sr = 24000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let mut g_ref = SidGenome::default();
+        g_ref.ad = 0x09;
+        g_ref.sr = 0xF8;
+        g_ref.wt_len = 1;
+        g_ref.wt_wave[0] = 0x41;
+        g_ref.wt_note[0] = 0x00;
+
+        let (ref_wav, peak) = renderer.synthesize_genome(&g_ref, 60, 0.80, 1.0, 1, None, true);
+        let mut ref_f = compute_audio_features(&ref_wav, sr, 60, Some(0.80), peak);
+        assert!(ref_f.tonal_strength >= 0.40, "expected tonal_strength >= 0.40, got {}", ref_f.tonal_strength);
+        assert!(ref_f.p95_pitch_dev_cents < 35.0, "expected p95_pitch_dev_cents < 35.0, got {}", ref_f.p95_pitch_dev_cents);
+        ref_f.tonal_pitch_st = 0.0;
+        ref_f.gate_frames = 40;
+
+        let make_wt = |rows: &[(u8, u8)]| {
+            let mut g = SidGenome::default();
+            g.wt_len = rows.len() as u8;
+            g.wt_loop = -1;
+            for (i, &(w, n)) in rows.iter().enumerate() {
+                g.wt_wave[i] = w;
+                g.wt_note[i] = n;
+            }
+            g
+        };
+
+        // Test 1: Permanent $F2 pitch drop held after $F1 00 stop must be strongly penalized (> 20.0)
+        let g_perm_drop = make_wt(&[
+            (0xF2, 0x41),
+            (0x01, 0x80),
+            (0xF1, 0x00),
+            (0x09, 0x80),
+            (0xF6, 0x06),
+        ]);
+        let pen_perm = compute_genome_pitch_penalty(&ref_f, &g_perm_drop);
+        assert!(
+            pen_perm > 20.0,
+            "permanent $F2 pitch drop must be strongly penalized (> 20.0), got {pen_perm}"
+        );
+
+        // Test 2: Hardware-valid stopped 1-tick scoops with note reset back to 0x00 stay penalty-free (== 0.0)
+        let g_scoop_reset_stop = make_wt(&[(0xF2, 0x41), (0x41, 0x00), (0xF1, 0x00)]);
+        let pen_scoop_1 = compute_genome_pitch_penalty(&ref_f, &g_scoop_reset_stop);
+        assert_eq!(
+            pen_scoop_1, 0.0,
+            "1-tick scoop with note reset + $F1 00 stop must remain penalty-free, got {pen_scoop_1}"
+        );
+
+        let g_scoop_stop_reset = make_wt(&[(0xF2, 0x41), (0xF1, 0x00), (0x41, 0x00)]);
+        let pen_scoop_2 = compute_genome_pitch_penalty(&ref_f, &g_scoop_stop_reset);
+        assert_eq!(
+            pen_scoop_2, 0.0,
+            "1-tick scoop with $F1 00 stop + note reset must remain penalty-free, got {pen_scoop_2}"
+        );
+
+        // Unstopped [(0xF2, 0x41), (0x41, 0x00)] keeps porta_speed active past wt_len (slides to 0 Hz in GT2)
+        let g_unstopped = make_wt(&[(0xF2, 0x41), (0x41, 0x00)]);
+        let pen_unstopped = compute_genome_pitch_penalty(&ref_f, &g_unstopped);
+        assert!(
+            pen_unstopped > 20.0,
+            "unstopped $F2 without $F1 00 must be penalized (> 20.0), got {pen_unstopped}"
+        );
+
+        // Test 3: High pitch movement reference (e.g. Bird Tweet / Phone Ring) or octave-shifted ref stays penalty-free
+        let mut ref_moving = ref_f.clone();
+        ref_moving.p95_pitch_dev_cents = 50.0;
+        assert_eq!(
+            compute_genome_pitch_penalty(&ref_moving, &g_perm_drop),
+            0.0,
+            "high p95_pitch_dev_cents reference must bypass wt_held_pitch_loss"
+        );
+
+        let mut ref_oct = ref_f;
+        ref_oct.tonal_pitch_st = 12.0;
+        assert_eq!(
+            compute_genome_pitch_penalty(&ref_oct, &g_perm_drop),
+            0.0,
+            "octave-shifted reference (tonal_pitch_st = 12.0) must bypass wt_held_pitch_loss"
+        );
+    }
 }
