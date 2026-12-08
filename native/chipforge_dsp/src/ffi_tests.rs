@@ -4237,4 +4237,140 @@ mod tests {
             "octave-shifted reference (tonal_pitch_st = 12.0) must bypass wt_held_pitch_loss"
         );
     }
+
+    #[test]
+    fn test_coarse_sweep_universal_archetypes() {
+        let mut seed = SidGenome::default();
+        seed.wt_len = 1;
+        seed.wt_wave[0] = 0x41; // Non-noise seed to verify pure sustain-noise is always emitted
+        seed.wt_note[0] = 0x00;
+
+        let opts = SearchOptions::default();
+
+        for &ms in &[1i32, 4i32] {
+            let ms_scale = ms as f64;
+            let d3 = ((3.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let d4 = ((4.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let d5 = ((5.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+
+            let cands = crate::autotune::generate_coarse_sweep_candidates_ex(&seed, ms, &opts);
+            let has_wt = |rows: &[(u8, u8)]| -> bool {
+                cands.iter().any(|c| {
+                    (c.wt_len as usize) == rows.len()
+                        && c.wt_loop == -1
+                        && rows.iter().enumerate().all(|(i, &(w, n))| c.wt_wave[i] == w && c.wt_note[i] == n)
+                })
+            };
+
+            // 1. Membran- / Pauken-Pitch-Drops (ohne Loop)
+            assert!(has_wt(&[(0x81, 0xA4), (0x11, 12), (0x11, 5), (0x11, 0)]), "ms={ms}: missing timpani noise+drop");
+            assert!(has_wt(&[(0x11, 12), (0x11, 7), (0x11, 3), (0x11, 0)]), "ms={ms}: missing tri pitch-drop");
+            assert!(has_wt(&[(0x81, 0x9C), (0x21, 7), (0x11, 0)]), "ms={ms}: missing saw/tri drum drop");
+            assert!(has_wt(&[(0x11, 5), (0x11, 2), (0x11, 0)]), "ms={ms}: missing soft membrane drop");
+
+            // 2. Oktav- & Orgel-Fußlagen (+12, +19, +24) + Percussive-Organ-Attack
+            assert!(has_wt(&[(0x11, 0x0C)]), "ms={ms}: missing +12 organ/octave sustain");
+            assert!(has_wt(&[(0x11, 0x18)]), "ms={ms}: missing +24 organ/piccolo sustain");
+            assert!(has_wt(&[(0x11, 0x13)]), "ms={ms}: missing +19 nazard sustain");
+            assert!(has_wt(&[(0x41, 0x13), (d3, 0x80), (0x11, 0x00)]), "ms={ms}: missing 2-2/3' percussive organ attack");
+
+            // 3. RingMod-Glocken & Bell-Pluck
+            assert!(has_wt(&[(0x15, 0x00)]), "ms={ms}: missing 0x15 ringmod bell");
+            assert!(has_wt(&[(0x15, 0x0C), (d3, 0x80), (0x11, 0x0C)]), "ms={ms}: missing +12 ringmod->tri bell");
+            assert!(has_wt(&[(0x15, 0x18), (d3, 0x80), (0x11, 0x00)]), "ms={ms}: missing +24 ringmod->0 bell pluck");
+
+            // 4. Reines Sustain-Noise (immer aktiv, auch wenn seed nicht 0x81)
+            assert!(has_wt(&[(0x81, 0xC8)]), "ms={ms}: missing pure sustain noise 0xC8");
+            assert!(has_wt(&[(0x81, 0xA8)]), "ms={ms}: missing pure sustain noise 0xA8");
+
+            // 5. Combo-1V-Hybrid-Morph (per 0xF6 SETSR)
+            assert!(has_wt(&[(0x41, 0x00), (d5, 0x80), (0xF6, 0xC8), (0x11, 0x00)]), "ms={ms}: missing combo hybrid morph 1");
+            assert!(has_wt(&[(0x21, 0x0C), (d4, 0x80), (0xF6, 0xB8), (0x41, 0x00)]), "ms={ms}: missing combo hybrid morph 2");
+
+            // 6. Slow-Swell / Reverse-Hüllkurve (0xB0, 0xF2)
+            assert!(
+                cands.iter().any(|c| c.ad == 0xB0 && c.sr == 0xF2),
+                "ms={ms}: missing slow-swell envelope (0xB0, 0xF2)"
+            );
+            assert!(
+                cands.iter().any(|c| c.wt_len == 1 && c.wt_wave[0] == 0x81 && c.wt_note[0] == 0xC8 && c.ad == 0xB0 && c.sr == 0xF2),
+                "ms={ms}: missing reverse-cymbal noise + slow-swell combination"
+            );
+        }
+    }
+
+    #[test]
+    fn test_discover_score_batch_and_drum_batch_invariants() {
+        let sr = 24_000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Build 2 realistic target signatures (melodic bell + noise burst)
+        let mut g_bell = SidGenome::default();
+        g_bell.ad = 0x07;
+        g_bell.sr = 0x4A;
+        g_bell.wt_len = 2;
+        g_bell.wt_wave[..2].copy_from_slice(&[0x15, 0x11]);
+        g_bell.wt_note[..2].copy_from_slice(&[0x0C, 0x00]);
+        let (w_bell, p_bell) = renderer.synthesize_genome(&g_bell, 60, 0.45, 1.0, 1, None, true);
+        let f_bell = compute_audio_features(&w_bell, sr, 60, Some(0.45), p_bell);
+
+        let mut g_noise = SidGenome::default();
+        g_noise.ad = 0x06;
+        g_noise.sr = 0x26;
+        g_noise.wt_len = 1;
+        g_noise.wt_wave[0] = 0x81;
+        g_noise.wt_note[0] = 0xC0;
+        let (w_noise, p_noise) = renderer.synthesize_genome(&g_noise, 48, 0.14, 1.0, 1, None, true);
+        let f_noise = compute_audio_features(&w_noise, sr, 48, Some(0.14), p_noise);
+
+        let mut mel_sigs = Vec::with_capacity(872);
+        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig436(&f_bell));
+        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig436(&f_noise));
+
+        for &ms in &[1i32, 4i32] {
+            let mel_hits = crate::autotune::discover_score_batch(
+                0x1234_5678,
+                64,
+                60,
+                0.45,
+                0.75,
+                sr,
+                false,
+                ms,
+                &mel_sigs,
+                2,
+                100.0,
+                16,
+            );
+            assert!(!mel_hits.is_empty(), "ms={ms}: discover_score_batch returned no hits");
+            for h in &mel_hits {
+                assert!(h.score.is_finite() && h.score >= 0.0);
+                assert!(h.genome.wt_len >= 1 && h.genome.wt_len <= 16);
+                if h.genome.wt_loop >= 0 {
+                    assert!((h.genome.wt_loop as u8) < h.genome.wt_len);
+                }
+            }
+
+            let drum_sigs = crate::autotune::pack_erb_sig436(&f_noise);
+            let drum_hits = crate::autotune::discover_drum_score_batch(
+                0x8765_4321,
+                72,
+                sr,
+                false,
+                ms,
+                &drum_sigs,
+                1,
+                100.0,
+                16,
+            );
+            assert!(!drum_hits.is_empty(), "ms={ms}: discover_drum_score_batch returned no hits");
+            for h in &drum_hits {
+                assert!(h.score.is_finite() && h.score >= 0.0);
+                assert!(h.genome.wt_len >= 1 && h.genome.wt_len <= 16);
+                if h.genome.wt_loop >= 0 {
+                    assert!((h.genome.wt_loop as u8) < h.genome.wt_len);
+                }
+            }
+        }
+    }
 }
