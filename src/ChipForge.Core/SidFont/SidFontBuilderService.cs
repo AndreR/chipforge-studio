@@ -1770,7 +1770,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool IsDrum,
         int ProgramOrNote,
         string CellKey,
-        SidFontCell Cell);
+        SidFontCell Cell,
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
 
     private sealed class AutoTrainerJob
     {

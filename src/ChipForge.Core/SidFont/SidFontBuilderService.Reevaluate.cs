@@ -531,7 +531,12 @@ public sealed partial class SidFontBuilderService
             ? [.. options.Drums.Where(n => n >= SidFontGmCatalog.MinPercNote && n <= SidFontGmCatalog.MaxPercNote)]
             : null;
 
+        HashSet<string>? comboIdFilter = options.ComboIds is not null
+            ? new HashSet<string>(options.ComboIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+
         bool includeMelodic = progFilter is not null ? progFilter.Count > 0 : options.IncludeMelodic;
+        bool includeCombos = comboIdFilter is not null ? comboIdFilter.Count > 0 : options.IncludeCombos;
         bool includeDrums = drumFilter is not null
             ? drumFilter.Count > 0
             : (options.IncludeDrums || (options.Programs is null && options.Drums is null && options.IncludeMelodic));
@@ -578,6 +583,35 @@ public sealed partial class SidFontBuilderService
                         slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
                         SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
                     reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: false, prog, cellKey, cell));
+                    pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
+                }
+            }
+            else if (entry.ComboLayers is { Count: >= 2 } comboLayers)
+            {
+                if (!includeCombos || (comboIdFilter is not null && !comboIdFilter.Contains(entry.Id)))
+                    continue;
+
+                int primaryProg = Math.Clamp(comboLayers[0].Program, 0, 127);
+                foreach (var cell in entry.Cells)
+                {
+                    if (cell.Tiers.Count == 0)
+                        continue;
+                    if (!RegisterSpecs.ContainsKey(cell.Register) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
+                        continue;
+                    if (regFilter is not null && !regFilter.Contains(cell.Register))
+                        continue;
+                    if (durFilter is not null && !durFilter.Contains(cell.Duration))
+                        continue;
+                    if (velFilter is not null && !velFilter.Contains(cell.VelocityBand))
+                        continue;
+
+                    string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                    float oldBest = cell.Tiers.Min(t => t.Loss);
+                    int slotIdx = planSlots.Count;
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
+                        SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
+                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: false, primaryProg, cellKey, cell, comboLayers));
                     pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
                 }
             }
@@ -767,7 +801,9 @@ public sealed partial class SidFontBuilderService
 
                             string label = item.IsDrum
                                 ? $"PERC{item.ProgramOrNote:D2}"
-                                : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
+                                : item.ComboLayers is { Count: >= 2 }
+                                    ? $"{item.EntryId}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]"
+                                    : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
                             try
                             {
                         NativeDsp.chipforge_set_worker_slot(workerId);
@@ -837,7 +873,9 @@ public sealed partial class SidFontBuilderService
                                     GateSec = gateSec,
                                     VelocityDyn = velDyn,
                                 };
-                                refs[k] = RenderSf2Probe(sf2Path, [item.ProgramOrNote], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                                refs[k] = item.ComboLayers is { Count: >= 2 } comboLayers
+                                    ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel)
+                                    : RenderSf2Probe(sf2Path, [item.ProgramOrNote], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
                             }
 
                             int centerIdx = pitches.Length / 2;
@@ -1121,7 +1159,7 @@ public sealed partial class SidFontBuilderService
                 return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
             }
 
-            if (entry.GmProgram is int prog
+            if ((entry.GmProgram is int || entry.ComboLayers is { Count: >= 2 })
                 && RegisterSpecs.TryGetValue(cell.Register, out var regSpec)
                 && SidFontDurationSpecs.Specs.TryGetValue(cell.Duration, out var durSpec))
             {
@@ -1142,7 +1180,9 @@ public sealed partial class SidFontBuilderService
                             GateSec = gateSec,
                             VelocityDyn = velDyn,
                         };
-                        refs[k] = RenderSf2Probe(sf2Path, [prog], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                        refs[k] = entry.ComboLayers is { Count: >= 2 } comboLayers
+                            ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel)
+                            : RenderSf2Probe(sf2Path, [entry.GmProgram!.Value], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
                     }
                     cached = (refs, samples);
                     melodicCache[cacheKey] = cached;
