@@ -95,61 +95,79 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
         };
         let mut cur_rel_st: i32 = 0;
         let mut cur_is_abs = false;
+        let mut porta_speed: i32 = 0;
+        let mut porta_accum: i32 = 0;
         let mut held_nonzero_frames = 0usize;
         let mut max_held_st = 0.0f64;
         let sim_frames = ref_f.gate_frames.clamp(8, 64);
         for _f in 0..sim_frames {
-            let mut guard = 0usize;
-            while ptr >= 1 && ptr <= wt_len && guard < 16 {
-                guard += 1;
+            let mut skip_tickn_effects = false;
+            if ptr >= 1 && ptr <= wt_len {
                 let wb = genome.wt_wave[ptr - 1];
                 let nb = genome.wt_note[ptr - 1];
                 if wb >= 0xF0 {
+                    let cmd_num = wb & 0x0F;
+                    if cmd_num == 0x01 {
+                        porta_speed = nb as i32;
+                    } else if cmd_num == 0x02 {
+                        porta_speed = -(nb as i32);
+                    } else if cmd_num == 0x07 {
+                        cur_wave = nb;
+                    }
                     ptr += 1;
                     if ptr > wt_len {
                         ptr = wt_loop.map_or(0, |l| l + 1);
                     }
-                    continue;
-                }
-                if wb > 0x0F {
-                    cur_wave = if wb < 0xE0 { wb } else { wb & 0x0F };
-                    wavetime = 0;
-                    ptr += 1;
-                    if ptr > wt_len {
-                        ptr = wt_loop.map_or(0, |l| l + 1);
-                    }
-                    if nb != 0x80 {
-                        if nb < 0x80 {
-                            cur_rel_st = nb as i32;
-                            cur_is_abs = false;
-                        } else {
-                            cur_is_abs = true;
-                        }
-                    }
-                } else if wavetime != wb {
-                    wavetime = wavetime.wrapping_add(1);
                 } else {
-                    wavetime = 0;
-                    ptr += 1;
-                    if ptr > wt_len {
-                        ptr = wt_loop.map_or(0, |l| l + 1);
-                    }
-                    if nb != 0x80 {
-                        if nb < 0x80 {
-                            cur_rel_st = nb as i32;
-                            cur_is_abs = false;
-                        } else {
-                            cur_is_abs = true;
+                    let advance_row = if wb > 0x0F {
+                        cur_wave = if wb < 0xE0 { wb } else { wb & 0x0F };
+                        true
+                    } else if wavetime != wb {
+                        wavetime = wavetime.wrapping_add(1);
+                        false
+                    } else {
+                        true
+                    };
+                    if advance_row {
+                        wavetime = 0;
+                        ptr += 1;
+                        if ptr > wt_len {
+                            ptr = wt_loop.map_or(0, |l| l + 1);
+                        }
+                        if nb != 0x80 {
+                            if nb < 0x80 {
+                                cur_rel_st = nb as i32;
+                                cur_is_abs = false;
+                            } else {
+                                cur_is_abs = true;
+                            }
+                            porta_accum = 0;
+                            skip_tickn_effects = true;
                         }
                     }
                 }
-                break;
             }
-            if (0x10..0x80).contains(&cur_wave) && (cur_is_abs || (cur_rel_st % 12) != 0) {
-                held_nonzero_frames += 1;
-                let st_mag = if cur_is_abs { 12.0 } else { (cur_rel_st as f64).abs() };
-                if st_mag > max_held_st {
-                    max_held_st = st_mag;
+            if !skip_tickn_effects && porta_speed != 0 {
+                porta_accum = porta_accum.saturating_add(porta_speed);
+            }
+            if (0x10..0x80).contains(&cur_wave) {
+                let note_off_pitch = cur_is_abs || (cur_rel_st % 12) != 0;
+                let porta_off_pitch = porta_accum.abs() >= 16;
+                if note_off_pitch || porta_off_pitch {
+                    held_nonzero_frames += 1;
+                    let note_st = if cur_is_abs {
+                        12.0
+                    } else if (cur_rel_st % 12) != 0 {
+                        (cur_rel_st as f64).abs()
+                    } else {
+                        0.0
+                    };
+                    let porta_st = if porta_off_pitch {
+                        (porta_accum.abs() as f64 / 64.0).clamp(0.5, 12.0)
+                    } else {
+                        0.0
+                    };
+                    max_held_st = max_held_st.max(note_st.max(porta_st));
                 }
             }
         }
