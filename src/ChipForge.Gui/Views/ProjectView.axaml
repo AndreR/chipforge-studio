@@ -94,18 +94,18 @@
             <StackPanel Grid.Row="1" Spacing="10" Margin="12">
               <StackPanel Spacing="4">
                 <TextBlock Classes="label" Text="{l:T MidiInputFolder}" />
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
-                  <TextBox Grid.Column="0" Text="{Binding Session.InputPath}" PlaceholderText="{l:T InputPlaceholder}" />
-                  <Button Grid.Column="1" Padding="8,5" Content="{l:T BrowseMidi}" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
-                  <Button Grid.Column="2" Padding="8,5" Content="{l:T BatchFolder}" Click="OnBrowseBatchClick" />
+                <Grid Classes="btnGroup" ColumnDefinitions="*,Auto,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.InputPath}" PlaceholderText="{l:T InputPlaceholder}" />
+                  <Button Grid.Column="1" Classes="joinMiddle" Padding="8,5" Content="{l:T BrowseMidi}" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O" />
+                  <Button Grid.Column="2" Classes="joinRight" Padding="8,5" Content="{l:T BatchFolder}" Click="OnBrowseBatchClick" />
                 </Grid>
               </StackPanel>
 
               <StackPanel Spacing="4">
                 <TextBlock Classes="label" Text="{l:T OutputSngPath}" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                  <TextBox Grid.Column="0" Text="{Binding Session.OutputPath}" PlaceholderText="{l:T SngPlaceholder}" />
-                  <Button Grid.Column="1" Name="BrowseOutputBtn" Content="{l:T Browse}" Click="OnBrowseOutputClick" />
+                <Grid Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.OutputPath}" PlaceholderText="{l:T SngPlaceholder}" />
+                  <Button Grid.Column="1" Classes="joinRight" Name="BrowseOutputBtn" Content="{l:T Browse}" Click="OnBrowseOutputClick" />
                 </Grid>
               </StackPanel>
 

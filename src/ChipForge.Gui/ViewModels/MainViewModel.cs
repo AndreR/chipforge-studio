@@ -32,13 +32,14 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Session = new ProjectSession();
         Log = new LogService();
-        Conversion = new ConversionController(Session, Log);
-        Preview = new PreviewController(Session, Log);
+        Progress = new AppProgressService();
+        Conversion = new ConversionController(Session, Log, Progress);
+        Preview = new PreviewController(Session, Log, Progress);
         Tracks = new TracksViewModel(Session, Preview);
         Arrangement = new ArrangementViewModel(Session);
         Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview);
-        Synth = new SynthViewModel(Session, Preview);
+        Synth = new SynthViewModel(Session, Preview, Progress);
         SidFont = new SidFontViewModel(Session);
         Forge = new ForgeViewModel(Session, Preview, SidFont);
 
@@ -137,6 +138,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public ProjectSession Session { get; }
     public LogService Log { get; }
+    public AppProgressService Progress { get; }
     public ConversionController Conversion { get; }
     public PreviewController Preview { get; }
     public TracksViewModel Tracks { get; }
@@ -206,8 +208,6 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stageSpectrum = true;
     [ObservableProperty] private bool _stageSwapSid23;
     [ObservableProperty] private bool _stageVfdLocalizeFilters;
-    [ObservableProperty] private string _cliPreview = "";
-    [ObservableProperty] private string _toastMessage = "";
     [ObservableProperty] private bool _autoCheckUpdates = true;
     [ObservableProperty] private bool _hasAvailableUpdate;
     [ObservableProperty] private string _availableUpdateVersion = "";
@@ -219,6 +219,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private double _updateDownloadPercent;
     [ObservableProperty] private string _updateStatusText = "";
     private DateTimeOffset? _lastUpdateCheckUtc;
+    [ObservableProperty] private string _cliPreview = "";
+    [ObservableProperty] private string _toastMessage = "";
     [ObservableProperty] private bool _isToastVisible;
 
     public ObservableCollection<string> RecentFiles { get; } = [];
@@ -260,8 +262,6 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnStageSpectrumChanged(bool value) => ScheduleSave();
     partial void OnStageSwapSid23Changed(bool value) => ScheduleSave();
     partial void OnStageVfdLocalizeFiltersChanged(bool value) => ScheduleSave();
-    [ObservableProperty] private string _themeMode = "System";
-    [ObservableProperty] private int _languageIndex;
     partial void OnAutoCheckUpdatesChanged(bool value) => ScheduleSave();
 
     public string UpdatePillText => string.IsNullOrWhiteSpace(AvailableUpdateVersion)
@@ -369,6 +369,8 @@ public sealed partial class MainViewModel : ObservableObject
             catch { }
         }
     }
+    [ObservableProperty] private string _themeMode = "System";
+    [ObservableProperty] private int _languageIndex;
     [ObservableProperty] private int _presetIndex;
     public bool AutoOpenConsoleOnError { get; set; } = true;
 
@@ -575,10 +577,10 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.StageSpectrum is bool ss) StageSpectrum = ss;
                 if (s.StageSwapSid23 is bool s23) StageSwapSid23 = s23;
                 if (s.StageVfdLocalizeFilters is bool svl) StageVfdLocalizeFilters = svl;
-                RecentFiles.Clear();
-                if (s.RecentFiles is { Count: > 0 })
                 if (s.AutoCheckUpdates is bool acu) AutoCheckUpdates = acu;
                 _lastUpdateCheckUtc = s.LastUpdateCheckUtc;
+                RecentFiles.Clear();
+                if (s.RecentFiles is { Count: > 0 })
                 {
                     foreach (var rf in s.RecentFiles)
                         if (!string.IsNullOrWhiteSpace(rf) && File.Exists(rf))
@@ -638,10 +640,10 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.StageSpectrum = StageSpectrum;
         _settings.StageSwapSid23 = StageSwapSid23;
         _settings.StageVfdLocalizeFilters = StageVfdLocalizeFilters;
-        _settings.RecentFiles = RecentFiles.ToList();
-        _settings.SidFontPaths = SidFont.LoadedPacks
         _settings.AutoCheckUpdates = AutoCheckUpdates;
         _settings.LastUpdateCheckUtc = _lastUpdateCheckUtc;
+        _settings.RecentFiles = RecentFiles.ToList();
+        _settings.SidFontPaths = SidFont.LoadedPacks
             .Select(p => p.Path)
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .ToList();

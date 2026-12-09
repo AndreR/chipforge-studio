@@ -444,6 +444,7 @@ public sealed partial class ProjectSession : ObservableObject
     /// <summary>Sets a single MIDI file as input and derives the .sng output path.</summary>
     public void SetMidiInput(string midiPath)
     {
+        PreviewAudioService.ClearMixOptimizationOverlay();
         SourceAudioPath = null;
         ActiveAudioRefMap = null;
         ActiveAudioRefMapPath = null;
@@ -458,6 +459,7 @@ public sealed partial class ProjectSession : ObservableObject
         ChipForge.Core.Audio2Sid.AudioRefMap? refMap,
         string? refMapPath)
     {
+        PreviewAudioService.ClearMixOptimizationOverlay();
         SourceAudioPath = sourceAudioPath;
         ActiveAudioRefMap = refMap;
         ActiveAudioRefMapPath = refMapPath;
@@ -543,6 +545,7 @@ public sealed partial class ProjectSession : ObservableObject
         BypassTrackerEdits = false;
 
         PreviewAudioService.ClearSidInstruments();
+        PreviewAudioService.ClearMixOptimizationOverlay();
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(HasMidi));
         OnPropertyChanged(nameof(IsStandaloneMode));
@@ -619,6 +622,7 @@ public sealed partial class ProjectSession : ObservableObject
         }
         ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
+        PreviewAudioService.ClearMixOptimizationOverlay();
 
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(HasMidi));
@@ -653,6 +657,7 @@ public sealed partial class ProjectSession : ObservableObject
         BypassTrackerEdits = false;
 
         PreviewAudioService.ClearSidInstruments();
+        PreviewAudioService.ClearMixOptimizationOverlay();
 
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         OnPropertyChanged(nameof(IsStandaloneMode));
@@ -762,6 +767,8 @@ public sealed partial class ProjectSession : ObservableObject
                 IsPlanBusy = false;
         }
     }
+
+    public bool IsArrangementEdited => _arrangementEdited;
 
     /// <summary>Marks the strophe plan as user-edited (it will be passed to the converter).</summary>
     public void MarkArrangementEdited()
@@ -1046,6 +1053,7 @@ public sealed partial class ProjectSession : ObservableObject
         }
 
         PreviewAudioService.RestoreProjectInstruments(proj.Instruments);
+        PreviewAudioService.SetActiveMixOptimizationLayer(proj.Arrangement.MixOptimization);
         TracksChanged?.Invoke();
         OptionsChanged?.Invoke();
         }
@@ -1156,6 +1164,7 @@ public sealed partial class ProjectSession : ObservableObject
                 StrophePlan = StrophePlan.Select(s => s.Clone()).ToList(),
                 ChordTrack = ChordTrack.Select(c => c.Clone()).ToList(),
                 TrackerBookmarks = TrackerBookmarks.Select(b => b.Clone()).ToList(),
+                MixOptimization = PreviewAudioService.GetActiveMixOptimizationLayer(),
             },
             Tracker = new ProjectTrackerData
             {

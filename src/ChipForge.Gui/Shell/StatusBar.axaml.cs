@@ -22,15 +22,18 @@ public partial class StatusBar : UserControl
         if (_vm is not null)
         {
             _vm.Conversion.PropertyChanged -= OnChanged;
+            _vm.Progress.PropertyChanged -= OnChanged;
             _vm.Log.PropertyChanged -= OnChanged;
             _vm.Forge.PropertyChanged -= OnChanged;
+            Loc.Instance.PropertyChanged -= OnChanged;
         }
         _vm = DataContext as MainViewModel;
         if (_vm is null) return;
         _vm.Conversion.PropertyChanged += OnChanged;
+        _vm.Progress.PropertyChanged += OnChanged;
         _vm.Log.PropertyChanged += OnChanged;
         _vm.Forge.PropertyChanged += OnChanged;
-        Loc.Instance.PropertyChanged += (_, _) => Refresh();
+        Loc.Instance.PropertyChanged += OnChanged;
         Refresh();
     }
 
@@ -41,15 +44,16 @@ public partial class StatusBar : UserControl
         if (_vm is null) return;
         var c = _vm.Conversion;
         var log = _vm.Log;
+        bool isBusy = c.IsConverting || _vm.Progress.IsActive;
 
         StatusLabel.Text = c.IsConverting
             ? c.StatusText
             : string.IsNullOrWhiteSpace(c.StatusText) ? Loc.Instance["StatusReady"] : c.StatusText;
 
-        StatusLed.Classes.Set("busy", c.IsConverting);
-        StatusLed.Classes.Set("error", !c.IsConverting && log.ErrorCount > 0);
-        StatusLed.Classes.Set("warn", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount > 0);
-        StatusLed.Classes.Set("ok", !c.IsConverting && log.ErrorCount == 0 && log.WarningCount == 0);
+        StatusLed.Classes.Set("busy", isBusy);
+        StatusLed.Classes.Set("error", !isBusy && log.ErrorCount > 0);
+        StatusLed.Classes.Set("warn", !isBusy && log.ErrorCount == 0 && log.WarningCount > 0);
+        StatusLed.Classes.Set("ok", !isBusy && log.ErrorCount == 0 && log.WarningCount == 0);
 
         ForgeLed.Classes.Set("busy", _vm.Forge.IsRunning && !_vm.Forge.IsPaused);
         ForgeLed.Classes.Set("warn", _vm.Forge.IsRunning && _vm.Forge.IsPaused);
@@ -85,6 +89,11 @@ public partial class StatusBar : UserControl
         _vm?.Forge.RequestOpenWindow();
     }
 
+    private void OnCancelProgressClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Progress.CancelActive();
+    }
+
     private void OnStatusLabelPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
         if (_vm is null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
@@ -96,15 +105,15 @@ public partial class StatusBar : UserControl
         }
     }
 
-    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
-    }
-}
     private async void OnUpdatePillClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null && TopLevel.GetTopLevel(this) is Window owner)
             await new AboutDialog(_vm).ShowDialog(owner);
     }
 
+    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
+    }
+}

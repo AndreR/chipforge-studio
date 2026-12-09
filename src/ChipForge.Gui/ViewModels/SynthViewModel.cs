@@ -3,11 +3,14 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
 using ChipForge.Gui.Services;
 using ChipForge.Gui.State;
@@ -115,6 +118,56 @@ public sealed partial class WtStepVm : ObservableObject
     }
 }
 
+/// <summary>One suggested song-local combo instrument surfaced by the Mix &amp; Filter Optimizer.</summary>
+public sealed partial class ComboSuggestionRowVm : ObservableObject
+{
+    public ComboSuggestionRowVm(ComboInstrumentSuggestion model, string savingsBadge, string localizedReason)
+    {
+        _model = model;
+        _savingsBadge = savingsBadge;
+        _localizedReason = localizedReason;
+        _isApplied = model.IsApplied;
+        _builtInstrumentId = model.BuiltInstrumentId;
+    }
+
+    [ObservableProperty] private ComboInstrumentSuggestion _model;
+    [ObservableProperty] private string _savingsBadge;
+    [ObservableProperty] private string _localizedReason;
+    [ObservableProperty] private bool _isApplied;
+    [ObservableProperty] private int? _builtInstrumentId;
+
+    public string SuggestionId => Model.SuggestionId;
+    public string Label => Model.Label;
+    public string Reason => LocalizedReason;
+    public bool CanBuild => !IsApplied;
+    public bool CanExportToSidFont => IsApplied && BuiltInstrumentId.HasValue;
+    public string BuiltInstrumentBadge => BuiltInstrumentId is { } id ? $"#{id:D2}" : "";
+
+    partial void OnModelChanged(ComboInstrumentSuggestion value)
+    {
+        OnPropertyChanged(nameof(SuggestionId));
+        OnPropertyChanged(nameof(Label));
+        OnPropertyChanged(nameof(Reason));
+    }
+
+    partial void OnLocalizedReasonChanged(string value)
+    {
+        OnPropertyChanged(nameof(Reason));
+    }
+
+    partial void OnIsAppliedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanBuild));
+        OnPropertyChanged(nameof(CanExportToSidFont));
+    }
+
+    partial void OnBuiltInstrumentIdChanged(int? value)
+    {
+        OnPropertyChanged(nameof(CanExportToSidFont));
+        OnPropertyChanged(nameof(BuiltInstrumentBadge));
+    }
+}
+
 /// <summary>
 /// View model of the "Synth" workspace: SID instrument browser, ADSR / filter / pulse / vibrato rack,
 /// wavetable sequencer, GT2 expert registers, SF2 layer builder and keyboard audition.
@@ -124,16 +177,21 @@ public sealed partial class SynthViewModel : ObservableObject
 {
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;
+    private readonly AppProgressService _progress;
     private bool _loading;
     private bool _suppressSelectionClear;
     private CancellationTokenSource? _liveSpecCts;
+    private CancellationTokenSource? _mixOptCts;
 
-    public SynthViewModel(ProjectSession session, PreviewController preview)
+    public SynthViewModel(ProjectSession session, PreviewController preview, AppProgressService? progress = null)
     {
         _session = session;
         _preview = preview;
+        _progress = progress ?? new AppProgressService();
         _session.MidiLoaded += RefreshInstruments;
+        _session.TracksChanged += RefreshInstruments;
         _session.PropertyChanged += OnSessionPropertyChanged;
+        Loc.Instance.PropertyChanged += OnLocPropertyChanged;
         PreviewAudioService.InstrumentsCustomized += OnPreviewInstrumentsCustomized;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
@@ -143,15 +201,56 @@ public sealed partial class SynthViewModel : ObservableObject
     public void Shutdown()
     {
         _session.MidiLoaded -= RefreshInstruments;
+        _session.TracksChanged -= RefreshInstruments;
         _session.PropertyChanged -= OnSessionPropertyChanged;
+        Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
         PreviewAudioService.InstrumentsCustomized -= OnPreviewInstrumentsCustomized;
         _liveSpecCts?.Cancel();
         _liveSpecCts?.Dispose();
         _liveSpecCts = null;
+        _mixOptCts?.Cancel();
+        _mixOptCts?.Dispose();
+        _mixOptCts = null;
+    }
+
+    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        int savedEffort = _mixOptEffortIndex;
+        int savedReg = _ruleRegisterIndex;
+        int savedVel = _ruleVelocityIndex;
+        int savedDur = _ruleDurationIndex;
+        int savedArt = _ruleArticulationIndex;
+
+        OnPropertyChanged(nameof(MixOptEffortOptions));
+        OnPropertyChanged(nameof(RuleRegisterOptions));
+        OnPropertyChanged(nameof(RuleVelocityOptions));
+        OnPropertyChanged(nameof(RuleDurationOptions));
+        OnPropertyChanged(nameof(RuleArticulationOptions));
+
+        _mixOptEffortIndex = savedEffort;
+        _ruleRegisterIndex = savedReg;
+        _ruleVelocityIndex = savedVel;
+        _ruleDurationIndex = savedDur;
+        _ruleArticulationIndex = savedArt;
+
+        OnPropertyChanged(nameof(MixOptEffortIndex));
+        OnPropertyChanged(nameof(RuleRegisterIndex));
+        OnPropertyChanged(nameof(RuleVelocityIndex));
+        OnPropertyChanged(nameof(RuleDurationIndex));
+        OnPropertyChanged(nameof(RuleArticulationIndex));
+
+        RefreshMixOptimizationState();
+        OnPropertyChanged(nameof(MixComboSuggestionsLabel));
     }
 
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ProjectSession.HasMidi))
+        {
+            OnPropertyChanged(nameof(CanOptimizeMix));
+            OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
+            OnPropertyChanged(nameof(CanAutotuneAll));
+        }
         if (e.PropertyName is nameof(ProjectSession.SoundFontPath) or nameof(ProjectSession.HasSoundFont)
             && IsSpectrogramMode && HasSelection)
         {
@@ -170,9 +269,15 @@ public sealed partial class SynthViewModel : ObservableObject
             bool listChanged = svcList.Count != Instruments.Count
                 || svcList.Any(ins => !Instruments.Any(item => ReferenceEquals(item.Def, ins)));
             if (listChanged)
+            {
                 RefreshInstruments();
+            }
             else
+            {
                 OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
+                OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+                RefreshMixOptimizationState();
+            }
         }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
@@ -234,10 +339,35 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _proRoutingMode;
     [ObservableProperty] private bool _hasVariantRouting;
-    [ObservableProperty] private int _ruleRegisterIndex;
-    [ObservableProperty] private int _ruleVelocityIndex;
-    [ObservableProperty] private int _ruleDurationIndex;
-    [ObservableProperty] private int _ruleArticulationIndex;
+    [ObservableProperty] private bool _preferTrackOverrides = true;
+    [ObservableProperty] private bool _useLoadedInstrumentsOnly;
+    public bool CanUseLoadedInstrumentsOnly => CanOptimizeMix && HasInstruments;
+    public bool HasManualArrangementOrInstrumentEdits => _session.IsArrangementEdited || PreviewAudioService.IsManualInstrumentMode;
+    private int _ruleRegisterIndex;
+    public int RuleRegisterIndex
+    {
+        get => _ruleRegisterIndex;
+        set { if (value >= 0 && SetProperty(ref _ruleRegisterIndex, value)) OnRuleRegisterIndexChanged(value); }
+    }
+    private int _ruleVelocityIndex;
+    public int RuleVelocityIndex
+    {
+        get => _ruleVelocityIndex;
+        set { if (value >= 0 && SetProperty(ref _ruleVelocityIndex, value)) OnRuleVelocityIndexChanged(value); }
+    }
+    private int _ruleDurationIndex;
+    public int RuleDurationIndex
+    {
+        get => _ruleDurationIndex;
+        set { if (value >= 0 && SetProperty(ref _ruleDurationIndex, value)) OnRuleDurationIndexChanged(value); }
+    }
+    private int _ruleArticulationIndex;
+    public int RuleArticulationIndex
+    {
+        get => _ruleArticulationIndex;
+        set { if (value >= 0 && SetProperty(ref _ruleArticulationIndex, value)) OnRuleArticulationIndexChanged(value); }
+    }
+
     [ObservableProperty] private int _ruleMinPitch;
     [ObservableProperty] private int _ruleMaxPitch = 127;
     [ObservableProperty] private int _ruleMinVel = 1;
@@ -245,14 +375,117 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private double _ruleMinDurSec;
     [ObservableProperty] private double _ruleMaxDurSec = 99.0;
     [ObservableProperty] private int _auditionVelocity = 96;
+
+    public decimal? RuleMinPitchDec { get => RuleMinPitch; set { if (value is { } v) RuleMinPitch = Math.Clamp((int)decimal.Round(v), 0, 127); } }
+    public decimal? RuleMaxPitchDec { get => RuleMaxPitch; set { if (value is { } v) RuleMaxPitch = Math.Clamp((int)decimal.Round(v), 0, 127); } }
+    public decimal? RuleMinVelDec { get => RuleMinVel; set { if (value is { } v) RuleMinVel = Math.Clamp((int)decimal.Round(v), 1, 127); } }
+    public decimal? RuleMaxVelDec { get => RuleMaxVel; set { if (value is { } v) RuleMaxVel = Math.Clamp((int)decimal.Round(v), 1, 127); } }
+    public decimal? RuleMinDurSecDec { get => (decimal)Math.Round(RuleMinDurSec, 2); set { if (value is { } v) RuleMinDurSec = Math.Clamp((double)v, 0.0, 99.0); } }
+    public decimal? RuleMaxDurSecDec { get => (decimal)Math.Round(RuleMaxDurSec, 2); set { if (value is { } v) RuleMaxDurSec = Math.Clamp((double)v, 0.0, 99.0); } }
+    public decimal? AuditionVelocityDec { get => AuditionVelocity; set { if (value is { } v) AuditionVelocity = Math.Clamp((int)decimal.Round(v), 1, 127); } }
     [ObservableProperty] private bool _auditionSelectedLayerOnly;
+    [ObservableProperty] private bool _isMixOptimizing;
+    private int _mixOptEffortIndex;
+    public int MixOptEffortIndex
+    {
+        get => _mixOptEffortIndex;
+        set
+        {
+            if (value < 0) return;
+            SetProperty(ref _mixOptEffortIndex, Math.Clamp(value, 0, 2));
+        }
+    }
+
+    public IReadOnlyList<string> MixOptEffortOptions =>
+    [
+        Loc.Instance["MixOptEffortFast"],
+        Loc.Instance["MixOptEffortStandard"],
+        Loc.Instance["MixOptEffortThorough"],
+    ];
+
+    private MixOptimizationEffort SelectedMixEffort => MixOptEffortIndex switch
+    {
+        1 => MixOptimizationEffort.Standard,
+        2 => MixOptimizationEffort.Thorough,
+        _ => MixOptimizationEffort.Fast,
+    };
+    [ObservableProperty] private bool _hasMixOptimizationOverlay;
+    [ObservableProperty] private bool _isMixReportExpanded = true;
+    [ObservableProperty] private string _mixReportHeaderText = "";
+    [ObservableProperty] private string _mixReportMetricsText = "";
+    [ObservableProperty] private string _mixStatFiltersValue = "0";
+    [ObservableProperty] private string _mixStatVolValue = "0";
+    [ObservableProperty] private string _mixStatTiersValue = "0";
+    [ObservableProperty] private string _mixStatSubVarsValue = "0";
+    [ObservableProperty] private string _mixStatLossValue = "0.000 → 0.000";
+    [ObservableProperty] private bool _isMixLossImproved;
+    [ObservableProperty] private string? _mixReportNoSf2Warning;
+
+    public ObservableCollection<ComboSuggestionRowVm> ComboSuggestions { get; } = [];
+    public bool HasComboSuggestions => ComboSuggestions.Count > 0;
+    public bool CanExportSelectedToCustomSidFont => Current is not null && !IsBusy && !IsMixOptimizing;
+    public bool CanOptimizeMix => _session.HasMidi && !IsBusy && !IsMixOptimizing;
+    public bool CanAutotuneAll => _session.HasMidi && !IsBusy && !IsMixOptimizing;
+    public bool CanResetMixOpt => HasMixOptimizationOverlay && !IsBusy && !IsMixOptimizing;
+    public bool CanResetAuto => !IsBusy && !IsMixOptimizing;
+    public bool CanRunMixAction => !IsBusy && !IsMixOptimizing;
+    public bool CanBuildSf2 => !IsBuildingSf2 && !IsMixOptimizing;
+    public bool HasMixReportNoSf2Warning => !string.IsNullOrWhiteSpace(MixReportNoSf2Warning);
+    public bool ShowComboSuggestionsPanel => HasMixOptimizationOverlay && HasComboSuggestions && IsMixReportExpanded;
+    public string MixComboSuggestionsLabel => Loc.Format("MixOptComboSuggestionsChip", ComboSuggestions.Count);
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanOptimizeMix));
+        OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
+        OnPropertyChanged(nameof(CanAutotuneAll));
+        OnPropertyChanged(nameof(CanResetMixOpt));
+        OnPropertyChanged(nameof(CanResetAuto));
+        OnPropertyChanged(nameof(CanRunMixAction));
+        OnPropertyChanged(nameof(CanDeleteSelected));
+        OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+    }
+
+    partial void OnIsMixOptimizingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanOptimizeMix));
+        OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
+        OnPropertyChanged(nameof(CanAutotuneAll));
+        OnPropertyChanged(nameof(CanResetMixOpt));
+        OnPropertyChanged(nameof(CanResetAuto));
+        OnPropertyChanged(nameof(CanRunMixAction));
+        OnPropertyChanged(nameof(CanBuildSf2));
+        OnPropertyChanged(nameof(CanDeleteSelected));
+        OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+    }
+
+    partial void OnIsBuildingSf2Changed(bool value)
+    {
+        OnPropertyChanged(nameof(CanBuildSf2));
+    }
+
+    partial void OnHasMixOptimizationOverlayChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanResetMixOpt));
+        OnPropertyChanged(nameof(ShowComboSuggestionsPanel));
+    }
+
+    partial void OnIsMixReportExpandedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowComboSuggestionsPanel));
+    }
+
+    partial void OnMixReportNoSf2WarningChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasMixReportNoSf2Warning));
+    }
 
     private bool _loadingRule;
 
-    public IReadOnlyList<string> RuleRegisterOptions { get; } = ["Alle (0–127)", "Low (0–54)", "Mid (55–72)", "High (73–127)", "Custom"];
-    public IReadOnlyList<string> RuleVelocityOptions { get; } = ["Alle (1–127)", "Soft (1–63)", "Mid (64–99)", "Hard (100–127)", "Custom"];
-    public IReadOnlyList<string> RuleDurationOptions { get; } = ["Alle", "Short (<0.35s)", "Long (0.35–1.5s)", "Sustained (>1.5s)", "Custom"];
-    public IReadOnlyList<string> RuleArticulationOptions { get; } = ["Alle", "Retrigger", "Legato"];
+    public IReadOnlyList<string> RuleRegisterOptions => [Loc.Instance["SynthRuleAllRange0_127"], "Low (0–54)", "Mid (55–72)", "High (73–127)", Loc.Instance["PresetCustom"]];
+    public IReadOnlyList<string> RuleVelocityOptions => [Loc.Instance["SynthRuleAllRange1_127"], "Soft (1–63)", "Mid (64–99)", "Hard (100–127)", Loc.Instance["PresetCustom"]];
+    public IReadOnlyList<string> RuleDurationOptions => [Loc.Instance["SynthRuleAll"], "Short (<0.35s)", "Long (0.35–1.5s)", "Sustained (>1.5s)", Loc.Instance["PresetCustom"]];
+    public IReadOnlyList<string> RuleArticulationOptions => [Loc.Instance["SynthRuleAll"], "Retrigger", "Legato"];
 
     public bool IsRackMode => WorkspaceModeIndex == 0;
     public bool IsSpectrogramMode => WorkspaceModeIndex == 1;
@@ -391,6 +624,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(HasInstruments));
+        OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
         OnPropertyChanged(nameof(CanDeleteSelected));
         OnPropertyChanged(nameof(ShowRightWorkspace));
         OnPropertyChanged(nameof(ShowEmptyState));
@@ -398,6 +632,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(AddVariantLabel));
         OnPropertyChanged(nameof(IsComboInstrument));
         OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
+        OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
 
         var keep = prevId is { } pid ? FilteredInstruments.FirstOrDefault(i => i.Id == pid) : null;
         if (keep is null && prevId is { } childPid && Instruments.FirstOrDefault(i => i.Id == childPid) is { IsGroupChild: true } prevChild)
@@ -407,6 +642,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
         keep ??= FilteredInstruments.FirstOrDefault() ?? Instruments.FirstOrDefault();
         Selected = keep;
+        RefreshMixOptimizationState();
         InstrumentsChanged?.Invoke();
     }
 
@@ -482,6 +718,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(AddVariantLabel));
         OnPropertyChanged(nameof(IsComboInstrument));
         OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
+        OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         if (value is not null)
         {
             LoadEditor(value.Def);
@@ -520,7 +757,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
     }
 
-    partial void OnRuleRegisterIndexChanged(int value)
+    private void OnRuleRegisterIndexChanged(int value)
     {
         if (_loadingRule || value == 4) return;
         string p = value switch { 1 => "low", 2 => "mid", 3 => "high", _ => "any" };
@@ -532,7 +769,7 @@ public sealed partial class SynthViewModel : ObservableObject
         CommitVariantRule();
     }
 
-    partial void OnRuleVelocityIndexChanged(int value)
+    private void OnRuleVelocityIndexChanged(int value)
     {
         if (_loadingRule || value == 4) return;
         string p = value switch { 1 => "soft", 2 => "mid", 3 => "hard", _ => "any" };
@@ -544,7 +781,7 @@ public sealed partial class SynthViewModel : ObservableObject
         CommitVariantRule();
     }
 
-    partial void OnRuleDurationIndexChanged(int value)
+    private void OnRuleDurationIndexChanged(int value)
     {
         if (_loadingRule || value == 4) return;
         string p = value switch { 1 => "short", 2 => "long", 3 => "sustained", _ => "any" };
@@ -556,17 +793,18 @@ public sealed partial class SynthViewModel : ObservableObject
         CommitVariantRule();
     }
 
-    partial void OnRuleArticulationIndexChanged(int value)
+    private void OnRuleArticulationIndexChanged(int value)
     {
         if (!_loadingRule) CommitVariantRule();
     }
 
-    partial void OnRuleMinPitchChanged(int value) => SyncNumericRuleAndCommit();
-    partial void OnRuleMaxPitchChanged(int value) => SyncNumericRuleAndCommit();
-    partial void OnRuleMinVelChanged(int value) => SyncNumericRuleAndCommit();
-    partial void OnRuleMaxVelChanged(int value) => SyncNumericRuleAndCommit();
-    partial void OnRuleMinDurSecChanged(double value) => SyncNumericRuleAndCommit();
-    partial void OnRuleMaxDurSecChanged(double value) => SyncNumericRuleAndCommit();
+    partial void OnRuleMinPitchChanged(int value) { OnPropertyChanged(nameof(RuleMinPitchDec)); SyncNumericRuleAndCommit(); }
+    partial void OnRuleMaxPitchChanged(int value) { OnPropertyChanged(nameof(RuleMaxPitchDec)); SyncNumericRuleAndCommit(); }
+    partial void OnRuleMinVelChanged(int value) { OnPropertyChanged(nameof(RuleMinVelDec)); SyncNumericRuleAndCommit(); }
+    partial void OnRuleMaxVelChanged(int value) { OnPropertyChanged(nameof(RuleMaxVelDec)); SyncNumericRuleAndCommit(); }
+    partial void OnRuleMinDurSecChanged(double value) { OnPropertyChanged(nameof(RuleMinDurSecDec)); SyncNumericRuleAndCommit(); }
+    partial void OnRuleMaxDurSecChanged(double value) { OnPropertyChanged(nameof(RuleMaxDurSecDec)); SyncNumericRuleAndCommit(); }
+    partial void OnAuditionVelocityChanged(int value) => OnPropertyChanged(nameof(AuditionVelocityDec));
 
     private void SyncNumericRuleAndCommit()
     {
@@ -621,7 +859,7 @@ public sealed partial class SynthViewModel : ObservableObject
         Select(cloned.Id);
     }
 
-    public bool CanDeleteSelected => Selected is not null;
+    public bool CanDeleteSelected => Selected is not null && !IsBusy && !IsMixOptimizing;
 
     public void DeleteSelectedInstrument()
     {
@@ -640,6 +878,7 @@ public sealed partial class SynthViewModel : ObservableObject
         if (beforeIds.Count > 0)
             CleanupDeletedInstrumentReferences(beforeIds);
 
+        RefreshMixOptimizationState();
         RefreshInstruments();
         if (Instruments.Count > 0)
         {
@@ -696,11 +935,21 @@ public sealed partial class SynthViewModel : ObservableObject
             _session.TrackerOverrides.RemoveAll(ov => !ov.HasAnyChange);
             _session.NotifyTrackerOverridesChanged();
         }
+
+        foreach (var row in ComboSuggestions)
+        {
+            if (row.BuiltInstrumentId is { } bid && removedIds.Contains(bid))
+            {
+                row.Model = row.Model with { IsApplied = false, BuiltInstrumentId = null };
+                row.IsApplied = false;
+                row.BuiltInstrumentId = null;
+            }
+        }
     }
 
     public async Task ResetAutoInstrumentsAsync()
     {
-        if (IsBusy) return;
+        if (IsBusy || IsMixOptimizing) return;
         IsBusy = true;
         try
         {
@@ -926,6 +1175,12 @@ public sealed partial class SynthViewModel : ObservableObject
         string? sf2 = ProjectSession.NullIfBlank(_session.SoundFontPath);
 
         IsBuildingSf2 = true;
+        using var activity = _progress.Begin(
+            status: Loc.Format("SynthBuildingSf2Status", name),
+            isIndeterminate: true,
+            animateScope: true,
+            showInTaskbar: false,
+            priority: ActivityPriority.Foreground);
         try
         {
             var built = await Task.Run(() => PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
@@ -941,7 +1196,7 @@ public sealed partial class SynthViewModel : ObservableObject
     /// <summary>Renders the SID preview (runs autotune when enabled) and refreshes the instrument list.</summary>
     public async Task AutotuneAllAsync()
     {
-        if (!_session.HasMidi || IsBusy) return;
+        if (!_session.HasMidi || IsBusy || IsMixOptimizing) return;
         IsBusy = true;
         try
         {
@@ -952,6 +1207,302 @@ public sealed partial class SynthViewModel : ObservableObject
             IsBusy = false;
         }
     }
+
+    // ───────────────────────────── Mix & Filter Optimization ─────────────────────────────
+
+    private sealed class UiMixProgress(Action<MixOptimizationProgress> onReport) : IProgress<MixOptimizationProgress>
+    {
+        public void Report(MixOptimizationProgress value) => onReport(value);
+    }
+
+    public async Task OptimizeMixAndFiltersAsync()
+    {
+        if (!_session.HasMidi || IsBusy || IsMixOptimizing)
+            return;
+        if (!_session.TryBuildOptions(out var opts, out string? error) || opts is null)
+        {
+            _session.NotifyMessage($"ERROR: {error ?? "Invalid conversion options."}");
+            return;
+        }
+
+        var effort = SelectedMixEffort;
+        var cts = new CancellationTokenSource();
+        _mixOptCts?.Cancel();
+        _mixOptCts?.Dispose();
+        _mixOptCts = cts;
+
+        IsMixOptimizing = true;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var activity = _progress.Begin(
+            status: Loc.Instance["MixOptStarting"],
+            isIndeterminate: false,
+            animateScope: true,
+            showInTaskbar: true,
+            priority: ActivityPriority.Foreground,
+            onCancel: CancelMixOptimization);
+
+        var progress = new UiMixProgress(p =>
+        {
+            if (!ReferenceEquals(_mixOptCts, cts))
+                return;
+            string stageLabel = FormatMixOptStage(p.Stage);
+            int sec = (int)sw.Elapsed.TotalSeconds;
+            string statusText = sec > 0
+                ? $"{p.Percent}% · {stageLabel} ({sec}s)"
+                : $"{p.Percent}% · {stageLabel}";
+            activity.Report(status: statusText, percent: p.Percent, isIndeterminate: false);
+        });
+
+        bool preferTrackOverrides = PreferTrackOverrides;
+        bool useLoadedOnly = UseLoadedInstrumentsOnly && HasInstruments;
+        try
+        {
+            bool cancelled = await Task.Run(() =>
+            {
+                try
+                {
+                    PreviewAudioService.RunPostImportMixOptimization(opts, effort, progress, cts.Token, preferTrackOverrides, useLoadedOnly);
+                    return false;
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    return true;
+                }
+            }, cts.Token);
+
+            if (cancelled || cts.IsCancellationRequested)
+            {
+                _session.NotifyMessage(Loc.Instance["MixOptCancelled"]);
+                return;
+            }
+
+            IsMixReportExpanded = true;
+            RefreshMixOptimizationState();
+            RefreshInstruments();
+            await _preview.AutotuneAndRefreshAsync();
+            _session.NotifyMessage(MixReportMetricsText);
+        }
+        catch (OperationCanceledException)
+        {
+            _session.NotifyMessage(Loc.Instance["MixOptCancelled"]);
+        }
+        catch (Exception ex)
+        {
+            _session.NotifyMessage($"ERROR in Mix & Filter optimization: {ex.Message}");
+        }
+        finally
+        {
+            IsMixOptimizing = false;
+            if (ReferenceEquals(_mixOptCts, cts))
+                _mixOptCts = null;
+            cts.Dispose();
+        }
+    }
+
+    public void CancelMixOptimization() => _mixOptCts?.Cancel();
+
+    public async Task ResetMixOptimizationOverlayAsync()
+    {
+        if (IsBusy || IsMixOptimizing)
+            return;
+        IsBusy = true;
+        try
+        {
+            PreviewAudioService.ClearMixOptimizationOverlay();
+            RefreshMixOptimizationState();
+            RefreshInstruments();
+            if (_session.HasMidi)
+                await _preview.AutotuneAndRefreshAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task BuildComboSuggestionAsync(ComboSuggestionRowVm? row)
+    {
+        if (row is null || row.IsApplied || !_session.HasMidi || IsBusy || IsMixOptimizing)
+            return;
+        if (!_session.TryBuildOptions(out var opts, out string? error) || opts is null)
+        {
+            _session.NotifyMessage($"ERROR: {error ?? "Invalid conversion options."}");
+            return;
+        }
+
+        var effort = SelectedMixEffort;
+        IsBusy = true;
+        try
+        {
+            var built = await Task.Run(
+                () => PreviewAudioService.BuildSongLocalCombo(opts, row.Model, effort, CancellationToken.None));
+            if (built is null)
+            {
+                _session.NotifyMessage(Loc.Instance["MixOptComboBuildFailed"]);
+                return;
+            }
+
+            row.Model = row.Model with { IsApplied = true, BuiltInstrumentId = built.InstrumentId };
+            row.IsApplied = true;
+            row.BuiltInstrumentId = built.InstrumentId;
+            RefreshMixOptimizationState();
+            RefreshInstruments();
+            Select(built.InstrumentId);
+            await _preview.AutotuneAndRefreshAsync();
+            _session.NotifyMessage(Loc.Format("MixOptBuiltComboLog", built.InstrumentId, built.Instrument.Name));
+        }
+        catch (Exception ex)
+        {
+            _session.NotifyMessage($"ERROR building combo instrument: {ex.Message}");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task ExportComboToCustomSidFontAsync(string targetPath, int instId, IReadOnlyList<int>? comboProgs = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+            return;
+        string sidModel = _session.Is6581 ? "6581" : "8580";
+        int multispeed = Math.Max(1, _session.Multispeed);
+        try
+        {
+            await Task.Run(() => PreviewAudioService.ExportInstrumentToCustomSidFont(
+                targetPath,
+                instId,
+                sidModel,
+                multispeed,
+                comboProgs));
+            _session.NotifyMessage(Loc.Format("MixOptExportedSidFont", Path.GetFileName(targetPath), instId));
+        }
+        catch (Exception ex)
+        {
+            _session.NotifyMessage($"ERROR exporting .sidfont: {ex.Message}");
+        }
+    }
+
+    public void RefreshMixOptimizationState()
+    {
+        var layer = PreviewAudioService.GetActiveMixOptimizationLayer();
+        if (layer is not { IsActive: true, Report: { } report })
+        {
+            HasMixOptimizationOverlay = false;
+            MixReportHeaderText = "";
+            MixReportMetricsText = "";
+            MixStatFiltersValue = "0";
+            MixStatVolValue = "0";
+            MixStatTiersValue = "0";
+            MixStatSubVarsValue = "0";
+            MixStatLossValue = "0.000 → 0.000";
+            IsMixLossImproved = false;
+            MixReportNoSf2Warning = null;
+            if (ComboSuggestions.Count > 0)
+                ComboSuggestions.Clear();
+            OnPropertyChanged(nameof(HasComboSuggestions));
+            OnPropertyChanged(nameof(ShowComboSuggestionsPanel));
+            OnPropertyChanged(nameof(MixComboSuggestionsLabel));
+            return;
+        }
+
+        HasMixOptimizationOverlay = true;
+        string effortLabel = (layer.Effort ?? "").Trim().ToLowerInvariant() switch
+        {
+            "standard" => Loc.Instance["MixOptEffortStandard"],
+            "thorough" => Loc.Instance["MixOptEffortThorough"],
+            _ => Loc.Instance["MixOptEffortFast"],
+        };
+        MixReportHeaderText = Loc.Format("MixOptReportHeader", effortLabel, report.ElapsedSeconds);
+        MixReportMetricsText = Loc.Format(
+            "MixOptReportMetrics",
+            report.ResolvedFilterConflicts,
+            report.ChipVolumeAdjustments,
+            report.TierChanges,
+            report.UnifiedSubVariants,
+            report.BeforeMixLoss,
+            report.AfterMixLoss);
+        MixStatFiltersValue = report.ResolvedFilterConflicts.ToString(CultureInfo.CurrentUICulture);
+        MixStatVolValue = report.ChipVolumeAdjustments.ToString(CultureInfo.CurrentUICulture);
+        MixStatTiersValue = report.TierChanges.ToString(CultureInfo.CurrentUICulture);
+        MixStatSubVarsValue = report.UnifiedSubVariants.ToString(CultureInfo.CurrentUICulture);
+        MixStatLossValue = $"{report.BeforeMixLoss:F3} → {report.AfterMixLoss:F3}";
+        IsMixLossImproved = report.AfterMixLoss + 0.0005 < report.BeforeMixLoss;
+        MixReportNoSf2Warning = report.RanWithSf2 ? null : Loc.Instance["MixOptNoSf2Info"];
+
+        var incoming = report.ComboSuggestions ?? [];
+        bool sameIds = ComboSuggestions.Count == incoming.Count;
+        if (sameIds)
+        {
+            for (int i = 0; i < incoming.Count; i++)
+            {
+                if (!string.Equals(ComboSuggestions[i].SuggestionId, incoming[i].SuggestionId, StringComparison.Ordinal))
+                {
+                    sameIds = false;
+                    break;
+                }
+            }
+        }
+
+        if (sameIds)
+        {
+            for (int i = 0; i < incoming.Count; i++)
+            {
+                var s = incoming[i];
+                var row = ComboSuggestions[i];
+                row.Model = s;
+                row.SavingsBadge = FormatVoiceSavingsBadge(s.EstimatedVoiceSavings);
+                row.LocalizedReason = FormatComboReason(s);
+                row.IsApplied = s.IsApplied;
+                row.BuiltInstrumentId = s.BuiltInstrumentId;
+            }
+        }
+        else
+        {
+            ComboSuggestions.Clear();
+            foreach (var s in incoming)
+                ComboSuggestions.Add(new ComboSuggestionRowVm(s, FormatVoiceSavingsBadge(s.EstimatedVoiceSavings), FormatComboReason(s)));
+        }
+
+        OnPropertyChanged(nameof(HasComboSuggestions));
+        OnPropertyChanged(nameof(ShowComboSuggestionsPanel));
+        OnPropertyChanged(nameof(MixComboSuggestionsLabel));
+    }
+
+    private static string FormatVoiceSavingsBadge(int savings) =>
+        savings == 1
+            ? Loc.Instance["MixOptVoiceSavingsSingular"]
+            : Loc.Format("MixOptVoiceSavingsPlural", savings);
+
+    private static string FormatComboReason(ComboInstrumentSuggestion s)
+    {
+        if (s.OverlapRatio is not { } overlap)
+            return s.Reason;
+
+        string pct = $"{Math.Round(overlap * 100):0}%";
+        string voices = FormatVoiceSavingsBadge(s.EstimatedVoiceSavings);
+        string core = !string.IsNullOrWhiteSpace(s.MatchedSidFontComboId)
+            ? Loc.Format("MixOptComboReasonSidFont", s.MatchedSidFontComboId, pct, voices)
+            : s.IsParallelInterval
+                ? Loc.Format("MixOptComboReasonParallel", pct, voices)
+                : Loc.Format("MixOptComboReasonRhythmic", pct, voices);
+
+        return s.SavesFilterContention
+            ? $"{core} · {Loc.Instance["MixOptComboFilterContention"]}"
+            : core;
+    }
+
+    private static string FormatMixOptStage(string? stage) => (stage ?? "").Trim() switch
+    {
+        "Stage A" => Loc.Instance["MixOptStageA"],
+        "Stage B" => Loc.Instance["MixOptStageB"],
+        "Stage C1" => Loc.Instance["MixOptStageC1"],
+        "Stage C2" => Loc.Instance["MixOptStageC2"],
+        "Stage C3" => Loc.Instance["MixOptStageC3"],
+        "Finalize" => Loc.Instance["MixOptStageFinalize"],
+        "Done" => Loc.Instance["MixOptStageDone"],
+        _ => Loc.Instance["MixOptStarting"],
+    };
 
     // ───────────────────────────── Editor load ─────────────────────────────
 

@@ -22,12 +22,12 @@
       <x:Double x:Key="ToolTipContentMaxWidth">360</x:Double>
 
       <SolidColorBrush x:Key="ButtonBackground" Color="{DynamicResource BgControlColor}" />
-      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{DynamicResource BgHoverColor}" />
-      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{DynamicResource BgActiveColor}" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{DynamicResource BgActiveColor}" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{DynamicResource LineStrongColor}" />
       <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{DynamicResource BgPanelColor}" />
       <SolidColorBrush x:Key="ButtonBorderBrush" Color="{DynamicResource LineStrongColor}" />
-      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{DynamicResource LineStrongColor}" />
-      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{DynamicResource LineStrongColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{DynamicResource TextMutedColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{DynamicResource AccentColor}" />
       <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="{DynamicResource LineSubtleColor}" />
       <SolidColorBrush x:Key="ButtonForeground" Color="{DynamicResource TextPrimaryColor}" />
       <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{DynamicResource TextPrimaryColor}" />
@@ -360,6 +360,22 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
+  <Style Selector="Button /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.1" />
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.1" />
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BgActiveBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource TextMutedBrush}" />
+  </Style>
+  <Style Selector="Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource LineStrongBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+  </Style>
   <Style Selector="Button.primary, Button.accent">
     <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
@@ -373,6 +389,7 @@
   </Style>
   <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
     <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
   </Style>
   <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter, Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
@@ -387,6 +404,11 @@
   </Style>
   <Style Selector="Button.ghost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.ghost:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BgActiveBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
   </Style>
@@ -487,6 +509,40 @@
     <Setter Property="Height" Value="18" />
     <Setter Property="Margin" Value="6,0" />
     <Setter Property="Background" Value="{DynamicResource LineStrongBrush}" />
+  </Style>
+
+  <!-- Bootstrap-style joined input / button groups (supports StackPanel and Grid) -->
+  <Style Selector="StackPanel.btnGroup">
+    <Setter Property="Orientation" Value="Horizontal" />
+    <Setter Property="Spacing" Value="0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Grid.btnGroup">
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > :is(Control)">
+    <Setter Property="VerticalAlignment" Value="Stretch" />
+    <Setter Property="ZIndex" Value="0" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > :is(Control):pointerover">
+    <Setter Property="ZIndex" Value="2" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > ComboBox:dropdownopen">
+    <Setter Property="ZIndex" Value="2" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > TextBox:focus">
+    <Setter Property="ZIndex" Value="2" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > :is(TemplatedControl).joinLeft">
+    <Setter Property="CornerRadius" Value="4,0,0,4" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > :is(TemplatedControl).joinMiddle">
+    <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="Margin" Value="-1,0,0,0" />
+  </Style>
+  <Style Selector=":is(Panel).btnGroup > :is(TemplatedControl).joinRight">
+    <Setter Property="CornerRadius" Value="0,4,4,0" />
+    <Setter Property="Margin" Value="-1,0,0,0" />
   </Style>
 
   <!-- ================= Surfaces ================= -->

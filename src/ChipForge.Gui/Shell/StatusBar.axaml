@@ -9,26 +9,27 @@
           Padding="10,0">
     <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
 
-      <!-- Status LED + text + conversion progress -->
+      <!-- Status LED + text + unified app-global progress -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
         <Border Classes="led" Name="StatusLed" />
         <TextBlock Name="StatusLabel" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
                    VerticalAlignment="Center" PointerPressed="OnStatusLabelPointerPressed" />
-        <ProgressBar Width="90" IsVisible="{Binding Conversion.IsConverting}"
-                     IsIndeterminate="{Binding Conversion.IsIndeterminate}"
-                     Maximum="{Binding Conversion.ProgressMax}"
-                     Value="{Binding Conversion.Progress}"
-                     VerticalAlignment="Center" Margin="4,0,0,0" />
-        <ProgressBar Width="64" IsVisible="{Binding Preview.IsExporting}"
-                     IsIndeterminate="True"
-                     VerticalAlignment="Center" Margin="4,0,0,0" />
-        <ProgressBar Width="64" IsVisible="{Binding Preview.IsBusy}"
-                     IsIndeterminate="True"
+        <ProgressBar Width="90" Minimum="0" Maximum="100"
+                     IsVisible="{Binding Progress.IsActive}"
+                     IsIndeterminate="{Binding Progress.IsIndeterminate}"
+                     Value="{Binding Progress.Progress}"
                      VerticalAlignment="Center" Margin="4,0,0,0" />
         <TextBlock FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
-                   IsVisible="{Binding Preview.IsImportingAudio}"
-                   Text="{Binding Preview.AudioImportStatus}"
+                   MaxWidth="320" TextTrimming="CharacterEllipsis"
+                   IsVisible="{Binding Progress.HasStatusText}"
+                   Text="{Binding Progress.StatusText}"
+                   ToolTip.Tip="{Binding Progress.StatusText}"
                    VerticalAlignment="Center" Margin="2,0,0,0" />
+        <Button Classes="ghost icon small" Click="OnCancelProgressClick"
+                IsVisible="{Binding Progress.CanCancel}"
+                ToolTip.Tip="{l:T MixOptCancelBtn}">
+          <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+        </Button>
       </StackPanel>
 
       <!-- Console toggle + warn/error badges -->
@@ -82,7 +83,6 @@
                  Text="{Binding CliPreview}" TextTrimming="CharacterEllipsis"
                  VerticalAlignment="Center" ToolTip.Tip="{Binding CliPreview}" />
 
-      <!-- Quick copy CLI -->
       <!-- Update available pill -->
       <Button Grid.Column="6" Classes="ghost dense" Height="20" MinHeight="20" Padding="7,0"
               ClickMode="Press" Click="OnUpdatePillClick" VerticalAlignment="Center"
@@ -95,6 +95,7 @@
         </Border>
       </Button>
 
+      <!-- Quick copy CLI -->
       <Button Grid.Column="7" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
         <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
       </Button>

@@ -29,9 +29,9 @@
 
               <StackPanel Spacing="4">
                 <TextBlock Classes="label" Text="{l:T SoundFontLabel}" />
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                  <TextBox Grid.Column="0" Text="{Binding Session.SoundFontPath}" PlaceholderText="{l:T SoundFontPlaceholder}" />
-                  <Button Grid.Column="1" Content="{l:T BrowseSf2}" Click="OnBrowseSf2Click" />
+                <Grid Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.SoundFontPath}" PlaceholderText="{l:T SoundFontPlaceholder}" />
+                  <Button Grid.Column="1" Classes="joinRight" Content="{l:T BrowseSf2}" Click="OnBrowseSf2Click" />
                 </Grid>
               </StackPanel>
 
@@ -74,29 +74,37 @@
               </DockPanel>
             </Border>
             <StackPanel Grid.Row="1" Spacing="8" Margin="12">
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2RelocTip}">
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2RelocTip}">
                 <Border Grid.Column="0" Classes="led" Name="LedGt2Reloc" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="gt2reloc" />
-                <TextBox Grid.Column="2" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
-                <Button Grid.Column="3" Content="..." Click="OnBrowseGt2RelocClick" />
+                <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                  <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseGt2RelocClick" />
+                </Grid>
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolZx02Tip}">
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolZx02Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedZx02" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="zx02" />
-                <TextBox Grid.Column="2" Text="{Binding Session.Zx02Path}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
-                <Button Grid.Column="3" Content="..." Click="OnBrowseZx02Click" />
+                <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Zx02Path}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                  <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseZx02Click" />
+                </Grid>
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolVsidTip}">
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolVsidTip}">
                 <Border Grid.Column="0" Classes="led" Name="LedVsid" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="vsid" />
-                <TextBox Grid.Column="2" Text="{Binding Session.VsidPath}" PlaceholderText="{l:T ToolVsidPlaceholder}" LostFocus="OnToolLostFocus" />
-                <Button Grid.Column="3" Content="..." Click="OnBrowseVsidClick" />
+                <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.VsidPath}" PlaceholderText="{l:T ToolVsidPlaceholder}" LostFocus="OnToolLostFocus" />
+                  <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseVsidClick" />
+                </Grid>
               </Grid>
-              <Grid ColumnDefinitions="16,104,*,Auto" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2Tip}">
+              <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolGt2Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedGt2" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="GoatTracker2" />
-                <TextBox Grid.Column="2" Text="{Binding Session.Gt2ExePath}" PlaceholderText="{l:T ToolGt2Placeholder}" LostFocus="OnToolLostFocus" />
-                <Button Grid.Column="3" Content="..." Click="OnBrowseGt2Click" />
+                <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Gt2ExePath}" PlaceholderText="{l:T ToolGt2Placeholder}" LostFocus="OnToolLostFocus" />
+                  <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseGt2Click" />
+                </Grid>
               </Grid>
               <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolU64Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedU64" />

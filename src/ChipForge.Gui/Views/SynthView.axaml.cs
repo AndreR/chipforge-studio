@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Views;
@@ -147,10 +151,178 @@ public partial class SynthView : UserControl
 
     private async void OnAutotuneAllClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm is null) return;
-        AutotuneAllBtn.IsEnabled = false;
-        try { await Vm.Synth.AutotuneAllAsync(); }
-        finally { AutotuneAllBtn.IsEnabled = Vm.Session.HasMidi; }
+        if (Vm is not { } vm) return;
+        try
+        {
+            await vm.Synth.AutotuneAllAsync();
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR running autotune: {ex.Message}");
+        }
+    }
+
+    private async void OnOptimizeMixClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm) return;
+        try
+        {
+            if (vm.Synth.HasManualArrangementOrInstrumentEdits
+                && TopLevel.GetTopLevel(this) is Window owner
+                && !await ConfirmOverwriteManualMixAsync(owner))
+            {
+                return;
+            }
+            await vm.Synth.OptimizeMixAndFiltersAsync();
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR optimizing mix: {ex.Message}");
+        }
+    }
+
+    private static async Task<bool> ConfirmOverwriteManualMixAsync(Window owner)
+    {
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Title = Loc.Instance["MixOptOverwriteManualTitle"],
+            Width = 440,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            ShowInTaskbar = false,
+        };
+
+        var btnConfirm = new Button
+        {
+            Content = Loc.Instance["MixOptOverwriteManualConfirm"],
+            MinWidth = 110,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+        };
+        btnConfirm.Classes.Add("primary");
+        btnConfirm.Click += (_, _) => { confirmed = true; dlg.Close(); };
+
+        var btnCancel = new Button
+        {
+            Content = Loc.Instance["CancelBtn"],
+            MinWidth = 90,
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+        };
+        btnCancel.Classes.Add("ghost");
+        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
+
+        dlg.Content = new Border
+        {
+            Padding = new Avalonia.Thickness(20),
+            Child = new StackPanel
+            {
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = Loc.Instance["MixOptOverwriteManualPrompt"],
+                        FontSize = 12.5,
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnCancel, btnConfirm },
+                    },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(owner);
+        return confirmed;
+    }
+
+    private void OnCancelMixOptClick(object? sender, RoutedEventArgs e)
+        => Vm?.Synth.CancelMixOptimization();
+
+    private async void OnResetMixOptClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm) return;
+        try
+        {
+            await vm.Synth.ResetMixOptimizationOverlayAsync();
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR resetting mix optimization: {ex.Message}");
+        }
+    }
+
+    private async void OnBuildComboSuggestionClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || sender is not Button { Tag: ComboSuggestionRowVm row }) return;
+        try
+        {
+            await vm.Synth.BuildComboSuggestionAsync(row);
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR building combo instrument: {ex.Message}");
+        }
+    }
+
+    private async void OnExportComboSuggestionToSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || sender is not Button { Tag: ComboSuggestionRowVm row } || row.BuiltInstrumentId is not { } instId)
+            return;
+        try
+        {
+            await PromptAndExportSidFontAsync(instId, row.Label, row.Model.GmPrograms);
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR exporting .sidfont: {ex.Message}");
+        }
+    }
+
+    private async void OnExportSelectedToCustomSidFontClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || vm.Synth.Current is not { } cur)
+            return;
+        try
+        {
+            var matchedCombo = vm.Synth.ComboSuggestions.FirstOrDefault(c => c.BuiltInstrumentId == cur.Id);
+            await PromptAndExportSidFontAsync(cur.Id, cur.Name, matchedCombo?.Model.GmPrograms);
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR exporting .sidfont: {ex.Message}");
+        }
+    }
+
+    private async Task PromptAndExportSidFontAsync(int instId, string suggestedBaseName, IReadOnlyList<int>? comboProgs)
+    {
+        if (Vm is null || TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        char[] invalidChars = Path.GetInvalidFileNameChars();
+        string sanitized = string.Concat(suggestedBaseName.Select(c => invalidChars.Contains(c) ? '_' : c)).Trim();
+        if (string.IsNullOrWhiteSpace(sanitized))
+            sanitized = $"inst_{instId:D2}";
+        string? fallbackDir = Vm.Session.ActiveSidFontPaths?
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault();
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["MixOptExportCustomSidFontTitle"],
+            SuggestedFileName = $"{sanitized}.sidfont",
+            DefaultExtension = "sidfont",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "sidfont", fallbackDir),
+            FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        PickerFolderHelper.Remember("sidfont", path);
+        await Vm.Synth.ExportComboToCustomSidFontAsync(path, instId, comboProgs);
     }
 
     private void OnNewFreeClick(object? sender, RoutedEventArgs e) => Vm?.Synth.CreateFreeInstrument();
