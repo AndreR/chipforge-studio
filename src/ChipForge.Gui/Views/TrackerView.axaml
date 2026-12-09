@@ -146,6 +146,15 @@
             </StackPanel>
           </Border>
 
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      IsVisible="{Binding Tracker.HasSnapshot}" ToolTip.Tip="{l:T TrackerPatLenTip}">
+            <TextBlock Classes="mono muted" FontSize="10" VerticalAlignment="Center"
+                       Text="{Binding Tracker.SelectedColumnPatternLengthLabel}" />
+            <ComboBox Classes="dense" Width="68" MinHeight="22" Padding="6,1" FontSize="10.5"
+                      ItemsSource="{Binding Tracker.PatternLengthChoices}"
+                      SelectedIndex="{Binding Tracker.SelectedColumnPatternLengthIndex}" />
+          </StackPanel>
+
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         Content="Wide"
                         IsChecked="{Binding Tracker.IsWideMode}"
@@ -661,6 +670,11 @@
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
+
+            <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
+                    Content="{l:T TrackerGateOffBtn}" Click="OnInsertGateOffClick"
+                    IsEnabled="{Binding Tracker.HasSnapshot}"
+                    ToolTip.Tip="{l:T TrackerGateOffTip}" />
 
             <Button Classes="ghost dense" Padding="7,2" MinHeight="24" FontSize="10.5"
                     Content="▶ Cursor" Click="OnPlayFromCursorClick"

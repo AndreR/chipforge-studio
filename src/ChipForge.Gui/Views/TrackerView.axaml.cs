@@ -928,6 +928,14 @@ public partial class TrackerView : UserControl
         TrackerGrid.Focus();
     }
 
+    private void OnInsertGateOffClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.Tracker.EditSetNote(Gt2Constants.NoteKeyOff);
+        EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
+        TrackerGrid.Focus();
+    }
+
     private void OnCaptureNotesClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;

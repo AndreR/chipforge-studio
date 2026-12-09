@@ -358,7 +358,7 @@ public sealed class ConversionPipeline
             }
 
             var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables);
+                chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables, opts.ChannelPatternLens);
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
                 alloc.Instruments, patterns, alloc.Tables, multispeed);
@@ -578,7 +578,7 @@ public sealed class ConversionPipeline
 
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-            chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables);
+            chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
             baseInstruments, patterns, baseTables, multispeed);
 
@@ -692,7 +692,7 @@ public sealed class ConversionPipeline
 
             var chRowsList = chRows.Select(c => c.ToList()).ToList();
             var (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables);
+                chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
 
             var idMap = new Dictionary<int, int>(subPatterns.Count);
             for (int pid = 0; pid < subPatterns.Count; pid++)
