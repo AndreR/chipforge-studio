@@ -608,6 +608,17 @@ public partial class VoiceScopeStrip : WidgetBase
         var usedRealScope = _usedRealScopeScratch;
         Array.Clear(usedRealScope, 0, _voices);
         var voiceSlot = slot >= 0 ? _voiceRing[slot] : CreateRing2D(_voices, SampleCount);
+        bool canTapLiveAudio = false;
+        if (isSidMode)
+        {
+            try
+            {
+                var st = PreviewAudioService.GetStatus();
+                canTapLiveAudio = st.IsPlaying || (st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames);
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+        }
         bool anyRealAudio = false;
         if (_latchedModFlags.Length != _voices)
             _latchedModFlags = new byte[_voices];
@@ -615,7 +626,7 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             bool muted = _muted?.Contains(v) == true;
             var ev = best[v];
-            if (isSidMode)
+            if (canTapLiveAudio)
             {
                 var realSamples = voiceSlot[v];
                 if (PreviewAudioService.TryGetVoiceScope(v, realSamples))
@@ -640,10 +651,12 @@ public partial class VoiceScopeStrip : WidgetBase
                     }
                     else
                     {
+                        bool inaudibleMod = ev is { IsInaudibleModulator: true };
+                        bool realSounding = !inaudibleMod && (sounding || hasAudio);
                         string noteLbl = ev is not null ? FormatTrackerNote(ev.Pitch) : "---";
                         string tag = ev is not null ? FormatSidInstTag(ev) : "SID";
-                        float led = Math.Clamp(peak * 1.4f, 0f, 1f);
-                        states[v] = new VoiceState(hasAudio ? realSamples : null, noteLbl, tag, led, muted, sounding || hasAudio,
+                        float led = inaudibleMod ? (hasAudio ? 0.28f : 0f) : Math.Clamp(peak * 1.4f, 0f, 1f);
+                        states[v] = new VoiceState(hasAudio ? realSamples : null, noteLbl, tag, led, muted, realSounding,
                             WaveMask: effWaveMask, InstId: ev?.SidInstId ?? 0, InstName: (ev?.SidInstName ?? "").Trim());
                     }
                     continue;
@@ -680,8 +693,16 @@ public partial class VoiceScopeStrip : WidgetBase
                 SynthesizeMidi(samples, ev.Prog, isDrum, cycles, amp, frameSeed * 2654435761u ^ (uint)(v * 40503));
                 wtag = isDrum ? "DRM" : $"GM{ev.Prog:D2}";
             }
-            states[v] = new VoiceState(samples, FormatTrackerNote(ev.Pitch), wtag, (float)amp, muted, isSounding,
-                WaveMask: ev.WaveMask, InstId: ev.SidInstId, InstName: (ev.SidInstName ?? "").Trim());
+            states[v] = new VoiceState(
+                samples,
+                FormatTrackerNote(ev.Pitch),
+                wtag,
+                ev.IsInaudibleModulator ? 0.28f : (float)amp,
+                muted,
+                !ev.IsInaudibleModulator && isSounding,
+                WaveMask: ev.WaveMask,
+                InstId: ev.SidInstId,
+                InstName: (ev.SidInstName ?? "").Trim());
         }
 
         // Annotate SID Ring-Mod / Hard-Sync modulator voices (V3->V1, V1->V2, V2->V3)
@@ -727,7 +748,8 @@ public partial class VoiceScopeStrip : WidgetBase
                     };
                     string roleBadge = $"{modKind}→V{(v % 3) + 1}";
 
-                    bool modIsAudible = best[modV] is not null || states[modV].Sounding;
+                    bool evInaudibleMod = best[modV]?.IsInaudibleModulator == true;
+                    bool modIsAudible = !evInaudibleMod && (best[modV] is not null || states[modV].Sounding);
                     if (modIsAudible)
                     {
                         var curMod = states[modV];
@@ -742,17 +764,31 @@ public partial class VoiceScopeStrip : WidgetBase
                         continue;
                     }
 
-                    float[]? modSamples = usedRealScope[modV] ? states[modV].Samples : null;
+                    var modEv = best[modV];
+                    float[]? modSamples = (usedRealScope[modV] || modEv is not null) ? states[modV].Samples : null;
                     if (modSamples is null)
                     {
-                        int refPitch = ev?.Pitch ?? 60;
+                        int refPitch = modEv?.Pitch ?? ev?.Pitch ?? 60;
+                        byte refWave = (modEv?.WaveMask ?? 0) != 0 ? modEv!.WaveMask : (byte)0x10;
                         double modCycles = Math.Clamp(1 + (refPitch - 36) * 7.0 / 48.0, 1, 8);
                         modSamples = voiceSlot[modV];
-                        Synthesize(modSamples, 0x10, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
+                        Synthesize(modSamples, refWave, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
                     }
                     string modTag = $"{roleBadge} · {Loc.Instance["ScopeModSilentSuffix"]}";
-                    states[modV] = new VoiceState(modSamples, "---", modTag, modSamples is not null ? 0.28f : 0f,
-                        states[modV].Muted, false, v, rawModFlags, WaveMask: states[modV].WaveMask);
+                    var prevMod = states[modV];
+                    bool hasModEvent = modEv is not null;
+                    states[modV] = new VoiceState(
+                        modSamples,
+                        hasModEvent ? prevMod.Note : "---",
+                        hasModEvent && !string.IsNullOrEmpty(prevMod.Wave) ? $"{prevMod.Wave} · {modTag}" : modTag,
+                        modSamples is not null ? 0.28f : 0f,
+                        prevMod.Muted,
+                        false,
+                        v,
+                        rawModFlags,
+                        InstId: hasModEvent ? prevMod.InstId : 0,
+                        InstName: hasModEvent ? prevMod.InstName : "",
+                        WaveMask: prevMod.WaveMask);
                 }
             }
         }
@@ -1337,13 +1373,36 @@ public partial class VoiceScopeStrip : WidgetBase
                     byte activeFlags = srcSt.ModTargetVoice == dstV && (srcSt.ModulatorIsAudible || srcSt.Samples is not null)
                         ? srcSt.ModFlags
                         : (byte)0;
+                    float fromModX = float.NaN, toSynX = float.NaN, toRngX = float.NaN;
+                    if (vfdMode)
+                    {
+                        var srcCell = cells[srcV];
+                        var dstCell = cells[dstV];
+                        (fromModX, _, _) = VfdDisplayControl.GetHeaderBridgeAnchors(
+                            (float)srcCell.Frame.Left + 1f,
+                            (float)srcCell.Frame.Top + 1f,
+                            (float)srcCell.Frame.Right - 1f,
+                            Math.Max((float)srcCell.Frame.Top + 14f, (float)srcCell.Body.Top - 1f),
+                            srcCell.VfdHeaderAnnunciators,
+                            srcCell.VfdRightReserved);
+                        (_, toSynX, toRngX) = VfdDisplayControl.GetHeaderBridgeAnchors(
+                            (float)dstCell.Frame.Left + 1f,
+                            (float)dstCell.Frame.Top + 1f,
+                            (float)dstCell.Frame.Right - 1f,
+                            Math.Max((float)dstCell.Frame.Top + 14f, (float)dstCell.Body.Top - 1f),
+                            dstCell.VfdHeaderAnnunciators,
+                            dstCell.VfdRightReserved);
+                    }
                     modBridges ??= [];
                     modBridges.Add(new ModBridge(
                         cells[srcV].Frame,
                         cells[dstV].Frame,
                         activeFlags,
                         srcSt.Muted,
-                        srcSt.ModulatorIsAudible));
+                        srcSt.ModulatorIsAudible,
+                        fromModX,
+                        toSynX,
+                        toRngX));
                 }
             }
         }
@@ -1619,11 +1678,11 @@ public partial class VoiceScopeStrip : WidgetBase
         bool saw = active && ((wm & 0x20) != 0 || w.Contains("SAW", StringComparison.OrdinalIgnoreCase));
         bool pls = active && ((wm & 0x40) != 0 || w.Contains("PLS", StringComparison.OrdinalIgnoreCase) || w.Contains("PUL", StringComparison.OrdinalIgnoreCase));
         bool noi = active && ((wm & 0x80) != 0 || w.Contains("NOI", StringComparison.OrdinalIgnoreCase) || w.Contains("NSE", StringComparison.OrdinalIgnoreCase));
-        byte selfModFlags = st.ModTargetVoice >= 0 && !st.ModulatorIsAudible ? st.ModFlags : (byte)0;
-        bool syn = active && ((selfModFlags & 0x02) != 0 || (wm & 0x02) != 0 || w.Contains("SYN", StringComparison.OrdinalIgnoreCase));
+        bool allowRoleFallback = wm == 0 && st.ModTargetVoice < 0;
+        bool syn = active && ((wm & 0x02) != 0 || (allowRoleFallback && w.Contains("SYN", StringComparison.OrdinalIgnoreCase)));
         bool triCapable = (wm & 0x30) == 0x10 || (wm == 0 && w.Contains("TRI", StringComparison.OrdinalIgnoreCase));
-        bool rng = active && ((selfModFlags & 0x04) != 0 || ((wm & 0x04) != 0 && triCapable)
-            || (wm == 0 && (w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase))));
+        bool rng = active && (((wm & 0x04) != 0 && triCapable)
+            || (allowRoleFallback && (w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase))));
 
         bool hasSub = active && st.InstId > 0 && PreviewAudioService.TryGetSubInstrumentParent(st.InstId, out _, out _);
         VfdAnnunciator[] arr = renderSlot >= 0 ? _vfdAnnunciatorRing[renderSlot][voiceIdx] : new VfdAnnunciator[10];

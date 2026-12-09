@@ -751,6 +751,89 @@ public sealed partial class VfdDisplayControl : Control
     /// Draws a compact 1-line simulated VFD header strip (smoked glass, 5×7 dot-matrix text on left,
     /// etched annunciators on right, anode mesh, and heater filament) for integrated scope/analyzer headers.
     /// </summary>
+    private static SKFont GetStripAnnFont(SKRect rect)
+    {
+        t_annFont ??= new SKFont(SharedTypeface, 8.2f);
+        var annFont = t_annFont;
+        annFont.Size = Math.Clamp(rect.Height * 0.36f, 7.2f, 9.0f);
+        return annFont;
+    }
+
+    private static int LayoutStripAnnunciators(
+        SKRect rect,
+        IReadOnlyList<VfdAnnunciator>? annunciators,
+        float rightReservedWidth,
+        SKFont annFont,
+        out float availW,
+        Span<int> outIndices,
+        Span<SKRect> outRects,
+        Span<float> outTextWidths)
+    {
+        const float padX = 6f;
+        availW = Math.Max(16f, rect.Width - padX * 2f - rightReservedWidth);
+        if (annunciators is not { Count: > 0 } || availW <= 80f)
+            return 0;
+
+        float ax = rect.Right - padX - rightReservedWidth;
+        float ah = Math.Min(rect.Height - 5f, 13f);
+        float ay = rect.MidY - ah * 0.5f;
+        float annUsedW = 0f;
+        int placed = 0;
+
+        for (int i = annunciators.Count - 1; i >= 0 && placed < outRects.Length; i--)
+        {
+            var a = annunciators[i];
+            float tw = MeasureCachedAnnWidth(annFont, a.Label);
+            float aw = a.Width > 0 ? (float)a.Width : (tw + (a.Boxed ? 7f : 3f));
+            if (annUsedW + aw + 3f > availW * 0.55f) break;
+            outIndices[placed] = i;
+            outRects[placed] = new SKRect(ax - aw, ay, ax, ay + ah);
+            outTextWidths[placed] = tw;
+            placed++;
+            ax -= aw + 3f;
+            annUsedW += aw + 3f;
+        }
+        return placed;
+    }
+
+    /// <summary>Computes exact horizontal box centers for [MOD], [SYN], and [RNG] annunciators in a VFD strip header.</summary>
+    internal static (float ModX, float SynX, float RngX) GetHeaderBridgeAnchors(
+        float left,
+        float top,
+        float right,
+        float bottom,
+        IReadOnlyList<VfdAnnunciator>? annunciators,
+        float rightReservedWidth = 0f) =>
+        GetHeaderBridgeAnchors(new SKRect(left, top, right, bottom), annunciators, rightReservedWidth);
+
+    /// <summary>Computes exact horizontal box centers for [MOD], [SYN], and [RNG] annunciators in a VFD strip header.</summary>
+    internal static (float ModX, float SynX, float RngX) GetHeaderBridgeAnchors(
+        SKRect rect,
+        IReadOnlyList<VfdAnnunciator>? annunciators,
+        float rightReservedWidth = 0f)
+    {
+        if (rect.Width < 24f || rect.Height < 12f || annunciators is not { Count: > 0 })
+            return (float.NaN, float.NaN, float.NaN);
+
+        var annFont = GetStripAnnFont(rect);
+        int cap = Math.Min(annunciators.Count, 16);
+        Span<int> indices = stackalloc int[cap];
+        Span<SKRect> rects = stackalloc SKRect[cap];
+        Span<float> textW = stackalloc float[cap];
+        int count = LayoutStripAnnunciators(rect, annunciators, rightReservedWidth, annFont, out _, indices, rects, textW);
+
+        float modX = float.NaN, synX = float.NaN, rngX = float.NaN;
+        for (int j = 0; j < count; j++)
+        {
+            string lbl = annunciators[indices[j]].Label;
+            float mid = rects[j].MidX;
+            if (lbl == "MOD") modX = mid;
+            else if (lbl == "SYN") synX = mid;
+            else if (lbl == "RNG") rngX = mid;
+        }
+        return (modX, synX, rngX);
+    }
+
     internal static void DrawVfdStripHeader(
         SKCanvas canvas,
         SKRect rect,
@@ -777,9 +860,7 @@ public sealed partial class VfdDisplayControl : Control
         if (rect.Width < 24f || rect.Height < 12f) return;
 
         var (_, _, glow, glowStroke, offPath, _) = GetThreadResources();
-        t_annFont ??= new SKFont(SharedTypeface, 8.2f);
-        var annFont = t_annFont;
-        annFont.Size = Math.Clamp(rect.Height * 0.36f, 7.2f, 9.0f);
+        var annFont = GetStripAnnFont(rect);
 
         canvas.Save();
         if (topCornerRadius > 0.5f)
@@ -813,23 +894,22 @@ public sealed partial class VfdDisplayControl : Control
 
         var offPhosphor = new SKColor(72, 108, 102, 84);
         float padX = 6f;
-        float availW = Math.Max(16f, rect.Width - padX * 2f - rightReservedWidth);
+        int annCap = annunciators is { Count: > 0 } ? Math.Min(annunciators.Count, 16) : 1;
+        Span<int> annIdx = stackalloc int[annCap];
+        Span<SKRect> annRects = stackalloc SKRect[annCap];
+        Span<float> annTw = stackalloc float[annCap];
+        int annCount = LayoutStripAnnunciators(rect, annunciators, rightReservedWidth, annFont, out float availW, annIdx, annRects, annTw);
 
         // Right-aligned fixed etched annunciators (batched box glow, no per-glyph blur)
         float annUsedW = 0f;
-        if (annunciators is { Count: > 0 } && availW > 80f)
+        if (annCount > 0 && annunciators is not null)
         {
             var (_, annGlowCyan, annGlowAmber, annGlowRed) = GetBarBatchPaths();
-            float ax = rect.Right - padX - rightReservedWidth;
-            float ah = Math.Min(rect.Height - 5f, 13f);
-            float ay = rect.MidY - ah * 0.5f;
-            for (int i = annunciators.Count - 1; i >= 0; i--)
+            for (int j = 0; j < annCount; j++)
             {
-                var a = annunciators[i];
-                float tw = MeasureCachedAnnWidth(annFont, a.Label);
-                float aw = a.Width > 0 ? (float)a.Width : (tw + (a.Boxed ? 7f : 3f));
-                if (annUsedW + aw + 3f > availW * 0.55f) break;
-                var ar = new SKRect(ax - aw, ay, ax, ay + ah);
+                var a = annunciators[annIdx[j]];
+                var ar = annRects[j];
+                float tw = annTw[j];
                 var col = a.Active
                     ? new SKColor(a.OnColor.R, a.OnColor.G, a.OnColor.B, a.OnColor.A)
                     : offPhosphor;
@@ -848,8 +928,7 @@ public sealed partial class VfdDisplayControl : Control
                 float tx = ar.MidX - tw * 0.5f;
                 float ty = ar.MidY + annFont.Size * 0.36f;
                 DrawAnnLabel(canvas, a.Label, tx, ty, annFont, fill, stroke, col);
-                ax -= aw + 3f;
-                annUsedW += aw + 3f;
+                annUsedW += ar.Width + 3f;
             }
 
             static void FlushAnnGlow(SKCanvas c, SKPath p, SKPaint st, Color col)

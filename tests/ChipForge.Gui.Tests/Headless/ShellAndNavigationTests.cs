@@ -608,4 +608,78 @@ public sealed class ShellAndNavigationTests
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public void VoiceScopeStrip_InaudibleModulatorNoteAndBridgeAnchors_RenderCorrectly()
+    {
+        var scope = new ChipForge.Gui.Controls.VoiceScopeStrip
+        {
+            StageMode = true,
+            VfdMode = true,
+            Width = 920,
+            Height = 560,
+        };
+        var win = new Window { Width = 920, Height = 560, Content = scope };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var timeline = new PreviewNoteEvent[]
+            {
+                new(0.0, 1.0, 0, 87, 0x10, 0, SidInstId: 68, SidInstName: "RingMod Silent", IsInaudibleModulator: true),
+                new(0.0, 1.0, 1, 68, 0x15, 0, SidInstId: 72, SidInstName: "SF String Ensemble 1 RM"),
+            };
+            scope.Update(0.25, 3, 1, timeline, isSidMode: true, mutedVoices: null);
+            scope.InvalidateVisual();
+            Dispatcher.UIThread.RunJobs();
+
+            var statesField = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetField(
+                "_voiceStates",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var states = statesField!.GetValue(scope) as Array;
+            Assert.NotNull(states);
+            var v0 = states!.GetValue(0)!;
+            var vsType = v0.GetType();
+            Assert.False((bool)vsType.GetProperty("ModulatorIsAudible")!.GetValue(v0)!);
+            Assert.False((bool)vsType.GetProperty("Sounding")!.GetValue(v0)!);
+            Assert.Equal(1, (int)vsType.GetProperty("ModTargetVoice")!.GetValue(v0)!);
+            Assert.Equal(68, (int)vsType.GetProperty("InstId")!.GetValue(v0)!);
+            Assert.Equal("RingMod Silent", (string)vsType.GetProperty("InstName")!.GetValue(v0)!);
+            Assert.NotEqual("---", (string)vsType.GetProperty("Note")!.GetValue(v0)!);
+            Assert.Equal(1, scope.ActiveVoiceCount);
+
+            // Inaudible modulator preserves its own pitch & waveform instead of overwriting with carrier pitch
+            var v0Samples = (float[]?)vsType.GetProperty("Samples")!.GetValue(v0);
+            Assert.NotNull(v0Samples);
+            var expectedCarrierPitchSamples = new float[v0Samples!.Length];
+            double carrierCycles = Math.Clamp(1 + (68 - 36) * 7.0 / 48.0, 1, 8);
+            ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(expectedCarrierPitchSamples, 0x10, carrierCycles, 0.72, unchecked((uint)(0.25 * 30) * 2654435761u));
+            Assert.NotEqual(expectedCarrierPitchSamples, v0Samples);
+
+            var buildAnn = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetMethod(
+                "BuildVoiceVfdAnnunciators",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var modAnns = Assert.IsAssignableFrom<IReadOnlyList<ChipForge.Gui.Controls.VfdAnnunciator>>(
+                buildAnn!.Invoke(scope, [-1, 0, v0, false]));
+            Assert.True(modAnns.Single(a => a.Label == "MOD").Active);
+            Assert.True(modAnns.Single(a => a.Label == "TRI").Active);
+            Assert.False(modAnns.Single(a => a.Label == "RNG").Active);
+            Assert.False(modAnns.Single(a => a.Label == "SYN").Active);
+
+            var (modX, synX, rngX) = ChipForge.Gui.Controls.VfdDisplayControl.GetHeaderBridgeAnchors(
+                1f, 1f, 440f, 20f, modAnns);
+            Assert.False(float.IsNaN(modX));
+            Assert.False(float.IsNaN(synX));
+            Assert.False(float.IsNaN(rngX));
+            Assert.True(synX < rngX && rngX < modX, $"Expected SYN < RNG < MOD, got SYN={synX}, RNG={rngX}, MOD={modX}");
+
+            Assert.NotNull(win.CaptureRenderedFrame());
+        }
+        finally
+        {
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }

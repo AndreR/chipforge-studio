@@ -25,7 +25,8 @@ public sealed record PreviewNoteEvent(
     byte WaveMask,
     int Prog,
     int SidInstId = 0,
-    string? SidInstName = null);
+    string? SidInstName = null,
+    bool IsInaudibleModulator = false);
 
 public sealed record AudioPlayerStatus(
     ulong CurrentFrame,
@@ -1234,7 +1235,7 @@ public static unsafe class PreviewAudioService
                 HasFilter = hasFilt ? (byte)1 : (byte)0,
             });
             voiceIndices.Add((byte)ev.Ch);
-            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name));
+            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
         }
 
         int chLimit = Math.Min(totalVoices, alloc.ChRows.Length);
@@ -1292,7 +1293,7 @@ public static unsafe class PreviewAudioService
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
                 });
                 voiceIndices.Add((byte)ch);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name));
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
             }
         }
 
@@ -1624,7 +1625,7 @@ public static unsafe class PreviewAudioService
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
                 });
                 voiceIndices.Add((byte)ch);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name));
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
             }
         }
 
@@ -1752,6 +1753,10 @@ public static unsafe class PreviewAudioService
             return false;
         }
     }
+
+    private static bool IsPhysicallyInaudibleModulator(InstrumentDef ins, byte waveMask) =>
+        ins.IsRingmodModulator
+        || (ins.Ad == 0 && ins.Sr == 0 && (waveMask & Gt2Constants.WaveGate) == 0 && (ins.FirstWave & Gt2Constants.WaveGate) == 0);
 
     public static bool TryGetChipScope(int chipIdx, float[] outScope)
     {
