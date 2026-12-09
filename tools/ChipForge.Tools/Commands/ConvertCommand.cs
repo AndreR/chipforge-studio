@@ -16,9 +16,13 @@ public static class ConvertCommand
             PrintUsage();
             return args.Length == 0 ? 1 : 0;
         }
+        if (args.Contains("--eval-dir"))
+            return EvaluateCommand.Run(args);
 
         var opts = new ConversionOptions();
         var sidFontPaths = new List<string>();
+        bool mixOpt = false;
+        var mixOptEffort = ChipForge.Core.MixOptimization.MixOptimizationEffort.Fast;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -94,6 +98,17 @@ public static class ConvertCommand
                 case "--no-master-vol":
                     opts.NoMasterVol = true;
                     break;
+                case "--mix-opt":
+                    mixOpt = true;
+                    break;
+                case "--mix-opt-effort":
+                    mixOptEffort = Next().ToLowerInvariant() switch
+                    {
+                        "fast" => ChipForge.Core.MixOptimization.MixOptimizationEffort.Fast,
+                        "thorough" => ChipForge.Core.MixOptimization.MixOptimizationEffort.Thorough,
+                        _ => ChipForge.Core.MixOptimization.MixOptimizationEffort.Standard,
+                    };
+                    break;
                 case "--score":
                 case "-s":
                     opts.Score = true;
@@ -128,7 +143,40 @@ public static class ConvertCommand
         if (sidFontPaths.Count > 0)
             opts.SidFontPath = string.Join(";", sidFontPaths);
 
-        var res = new ConversionPipeline().Convert(opts);
+        IAutotuneHook? activeOverlayHook = null;
+        if (mixOpt)
+        {
+            PreviewAudioService.ClearMixOptimizationOverlay();
+            var mixSw = System.Diagnostics.Stopwatch.StartNew();
+            string lastStage = string.Empty;
+            int lastPctBucket = -1;
+            int lastLineLen = 0;
+            bool tty = !Console.IsOutputRedirected;
+            var cliProgress = new Progress<ChipForge.Core.MixOptimization.MixOptimizationProgress>(p =>
+            {
+                string line = $"  [MixOpt] {p.Percent,3}% [{p.Stage}] {p.Message} ({(int)mixSw.Elapsed.TotalSeconds}s)";
+                if (tty)
+                {
+                    int pad = Math.Max(0, lastLineLen - line.Length);
+                    Console.Write($"\r{line}{new string(' ', pad)}");
+                    lastLineLen = line.Length;
+                }
+                else if (!string.Equals(p.Stage, lastStage, StringComparison.Ordinal) || p.Percent / 10 != lastPctBucket)
+                {
+                    lastStage = p.Stage;
+                    lastPctBucket = p.Percent / 10;
+                    Console.WriteLine(line);
+                }
+            });
+            var mixRes = PreviewAudioService.RunPostImportMixOptimization(opts, mixOptEffort, cliProgress);
+            if (tty && lastLineLen > 0)
+                Console.Write($"\r{new string(' ', lastLineLen)}\r");
+            foreach (string line in mixRes.Report.SummaryLines)
+                Console.WriteLine($"  [MixOpt] {line}");
+            activeOverlayHook = PreviewAudioService.TryCreateActiveMixOverlayHook();
+        }
+
+        var res = new ConversionPipeline(autotuneHook: activeOverlayHook).Convert(opts);
         Console.WriteLine($"  -> SNG: {res.SngPath}");
         if (res.SidPath is not null)
             Console.WriteLine($"  -> SID: {res.SidPath} ({res.RelocatedBytes} B)");
@@ -151,6 +199,8 @@ public static class ConvertCommand
               --multispeed 1|2|4     Player speed multiplier
               --accompany / --no-accompany / --accompany-style <style>
               --no-layering / --no-master-vol / --score
+              --mix-opt              Run post-import Mix & Filter optimization pass
+              --mix-opt-effort E     fast|standard|thorough (default: fast)
             """);
     }
 }

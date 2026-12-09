@@ -35,6 +35,8 @@ public static class Program
                 "hvsc-audit" => HvscAuditCommand.Run(rest),
                 "medieval-export" => HvscExtractCommand.RunMedievalExport(rest),
                 "convert" => ConvertCommand.Run(rest),
+                "verify-audio" => VerifyAudioCommand.Run(rest),
+                "eval-dir" => EvaluateCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),
             };
@@ -101,7 +103,11 @@ public static class Program
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
                             Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
-                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]]
+                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]] [--mix-opt] [--eval-dir <dir>]
+              verify-audio  Full-song SID audio audit (clipping, DC, silence drops, section loudness, spectral drift vs MIDI+SF2)
+                            Options: <input.sng> [--midi <file.mid>] [--sf2 <file.sf2>] [--sid-model 8580|6581]
+              eval-dir      Recursive MIDI directory benchmark ranked by QualityScoreReport
+                            Options: <dir> [--sidfont <pack.sidfont>] [--sf2 <file.sf2>] [--sids 1|2|3] [--multispeed 1|2|4] [--mix-opt] [--json <out>] [--csv <out>]
               audio2sid     Transcribe audio (MP3/OGG/FLAC/WAV) via Python prototype and convert with direct-audio autotuning
                             Options: --in <audio> [--out <out.sng|sid>] [--sidfont <pack.sidfont>] [--sids 1|2|3] [--chip 8580|6581] [--effort fast|normal|thorough] [--python <exe>]
             """);
