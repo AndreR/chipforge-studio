@@ -757,6 +757,41 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         }
                     }
                     sectionFiltersByChip[ci][secId] = bestJointF;
+
+                    // Joint-Mix 2d Patch Co-Refinement (0.55 * polyMixLoss + 0.45 * weightedVoiceLoss)
+                    var leadEntry = secEntries.OrderByDescending(e => e.Samples[0].MidiPitch >= 54 ? e.Samples[0].VelocityDyn + 0.1f : e.Samples[0].VelocityDyn).First();
+                    double EvalJointObjective()
+                    {
+                        double polyLoss = EvaluateJointMixSpectralLoss(
+                            secEntries, bestJointF, polyRefMix, _sampleRate, is6581, request.Multispeed);
+                        double vSum = 0.0;
+                        foreach (var se in secEntries)
+                            vSum += EvalGenomeLoss(se.RefWavs, se.Samples, se.Genome, bestJointF, _sampleRate, is6581, request.Multispeed, 1, (float)request.Brightness);
+                        return 0.55 * polyLoss + 0.45 * (vSum / secEntries.Count);
+                    }
+
+                    double curJointObj = EvalJointObjective();
+                    foreach (var comp in secEntries)
+                    {
+                        if (ReferenceEquals(comp, leadEntry))
+                            continue;
+                        var origG = comp.Genome;
+                        var leadG = leadEntry.Genome;
+                        var moves = MixOptimization.SongMixPostOptimizer.BuildJointPatchMoves(
+                            in origG, in leadG, comp.Samples[0].MidiPitch < 54, comp.Samples[0].GateSec);
+                        var bestG = origG;
+                        foreach (var candG in moves)
+                        {
+                            comp.Genome = candG;
+                            double candObj = EvalJointObjective();
+                            if (candObj < curJointObj - 0.002)
+                            {
+                                curJointObj = candObj;
+                                bestG = candG;
+                            }
+                        }
+                        comp.Genome = bestG;
+                    }
                 }
             }
         }
@@ -2399,6 +2434,50 @@ public sealed class RustAutotuneHook : IAutotuneHook
             sumSq += d * d;
         }
         return (float)Math.Sqrt(sumSq / Math.Max(1, polyRefMix.Length));
+    }
+
+    private static unsafe double EvaluateJointMixSpectralLoss(
+        List<OptimizedGroupEntry> secEntries,
+        NativeFilterSpec candFilter,
+        float[] polyRefMix,
+        uint sampleRate,
+        byte is6581,
+        int multispeed)
+    {
+        var sidMix = new float[polyRefMix.Length];
+        var voiceBuf = new float[polyRefMix.Length];
+        fixed (float* pVoice = voiceBuf)
+        {
+            foreach (var entry in secEntries)
+            {
+                var g = entry.Genome;
+                var s = entry.Samples[0];
+                nuint n = NativeDsp.chipforge_synth_genome(
+                    in g, in candFilter, s.MidiPitch, s.GateSec, s.VelocityDyn,
+                    1, sampleRate, is6581, multispeed, 1, pVoice, (nuint)voiceBuf.Length, out _);
+                int len = Math.Min((int)n, sidMix.Length);
+                for (int i = 0; i < len; i++)
+                    sidMix[i] += voiceBuf[i] / secEntries.Count;
+            }
+        }
+
+        double refRms = MixOptimization.SongMixPostOptimizer.ComputeRms(polyRefMix);
+        double sidRms = MixOptimization.SongMixPostOptimizer.ComputeRms(sidMix);
+        int winLen = Math.Min(1024, polyRefMix.Length);
+        double[] refBands = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(polyRefMix.AsSpan(0, winLen), Math.Max(1e-5, refRms), sampleRate);
+        double[] sidBands = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(sidMix.AsSpan(0, winLen), Math.Max(1e-5, sidRms), sampleRate);
+        double specErr = 0.0;
+        for (int b = 0; b < refBands.Length; b++)
+            specErr += Math.Abs(refBands[b] - sidBands[b]);
+        specErr /= Math.Max(1, refBands.Length);
+
+        double rmsErr = 0.0;
+        for (int i = 0; i < polyRefMix.Length; i++)
+        {
+            double d = sidMix[i] - polyRefMix[i];
+            rmsErr += d * d;
+        }
+        return 0.65 * specErr + 0.35 * Math.Sqrt(rmsErr / Math.Max(1, polyRefMix.Length));
     }
 
     private static unsafe bool AreGenomesAcousticallyClose(NativeSidGenome a, NativeSidGenome b)

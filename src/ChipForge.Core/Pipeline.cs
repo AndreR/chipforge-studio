@@ -235,7 +235,7 @@ public sealed class ConversionPipeline
         SidFontStack? sidFontStack = opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath);
         AudioRefMap? audioRefMap = opts.AudioRefMap
             ?? (string.IsNullOrWhiteSpace(opts.AudioRefMapPath) ? null : AudioRefMap.Load(opts.AudioRefMapPath));
-        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null || audioRefMap is not null;
+        bool useAutotunePipeline = opts.Autotune || sidFontStack is not null || audioRefMap is not null || _autotuneHook is not null;
 
         string modelsTag = chipModels.Distinct().Count() > 1 ? string.Join("+", chipModels) : sidModel;
         string sfTag = sidFontStack is not null ? $" | SidFont={sidFontStack.Packs.Count}pk" : "";

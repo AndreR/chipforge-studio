@@ -186,6 +186,11 @@ public sealed class InstrumentDef
     public InstrumentVariantRule? AutoVariantRule { get; set; }
     public AutotuneRmVariant? AutotuneRmVariant { get; set; }
     public LoudnessProfileEntry? LufsProfile { get; set; }
+    public byte PrimaryLayerVol { get; set; } = 15;
+    public string? SidFontEntryId { get; set; }
+    public string? SidFontCellKey { get; set; }
+    public string? SidFontTierKind { get; set; }
+    public bool IsSongLocalCombo { get; set; }
     public int BaseS => (Sr >> 4) & 0x0F;
     public int BaseR => Sr & 0x0F;
 
@@ -217,6 +222,11 @@ public sealed class InstrumentDef
         ExtraLayers = ExtraLayers is null ? null : [.. ExtraLayers],
         AutotuneRmVariant = AutotuneRmVariant,
         LufsProfile = LufsProfile,
+        PrimaryLayerVol = PrimaryLayerVol,
+        SidFontEntryId = SidFontEntryId,
+        SidFontCellKey = SidFontCellKey,
+        SidFontTierKind = SidFontTierKind,
+        IsSongLocalCombo = IsSongLocalCombo,
         AutoVariantRule = AutoVariantRule is null ? null : AutoVariantRule with { },
     };
 }

@@ -179,6 +179,8 @@ public static class TablePruner
                 d += 50.0;
             if (ia.IsPerNoteFilter != ib.IsPerNoteFilter)
                 d += 8.0;
+            if (ia.FtPtr != ib.FtPtr)
+                d += 100.0;
             if ((ia.GateTimer & 0xC0) != (ib.GateTimer & 0xC0))
                 d += 4.0;
             d += Math.Abs((ia.Ad >> 4) - (ib.Ad >> 4)) * 1.2 + Math.Abs((ia.Ad & 0xF) - (ib.Ad & 0xF)) * 0.4;

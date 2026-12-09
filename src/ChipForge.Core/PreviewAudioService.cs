@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using ChipForge.Core.Accompaniment;
 using ChipForge.Core.Audio2Sid;
+using ChipForge.Core.Autotune;
+using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
@@ -56,6 +58,7 @@ public static unsafe class PreviewAudioService
     public static PreviewTrackerSnapshot? LastTrackerSnapshot { get; private set; }
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
     public static bool IsAutoAllocationSuppressed { get { lock (_stateLock) return _suppressAutoAllocation; } }
+    public static bool IsManualInstrumentMode { get { lock (_stateLock) return _manualInstrumentMode; } }
     private static readonly Lock _stateLock = new();
     private static SongTables? _lastTables;
     private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
@@ -72,6 +75,52 @@ public static unsafe class PreviewAudioService
     private static PreparedSidAllocation? _lastPreparedAlloc;
     private static string? _lastPreparedStructKey;
     private static long _stateEpoch;
+    private static ProjectMixOptimizationLayer? _activeMixOptimizationLayer;
+    private static AutotuneResult? _mixOptimizedAutotuneOverlay;
+    private static SongTables? _mixOptimizedTables;
+    private static List<InstrumentDef>? _mixOptimizedInstruments;
+    private static readonly HashSet<int> _mixOptimizedInstIds = [];
+    private static readonly HashSet<int> _mixCreatedInstIds = [];
+    private static SongTables? _preMixTables;
+    private static List<InstrumentDef>? _preMixInstruments;
+    private static readonly Dictionary<int, InstrumentDef> _preMixCustomized = [];
+    private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _preMixCustomWavetables = [];
+    private static readonly Dictionary<int, NativeSidGenome> _preMixCustomGenomes = [];
+    private static readonly Dictionary<int, NativeFilterSpec> _preMixCustomFilters = [];
+    private static readonly Dictionary<int, string> _preMixCustomRegressionInfo = [];
+    private static readonly Dictionary<int, InstrumentVariantRule> _preMixVariantRules = [];
+    private static readonly HashSet<int> _preMixManualAllowedIds = [];
+    private static bool _preMixManualInstrumentMode;
+    private static bool _preMixSuppressAutoAllocation;
+    private static bool _preMixIs6581;
+    private static bool _lastIs6581;
+    private static readonly Dictionary<int, Dictionary<int, int>> _comboPreviousEventInstMap = [];
+
+    private static List<(byte Wave, byte Note)> ReadWavetableStepsFromTables(SongTables tables, int wtPtr)
+    {
+        var wt = new List<(byte Wave, byte Note)>();
+        if (wtPtr <= 0)
+            return wt;
+        int idx = wtPtr - 1;
+        int step = 0;
+        while (idx < tables.WtL.Count && step < 32)
+        {
+            byte w = tables.WtL[idx];
+            byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
+            if (w == Gt2Constants.TableEndJump)
+            {
+                byte loopRel = n > 0
+                    ? (byte)Math.Clamp(n - wtPtr + 1, 1, Math.Max(1, wt.Count))
+                    : (byte)0;
+                wt.Add((Gt2Constants.TableEndJump, loopRel));
+                break;
+            }
+            wt.Add((w, n));
+            idx++;
+            step++;
+        }
+        return wt;
+    }
 
     private static void EnterManualModeLocked()
     {
@@ -88,30 +137,18 @@ public static unsafe class PreviewAudioService
             {
                 if (!_customWavetables.ContainsKey(ins.Id) && ins.WtPtr > 0)
                 {
-                    var wt = new List<(byte Wave, byte Note)>();
-                    int idx = ins.WtPtr - 1;
-                    int step = 0;
-                    while (idx < tables.WtL.Count && step < 32)
-                    {
-                        byte w = tables.WtL[idx];
-                        byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
-                        if (w == 0xFF)
-                        {
-                            byte loopRel = n > 0
-                                ? (byte)Math.Clamp(n - ins.WtPtr + 1, 1, Math.Max(1, wt.Count))
-                                : (byte)0;
-                            wt.Add((0xFF, loopRel));
-                            break;
-                        }
-                        wt.Add((w, n));
-                        idx++;
-                        step++;
-                    }
+                    var wt = ReadWavetableStepsFromTables(tables, ins.WtPtr);
                     if (wt.Count > 0)
                         _customWavetables[ins.Id] = wt;
                 }
                 if (!_customGenomes.ContainsKey(ins.Id))
-                    _customGenomes[ins.Id] = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
+                {
+                    var (g, f, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
+                    if (g.MaxGateSec <= 0.0f) g.MaxGateSec = 4.0f;
+                    _customGenomes[ins.Id] = g;
+                    if (ins.IsPerNoteFilter && ins.FtPtr > 0 && f.FiltEnabled != 0 && !_customFilters.ContainsKey(ins.Id))
+                        _customFilters[ins.Id] = f;
+                }
             }
             if (!_instrumentBaselines.ContainsKey(ins.Id))
                 RecordBaselineLocked(ins, "autotune", _customRegressionInfo.GetValueOrDefault(ins.Id), overwrite: false);
@@ -140,6 +177,14 @@ public static unsafe class PreviewAudioService
             _customFilters.Clear();
             _customRegressionInfo.Clear();
             _variantRules.Clear();
+            _activeMixOptimizationLayer = null;
+            _mixOptimizedAutotuneOverlay = null;
+            _mixOptimizedTables = null;
+            _mixOptimizedInstruments = null;
+            _mixOptimizedInstIds.Clear();
+            _mixCreatedInstIds.Clear();
+            ClearPreMixSnapshotLocked();
+            _comboPreviousEventInstMap.Clear();
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -157,6 +202,16 @@ public static unsafe class PreviewAudioService
             EnterManualModeLocked();
             _manualAllowedIds.Add(ins.Id);
             _customizedInstruments[ins.Id] = ins.Clone();
+            int idx = LastSidInstruments.FindIndex(i => i.Id == ins.Id);
+            if (idx >= 0)
+            {
+                var updated = LastSidInstruments.ToList();
+                updated[idx] = ins.Clone();
+                LastSidInstruments = updated;
+            }
+            _mixOptimizedInstIds.Remove(ins.Id);
+            _mixCreatedInstIds.Remove(ins.Id);
+            SyncInstrumentEditToMixOverlayLocked(ins.Id);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -202,17 +257,6 @@ public static unsafe class PreviewAudioService
             }
 
             var remaining = LastSidInstruments.Where(i => !idsToRemove.Contains(i.Id)).ToList();
-            static void ClearRemovedLayerRefs(InstrumentDef ins, HashSet<int> removedIds)
-            {
-                if (removedIds.Contains(ins.DualLayerInstId))
-                    ins.DualLayerInstId = 0;
-                if (ins.ExtraLayers is { Count: > 0 })
-                {
-                    ins.ExtraLayers = ins.ExtraLayers.Where(e => !removedIds.Contains(e.InstId)).ToList();
-                    if (ins.ExtraLayers.Count == 0)
-                        ins.ExtraLayers = null;
-                }
-            }
             foreach (var rem in remaining)
                 ClearRemovedLayerRefs(rem, idsToRemove);
 
@@ -222,6 +266,7 @@ public static unsafe class PreviewAudioService
                 RemoveInstrumentStateLocked(id);
             foreach (var cust in _customizedInstruments.Values)
                 ClearRemovedLayerRefs(cust, idsToRemove);
+            CleanupMixOverlayAfterDeleteLocked(idsToRemove);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -300,32 +345,15 @@ public static unsafe class PreviewAudioService
             var remaining = LastSidInstruments.Where(i => !idsToRemove.Contains(i.Id)).ToList();
 
             foreach (var rem in remaining)
-            {
-                if (idsToRemove.Contains(rem.DualLayerInstId))
-                    rem.DualLayerInstId = 0;
-                if (rem.ExtraLayers is { Count: > 0 })
-                {
-                    rem.ExtraLayers = rem.ExtraLayers.Where(e => !idsToRemove.Contains(e.InstId)).ToList();
-                    if (rem.ExtraLayers.Count == 0)
-                        rem.ExtraLayers = null;
-                }
-            }
+                ClearRemovedLayerRefs(rem, idsToRemove);
 
             LastSidInstruments = remaining;
             _suppressAutoAllocation = true;
             foreach (int id in idsToRemove)
                 RemoveInstrumentStateLocked(id);
             foreach (var cust in _customizedInstruments.Values)
-            {
-                if (idsToRemove.Contains(cust.DualLayerInstId))
-                    cust.DualLayerInstId = 0;
-                if (cust.ExtraLayers is { Count: > 0 })
-                {
-                    cust.ExtraLayers = cust.ExtraLayers.Where(e => !idsToRemove.Contains(e.InstId)).ToList();
-                    if (cust.ExtraLayers.Count == 0)
-                        cust.ExtraLayers = null;
-                }
-            }
+                ClearRemovedLayerRefs(cust, idsToRemove);
+            CleanupMixOverlayAfterDeleteLocked(idsToRemove);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -566,6 +594,7 @@ public static unsafe class PreviewAudioService
             : "";
         string manualKey;
         string variantKey;
+        string mixKey;
         lock (_stateLock)
         {
             manualKey = (_manualInstrumentMode
@@ -578,6 +607,11 @@ public static unsafe class PreviewAudioService
                     var r = kv.Value;
                     return $"{kv.Key}={r.GroupId}:{r.GroupName}:{r.MinPitch}-{r.MaxPitch}:{r.MinVelocity}-{r.MaxVelocity}:{r.MinDurationSec.ToString("R", CultureInfo.InvariantCulture)}-{r.MaxDurationSec.ToString("R", CultureInfo.InvariantCulture)}:{r.Articulation}";
                 }));
+            mixKey = _mixOptimizedAutotuneOverlay is not null
+                ? $"MIX1:{_activeMixOptimizationLayer?.AppliedUtc ?? "1"}:{_activeMixOptimizationLayer?.Effort ?? ""}"
+                : (_activeMixOptimizationLayer is { IsActive: true } al
+                    ? $"MIXL:{al.AppliedUtc ?? "1"}:{al.Effort}"
+                    : "MIX0");
         }
         return string.Join("||",
             opts.MidiPath, opts.NumSids, opts.SidModel, sidModelsKey, opts.Multispeed,
@@ -595,7 +629,7 @@ public static unsafe class PreviewAudioService
             opts.TrackerTempo?.ToString(CultureInfo.InvariantCulture) ?? "",
             opts.NoMasterVol,
             opts.VideoStandard,
-            trkParts, planParts, manualKey, variantKey);
+            trkParts, planParts, manualKey, variantKey, mixKey);
     }
 
     private static TrackerRow[][] CloneChRows(TrackerRow[][] src)
@@ -657,17 +691,20 @@ public static unsafe class PreviewAudioService
         lock (_stateLock)
             manualMode = _manualInstrumentMode;
 
-        ApplyCustomizedInstruments(instruments, tables);
+        bool is6581 = basePrep.ChipModels.Length > 0
+            && basePrep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+        ApplyCustomizedInstruments(instruments, tables, is6581);
 
         var preservedIds = CollectPreservedInstrumentIds(opts, instruments);
         CompactUsedInstruments(chRows, instruments, preservedIds, keepStableIds: manualMode);
+        Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, basePrep.NumSids, basePrep.TotRows);
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
         double[]? rowTimes = basePrep.RowTimesSec;
         if (opts.TrackerOverrides is { Count: > 0 })
             rowTimes = ComputeSidAllocationRowTimes(chRows, tables, basePrep.TotRows, basePrep.Ms, opts.VideoStandard, basePrep.SecPerRow);
 
-        var finalAlloc = new AllocationResult(chRows, instruments, tables, sounding);
+        var finalAlloc = new AllocationResult(chRows, instruments, tables, sounding, basePrep.Alloc.ChipMasterVolTimeline);
         return basePrep with { Alloc = finalAlloc, RowTimesSec = rowTimes, StateEpoch = capturedEpoch };
     }
 
@@ -696,7 +733,24 @@ public static unsafe class PreviewAudioService
         return row * fallbackSecPerRow;
     }
 
-    private static PreparedSidAllocation PrepareSidAllocationCore(ConversionOptions opts)
+    private sealed record ArrangedMidiData(
+        ParsedMidi Parsed,
+        double Grid,
+        int MinT,
+        int OrigTotalRows,
+        MeterAndKeyInfo Meter,
+        double SecPerRow,
+        List<QuantizedEvent> QEvs,
+        int TotRows,
+        int? StropheStrideRows,
+        int NumSids,
+        string[] ChipModels,
+        int Ms,
+        SidFontStack? SidFontStack,
+        AudioRefMap? AudioRefMap,
+        bool UseAutotunePipeline);
+
+    private static ArrangedMidiData ArrangeMidiForAllocation(ConversionOptions opts, bool suppressAuto = false)
     {
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
         var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
@@ -765,14 +819,188 @@ public static unsafe class PreviewAudioService
             opts.SidModel.ToCliString(),
             numSids,
             opts.SidModels?.Select(m => m.ToCliString()));
-        string sidModelStr = chipModels[0];
+        SidFontStack? sidFontStack = suppressAuto ? null : (opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath));
+        AudioRefMap? audioRefMap = suppressAuto ? null : (opts.AudioRefMap
+            ?? (string.IsNullOrWhiteSpace(opts.AudioRefMapPath) ? null : AudioRefMap.Load(opts.AudioRefMapPath)));
+        bool useAutotunePipeline = opts.Autotune
+            || opts.SidFontStack is not null
+            || !string.IsNullOrWhiteSpace(opts.SidFontPath)
+            || opts.AudioRefMap is not null
+            || !string.IsNullOrWhiteSpace(opts.AudioRefMapPath);
+
+        return new ArrangedMidiData(
+            parsed, grid, minT, origTotalRows, meter, secPerRow, qEvs, totRows,
+            stropheStrideRows, numSids, chipModels, ms, sidFontStack, audioRefMap, useAutotunePipeline);
+    }
+
+    private sealed class MixOverlayAutotuneHook(
+        AutotuneResult overlay,
+        SongTables? overlayTables,
+        IReadOnlyList<InstrumentDef>? overlayInstruments) : IAutotuneHook
+    {
+        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
+        {
+            if (overlayTables is not null)
+            {
+                request.Tables.WtL.Clear(); request.Tables.WtL.AddRange(overlayTables.WtL);
+                request.Tables.WtR.Clear(); request.Tables.WtR.AddRange(overlayTables.WtR);
+                request.Tables.PtL.Clear(); request.Tables.PtL.AddRange(overlayTables.PtL);
+                request.Tables.PtR.Clear(); request.Tables.PtR.AddRange(overlayTables.PtR);
+                request.Tables.FtL.Clear(); request.Tables.FtL.AddRange(overlayTables.FtL);
+                request.Tables.FtR.Clear(); request.Tables.FtR.AddRange(overlayTables.FtR);
+                request.Tables.StL.Clear(); request.Tables.StL.AddRange(overlayTables.StL);
+                request.Tables.StR.Clear(); request.Tables.StR.AddRange(overlayTables.StR);
+            }
+
+            if (overlayInstruments is { Count: > 0 })
+            {
+                int maxId = overlayInstruments.Max(i => i.Id);
+                request.Instruments.Clear();
+                for (int id = 1; id <= maxId; id++)
+                    request.Instruments.Add(new InstrumentDef { Id = id, Name = $"Slot #{id:D2}" });
+                foreach (var ins in overlayInstruments)
+                {
+                    if (ins.Id >= 1 && ins.Id <= request.Instruments.Count)
+                        request.Instruments[ins.Id - 1] = ins.Clone();
+                }
+            }
+
+            // Ensure InstMap has fallback program mappings from overlayInstruments if empty (e.g. after .chipforge reload).
+            var effInstMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(overlay.InstMap);
+            if (effInstMap.Count == 0 && overlayInstruments is { Count: > 0 })
+            {
+                var secondaryIds = new HashSet<int>();
+                foreach (var ins in overlayInstruments)
+                {
+                    if (ins.DualLayerInstId > 0) secondaryIds.Add(ins.DualLayerInstId);
+                    if (ins.ExtraLayers is { Count: > 0 })
+                        foreach (var ex in ins.ExtraLayers)
+                            if (ex.InstId > 0) secondaryIds.Add(ex.InstId);
+                }
+                foreach (var ins in overlayInstruments)
+                {
+                    if (ins.BaseProg is int bp && !secondaryIds.Contains(ins.Id) && !ins.IsSongLocalCombo)
+                    {
+                        string pk = bp.ToString(CultureInfo.InvariantCulture);
+                        effInstMap.TryAdd((null, pk, null, null, null), ins.Id);
+                    }
+                }
+            }
+
+            // Detect grid or strophe count changes (e.g. Pipeline 2800/12000 grid, gridTry, Tier 2, or RamBudgetAdvisor.TryAutoFit).
+            // If event count or total row span diverged, drop shifted ev.Id keys (falling back to ProgKey InstMap)
+            // and proportionally rescale Sections and ChipMasterVolTimeline to the active row span.
+            int reqMaxRow = request.ActiveCleanEvents.Count > 0 ? request.ActiveCleanEvents.Max(e => e.R1) : 1;
+            int ovMaxRow = overlay.Sections.Count > 0 ? overlay.Sections[^1].R1 : reqMaxRow;
+            bool eventIdsAligned = overlay.EventInstMap is { Count: > 0 } eim
+                && request.ActiveCleanEvents.Count > 0
+                && Math.Abs(eim.Count - request.ActiveCleanEvents.Count) <= Math.Max(2, request.ActiveCleanEvents.Count / 20)
+                && Math.Abs(reqMaxRow - ovMaxRow) <= Math.Max(4, ovMaxRow / 10);
+
+            if (eventIdsAligned && effInstMap.Count == overlay.InstMap.Count)
+                return overlay;
+
+            double rowScale = ovMaxRow > 0 ? reqMaxRow / (double)ovMaxRow : 1.0;
+            var rescaledSections = overlay.Sections
+                .Select(s => (
+                    R0: Math.Clamp((int)Math.Round(s.R0 * rowScale), 0, Math.Max(0, reqMaxRow - 1)),
+                    R1: Math.Clamp((int)Math.Round(s.R1 * rowScale), 1, Math.Max(1, reqMaxRow))))
+                .ToList();
+            Dictionary<(int ChipIdx, int Row), byte>? rescaledVols = null;
+            if (overlay.ChipMasterVolTimeline is { Count: > 0 } cvol)
+            {
+                rescaledVols = [];
+                foreach (var ((chip, r), vol) in cvol)
+                {
+                    int nr = Math.Clamp((int)Math.Round(r * rowScale), 0, Math.Max(0, reqMaxRow - 1));
+                    rescaledVols[(chip, nr)] = vol;
+                }
+            }
+
+            return new AutotuneResult
+            {
+                InstMap = effInstMap,
+                EventInstMap = eventIdsAligned ? overlay.EventInstMap : null,
+                Sections = rescaledSections,
+                ChipAffinityMap = overlay.ChipAffinityMap,
+                SectionFtPtrs = overlay.SectionFtPtrs,
+                SectionFtPtrsByChip = overlay.SectionFtPtrsByChip,
+                PercInstMap = overlay.PercInstMap,
+                LufsProfiles = overlay.LufsProfiles,
+                DryTwinMap = overlay.DryTwinMap,
+                ChipMasterVolTimeline = rescaledVols,
+            };
+        }
+    }
+
+    private sealed class RestoredLayerAutotuneHook(
+        IAutotuneHook? inner,
+        ProjectMixOptimizationLayer layer) : IAutotuneHook
+    {
+        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
+        {
+            var baseRes = inner?.AutotuneSongInstruments(request) ?? new AutotuneResult();
+            var volTimeline = baseRes.ChipMasterVolTimeline is not null
+                ? new Dictionary<(int ChipIdx, int Row), byte>(baseRes.ChipMasterVolTimeline)
+                : new Dictionary<(int ChipIdx, int Row), byte>();
+            foreach (var dec in layer.PhraseDecisions)
+            {
+                foreach (var (chipIdx, vol) in dec.ChipMasterVols)
+                    volTimeline[(chipIdx, dec.StartRow)] = Math.Clamp(vol, (byte)1, (byte)15);
+            }
+            return new AutotuneResult
+            {
+                InstMap = baseRes.InstMap,
+                EventInstMap = baseRes.EventInstMap,
+                Sections = baseRes.Sections,
+                ChipAffinityMap = baseRes.ChipAffinityMap,
+                SectionFtPtrs = baseRes.SectionFtPtrs,
+                SectionFtPtrsByChip = baseRes.SectionFtPtrsByChip,
+                PercInstMap = baseRes.PercInstMap,
+                LufsProfiles = baseRes.LufsProfiles,
+                DryTwinMap = baseRes.DryTwinMap,
+                ChipMasterVolTimeline = volTimeline.Count > 0 ? volTimeline : null,
+                State = baseRes.State,
+            };
+        }
+    }
+
+    private sealed class CapturingAutotuneHook(IAutotuneHook? inner) : IAutotuneHook
+    {
+        public IReadOnlyList<QuantizedEvent> CapturedCleanEvents { get; private set; } = [];
+        public IReadOnlyList<QuantizedEvent> CapturedPercEvents { get; private set; } = [];
+        public AutotuneResult? CapturedResult { get; private set; }
+
+        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
+        {
+            CapturedCleanEvents = request.ActiveCleanEvents.Select(e => e.Clone()).ToList();
+            CapturedPercEvents = request.PercEvents.Select(e => e.Clone()).ToList();
+            var res = inner?.AutotuneSongInstruments(request) ?? new AutotuneResult();
+            CapturedResult = res;
+            return res;
+        }
+    }
+
+    private static PreparedSidAllocation PrepareSidAllocationCore(
+        ConversionOptions opts,
+        bool ignoreMixOverlay = false,
+        IAutotuneHook? hookOverride = null)
+    {
         bool suppressAuto;
         List<InstrumentDef>? preseeded = null;
         Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>? preseededWavetables = null;
+        AutotuneResult? activeMixOverlay;
+        SongTables? activeMixTables;
+        List<InstrumentDef>? activeMixInstruments;
+        ProjectMixOptimizationLayer? activeMixLayer;
         lock (_stateLock)
         {
             suppressAuto = _suppressAutoAllocation;
-            if (_customizedInstruments.Count > 0)
+            activeMixOverlay = (!ignoreMixOverlay && !suppressAuto) ? _mixOptimizedAutotuneOverlay : null;
+            activeMixTables = activeMixOverlay is not null ? _mixOptimizedTables : null;
+            activeMixInstruments = activeMixOverlay is not null ? _mixOptimizedInstruments : null;
+            activeMixLayer = (!ignoreMixOverlay && !suppressAuto) ? _activeMixOptimizationLayer : null;
+            if (activeMixOverlay is null && _customizedInstruments.Count > 0)
             {
                 preseeded = _customizedInstruments.Values.OrderBy(i => i.Id).Select(i => i.Clone()).ToList();
                 if (_customWavetables.Count > 0)
@@ -783,25 +1011,44 @@ public static unsafe class PreviewAudioService
                 }
             }
         }
-        SidFontStack? sidFontStack = suppressAuto ? null : (opts.SidFontStack ?? SidFontStack.LoadFromPathSpec(opts.SidFontPath));
-        AudioRefMap? audioRefMap = suppressAuto ? null : (opts.AudioRefMap
-            ?? (string.IsNullOrWhiteSpace(opts.AudioRefMapPath) ? null : AudioRefMap.Load(opts.AudioRefMapPath)));
-        bool useAutotunePipeline = opts.Autotune
-            || opts.SidFontStack is not null
-            || !string.IsNullOrWhiteSpace(opts.SidFontPath)
-            || opts.AudioRefMap is not null
-            || !string.IsNullOrWhiteSpace(opts.AudioRefMapPath);
-        IAutotuneHook? autotuneHook = suppressAuto ? null : ConversionPipeline.CreateEffectiveAutotuneHook(opts, sidFontStack, audioRefMap);
+
+        var arr = ArrangeMidiForAllocation(opts, suppressAuto);
+        string sidModelStr = arr.ChipModels[0];
+        bool arrIs6581 = sidModelStr.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        lock (_stateLock)
+            _lastIs6581 = arrIs6581;
+        bool useAutotunePipeline = arr.UseAutotunePipeline;
+        IAutotuneHook? autotuneHook;
+        if (hookOverride is not null)
+        {
+            autotuneHook = hookOverride;
+            useAutotunePipeline = true;
+        }
+        else if (activeMixOverlay is not null)
+        {
+            autotuneHook = new MixOverlayAutotuneHook(activeMixOverlay, activeMixTables, activeMixInstruments);
+            useAutotunePipeline = true;
+        }
+        else if (activeMixLayer is { IsActive: true, PhraseDecisions.Count: > 0 } && !suppressAuto)
+        {
+            var baseHook = ConversionPipeline.CreateEffectiveAutotuneHook(opts, arr.SidFontStack, arr.AudioRefMap);
+            autotuneHook = new RestoredLayerAutotuneHook(baseHook, activeMixLayer);
+            useAutotunePipeline = true;
+        }
+        else
+        {
+            autotuneHook = suppressAuto ? null : ConversionPipeline.CreateEffectiveAutotuneHook(opts, arr.SidFontStack, arr.AudioRefMap);
+        }
 
         var alloc = ChannelAllocator.AllocateThreeChannels(
-            qEvs, totRows,
+            arr.QEvs, arr.TotRows,
             returnSounding: true,
             autotune: useAutotunePipeline,
-            secPerRow: secPerRow,
+            secPerRow: arr.SecPerRow,
             sidModel: sidModelStr,
-            barRows: meter.BarRows,
+            barRows: arr.Meter.BarRows,
             autotuneHook: autotuneHook,
-            multispeed: ms,
+            multispeed: arr.Ms,
             reverb: opts.Reverb,
             maxRamBytes: opts.MaxRamBytes,
             voiceAlloc: opts.VoiceAlloc.ToCliString(),
@@ -809,8 +1056,8 @@ public static unsafe class PreviewAudioService
             filterRouting: opts.FilterRouting.ToCliString(),
             audibilityMode: opts.AudibilityMode.ToCliString(),
             layering: opts.Layering,
-            numSids: numSids,
-            sidModels: chipModels,
+            numSids: arr.NumSids,
+            sidModels: arr.ChipModels,
             stereoStage: opts.StereoStage.ToCliString(),
             allowClassicFallback: false,
             preseededInstruments: preseeded,
@@ -821,21 +1068,21 @@ public static unsafe class PreviewAudioService
             .ToList();
 
         ChannelAllocator.ApplyExpressiveMidiTempos(
-            alloc.ChRows, parsed.Tempos, minT, grid, parsed.Division, totRows,
+            alloc.ChRows, arr.Parsed.Tempos, arr.MinT, arr.Grid, arr.Parsed.Division, arr.TotRows,
             overrideTempo: opts.TrackerTempo,
             quantizedEvents: soundingQ,
-            origTotalRows: origTotalRows,
-            stropheStride: stropheStrideRows,
+            origTotalRows: arr.OrigTotalRows,
+            stropheStride: arr.StropheStrideRows,
             enableMicroEq: true,
             noMasterVol: opts.NoMasterVol,
             tables: alloc.Tables,
-            multispeed: ms,
+            multispeed: arr.Ms,
             sidModel: sidModelStr,
             instruments: alloc.Instruments,
-            sidModels: chipModels);
+            sidModels: arr.ChipModels);
 
-        double[] rowTimes = ComputeSidAllocationRowTimes(alloc.ChRows, alloc.Tables, totRows, ms, opts.VideoStandard, secPerRow);
-        return new PreparedSidAllocation(alloc, totRows, secPerRow, meter, stropheStrideRows, origTotalRows, numSids, chipModels, ms, rowTimes);
+        double[] rowTimes = ComputeSidAllocationRowTimes(alloc.ChRows, alloc.Tables, arr.TotRows, arr.Ms, opts.VideoStandard, arr.SecPerRow);
+        return new PreparedSidAllocation(alloc, arr.TotRows, arr.SecPerRow, arr.Meter, arr.StropheStrideRows, arr.OrigTotalRows, arr.NumSids, arr.ChipModels, arr.Ms, rowTimes);
     }
 
     private static HashSet<int> CollectPreservedInstrumentIds(ConversionOptions opts, List<InstrumentDef> instruments)
@@ -881,59 +1128,166 @@ public static unsafe class PreviewAudioService
         return preserved;
     }
 
-    private static void ApplyCustomizedInstruments(List<InstrumentDef> instruments, SongTables tables)
+    private static void ApplyCustomInstrumentToTables(
+        InstrumentDef clone,
+        SongTables tables,
+        TableEmitter emitter,
+        bool is6581,
+        IReadOnlyList<(byte Wave, byte Note)>? customWt,
+        NativeSidGenome? customG,
+        NativeFilterSpec? customF)
+    {
+        if (customWt is { Count: > 0 })
+        {
+            bool alreadyPresent = false;
+            int basePtr = clone.WtPtr;
+            if (basePtr > 0)
+            {
+                int baseIdx = basePtr - 1;
+                if (baseIdx + customWt.Count <= tables.WtL.Count && baseIdx + customWt.Count <= tables.WtR.Count)
+                {
+                    alreadyPresent = true;
+                    for (int wi = 0; wi < customWt.Count; wi++)
+                    {
+                        var (w, n) = customWt[wi];
+                        byte expectedNr = w == Gt2Constants.TableEndJump && n > 0
+                            ? (byte)Math.Clamp(basePtr + n - 1, 1, Gt2Constants.MaxTableRows)
+                            : n;
+                        if (tables.WtL[baseIdx + wi] != w || tables.WtR[baseIdx + wi] != expectedNr)
+                        {
+                            alreadyPresent = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (alreadyPresent)
+            {
+                clone.WtPtr = basePtr;
+            }
+            else if (tables.WtL.Count + customWt.Count <= Gt2Constants.MaxTableRows)
+            {
+                int startPtr = tables.WtL.Count + 1;
+                foreach (var (w, n) in customWt)
+                {
+                    byte nr = w == Gt2Constants.TableEndJump && n > 0
+                        ? (byte)Math.Clamp(startPtr + n - 1, 1, Gt2Constants.MaxTableRows)
+                        : n;
+                    tables.WtL.Add(w);
+                    tables.WtR.Add(nr);
+                }
+                clone.WtPtr = startPtr;
+            }
+        }
+
+        if (customG is { } gVal)
+        {
+            var g = gVal;
+            if (g.PtLen > 0)
+            {
+                ushort rawInit = (ushort)(((g.PtL[0] & 0x0F) << 8) | g.PtR[0]);
+                if (rawInit != (g.PtInit & 0x0FFF))
+                    g.PtLen = 0;
+            }
+
+            if (clone.PtPtr == 0 && g.PtInit == 0 && g.PtLfoSpeed == 0 && g.PtAttDelta == 0 && g.PtLen == 0)
+            {
+                clone.PtPtr = 0;
+            }
+            else if (clone.PtPtr > 0 || GenomeTables.GenomeUsesPulse(in g))
+            {
+                bool ptMatches = false;
+                if (clone.PtPtr >= 1 && clone.PtPtr <= tables.PtL.Count)
+                {
+                    var (curG, _, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
+                    ptMatches = curG.PtLen == g.PtLen
+                        && curG.PtInit == g.PtInit
+                        && curG.PtAttTicks == g.PtAttTicks
+                        && curG.PtAttDelta == g.PtAttDelta
+                        && curG.PtLfoTicks == g.PtLfoTicks
+                        && curG.PtLfoSpeed == g.PtLfoSpeed;
+                }
+                if (!ptMatches && tables.PtL.Count + 4 <= Gt2Constants.MaxTableRows)
+                    clone.PtPtr = emitter.AppendPulseTable(tables, in g);
+            }
+
+            if (g.HasVib != 0 && g.VibShift > 0)
+            {
+                byte vibCmp = g.VibCmp >= 2 ? g.VibCmp : (byte)4;
+                byte stL = (byte)(0x80 | (vibCmp & 0x7F));
+                byte stR = Math.Clamp(g.VibShift, (byte)2, (byte)7);
+                bool stMatches = clone.StPtr >= 1
+                    && clone.StPtr <= tables.StL.Count
+                    && clone.StPtr <= tables.StR.Count
+                    && tables.StL[clone.StPtr - 1] == stL
+                    && tables.StR[clone.StPtr - 1] == stR;
+                if (!stMatches && tables.StL.Count < Gt2Constants.MaxTableRows)
+                    clone.StPtr = emitter.AppendVibratoSpeedRow(tables, vibCmp, g.VibShift);
+            }
+            else
+            {
+                clone.StPtr = 0;
+            }
+        }
+
+        if (customF is { } f)
+        {
+            if (f.FiltEnabled != 0)
+            {
+                bool ftMatches = false;
+                if (clone.IsPerNoteFilter && clone.FtPtr >= 1 && clone.FtPtr <= tables.FtL.Count)
+                {
+                    var (_, curF, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
+                    ftMatches = curF.FiltEnabled != 0
+                        && curF.FtLen == f.FtLen
+                        && curF.FiltMode == f.FiltMode
+                        && curF.FiltCutoff == f.FiltCutoff
+                        && curF.FiltRes == f.FiltRes
+                        && curF.FiltVoiceMask == f.FiltVoiceMask
+                        && curF.FiltEnvStart == f.FiltEnvStart
+                        && curF.FiltEnvTicks == f.FiltEnvTicks
+                        && curF.FiltEnvStep == f.FiltEnvStep
+                        && curF.FiltEnvDelta == f.FiltEnvDelta
+                        && curF.FiltLfoTicks == f.FiltLfoTicks
+                        && curF.FiltLfoSpeed == f.FiltLfoSpeed
+                        && curF.FiltStage2Delay == f.FiltStage2Delay;
+                }
+                if (!ftMatches && tables.FtL.Count + 4 <= Gt2Constants.MaxTableRows)
+                {
+                    int ftPtr = emitter.AppendFilterProgram(tables, in f, is6581);
+                    clone.FtPtr = ftPtr;
+                    clone.IsPerNoteFilter = ftPtr > 0;
+                }
+            }
+            else
+            {
+                clone.FtPtr = 0;
+                clone.IsPerNoteFilter = false;
+            }
+        }
+    }
+
+    private static void ApplyCustomizedInstruments(List<InstrumentDef> instruments, SongTables tables, bool is6581 = false)
     {
         lock (_stateLock)
         {
             if (_customizedInstruments.Count == 0)
                 return;
+            var emitter = new TableEmitter(tables);
             foreach (var (id, cust) in _customizedInstruments.OrderBy(kv => kv.Key))
             {
                 var clone = cust.Clone();
                 int idx = instruments.FindIndex(i => i.Id == id);
-                if (_customWavetables.TryGetValue(id, out var wt) && wt.Count > 0)
-                {
-                    bool alreadyPresent = false;
-                    int basePtr = idx >= 0 && instruments[idx].WtPtr > 0 ? instruments[idx].WtPtr : clone.WtPtr;
-                    if (basePtr > 0)
-                    {
-                        int baseIdx = basePtr - 1;
-                        if (baseIdx + wt.Count <= tables.WtL.Count && baseIdx + wt.Count <= tables.WtR.Count)
-                        {
-                            alreadyPresent = true;
-                            for (int wi = 0; wi < wt.Count; wi++)
-                            {
-                                var (w, n) = wt[wi];
-                                byte expectedNr = w == Gt2Constants.TableEndJump && n > 0
-                                    ? (byte)Math.Clamp(basePtr + n - 1, 1, Gt2Constants.MaxTableRows)
-                                    : n;
-                                if (tables.WtL[baseIdx + wi] != w || tables.WtR[baseIdx + wi] != expectedNr)
-                                {
-                                    alreadyPresent = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                if (idx >= 0 && clone.WtPtr <= 0 && instruments[idx].WtPtr > 0)
+                    clone.WtPtr = instruments[idx].WtPtr;
 
-                    if (alreadyPresent)
-                    {
-                        clone.WtPtr = basePtr;
-                    }
-                    else if (tables.WtL.Count + wt.Count <= Gt2Constants.MaxTableRows)
-                    {
-                        int startPtr = tables.WtL.Count + 1;
-                        foreach (var (w, n) in wt)
-                        {
-                            byte nr = w == Gt2Constants.TableEndJump && n > 0
-                                ? (byte)Math.Clamp(startPtr + n - 1, 1, Gt2Constants.MaxTableRows)
-                                : n;
-                            tables.WtL.Add(w);
-                            tables.WtR.Add(nr);
-                        }
-                        clone.WtPtr = startPtr;
-                    }
-                }
+                _customWavetables.TryGetValue(id, out var customWt);
+                NativeSidGenome? customG = _customGenomes.TryGetValue(id, out var cg) ? cg : null;
+                NativeFilterSpec? customF = _customFilters.TryGetValue(id, out var cf) ? cf : null;
+
+                ApplyCustomInstrumentToTables(clone, tables, emitter, is6581, customWt, customG, customF);
+
                 if (idx >= 0)
                     instruments[idx] = clone;
                 else
@@ -1125,7 +1479,7 @@ public static unsafe class PreviewAudioService
         }
         var prep = PrepareSidAllocation(opts);
         PublishSidSnapshotState(opts, prep);
-        var (_, _, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices: null);
+        var timeline = BuildPreviewTimeline(opts, prep, activeVoices: null);
         LastSidPreviewChipCount = 0;
         lock (_stateLock)
         {
@@ -1134,29 +1488,53 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    private static (List<NativeSidPreviewNote> Notes, List<byte> Voices, List<PreviewNoteEvent> Timeline)
-        BuildSidPreviewEvents(
-            ConversionOptions opts,
-            PreparedSidAllocation prep,
-            IReadOnlySet<int>? activeVoices)
+    private static byte ResolveInstrumentWaveMask(
+        InstrumentDef ins,
+        SongTables tables,
+        IReadOnlyDictionary<int, List<(byte Wave, byte Note)>> customWavetablesSnap)
+    {
+        if (customWavetablesSnap.TryGetValue(ins.Id, out var cwt))
+        {
+            foreach (var (w, _) in cwt)
+            {
+                if (w is >= 0x10 and < 0xF0)
+                    return w;
+            }
+        }
+        if (ins.WtPtr >= 1 && ins.WtPtr <= tables.WtL.Count)
+        {
+            for (int idx = ins.WtPtr - 1; idx < tables.WtL.Count && idx < ins.WtPtr + 15; idx++)
+            {
+                byte w = tables.WtL[idx];
+                if (w == Gt2Constants.TableEndJump)
+                    break;
+                if (w is >= 0x10 and < 0xF0)
+                    return w;
+            }
+        }
+        return (byte)(ins.FirstWave >= 0x10 ? ins.FirstWave : 0x41);
+    }
+
+    private static bool IsPhysicallyInaudibleModulator(InstrumentDef ins, byte waveMask) =>
+        ins.IsRingmodModulator
+        || (ins.Ad == 0 && ins.Sr == 0 && (waveMask & Gt2Constants.WaveGate) == 0 && (ins.FirstWave & Gt2Constants.WaveGate) == 0);
+
+    private static List<PreviewNoteEvent> BuildPreviewTimeline(
+        ConversionOptions opts,
+        PreparedSidAllocation prep,
+        IReadOnlySet<int>? activeVoices)
     {
         var alloc = prep.Alloc;
         double secPerRow = prep.SecPerRow;
         int totalVoices = prep.NumSids * 3;
-        Dictionary<int, NativeSidGenome> customGenomesSnap;
         Dictionary<int, List<(byte Wave, byte Note)>> customWavetablesSnap;
-        Dictionary<int, NativeFilterSpec> customFiltersSnap;
         lock (_stateLock)
-        {
-            customGenomesSnap = new Dictionary<int, NativeSidGenome>(_customGenomes);
             customWavetablesSnap = _customWavetables.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
-            customFiltersSnap = new Dictionary<int, NativeFilterSpec>(_customFilters);
-        }
+
         var sounding = alloc.SoundingEvents ?? [];
-        var previewNotes = new List<NativeSidPreviewNote>(sounding.Count);
-        var voiceIndices = new List<byte>(sounding.Count);
         var timeline = new List<PreviewNoteEvent>(sounding.Count);
         var emittedStarts = new HashSet<(int Ch, int R0)>(sounding.Count);
+
         static int ResolveActiveInstAt(TrackerRow[][] chRows, int ch, int r0)
         {
             if (ch < 0 || ch >= chRows.Length) return 0;
@@ -1209,8 +1587,6 @@ public static unsafe class PreviewAudioService
                 }
             }
             int durRows = Math.Max(1, endRowEff - ev.R0);
-            var genome = BuildGenomeFromInstrumentLocked(ins, alloc.Tables, durRows, customGenomesSnap, customWavetablesSnap);
-            var hasFilt = customFiltersSnap.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
             double startSec = RowTimeAt(prep.RowTimesSec, ev.R0, secPerRow);
             double endSec = RowTimeAt(prep.RowTimesSec, ev.R0 + durRows, secPerRow);
             double durSec = Math.Max(0.03, endSec - startSec);
@@ -1222,20 +1598,10 @@ public static unsafe class PreviewAudioService
                     effectivePitch = (rowNote - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset;
             }
             int clampedPitch = Math.Clamp(effectivePitch, 12, 108);
-            byte waveMask = genome.WtWave[0];
+            byte waveMask = ResolveInstrumentWaveMask(ins, alloc.Tables, customWavetablesSnap);
+            bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
             emittedStarts.Add((ev.Ch, ev.R0));
-            previewNotes.Add(new NativeSidPreviewNote
-            {
-                StartSec = (float)startSec,
-                DurSec = (float)durSec,
-                Pitch = clampedPitch,
-                DynVal = (float)Math.Clamp(ev.Dyn, 0.1, 1.0),
-                Genome = genome,
-                Filter = hasFilt ? custFilt : default,
-                HasFilter = hasFilt ? (byte)1 : (byte)0,
-            });
-            voiceIndices.Add((byte)ev.Ch);
-            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
+            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name, inaudibleMod));
         }
 
         int chLimit = Math.Min(totalVoices, alloc.ChRows.Length);
@@ -1250,9 +1616,7 @@ public static unsafe class PreviewAudioService
                 if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
                     continue;
                 int rowInstId = row.Inst > 0 ? row.Inst : (overriddenCells.Contains((ch, r)) ? ResolveActiveInstAt(alloc.ChRows, ch, r) : 0);
-                if (rowInstId == 0)
-                    continue;
-                if (emittedStarts.Contains((ch, r)))
+                if (rowInstId == 0 || emittedStarts.Contains((ch, r)))
                     continue;
 
                 var ins = alloc.Instruments.FirstOrDefault(x => x.Id == rowInstId);
@@ -1264,41 +1628,210 @@ public static unsafe class PreviewAudioService
                 int endR = r + 1;
                 while (endR < rows.Length && endR - r < maxSpan)
                 {
-                    byte nextN = rows[endR].Note;
-                    if (nextN != Gt2Constants.NoteRest)
+                    if (rows[endR].Note != Gt2Constants.NoteRest)
                         break;
                     endR++;
                 }
 
                 int durRows = Math.Max(1, endR - r);
-                var genome = BuildGenomeFromInstrumentLocked(ins, alloc.Tables, durRows, customGenomesSnap, customWavetablesSnap);
-                var hasFilt = customFiltersSnap.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
                 double startSec = RowTimeAt(prep.RowTimesSec, r, secPerRow);
                 double endSec = RowTimeAt(prep.RowTimesSec, r + durRows, secPerRow);
                 double durSec = Math.Max(0.03, endSec - startSec);
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
-                double dyn = 0.85;
-                if (row.Cmd == Gt2Constants.CmdSetSr && ins.BaseS > 0)
-                    dyn = Math.Clamp(((row.Data >> 4) & 0x0F) / (double)ins.BaseS, 0.20, 1.0);
-                byte waveMask = genome.WtWave[0];
-
-                previewNotes.Add(new NativeSidPreviewNote
-                {
-                    StartSec = (float)startSec,
-                    DurSec = (float)durSec,
-                    Pitch = clampedPitch,
-                    DynVal = (float)dyn,
-                    Genome = genome,
-                    Filter = hasFilt ? custFilt : default,
-                    HasFilter = hasFilt ? (byte)1 : (byte)0,
-                });
-                voiceIndices.Add((byte)ch);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
+                byte waveMask = ResolveInstrumentWaveMask(ins, alloc.Tables, customWavetablesSnap);
+                bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name, inaudibleMod));
             }
         }
 
         timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
-        return (previewNotes, voiceIndices, timeline);
+        return timeline;
+    }
+
+    private static List<PreviewNoteEvent> BuildStandalonePreviewTimeline(
+        TrackerRow[][] chRows,
+        int totalRows,
+        IReadOnlyList<InstrumentDef> instruments,
+        SongTables tables,
+        double[] rowTimes,
+        IReadOnlySet<int>? activeVoices)
+    {
+        int totalVoices = chRows.Length;
+        Dictionary<int, List<(byte Wave, byte Note)>> customWavetablesSnap;
+        lock (_stateLock)
+            customWavetablesSnap = _customWavetables.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+
+        var timeline = new List<PreviewNoteEvent>();
+        for (int ch = 0; ch < totalVoices; ch++)
+        {
+            if (activeVoices is not null && !activeVoices.Contains(ch))
+                continue;
+            var col = chRows[ch];
+            int activeInst = 1;
+            for (int r = 0; r < totalRows && r < col.Length; r++)
+            {
+                var row = col[r];
+                if (row.Inst > 0) activeInst = row.Inst;
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
+                    continue;
+
+                var ins = instruments.FirstOrDefault(x => x.Id == activeInst) ?? instruments.FirstOrDefault();
+                if (ins is null) continue;
+
+                int endR = r + 1;
+                while (endR < totalRows && endR < col.Length && col[endR].Note == Gt2Constants.NoteRest)
+                    endR++;
+                double startSec = rowTimes[r];
+                double endSec = rowTimes[Math.Min(endR, totalRows)];
+                double durSec = Math.Max(0.03, endSec - startSec);
+                int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
+                byte waveMask = ResolveInstrumentWaveMask(ins, tables, customWavetablesSnap);
+                bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name, inaudibleMod));
+            }
+        }
+
+        timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+        return timeline;
+    }
+
+    private static ulong LoadTrackerChipsProgressive(
+        TrackerRow[][] chRows,
+        int totalRows,
+        IReadOnlyList<InstrumentDef> instruments,
+        SongTables tables,
+        double[]? rowTimesSec,
+        double secPerRow,
+        int numSids,
+        string[] chipModels,
+        int ms,
+        int viceStereoMode,
+        IReadOnlySet<int>? activeVoices)
+    {
+        if (totalRows <= 0)
+        {
+            NativeDsp.chipforge_audio_stop();
+            return 0;
+        }
+
+        int safeNumSids = Math.Clamp(numSids, 1, 3);
+        int totalVoices = safeNumSids * 3;
+
+        ushort mutedVoiceMask = 0;
+        if (activeVoices is not null)
+        {
+            for (int v = 0; v < totalVoices; v++)
+            {
+                if (!activeVoices.Contains(v))
+                    mutedVoiceMask |= (ushort)(1 << v);
+            }
+        }
+
+        var chipIs6581 = new byte[safeNumSids];
+        for (int c = 0; c < safeNumSids; c++)
+        {
+            string model = c < chipModels.Length ? chipModels[c] : (chipModels.Length > 0 ? chipModels[0] : "8580");
+            chipIs6581[c] = model.Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+        }
+
+        var rowTimes = new double[totalRows + 1];
+        for (int r = 0; r <= totalRows; r++)
+        {
+            double t = RowTimeAt(rowTimesSec, r, secPerRow);
+            rowTimes[r] = r > 0 && t < rowTimes[r - 1] ? rowTimes[r - 1] : t;
+        }
+        // Add release tail duration for the final row so sustained/releasing notes ring out naturally.
+        rowTimes[totalRows] += 0.50;
+
+        var rows = new NativeTrackerPreviewRow[totalVoices * totalRows];
+        for (int ch = 0; ch < totalVoices; ch++)
+        {
+            var col = ch < chRows.Length ? chRows[ch] : [];
+            int baseIdx = ch * totalRows;
+            for (int r = 0; r < totalRows; r++)
+            {
+                if (r < col.Length)
+                {
+                    var src = col[r];
+                    rows[baseIdx + r] = new NativeTrackerPreviewRow
+                    {
+                        Note = src.Note,
+                        Inst = src.Inst,
+                        Cmd = src.Cmd,
+                        Data = src.Data,
+                    };
+                }
+                else
+                {
+                    rows[baseIdx + r] = new NativeTrackerPreviewRow
+                    {
+                        Note = Gt2Constants.NoteRest,
+                        Inst = 0,
+                        Cmd = 0,
+                        Data = 0,
+                    };
+                }
+            }
+        }
+
+        int maxInstId = 0;
+        foreach (var ins in instruments)
+        {
+            if (ins.Id > maxInstId)
+                maxInstId = ins.Id;
+        }
+        var insts = new NativeTrackerPreviewInst[Math.Max(1, maxInstId)];
+        for (int i = 0; i < insts.Length; i++)
+        {
+            insts[i] = new NativeTrackerPreviewInst
+            {
+                Ad = 0x09,
+                Sr = 0xA6,
+                GateTimer = Gt2Constants.DefaultGateTimer,
+                FirstWave = Gt2Constants.FirstWaveTestGate,
+            };
+        }
+        foreach (var ins in instruments)
+        {
+            if (ins.Id < 1 || ins.Id > insts.Length)
+                continue;
+            insts[ins.Id - 1] = new NativeTrackerPreviewInst
+            {
+                Ad = ins.Ad,
+                Sr = ins.Sr,
+                GateTimer = ins.GateTimer,
+                FirstWave = ins.FirstWave,
+                VibDelay = ins.VibDelay,
+                IsPerNoteFilter = ins.IsPerNoteFilter ? (byte)1 : (byte)0,
+                Pad = 0,
+                WtPtr = (ushort)Math.Clamp(ins.WtPtr, 0, ushort.MaxValue),
+                PtPtr = (ushort)Math.Clamp(ins.PtPtr, 0, ushort.MaxValue),
+                FtPtr = (ushort)Math.Clamp(ins.FtPtr, 0, ushort.MaxValue),
+                StPtr = (ushort)Math.Clamp(ins.StPtr, 0, ushort.MaxValue),
+            };
+        }
+
+        byte stereoMode = safeNumSids >= 2 ? (byte)Math.Clamp(viceStereoMode, 0, 2) : (byte)0;
+        SetViceStereoMode(stereoMode);
+
+        return NativeDsp.LoadSidPreviewChipsProgressive(
+            (uint)safeNumSids,
+            ms,
+            DefaultSampleRate,
+            mutedVoiceMask,
+            chipIs6581,
+            totalRows,
+            rowTimes,
+            rows,
+            insts,
+            CollectionsMarshal.AsSpan(tables.WtL),
+            CollectionsMarshal.AsSpan(tables.WtR),
+            CollectionsMarshal.AsSpan(tables.PtL),
+            CollectionsMarshal.AsSpan(tables.PtR),
+            CollectionsMarshal.AsSpan(tables.FtL),
+            CollectionsMarshal.AsSpan(tables.FtR),
+            CollectionsMarshal.AsSpan(tables.StL),
+            CollectionsMarshal.AsSpan(tables.StR));
     }
 
     /// <summary>
@@ -1351,51 +1884,40 @@ public static unsafe class PreviewAudioService
         PublishSidSnapshotState(opts, prep);
         int numSids = prep.NumSids;
         int totalVoices = numSids * 3;
-        int ms = prep.Ms;
-        var (previewNotes, voiceIndices, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices);
+        var timeline = BuildPreviewTimeline(opts, prep, activeVoices);
 
-        LastSidPreviewChipCount = 0;
+        if (timeline.Count == 0)
+        {
+            LastSidPreviewChipCount = 0;
+            lock (_stateLock)
+            {
+                if (_stateEpoch == prep.StateEpoch)
+                    LastPreviewTimeline = timeline;
+            }
+            NativeDsp.chipforge_audio_stop();
+            return (0, totalVoices);
+        }
+
+        ulong frames = LoadTrackerChipsProgressive(
+            prep.Alloc.ChRows,
+            prep.TotRows,
+            prep.Alloc.Instruments,
+            prep.Alloc.Tables,
+            prep.RowTimesSec,
+            prep.SecPerRow,
+            numSids,
+            prep.ChipModels,
+            prep.Ms,
+            opts.ViceStereoPreviewMode,
+            activeVoices);
+
+        LastSidPreviewChipCount = frames > 0 ? numSids : 0;
         lock (_stateLock)
         {
             if (_stateEpoch == prep.StateEpoch)
                 LastPreviewTimeline = timeline;
         }
-        if (previewNotes.Count == 0)
-        {
-            NativeDsp.chipforge_audio_stop();
-            return (0, totalVoices);
-        }
-
-        var arr = previewNotes.ToArray();
-        var vArr = voiceIndices.ToArray();
-        byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
-        byte stereoMode = numSids >= 2 ? (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2) : (byte)0;
-        SetViceStereoMode(stereoMode);
-        fixed (NativeSidPreviewNote* pNotes = arr)
-        fixed (byte* pVoices = vArr)
-        {
-            try
-            {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices_progressive(
-                    pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                return (frames, totalVoices);
-            }
-            catch (EntryPointNotFoundException)
-            {
-                try
-                {
-                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
-                        pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                    return (frames, totalVoices);
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
-                        pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                    return (frames, totalVoices);
-                }
-            }
-        }
+        return (frames, totalVoices);
     }
 
     /// <summary>
@@ -1413,7 +1935,9 @@ public static unsafe class PreviewAudioService
         lock (_stateLock)
             capturedEpoch = _stateEpoch;
         var prep = PrepareSidAllocationCore(opts);
-        ApplyCustomizedInstruments(prep.Alloc.Instruments, prep.Alloc.Tables);
+        bool is6581 = prep.ChipModels.Length > 0 && prep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+        ApplyCustomizedInstruments(prep.Alloc.Instruments, prep.Alloc.Tables, is6581);
+        Stage3Fx.EnforceAllChipsZeroFilterConflicts(prep.Alloc.ChRows, prep.Alloc.Instruments, prep.Alloc.Tables, prep.NumSids, prep.TotRows);
         TrackerCellOverride.ApplyTo(prep.Alloc.ChRows, opts.TrackerOverrides);
         if (opts.TrackerOverrides is { Count: > 0 })
         {
@@ -1422,30 +1946,39 @@ public static unsafe class PreviewAudioService
                 RowTimesSec = ComputeSidAllocationRowTimes(prep.Alloc.ChRows, prep.Alloc.Tables, prep.TotRows, prep.Ms, opts.VideoStandard, prep.SecPerRow)
             };
         }
-        var (previewNotes, voiceIndices, timeline) = BuildSidPreviewEvents(opts, prep, activeVoices);
-        LastSidPreviewChipCount = 0;
+        var timeline = BuildPreviewTimeline(opts, prep, activeVoices);
+        if (timeline.Count == 0)
+        {
+            LastSidPreviewChipCount = 0;
+            lock (_stateLock)
+            {
+                if (_stateEpoch == capturedEpoch)
+                    LastPreviewTimeline = timeline;
+            }
+            NativeDsp.chipforge_audio_stop();
+            return 0;
+        }
+
+        ulong frames = LoadTrackerChipsProgressive(
+            prep.Alloc.ChRows,
+            prep.TotRows,
+            prep.Alloc.Instruments,
+            prep.Alloc.Tables,
+            prep.RowTimesSec,
+            prep.SecPerRow,
+            prep.NumSids,
+            prep.ChipModels,
+            prep.Ms,
+            opts.ViceStereoPreviewMode,
+            activeVoices);
+
+        LastSidPreviewChipCount = frames > 0 ? prep.NumSids : 0;
         lock (_stateLock)
         {
             if (_stateEpoch == capturedEpoch)
                 LastPreviewTimeline = timeline;
         }
-        if (previewNotes.Count == 0)
-        {
-            NativeDsp.chipforge_audio_stop();
-            return 0;
-        }
-
-        var arr = previewNotes.ToArray();
-        var vArr = voiceIndices.ToArray();
-        byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
-        byte stereoMode = prep.NumSids >= 2 ? (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2) : (byte)0;
-        SetViceStereoMode(stereoMode);
-        fixed (NativeSidPreviewNote* pNotes = arr)
-        fixed (byte* pVoices = vArr)
-        {
-            return (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices_progressive(
-                pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, prep.Ms);
-        }
+        return frames;
     }
 
     private static (ulong TotalFrames, int VoiceCount) LoadStandaloneSidPreview(
@@ -1460,7 +1993,6 @@ public static unsafe class PreviewAudioService
             opts.SidModel.ToCliString(),
             numSids,
             opts.SidModels?.Select(m => m.ToCliString()));
-        string sidModelStr = chipModels[0];
 
         List<InstrumentDef> instruments;
         SongTables tables;
@@ -1477,6 +2009,10 @@ public static unsafe class PreviewAudioService
             var sng = SngReader.ReadFile(spec.ImportedSngPath!, ms, spec.ImportedSngSubtuneIndex);
             numSids = Math.Clamp(sng.NumSids, 1, 3);
             totalVoices = numSids * 3;
+            chipModels = DualSid.ResolveSidModels(
+                opts.SidModel.ToCliString(),
+                numSids,
+                opts.SidModels?.Select(m => m.ToCliString()));
             instruments = sng.Instruments;
             tables = sng.Tables;
             totalRows = Math.Max(sng.TotalRows, spec.TotalRows);
@@ -1525,22 +2061,25 @@ public static unsafe class PreviewAudioService
             }
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
-        ApplyCustomizedInstruments(instruments, tables);
+        bool is6581 = chipModels.Length > 0 && chipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+        ApplyCustomizedInstruments(instruments, tables, is6581);
 
-        Dictionary<int, NativeSidGenome> customGenomesSnap;
-        Dictionary<int, List<(byte Wave, byte Note)>> customWavetablesSnap;
-        Dictionary<int, NativeFilterSpec> customFiltersSnap;
         lock (_stateLock)
         {
             if (_manualInstrumentMode)
+            {
                 instruments = instruments.Where(ins => _manualAllowedIds.Contains(ins.Id)).ToList();
+                var presentIds = instruments.Select(i => i.Id).ToHashSet();
+                foreach (int allowedId in _manualAllowedIds.OrderBy(x => x))
+                {
+                    if (!presentIds.Contains(allowedId) && _customizedInstruments.TryGetValue(allowedId, out var cust))
+                        instruments.Add(cust.Clone());
+                }
+            }
             LastSidInstruments = instruments;
             _lastTables = tables;
             foreach (var ins in instruments)
                 RecordBaselineLocked(ins, "standalone", null, overwrite: false);
-            customGenomesSnap = new Dictionary<int, NativeSidGenome>(_customGenomes);
-            customWavetablesSnap = _customWavetables.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
-            customFiltersSnap = new Dictionary<int, NativeFilterSpec>(_customFilters);
         }
         double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
@@ -1562,112 +2101,30 @@ public static unsafe class PreviewAudioService
             chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
             spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, effectivePatternLen, rowTimes, opts.ChannelPatternLens);
 
-        var previewNotes = new List<NativeSidPreviewNote>();
-        var voiceIndices = new List<byte>();
-        var timeline = new List<PreviewNoteEvent>();
-
-        // Precompute global Master Volume contour (CmdSetMasterVol = 0x0D, 0..15) per row
-        var masterVolByRow = new byte[Math.Max(1, totalRows)];
-        byte curMasterVol = 15;
-        for (int r = 0; r < totalRows; r++)
-        {
-            for (int c = 0; c < totalVoices; c++)
-            {
-                if (r < chRows[c].Length && chRows[c][r].Cmd == Gt2Constants.CmdSetMasterVol)
-                    curMasterVol = (byte)(chRows[c][r].Data & 0x0F);
-            }
-            masterVolByRow[r] = curMasterVol;
-        }
-
-        for (int ch = 0; ch < totalVoices; ch++)
-        {
-            if (activeVoices is not null && !activeVoices.Contains(ch))
-                continue;
-            var col = chRows[ch];
-            int activeInst = 1;
-            for (int r = 0; r < totalRows; r++)
-            {
-                var row = col[r];
-                if (row.Inst > 0) activeInst = row.Inst;
-                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
-                    continue;
-
-                var ins = instruments.FirstOrDefault(x => x.Id == activeInst) ?? instruments.FirstOrDefault();
-                if (ins is null) continue;
-
-                int endR = r + 1;
-                while (endR < totalRows && col[endR].Note == Gt2Constants.NoteRest)
-                    endR++;
-                int durRows = Math.Max(1, endR - r);
-                var genome = BuildGenomeFromInstrumentLocked(ins, tables, durRows, customGenomesSnap, customWavetablesSnap);
-                // Honor per-note AD (0x05) and SR (0x06) dynamics commands from .sng
-                if (row.Cmd == Gt2Constants.CmdSetAd)
-                    genome.Ad = row.Data;
-                else if (row.Cmd == Gt2Constants.CmdSetSr)
-                    genome.Sr = row.Data;
-
-                var hasFilt = customFiltersSnap.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-                double startSec = rowTimes[r];
-                double endSec = rowTimes[Math.Min(endR, totalRows)];
-                double durSec = Math.Max(0.03, endSec - startSec);
-                int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
-                byte waveMask = genome.WtWave[0];
-                float mVolScale = masterVolByRow[r] / 15.0f;
-
-                previewNotes.Add(new NativeSidPreviewNote
-                {
-                    StartSec = (float)startSec,
-                    DurSec = (float)durSec,
-                    Pitch = clampedPitch,
-                    DynVal = 0.85f * mVolScale,
-                    Genome = genome,
-                    Filter = hasFilt ? custFilt : default,
-                    HasFilter = hasFilt ? (byte)1 : (byte)0,
-                });
-                voiceIndices.Add((byte)ch);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name, IsPhysicallyInaudibleModulator(ins, waveMask)));
-            }
-        }
-
-        timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
-        LastSidPreviewChipCount = 0;
+        var timeline = BuildStandalonePreviewTimeline(chRows, totalRows, instruments, tables, rowTimes, activeVoices);
         LastPreviewTimeline = timeline;
-        if (previewNotes.Count == 0)
+        if (timeline.Count == 0)
         {
+            LastSidPreviewChipCount = 0;
             NativeDsp.chipforge_audio_stop();
             return (0, totalVoices);
         }
 
-        var arr = previewNotes.ToArray();
-        var vArr = voiceIndices.ToArray();
-        byte is6581 = opts.SidModel == SidChipModel.Mos6581 ? (byte)1 : (byte)0;
-        byte stereoMode = numSids >= 2 ? (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2) : (byte)0;
-        SetViceStereoMode(stereoMode);
-        fixed (NativeSidPreviewNote* pNotes = arr)
-        fixed (byte* pVoices = vArr)
-        {
-            try
-            {
-                ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices_progressive(
-                    pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                return (frames, totalVoices);
-            }
-            catch (EntryPointNotFoundException)
-            {
-                try
-                {
-                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview_voices(
-                        pNotes, pVoices, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                    return (frames, totalVoices);
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    ulong frames = (ulong)NativeDsp.chipforge_audio_load_sid_preview(
-                        pNotes, (nuint)arr.Length, DefaultSampleRate, is6581, ms);
-                    return (frames, totalVoices);
-                }
-            }
-        }
+        ulong frames = LoadTrackerChipsProgressive(
+            chRows,
+            totalRows,
+            instruments,
+            tables,
+            rowTimes,
+            avgSecPerRow,
+            numSids,
+            chipModels,
+            ms,
+            opts.ViceStereoPreviewMode,
+            activeVoices);
+
+        LastSidPreviewChipCount = frames > 0 ? numSids : 0;
+        return (frames, totalVoices);
     }
 
     public static void SetViceStereoMode(byte mode)
@@ -1753,10 +2210,6 @@ public static unsafe class PreviewAudioService
             return false;
         }
     }
-
-    private static bool IsPhysicallyInaudibleModulator(InstrumentDef ins, byte waveMask) =>
-        ins.IsRingmodModulator
-        || (ins.Ad == 0 && ins.Sr == 0 && (waveMask & Gt2Constants.WaveGate) == 0 && (ins.FirstWave & Gt2Constants.WaveGate) == 0);
 
     public static bool TryGetChipScope(int chipIdx, float[] outScope)
     {
@@ -1849,6 +2302,15 @@ public static unsafe class PreviewAudioService
                 var (ins, detuneCents, layerVol) = layers[i];
                 var genome = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
                 bool hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+                if (!hasFilt && ins.IsPerNoteFilter && ins.FtPtr > 0)
+                {
+                    var (_, tableFilt, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables, Math.Max(1, multispeed));
+                    if (tableFilt.FiltEnabled != 0)
+                    {
+                        custFilt = tableFilt;
+                        hasFilt = true;
+                    }
+                }
                 int transposeSemis = (int)Math.Round(detuneCents / 100.0f);
                 int layerPitch = Math.Clamp(keyPitch + transposeSemis, 12, 107);
                 int maxWtRel = 0;
@@ -1940,6 +2402,14 @@ public static unsafe class PreviewAudioService
             _manualAllowedIds.Clear();
             _manualInstrumentMode = false;
             _suppressAutoAllocation = false;
+            _activeMixOptimizationLayer = null;
+            _mixOptimizedAutotuneOverlay = null;
+            _mixOptimizedTables = null;
+            _mixOptimizedInstruments = null;
+            _mixOptimizedInstIds.Clear();
+            _mixCreatedInstIds.Clear();
+            ClearPreMixSnapshotLocked();
+            _comboPreviousEventInstMap.Clear();
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -1969,6 +2439,9 @@ public static unsafe class PreviewAudioService
             _manualAllowedIds.Add(ins.Id);
             _customWavetables[ins.Id] = [.. steps];
             _customizedInstruments[ins.Id] = ins.Clone();
+            _mixOptimizedInstIds.Remove(ins.Id);
+            _mixCreatedInstIds.Remove(ins.Id);
+            SyncInstrumentEditToMixOverlayLocked(ins.Id);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2081,6 +2554,9 @@ public static unsafe class PreviewAudioService
             var existing = LastSidInstruments.FirstOrDefault(i => i.Id == instId);
             if (existing is not null)
                 _customizedInstruments[instId] = existing.Clone();
+            _mixOptimizedInstIds.Remove(instId);
+            _mixCreatedInstIds.Remove(instId);
+            SyncInstrumentEditToMixOverlayLocked(instId);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2106,6 +2582,9 @@ public static unsafe class PreviewAudioService
             var existing = LastSidInstruments.FirstOrDefault(i => i.Id == instId);
             if (existing is not null)
                 _customizedInstruments[instId] = existing.Clone();
+            _mixOptimizedInstIds.Remove(instId);
+            _mixCreatedInstIds.Remove(instId);
+            SyncInstrumentEditToMixOverlayLocked(instId);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -2815,45 +3294,36 @@ public static unsafe class PreviewAudioService
         _customFilters.Remove(id);
         _customRegressionInfo.Remove(id);
         _variantRules.Remove(id);
+        _mixOptimizedInstIds.Remove(id);
+        _mixCreatedInstIds.Remove(id);
     }
 
     private static ProjectInstrumentSnapshot CaptureSnapshotLocked(InstrumentDef ins)
     {
         var tables = _lastTables ?? new SongTables();
-        List<SidFont.SidFontWtRow> wtRows;
-        if (_customWavetables.TryGetValue(ins.Id, out var cwt))
+        List<SidFont.SidFontWtRow> wtRows = _customWavetables.TryGetValue(ins.Id, out var cwt)
+            ? cwt.Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note)).ToList()
+            : ReadWavetableStepsFromTables(tables, ins.WtPtr)
+                .Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note))
+                .ToList();
+
+        NativeSidGenome g;
+        NativeFilterSpec f;
+        if (_customGenomes.ContainsKey(ins.Id))
         {
-            wtRows = cwt.Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note)).ToList();
-        }
-        else if (ins.WtPtr > 0)
-        {
-            wtRows = [];
-            int idx = ins.WtPtr - 1;
-            int step = 0;
-            while (idx < tables.WtL.Count && step < 32)
-            {
-                byte w = tables.WtL[idx];
-                byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
-                if (w == 0xFF)
-                {
-                    byte loopRel = n > 0
-                        ? (byte)Math.Clamp(n - ins.WtPtr + 1, 1, Math.Max(1, wtRows.Count))
-                        : (byte)0;
-                    wtRows.Add(new SidFont.SidFontWtRow(0xFF, loopRel));
-                    break;
-                }
-                wtRows.Add(new SidFont.SidFontWtRow(w, n));
-                idx++;
-                step++;
-            }
+            g = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
+            f = _customFilters.TryGetValue(ins.Id, out var cf) ? cf : default;
         }
         else
         {
-            wtRows = [];
+            var (rg, rf, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
+            if (rg.MaxGateSec <= 0.0f) rg.MaxGateSec = 4.0f;
+            g = rg;
+            f = _customFilters.TryGetValue(ins.Id, out var cf)
+                ? cf
+                : (ins.IsPerNoteFilter && ins.FtPtr > 0 ? rf : default);
         }
 
-        var g = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
-        var f = _customFilters.TryGetValue(ins.Id, out var cf) ? cf : default;
         return new ProjectInstrumentSnapshot
         {
             Def = ins.Clone(),
@@ -2923,6 +3393,8 @@ public static unsafe class PreviewAudioService
             if (_instrumentProvenance.TryGetValue(restored.Id, out var prov) && !string.IsNullOrWhiteSpace(prov.Info))
                 _customRegressionInfo[restored.Id] = prov.Info;
 
+            _mixOptimizedInstIds.Remove(restored.Id);
+            _mixCreatedInstIds.Remove(restored.Id);
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -3222,4 +3694,1061 @@ public static unsafe class PreviewAudioService
         }
         return res;
     }
+
+    public static ProjectMixOptimizationLayer? GetActiveMixOptimizationLayer()
+    {
+        lock (_stateLock)
+            return _activeMixOptimizationLayer;
+    }
+
+    /// <summary>
+    /// Returns an <see cref="IAutotuneHook"/> backed by the active post-import mix optimization overlay
+    /// (instruments, tables, filter/volume timelines, dry twins) so <see cref="ConversionPipeline"/> export
+    /// matches preview 1:1 instead of re-running raw SidFont resolution.
+    /// </summary>
+    public static IAutotuneHook? TryCreateActiveMixOverlayHook()
+    {
+        lock (_stateLock)
+        {
+            if (_mixOptimizedAutotuneOverlay is null)
+                return null;
+            return new MixOverlayAutotuneHook(
+                CloneAutotuneResult(_mixOptimizedAutotuneOverlay),
+                _mixOptimizedTables is not null ? CloneTables(_mixOptimizedTables) : null,
+                _mixOptimizedInstruments?.Select(i => i.Clone()).ToList());
+        }
+    }
+
+    public static void SetActiveMixOptimizationLayer(ProjectMixOptimizationLayer? layer)
+    {
+        lock (_stateLock)
+        {
+            _activeMixOptimizationLayer = layer;
+            _mixOptimizedInstIds.Clear();
+            _mixCreatedInstIds.Clear();
+            ClearPreMixSnapshotLocked();
+            _comboPreviousEventInstMap.Clear();
+
+            if (layer is null || !layer.IsActive)
+            {
+                _mixOptimizedAutotuneOverlay = null;
+                _mixOptimizedTables = null;
+                _mixOptimizedInstruments = null;
+            }
+            else
+            {
+                if (layer.MixOptimizedInstIds is { Count: > 0 })
+                {
+                    foreach (int id in layer.MixOptimizedInstIds)
+                        _mixOptimizedInstIds.Add(id);
+                }
+                if (layer.MixCreatedInstIds is { Count: > 0 })
+                {
+                    foreach (int id in layer.MixCreatedInstIds)
+                        _mixCreatedInstIds.Add(id);
+                }
+
+                if (layer.OverlayTables is { } ot)
+                {
+                    _mixOptimizedTables = ot.ToSongTables();
+                    _lastTables ??= CloneTables(_mixOptimizedTables);
+                }
+                else
+                {
+                    _mixOptimizedTables = _lastTables is not null ? CloneTables(_lastTables) : null;
+                }
+
+                _mixOptimizedInstruments = LastSidInstruments.Count > 0
+                    ? LastSidInstruments.Select(i => i.Clone()).ToList()
+                    : null;
+
+                bool hasRichOverlayData = layer.EventInstMap is not null
+                    || layer.OverlayTables is not null
+                    || layer.DryTwinMap is not null
+                    || layer.SectionFtPtrsByChip is not null
+                    || layer.ChipMasterVolTimeline is not null
+                    || layer.PercInstMap is not null
+                    || layer.ChipAffinityMap is not null
+                    || LastSidInstruments.Count > 0;
+
+                _mixOptimizedAutotuneOverlay = hasRichOverlayData
+                    ? ReconstructAutotuneOverlayFromLayer(layer)
+                    : null;
+            }
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+    }
+
+    public static MixOptimizationResult RunPostImportMixOptimization(
+        ConversionOptions opts,
+        MixOptimizationEffort effort = MixOptimizationEffort.Fast,
+        IProgress<MixOptimizationProgress>? progress = null,
+        CancellationToken ct = default,
+        bool preferTrackOverrides = true,
+        bool useLoadedInstrumentsOnly = false)
+    {
+        ArgumentNullException.ThrowIfNull(opts);
+        if (opts.StandaloneSong is not null || string.IsNullOrWhiteSpace(opts.MidiPath))
+            throw new InvalidOperationException("Post-import Mix Optimization requires an active MIDI song.");
+
+        ct.ThrowIfCancellationRequested();
+
+        lock (_stateLock)
+        {
+            if (_activeMixOptimizationLayer is not null
+                || _mixOptimizedAutotuneOverlay is not null
+                || _mixOptimizedTables is not null
+                || _mixOptimizedInstruments is not null
+                || _mixOptimizedInstIds.Count > 0
+                || _mixCreatedInstIds.Count > 0)
+            {
+                ClearMixOptimizationOverlayInternalLocked();
+            }
+            CapturePreMixSnapshotLocked(opts);
+            _suppressAutoAllocation = false;
+        }
+
+        var arr = ArrangeMidiForAllocation(opts, suppressAuto: useLoadedInstrumentsOnly);
+        IAutotuneHook? baseHook = useLoadedInstrumentsOnly
+            ? null
+            : ConversionPipeline.CreateEffectiveAutotuneHook(opts, arr.SidFontStack, arr.AudioRefMap);
+        CapturingAutotuneHook? captureHook = (!useLoadedInstrumentsOnly && arr.UseAutotunePipeline && baseHook is not null)
+            ? new CapturingAutotuneHook(baseHook)
+            : null;
+
+        List<InstrumentDef> baselineInstruments;
+        SongTables baselineTables;
+        if (useLoadedInstrumentsOnly)
+        {
+            lock (_stateLock)
+            {
+                if (LastSidInstruments.Count == 0)
+                    throw new InvalidOperationException("No loaded instruments available in the Synth list.");
+                baselineInstruments = LastSidInstruments.Select(i => i.Clone()).ToList();
+                baselineTables = _lastTables is not null ? CloneTables(_lastTables) : new SongTables();
+            }
+            bool is6581 = arr.ChipModels.Length > 0 && arr.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            ApplyCustomizedInstruments(baselineInstruments, baselineTables, is6581);
+        }
+        else
+        {
+            var baselinePrep = PrepareSidAllocationCore(opts, ignoreMixOverlay: true, hookOverride: captureHook);
+            baselineInstruments = baselinePrep.Alloc.Instruments;
+            baselineTables = baselinePrep.Alloc.Tables;
+        }
+
+        IReadOnlyList<QuantizedEvent> cleanEvents;
+        IReadOnlyList<QuantizedEvent> percEvents;
+        if (captureHook is not null && captureHook.CapturedCleanEvents.Count > 0)
+        {
+            cleanEvents = captureHook.CapturedCleanEvents;
+            percEvents = captureHook.CapturedPercEvents;
+        }
+        else
+        {
+            var clean = new List<QuantizedEvent>();
+            var perc = new List<QuantizedEvent>();
+            foreach (var ev in arr.QEvs)
+            {
+                if (ev.R1 <= ev.R0)
+                    continue;
+                if (ev.IsDrum || ev.RawDrumNote.HasValue || GmPrograms.AllPercProgs.Contains(ev.Prog))
+                    perc.Add(ev.Clone());
+                else
+                    clean.Add(ev.Clone());
+            }
+            for (int i = 0; i < clean.Count; i++)
+                clean[i].Id = i;
+            cleanEvents = clean;
+            percEvents = perc;
+        }
+
+        // Capture untouched baseline instruments before applying mix optimization overrides.
+        lock (_stateLock)
+        {
+            _preMixTables ??= CloneTables(baselineTables);
+            if (_preMixInstruments is null || _preMixInstruments.Count == 0)
+                _preMixInstruments = baselineInstruments.Select(i => i.Clone()).ToList();
+            _lastTables ??= CloneTables(baselineTables);
+            foreach (var ins in baselineInstruments)
+                RecordBaselineLocked(ins, "autotune", _customRegressionInfo.GetValueOrDefault(ins.Id), overwrite: false);
+        }
+
+        int safeMs = Math.Max(1, arr.Ms);
+        var request = new MixOptimizationRequest
+        {
+            ActiveCleanEvents = cleanEvents,
+            PercEvents = percEvents,
+            Instruments = baselineInstruments.Select(i => i.Clone()).ToList(),
+            Tables = CloneTables(baselineTables),
+            BaselineAutotuneResult = captureHook?.CapturedResult,
+            SecPerRow = arr.SecPerRow,
+            BarRows = arr.Meter.BarRows,
+            TotalRows = arr.TotRows,
+            NumSids = arr.NumSids,
+            SidModel = arr.ChipModels[0],
+            SidModels = arr.ChipModels,
+            Multispeed = safeMs,
+            Brightness = opts.Brightness,
+            FilterRouting = opts.FilterRouting.ToCliString(),
+            Layering = opts.Layering,
+            SoundFontPath = opts.SoundFontPath,
+            SidFontStack = useLoadedInstrumentsOnly ? null : arr.SidFontStack,
+            TrackOverrides = opts.TrackOverrides,
+            Effort = effort,
+            StereoStage = opts.StereoStage,
+            NoMasterVol = opts.NoMasterVol,
+            AudibilityMode = opts.AudibilityMode,
+            VideoStandard = opts.VideoStandard,
+            MaxRamBytes = opts.MaxRamBytes,
+            VoiceAlloc = opts.VoiceAlloc,
+            PreferTrackOverrides = preferTrackOverrides,
+            UseLoadedInstrumentsOnly = useLoadedInstrumentsOnly,
+            EnableComboSuggestions = !useLoadedInstrumentsOnly,
+            EnableSf2PostOptimization = !string.IsNullOrWhiteSpace(opts.SoundFontPath) && File.Exists(opts.SoundFontPath),
+        };
+
+        var result = SongMixPostOptimizer.Optimize(request, progress, ct);
+
+        lock (_stateLock)
+        {
+            _mixOptimizedAutotuneOverlay = CloneAutotuneResult(result.AutotuneResult);
+            _mixOptimizedTables = CloneTables(result.Tables);
+            _mixOptimizedInstruments = result.Instruments.Select(i => i.Clone()).ToList();
+            _lastTables = CloneTables(result.Tables);
+            LastSidInstruments = result.Instruments.Select(i => i.Clone()).ToList();
+
+            _mixOptimizedInstIds.Clear();
+            _mixCreatedInstIds.Clear();
+            _comboPreviousEventInstMap.Clear();
+
+            foreach (var ins in result.Instruments)
+            {
+                var (g, f, _, _) = GenomeTables.ReadGenomeDetailed(ins, result.Tables, safeMs);
+                if (g.MaxGateSec <= 0.0f) g.MaxGateSec = 4.0f;
+                var wt = ReadWavetableStepsFromTables(result.Tables, ins.WtPtr);
+
+                var custIns = ins.Clone();
+                if (!custIns.IsPerNoteFilter)
+                    custIns.FtPtr = 0;
+                _customizedInstruments[ins.Id] = custIns;
+                _customGenomes[ins.Id] = g;
+                if (ins.IsPerNoteFilter && ins.FtPtr > 0 && f.FiltEnabled != 0)
+                    _customFilters[ins.Id] = f;
+                else
+                    _customFilters.Remove(ins.Id);
+
+                if (wt.Count > 0)
+                    _customWavetables[ins.Id] = wt;
+                else
+                    _customWavetables.Remove(ins.Id);
+
+                if (_manualInstrumentMode)
+                    _manualAllowedIds.Add(ins.Id);
+
+                _mixOptimizedInstIds.Add(ins.Id);
+                if (!_instrumentBaselines.ContainsKey(ins.Id))
+                {
+                    _mixCreatedInstIds.Add(ins.Id);
+                    _instrumentProvenance[ins.Id] = new ProjectInstrumentProvenance
+                    {
+                        SourceKind = "mix_opt",
+                        Info = "Mix & Filter Optimization",
+                        ImportedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    };
+                }
+            }
+
+            _activeMixOptimizationLayer = BuildPersistedLayerLocked(result.Layer, _mixOptimizedAutotuneOverlay, _mixOptimizedTables);
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+
+        InstrumentsCustomized?.Invoke();
+        return result;
+    }
+
+    public static void ClearMixOptimizationOverlay()
+    {
+        bool cleared;
+        lock (_stateLock)
+            cleared = ClearMixOptimizationOverlayInternalLocked();
+        if (cleared)
+            InstrumentsCustomized?.Invoke();
+    }
+
+    public static BuiltComboInstrument? BuildSongLocalCombo(
+        ConversionOptions opts,
+        ComboInstrumentSuggestion suggestion,
+        MixOptimizationEffort effort = MixOptimizationEffort.Fast,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(opts);
+        ArgumentNullException.ThrowIfNull(suggestion);
+        ct.ThrowIfCancellationRequested();
+
+        if (opts.StandaloneSong is not null || string.IsNullOrWhiteSpace(opts.MidiPath))
+            return null;
+
+        var arr = ArrangeMidiForAllocation(opts, suppressAuto: false);
+
+        IAutotuneHook? activeHook = TryCreateActiveMixOverlayHook()
+            ?? ConversionPipeline.CreateEffectiveAutotuneHook(opts, arr.SidFontStack, arr.AudioRefMap);
+        var captureHook = new CapturingAutotuneHook(activeHook);
+        var allocPrep = PrepareSidAllocationCore(opts, ignoreMixOverlay: false, hookOverride: captureHook);
+
+        IReadOnlyList<QuantizedEvent> cleanEvents = captureHook.CapturedCleanEvents.Count > 0
+            ? captureHook.CapturedCleanEvents
+            : arr.QEvs;
+
+        List<InstrumentDef> workingInstruments;
+        SongTables workingTables;
+        lock (_stateLock)
+        {
+            if (LastSidInstruments.Count > 0 && _lastTables is not null)
+            {
+                workingInstruments = LastSidInstruments.Select(i => i.Clone()).ToList();
+                workingTables = CloneTables(_lastTables);
+            }
+            else
+            {
+                workingInstruments = [];
+                workingTables = new SongTables();
+            }
+        }
+
+        if (workingInstruments.Count == 0)
+        {
+            PublishSidSnapshotState(opts, allocPrep);
+            workingInstruments = allocPrep.Alloc.Instruments.Select(i => i.Clone()).ToList();
+            workingTables = CloneTables(allocPrep.Alloc.Tables);
+        }
+
+        // Pad any sparse ID gaps temporarily so ExportGenomeAsInstrument assigns maxId + 1 cleanly.
+        var placeholderIds = new HashSet<int>();
+        int maxId = workingInstruments.Count > 0 ? workingInstruments.Max(i => i.Id) : 0;
+        var byId = workingInstruments.ToDictionary(i => i.Id);
+        var denseInstruments = new List<InstrumentDef>(maxId);
+        for (int id = 1; id <= maxId; id++)
+        {
+            if (byId.TryGetValue(id, out var existing))
+            {
+                denseInstruments.Add(existing);
+            }
+            else
+            {
+                denseInstruments.Add(new InstrumentDef { Id = id, Name = $"Slot #{id:D2}" });
+                placeholderIds.Add(id);
+            }
+        }
+
+        AutotuneEffort atEffort = effort switch
+        {
+            MixOptimizationEffort.Fast => AutotuneEffort.Fast,
+            MixOptimizationEffort.Thorough => AutotuneEffort.Thorough,
+            _ => AutotuneEffort.Normal,
+        };
+
+        var built = ComboSuggestionAnalyzer.BuildSongLocalComboInstrument(
+            suggestion,
+            arr.QEvs,
+            arr.SecPerRow,
+            denseInstruments,
+            workingTables,
+            new TableEmitter(workingTables),
+            opts.SoundFontPath,
+            arr.ChipModels[0],
+            Math.Max(1, arr.Ms),
+            atEffort,
+            arr.SidFontStack,
+            opts.Brightness);
+
+        if (built is null)
+            return null;
+
+        denseInstruments.RemoveAll(i => placeholderIds.Contains(i.Id));
+        built.Instrument.IsSongLocalCombo = true;
+
+        var subLayerIds = new HashSet<int>();
+        if (built.Instrument.DualLayerInstId > 0)
+            subLayerIds.Add(built.Instrument.DualLayerInstId);
+        if (built.Instrument.ExtraLayers is { Count: > 0 })
+        {
+            foreach (var ex in built.Instrument.ExtraLayers)
+                if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
+        }
+
+        var addedInstruments = new List<InstrumentDef> { built.Instrument };
+        foreach (var cand in denseInstruments)
+        {
+            if (cand.Id != built.InstrumentId && subLayerIds.Contains(cand.Id))
+                addedInstruments.Add(cand);
+        }
+
+        int safeMs = Math.Max(1, arr.Ms);
+        var trackSet = suggestion.TrackIndices.ToHashSet();
+
+        lock (_stateLock)
+        {
+            if (LastSidInstruments.Count == 0)
+            {
+                var addedIds = addedInstruments.Select(a => a.Id).ToHashSet();
+                LastSidInstruments = denseInstruments.Where(i => !addedIds.Contains(i.Id)).Select(i => i.Clone()).ToList();
+                _lastTables = CloneTables(workingTables);
+            }
+
+            EnterManualModeLocked();
+            var addedIdSet = addedInstruments.Select(a => a.Id).ToHashSet();
+            var list = LastSidInstruments.Where(i => !addedIdSet.Contains(i.Id)).ToList();
+            foreach (var addIns in addedInstruments)
+                list.Add(addIns.Clone());
+            list.Sort((a, b) => a.Id.CompareTo(b.Id));
+            LastSidInstruments = list;
+            _lastTables = CloneTables(workingTables);
+
+            string regInfo = $"Song-Local Combo · Loss {built.InitLoss:F3} -> {built.BestLoss:F3}";
+            foreach (var addIns in addedInstruments)
+            {
+                var wt = ReadWavetableStepsFromTables(workingTables, addIns.WtPtr);
+                if (wt.Count > 0)
+                    _customWavetables[addIns.Id] = wt;
+                else
+                    _customWavetables.Remove(addIns.Id);
+
+                if (addIns.Id == built.InstrumentId)
+                {
+                    _customGenomes[addIns.Id] = built.Genome;
+                    if (built.Filter.FiltEnabled != 0)
+                        _customFilters[addIns.Id] = built.Filter;
+                    else
+                        _customFilters.Remove(addIns.Id);
+                    _customRegressionInfo[addIns.Id] = regInfo;
+                }
+                else
+                {
+                    var (sg, sf, _, _) = GenomeTables.ReadGenomeDetailed(addIns, workingTables, safeMs);
+                    if (sg.MaxGateSec <= 0.0f) sg.MaxGateSec = 4.0f;
+                    _customGenomes[addIns.Id] = sg;
+                    if (addIns.IsPerNoteFilter && addIns.FtPtr > 0 && sf.FiltEnabled != 0)
+                        _customFilters[addIns.Id] = sf;
+                    else
+                        _customFilters.Remove(addIns.Id);
+                    _customRegressionInfo[addIns.Id] = $"Sub-Layer · {regInfo}";
+                }
+
+                _manualAllowedIds.Add(addIns.Id);
+                var custAddIns = addIns.Clone();
+                if (!custAddIns.IsPerNoteFilter)
+                    custAddIns.FtPtr = 0;
+                _customizedInstruments[addIns.Id] = custAddIns;
+                _mixCreatedInstIds.Add(addIns.Id);
+                _mixOptimizedInstIds.Add(addIns.Id);
+                RecordBaselineLocked(addIns, "combo", _customRegressionInfo[addIns.Id], overwrite: true);
+            }
+
+            _mixOptimizedTables = CloneTables(workingTables);
+            _mixOptimizedInstruments = LastSidInstruments.Select(i => i.Clone()).ToList();
+
+            var baseOverlay = _mixOptimizedAutotuneOverlay
+                ?? (captureHook.CapturedResult is { } capRes ? CloneAutotuneResult(capRes) : new AutotuneResult());
+            var eventInstMap = baseOverlay.EventInstMap is not null
+                ? new Dictionary<int, int>(baseOverlay.EventInstMap)
+                : new Dictionary<int, int>();
+
+            var prevComboMap = new Dictionary<int, int>();
+            foreach (var ev in cleanEvents)
+            {
+                if (!trackSet.Contains(ev.Trk))
+                    continue;
+                if (eventInstMap.TryGetValue(ev.Id, out int prevId))
+                    prevComboMap[ev.Id] = prevId;
+                eventInstMap[ev.Id] = built.InstrumentId;
+            }
+            if (prevComboMap.Count > 0)
+                _comboPreviousEventInstMap[built.InstrumentId] = prevComboMap;
+
+            _mixOptimizedAutotuneOverlay = WithEventInstMap(baseOverlay, eventInstMap);
+
+            if (_activeMixOptimizationLayer is not null)
+            {
+                if (_activeMixOptimizationLayer.Report?.ComboSuggestions is { } suggList)
+                {
+                    int sIdx = suggList.FindIndex(s => string.Equals(s.SuggestionId, suggestion.SuggestionId, StringComparison.Ordinal));
+                    if (sIdx >= 0)
+                        suggList[sIdx] = suggList[sIdx] with { IsApplied = true, BuiltInstrumentId = built.InstrumentId };
+                }
+                _activeMixOptimizationLayer = BuildPersistedLayerLocked(
+                    _activeMixOptimizationLayer,
+                    _mixOptimizedAutotuneOverlay,
+                    _mixOptimizedTables);
+            }
+
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+
+        InstrumentsCustomized?.Invoke();
+        return built;
+    }
+
+    public static void ExportInstrumentToCustomSidFont(
+        string targetSidFontPath,
+        int instId,
+        string sidModel,
+        int multispeed,
+        IReadOnlyList<int>? comboProgs = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetSidFontPath);
+
+        InstrumentDef insCopy;
+        SongTables tablesCopy;
+        List<InstrumentDef> denseInstruments;
+        bool is6581 = !string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+
+        lock (_stateLock)
+        {
+            var found = LastSidInstruments.FirstOrDefault(i => i.Id == instId)
+                ?? (_customizedInstruments.TryGetValue(instId, out var cust) ? cust : null);
+            if (found is null)
+                throw new KeyNotFoundException($"Instrument #{instId} not found in active song.");
+
+            insCopy = found.Clone();
+            tablesCopy = _lastTables is not null ? CloneTables(_lastTables) : new SongTables();
+            var emitter = new TableEmitter(tablesCopy);
+
+            void ApplyInstrumentState(InstrumentDef target)
+            {
+                _customWavetables.TryGetValue(target.Id, out var customWt);
+                NativeSidGenome? customG = _customGenomes.TryGetValue(target.Id, out var cg) ? cg : null;
+                NativeFilterSpec? customF = _customFilters.TryGetValue(target.Id, out var cf) ? cf : null;
+                ApplyCustomInstrumentToTables(target, tablesCopy, emitter, is6581, customWt, customG, customF);
+            }
+
+            ApplyInstrumentState(insCopy);
+
+            int maxId = LastSidInstruments.Count > 0
+                ? Math.Max(insCopy.Id, LastSidInstruments.Max(i => i.Id))
+                : insCopy.Id;
+            denseInstruments = new List<InstrumentDef>(maxId);
+            for (int id = 1; id <= maxId; id++)
+                denseInstruments.Add(new InstrumentDef { Id = id, Name = $"Slot #{id:D2}" });
+            foreach (var ins in LastSidInstruments)
+            {
+                if (ins.Id < 1 || ins.Id > maxId)
+                    continue;
+                var clone = ins.Id == insCopy.Id ? insCopy : ins.Clone();
+                if (ins.Id != insCopy.Id)
+                    ApplyInstrumentState(clone);
+                denseInstruments[ins.Id - 1] = clone;
+            }
+            if (insCopy.Id >= 1 && insCopy.Id <= maxId)
+                denseInstruments[insCopy.Id - 1] = insCopy;
+        }
+
+        CustomSidFontExporter.ExportInstrumentToCustomSidFont(
+            targetSidFontPath,
+            insCopy,
+            tablesCopy,
+            sidModel,
+            multispeed,
+            comboProgs,
+            allInstruments: denseInstruments);
+    }
+
+    private static void ClearRemovedLayerRefs(InstrumentDef ins, HashSet<int> removedIds)
+    {
+        if (removedIds.Contains(ins.DualLayerInstId))
+            ins.DualLayerInstId = 0;
+        if (ins.ExtraLayers is { Count: > 0 })
+        {
+            ins.ExtraLayers = ins.ExtraLayers.Where(e => !removedIds.Contains(e.InstId)).ToList();
+            if (ins.ExtraLayers.Count == 0)
+                ins.ExtraLayers = null;
+        }
+    }
+
+    private static void ClearPreMixSnapshotLocked()
+    {
+        _preMixTables = null;
+        _preMixInstruments = null;
+        _preMixCustomized.Clear();
+        _preMixCustomWavetables.Clear();
+        _preMixCustomGenomes.Clear();
+        _preMixCustomFilters.Clear();
+        _preMixCustomRegressionInfo.Clear();
+        _preMixVariantRules.Clear();
+        _preMixManualAllowedIds.Clear();
+        _preMixManualInstrumentMode = false;
+        _preMixSuppressAutoAllocation = false;
+        _preMixIs6581 = false;
+    }
+
+    private static void CapturePreMixSnapshotLocked(ConversionOptions opts)
+    {
+        ClearPreMixSnapshotLocked();
+        _preMixManualInstrumentMode = _manualInstrumentMode;
+        _preMixSuppressAutoAllocation = _suppressAutoAllocation;
+        foreach (int id in _manualAllowedIds)
+            _preMixManualAllowedIds.Add(id);
+        _preMixInstruments = LastSidInstruments.Select(i => i.Clone()).ToList();
+        _preMixTables = _lastTables is not null ? CloneTables(_lastTables) : null;
+        foreach (var (id, ins) in _customizedInstruments)
+            _preMixCustomized[id] = ins.Clone();
+        foreach (var (id, wt) in _customWavetables)
+            _preMixCustomWavetables[id] = [.. wt];
+        foreach (var (id, g) in _customGenomes)
+            _preMixCustomGenomes[id] = g;
+        foreach (var (id, f) in _customFilters)
+            _preMixCustomFilters[id] = f;
+        foreach (var (id, info) in _customRegressionInfo)
+            _preMixCustomRegressionInfo[id] = info;
+        foreach (var (id, rule) in _variantRules)
+            _preMixVariantRules[id] = rule;
+        _preMixIs6581 = opts.SidModels is { Length: > 0 }
+            ? opts.SidModels[0] == SidChipModel.Mos6581
+            : opts.SidModel == SidChipModel.Mos6581;
+        _lastIs6581 = _preMixIs6581;
+    }
+
+    private static bool ClearMixOptimizationOverlayInternalLocked()
+    {
+        if (_activeMixOptimizationLayer is null
+            && _mixOptimizedAutotuneOverlay is null
+            && _mixOptimizedTables is null
+            && _mixOptimizedInstruments is null
+            && _mixOptimizedInstIds.Count == 0
+            && _mixCreatedInstIds.Count == 0)
+        {
+            return false;
+        }
+
+        _activeMixOptimizationLayer = null;
+        _mixOptimizedAutotuneOverlay = null;
+        _mixOptimizedTables = null;
+        _mixOptimizedInstruments = null;
+        _comboPreviousEventInstMap.Clear();
+
+        bool hasPreMixSnapshot = _preMixTables is not null || _preMixInstruments is not null;
+        bool hasPostMixManualEdits = _customizedInstruments.Keys
+            .Any(k => !_mixOptimizedInstIds.Contains(k) && !_mixCreatedInstIds.Contains(k));
+        bool keepManualForRestored = hasPreMixSnapshot
+            ? (_preMixManualInstrumentMode || hasPostMixManualEdits)
+            : _manualInstrumentMode;
+
+        var list = LastSidInstruments.ToList();
+        foreach (int id in _mixOptimizedInstIds.ToList())
+        {
+            if (_mixCreatedInstIds.Contains(id))
+            {
+                list.RemoveAll(i => i.Id == id);
+                RemoveInstrumentStateLocked(id);
+            }
+            else if (_preMixCustomized.TryGetValue(id, out var preCust))
+            {
+                var restored = preCust.Clone();
+                int idx = list.FindIndex(i => i.Id == id);
+                if (idx >= 0)
+                    list[idx] = restored;
+                else
+                    list.Add(restored);
+
+                if (_preMixManualAllowedIds.Contains(id) || keepManualForRestored)
+                    _manualAllowedIds.Add(id);
+                else
+                    _manualAllowedIds.Remove(id);
+
+                _customizedInstruments[id] = restored.Clone();
+                if (_preMixCustomWavetables.TryGetValue(id, out var preWt) && preWt.Count > 0)
+                    _customWavetables[id] = [.. preWt];
+                else
+                    _customWavetables.Remove(id);
+
+                if (_preMixCustomGenomes.TryGetValue(id, out var preG))
+                    _customGenomes[id] = preG;
+                else
+                    _customGenomes.Remove(id);
+
+                if (_preMixCustomFilters.TryGetValue(id, out var preF) && preF.FiltEnabled != 0)
+                    _customFilters[id] = preF;
+                else
+                    _customFilters.Remove(id);
+
+                if (_preMixCustomRegressionInfo.TryGetValue(id, out var preInfo))
+                    _customRegressionInfo[id] = preInfo;
+                else
+                    _customRegressionInfo.Remove(id);
+
+                if (_preMixVariantRules.TryGetValue(id, out var preRule))
+                {
+                    _variantRules[id] = preRule;
+                    restored.AutoVariantRule = preRule;
+                }
+                else
+                {
+                    _variantRules.Remove(id);
+                    restored.AutoVariantRule = null;
+                }
+            }
+            else if (_instrumentBaselines.TryGetValue(id, out var baseline))
+            {
+                var restored = baseline.Def.Clone();
+                int idx = list.FindIndex(i => i.Id == id);
+                if (idx >= 0)
+                    list[idx] = restored;
+
+                if (keepManualForRestored)
+                {
+                    _manualAllowedIds.Add(id);
+                    _customizedInstruments[id] = restored.Clone();
+                    if (baseline.Wavetable.Count > 0)
+                        _customWavetables[id] = baseline.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
+                    else
+                        _customWavetables.Remove(id);
+                    _customGenomes[id] = baseline.Genome.ToNative();
+                    if (baseline.Filter.Enabled != 0)
+                        _customFilters[id] = baseline.Filter.ToNative();
+                    else
+                        _customFilters.Remove(id);
+                }
+                else
+                {
+                    _manualAllowedIds.Remove(id);
+                    _customizedInstruments.Remove(id);
+                    _customWavetables.Remove(id);
+                    _customGenomes.Remove(id);
+                    _customFilters.Remove(id);
+                    _customRegressionInfo.Remove(id);
+                }
+
+                if (restored.AutoVariantRule is { } avr)
+                    _variantRules[id] = avr;
+                else
+                    _variantRules.Remove(id);
+            }
+        }
+
+        list.Sort((a, b) => a.Id.CompareTo(b.Id));
+        LastSidInstruments = list;
+
+        if (hasPreMixSnapshot)
+        {
+            _manualInstrumentMode = _preMixManualInstrumentMode || hasPostMixManualEdits;
+            _suppressAutoAllocation = _preMixSuppressAutoAllocation;
+            if (_preMixTables is not null)
+            {
+                _lastTables = CloneTables(_preMixTables);
+                if (hasPostMixManualEdits)
+                    ApplyCustomizedInstruments(list, _lastTables, _preMixIs6581);
+            }
+        }
+        else if (list.Count > 0)
+        {
+            var rebuiltTables = new SongTables();
+            ApplyCustomizedInstruments(list, rebuiltTables, _lastIs6581);
+            _lastTables = rebuiltTables;
+        }
+
+        _mixOptimizedInstIds.Clear();
+        _mixCreatedInstIds.Clear();
+        ClearPreMixSnapshotLocked();
+        _lastPreparedAlloc = null;
+        _lastPreparedStructKey = null;
+        _stateEpoch++;
+        return true;
+    }
+
+    private static void SyncInstrumentEditToMixOverlayLocked(int instId)
+    {
+        if (_mixOptimizedAutotuneOverlay is null
+            && _mixOptimizedInstruments is null
+            && _mixOptimizedTables is null
+            && _activeMixOptimizationLayer is not { IsActive: true })
+        {
+            return;
+        }
+
+        var source = _customizedInstruments.TryGetValue(instId, out var cust)
+            ? cust
+            : LastSidInstruments.FirstOrDefault(i => i.Id == instId);
+        if (source is null)
+            return;
+
+        _mixOptimizedTables ??= _lastTables is not null ? CloneTables(_lastTables) : new SongTables();
+        _mixOptimizedInstruments ??= LastSidInstruments.Select(i => i.Clone()).ToList();
+
+        var clone = source.Clone();
+        _customWavetables.TryGetValue(instId, out var customWt);
+        NativeSidGenome? customG = _customGenomes.TryGetValue(instId, out var cg) ? cg : null;
+        NativeFilterSpec? customF = _customFilters.TryGetValue(instId, out var cf) ? cf : null;
+
+        ApplyCustomInstrumentToTables(
+            clone,
+            _mixOptimizedTables,
+            new TableEmitter(_mixOptimizedTables),
+            _lastIs6581,
+            customWt,
+            customG,
+            customF);
+
+        int idx = _mixOptimizedInstruments.FindIndex(i => i.Id == instId);
+        if (idx >= 0)
+            _mixOptimizedInstruments[idx] = clone;
+        else
+        {
+            _mixOptimizedInstruments.Add(clone);
+            _mixOptimizedInstruments.Sort((a, b) => a.Id.CompareTo(b.Id));
+        }
+
+        if (_activeMixOptimizationLayer is { IsActive: true })
+        {
+            _activeMixOptimizationLayer = _activeMixOptimizationLayer with
+            {
+                MixOptimizedInstIds = _mixOptimizedInstIds.OrderBy(x => x).ToList(),
+                MixCreatedInstIds = _mixCreatedInstIds.OrderBy(x => x).ToList(),
+                OverlayTables = ProjectSongTablesSnapshot.FromSongTables(_mixOptimizedTables),
+            };
+        }
+    }
+
+    private static void CleanupMixOverlayAfterDeleteLocked(HashSet<int> idsToRemove)
+    {
+        if (idsToRemove.Count == 0)
+            return;
+
+        if (_mixOptimizedInstruments is not null)
+        {
+            _mixOptimizedInstruments.RemoveAll(i => idsToRemove.Contains(i.Id));
+            foreach (var rem in _mixOptimizedInstruments)
+                ClearRemovedLayerRefs(rem, idsToRemove);
+        }
+
+        if (_mixOptimizedAutotuneOverlay is not null)
+        {
+            var survivingIds = LastSidInstruments.Select(i => i.Id).ToHashSet();
+            var newEventInstMap = _mixOptimizedAutotuneOverlay.EventInstMap is not null
+                ? new Dictionary<int, int>(_mixOptimizedAutotuneOverlay.EventInstMap)
+                : new Dictionary<int, int>();
+
+            foreach (int removedId in idsToRemove)
+            {
+                if (_comboPreviousEventInstMap.TryGetValue(removedId, out var prevMap))
+                {
+                    foreach (var (evId, prevInstId) in prevMap)
+                    {
+                        if (!idsToRemove.Contains(prevInstId) && survivingIds.Contains(prevInstId))
+                            newEventInstMap[evId] = prevInstId;
+                        else
+                            newEventInstMap.Remove(evId);
+                    }
+                    _comboPreviousEventInstMap.Remove(removedId);
+                }
+            }
+
+            var staleKeys = newEventInstMap
+                .Where(kv => idsToRemove.Contains(kv.Value))
+                .Select(kv => kv.Key)
+                .ToList();
+            foreach (int sk in staleKeys)
+                newEventInstMap.Remove(sk);
+
+            _mixOptimizedAutotuneOverlay = WithEventInstMap(
+                _mixOptimizedAutotuneOverlay,
+                newEventInstMap.Count > 0 ? newEventInstMap : null);
+        }
+
+        if (_activeMixOptimizationLayer is not null)
+        {
+            if (_activeMixOptimizationLayer.Report?.ComboSuggestions is { } suggList)
+            {
+                for (int i = 0; i < suggList.Count; i++)
+                {
+                    if (suggList[i].BuiltInstrumentId is { } bid && idsToRemove.Contains(bid))
+                        suggList[i] = suggList[i] with { IsApplied = false, BuiltInstrumentId = null };
+                }
+            }
+
+            if (_activeMixOptimizationLayer.IsActive)
+            {
+                _activeMixOptimizationLayer = _activeMixOptimizationLayer with
+                {
+                    EventInstMap = _mixOptimizedAutotuneOverlay?.EventInstMap is { Count: > 0 } eim
+                        ? new Dictionary<int, int>(eim)
+                        : null,
+                    MixOptimizedInstIds = _mixOptimizedInstIds.OrderBy(x => x).ToList(),
+                    MixCreatedInstIds = _mixCreatedInstIds.OrderBy(x => x).ToList(),
+                    OverlayTables = _mixOptimizedTables is not null
+                        ? ProjectSongTablesSnapshot.FromSongTables(_mixOptimizedTables)
+                        : _activeMixOptimizationLayer.OverlayTables,
+                };
+            }
+        }
+    }
+
+    private static ProjectMixOptimizationLayer BuildPersistedLayerLocked(
+        ProjectMixOptimizationLayer baseLayer,
+        AutotuneResult overlay,
+        SongTables tables)
+    {
+        return baseLayer with
+        {
+            EventInstMap = overlay.EventInstMap is { Count: > 0 } eim
+                ? new Dictionary<int, int>(eim)
+                : null,
+            DryTwinMap = overlay.DryTwinMap is { Count: > 0 } dtm
+                ? dtm.ToDictionary(kv => kv.Key, kv => new ProjectDryTwinEntry(kv.Value.DryInstId, kv.Value.FilterDeprivationCost))
+                : null,
+            ChipMasterVolTimeline = overlay.ChipMasterVolTimeline is { Count: > 0 } cmv
+                ? cmv.OrderBy(kv => kv.Key.ChipIdx)
+                    .ThenBy(kv => kv.Key.Row)
+                    .Select(kv => new ProjectChipMasterVolEntry(kv.Key.ChipIdx, kv.Key.Row, kv.Value))
+                    .ToList()
+                : null,
+            SectionFtPtrsByChip = overlay.SectionFtPtrsByChip is { Count: > 0 } sfc
+                ? sfc.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
+                : null,
+            MixOptimizedInstIds = _mixOptimizedInstIds.OrderBy(x => x).ToList(),
+            MixCreatedInstIds = _mixCreatedInstIds.OrderBy(x => x).ToList(),
+            OverlayTables = ProjectSongTablesSnapshot.FromSongTables(tables),
+            PercInstMap = overlay.PercInstMap is { Count: > 0 } pim
+                ? new Dictionary<int, int>(pim)
+                : null,
+            ChipAffinityMap = overlay.ChipAffinityMap is { Count: > 0 } cam
+                ? cam.Select(kv => new ProjectChipAffinityEntry(kv.Key.SecId, kv.Key.ProgKey, kv.Value)).ToList()
+                : null,
+            LufsProfiles = overlay.LufsProfiles is { Count: > 0 } lp
+                ? new Dictionary<string, LoudnessProfileEntry>(lp, StringComparer.Ordinal)
+                : null,
+        };
+    }
+
+    private static AutotuneResult ReconstructAutotuneOverlayFromLayer(ProjectMixOptimizationLayer layer)
+    {
+        var sections = layer.PhraseDecisions.Count > 0
+            ? layer.PhraseDecisions.Select(d => (d.StartRow, d.EndRow)).ToList()
+            : [];
+
+        var volTimeline = new Dictionary<(int ChipIdx, int Row), byte>();
+        if (layer.ChipMasterVolTimeline is { Count: > 0 } cmvList)
+        {
+            foreach (var entry in cmvList)
+                volTimeline[(entry.ChipIdx, entry.Row)] = Math.Clamp(entry.Vol, (byte)1, (byte)15);
+        }
+        else
+        {
+            foreach (var dec in layer.PhraseDecisions)
+            {
+                foreach (var (chipIdx, vol) in dec.ChipMasterVols)
+                    volTimeline[(chipIdx, dec.StartRow)] = Math.Clamp(vol, (byte)1, (byte)15);
+            }
+        }
+
+        Dictionary<int, Dictionary<int, int>>? secFtByChip = null;
+        if (layer.SectionFtPtrsByChip is { Count: > 0 } rawByChip)
+        {
+            secFtByChip = rawByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value));
+        }
+        else if (layer.PhraseDecisions.Count > 0)
+        {
+            var built = new Dictionary<int, Dictionary<int, int>>();
+            for (int pIdx = 0; pIdx < layer.PhraseDecisions.Count; pIdx++)
+            {
+                foreach (var (chipIdx, ftPtr) in layer.PhraseDecisions[pIdx].ChipFtPtrs)
+                {
+                    if (ftPtr <= 0)
+                        continue;
+                    if (!built.TryGetValue(chipIdx, out var map))
+                    {
+                        map = [];
+                        built[chipIdx] = map;
+                    }
+                    map[pIdx] = ftPtr;
+                }
+            }
+            if (built.Count > 0)
+                secFtByChip = built;
+        }
+
+        Dictionary<int, int>? secFtPtrs = null;
+        if (secFtByChip is not null && secFtByChip.TryGetValue(0, out var chip0Ft) && chip0Ft.Count > 0)
+            secFtPtrs = new Dictionary<int, int>(chip0Ft);
+
+        Dictionary<(int SecId, string ProgKey), int>? chipAffinity = null;
+        if (layer.ChipAffinityMap is { Count: > 0 } affList)
+        {
+            chipAffinity = [];
+            foreach (var entry in affList)
+                chipAffinity[(entry.SecId, entry.ProgKey)] = entry.ChipIdx;
+        }
+
+        return new AutotuneResult
+        {
+            EventInstMap = layer.EventInstMap is not null ? new Dictionary<int, int>(layer.EventInstMap) : null,
+            Sections = sections,
+            ChipAffinityMap = chipAffinity,
+            SectionFtPtrs = secFtPtrs,
+            SectionFtPtrsByChip = secFtByChip,
+            PercInstMap = layer.PercInstMap is not null ? new Dictionary<int, int>(layer.PercInstMap) : null,
+            LufsProfiles = layer.LufsProfiles is { Count: > 0 } lp
+                ? new Dictionary<string, LoudnessProfileEntry>(lp, StringComparer.Ordinal)
+                : null,
+            DryTwinMap = layer.DryTwinMap is { Count: > 0 } dtm
+                ? dtm.ToDictionary(kv => kv.Key, kv => new Stage3Fx.DryTwinFallback(kv.Value.DryInstId, kv.Value.FilterDeprivationCost))
+                : null,
+            ChipMasterVolTimeline = volTimeline.Count > 0 ? volTimeline : null,
+        };
+    }
+
+    private static AutotuneResult CloneAutotuneResult(AutotuneResult src) => new()
+    {
+        InstMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(src.InstMap),
+        EventInstMap = src.EventInstMap is not null ? new Dictionary<int, int>(src.EventInstMap) : null,
+        Sections = [.. src.Sections],
+        ChipAffinityMap = src.ChipAffinityMap is not null
+            ? new Dictionary<(int SecId, string ProgKey), int>(src.ChipAffinityMap)
+            : null,
+        SectionFtPtrs = src.SectionFtPtrs is not null ? new Dictionary<int, int>(src.SectionFtPtrs) : null,
+        SectionFtPtrsByChip = src.SectionFtPtrsByChip is not null
+            ? src.SectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
+            : null,
+        PercInstMap = src.PercInstMap is not null ? new Dictionary<int, int>(src.PercInstMap) : null,
+        LufsProfiles = src.LufsProfiles is not null
+            ? new Dictionary<string, LoudnessProfileEntry>(src.LufsProfiles, StringComparer.Ordinal)
+            : null,
+        DryTwinMap = src.DryTwinMap is not null
+            ? new Dictionary<int, Stage3Fx.DryTwinFallback>(src.DryTwinMap)
+            : null,
+        ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
+            ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)
+            : null,
+        State = src.State,
+    };
+
+    private static AutotuneResult WithEventInstMap(AutotuneResult src, Dictionary<int, int>? eventInstMap) => new()
+    {
+        InstMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(src.InstMap),
+        EventInstMap = eventInstMap,
+        Sections = [.. src.Sections],
+        ChipAffinityMap = src.ChipAffinityMap is not null
+            ? new Dictionary<(int SecId, string ProgKey), int>(src.ChipAffinityMap)
+            : null,
+        SectionFtPtrs = src.SectionFtPtrs is not null ? new Dictionary<int, int>(src.SectionFtPtrs) : null,
+        SectionFtPtrsByChip = src.SectionFtPtrsByChip is not null
+            ? src.SectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
+            : null,
+        PercInstMap = src.PercInstMap is not null ? new Dictionary<int, int>(src.PercInstMap) : null,
+        LufsProfiles = src.LufsProfiles is not null
+            ? new Dictionary<string, LoudnessProfileEntry>(src.LufsProfiles, StringComparer.Ordinal)
+            : null,
+        DryTwinMap = src.DryTwinMap is not null
+            ? new Dictionary<int, Stage3Fx.DryTwinFallback>(src.DryTwinMap)
+            : null,
+        ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
+            ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)
+            : null,
+        State = src.State,
+    };
 }

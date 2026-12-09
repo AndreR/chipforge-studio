@@ -1,3 +1,5 @@
+using ChipForge.Core.SidFont;
+
 namespace ChipForge.Core;
 
 public static partial class Stage3Fx
@@ -5,6 +7,59 @@ public static partial class Stage3Fx
     public readonly record struct DryTwinFallback(int DryInstId, double FilterDeprivationCost);
 
     private sealed record FtProgInfo(int Mode, int ResMask, int Cutoff, int SteadyCutoff, int ContPtr);
+
+    private static FtProgInfo? ParseFtProgFromTables(IReadOnlyList<byte> ftLRef, IReadOnlyList<byte> ftRRef, int fpPtr)
+    {
+        if (fpPtr < 1 || fpPtr > ftLRef.Count || fpPtr > ftRRef.Count)
+            return null;
+        int idx = fpPtr - 1;
+        if (ftLRef[idx] < 0x80 || ftLRef[idx] == Gt2Constants.TableEndJump)
+            return null;
+        int mode = ftLRef[idx] & 0xF0;
+        int resMask = ftRRef[idx] & 0xFF;
+        int cutoff = (idx + 1 < ftLRef.Count && ftLRef[idx + 1] == 0x00) ? (ftRRef[idx + 1] & 0xFF) : 0x7C;
+        int cur = idx + 1;
+        var visitedF = new HashSet<int>();
+        int stepsSim = 0;
+        int simCutoff = cutoff;
+        var cutoffsSeen = new List<int>();
+        while (cur >= 0 && cur < ftLRef.Count && !visitedF.Contains(cur) && stepsSim < 32)
+        {
+            visitedF.Add(cur);
+            byte fl = ftLRef[cur];
+            byte fr = cur < ftRRef.Count ? ftRRef[cur] : (byte)0;
+            if (fl == Gt2Constants.TableEndJump)
+            {
+                if (fr == 0 || fr > ftLRef.Count)
+                    break;
+                cur = fr - 1;
+                if (visitedF.Contains(cur))
+                    break;
+                continue;
+            }
+            if (fl >= 0x80)
+            {
+            }
+            else if (fl == 0x00)
+            {
+                simCutoff = fr & 0xFF;
+                cutoffsSeen.Add(simCutoff);
+            }
+            else
+            {
+                int deltaS = fr >= 128 ? fr - 256 : fr;
+                simCutoff = Math.Max(0, Math.Min(255, simCutoff + fl * deltaS));
+                cutoffsSeen.Add(simCutoff);
+            }
+            cur++;
+            stepsSim++;
+        }
+        int steadyCutoff = cutoffsSeen.Count > 0 ? cutoffsSeen[^1] : cutoff;
+        int contPtr = fpPtr + 2;
+        if (contPtr > ftLRef.Count)
+            contPtr = 0;
+        return new FtProgInfo(mode, resMask, cutoff, steadyCutoff, contPtr);
+    }
 
     public static void ApplyStage3FilterSovereignty(
         TrackerRow[][] chRows,
@@ -53,58 +108,7 @@ public static partial class Stage3Fx
             return 0;
         }
 
-        FtProgInfo? ParseFtProg(int fpPtr)
-        {
-            if (fpPtr < 1 || fpPtr > ftLRef.Count)
-                return null;
-            int idx = fpPtr - 1;
-            if (ftLRef[idx] < 0x80 || ftLRef[idx] == Gt2Constants.TableEndJump)
-                return null;
-            int mode = ftLRef[idx] & 0xF0;
-            int resMask = ftRRef[idx] & 0xFF;
-            int cutoff = (idx + 1 < ftLRef.Count && ftLRef[idx + 1] == 0x00) ? (ftRRef[idx + 1] & 0xFF) : 0x7C;
-            int cur = idx + 1;
-            var visitedF = new HashSet<int>();
-            int stepsSim = 0;
-            int simCutoff = cutoff;
-            var cutoffsSeen = new List<int>();
-            while (cur >= 0 && cur < ftLRef.Count && !visitedF.Contains(cur) && stepsSim < 32)
-            {
-                visitedF.Add(cur);
-                byte fl = ftLRef[cur];
-                byte fr = ftRRef[cur];
-                if (fl == Gt2Constants.TableEndJump)
-                {
-                    if (fr == 0 || fr > ftLRef.Count)
-                        break;
-                    cur = fr - 1;
-                    if (visitedF.Contains(cur))
-                        break;
-                    continue;
-                }
-                if (fl >= 0x80)
-                {
-                }
-                else if (fl == 0x00)
-                {
-                    simCutoff = fr & 0xFF;
-                    cutoffsSeen.Add(simCutoff);
-                }
-                else
-                {
-                    int deltaS = fr >= 128 ? fr - 256 : fr;
-                    simCutoff = Math.Max(0, Math.Min(255, simCutoff + fl * deltaS));
-                    cutoffsSeen.Add(simCutoff);
-                }
-                cur++;
-                stepsSim++;
-            }
-            int steadyCutoff = cutoffsSeen.Count > 0 ? cutoffsSeen[^1] : cutoff;
-            int contPtr = fpPtr + 2;
-            if (contPtr > ftLRef.Count)
-                contPtr = 0;
-            return new FtProgInfo(mode, resMask, cutoff, steadyCutoff, contPtr);
-        }
+        FtProgInfo? ParseFtProg(int fpPtr) => ParseFtProgFromTables(ftLRef, ftRRef, fpPtr);
 
         var ftFadeCache = new Dictionary<(int SrcFp, int DstFp, int? OverrideC0), int>();
 
@@ -273,115 +277,6 @@ public static partial class Stage3Fx
             return newFp;
         }
 
-        Dictionary<int, int>? effSecFtMap = secFtMap is not null ? new Dictionary<int, int>(secFtMap) : null;
-        if (effSecFtMap is not null && totalRows > 0)
-        {
-            var layerBToParent = new Dictionary<int, int>();
-            for (int pIdx = 1; pIdx <= instruments.Count; pIdx++)
-            {
-                int lbId = instruments[pIdx - 1].DualLayerInstId;
-                if (lbId > 0)
-                    layerBToParent[lbId] = pIdx;
-            }
-            var secRowsMap = new Dictionary<int, List<int>>();
-            for (int r = 0; r < totalRows; r++)
-            {
-                int sId = getSecIdFn(r);
-                if (!secRowsMap.TryGetValue(sId, out var rList))
-                {
-                    rList = [];
-                    secRowsMap[sId] = rList;
-                }
-                rList.Add(r);
-            }
-            var secScan = new Dictionary<int, (int FpS, int ModeS, int CurResMask, int CurMask, HashSet<int> FiltInsts, HashSet<int>[] UnfiltInstsByLc, bool[] PercByLc)>();
-            var chipFiltInstsByMode = new Dictionary<int, HashSet<int>>();
-
-            foreach (var (sId, sRows) in secRowsMap)
-            {
-                int fpS = effSecFtMap.GetValueOrDefault(sId, 0);
-                if (fpS < 1 || fpS > ftLRef.Count || ftLRef[fpS - 1] < 0x80 || ftLRef[fpS - 1] == Gt2Constants.TableEndJump)
-                    continue;
-                int modeS = ftLRef[fpS - 1] & 0xF0;
-                int curResMask = ftRRef[fpS - 1] & 0xFF;
-                int curMask = curResMask & 0x07;
-                if (curMask == 0)
-                    continue;
-
-                var filtInsts = globalFiltInstsBySec is not null && globalFiltInstsBySec.TryGetValue(sId, out var gSet)
-                    ? new HashSet<int>(gSet)
-                    : new HashSet<int>();
-                var unfiltInstsByLc = new HashSet<int>[] { [], [], [] };
-                var percByLc = new bool[3];
-
-                foreach (int r in sRows)
-                {
-                    for (int lc = 0; lc < 3; lc++)
-                    {
-                        int chIdx = chipChArr[lc];
-                        byte nb = chRows[chIdx][r].Note;
-                        int insId = chRows[chIdx][r].Inst;
-                        if (nb < Gt2Constants.NoteMin || nb > Gt2Constants.NoteMax || insId <= 0 || insId > instruments.Count)
-                            continue;
-                        var insD = instruments[insId - 1];
-                        if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
-                        {
-                            percByLc[lc] = true;
-                            continue;
-                        }
-                        if (insD.IsRingmodModulator)
-                            continue;
-                        int canonId = layerBToParent.GetValueOrDefault(insId, insId);
-                        if ((curMask & (1 << lc)) != 0)
-                            filtInsts.Add(canonId);
-                        else
-                            unfiltInstsByLc[lc].Add(canonId);
-                    }
-                }
-
-                if (!chipFiltInstsByMode.TryGetValue(modeS, out var modeSet))
-                {
-                    modeSet = [];
-                    chipFiltInstsByMode[modeS] = modeSet;
-                }
-                modeSet.UnionWith(filtInsts);
-                if (curMask != 0x07)
-                    secScan[sId] = (fpS, modeS, curResMask, curMask, filtInsts, unfiltInstsByLc, percByLc);
-            }
-
-            foreach (var (sId, item) in secScan)
-            {
-                var effFiltInsts = new HashSet<int>(item.FiltInsts);
-                if (chipFiltInstsByMode.TryGetValue(item.ModeS, out var mSet))
-                    effFiltInsts.UnionWith(mSet);
-                int addBits = 0;
-                for (int lc = 0; lc < 3; lc++)
-                {
-                    if ((item.CurMask & (1 << lc)) == 0 &&
-                        !item.PercByLc[lc] &&
-                        item.UnfiltInstsByLc[lc].Overlaps(effFiltInsts))
-                    {
-                        addBits |= (1 << lc);
-                    }
-                }
-                if (addBits != 0)
-                {
-                    int newFp = GetOrCreateMaskedFp(item.FpS, (byte)(item.CurMask | addBits));
-                    if (newFp != item.FpS)
-                        effSecFtMap[sId] = newFp;
-                }
-            }
-        }
-
-        bool StartsPerNoteFilter(int chIdx, int rowIdx)
-        {
-            var row = chRows[chIdx][rowIdx];
-            int insId = row.Inst;
-            return row.Note >= Gt2Constants.NoteMin && row.Note <= Gt2Constants.NoteMax &&
-                   insId >= 1 && insId <= instruments.Count &&
-                   instruments[insId - 1].IsPerNoteFilter;
-        }
-
         bool TryGetFilterHardwareProps(int fpPtr, out byte mode, out int cutoff, out byte res, out bool hasSweep)
         {
             mode = 0;
@@ -504,7 +399,436 @@ public static partial class Stage3Fx
             }
         }
 
+        var dryTwinIds = new HashSet<int>();
+        foreach (var fbVal in dryMap.Values)
+            dryTwinIds.Add(fbVal.DryInstId);
+
+        bool IsExplicitlyDryInst(int instId, InstrumentDef ins) =>
+            dryTwinIds.Contains(instId)
+            || string.Equals(ins.SidFontTierKind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase);
+
+        int StripDryOnlyMaskBits(int fp, bool[] drySeenByLc, bool[] nonDryMelodicByLc)
+        {
+            if (fp < 1 || fp > ftRRef.Count)
+                return fp;
+            int curMask = ftRRef[fp - 1] & 0x07;
+            int dryOnlyBits = 0;
+            for (int lc = 0; lc < 3; lc++)
+            {
+                if ((curMask & (1 << lc)) != 0 && drySeenByLc[lc] && !nonDryMelodicByLc[lc])
+                    dryOnlyBits |= 1 << lc;
+            }
+            if (dryOnlyBits == 0)
+                return fp;
+            int strippedMask = curMask & ~dryOnlyBits;
+            return strippedMask == 0 ? 0 : GetOrCreateMaskedFp(fp, (byte)strippedMask);
+        }
+
+        Dictionary<int, int>? effSecFtMap = secFtMap is not null ? new Dictionary<int, int>(secFtMap) : null;
+        if (effSecFtMap is not null && totalRows > 0)
+        {
+            var layerBToParent = new Dictionary<int, int>();
+            for (int pIdx = 1; pIdx <= instruments.Count; pIdx++)
+            {
+                int lbId = instruments[pIdx - 1].DualLayerInstId;
+                if (lbId > 0)
+                    layerBToParent[lbId] = pIdx;
+            }
+            var secRowsMap = new Dictionary<int, List<int>>();
+            for (int r = 0; r < totalRows; r++)
+            {
+                int sId = getSecIdFn(r);
+                if (!secRowsMap.TryGetValue(sId, out var rList))
+                {
+                    rList = [];
+                    secRowsMap[sId] = rList;
+                }
+                rList.Add(r);
+            }
+            var secScan = new Dictionary<int, (int FpS, int ModeS, int CurResMask, int CurMask, HashSet<int> FiltInsts, HashSet<int>[] UnfiltInstsByLc, bool[] PercByLc)>();
+            var chipFiltInstsByMode = new Dictionary<int, HashSet<int>>();
+
+            foreach (var (sId, sRows) in secRowsMap)
+            {
+                int fpS = effSecFtMap.GetValueOrDefault(sId, 0);
+                if (fpS < 1 || fpS > ftLRef.Count || ftLRef[fpS - 1] < 0x80 || ftLRef[fpS - 1] == Gt2Constants.TableEndJump)
+                    continue;
+                int modeS = ftLRef[fpS - 1] & 0xF0;
+                int curResMask = ftRRef[fpS - 1] & 0xFF;
+                int curMask = curResMask & 0x07;
+                if (curMask == 0)
+                    continue;
+
+                var filtInsts = globalFiltInstsBySec is not null && globalFiltInstsBySec.TryGetValue(sId, out var gSet)
+                    ? new HashSet<int>(gSet)
+                    : new HashSet<int>();
+                var unfiltInstsByLc = new HashSet<int>[] { [], [], [] };
+                var percByLc = new bool[3];
+                var drySeenByLc = new bool[3];
+                var nonDryMelodicByLc = new bool[3];
+
+                foreach (int r in sRows)
+                {
+                    for (int lc = 0; lc < 3; lc++)
+                    {
+                        int chIdx = chipChArr[lc];
+                        byte nb = chRows[chIdx][r].Note;
+                        int insId = chRows[chIdx][r].Inst;
+                        if (nb < Gt2Constants.NoteMin || nb > Gt2Constants.NoteMax || insId <= 0 || insId > instruments.Count)
+                            continue;
+                        var insD = instruments[insId - 1];
+                        if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
+                        {
+                            percByLc[lc] = true;
+                            continue;
+                        }
+                        if (insD.IsRingmodModulator)
+                            continue;
+                        if (IsExplicitlyDryInst(insId, insD))
+                        {
+                            drySeenByLc[lc] = true;
+                            continue;
+                        }
+                        nonDryMelodicByLc[lc] = true;
+                        int canonId = layerBToParent.GetValueOrDefault(insId, insId);
+                        if ((curMask & (1 << lc)) != 0)
+                            filtInsts.Add(canonId);
+                        else
+                            unfiltInstsByLc[lc].Add(canonId);
+                    }
+                }
+
+                // Strip explicitly dry (Dry1v / DryTwin) voices from chip-wide $D417 section masks
+                // when they do not share the voice with any non-dry melodic instrument in this section.
+                int strippedFpS = StripDryOnlyMaskBits(fpS, drySeenByLc, nonDryMelodicByLc);
+                if (strippedFpS == 0)
+                {
+                    effSecFtMap[sId] = 0;
+                    continue;
+                }
+                if (strippedFpS != fpS)
+                {
+                    effSecFtMap[sId] = strippedFpS;
+                    fpS = strippedFpS;
+                    curResMask = ftRRef[fpS - 1] & 0xFF;
+                    curMask = curResMask & 0x07;
+                }
+
+                if (!chipFiltInstsByMode.TryGetValue(modeS, out var modeSet))
+                {
+                    modeSet = [];
+                    chipFiltInstsByMode[modeS] = modeSet;
+                }
+                modeSet.UnionWith(filtInsts);
+                if (curMask != 0x07)
+                    secScan[sId] = (fpS, modeS, curResMask, curMask, filtInsts, unfiltInstsByLc, percByLc);
+            }
+
+            foreach (var (sId, item) in secScan)
+            {
+                var effFiltInsts = new HashSet<int>(item.FiltInsts);
+                if (chipFiltInstsByMode.TryGetValue(item.ModeS, out var mSet))
+                    effFiltInsts.UnionWith(mSet);
+                int addBits = 0;
+                for (int lc = 0; lc < 3; lc++)
+                {
+                    if ((item.CurMask & (1 << lc)) == 0 &&
+                        !item.PercByLc[lc] &&
+                        item.UnfiltInstsByLc[lc].Overlaps(effFiltInsts))
+                    {
+                        addBits |= (1 << lc);
+                    }
+                }
+                if (addBits != 0)
+                {
+                    int newFp = GetOrCreateMaskedFp(item.FpS, (byte)(item.CurMask | addBits));
+                    if (newFp != item.FpS)
+                        effSecFtMap[sId] = newFp;
+                }
+            }
+        }
+
+        bool StartsPerNoteFilter(int chIdx, int rowIdx)
+        {
+            var row = chRows[chIdx][rowIdx];
+            int insId = row.Inst;
+            return row.Note >= Gt2Constants.NoteMin && row.Note <= Gt2Constants.NoteMax &&
+                   insId >= 1 && insId <= instruments.Count &&
+                   instruments[insId - 1].IsPerNoteFilter;
+        }
+
         bool viterbiApplied = false;
+        var secFpByRow = new int[totalRows];
+        var secTransRows = new HashSet<int>();
+        bool hasAnyFp = false;
+        var breathRows = new List<int>();
+
+        void ApplyFilterBreathing()
+        {
+            if (!hasAnyFp || totalRows < 16 || ftLRef.Count >= 245)
+                return;
+
+            bool is6581F = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+            int stepSzF = is6581F ? 10 : 6;
+            int minCF = is6581F ? 0x36 : 0x0A;
+            int maxCF = is6581F ? 0xEC : 0xE4;
+
+            var rowMelDyn = new double?[totalRows];
+            var secDynVals = new Dictionary<int, List<double>>();
+            for (int r = 0; r < totalRows; r++)
+            {
+                double sumD = 0.0;
+                int cntD = 0;
+                foreach (int c in chipChArr)
+                {
+                    var ev = chActiveEv[c][r];
+                    if (ev is not null &&
+                        !ev.IsReverbEcho &&
+                        !ev.IsRingmodMod &&
+                        !ev.IsDrum)
+                    {
+                        sumD += ev.Dyn;
+                        cntD++;
+                    }
+                }
+                if (cntD > 0)
+                {
+                    double dR = sumD / cntD;
+                    rowMelDyn[r] = dR;
+                    int sId = getSecIdFn(r);
+                    if (!secDynVals.TryGetValue(sId, out var list))
+                    {
+                        list = [];
+                        secDynVals[sId] = list;
+                    }
+                    list.Add(dR);
+                }
+            }
+
+            var secMedDyn = new Dictionary<int, double>();
+            foreach (var (sk, sv) in secDynVals)
+            {
+                sv.Sort();
+                secMedDyn[sk] = sv[sv.Count / 2];
+            }
+
+            var ftBreathCache = new Dictionary<(int FromC, string SweepKey, int LoopDst), int>();
+
+            int GetBreathFp(int baseFp, int fromC, int targetC)
+            {
+                var infoB = ParseFtProg(baseFp);
+                if (infoB is null || infoB.Mode is not (Gt2Constants.FilterLp or Gt2Constants.FilterLpBp))
+                    return 0;
+                int loopDst;
+                if (baseFp < ftLRef.Count && ftLRef[baseFp] == 0x00)
+                    loopDst = (baseFp + 1 < ftLRef.Count && ftLRef[baseFp + 1] != Gt2Constants.TableEndJump) ? (baseFp + 2) : 0;
+                else
+                    loopDst = baseFp;
+
+                int diffC = targetC - fromC;
+                if (diffC == 0)
+                    return 0;
+
+                var sweepRows = new List<(byte L, byte R)>();
+                int absDiff = Math.Abs(diffC);
+                int reachedC;
+
+                if (msScale == 1.0)
+                {
+                    int ticksR = absDiff >= 9 ? 3 : 2;
+                    int stepMag = Math.Max(1, absDiff / ticksR);
+                    byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
+                    sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
+                    reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
+                }
+                else if (msScale < 1.0)
+                {
+                    int ticks1x = absDiff >= 9 ? 3 : 2;
+                    int ticksR = Math.Max(1, MusicMath.RoundToInt(ticks1x * msScale));
+                    int stepMag = Math.Max(1, Math.Min(127, absDiff / ticksR));
+                    byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
+                    sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
+                    reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
+                }
+                else
+                {
+                    int targetTicks = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(0.080 * GmPrograms.PalFps * msScale)));
+                    double durStep1Ms = absDiff * (1000.0 / (GmPrograms.PalFps * msScale));
+                    if (absDiff >= targetTicks)
+                    {
+                        int stepMag = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(absDiff / (double)targetTicks)));
+                        int ticksR = Math.Max(1, Math.Min(127, absDiff / stepMag));
+                        byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
+                        sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
+                        reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
+                    }
+                    else if (durStep1Ms >= 40.0 || ftLRef.Count >= 200)
+                    {
+                        int ticksR = Math.Min(127, absDiff);
+                        byte deltaB = (byte)(diffC > 0 ? 1 : 255);
+                        sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
+                        reachedC = fromC + (diffC > 0 ? ticksR : -ticksR);
+                    }
+                    else
+                    {
+                        int goalTicks = Math.Max(absDiff, Math.Min(127, MusicMath.RoundToInt(0.060 * GmPrograms.PalFps * msScale)));
+                        int nSegs = Math.Min(absDiff, 3);
+                        int baseS = absDiff / nSegs;
+                        int remS = absDiff % nSegs;
+                        int totalHold = Math.Max(0, goalTicks - absDiff);
+                        int nHolds = Math.Max(1, nSegs - 1);
+                        int baseH = totalHold / nHolds;
+                        int remH = totalHold % nHolds;
+                        byte delta1 = (byte)(diffC > 0 ? 1 : 255);
+                        for (int si = 0; si < nSegs; si++)
+                        {
+                            int cs = baseS + (si < remS ? 1 : 0);
+                            if (cs > 0)
+                                sweepRows.Add(((byte)(cs & 0xFF), delta1));
+                            if (si < nSegs - 1)
+                            {
+                                int ch = baseH + (si < remH ? 1 : 0);
+                                if (ch > 0)
+                                    sweepRows.Add(((byte)(Math.Min(127, ch) & 0xFF), 0x00));
+                            }
+                        }
+                        reachedC = targetC;
+                    }
+                }
+
+                if (reachedC != targetC)
+                    sweepRows.Add((0x00, (byte)(targetC & 0xFF)));
+
+                string sweepKey = string.Join(";", sweepRows.Select(x => $"{x.L:X2}:{x.R:X2}"));
+                var ck = (fromC, sweepKey, loopDst);
+                if (ftBreathCache.TryGetValue(ck, out int cached))
+                    return cached;
+                if (ftLRef.Count + sweepRows.Count + 2 >= 252)
+                    return 0;
+
+                int bPtr = ftLRef.Count + 1;
+                ftLRef.Add(0x00);
+                ftRRef.Add((byte)(fromC & 0xFF));
+                foreach (var (swL, swR) in sweepRows)
+                {
+                    ftLRef.Add(swL);
+                    ftRRef.Add(swR);
+                }
+                ftLRef.Add(Gt2Constants.TableEndJump);
+                ftRRef.Add((byte)(loopDst & 0xFF));
+                ftBreathCache[ck] = bPtr;
+                return bPtr;
+            }
+
+            int prevBBase = totalRows > 0 ? secFpByRow[0] : 0;
+            var initInfoB = prevBBase > 0 ? ParseFtProg(prevBBase) : null;
+            int curBC = initInfoB is not null ? initInfoB.Cutoff : -1;
+            int lastBR = -24;
+
+            for (int r = 8; r < totalRows - 8; r++)
+            {
+                int baseFp = secFpByRow[r];
+                if (baseFp <= 0)
+                {
+                    prevBBase = 0;
+                    curBC = -1;
+                    continue;
+                }
+                var infoCur = ParseFtProg(baseFp);
+                if (infoCur is null || infoCur.Mode is not (Gt2Constants.FilterLp or Gt2Constants.FilterLpBp))
+                {
+                    prevBBase = baseFp;
+                    curBC = -1;
+                    continue;
+                }
+                int baseC = infoCur.Cutoff;
+                if (baseFp != prevBBase || curBC < 0)
+                {
+                    if (baseFp != prevBBase && prevBBase > 0 && curBC >= 0 && secTransRows.Contains(r))
+                    {
+                        var prevInfoTr = ParseFtProg(prevBBase);
+                        if (prevInfoTr is not null && curBC != prevInfoTr.SteadyCutoff)
+                        {
+                            int liveFadeFp = GetOrBuildFadeFp(prevBBase, baseFp, curBC);
+                            if (liveFadeFp > 0)
+                            {
+                                foreach (int cTr in chipChArr)
+                                {
+                                    if (chRows[cTr][r].Cmd == Gt2Constants.CmdSetFilterPtr)
+                                    {
+                                        chRows[cTr][r].Data = (byte)liveFadeFp;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    prevBBase = baseFp;
+                    curBC = baseC;
+                }
+
+                if (r - lastBR < Math.Max(16, barRows) || secTransRows.Any(trR => Math.Abs(r - trR) < 8))
+                    continue;
+
+                int halfW = Math.Max(4, barRows / 2);
+                int wStart = Math.Max(0, r - halfW);
+                int wEnd = Math.Min(totalRows, r + halfW + 1);
+                double sumWin = 0.0;
+                int cntWin = 0;
+                for (int k = wStart; k < wEnd; k++)
+                {
+                    if (rowMelDyn[k] is { } dVal)
+                    {
+                        sumWin += dVal;
+                        cntWin++;
+                    }
+                }
+                if (cntWin == 0)
+                    continue;
+
+                double dAvg = sumWin / cntWin;
+                double secMed = secMedDyn.GetValueOrDefault(getSecIdFn(r), dAvg);
+                double dRel = dAvg - secMed;
+                int wantStep = dRel >= 0.16 ? 2 : (dRel >= 0.09 ? 1 : (dRel <= -0.10 ? -1 : 0));
+                int baseRes = (infoCur.ResMask >> 4) & 0x0F;
+                if (baseRes >= 5)
+                    wantStep = 0;
+
+                int localStep, effMinC;
+                if (is6581F)
+                {
+                    localStep = baseRes >= 4 ? stepSzF / 2 : stepSzF;
+                    effMinC = Math.Min(minCF, baseC);
+                }
+                else
+                {
+                    localStep = Math.Max(1, Math.Min(stepSzF, MusicMath.RoundToInt(baseC * (baseRes >= 4 ? 0.06 : 0.10))));
+                    effMinC = Math.Min(baseC, Math.Max(minCF, MusicMath.RoundToInt(baseC * 0.85)));
+                }
+                int effMaxC = Math.Max(maxCF, baseC);
+                int targetC = Math.Max(effMinC, Math.Min(effMaxC, baseC + wantStep * localStep));
+                if (targetC == curBC)
+                    continue;
+
+                int targetFp = GetBreathFp(baseFp, curBC, targetC);
+                if (targetFp <= 0)
+                    continue;
+
+                var chOrder = chipRevTuple.OrderBy(ck => (chRows[ck][r].Note >= Gt2Constants.NoteMin && chRows[ck][r].Note <= Gt2Constants.NoteMax) ? 1 : 0);
+                foreach (int cFp in chOrder)
+                {
+                    if (chRows[cFp][r].Cmd == Gt2Constants.CmdNone && !StartsPerNoteFilter(cFp, r))
+                    {
+                        chRows[cFp][r].Cmd = Gt2Constants.CmdSetFilterPtr;
+                        chRows[cFp][r].Data = (byte)targetFp;
+                        curBC = targetC;
+                        lastBR = r;
+                        breathRows.Add(r);
+                        break;
+                    }
+                }
+            }
+        }
 
         if (dryMap.Count > 0 && totalRows > 0)
         {
@@ -618,7 +942,8 @@ public static partial class Stage3Fx
                         ? ins.FtPtr
                         : origInstFp.GetValueOrDefault(instId, 0);
                     bool excluded = !isDryCand && (GmPrograms.PercussionTransientInsts.Contains(instId) || ins.IsAutotunedPerc || ins.IsRingmodModulator || ins.IsChord);
-                    if (fp == 0 && !excluded && secFp > 0 && (secMask & (1 << lc)) != 0)
+                    bool isExplicitlyDry = !isDryCand && fp == 0 && IsExplicitlyDryInst(instId, ins);
+                    if (fp == 0 && !excluded && !isExplicitlyDry && secFp > 0 && (secMask & (1 << lc)) != 0)
                         fp = secFp;
 
                     bool needsFilt = !excluded && fp > 0;
@@ -694,6 +1019,7 @@ public static partial class Stage3Fx
                 for (int t = 0; t < segCount; t++)
                 {
                     int rStart = boundaries[t];
+                    int rEnd = boundaries[t + 1];
                     var dec = decisions[t];
 
                     // Apply DryTwin note-on instrument substitutions and track active DryTwin across legato (Inst == 0) rows.
@@ -777,6 +1103,14 @@ public static partial class Stage3Fx
                         bool placed = false;
                         if (!ownerStartsSameExactFp && (targetFp != prevPlacedFp || t == 0 || ownerPerNote))
                         {
+                            int placedFp = targetFp;
+                            if (!ownerPerNote && prevPlacedFp > 0 && targetFp != prevPlacedFp)
+                            {
+                                int fadeFp = GetOrBuildFadeFp(prevPlacedFp, targetFp);
+                                if (fadeFp > 0)
+                                    placedFp = fadeFp;
+                            }
+
                             // Prefer channels executing at or after owner in GT2 c0->c1->c2 tick order when owner triggers IsPerNoteFilter.
                             foreach (int cFp in chipRevTuple)
                             {
@@ -787,31 +1121,60 @@ public static partial class Stage3Fx
                                     (cFp == chipChArr[ownerIdx] || !StartsPerNoteFilter(cFp, rStart)))
                                 {
                                     chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
-                                    chRows[cFp][rStart].Data = (byte)targetFp;
+                                    chRows[cFp][rStart].Data = (byte)placedFp;
                                     placed = true;
                                     break;
                                 }
                             }
                         }
                         if (placed || ownerStartsSameExactFp)
+                        {
                             prevPlacedFp = targetFp;
+                            secTransRows.Add(rStart);
+                        }
+                        if (!ownerPerNote)
+                        {
+                            hasAnyFp = true;
+                            for (int rk = rStart; rk < rEnd; rk++)
+                                secFpByRow[rk] = targetFp;
+                        }
                     }
                     else if (prevPlacedFp > 0)
                     {
-                        int bypassFp = GetOrCreateBypassFp();
-                        if (bypassFp > 0)
+                        // Physically, $D417 bypass is only needed when an actually active, unfiltered voice
+                        // would otherwise be routed through prevPlacedFp's voice mask. Holding prevPlacedFp across
+                        // silent gaps avoids audible $D417 switching clicks and unwanted filter-sweep re-triggers.
+                        var prevInfo = ParseFtProg(prevPlacedFp);
+                        int prevMask = prevInfo is not null ? (prevInfo.ResMask & 0x07) : 0x07;
+                        bool anyActiveUnfilteredInMask = false;
+                        for (int lc = 0; lc < 3; lc++)
                         {
-                            foreach (int cFp in chipRevTuple)
+                            if ((prevMask & (1 << lc)) == 0 || !rowActive[rStart, lc])
+                                continue;
+                            if (activeDrySub[lc] > 0 || segOrigFp[t, lc] == 0)
                             {
-                                if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone && !StartsPerNoteFilter(cFp, rStart))
-                                {
-                                    chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
-                                    chRows[cFp][rStart].Data = (byte)bypassFp;
-                                    break;
-                                }
+                                anyActiveUnfilteredInMask = true;
+                                break;
                             }
                         }
-                        prevPlacedFp = 0;
+                        if (anyActiveUnfilteredInMask)
+                        {
+                            int bypassFp = GetOrCreateBypassFp();
+                            if (bypassFp > 0)
+                            {
+                                foreach (int cFp in chipRevTuple)
+                                {
+                                    if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone && !StartsPerNoteFilter(cFp, rStart))
+                                    {
+                                        chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
+                                        chRows[cFp][rStart].Data = (byte)bypassFp;
+                                        secTransRows.Add(rStart);
+                                        break;
+                                    }
+                                }
+                            }
+                            prevPlacedFp = 0;
+                        }
                     }
                 }
             }
@@ -820,16 +1183,14 @@ public static partial class Stage3Fx
         if (!viterbiApplied)
         {
             var rowDesiredFp = new int[totalRows];
-            var secFpByRow = new int[totalRows];
-            var secTransRows = new HashSet<int>();
 
             int lastSeenFp = 0;
             int? firstCh0MelR = null;
             for (int r = 0; r < totalRows; r++)
             {
-                if (effSecFtMap is not null)
+                if (effSecFtMap is not null && effSecFtMap.TryGetValue(getSecIdFn(r), out int secVal) && secVal > 0)
                 {
-                    rowDesiredFp[r] = effSecFtMap.GetValueOrDefault(getSecIdFn(r), 0);
+                    rowDesiredFp[r] = secVal;
                     continue;
                 }
                 int ins0 = chRows[c0][r].Inst;
@@ -841,7 +1202,7 @@ public static partial class Stage3Fx
                     firstCh0MelR ??= r;
                     lastSeenFp = origInstFp.GetValueOrDefault(ins0, 0);
                 }
-                else if (chActiveEv[c0][r] is null && ins0 == 0)
+                if ((chActiveEv[c0][r] is null && ins0 == 0) || (ins0 > 0 && lastSeenFp == 0))
                 {
                     foreach (int cF in new[] { c1, c2 })
                     {
@@ -888,10 +1249,79 @@ public static partial class Stage3Fx
                 }
             }
 
+            if (totalRows > 0)
+            {
+                // Track active voice instruments across contiguous non-zero desired-FP runs so
+                // explicitly dry (Dry1v / DryTwin) voices never inherit chip-wide $D417 bits (0x07)
+                // when no Viterbi DryTwin pass ran on this chip.
+                var runActiveInst = new int[totalRows, 3];
+                var curInstRun = new int[3];
+                var curActRun = new bool[3];
+                for (int r = 0; r < totalRows; r++)
+                {
+                    for (int lc = 0; lc < 3; lc++)
+                    {
+                        var row = chRows[chipChArr[lc]][r];
+                        if (row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                        {
+                            if (row.Inst > 0)
+                                curInstRun[lc] = row.Inst;
+                            curActRun[lc] = curInstRun[lc] > 0;
+                        }
+                        else if (row.Note == Gt2Constants.NoteKeyOff)
+                        {
+                            curActRun[lc] = false;
+                        }
+                        else if (row.Note == Gt2Constants.NoteKeyOn && curInstRun[lc] > 0)
+                        {
+                            curActRun[lc] = true;
+                        }
+                        runActiveInst[r, lc] = curActRun[lc] ? curInstRun[lc] : 0;
+                    }
+                }
+
+                int runStart = 0;
+                while (runStart < totalRows)
+                {
+                    int runFp = rowDesiredFp[runStart];
+                    int runEnd = runStart + 1;
+                    while (runEnd < totalRows && rowDesiredFp[runEnd] == runFp)
+                        runEnd++;
+                    if (runFp > 0)
+                    {
+                        var drySeen = new bool[3];
+                        var nonDrySeen = new bool[3];
+                        for (int r = runStart; r < runEnd; r++)
+                        {
+                            for (int lc = 0; lc < 3; lc++)
+                            {
+                                int insId = runActiveInst[r, lc];
+                                if (insId <= 0 || insId > instruments.Count)
+                                    continue;
+                                var insD = instruments[insId - 1];
+                                if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc || insD.IsRingmodModulator)
+                                    continue;
+                                if (IsExplicitlyDryInst(insId, insD))
+                                    drySeen[lc] = true;
+                                else
+                                    nonDrySeen[lc] = true;
+                            }
+                        }
+                        int strippedFp = StripDryOnlyMaskBits(runFp, drySeen, nonDrySeen);
+                        if (strippedFp != runFp)
+                        {
+                            for (int r = runStart; r < runEnd; r++)
+                                rowDesiredFp[r] = strippedFp;
+                        }
+                    }
+                    runStart = runEnd;
+                }
+            }
+
             int initFp = totalRows > 0 ? rowDesiredFp[0] : 0;
             int activeFp = initFp;
             int lastFpChangeR = initFp > 0 ? 0 : -24;
-            bool hasAnyFp = rowDesiredFp.Any(fp => fp > 0);
+            hasAnyFp = rowDesiredFp.Any(fp => fp > 0);
             int r0Fp = initFp > 0 ? initFp : ((totalRows > 0 && hasAnyFp) ? GetOrCreateBypassFp() : 0);
 
             if (r0Fp > 0)
@@ -1028,270 +1458,7 @@ public static partial class Stage3Fx
                 }
             }
 
-            var breathRows = new List<int>();
-            if (hasAnyFp && totalRows >= 16 && ftLRef.Count < 245)
-            {
-                bool is6581F = string.Equals(sidModel, "6581", StringComparison.Ordinal);
-                int stepSzF = is6581F ? 10 : 6;
-                int minCF = is6581F ? 0x36 : 0x0A;
-                int maxCF = is6581F ? 0xEC : 0xE4;
-
-                var rowMelDyn = new double?[totalRows];
-                var secDynVals = new Dictionary<int, List<double>>();
-                for (int r = 0; r < totalRows; r++)
-                {
-                    double sumD = 0.0;
-                    int cntD = 0;
-                    foreach (int c in chipChArr)
-                    {
-                        var ev = chActiveEv[c][r];
-                        if (ev is not null &&
-                            !ev.IsReverbEcho &&
-                            !ev.IsRingmodMod &&
-                            !ev.IsDrum)
-                        {
-                            sumD += ev.Dyn;
-                            cntD++;
-                        }
-                    }
-                    if (cntD > 0)
-                    {
-                        double dR = sumD / cntD;
-                        rowMelDyn[r] = dR;
-                        int sId = getSecIdFn(r);
-                        if (!secDynVals.TryGetValue(sId, out var list))
-                        {
-                            list = [];
-                            secDynVals[sId] = list;
-                        }
-                        list.Add(dR);
-                    }
-                }
-
-                var secMedDyn = new Dictionary<int, double>();
-                foreach (var (sk, sv) in secDynVals)
-                {
-                    sv.Sort();
-                    secMedDyn[sk] = sv[sv.Count / 2];
-                }
-
-                var ftBreathCache = new Dictionary<(int FromC, string SweepKey, int LoopDst), int>();
-
-                int GetBreathFp(int baseFp, int fromC, int targetC)
-                {
-                    var infoB = ParseFtProg(baseFp);
-                    if (infoB is null || infoB.Mode is not (Gt2Constants.FilterLp or Gt2Constants.FilterLpBp))
-                        return 0;
-                    int loopDst;
-                    if (baseFp < ftLRef.Count && ftLRef[baseFp] == 0x00)
-                        loopDst = (baseFp + 1 < ftLRef.Count && ftLRef[baseFp + 1] != Gt2Constants.TableEndJump) ? (baseFp + 2) : 0;
-                    else
-                        loopDst = baseFp;
-
-                    int diffC = targetC - fromC;
-                    if (diffC == 0)
-                        return 0;
-
-                    var sweepRows = new List<(byte L, byte R)>();
-                    int absDiff = Math.Abs(diffC);
-                    int reachedC;
-
-                    if (msScale == 1.0)
-                    {
-                        int ticksR = absDiff >= 9 ? 3 : 2;
-                        int stepMag = Math.Max(1, absDiff / ticksR);
-                        byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
-                        sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
-                        reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
-                    }
-                    else if (msScale < 1.0)
-                    {
-                        int ticks1x = absDiff >= 9 ? 3 : 2;
-                        int ticksR = Math.Max(1, MusicMath.RoundToInt(ticks1x * msScale));
-                        int stepMag = Math.Max(1, Math.Min(127, absDiff / ticksR));
-                        byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
-                        sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
-                        reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
-                    }
-                    else
-                    {
-                        int targetTicks = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(0.080 * GmPrograms.PalFps * msScale)));
-                        double durStep1Ms = absDiff * (1000.0 / (GmPrograms.PalFps * msScale));
-                        if (absDiff >= targetTicks)
-                        {
-                            int stepMag = Math.Max(1, Math.Min(127, MusicMath.RoundToInt(absDiff / (double)targetTicks)));
-                            int ticksR = Math.Max(1, Math.Min(127, absDiff / stepMag));
-                            byte deltaB = (byte)((diffC > 0 ? stepMag : (256 - stepMag)) & 0xFF);
-                            sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
-                            reachedC = fromC + (diffC > 0 ? ticksR * stepMag : -ticksR * stepMag);
-                        }
-                        else if (durStep1Ms >= 40.0 || ftLRef.Count >= 200)
-                        {
-                            int ticksR = Math.Min(127, absDiff);
-                            byte deltaB = (byte)(diffC > 0 ? 1 : 255);
-                            sweepRows.Add(((byte)(ticksR & 0xFF), deltaB));
-                            reachedC = fromC + (diffC > 0 ? ticksR : -ticksR);
-                        }
-                        else
-                        {
-                            int goalTicks = Math.Max(absDiff, Math.Min(127, MusicMath.RoundToInt(0.060 * GmPrograms.PalFps * msScale)));
-                            int nSegs = Math.Min(absDiff, 3);
-                            int baseS = absDiff / nSegs;
-                            int remS = absDiff % nSegs;
-                            int totalHold = Math.Max(0, goalTicks - absDiff);
-                            int nHolds = Math.Max(1, nSegs - 1);
-                            int baseH = totalHold / nHolds;
-                            int remH = totalHold % nHolds;
-                            byte delta1 = (byte)(diffC > 0 ? 1 : 255);
-                            for (int si = 0; si < nSegs; si++)
-                            {
-                                int cs = baseS + (si < remS ? 1 : 0);
-                                if (cs > 0)
-                                    sweepRows.Add(((byte)(cs & 0xFF), delta1));
-                                if (si < nSegs - 1)
-                                {
-                                    int ch = baseH + (si < remH ? 1 : 0);
-                                    if (ch > 0)
-                                        sweepRows.Add(((byte)(Math.Min(127, ch) & 0xFF), 0x00));
-                                }
-                            }
-                            reachedC = targetC;
-                        }
-                    }
-
-                    if (reachedC != targetC)
-                        sweepRows.Add((0x00, (byte)(targetC & 0xFF)));
-
-                    string sweepKey = string.Join(";", sweepRows.Select(x => $"{x.L:X2}:{x.R:X2}"));
-                    var ck = (fromC, sweepKey, loopDst);
-                    if (ftBreathCache.TryGetValue(ck, out int cached))
-                        return cached;
-                    if (ftLRef.Count + sweepRows.Count + 2 >= 252)
-                        return 0;
-
-                    int bPtr = ftLRef.Count + 1;
-                    ftLRef.Add(0x00);
-                    ftRRef.Add((byte)(fromC & 0xFF));
-                    foreach (var (swL, swR) in sweepRows)
-                    {
-                        ftLRef.Add(swL);
-                        ftRRef.Add(swR);
-                    }
-                    ftLRef.Add(Gt2Constants.TableEndJump);
-                    ftRRef.Add((byte)(loopDst & 0xFF));
-                    ftBreathCache[ck] = bPtr;
-                    return bPtr;
-                }
-
-                int prevBBase = totalRows > 0 ? secFpByRow[0] : 0;
-                var initInfoB = prevBBase > 0 ? ParseFtProg(prevBBase) : null;
-                int curBC = initInfoB is not null ? initInfoB.Cutoff : -1;
-                int lastBR = -24;
-
-                for (int r = 8; r < totalRows - 8; r++)
-                {
-                    int baseFp = secFpByRow[r];
-                    if (baseFp <= 0)
-                    {
-                        prevBBase = 0;
-                        curBC = -1;
-                        continue;
-                    }
-                    var infoCur = ParseFtProg(baseFp);
-                    if (infoCur is null || infoCur.Mode is not (Gt2Constants.FilterLp or Gt2Constants.FilterLpBp))
-                    {
-                        prevBBase = baseFp;
-                        curBC = -1;
-                        continue;
-                    }
-                    int baseC = infoCur.Cutoff;
-                    int baseRes = 0;
-                    if (baseFp != prevBBase || curBC < 0)
-                    {
-                        if (baseFp != prevBBase && prevBBase > 0 && curBC >= 0 && secTransRows.Contains(r))
-                        {
-                            var prevInfoTr = ParseFtProg(prevBBase);
-                            if (prevInfoTr is not null && curBC != prevInfoTr.SteadyCutoff)
-                            {
-                                int liveFadeFp = GetOrBuildFadeFp(prevBBase, baseFp, curBC);
-                                if (liveFadeFp > 0)
-                                {
-                                    foreach (int cTr in chipChArr)
-                                    {
-                                        if (chRows[cTr][r].Cmd == Gt2Constants.CmdSetFilterPtr)
-                                        {
-                                            chRows[cTr][r].Data = (byte)liveFadeFp;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        prevBBase = baseFp;
-                        curBC = baseC;
-                    }
-
-                    if (r - lastBR < Math.Max(16, barRows) || secTransRows.Any(trR => Math.Abs(r - trR) < 8))
-                        continue;
-
-                    int halfW = Math.Max(4, barRows / 2);
-                    int wStart = Math.Max(0, r - halfW);
-                    int wEnd = Math.Min(totalRows, r + halfW + 1);
-                    double sumWin = 0.0;
-                    int cntWin = 0;
-                    for (int k = wStart; k < wEnd; k++)
-                    {
-                        if (rowMelDyn[k] is { } dVal)
-                        {
-                            sumWin += dVal;
-                            cntWin++;
-                        }
-                    }
-                    if (cntWin == 0)
-                        continue;
-
-                    double dAvg = sumWin / cntWin;
-                    double secMed = secMedDyn.GetValueOrDefault(getSecIdFn(r), dAvg);
-                    double dRel = dAvg - secMed;
-                    int wantStep = dRel >= 0.16 ? 2 : (dRel >= 0.09 ? 1 : (dRel <= -0.10 ? -1 : 0));
-                    if (baseRes >= 5)
-                        wantStep = 0;
-
-                    int localStep, effMinC;
-                    if (is6581F)
-                    {
-                        localStep = baseRes >= 4 ? stepSzF / 2 : stepSzF;
-                        effMinC = Math.Min(minCF, baseC);
-                    }
-                    else
-                    {
-                        localStep = Math.Max(1, Math.Min(stepSzF, MusicMath.RoundToInt(baseC * (baseRes >= 4 ? 0.06 : 0.10))));
-                        effMinC = Math.Min(baseC, Math.Max(minCF, MusicMath.RoundToInt(baseC * 0.85)));
-                    }
-                    int effMaxC = Math.Max(maxCF, baseC);
-                    int targetC = Math.Max(effMinC, Math.Min(effMaxC, baseC + wantStep * localStep));
-                    if (targetC == curBC)
-                        continue;
-
-                    int targetFp = GetBreathFp(baseFp, curBC, targetC);
-                    if (targetFp <= 0)
-                        continue;
-
-                    var chOrder = chipRevTuple.OrderBy(ck => (chRows[ck][r].Note >= Gt2Constants.NoteMin && chRows[ck][r].Note <= Gt2Constants.NoteMax) ? 1 : 0);
-                    foreach (int cFp in chOrder)
-                    {
-                        if (chRows[cFp][r].Cmd == Gt2Constants.CmdNone && !StartsPerNoteFilter(cFp, r))
-                        {
-                            chRows[cFp][r].Cmd = Gt2Constants.CmdSetFilterPtr;
-                            chRows[cFp][r].Data = (byte)targetFp;
-                            curBC = targetC;
-                            lastBR = r;
-                            breathRows.Add(r);
-                            break;
-                        }
-                    }
-                }
-            }
+            ApplyFilterBreathing();
 
             if (hasAnyFp && totalRows >= 8 && ftLRef.Count < 235)
             {
@@ -1542,6 +1709,11 @@ public static partial class Stage3Fx
             }
         }
 
+        // Hardware Zero-Conflict Enforcement: guarantee that no single row on this SID chip
+        // simultaneously triggers 2+ distinct FtPtrs (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
+        if (totalRows > 0)
+            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap);
+
         // Ensure Row 0 has up to TWO free FX slots so 0x0A, 0x0F, and 0x0D can all fire on Row 0:
         if (totalRows > 0)
         {
@@ -1567,6 +1739,297 @@ public static partial class Stage3Fx
                         chRows[cBake][0].Data = 0;
                     }
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Guarantees across all SID chips that no row simultaneously triggers 2+ distinct filter pointers
+    /// (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
+    /// </summary>
+    public static void EnforceAllChipsZeroFilterConflicts(
+        TrackerRow[][] chRows,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        int numSids,
+        int? totalRows = null,
+        IReadOnlyDictionary<int, DryTwinFallback>? dryTwinFallbacks = null)
+    {
+        if (chRows.Length == 0 || instruments.Count == 0)
+            return;
+
+        int effTotalRows = totalRows ?? chRows.Min(c => c.Length);
+        if (effTotalRows <= 0)
+            return;
+
+        int effSids = Math.Clamp(numSids, 1, Math.Max(1, chRows.Length / 3));
+        for (int chip = 0; chip < effSids; chip++)
+        {
+            var tuple = DualSid.ChipChannels(chip);
+            if (tuple.Ch0 < chRows.Length)
+                EnforceChipZeroFilterConflicts(chRows, effTotalRows, instruments, tables, tuple, dryTwinFallbacks);
+        }
+    }
+
+    /// <summary>
+    /// Guarantees on one SID chip that no row simultaneously triggers 2+ distinct filter pointers
+    /// (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
+    /// </summary>
+    public static void EnforceChipZeroFilterConflicts(
+        TrackerRow[][] chRows,
+        int totalRows,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        (int C0, int C1, int C2)? chipChTuple = null,
+        IReadOnlyDictionary<int, DryTwinFallback>? dryTwinFallbacks = null)
+    {
+        if (totalRows <= 0 || chRows.Length == 0 || instruments.Count == 0)
+            return;
+
+        EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryTwinFallbacks);
+    }
+
+    private static void EnforceChipZeroFilterConflictsInternal(
+        TrackerRow[][] chRows,
+        int totalRows,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        (int C0, int C1, int C2)? chipChTuple,
+        IReadOnlyDictionary<int, DryTwinFallback>? dryMap)
+    {
+        var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
+        int[] chipChArr = [c0, c1, c2];
+        int effRows = totalRows;
+        for (int lc = 0; lc < 3; lc++)
+        {
+            if (chipChArr[lc] >= chRows.Length)
+                return;
+            effRows = Math.Min(effRows, chRows[chipChArr[lc]].Length);
+        }
+        if (effRows <= 0)
+            return;
+
+        var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
+        int maxInstId = 0;
+        foreach (var ins in instruments)
+        {
+            instById[ins.Id] = ins;
+            if (ins.Id > maxInstId)
+                maxInstId = ins.Id;
+        }
+
+        InstrumentDef? FindInst(int id) =>
+            id > 0 && instById.TryGetValue(id, out var found) ? found : null;
+
+        var sectionManagedCloneCache = new Dictionary<int, int>();
+
+        bool IsSafeToClearFtPtr(int instId, int excludeRow, int excludeCh)
+        {
+            int totalCh = chRows.Length;
+            var scanInst = new int[totalCh];
+            for (int sr = 0; sr < effRows; sr++)
+            {
+                for (int sc = 0; sc < totalCh; sc++)
+                {
+                    if (sr >= chRows[sc].Length)
+                        continue;
+                    var scCell = chRows[sc][sr];
+                    if (scCell.Inst > 0 && FindInst(scCell.Inst) is not null)
+                        scanInst[sc] = scCell.Inst;
+                    int eff = scanInst[sc];
+                    if (eff != instId)
+                        continue;
+                    if (sr == excludeRow && sc == excludeCh)
+                        continue;
+                    if (scCell.Note < Gt2Constants.NoteMin || scCell.Note > Gt2Constants.NoteMax)
+                        continue;
+                    if (scCell.Cmd == Gt2Constants.CmdTonePorta || scCell.Cmd == Gt2Constants.CmdSetFilterPtr)
+                        continue;
+
+                    // Check if a higher voice on this chip already overrides with 0x0A on row sr.
+                    int chipBase = (sc / 3) * 3;
+                    bool overriddenOnChipRow = false;
+                    for (int vc = sc + 1; vc < Math.Min(totalCh, chipBase + 3); vc++)
+                    {
+                        if (sr < chRows[vc].Length && chRows[vc][sr].Cmd == Gt2Constants.CmdSetFilterPtr && chRows[vc][sr].Data > 0)
+                        {
+                            overriddenOnChipRow = true;
+                            break;
+                        }
+                    }
+                    if (!overriddenOnChipRow)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        int GetOrCreateSectionManagedClone(int origInstId, int rowCtx, int chCtx)
+        {
+            if (sectionManagedCloneCache.TryGetValue(origInstId, out int cached))
+                return cached;
+            var origDef = FindInst(origInstId);
+            if (origDef is null)
+                return origInstId;
+
+            if (instruments.Count >= Gt2Constants.MaxInstruments || maxInstId >= byte.MaxValue)
+            {
+                if (dryMap is not null
+                    && dryMap.TryGetValue(origInstId, out var fbDry)
+                    && FindInst(fbDry.DryInstId) is { FtPtr: 0 })
+                {
+                    sectionManagedCloneCache[origInstId] = fbDry.DryInstId;
+                    return fbDry.DryInstId;
+                }
+                if (IsSafeToClearFtPtr(origInstId, rowCtx, chCtx))
+                {
+                    origDef.FtPtr = 0;
+                    origDef.IsPerNoteFilter = false;
+                    sectionManagedCloneCache[origInstId] = origInstId;
+                    return origInstId;
+                }
+                int matchDryId = 0;
+                for (int di = 0; di < instruments.Count; di++)
+                {
+                    var cand = instruments[di];
+                    if (cand.FtPtr == 0 && cand.BaseProg == origDef.BaseProg && cand.Id != origInstId)
+                    {
+                        matchDryId = cand.Id;
+                        break;
+                    }
+                }
+                if (matchDryId > 0)
+                {
+                    sectionManagedCloneCache[origInstId] = matchDryId;
+                    return matchDryId;
+                }
+                origDef.FtPtr = 0;
+                origDef.IsPerNoteFilter = false;
+                sectionManagedCloneCache[origInstId] = origInstId;
+                return origInstId;
+            }
+
+            var clone = origDef.Clone();
+            clone.Id = ++maxInstId;
+            clone.FtPtr = 0;
+            clone.IsPerNoteFilter = false;
+            instruments.Add(clone);
+            instById[clone.Id] = clone;
+            sectionManagedCloneCache[origInstId] = clone.Id;
+            return clone.Id;
+        }
+
+        var activeInst = new int[3];
+        var noteOnPtrs = new List<(int Lc, int Channel, int Ptr, int EffInst)>(3);
+        var cmdPtrs = new List<(int Lc, int Channel, int Ptr)>(3);
+
+        void ScanRowFilterTriggers(int r, bool updateActiveInst)
+        {
+            noteOnPtrs.Clear();
+            cmdPtrs.Clear();
+            for (int lc = 0; lc < 3; lc++)
+            {
+                int ch = chipChArr[lc];
+                var cell = chRows[ch][r];
+                if (updateActiveInst && cell.Inst > 0)
+                    activeInst[lc] = cell.Inst;
+                int effInst = activeInst[lc];
+
+                if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
+                {
+                    cmdPtrs.Add((lc, ch, cell.Data));
+                }
+                else if (effInst > 0
+                         && cell.Note >= Gt2Constants.NoteMin && cell.Note <= Gt2Constants.NoteMax
+                         && cell.Cmd != Gt2Constants.CmdTonePorta
+                         && FindInst(effInst) is { FtPtr: > 0 } ins)
+                {
+                    noteOnPtrs.Add((lc, ch, ins.FtPtr, effInst));
+                }
+            }
+        }
+
+        for (int r = 0; r < effRows; r++)
+        {
+            ScanRowFilterTriggers(r, updateActiveInst: true);
+
+            // 1. Resolve multiple distinct 0x0A commands on the same chip row (keep the highest-channel command).
+            if (cmdPtrs.Count >= 2)
+            {
+                int winCmdPtr = cmdPtrs[^1].Ptr;
+                bool clearedAnyCmd = false;
+                for (int i = 0; i < cmdPtrs.Count - 1; i++)
+                {
+                    if (cmdPtrs[i].Ptr != winCmdPtr)
+                    {
+                        chRows[cmdPtrs[i].Channel][r].Cmd = Gt2Constants.CmdNone;
+                        chRows[cmdPtrs[i].Channel][r].Data = 0;
+                        clearedAnyCmd = true;
+                    }
+                }
+                if (clearedAnyCmd)
+                    ScanRowFilterTriggers(r, updateActiveInst: false);
+            }
+
+            // 2. Determine winning chip filter pointer for this row.
+            //    In GT2 c0->c1->c2 tick-0 order, a single 0x0A on a channel >= all note-on filter channels
+            //    is an intentional masked filter override (used by SolveFilterTimelineViterbi);
+            //    a conflict exists whenever 2+ note-ons trigger different FtPtrs OR a higher-channel note-on
+            //    would overwrite a lower-channel 0x0A command.
+            int cmdMaxLc = cmdPtrs.Count > 0 ? cmdPtrs[^1].Lc : -1;
+            int cmdWinFp = cmdPtrs.Count > 0 ? cmdPtrs[^1].Ptr : 0;
+
+            bool multiNoteConflict = false;
+            if (noteOnPtrs.Count >= 2)
+            {
+                int firstNoteFp = noteOnPtrs[0].Ptr;
+                for (int i = 1; i < noteOnPtrs.Count; i++)
+                {
+                    if (noteOnPtrs[i].Ptr != firstNoteFp)
+                    {
+                        multiNoteConflict = true;
+                        break;
+                    }
+                }
+            }
+
+            bool noteOverwritesCmd = cmdWinFp > 0 && noteOnPtrs.Any(n => n.Lc > cmdMaxLc && n.Ptr != cmdWinFp);
+            if (!multiNoteConflict && !noteOverwritesCmd)
+                continue;
+
+            int winFp = cmdWinFp > 0 ? cmdWinFp : noteOnPtrs[0].Ptr;
+            var winInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, winFp);
+            int winMask = winInfo is not null ? (winInfo.ResMask & 0x07) : 0x07;
+
+            // Keep the first matching note-on voice (or none if 0x0A owns it) and neutralize conflicting note-on FtPtrs.
+            bool keptOwner = cmdWinFp > 0;
+            foreach (var (lc, ch, insFp, effInst) in noteOnPtrs)
+            {
+                if (!keptOwner && insFp == winFp)
+                {
+                    keptOwner = true;
+                    continue;
+                }
+                if (insFp == winFp && !noteOverwritesCmd)
+                    continue;
+                if (cmdWinFp > 0 && lc < cmdMaxLc && !multiNoteConflict)
+                    continue;
+
+                bool voiceInWinMask = (winMask & (1 << lc)) != 0;
+                int newInstId;
+                if (!voiceInWinMask
+                    && dryMap is not null
+                    && dryMap.TryGetValue(effInst, out var fb)
+                    && FindInst(fb.DryInstId) is { FtPtr: 0 })
+                {
+                    newInstId = fb.DryInstId;
+                }
+                else
+                {
+                    newInstId = GetOrCreateSectionManagedClone(effInst, r, ch);
+                }
+                chRows[ch][r].Inst = (byte)newInstId;
+                activeInst[lc] = newInstId;
             }
         }
     }

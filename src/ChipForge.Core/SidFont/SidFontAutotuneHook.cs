@@ -192,6 +192,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 exported.Id = slotId;
                 exported.IsAutotunedMelodic = false;
                 exported.IsAutotunedPerc = false;
+                exported.PrimaryLayerVol = layer0.LayerVol;
+                exported.SidFontEntryId = resolved.Entry.Id;
+                exported.SidFontCellKey = $"{resolved.Cell.Register}/{resolved.Cell.Duration}/{resolved.Cell.VelocityBand}/{resolved.Cell.Articulation}";
+                exported.SidFontTierKind = sel.Tier.Kind;
                 instruments[slotId - 1] = exported;
             }
         }
@@ -335,7 +339,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 Articulation = resolved.Cell.Articulation is "legato" or "retrigger" ? resolved.Cell.Articulation : "any",
             };
 
+            string cellKey = $"{resolved.Cell.Register}/{resolved.Cell.Duration}/{resolved.Cell.VelocityBand}/{resolved.Cell.Articulation}";
             InstrumentDef primaryInst = instruments[primaryId - 1];
+            primaryInst.PrimaryLayerVol = layer0.LayerVol;
+            primaryInst.SidFontEntryId = resolved.Entry.Id;
+            primaryInst.SidFontCellKey = cellKey;
+            primaryInst.SidFontTierKind = selection.Tier.Kind;
             primaryInst.AutoVariantRule = cellRule;
             float? loudnessDb = selection.Tier.LoudnessDb ?? resolved.Cell.LoudnessDb;
             LoudnessProfileEntry primaryLufs = ComputeLayerLufsProfile(layer0, request.Multispeed, loudnessDb, canMeasureNativeLufs);
@@ -359,8 +368,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         continue;
 
                     LoudnessProfileEntry subLufs = ComputeLayerLufsProfile(subLayer, request.Multispeed, loudnessDb, canMeasureNativeLufs);
-                    instruments[subId - 1].LufsProfile = subLufs;
-                    instruments[subId - 1].AutoVariantRule = cellRule;
+                    InstrumentDef subInst = instruments[subId - 1];
+                    subInst.LufsProfile = subLufs;
+                    subInst.AutoVariantRule = cellRule;
+                    subInst.SidFontEntryId = resolved.Entry.Id;
+                    subInst.SidFontCellKey = cellKey;
+                    subInst.SidFontTierKind = selection.Tier.Kind;
                     lufsProfiles[subId.ToString()] = subLufs;
 
                     extraSpecs.Add(new ExtraVoiceLayerSpec(

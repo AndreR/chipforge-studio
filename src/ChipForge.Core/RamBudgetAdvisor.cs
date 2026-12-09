@@ -69,7 +69,8 @@ public static class RamBudgetAdvisor
 
     public static (bool Success, ConversionOptions FittedOptions, ConversionResult? Result) TryAutoFit(
         ConversionOptions baseOpts,
-        Action<string> log)
+        Action<string> log,
+        IAutotuneHook? autotuneHook = null)
     {
         if (baseOpts.MaxRamBytes is not { } limit || limit <= 0)
             return (false, baseOpts, null);
@@ -84,7 +85,7 @@ public static class RamBudgetAdvisor
         };
 
         var current = CloneForAutoFit(baseOpts);
-        var pipeline = new ConversionPipeline();
+        var pipeline = new ConversionPipeline(autotuneHook: autotuneHook);
         foreach (var (label, mutate) in candidates)
         {
             mutate(current);
@@ -115,6 +116,7 @@ public static class RamBudgetAdvisor
         Copyright = src.Copyright,
         TrackerTempo = src.TrackerTempo,
         PatternLen = src.PatternLen,
+        ChannelPatternLens = src.ChannelPatternLens,
         Accompany = src.Accompany,
         AccompanyStyle = src.AccompanyStyle,
         Score = src.Score,
@@ -133,6 +135,7 @@ public static class RamBudgetAdvisor
         NumSids = src.NumSids,
         Sid2Address = src.Sid2Address,
         StereoStage = src.StereoStage,
+        ViceStereoPreviewMode = src.ViceStereoPreviewMode,
         MaxRamBytes = src.MaxRamBytes,
         NoMasterVol = src.NoMasterVol,
         Multispeed = src.Multispeed,
@@ -146,6 +149,9 @@ public static class RamBudgetAdvisor
         VideoStandard = src.VideoStandard,
         TrackOverrides = src.TrackOverrides,
         StrophePlan = src.StrophePlan,
+        TrackerOverrides = src.TrackerOverrides,
+        Subtunes = src.Subtunes,
+        StandaloneSong = src.StandaloneSong,
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
     };

@@ -258,6 +258,8 @@ public static partial class Stage3Fx
         }
 
         int numCh = chRows.Length;
+        var mutableInsts = instruments as List<InstrumentDef>;
+        var srBakeCache = new Dictionary<(int SrcId, byte Sr), int>();
         for (int r = 0; r < totalRows; r++)
         {
             for (int ch = 0; ch < numCh; ch++)
@@ -628,9 +630,12 @@ public static partial class Stage3Fx
         IReadOnlyDictionary<int, int> instMaxWtRel,
         ChannelAudibilityMap? audibilityMap = null,
         bool[][]? chTailRing = null,
-        SongTables? tables = null)
+        SongTables? tables = null,
+        int multispeed = 1)
     {
         int numCh = chRows.Length;
+        var mutableInsts = instruments as List<InstrumentDef>;
+        var srBakeCache = new Dictionary<(int SrcId, byte Sr), int>();
         bool hasExtraLayers = instruments.Any(ins => ins.ExtraLayers is { Count: > 0 });
         if ((numCh < 6 && !hasExtraLayers) || totalRows <= 0)
             return 0;
@@ -642,6 +647,9 @@ public static partial class Stage3Fx
         int numSids = Math.Max(1, numCh / 3);
         var detuneStCache = new Dictionary<(byte Cmd, byte Delta), int>();
 
+        int ticksPerRow = Math.Max(2, (int)Math.Round(6.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed))));
+        int portaTicks = Math.Max(1, ticksPerRow - 1);
+
         int? GetDetuneStPtr(byte cmd, float detuneCents, int midiPitch)
         {
             if (tables is null || Math.Abs(detuneCents) < 1.5f)
@@ -649,13 +657,18 @@ public static partial class Stage3Fx
             double hz = 440.0 * Math.Pow(2.0, (midiPitch - 69) / 12.0);
             double fWord = Math.Max(1.0, hz / 0.058725357);
             double ratio = Math.Pow(2.0, Math.Abs(detuneCents) / 1200.0) - 1.0;
-            int deltaF = Math.Clamp((int)Math.Round(fWord * ratio), 1, 25);
-            byte dByte = (byte)deltaF;
+            double totalDeltaF = fWord * ratio;
+            // In GT2 STBL, StL = 0x00 is raw 16-bit frequency delta per tick (0x80 is calculated semitone-shift!).
+            // Skip if even 1 SID freq unit/tick * portaTicks overshoots the target detune by > 1.5x.
+            if (portaTicks > totalDeltaF * 1.5)
+                return null;
+            int deltaPerTick = Math.Clamp((int)Math.Round(totalDeltaF / portaTicks), 1, 25);
+            byte dByte = (byte)deltaPerTick;
             if (detuneStCache.TryGetValue((cmd, dByte), out int cached))
                 return cached;
             for (int i = 0; i < Math.Min(tables.StL.Count, tables.StR.Count); i++)
             {
-                if (tables.StL[i] == 0x80 && tables.StR[i] == dByte)
+                if (tables.StL[i] == 0x00 && tables.StR[i] == dByte)
                 {
                     detuneStCache[(cmd, dByte)] = i + 1;
                     return i + 1;
@@ -663,7 +676,7 @@ public static partial class Stage3Fx
             }
             if (tables.StL.Count >= Gt2Constants.MaxTableRows)
                 return null;
-            tables.StL.Add(0x80);
+            tables.StL.Add(0x00);
             tables.StR.Add(dByte);
             int stPtr = tables.StL.Count;
             detuneStCache[(cmd, dByte)] = stPtr;
@@ -821,23 +834,55 @@ public static partial class Stage3Fx
                     int bBaseR = bDef.BaseR;
                     double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
                     double effDyn = cDyn * layerGain;
+                    int scaledSr = -1;
                     if (bBaseS >= 2 && effDyn < 0.92)
                     {
                         int scS = Math.Max(1, Math.Min(bBaseS, (int)(bBaseS * effDyn + 0.5)));
-                        if (scS < bBaseS && chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
+                        if (scS < bBaseS)
+                            scaledSr = (scS << 4) | bBaseR;
+                    }
+
+                    bool hasDetune = Math.Abs(microDetuneCents) >= 1.5f;
+                    byte detCmd = microDetuneCents > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                    int? detStPtrOpt = hasDetune ? GetDetuneStPtr(detCmd, microDetuneCents, layerPitch) : null;
+
+                    if (scaledSr >= 0)
+                    {
+                        if (detStPtrOpt is not null && mutableInsts is not null)
+                        {
+                            var bakeKey = (spec.InstId, (byte)scaledSr);
+                            if (!srBakeCache.TryGetValue(bakeKey, out int bakedId) && mutableInsts.Count < Gt2Constants.MaxInstruments - 2)
+                            {
+                                var clone = bDef.Clone();
+                                clone.Id = mutableInsts.Count + 1;
+                                clone.Sr = (byte)scaledSr;
+                                mutableInsts.Add(clone);
+                                bakedId = clone.Id;
+                                srBakeCache[bakeKey] = bakedId;
+                            }
+                            if (bakedId > 0)
+                            {
+                                chRows[cbChosen][r].Inst = (byte)bakedId;
+                                scaledSr = -1;
+                            }
+                        }
+                        if (scaledSr >= 0 && chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
                         {
                             chRows[cbChosen][r].Cmd = Gt2Constants.CmdSetSr;
-                            chRows[cbChosen][r].Data = (byte)((scS << 4) | bBaseR);
+                            chRows[cbChosen][r].Data = (byte)scaledSr;
                         }
                     }
 
-                    if (Math.Abs(microDetuneCents) >= 1.5f
-                        && r + 1 < r1
-                        && chRows[cbChosen][r + 1].Cmd == Gt2Constants.CmdNone
-                        && (r + 2 >= r1 || chRows[cbChosen][r + 2].Cmd == Gt2Constants.CmdNone))
+                    if (detStPtrOpt is { } detStPtr)
                     {
-                        byte detCmd = microDetuneCents > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
-                        if (GetDetuneStPtr(detCmd, microDetuneCents, layerPitch) is { } detStPtr)
+                        if (chRows[cbChosen][r].Cmd == Gt2Constants.CmdNone)
+                        {
+                            chRows[cbChosen][r].Cmd = detCmd;
+                            chRows[cbChosen][r].Data = (byte)detStPtr;
+                        }
+                        else if (r + 1 < r1
+                            && chRows[cbChosen][r + 1].Cmd == Gt2Constants.CmdNone
+                            && (r + 2 >= r1 || chRows[cbChosen][r + 2].Cmd == Gt2Constants.CmdNone))
                         {
                             chRows[cbChosen][r + 1].Cmd = detCmd;
                             chRows[cbChosen][r + 1].Data = (byte)detStPtr;
