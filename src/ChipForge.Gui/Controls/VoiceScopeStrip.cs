@@ -123,9 +123,32 @@ public partial class VoiceScopeStrip : WidgetBase
 
     private static readonly Color ChipBusColor = Color.Parse("#56E0FF");
 
+    private const int RingSlots = 8;
+    private const int MaxVoices = 9;
+    private const int MaxChips = 3;
+    private const int SpectrumBinCount = 32;
+
     private double _busyPhase;
-    private readonly float[][] _chipScopes = [new float[SampleCount], new float[SampleCount], new float[SampleCount]];
-    private readonly bool[] _hasChipScopes = new bool[3];
+    private int _ringSlot;
+    private int _lastUpdateSlot;
+    private int _renderRingSlot;
+    private readonly float[][] _masterRing = CreateRing2D(RingSlots, SampleCount);
+    private readonly float[][] _binsRing = CreateRing2D(RingSlots, SpectrumBinCount);
+    private readonly float[][] _peaksRing = CreateRing2D(RingSlots, SpectrumBinCount);
+    private readonly float[][][] _voiceRing = CreateRing3D(RingSlots, MaxVoices, SampleCount);
+    private readonly float[][][] _chipRing = CreateRing3D(RingSlots, MaxChips, SampleCount);
+    private readonly List<WeakReference<ScopeFrame>>[] _updateSlotOwners = CreateOwnerLists(RingSlots);
+    private readonly List<WeakReference<ScopeFrame>>[] _renderSlotOwners = CreateOwnerLists(RingSlots);
+    private float[][] _activeChipScopes;
+    private readonly bool[] _hasChipScopes = new bool[MaxChips];
+    private readonly PreviewNoteEvent?[] _bestScratch = new PreviewNoteEvent?[MaxVoices];
+    private readonly bool[] _usedRealScopeScratch = new bool[MaxVoices];
+    private readonly byte[] _chipFilterVoiceMasksScratch = new byte[MaxChips];
+    private readonly VfdAnnunciator[][][] _vfdAnnunciatorRing8 = CreateAnnunciatorRing(RingSlots, MaxVoices, 8);
+    private readonly VfdAnnunciator[][][] _vfdAnnunciatorRing9 = CreateAnnunciatorRing(RingSlots, MaxVoices, 9);
+    private static readonly VfdAnnunciator[] ChipBusPostFltOn = [new("POST-FLT", true, VfdDisplayControl.VfdAmber)];
+    private static readonly VfdAnnunciator[] ChipBusPostFltOff = [new("POST-FLT", false, VfdDisplayControl.VfdAmber)];
+    private static readonly ChipFilterState OffFilterState = new("OFF", 0, 0, 0, false);
     private StageChipTelemetry[] _lastChipTelemetry = [];
     private int _hoveredChipIdx = -1;
 
@@ -150,18 +173,24 @@ public partial class VoiceScopeStrip : WidgetBase
     private IReadOnlyList<PreviewNoteEvent> _timeline = [];
     private IReadOnlySet<int>? _muted;
     private VoiceState[] _voiceStates = [];
-    private float[] _master = new float[SampleCount];
-    private float[] _bins = new float[32];
-    private readonly float[] _scopeBuf = new float[128];
-    private readonly float[] _binBuf = new float[32];
-    private readonly float[] _smooth = new float[32];
-    private readonly float[] _specPeakHold = new float[32];
-    private float[] _specPeaks = new float[32];
+    private float[] _master;
+    private float[] _bins;
+    private readonly float[] _scopeBuf = new float[SampleCount];
+    private readonly float[] _binBuf = new float[SpectrumBinCount];
+    private readonly float[] _smooth = new float[SpectrumBinCount];
+    private readonly float[] _specPeakHold = new float[SpectrumBinCount];
+    private float[] _specPeaks;
     private IReadOnlyList<PreviewNoteEvent>? _rangeFor;
     private int _rangeCount, _pitchLo = 36, _pitchHi = 84;
+    private bool _timelineSorted;
+    private double _maxEventDurationSec;
     private float _masterRms, _masterPeakHold;
     private byte[] _latchedModFlags = [];
     private PreviewTrackerSnapshot? _stageSnapshot;
+    private PreviewTrackerSnapshot? _cachedStageFilterSnap;
+    private int _cachedStageFilterRow = -1;
+    private readonly ChipFilterState[] _cachedStageFilterStates = new ChipFilterState[MaxChips];
+    private readonly bool[] _cachedStageFilterValid = new bool[MaxChips];
     private string _stageSid2Address = "$D420";
     private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
     private readonly List<(Rect Frame, double HeaderBottom, int VoiceIdx)> _stageVoiceHitBoxes = [];
@@ -198,11 +227,86 @@ public partial class VoiceScopeStrip : WidgetBase
     /// <summary>Returns the live RMS level (0..1) of the specified chip's post-filter bus.</summary>
     public float GetChipBusLevel(int chipIdx)
     {
-        if (chipIdx < 0 || chipIdx >= 3 || !_hasChipScopes[chipIdx]) return 0f;
-        var cs = _chipScopes[chipIdx];
+        if (chipIdx < 0 || chipIdx >= MaxChips || !_hasChipScopes[chipIdx]) return 0f;
+        var cs = _activeChipScopes[chipIdx];
         float sumSq = 0f;
         for (int k = 0; k < cs.Length; k++) sumSq += cs[k] * cs[k];
         return cs.Length > 0 ? MathF.Sqrt(sumSq / cs.Length) : 0f;
+    }
+
+    private static float[][] CreateRing2D(int d0, int d1)
+    {
+        var arr = new float[d0][];
+        for (int i = 0; i < d0; i++)
+            arr[i] = new float[d1];
+        return arr;
+    }
+
+    private static float[][][] CreateRing3D(int d0, int d1, int d2)
+    {
+        var arr = new float[d0][][];
+        for (int i = 0; i < d0; i++)
+            arr[i] = CreateRing2D(d1, d2);
+        return arr;
+    }
+
+    private static VfdAnnunciator[][][] CreateAnnunciatorRing(int d0, int d1, int len)
+    {
+        var arr = new VfdAnnunciator[d0][][];
+        for (int i = 0; i < d0; i++)
+        {
+            arr[i] = new VfdAnnunciator[d1][];
+            for (int j = 0; j < d1; j++)
+                arr[i][j] = new VfdAnnunciator[len];
+        }
+        return arr;
+    }
+
+    private static List<WeakReference<ScopeFrame>>[] CreateOwnerLists(int count)
+    {
+        var arr = new List<WeakReference<ScopeFrame>>[count];
+        for (int i = 0; i < count; i++)
+            arr[i] = [];
+        return arr;
+    }
+
+    private static bool IsSlotInUse(List<WeakReference<ScopeFrame>>[] owners, int slot)
+    {
+        var list = owners[slot];
+        bool inUse = false;
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            if (list[i].TryGetTarget(out _))
+                inUse = true;
+            else
+                list.RemoveAt(i);
+        }
+        return inUse;
+    }
+
+    private static int AcquireFreeSlot(List<WeakReference<ScopeFrame>>[] owners, ref int cursor)
+    {
+        for (int offset = 1; offset <= RingSlots; offset++)
+        {
+            int candidate = (cursor + offset) % RingSlots;
+            if (!IsSlotInUse(owners, candidate))
+            {
+                cursor = candidate;
+                return candidate;
+            }
+        }
+        return -1;
+    }
+
+    private static void TrackSlotOwner(List<WeakReference<ScopeFrame>>[] owners, int slot, ScopeFrame frame)
+    {
+        var list = owners[slot];
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            if (!list[i].TryGetTarget(out _))
+                list.RemoveAt(i);
+        }
+        list.Add(new WeakReference<ScopeFrame>(frame));
     }
 
     /// <summary>Provides optional tracker snapshot + chip addressing for rich StageMode chip headers.</summary>
@@ -246,6 +350,10 @@ public partial class VoiceScopeStrip : WidgetBase
 
     public VoiceScopeStrip()
     {
+        _master = _masterRing[0];
+        _bins = _binsRing[0];
+        _specPeaks = _peaksRing[0];
+        _activeChipScopes = _chipRing[0];
         PointerMoved += OnStripPointerMoved;
         PointerPressed += OnStripPointerPressed;
         PointerExited += (_, _) =>
@@ -362,16 +470,20 @@ public partial class VoiceScopeStrip : WidgetBase
     public void Update(double currentSec, int voiceCount, int chipCount, IReadOnlyList<PreviewNoteEvent> timeline,
         bool isSidMode, IReadOnlySet<int>? mutedVoices)
     {
+        int slot = AcquireFreeSlot(_updateSlotOwners, ref _ringSlot);
+        _lastUpdateSlot = slot;
+
         _t = currentSec;
         _sid = isSidMode;
         _chips = Math.Max(1, chipCount);
         _voices = isSidMode
-            ? Math.Clamp(Math.Max(voiceCount, _chips * 3), 1, 9)
-            : Math.Clamp(voiceCount, 1, 9);
+            ? Math.Clamp(Math.Max(voiceCount, _chips * 3), 1, MaxVoices)
+            : Math.Clamp(voiceCount, 1, MaxVoices);
         _timeline = timeline ?? [];
         _muted = mutedVoices;
+        EnsureTimelineIndexed();
 
-        // Master scope + spectrum (fresh arrays → immutable snapshot for the render thread)
+        // Master scope + spectrum (fence-tracked ring slot → safe snapshot for render thread)
         PreviewAudioService.GetScopeAndSpectrum(_scopeBuf, _binBuf);
         if (IsBusy)
         {
@@ -396,10 +508,10 @@ public partial class VoiceScopeStrip : WidgetBase
                 }
             }
         }
-        var master = new float[_scopeBuf.Length];
+        var master = slot >= 0 ? _masterRing[slot] : new float[SampleCount];
         Array.Copy(_scopeBuf, master, master.Length);
-        var bins = new float[_smooth.Length];
-        var peaks = new float[_smooth.Length];
+        var bins = slot >= 0 ? _binsRing[slot] : new float[SpectrumBinCount];
+        var peaks = slot >= 0 ? _peaksRing[slot] : new float[SpectrumBinCount];
         for (int i = 0; i < _smooth.Length; i++)
         {
             _smooth[i] = _smooth[i] * 0.55f + _binBuf[i] * 0.45f;
@@ -429,27 +541,57 @@ public partial class VoiceScopeStrip : WidgetBase
         _masterRms = _masterRms * 0.55f + trueRms * 0.45f;
         _masterPeakHold = truePeak >= _masterPeakHold ? truePeak : MathF.Max(0f, _masterPeakHold - 0.022f);
 
-        if (StageMode && _sid && ShowChipBus)
+        bool needChipBus = StageMode && _sid && ShowChipBus;
+        var chipSlot = slot >= 0
+            ? _chipRing[slot]
+            : (needChipBus ? CreateRing2D(MaxChips, SampleCount) : []);
+        if (needChipBus)
         {
-            int chipLim = Math.Min(3, _chips);
+            int chipLim = Math.Min(MaxChips, _chips);
             for (int c = 0; c < chipLim; c++)
-                _hasChipScopes[c] = PreviewAudioService.TryGetChipScope(c, _chipScopes[c]);
+                _hasChipScopes[c] = PreviewAudioService.TryGetChipScope(c, chipSlot[c]);
+            for (int c = chipLim; c < MaxChips; c++)
+                _hasChipScopes[c] = false;
         }
+        else
+        {
+            Array.Clear(_hasChipScopes);
+        }
+        _activeChipScopes = chipSlot;
 
         // Active/releasing note per voice (latest start wins)
-        var best = new PreviewNoteEvent?[_voices];
-        for (int i = 0; i < _timeline.Count; i++)
+        var best = _bestScratch;
+        Array.Clear(best, 0, _voices);
+        if (_timelineSorted)
         {
-            var ev = _timeline[i];
-            if (ev.VoiceIdx < 0 || ev.VoiceIdx >= _voices) continue;
-            if (ev.StartSec > currentSec || currentSec > ev.EndSec + ReleaseSec) continue;
-            var cur = best[ev.VoiceIdx];
-            if (cur is null || ev.StartSec > cur.StartSec) best[ev.VoiceIdx] = ev;
+            double startBound = currentSec - ReleaseSec - _maxEventDurationSec - 1e-6;
+            for (int i = LowerBoundTimeline(startBound); i < _timeline.Count; i++)
+            {
+                var ev = _timeline[i];
+                if (ev.StartSec > currentSec) break;
+                if (ev.VoiceIdx < 0 || ev.VoiceIdx >= _voices) continue;
+                if (currentSec > ev.EndSec + ReleaseSec) continue;
+                var cur = best[ev.VoiceIdx];
+                if (cur is null || ev.StartSec > cur.StartSec) best[ev.VoiceIdx] = ev;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < _timeline.Count; i++)
+            {
+                var ev = _timeline[i];
+                if (ev.VoiceIdx < 0 || ev.VoiceIdx >= _voices) continue;
+                if (ev.StartSec > currentSec || currentSec > ev.EndSec + ReleaseSec) continue;
+                var cur = best[ev.VoiceIdx];
+                if (cur is null || ev.StartSec > cur.StartSec) best[ev.VoiceIdx] = ev;
+            }
         }
 
         uint frameSeed = (uint)(currentSec * 30);
         var states = new VoiceState[_voices];
-        var usedRealScope = new bool[_voices];
+        var usedRealScope = _usedRealScopeScratch;
+        Array.Clear(usedRealScope, 0, _voices);
+        var voiceSlot = slot >= 0 ? _voiceRing[slot] : CreateRing2D(_voices, SampleCount);
         bool anyRealAudio = false;
         if (_latchedModFlags.Length != _voices)
             _latchedModFlags = new byte[_voices];
@@ -459,7 +601,7 @@ public partial class VoiceScopeStrip : WidgetBase
             var ev = best[v];
             if (isSidMode)
             {
-                var realSamples = new float[SampleCount];
+                var realSamples = voiceSlot[v];
                 if (PreviewAudioService.TryGetVoiceScope(v, realSamples))
                 {
                     usedRealScope[v] = true;
@@ -498,7 +640,7 @@ public partial class VoiceScopeStrip : WidgetBase
             bool isSounding = currentSec <= ev.EndSec;
             if (!isSounding) amp *= Math.Max(0, 1 - (currentSec - ev.EndSec) / ReleaseSec);
             double cycles = Math.Clamp(1 + (ev.Pitch - 36) * 7.0 / 48.0, 1, 8);
-            var samples = new float[SampleCount];
+            var samples = voiceSlot[v];
             string wtag;
             if (isSidMode)
             {
@@ -556,7 +698,7 @@ public partial class VoiceScopeStrip : WidgetBase
                     {
                         int refPitch = ev?.Pitch ?? 60;
                         double modCycles = Math.Clamp(1 + (refPitch - 36) * 7.0 / 48.0, 1, 8);
-                        modSamples = new float[SampleCount];
+                        modSamples = voiceSlot[modV];
                         Synthesize(modSamples, 0x10, modCycles, 0.72, frameSeed * 2654435761u ^ (uint)(modV * 40503));
                     }
                     string modKind = modFlags switch
@@ -646,22 +788,48 @@ public partial class VoiceScopeStrip : WidgetBase
         }
     }
 
-    private void UpdatePitchRange()
+    private void EnsureTimelineIndexed()
     {
         if (ReferenceEquals(_rangeFor, _timeline) && _rangeCount == _timeline.Count) return;
         _rangeFor = _timeline;
         _rangeCount = _timeline.Count;
         int lo = 127, hi = 0;
+        bool sorted = true;
+        double prevStart = double.NegativeInfinity;
+        double maxDur = 0.0;
         for (int i = 0; i < _timeline.Count; i++)
         {
-            int p = _timeline[i].Pitch;
+            var ev = _timeline[i];
+            int p = ev.Pitch;
             if (p < lo) lo = p;
             if (p > hi) hi = p;
+            if (double.IsNaN(ev.StartSec) || double.IsNaN(ev.EndSec) || ev.StartSec < prevStart)
+                sorted = false;
+            if (!double.IsNaN(ev.StartSec))
+                prevStart = ev.StartSec;
+            double dur = ev.EndSec - ev.StartSec;
+            if (dur > maxDur) maxDur = dur;
         }
         if (lo > hi) { lo = 36; hi = 84; }
         if (hi - lo < 24) { int mid = (lo + hi) / 2; lo = mid - 12; hi = mid + 12; }
         _pitchLo = lo - 2;
         _pitchHi = hi + 2;
+        _timelineSorted = sorted;
+        _maxEventDurationSec = maxDur;
+    }
+
+    private int LowerBoundTimeline(double targetStartSec)
+    {
+        int lo = 0, hi = _timeline.Count;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_timeline[mid].StartSec < targetStartSec)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
     }
 
     private long _fpsWindowStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -787,6 +955,8 @@ public partial class VoiceScopeStrip : WidgetBase
             SpecHigh = TraceColor(1),
         };
         _lastChipTelemetry = [];
+        if (_lastUpdateSlot >= 0)
+            TrackSlotOwner(_updateSlotOwners, _lastUpdateSlot, frame);
         context.Custom(new ScopeDrawOperation(frame));
 
         // Roll/spectrum frames (drawn as cells too for consistent look)
@@ -874,8 +1044,29 @@ public partial class VoiceScopeStrip : WidgetBase
         }
     }
 
+    private ChipFilterState GetCachedStageFilterState(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)
+    {
+        if (snap is null || chipIdx < 0 || chipIdx >= MaxChips)
+            return OffFilterState;
+        if (!ReferenceEquals(_cachedStageFilterSnap, snap) || _cachedStageFilterRow != curRow)
+        {
+            _cachedStageFilterSnap = snap;
+            _cachedStageFilterRow = curRow;
+            Array.Clear(_cachedStageFilterValid);
+        }
+        if (!_cachedStageFilterValid[chipIdx])
+        {
+            _cachedStageFilterStates[chipIdx] = snap.GetChipFilterStateAt(chipIdx, curRow);
+            _cachedStageFilterValid[chipIdx] = true;
+        }
+        return _cachedStageFilterStates[chipIdx];
+    }
+
     private void RenderStage(DrawingContext context, double w, double h)
     {
+        bool vfdMode = _sid && VfdMode;
+        int renderSlot = vfdMode ? AcquireFreeSlot(_renderSlotOwners, ref _renderRingSlot) : -1;
+
         const double pad = 12, gap = 8, colGap = 12;
         double fs = Math.Clamp(h * 0.020, 11.5, 14.5);
         double headerH = Math.Round(fs + 11);
@@ -899,6 +1090,7 @@ public partial class VoiceScopeStrip : WidgetBase
         var groupRects = new List<(Rect, string)>();
         var chipTelemetry = new List<StageChipTelemetry>(cols);
         var states = _voiceStates;
+        var chipScopes = _activeChipScopes;
 
         var snap = _stageSnapshot;
         int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(_t) : 0;
@@ -925,9 +1117,7 @@ public partial class VoiceScopeStrip : WidgetBase
                 string chipLbl = $"SID {c + 1} · {model} · {addr}{stereoTag}";
                 groupRects.Add((hr, chipLbl));
 
-                var filt = snap is not null
-                    ? snap.GetChipFilterStateAt(c, curRow)
-                    : new ChipFilterState("OFF", 0, 0, 0, false);
+                var filt = GetCachedStageFilterState(snap, c, curRow);
 
                 byte activeMask = 0;
                 var vNotes = new string[3];
@@ -942,9 +1132,9 @@ public partial class VoiceScopeStrip : WidgetBase
                 }
 
                 float busLevel = 0f;
-                if (c < 3 && _hasChipScopes[c])
+                if (c < MaxChips && _hasChipScopes[c])
                 {
-                    var cs = _chipScopes[c];
+                    var cs = chipScopes[c];
                     float sumSqBus = 0f;
                     for (int k = 0; k < cs.Length; k++)
                         sumSqBus += cs[k] * cs[k];
@@ -970,13 +1160,12 @@ public partial class VoiceScopeStrip : WidgetBase
             }
         }
 
-        bool vfdMode = _sid && VfdMode;
-        byte[] chipFilterVoiceMasks = new byte[3];
-        if (vfdMode && _stageSnapshot is { TotalRows: > 0 } fSnap)
+        var chipFilterVoiceMasks = _chipFilterVoiceMasksScratch;
+        Array.Clear(chipFilterVoiceMasks);
+        if (vfdMode && snap is { TotalRows: > 0 })
         {
-            int fRow = fSnap.RowForTime(_t);
-            for (int c = 0; c < Math.Min(3, cols); c++)
-                chipFilterVoiceMasks[c] = fSnap.GetChipFilterStateAt(c, fRow).FilteredVoiceMask;
+            for (int c = 0; c < Math.Min(MaxChips, cols); c++)
+                chipFilterVoiceMasks[c] = GetCachedStageFilterState(snap, c, curRow).FilteredVoiceMask;
         }
         _stageVoiceHitBoxes.Clear();
         for (int v = 0; v < n; v++)
@@ -1004,7 +1193,7 @@ public partial class VoiceScopeStrip : WidgetBase
             string vfdInstId = st.Samples is not null && st.InstId > 0 ? $"{st.InstId:D2}" : "--";
             bool isFiltered = _sid && (chipFilterVoiceMasks[Math.Clamp(v / 3, 0, 2)] & (1 << (v % 3))) != 0;
             IReadOnlyList<VfdAnnunciator>? vfdAnns = vfdMode
-                ? BuildVoiceVfdAnnunciators(st, isFiltered)
+                ? BuildVoiceVfdAnnunciators(renderSlot, v, st, isFiltered)
                 : null;
             string? vfdRightDotText = null;
             if (vfdMode && st.Samples is not null && !st.Muted && st.InstId > 0)
@@ -1054,7 +1243,7 @@ public partial class VoiceScopeStrip : WidgetBase
                 double x = pad + visCol * (cellW + colGap);
                 double y = top + 3 * (cellH + gap);
                 var fr = new Rect(x, y, cellW, cellH);
-                float[]? chipSmp = c < 3 && _hasChipScopes[c] ? _chipScopes[c] : null;
+                float[]? chipSmp = c < MaxChips && _hasChipScopes[c] ? chipScopes[c] : null;
                 float chipBusLvl = chipSmp is not null ? GetChipBusLevel(c) : 0f;
                 cells.Add(new ScopeCell
                 {
@@ -1068,7 +1257,7 @@ public partial class VoiceScopeStrip : WidgetBase
                     VfdHeaderText = vfdMode ? $"SID {c + 1} BUS" : null,
                     VfdHeaderColor = VfdDisplayControl.VfdCyan,
                     VfdHeaderAnnunciators = vfdMode
-                        ? [new("POST-FLT", chipSmp is not null, VfdDisplayControl.VfdAmber)]
+                        ? (chipSmp is not null ? ChipBusPostFltOn : ChipBusPostFltOff)
                         : null,
                     VfdRightReserved = vfdMode ? 98f : 0f,
                     VfdBusMeterLevel = vfdMode ? chipBusLvl : null,
@@ -1143,6 +1332,10 @@ public partial class VoiceScopeStrip : WidgetBase
             MasterPeak = _masterPeakHold,
         };
         _lastChipTelemetry = chipTelemetry.ToArray();
+        if (_lastUpdateSlot >= 0)
+            TrackSlotOwner(_updateSlotOwners, _lastUpdateSlot, frame);
+        if (renderSlot >= 0)
+            TrackSlotOwner(_renderSlotOwners, renderSlot, frame);
         context.Custom(new ScopeDrawOperation(frame));
 
         var label = LabelFg;
@@ -1308,7 +1501,7 @@ public partial class VoiceScopeStrip : WidgetBase
         }
     }
 
-    private static IReadOnlyList<VfdAnnunciator> BuildVoiceVfdAnnunciators(VoiceState st, bool isFiltered)
+    private IReadOnlyList<VfdAnnunciator> BuildVoiceVfdAnnunciators(int renderSlot, int voiceIdx, VoiceState st, bool isFiltered)
     {
         bool active = st.Samples is not null && !st.Muted;
         byte wm = st.WaveMask;
@@ -1319,44 +1512,75 @@ public partial class VoiceScopeStrip : WidgetBase
         bool noi = active && ((wm & 0x80) != 0 || w.Contains("NOI", StringComparison.OrdinalIgnoreCase) || w.Contains("NSE", StringComparison.OrdinalIgnoreCase));
         bool syn = active && ((st.ModFlags & 0x02) != 0 || (wm & 0x02) != 0 || w.Contains("SYN", StringComparison.OrdinalIgnoreCase));
         bool rng = active && ((st.ModFlags & 0x04) != 0 || (wm & 0x04) != 0 || w.Contains("RM", StringComparison.OrdinalIgnoreCase) || w.Contains("RING", StringComparison.OrdinalIgnoreCase));
-        var list = new List<VfdAnnunciator>(9);
-        if (active && st.InstId > 0 && PreviewAudioService.TryGetSubInstrumentParent(st.InstId, out int parentId, out _))
-            list.Add(new($"↳#{parentId:D2}", true, VfdDisplayControl.VfdAmber));
-        list.Add(new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber));
-        list.Add(new("TRI", tri, VfdDisplayControl.VfdCyan));
-        list.Add(new("SAW", saw, VfdDisplayControl.VfdCyan));
-        list.Add(new("PLS", pls, VfdDisplayControl.VfdCyan));
-        list.Add(new("NOI", noi, VfdDisplayControl.VfdAmber));
-        list.Add(new("SYN", syn, VfdDisplayControl.VfdAmber));
-        list.Add(new("RNG", rng, VfdDisplayControl.VfdAmber));
-        list.Add(new("MUTE", st.Muted, VfdDisplayControl.VfdRed));
-        return list;
+
+        int parentId = 0;
+        bool hasSub = active && st.InstId > 0 && PreviewAudioService.TryGetSubInstrumentParent(st.InstId, out parentId, out _);
+        VfdAnnunciator[] arr;
+        int idx = 0;
+        if (hasSub)
+        {
+            arr = renderSlot >= 0 ? _vfdAnnunciatorRing9[renderSlot][voiceIdx] : new VfdAnnunciator[9];
+            arr[idx++] = new($"↳#{parentId:D2}", true, VfdDisplayControl.VfdAmber);
+        }
+        else
+        {
+            arr = renderSlot >= 0 ? _vfdAnnunciatorRing8[renderSlot][voiceIdx] : new VfdAnnunciator[8];
+        }
+
+        arr[idx++] = new("FLT", active && isFiltered, VfdDisplayControl.VfdAmber);
+        arr[idx++] = new("TRI", tri, VfdDisplayControl.VfdCyan);
+        arr[idx++] = new("SAW", saw, VfdDisplayControl.VfdCyan);
+        arr[idx++] = new("PLS", pls, VfdDisplayControl.VfdCyan);
+        arr[idx++] = new("NOI", noi, VfdDisplayControl.VfdAmber);
+        arr[idx++] = new("SYN", syn, VfdDisplayControl.VfdAmber);
+        arr[idx++] = new("RNG", rng, VfdDisplayControl.VfdAmber);
+        arr[idx] = new("MUTE", st.Muted, VfdDisplayControl.VfdRed);
+        return arr;
     }
 
     private RollNote[] BuildRoll(Rect r, out double playX)
     {
-        UpdatePitchRange();
+        EnsureTimelineIndexed();
         double tMin = _t - RollWindowSec * RollPlayheadFrac, tMax = tMin + RollWindowSec;
         playX = r.X + r.Width * RollPlayheadFrac;
         double top = r.Y + 17, bottom = r.Bottom - 4;
         double span = Math.Max(1, _pitchHi - _pitchLo);
         var list = new List<RollNote>();
-        for (int i = 0; i < _timeline.Count; i++)
+        if (_timelineSorted)
         {
-            var ev = _timeline[i];
-            if (ev.EndSec < tMin || ev.StartSec > tMax) continue;
-            double x0 = r.X + (ev.StartSec - tMin) / RollWindowSec * r.Width;
-            double x1 = r.X + (ev.EndSec - tMin) / RollWindowSec * r.Width;
-            double y = bottom - Math.Clamp((ev.Pitch - _pitchLo) / span, 0, 1) * (bottom - top);
-            bool muted = _muted?.Contains(ev.VoiceIdx) == true;
-            var col = TraceColor(ev.VoiceIdx);
-            if (muted) col = WithAlpha(col, 0.3);
-            byte colorIdx = _voices <= 3
-                ? (byte)(ev.VoiceIdx % 3)
-                : (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2);
-            list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, colorIdx));
+            double startBound = tMin - _maxEventDurationSec - 1e-6;
+            for (int i = LowerBoundTimeline(startBound); i < _timeline.Count; i++)
+            {
+                var ev = _timeline[i];
+                if (ev.StartSec > tMax) break;
+                if (ev.EndSec < tMin) continue;
+                AddRollNote(list, ev, r, tMin, top, bottom, span);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < _timeline.Count; i++)
+            {
+                var ev = _timeline[i];
+                if (ev.EndSec < tMin || ev.StartSec > tMax) continue;
+                AddRollNote(list, ev, r, tMin, top, bottom, span);
+            }
         }
         return list.ToArray();
+    }
+
+    private void AddRollNote(List<RollNote> list, PreviewNoteEvent ev, Rect r, double tMin, double top, double bottom, double span)
+    {
+        double x0 = r.X + (ev.StartSec - tMin) / RollWindowSec * r.Width;
+        double x1 = r.X + (ev.EndSec - tMin) / RollWindowSec * r.Width;
+        double y = bottom - Math.Clamp((ev.Pitch - _pitchLo) / span, 0, 1) * (bottom - top);
+        bool muted = _muted?.Contains(ev.VoiceIdx) == true;
+        var col = TraceColor(ev.VoiceIdx);
+        if (muted) col = WithAlpha(col, 0.3);
+        byte colorIdx = _voices <= 3
+            ? (byte)(ev.VoiceIdx % 3)
+            : (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2);
+        list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, colorIdx));
     }
 
     private static string FormatSidInstTag(PreviewNoteEvent ev)

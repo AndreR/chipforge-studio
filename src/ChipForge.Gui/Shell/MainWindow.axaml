@@ -45,7 +45,7 @@
     <shell:HeaderBar Grid.Row="0" />
 
     <!-- ═════════════ Rail + workspace ═════════════ -->
-    <Grid Grid.Row="1" ColumnDefinitions="56,*">
+    <Grid Grid.Row="1" ColumnDefinitions="56,*" IsVisible="{Binding !MonitorStageOpen}">
       <Border Grid.Column="0" Background="{DynamicResource BgBaseBrush}"
               Container.Name="rail" Container.Sizing="Height">
         <Grid RowDefinitions="*,Auto">

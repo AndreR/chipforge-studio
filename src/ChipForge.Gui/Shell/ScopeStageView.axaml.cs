@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -11,9 +12,51 @@ namespace ChipForge.Gui.Shell;
 /// <summary>Full-workspace SID oscilloscope stage view (1×3 / 2×3 / 3×3 adaptive voice scopes + hardware telemetry).</summary>
 public partial class ScopeStageView : UserControl
 {
+    private readonly record struct VfdTubeState(
+        bool Valid,
+        int ChipIdx,
+        string Addr,
+        bool Is6581,
+        string Stereo,
+        ChipFilterState Filter,
+        bool V0On,
+        bool V1On,
+        bool V2On,
+        string V0Note,
+        string V1Note,
+        string V2Note,
+        int CutSegs,
+        int ResSegs,
+        int BusLit,
+        int BusPeak,
+        string DotText,
+        bool NoMasterVol,
+        string Language);
+
+    private static readonly ChipFilterState OffFilterState = new("OFF", 0, 0, 0, false);
+
     private MainViewModel? _vm;
     private readonly float[] _vfdBusPeaks = new float[3];
     private readonly string[] _lastVfdTips = ["", "", ""];
+    private int _lastVfdCols = -1;
+    private PreviewTrackerSnapshot? _cachedVfdFilterSnap;
+    private int _cachedVfdFilterRow = -1;
+    private readonly ChipFilterState[] _cachedVfdFilterStates = new ChipFilterState[3];
+    private readonly bool[] _cachedVfdFilterValid = new bool[3];
+    private readonly VfdTubeState[] _lastVfdTubeStates = new VfdTubeState[3];
+
+    private PreviewTrackerSnapshot? _cachedBudgetSnap;
+    private int? _cachedBudgetMaxRam;
+    private int _cachedBudgetMultispeed = int.MinValue;
+    private bool _cachedBudgetNtsc;
+    private string _cachedRamText = "";
+    private int _cachedRamStatus;
+    private string _cachedRasterText = "";
+    private int _cachedRasterStatus;
+
+    private bool _rafRunning;
+    private bool _rafScheduled;
+    private bool _isAttached;
 
     public ScopeStageView()
     {
@@ -48,24 +91,142 @@ public partial class ScopeStageView : UserControl
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
-        if (_vm is not null) _vm.Preview.Tick -= OnTick;
+        if (_vm is not null)
+        {
+            _vm.Preview.Tick -= OnTick;
+            _vm.Preview.PropertyChanged -= OnPreviewPropertyChanged;
+        }
         _vm = DataContext as MainViewModel;
-        if (_vm is not null) _vm.Preview.Tick += OnTick;
+        if (_vm is not null)
+        {
+            _vm.Preview.Tick += OnTick;
+            _vm.Preview.PropertyChanged += OnPreviewPropertyChanged;
+            if (_isAttached && IsVisible)
+            {
+                OnStageFrame();
+                EnsureRafStarted();
+            }
+        }
+        else
+        {
+            StopRaf();
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttached = true;
+        if (IsVisible && _vm is not null)
+        {
+            OnStageFrame();
+            EnsureRafStarted();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _isAttached = false;
+        StopRaf();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsVisibleProperty && IsVisible)
-            OnTick();
+        if (change.Property == IsVisibleProperty)
+        {
+            if (IsVisible)
+            {
+                OnStageFrame();
+                EnsureRafStarted();
+            }
+            else
+            {
+                StopRaf();
+            }
+        }
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Services.PreviewController.IsPlaying) or nameof(Services.PreviewController.IsBusy))
+        {
+            if (ShouldRunRaf())
+                EnsureRafStarted();
+            else
+                StopRaf();
+        }
+    }
+
+    private bool ShouldRunRaf() =>
+        _isAttached && IsVisible && _vm is not null && (_vm.Preview.IsPlaying || _vm.Preview.IsBusy);
+
+    private void EnsureRafStarted()
+    {
+        if (_rafScheduled || !ShouldRunRaf())
+            return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null)
+            return;
+        _rafScheduled = true;
+        _rafRunning = true;
+        top.RequestAnimationFrame(OnRafFrame);
+    }
+
+    private void StopRaf()
+    {
+        _rafRunning = false;
+    }
+
+    private void OnRafFrame(TimeSpan _)
+    {
+        _rafScheduled = false;
+        if (!ShouldRunRaf())
+        {
+            _rafRunning = false;
+            return;
+        }
+
+        OnStageFrame();
+
+        if (ShouldRunRaf())
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top is not null)
+            {
+                _rafScheduled = true;
+                _rafRunning = true;
+                top.RequestAnimationFrame(OnRafFrame);
+                return;
+            }
+        }
+        _rafRunning = false;
     }
 
     private void OnTick()
     {
         if (_vm is null || !IsVisible) return;
+        if (ShouldRunRaf())
+        {
+            if (!_rafRunning)
+                EnsureRafStarted();
+            if (_rafRunning)
+                return;
+        }
+        _rafRunning = false;
+        OnStageFrame();
+    }
+
+    private void OnStageFrame()
+    {
+        if (_vm is null || !IsVisible) return;
         var p = _vm.Preview;
         var s = _vm.Session;
         var snap = _vm.Tracker.Snapshot;
+        double posSec = p.IsPlaying
+            ? (PreviewAudioService.GetStatus() is { TotalFrames: > 0 } st ? st.CurrentSec : 0.0)
+            : p.PositionSec;
 
         int chipCount = p.IsPlaying && p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
             ? Math.Max(s.NumSids, PreviewAudioService.LastSidPreviewChipCount)
@@ -76,54 +237,93 @@ public partial class ScopeStageView : UserControl
 
         StageScope.UpdateStageTelemetry(snap, s.Sid2Address, s.NoMasterVol);
         StageScope.Update(
-            p.PositionSec,
+            posSec,
             voiceCount,
             chipCount,
             PreviewAudioService.LastPreviewTimeline,
             p.IsSidPreview,
             p.MutedChannelPositions);
 
-        UpdateTelemetryHud(p, s, snap, chipCount);
-        UpdateVfdDisplays(p, s, snap, chipCount);
+        UpdateTelemetryHud(p, s, snap, chipCount, posSec);
+        UpdateVfdDisplays(p, s, snap, chipCount, posSec);
     }
 
-    private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount)
+    private ChipFilterState GetCachedVfdFilterState(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)
+    {
+        if (snap is null || chipIdx < 0 || chipIdx >= 3)
+            return OffFilterState;
+        if (!ReferenceEquals(_cachedVfdFilterSnap, snap) || _cachedVfdFilterRow != curRow)
+        {
+            _cachedVfdFilterSnap = snap;
+            _cachedVfdFilterRow = curRow;
+            Array.Clear(_cachedVfdFilterValid);
+        }
+        if (!_cachedVfdFilterValid[chipIdx])
+        {
+            _cachedVfdFilterStates[chipIdx] = snap.GetChipFilterStateAt(chipIdx, curRow);
+            _cachedVfdFilterValid[chipIdx] = true;
+        }
+        return _cachedVfdFilterStates[chipIdx];
+    }
+
+    private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec)
     {
         if (!VfdStripGrid.IsVisible) return;
         int cols = p.IsSidPreview ? Math.Clamp(chipCount, 1, 3) : 1;
-        VfdStripGrid.ColumnDefinitions[1].Width = cols >= 2 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        VfdStripGrid.ColumnDefinitions[2].Width = cols >= 3 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        VfdChip1.IsVisible = cols >= 2;
-        VfdChip2.IsVisible = cols >= 3;
+        if (cols != _lastVfdCols)
+        {
+            _lastVfdCols = cols;
+            VfdStripGrid.ColumnDefinitions[1].Width = cols >= 2 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            VfdStripGrid.ColumnDefinitions[2].Width = cols >= 3 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            VfdChip1.IsVisible = cols >= 2;
+            VfdChip2.IsVisible = cols >= 3;
+        }
 
-        VfdDisplayControl[] tubes = [VfdChip0, VfdChip1, VfdChip2];
-        int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(p.PositionSec) : 0;
+        int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(posSec) : 0;
 
         bool swap23 = _vm?.StageSwapSid23 == true && cols == 3;
+        bool localize = _vm?.StageVfdLocalizeFilters == true;
+        bool noMasterVol = s.NoMasterVol;
+        string lang = Loc.Instance.CurrentLanguage;
+
         for (int visCol = 0; visCol < cols; visCol++)
         {
             int c = swap23 ? (visCol == 1 ? 2 : visCol == 2 ? 1 : 0) : visCol;
-            var vfd = tubes[visCol];
+            var vfd = visCol switch { 0 => VfdChip0, 1 => VfdChip1, _ => VfdChip2 };
             string addr = c switch { 0 => "$D400", 1 => VoiceScopeStrip.FormatSidAddress(s.Sid2Address, "$D420"), _ => "$D440" };
             bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
-            var filt = snap is not null
-                ? snap.GetChipFilterStateAt(c, curRow)
-                : new ChipFilterState("OFF", 0, 0, 0, false);
+            var filt = GetCachedVfdFilterState(snap, c, curRow);
 
             bool fltOn = filt.FilterPtr > 0;
+            int baseVoice = c * 3;
+            bool vOn0 = StageScope.IsVoiceActive(baseVoice);
+            bool vOn1 = StageScope.IsVoiceActive(baseVoice + 1);
+            bool vOn2 = StageScope.IsVoiceActive(baseVoice + 2);
+            string vNote0 = StageScope.GetVoiceNote(baseVoice);
+            string vNote1 = StageScope.GetVoiceNote(baseVoice + 1);
+            string vNote2 = StageScope.GetVoiceNote(baseVoice + 2);
+
+            float rawBus = Math.Clamp(StageScope.GetChipBusLevel(c) * 1.7f, 0f, 1f);
+            _vfdBusPeaks[c] = rawBus >= _vfdBusPeaks[c] ? rawBus : MathF.Max(0f, _vfdBusPeaks[c] - 0.025f);
+            int cutSegs = fltOn && filt.Cutoff > 0 ? Math.Clamp((int)Math.Ceiling((filt.Cutoff / 255.0) * 16), 1, 16) : 0;
+            int resSegs = fltOn && filt.Resonance > 0 ? Math.Clamp((int)Math.Ceiling((filt.Resonance / 15.0) * 8), 1, 8) : 0;
+            int busLit = (int)Math.Round(rawBus * 20);
+            int busPeak = _vfdBusPeaks[c] > 0.04f ? (int)Math.Round(_vfdBusPeaks[c] * 19) : -1;
+            string dotText = FormatVfdFilterReadout(filt, fltOn, is6581, localize);
+
+            var nextState = new VfdTubeState(
+                true, c, addr, is6581, stereo, filt,
+                vOn0, vOn1, vOn2, vNote0, vNote1, vNote2,
+                cutSegs, resSegs, busLit, busPeak, dotText, noMasterVol, lang);
+
+            if (_lastVfdTubeStates[visCol] == nextState)
+                continue;
+            _lastVfdTubeStates[visCol] = nextState;
+
             bool isLp = fltOn && filt.Mode.Contains("LP", StringComparison.OrdinalIgnoreCase);
             bool isBp = fltOn && filt.Mode.Contains("BP", StringComparison.OrdinalIgnoreCase);
             bool isHp = fltOn && filt.Mode.Contains("HP", StringComparison.OrdinalIgnoreCase);
-
-            bool[] vOn = new bool[3];
-            string[] vNotes = new string[3];
-            for (int vi = 0; vi < 3; vi++)
-            {
-                int vIdx = c * 3 + vi;
-                vOn[vi] = StageScope.IsVoiceActive(vIdx);
-                vNotes[vi] = StageScope.GetVoiceNote(vIdx);
-            }
 
             vfd.Annunciators =
             [
@@ -138,9 +338,9 @@ public partial class ScopeStageView : UserControl
                 new("BP", isBp, VfdDisplayControl.VfdAmber),
                 new("HP", isHp, VfdDisplayControl.VfdAmber),
                 new("CONF", filt.HasConflict, VfdDisplayControl.VfdRed),
-                new("V1", vOn[0], VfdDisplayControl.VfdCyan),
-                new("V2", vOn[1], VfdDisplayControl.VfdCyan),
-                new("V3", vOn[2], VfdDisplayControl.VfdCyan),
+                new("V1", vOn0, VfdDisplayControl.VfdCyan),
+                new("V2", vOn1, VfdDisplayControl.VfdCyan),
+                new("V3", vOn2, VfdDisplayControl.VfdCyan),
             ];
 
             string cutHex = fltOn ? $"{filt.Cutoff:X2}" : "00";
@@ -148,22 +348,15 @@ public partial class ScopeStageView : UserControl
             var cutCol = filt.HasConflict ? VfdDisplayControl.VfdRed : VfdDisplayControl.VfdCyan;
             vfd.SegmentFields =
             [
-                new($"V{c * 3 + 1} NOTE", vNotes[0], vOn[0] ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
-                new($"V{c * 3 + 2} NOTE", vNotes[1], vOn[1] ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
-                new($"V{c * 3 + 3} NOTE", vNotes[2], vOn[2] ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
+                new($"V{baseVoice + 1} NOTE", vNote0, vOn0 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
+                new($"V{baseVoice + 2} NOTE", vNote1, vOn1 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
+                new($"V{baseVoice + 3} NOTE", vNote2, vOn2 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
                 new("CUT", cutHex, cutCol, 2, FixedPrefix: "$"),
                 new("RES", resHex, VfdDisplayControl.VfdAmber, 1),
-                new("VOL", s.NoMasterVol ? "-" : "F", VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
+                new("VOL", noMasterVol ? "-" : "F", VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
             ];
-            vfd.DotMatrixText = FormatVfdFilterReadout(filt, fltOn, is6581, _vm?.StageVfdLocalizeFilters == true);
+            vfd.DotMatrixText = dotText;
             vfd.DotMatrixColor = filt.HasConflict ? VfdDisplayControl.VfdRed : (fltOn ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan);
-
-            float rawBus = Math.Clamp(StageScope.GetChipBusLevel(c) * 1.7f, 0f, 1f);
-            _vfdBusPeaks[c] = rawBus >= _vfdBusPeaks[c] ? rawBus : MathF.Max(0f, _vfdBusPeaks[c] - 0.025f);
-            int cutSegs = fltOn && filt.Cutoff > 0 ? Math.Clamp((int)Math.Ceiling((filt.Cutoff / 255.0) * 16), 1, 16) : 0;
-            int resSegs = fltOn && filt.Resonance > 0 ? Math.Clamp((int)Math.Ceiling((filt.Resonance / 15.0) * 8), 1, 8) : 0;
-            int busLit = (int)Math.Round(rawBus * 20);
-            int busPeak = _vfdBusPeaks[c] > 0.04f ? (int)Math.Round(_vfdBusPeaks[c] * 19) : -1;
 
             vfd.Bargraphs =
             [
@@ -176,9 +369,9 @@ public partial class ScopeStageView : UserControl
             string conflictStr = filt.HasConflict ? Loc.Instance["StageVfdConflict"] : "";
             string title = $"SID {c + 1} · {(is6581 ? "6581" : "8580")} · {addr}";
             string tip = Loc.Format("StageVfdTipFmt", title, fltOn ? filt.Mode : "OFF", filt.Cutoff, filt.Resonance, conflictStr);
-            if (!string.Equals(_lastVfdTips[c], tip, StringComparison.Ordinal))
+            if (!string.Equals(_lastVfdTips[visCol], tip, StringComparison.Ordinal))
             {
-                _lastVfdTips[c] = tip;
+                _lastVfdTips[visCol] = tip;
                 ToolTip.SetTip(vfd, tip);
             }
         }
@@ -208,7 +401,7 @@ public partial class ScopeStageView : UserControl
         return $"{modeFull} {hzStr}";
     }
 
-    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount)
+    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec)
     {
         int totalVoices = p.IsSidPreview
             ? Math.Clamp(Math.Max(p.MonitorVoiceCount, chipCount * 3), 1, 9)
@@ -226,7 +419,7 @@ public partial class ScopeStageView : UserControl
         bool isBeat = false;
         if (snap is not null && snap.TotalRows > 0)
         {
-            int row = snap.RowForTime(p.PositionSec);
+            int row = snap.RowForTime(posSec);
             int barRows = Math.Max(1, snap.BarRows);
             int beatRows = Math.Max(1, snap.BeatRows);
             int bar = row / barRows + 1;
@@ -237,7 +430,7 @@ public partial class ScopeStageView : UserControl
         }
         else
         {
-            posText = $"{TimeSpan.FromSeconds(Math.Max(0, p.PositionSec)):mm\\:ss\\.f}";
+            posText = $"{TimeSpan.FromSeconds(Math.Max(0, posSec)):mm\\:ss\\.f}";
         }
 
         if (_vm is not null && _vm.StageVfdMode)
@@ -264,15 +457,33 @@ public partial class ScopeStageView : UserControl
             if (snap is not null)
             {
                 int? maxRam = int.TryParse(s.MaxRamBytesText?.Trim(), out int parsedRam) && parsedRam > 0 ? parsedRam : null;
-                var m = snap.ComputeBudgetMetrics(maxRam);
-                ramText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{m.EstimatedTotalRamBytes / 1024.0:F1}/{m.TargetRamBytes / 1024.0:F1}K");
-                ramStatus = m.RamRatio > 1.0 ? 2 : (m.RamRatio >= 0.80 ? 1 : 0);
+                int multispeed = s.Multispeed;
+                bool isNtsc = s.VideoStandardIndex == 1;
+                if (!ReferenceEquals(_cachedBudgetSnap, snap)
+                    || _cachedBudgetMaxRam != maxRam
+                    || _cachedBudgetMultispeed != multispeed
+                    || _cachedBudgetNtsc != isNtsc)
+                {
+                    _cachedBudgetSnap = snap;
+                    _cachedBudgetMaxRam = maxRam;
+                    _cachedBudgetMultispeed = multispeed;
+                    _cachedBudgetNtsc = isNtsc;
 
-                var r = snap.EstimateRasterTime(s.Multispeed, s.VideoStandardIndex == 1);
-                rasterText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{r.EstimatedLines}/{r.FrameLines}  {r.CpuPct:F0}%");
-                rasterStatus = r.CpuPct > 70.0 ? 2 : (r.CpuPct >= 40.0 ? 1 : 0);
+                    var m = snap.ComputeBudgetMetrics(maxRam);
+                    _cachedRamText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{m.EstimatedTotalRamBytes / 1024.0:F1}/{m.TargetRamBytes / 1024.0:F1}K");
+                    _cachedRamStatus = m.RamRatio > 1.0 ? 2 : (m.RamRatio >= 0.80 ? 1 : 0);
+
+                    var r = snap.EstimateRasterTime(multispeed, isNtsc);
+                    _cachedRasterText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{r.EstimatedLines}/{r.FrameLines}  {r.CpuPct:F0}%");
+                    _cachedRasterStatus = r.CpuPct > 70.0 ? 2 : (r.CpuPct >= 40.0 ? 1 : 0);
+                }
+
+                ramText = _cachedRamText;
+                ramStatus = _cachedRamStatus;
+                rasterText = _cachedRasterText;
+                rasterStatus = _cachedRasterStatus;
             }
 
             int fps = (int)Math.Round(StageScope.MeasuredFps);
@@ -295,15 +506,26 @@ public partial class ScopeStageView : UserControl
         }
 
         int stdFps = (int)Math.Round(StageScope.MeasuredFps);
-        FpsReadout.Text = stdFps > 0 ? $"{stdFps}" : "--";
-        PolyReadout.Text = $"{active} / {totalVoices}";
+        string fpsText = stdFps > 0 ? $"{stdFps}" : "--";
+        if (!string.Equals(FpsReadout.Text, fpsText, StringComparison.Ordinal))
+            FpsReadout.Text = fpsText;
+
+        string polyText = $"{active} / {totalVoices}";
+        if (!string.Equals(PolyReadout.Text, polyText, StringComparison.Ordinal))
+            PolyReadout.Text = polyText;
         PolyLed.Classes.Set("active", active > 0);
 
-        PeakReadout.Text = hasPeak ? $"{db:+0.0;-0.0;0.0} dB" : "-∞ dB";
+        string peakText = hasPeak ? $"{db:+0.0;-0.0;0.0} dB" : "-∞ dB";
+        if (!string.Equals(PeakReadout.Text, peakText, StringComparison.Ordinal))
+            PeakReadout.Text = peakText;
         ClipLed.Classes.Set("clip", isClip);
 
-        ClockReadout.Text = $"{tv} · {s.MultispeedLabel}";
-        PosReadout.Text = posText;
+        string clockText = $"{tv} · {s.MultispeedLabel}";
+        if (!string.Equals(ClockReadout.Text, clockText, StringComparison.Ordinal))
+            ClockReadout.Text = clockText;
+
+        if (!string.Equals(PosReadout.Text, posText, StringComparison.Ordinal))
+            PosReadout.Text = posText;
         BeatLed.Classes.Set("bar", isBarDownbeat);
         BeatLed.Classes.Set("beat", isBeat && !isBarDownbeat);
     }

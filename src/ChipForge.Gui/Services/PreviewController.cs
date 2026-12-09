@@ -229,9 +229,21 @@ public sealed partial class PreviewController : ObservableObject
 
     public void NotifySidInstrumentsRefreshed() => SidInstrumentsRefreshed?.Invoke();
 
+    private HashSet<int> _mutedPositionsCache = [];
+
     public int MonitorVoiceCount => IsSidPreview ? _session.VoiceCount : Math.Clamp(_session.TrackSummaries.Count, 1, 9);
-    public IReadOnlySet<int> MutedChannelPositions =>
-        Channels.Select((c, i) => (c, i)).Where(x => !x.c.IsEnabled).Select(x => x.i).ToHashSet();
+    public IReadOnlySet<int> MutedChannelPositions => _mutedPositionsCache;
+
+    private void RebuildMutedPositionsCache()
+    {
+        var next = new HashSet<int>();
+        for (int i = 0; i < Channels.Count; i++)
+        {
+            if (!Channels[i].IsEnabled)
+                next.Add(i);
+        }
+        _mutedPositionsCache = next;
+    }
 
     public void ToggleChannelMute(int position)
     {
@@ -291,6 +303,7 @@ public sealed partial class PreviewController : ObservableObject
                 Channels.Add(ch);
             }
         }
+        RebuildMutedPositionsCache();
         OnPropertyChanged(nameof(MonitorVoiceCount));
     }
 
@@ -298,6 +311,7 @@ public sealed partial class PreviewController : ObservableObject
     {
         if (e.PropertyName != nameof(MonitorChannel.IsEnabled))
             return;
+        RebuildMutedPositionsCache();
         _previewDirty = true;
         _channelMuteDirty = true;
         if (_session.HasActiveSong && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
