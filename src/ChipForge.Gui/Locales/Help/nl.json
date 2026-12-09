@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Kopiëren, knippen, plakken, mix-plakken"
+              "description": "Kopiëren, Knippen, Plakken, FX-interpolatie"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,39 +239,27 @@
     {
       "id": "shortcuts",
       "title": "Sneltoetsen",
-      "subtitle": "Globale en werkruimte-sneltoetsen",
+      "subtitle": "Alle globale, Tracker-, Synth- en muissneltoetsen",
       "sections": [
         {
           "heading": "Globale sneltoetsen",
-          "body": "Overal beschikbaar:",
+          "body": "Beschikbaar in elke werkruimte:",
           "rows": [
             {
               "key": "F1",
-              "description": "Dit helphandboek openen"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Tracker-sneltoetsen openen"
+              "description": "Dit helphandboek openen (Esc om te sluiten)"
             },
             {
               "key": "F5",
               "description": "Nummer converteren (.sng / .sid)"
             },
             {
-              "key": "F6 / F7",
-              "description": "Afspelen vanaf cursorrij in de Tracker"
-            },
-            {
-              "key": "F8",
-              "description": "Afspelen stoppen"
-            },
-            {
               "key": "F11",
-              "description": "Volledig scherm oscilloscooppodium aan/uit"
+              "description": "Volledig scherm oscilloscooppodium in-/uitschakelen"
             },
             {
               "key": "Esc",
-              "description": "Podium sluiten / conversie annuleren"
+              "description": "Podium verlaten / conversie annuleren"
             },
             {
               "key": "Ctrl+O",
@@ -286,16 +274,152 @@
               "description": "Project opslaan (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
-              "description": "Afspelen / pauzeren"
+              "key": "Ctrl+Spatie",
+              "description": "Voorvertoning afspelen / pauzeren"
             },
             {
               "key": "Ctrl+1 .. 8",
-              "description": "Werkruimte wisselen"
+              "description": "Wisselen tussen werkruimten"
             },
             {
               "key": "Ctrl+~",
-              "description": "Diagnoseconsole tonen/verbergen"
+              "description": "Diagnoseconsole tonen / verbergen"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigatie & Afspelen",
+          "body": "In de patrooneditor (Shift+F1 opent het spiekbriefje):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Tracker-sneltoetsen tonen / verbergen"
+            },
+            {
+              "key": "Spatie",
+              "description": "Bewerkingsmodus in-/uitschakelen"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Afspelen vanaf cursorregel"
+            },
+            {
+              "key": "F8",
+              "description": "Afspelen stoppen"
+            },
+            {
+              "key": "Alt+Spatie",
+              "description": "Huidige regel over alle stemmen beluisteren"
+            },
+            {
+              "key": "Pijltoetsen",
+              "description": "Navigeer cel/subkolom (Shift selecteert blok)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Per maat springen"
+            },
+            {
+              "key": "Home / End",
+              "description": "Naar begin / einde van patroon springen"
+            },
+            {
+              "key": "Tab / Shift+Tab",
+              "description": "Naar volgende / vorige stem wisselen"
+            },
+            {
+              "key": "Enter",
+              "description": "Instrument onder cursor openen in Synth-editor"
+            },
+            {
+              "key": "Esc",
+              "description": "Selectie wissen / overlay sluiten"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Bewerken & Blokken",
+          "body": "Invoer in bewerkingsmodus en blokbewerkingen:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Noten invoeren over 2+ octaven (0–F hex in Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Bewerkings-octaaf −1 / +1 verschuiven"
+            },
+            {
+              "key": "1 / -",
+              "description": "Gate-Off / Release (===) in nootkolom invoegen"
+            },
+            {
+              "key": "+ / =",
+              "description": "Gate-On (---) in nootkolom invoegen"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Huidige subkolom wissen"
+            },
+            {
+              "key": "Ins / Shift+Back",
+              "description": "Regel invoegen / regel verwijderen"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Ongedaan maken / Opnieuw"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Blok kopiëren / knippen / plakken"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "FX in selectie interpoleren / cel-override resetten"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Selectie ±1 halve toon transponeren"
+            },
+            {
+              "key": "Shift+Alt+↑ / ↓",
+              "description": "Selectie ±1 octaaf transponeren"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Opdrachtenpalet / Zoeken & vervangen"
+            }
+          ]
+        },
+        {
+          "heading": "Synth-editor",
+          "body": "Live beluisteren van het geselecteerde SID-instrument:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Instrument bespelen over 2 octaven via pc-toetsenbord"
+            },
+            {
+              "key": ", / .",
+              "description": "Toetsenbord-octaaf −1 / +1 verschuiven"
+            }
+          ]
+        },
+        {
+          "heading": "Muis- & precisiemodifiers",
+          "body": "Modifiers voor knoppen, transport, scopes en tijdlijn:",
+          "rows": [
+            {
+              "key": "Shift+Slepen",
+              "description": "Fijnafstelling (×0,1) · A/B-lus op transportbalk"
+            },
+            {
+              "key": "Rechts / Ctrl+Klik",
+              "description": "Stem solo op Podium / Scope (Links: Mute)"
+            },
+            {
+              "key": "Shift+ / Dubbelklik",
+              "description": "Tijdlijn: bereik (Shift) · open patroon (Dubbel) · demp maat (Rechts)"
             }
           ]
         }

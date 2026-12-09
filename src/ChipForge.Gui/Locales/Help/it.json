@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Copia, taglia, incolla, incolla mixato"
+              "description": "Copia, Taglia, Incolla, Interpola FX"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,35 +239,23 @@
     {
       "id": "shortcuts",
       "title": "Scorciatoie da tastiera",
-      "subtitle": "Scorciatoie globali e per area di lavoro",
+      "subtitle": "Scorciatoie globali, Tracker, Synth e mouse",
       "sections": [
         {
           "heading": "Scorciatoie globali",
-          "body": "Disponibili ovunque:",
+          "body": "Disponibili in ogni area di lavoro:",
           "rows": [
             {
               "key": "F1",
-              "description": "Apri questo manuale"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Apri scorciatoie del SID Tracker"
+              "description": "Apri questo manuale (Esc per chiudere)"
             },
             {
               "key": "F5",
               "description": "Converti brano (.sng / .sid)"
             },
             {
-              "key": "F6 / F7",
-              "description": "Riproduci dalla riga del cursore nel Tracker"
-            },
-            {
-              "key": "F8",
-              "description": "Arresta riproduzione"
-            },
-            {
               "key": "F11",
-              "description": "Attiva/disattiva palco oscilloscopio a schermo intero"
+              "description": "Attiva/disattiva palco oscilloscopi a schermo intero"
             },
             {
               "key": "Esc",
@@ -278,7 +266,7 @@
               "description": "Apri file MIDI"
             },
             {
-              "key": "Ctrl+Shift+O",
+              "key": "Ctrl+Maiusc+O",
               "description": "Carica progetto (.chipforge.json)"
             },
             {
@@ -286,7 +274,7 @@
               "description": "Salva progetto (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
+              "key": "Ctrl+Spazio",
               "description": "Riproduci / Pausa anteprima"
             },
             {
@@ -295,7 +283,143 @@
             },
             {
               "key": "Ctrl+~",
-              "description": "Mostra/nascondi console diagnostica"
+              "description": "Mostra / nascondi console diagnostica"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigazione e riproduzione",
+          "body": "Nell’editor di pattern (Maiusc+F1 apre il riepilogo rapido):",
+          "rows": [
+            {
+              "key": "Maiusc+F1",
+              "description": "Mostra / nascondi scorciatoie Tracker"
+            },
+            {
+              "key": "Spazio",
+              "description": "Attiva / disattiva modalità Modifica"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Riproduci dalla riga del cursore"
+            },
+            {
+              "key": "F8",
+              "description": "Ferma riproduzione"
+            },
+            {
+              "key": "Alt+Spazio",
+              "description": "Ascolta la riga corrente su tutte le voci"
+            },
+            {
+              "key": "Frecce",
+              "description": "Spostati tra celle/sottocolonne (Maiusc: seleziona blocco)"
+            },
+            {
+              "key": "PagSu / PagGiù",
+              "description": "Salta per battuta"
+            },
+            {
+              "key": "Home / Fine",
+              "description": "Vai all’inizio / alla fine del pattern"
+            },
+            {
+              "key": "Tab / Maiusc+Tab",
+              "description": "Passa alla voce successiva / precedente"
+            },
+            {
+              "key": "Invio",
+              "description": "Apri strumento sotto il cursore nel Synth"
+            },
+            {
+              "key": "Esc",
+              "description": "Cancella selezione / chiudi pannello"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Modifica e blocchi",
+          "body": "Inserimento in modalità Modifica e operazioni sui blocchi:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Inserisci note su 2+ ottave (0–F hex in Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Sposta ottava di modifica −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Inserisci Gate-Off / Release (===) in colonna Nota"
+            },
+            {
+              "key": "+ / =",
+              "description": "Inserisci Gate-On (---) in colonna Nota"
+            },
+            {
+              "key": "Canc / Backspace",
+              "description": "Cancella sottocolonna corrente"
+            },
+            {
+              "key": "Ins / Maiusc+Back",
+              "description": "Inserisci riga / elimina riga"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Annulla / Ripeti"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Copia / Taglia / Incolla blocco"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "Interpola FX nella selezione / ripristina cella"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Trasponi selezione di ±1 semitono"
+            },
+            {
+              "key": "Maiusc+Alt+↑ / ↓",
+              "description": "Trasponi selezione di ±1 ottava"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Palette comandi / Trova e sostituisci"
+            }
+          ]
+        },
+        {
+          "heading": "Editor Synth",
+          "body": "Ascolto dal vivo dello strumento SID selezionato:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Suona lo strumento su 2 ottave da tastiera PC"
+            },
+            {
+              "key": ", / .",
+              "description": "Sposta ottava tastiera −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Mouse e modificatori di precisione",
+          "body": "Modificatori per manopole, trasporto, oscilloscopi e timeline:",
+          "rows": [
+            {
+              "key": "Maiusc+Trascina",
+              "description": "Regolazione fine (×0,1) · loop A/B su barra trasporto"
+            },
+            {
+              "key": "Destro / Ctrl+Clic",
+              "description": "Solo voce su Palco / Scope (Sinistro: Mute)"
+            },
+            {
+              "key": "Maiusc+ / Doppio clic",
+              "description": "Timeline: intervallo (Maiusc) · apri pattern (Doppio) · muta (Destro)"
             }
           ]
         }
