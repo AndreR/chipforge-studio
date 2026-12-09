@@ -1570,6 +1570,7 @@ fn eval_drum_at_gate(
         g.role_ch,
         true,
         aa_decim,
+        eff_pitch,
     );
     if wav.len() > n_target {
         wav.truncate(n_target);
@@ -1663,7 +1664,7 @@ pub(super) fn eval_drum_cands(
                             _ => false,
                         };
                         let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
-                            renderer.compute_filter_frames_raw(filter, nf)
+                            renderer.compute_filter_frames_raw(filter, nf, eff_pitch)
                         } else {
                             (vec![0xFF; nf], vec![0; nf], vec![0x90; nf])
                         };

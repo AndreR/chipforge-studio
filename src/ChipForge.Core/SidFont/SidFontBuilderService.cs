@@ -199,12 +199,128 @@ public sealed partial class SidFontBuilderService : IDisposable
 {
     public const string CurrentLossVersion = "v8.4";
 
-    private static readonly Dictionary<string, (int Order, int[] Pitches)> RegisterSpecs = new(StringComparer.OrdinalIgnoreCase)
+    private static (int[] Anchors, Dictionary<string, int[]> Pitches) ResolveProgramRegisterSpec(
+        string sf2Path,
+        int gmProgram,
+        ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches)>? cache = null)
     {
-        ["low"] = (0, [36, 43, 48]),
-        ["mid"] = (1, [55, 60, 67]),
-        ["high"] = (2, [72, 79, 84]),
-    };
+        if (cache is not null && cache.TryGetValue(gmProgram, out var cached))
+            return cached;
+
+        var spec = NativeDsp.TryGetSf2ProgramKeyrange(sf2Path, gmProgram, out int minKey, out int maxKey)
+            ? SidFontRegisterSpecs.ComputeFromKeyrange(minKey, maxKey)
+            : SidFontRegisterSpecs.ComputeFromAnchors(null);
+
+        cache?.TryAdd(gmProgram, spec);
+        return spec;
+    }
+
+    private static (int MinKey, int MaxKey)? ResolveComboKeyrange(
+        string sf2Path,
+        IReadOnlyList<SidFontComboLayer> layers)
+    {
+        int interMin = 0, interMax = 127;
+        int unionMin = 127, unionMax = 0;
+        int primaryMin = 0, primaryMax = 127;
+        bool anyFound = false;
+        bool primaryFound = false;
+
+        for (int i = 0; i < layers.Count; i++)
+        {
+            var layer = layers[i];
+            int prog = Math.Clamp(layer.Program, 0, 127);
+            if (!NativeDsp.TryGetSf2ProgramKeyrange(sf2Path, prog, out int minK, out int maxK))
+                continue;
+            int adjMin = Math.Clamp(minK - layer.Transpose, 0, 127);
+            int adjMax = Math.Clamp(maxK - layer.Transpose, adjMin, 127);
+            if (!anyFound)
+            {
+                interMin = adjMin;
+                interMax = adjMax;
+                unionMin = adjMin;
+                unionMax = adjMax;
+                anyFound = true;
+            }
+            else
+            {
+                interMin = Math.Max(interMin, adjMin);
+                interMax = Math.Min(interMax, adjMax);
+                unionMin = Math.Min(unionMin, adjMin);
+                unionMax = Math.Max(unionMax, adjMax);
+            }
+            if (i == 0)
+            {
+                primaryMin = adjMin;
+                primaryMax = adjMax;
+                primaryFound = true;
+            }
+        }
+
+        if (!anyFound)
+            return null;
+        if (interMax - interMin >= 12)
+            return (interMin, interMax);
+        if (primaryFound)
+            return (primaryMin, primaryMax);
+        return (unionMin, unionMax);
+    }
+
+    private static (int[] Anchors, Dictionary<string, int[]> Pitches) ResolveComboRegisterSpec(
+        string sf2Path,
+        IReadOnlyList<SidFontComboLayer> layers) =>
+        ResolveComboKeyrange(sf2Path, layers) is { } kr
+            ? SidFontRegisterSpecs.ComputeFromKeyrange(kr.MinKey, kr.MaxKey)
+            : SidFontRegisterSpecs.ComputeFromAnchors(null);
+
+    private static (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange) ResolveEntryRegisterSpec(
+        SidFontEntry? entry,
+        int fallbackProg,
+        IReadOnlyList<SidFontComboLayer>? comboLayers,
+        string sf2Path,
+        ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>? progCache = null)
+    {
+        if (entry?.KeyRange is { Length: 2 } storedKr
+            && storedKr[0] >= 0 && storedKr[1] <= 127 && storedKr[0] <= storedKr[1])
+        {
+            var (krAnchors, krPitches) = SidFontRegisterSpecs.ComputeFromKeyrange(storedKr[0], storedKr[1]);
+            return (krAnchors, krPitches, [storedKr[0], storedKr[1]]);
+        }
+
+        if (entry?.RegisterAnchors is { Length: 3 } storedAnchors)
+        {
+            var (anchors, pitches) = SidFontRegisterSpecs.ComputeFromAnchors(storedAnchors);
+            return (anchors, pitches, null);
+        }
+
+        if (comboLayers is { Count: >= 2 })
+        {
+            if (ResolveComboKeyrange(sf2Path, comboLayers) is { } kr)
+            {
+                var (comboAnchors, comboPitches) = SidFontRegisterSpecs.ComputeFromKeyrange(kr.MinKey, kr.MaxKey);
+                return (comboAnchors, comboPitches, [kr.MinKey, kr.MaxKey]);
+            }
+            var (defAnchors, defPitches) = SidFontRegisterSpecs.ComputeFromAnchors(null);
+            return (defAnchors, defPitches, null);
+        }
+
+        if (progCache is not null && progCache.TryGetValue(fallbackProg, out var cached))
+            return cached;
+
+        (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange) spec;
+        if (NativeDsp.TryGetSf2ProgramKeyrange(sf2Path, fallbackProg, out int minKey, out int maxKey))
+        {
+            var (pAnchors, pPitches) = SidFontRegisterSpecs.ComputeFromKeyrange(minKey, maxKey);
+            spec = (pAnchors, pPitches, [minKey, maxKey]);
+        }
+        else
+        {
+            var (defAnchors, defPitches) = SidFontRegisterSpecs.ComputeFromAnchors(null);
+            spec = (defAnchors, defPitches, null);
+        }
+
+        progCache?.TryAdd(fallbackProg, spec);
+        return spec;
+    }
 
     private readonly ManualResetEventSlim _pauseGate = new(initialState: true);
     public event Action<SidFontDiscoverProgress>? DiscoverProgress;
@@ -326,7 +442,7 @@ public sealed partial class SidFontBuilderService : IDisposable
 
         int[] programs = ResolvePrograms(options.Programs, options.IncludeMelodic);
         int[] drumNotes = ResolveDrums(options.Drums, options.IncludeDrums);
-        string[] regs = NormalizeList(options.Registers, RegisterSpecs.Keys, "Registers", ["low", "mid", "high"]);
+        string[] regs = NormalizeList(options.Registers, SidFontRegisterSpecs.Order.Keys, "Registers", ["low", "mid", "high"]);
         string[] durs = SidFontDurationSpecs.Parse(string.Join(",", options.Durations is { Count: > 0 } ? options.Durations : ["short", "long"]));
         string[] vels = NormalizeVelocities(options.Velocities);
 
@@ -456,7 +572,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         var melodicWork = new List<MelodicWorkItem>();
         var drumWork = new List<DrumWorkItem>();
         var pendingPerEntry = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
-        var neighborCache = new ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>>(StringComparer.Ordinal);
+        var neighborCache = new ConcurrentDictionary<string, List<(string EntryId, float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>>(StringComparer.Ordinal);
+        var programRegSpecCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
         int skipped = 0;
 
         foreach (int prog in programs)
@@ -465,6 +582,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             string entryName = SidFontGmCatalog.GetMelodicName(prog);
             string category = SidFontCategories.ForGmProgram(prog);
             entryMap.TryGetValue(entryId, out var existingEntry);
+            var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(existingEntry, prog, null, sf2Path, programRegSpecCache);
 
             var seedCandidates = new List<SeedCandidate>(2);
             if (effectiveSeedMode is "mapped" or "both")
@@ -494,7 +612,8 @@ public sealed partial class SidFontBuilderService : IDisposable
 
             foreach (string reg in regs)
             {
-                var (regOrder, pitches) = RegisterSpecs[reg];
+                int regOrder = SidFontRegisterSpecs.Order[reg];
+                int[] pitches = entryPitches[reg];
                 foreach (string dur in durs)
                 {
                     foreach (string vel in vels)
@@ -621,7 +740,9 @@ public sealed partial class SidFontBuilderService : IDisposable
                         melodicWork.Add(new MelodicWorkItem(
                             slotIdx, prog, entryId, entryName, reg, dur, vel, cellKey,
                             pitches, gateSec, baseSeed, seedCandidates, existingCell,
-                            ForceNative: forceNative, DeviationDelta: cellDeviation, ExistingAlias: existingAlias));
+                            ForceNative: forceNative, DeviationDelta: cellDeviation, ExistingAlias: existingAlias,
+                            RegisterAnchors: entryAnchors,
+                            KeyRange: entryKeyRange));
                         pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
                     }
                 }
@@ -675,6 +796,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                 int primaryProg = Math.Clamp(combo.Layers[0].Program, 0, 127);
                 var comboProgSet = combo.Layers.Select(l => Math.Clamp(l.Program, 0, 127)).ToHashSet();
                 entryMap.TryGetValue(entryId, out var existingEntry);
+                var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(existingEntry, primaryProg, combo.Layers, sf2Path, programRegSpecCache);
 
                 var seedCandidates = new List<SeedCandidate>(2);
                 if (effectiveSeedMode is "mapped" or "both")
@@ -704,7 +826,8 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                 foreach (string reg in regs)
                 {
-                    var (regOrder, pitches) = RegisterSpecs[reg];
+                    int regOrder = SidFontRegisterSpecs.Order[reg];
+                    int[] pitches = entryPitches[reg];
                     foreach (string dur in durs)
                     {
                         foreach (string vel in vels)
@@ -835,7 +958,9 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 slotIdx, primaryProg, entryId, entryName, reg, dur, vel, cellKey,
                                 pitches, gateSec, baseSeed, seedCandidates, existingCell,
                                 ForceNative: forceNative, DeviationDelta: cellDeviation, ExistingAlias: existingAlias,
-                                ComboLayers: combo.Layers));
+                                ComboLayers: combo.Layers,
+                                RegisterAnchors: entryAnchors,
+                                KeyRange: entryKeyRange));
                             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
                         }
                     }
@@ -1188,7 +1313,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         public required List<SidFontVisualRecord> Visuals { get; init; }
         public required object Sync { get; init; }
         public required ConcurrentDictionary<string, int> PendingPerEntry { get; init; }
-        public required ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>> NeighborCache { get; init; }
+        public required ConcurrentDictionary<string, List<(string EntryId, float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>> NeighborCache { get; init; }
         public SidFontBucketStore? BucketStore { get; init; }
         public required ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
         public ConcurrentDictionary<(string EntryId, ulong TierHash, string TargetKey), float> CrossEvalExactLossCache { get; } = new();
@@ -1228,10 +1353,12 @@ public sealed partial class SidFontBuilderService : IDisposable
                 {
                     int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
                     var comboLayersSnap = snap.ComboLayers;
+                    int[]? anchorsSnap = snap.RegisterAnchors;
+                    int[]? keyRangeSnap = snap.KeyRange;
                     cachedTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
                         entryId,
                         _ => new Lazy<List<CrossEvalTarget>>(
-                            () => BuildCrossEvalTargets(prog, comboLayersSnap, ctx.Sf2Path, ctx.SampleRate, null),
+                            () => BuildCrossEvalTargets(prog, comboLayersSnap, ctx.Sf2Path, ctx.SampleRate, null, anchorsSnap, keyRangeSnap),
                             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
                 }
 
@@ -1661,7 +1788,9 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool ForceNative = false,
         float DeviationDelta = 0f,
         SidFontCellAlias? ExistingAlias = null,
-        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null,
+        int[]? RegisterAnchors = null,
+        int[]? KeyRange = null);
 
     private sealed record DrumWorkItem(
         int SlotIndex,
@@ -1772,7 +1901,10 @@ public sealed partial class SidFontBuilderService : IDisposable
         int ProgramOrNote,
         string CellKey,
         SidFontCell Cell,
-        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null,
+        int[]? Pitches = null,
+        int[]? RegisterAnchors = null,
+        int[]? KeyRange = null);
 
     private sealed class AutoTrainerJob
     {

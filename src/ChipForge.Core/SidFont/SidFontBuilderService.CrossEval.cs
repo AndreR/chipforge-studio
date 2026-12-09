@@ -417,7 +417,11 @@ public sealed partial class SidFontBuilderService
                                 [sustKey] = decayAlias,
                             },
                             null,
-                            entryUpdatedUtc);
+                            entryUpdatedUtc) with
+                        {
+                            RegisterAnchors = item.RegisterAnchors,
+                            KeyRange = item.KeyRange,
+                        };
                     }
                     else
                     {
@@ -428,6 +432,8 @@ public sealed partial class SidFontBuilderService
                         existingEntry = existingEntry with
                         {
                             Aliases = aliasMap,
+                            RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
+                            KeyRange = existingEntry.KeyRange ?? item.KeyRange,
                             UpdatedUtc = entryUpdatedUtc,
                         };
                     }
@@ -582,7 +588,11 @@ public sealed partial class SidFontBuilderService
                                 [velKey] = velAlias,
                             },
                             null,
-                            entryUpdatedUtc);
+                            entryUpdatedUtc) with
+                        {
+                            RegisterAnchors = item.RegisterAnchors,
+                            KeyRange = item.KeyRange,
+                        };
                     }
                     else
                     {
@@ -593,6 +603,8 @@ public sealed partial class SidFontBuilderService
                         existingEntry = existingEntry with
                         {
                             Aliases = aliasMap,
+                            RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
+                            KeyRange = existingEntry.KeyRange ?? item.KeyRange,
                             UpdatedUtc = entryUpdatedUtc,
                         };
                     }
@@ -707,6 +719,8 @@ public sealed partial class SidFontBuilderService
                         exEntry = exEntry with
                         {
                             Aliases = aliasMap,
+                            RegisterAnchors = exEntry.RegisterAnchors ?? item.RegisterAnchors,
+                            KeyRange = exEntry.KeyRange ?? item.KeyRange,
                             UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                         };
                         ctx.EntryMap[item.EntryId] = exEntry;
@@ -780,6 +794,7 @@ public sealed partial class SidFontBuilderService
         var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
         if (working.Aliases is { Count: > 0 })
         {
+            var (_, entryPitches, _) = ResolveEntryRegisterSpec(working, prog, working.ComboLayers, sf2Path);
             Dictionary<string, SidFontCellAlias>? updatedAliases = null;
 
             foreach (var (aliasKey, alias) in working.Aliases)
@@ -790,7 +805,7 @@ public sealed partial class SidFontBuilderService
                     continue;
                 if (!SidFontCellKey.TryParse(aliasKey, out string aReg, out string aDur, out string aVel, out _))
                     continue;
-                if (!RegisterSpecs.TryGetValue(aReg, out var regSpec)
+                if (!entryPitches.TryGetValue(aReg, out int[]? regPitches)
                     || !SidFontDurationSpecs.Specs.TryGetValue(aDur, out var durSpec))
                     continue;
 
@@ -821,7 +836,7 @@ public sealed partial class SidFontBuilderService
                 if (targetTier is null)
                     continue;
 
-                int centerPitch = regSpec.Pitches[regSpec.Pitches.Length / 2];
+                int centerPitch = regPitches[regPitches.Length / 2];
                 var cacheKey = (aReg.ToLowerInvariant(), aDur.ToLowerInvariant(), aVel.ToLowerInvariant());
                 float[]? probe = null;
                 if (cachedTargets is not null)
@@ -942,13 +957,22 @@ public sealed partial class SidFontBuilderService
         IReadOnlyList<SidFontComboLayer>? comboLayers,
         string sf2Path,
         uint sampleRate,
-        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache)
+        Dictionary<(string Reg, string Dur, string Vel), float[]>? sharedProbeCache,
+        int[]? registerAnchors = null,
+        int[]? keyRange = null)
     {
         bool isCombo = comboLayers is { Count: >= 2 };
+        var (_, entryPitches) = keyRange is { Length: 2 } && keyRange[0] >= 0 && keyRange[1] <= 127 && keyRange[0] <= keyRange[1]
+            ? SidFontRegisterSpecs.ComputeFromKeyrange(keyRange[0], keyRange[1])
+            : (registerAnchors is { Length: 3 }
+                ? SidFontRegisterSpecs.ComputeFromAnchors(registerAnchors)
+                : (isCombo
+                    ? ResolveComboRegisterSpec(sf2Path, comboLayers!)
+                    : ResolveProgramRegisterSpec(sf2Path, prog)));
         var baseTargets = new List<CrossEvalTarget>(27);
         foreach (string reg in new[] { "low", "mid", "high" })
         {
-            if (!RegisterSpecs.TryGetValue(reg, out var regSpec))
+            if (!entryPitches.TryGetValue(reg, out int[]? regPitches))
                 continue;
             foreach (string dur in new[] { "short", "long", "sustained" })
             {
@@ -958,14 +982,14 @@ public sealed partial class SidFontBuilderService
                 {
                     byte midiVel = (byte)VelocityBandToMidi(vel);
                     float velDyn = VelocityBandToDyn(vel);
-                    var samples = new NativeNoteSample[regSpec.Pitches.Length];
-                    var refs = new float[regSpec.Pitches.Length][];
-                    int centerIdx = regSpec.Pitches.Length / 2;
-                    for (int k = 0; k < regSpec.Pitches.Length; k++)
+                    var samples = new NativeNoteSample[regPitches.Length];
+                    var refs = new float[regPitches.Length][];
+                    int centerIdx = regPitches.Length / 2;
+                    for (int k = 0; k < regPitches.Length; k++)
                     {
                         samples[k] = new NativeNoteSample
                         {
-                            MidiPitch = regSpec.Pitches[k],
+                            MidiPitch = regPitches[k],
                             GateSec = durSpec.GateSec,
                             VelocityDyn = velDyn,
                         };
@@ -978,10 +1002,10 @@ public sealed partial class SidFontBuilderService
                         {
                             refs[k] = isCombo
                                 ? RenderSf2ComboProbe(
-                                    sf2Path, comboLayers!, regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                    sf2Path, comboLayers!, regPitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
                                     sampleRate, midiVel)
                                 : RenderSf2Probe(
-                                    sf2Path, [prog], regSpec.Pitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                    sf2Path, [prog], regPitches[k], durSpec.GateSec, durSpec.GateSec + 0.25f,
                                     sampleRate, isPerc: false, midiVel);
                             if (k == centerIdx && sharedProbeCache is not null)
                                 sharedProbeCache[pk] = refs[k];
@@ -1200,7 +1224,7 @@ public sealed partial class SidFontBuilderService
         // so every tier gets a complete 54-cell CrossEvalMatrix (retrigger + legato share the same SF2 reference).
         var baseTargets = cachedTargets is { Count: > 0 }
             ? cachedTargets
-            : BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache);
+            : BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache, entry.RegisterAnchors, entry.KeyRange);
         if (baseTargets.Count == 0)
             return null;
 
@@ -1449,7 +1473,7 @@ public sealed partial class SidFontBuilderService
             {
                 baseTargets = cachedTargets is { Count: > 0 }
                     ? cachedTargets
-                    : BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache);
+                    : BuildCrossEvalTargets(prog, entry.ComboLayers, sf2Path, sampleRate, sharedProbeCache, entry.RegisterAnchors, entry.KeyRange);
                 targetByKey = new Dictionary<string, CrossEvalTarget>(StringComparer.OrdinalIgnoreCase);
                 foreach (var bt in baseTargets)
                 {
@@ -1922,10 +1946,12 @@ public sealed partial class SidFontBuilderService
                     return;
 
                 int tProg = targetEntry.GmProgram ?? Math.Clamp(targetEntry.ComboLayers![0].Program, 0, 127);
+                int[]? tAnchors = targetEntry.RegisterAnchors;
+                int[]? tKeyRange = targetEntry.KeyRange;
                 List<CrossEvalTarget> ceTargets = ctx.CrossEvalTargetsCache.GetOrAdd(
                     targetEntry.Id,
                     _ => new Lazy<List<CrossEvalTarget>>(
-                        () => BuildCrossEvalTargets(tProg, targetEntry.ComboLayers, ctx.Sf2Path, ctx.SampleRate, null),
+                        () => BuildCrossEvalTargets(tProg, targetEntry.ComboLayers, ctx.Sf2Path, ctx.SampleRate, null, tAnchors, tKeyRange),
                         LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
                 var ceByKey = new Dictionary<string, CrossEvalTarget>(StringComparer.OrdinalIgnoreCase);

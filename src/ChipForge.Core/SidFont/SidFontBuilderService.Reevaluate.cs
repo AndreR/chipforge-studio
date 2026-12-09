@@ -542,7 +542,7 @@ public sealed partial class SidFontBuilderService
             : (options.IncludeDrums || (options.Programs is null && options.Drums is null && options.IncludeMelodic));
 
         HashSet<string>? regFilter = !ReferenceEquals(options.Registers, SidFontBuildOptions.DefaultRegisters) && options.Registers is { Count: > 0 }
-            ? new HashSet<string>(NormalizeList(options.Registers, RegisterSpecs.Keys, "Registers", SidFontBuildOptions.DefaultRegisters), StringComparer.OrdinalIgnoreCase)
+            ? new HashSet<string>(NormalizeList(options.Registers, SidFontRegisterSpecs.Order.Keys, "Registers", SidFontBuildOptions.DefaultRegisters), StringComparer.OrdinalIgnoreCase)
             : null;
         HashSet<string>? durFilter = !ReferenceEquals(options.Durations, SidFontBuildOptions.DefaultDurations) && options.Durations is { Count: > 0 }
             ? new HashSet<string>(SidFontDurationSpecs.Parse(string.Join(",", options.Durations)), StringComparer.OrdinalIgnoreCase)
@@ -554,7 +554,8 @@ public sealed partial class SidFontBuilderService
         var planSlots = new List<SidFontClusterSlot>();
         var reevalWork = new List<ReevalWorkItem>();
         var pendingPerEntry = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
-        var neighborCache = new ConcurrentDictionary<string, List<(float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>>(StringComparer.Ordinal);
+        var neighborCache = new ConcurrentDictionary<string, List<(string EntryId, float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>>(StringComparer.Ordinal);
+        var programRegSpecCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
 
         foreach (var entry in existing.Bank.Entries)
         {
@@ -563,11 +564,12 @@ public sealed partial class SidFontBuilderService
                 if (!includeMelodic || (progFilter is not null && !progFilter.Contains(prog)))
                     continue;
 
+                var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(entry, prog, null, sf2Path, programRegSpecCache);
                 foreach (var cell in entry.Cells)
                 {
                     if (cell.Tiers.Count == 0)
                         continue;
-                    if (!RegisterSpecs.ContainsKey(cell.Register) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
+                    if (!entryPitches.TryGetValue(cell.Register, out int[]? cellPitches) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
                         continue;
                     if (regFilter is not null && !regFilter.Contains(cell.Register))
                         continue;
@@ -582,7 +584,9 @@ public sealed partial class SidFontBuilderService
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
                         SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: false, prog, cellKey, cell));
+                    reevalWork.Add(new ReevalWorkItem(
+                        slotIdx, entry.Id, entry.Name, IsDrum: false, prog, cellKey, cell,
+                        Pitches: cellPitches, RegisterAnchors: entryAnchors, KeyRange: entryKeyRange));
                     pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
                 }
             }
@@ -592,11 +596,12 @@ public sealed partial class SidFontBuilderService
                     continue;
 
                 int primaryProg = Math.Clamp(comboLayers[0].Program, 0, 127);
+                var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(entry, primaryProg, comboLayers, sf2Path, programRegSpecCache);
                 foreach (var cell in entry.Cells)
                 {
                     if (cell.Tiers.Count == 0)
                         continue;
-                    if (!RegisterSpecs.ContainsKey(cell.Register) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
+                    if (!entryPitches.TryGetValue(cell.Register, out int[]? cellPitches) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
                         continue;
                     if (regFilter is not null && !regFilter.Contains(cell.Register))
                         continue;
@@ -611,7 +616,9 @@ public sealed partial class SidFontBuilderService
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
                         SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: false, primaryProg, cellKey, cell, comboLayers));
+                    reevalWork.Add(new ReevalWorkItem(
+                        slotIdx, entry.Id, entry.Name, IsDrum: false, primaryProg, cellKey, cell, comboLayers,
+                        Pitches: cellPitches, RegisterAnchors: entryAnchors, KeyRange: entryKeyRange));
                     pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
                 }
             }
@@ -705,9 +712,9 @@ public sealed partial class SidFontBuilderService
             var first = reevalWork[0];
             if (first.IsDrum)
                 _ = RenderSf2Probe(sf2Path, [0], first.ProgramOrNote, 0.14f, 0.32f, sampleRate, isPerc: true);
-            else if (RegisterSpecs.TryGetValue(first.Cell.Register, out var rSpec)
+            else if (first.Pitches is { Length: > 0 }
                      && SidFontDurationSpecs.Specs.TryGetValue(first.Cell.Duration, out var dSpec))
-                _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], rSpec.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false);
+                _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false);
         }
 
         var tracker = new SidFontProgressTracker(reevalWork.Count, workers);
@@ -858,7 +865,10 @@ public sealed partial class SidFontBuilderService
                         }
                         else
                         {
-                            int[] pitches = RegisterSpecs[item.Cell.Register].Pitches;
+                            int[] pitches = item.Pitches
+                                ?? (item.KeyRange is { Length: 2 } kr && kr[0] >= 0 && kr[1] <= 127 && kr[0] <= kr[1]
+                                    ? SidFontRegisterSpecs.ComputeFromKeyrange(kr[0], kr[1]).Pitches[item.Cell.Register]
+                                    : SidFontRegisterSpecs.ComputeFromAnchors(item.RegisterAnchors).Pitches[item.Cell.Register]);
                             float gateSec = SidFontDurationSpecs.Specs[item.Cell.Duration].GateSec;
                             float totalSec = gateSec + 0.25f;
                             var (midiVel, velDyn) = ParseVelocityBandOrDefault(item.Cell.VelocityBand);
@@ -970,6 +980,8 @@ public sealed partial class SidFontBuilderService
                             entry = entry with
                             {
                                 Cells = updatedCells,
+                                RegisterAnchors = entry.RegisterAnchors ?? item.RegisterAnchors,
+                                KeyRange = entry.KeyRange ?? item.KeyRange,
                                 UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                             };
                             entryMap[item.EntryId] = entry;
@@ -1137,6 +1149,7 @@ public sealed partial class SidFontBuilderService
         var drumCache = new Dictionary<string, (float[] Wav, NativeNoteSample Sample)>(StringComparer.Ordinal);
         var melodicCache = new Dictionary<string, (float[][] Refs, NativeNoteSample[] Samples)>(StringComparer.Ordinal);
 
+        var progRegCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
         return (entry, cell, tier) =>
         {
             if (tier.Layers.Count == 0)
@@ -1159,13 +1172,16 @@ public sealed partial class SidFontBuilderService
                 return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
             }
 
-            if ((entry.GmProgram is int || entry.ComboLayers is { Count: >= 2 })
-                && RegisterSpecs.TryGetValue(cell.Register, out var regSpec)
-                && SidFontDurationSpecs.Specs.TryGetValue(cell.Duration, out var durSpec))
+            if (entry.GmProgram is int || entry.ComboLayers is { Count: >= 2 })
             {
+                int fallbackProg = entry.GmProgram ?? Math.Clamp(entry.ComboLayers![0].Program, 0, 127);
+                var (_, entryPitches, _) = ResolveEntryRegisterSpec(entry, fallbackProg, entry.ComboLayers, sf2Path, progRegCache);
+                if (!entryPitches.TryGetValue(cell.Register, out int[]? pitches)
+                    || !SidFontDurationSpecs.Specs.TryGetValue(cell.Duration, out var durSpec))
+                    return null;
+
                 if (!melodicCache.TryGetValue(cacheKey, out var cached))
                 {
-                    int[] pitches = regSpec.Pitches;
                     float gateSec = durSpec.GateSec;
                     float totalSec = gateSec + 0.25f;
                     var (midiVel, velDyn) = ParseVelocityBandOrDefault(cell.VelocityBand);

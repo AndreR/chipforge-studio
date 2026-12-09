@@ -451,9 +451,11 @@ struct GenomeCacheKey {
     wt_loop: i8,
     wt_wave: [u8; 16],
     wt_note: [u8; 16],
-    pt_key: Option<(u16, u8, i8, u8, u8)>,
+    pt_key: Option<(u16, u8, i8, u8, u8, u8, i8, [u8; 16], [u8; 16])>,
     vib_key: (u8, u8, u8),
     ring_mod_ratio_q: u32,
+    mod_ratio_end_q: u32,
+    mod_sweep_ticks: u8,
 }
 
 fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeCacheKey {
@@ -465,12 +467,21 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
     let uses_p = genome_uses_pulse(g) || voices_mode >= 2;
     let pt_key = if uses_p {
         let _ = ms_scale;
+        let pt_len = (g.pt_len as usize).min(16);
+        let mut pt_l = [0u8; 16];
+        let mut pt_r = [0u8; 16];
+        pt_l[..pt_len].copy_from_slice(&g.pt_l[..pt_len]);
+        pt_r[..pt_len].copy_from_slice(&g.pt_r[..pt_len]);
         Some((
             g.pt_init & 0x0FFF,
             g.pt_att_ticks,
             g.pt_att_delta,
             g.pt_lfo_ticks,
             g.pt_lfo_speed,
+            pt_len as u8,
+            g.pt_loop,
+            pt_l,
+            pt_r,
         ))
     } else {
         None
@@ -492,6 +503,12 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
     } else {
         0
     };
+    let mod_ratio_end_q = if uses_rm && g.mod_ratio_end.is_finite() {
+        (g.mod_ratio_end.clamp(0.0, 32.0) * 1000.0).round() as u32
+    } else {
+        0
+    };
+    let mod_sweep_ticks = if uses_rm { g.mod_sweep_ticks } else { 0 };
     GenomeCacheKey {
         voices_mode,
         multispeed,
@@ -506,6 +523,8 @@ fn genome_cache_key(g: &SidGenome, voices_mode: i32, multispeed: i32) -> GenomeC
         pt_key,
         vib_key,
         ring_mod_ratio_q,
+        mod_ratio_end_q,
+        mod_sweep_ticks,
     }
 }
 
@@ -559,5 +578,5 @@ pub use same_chip::{optimize_melodic_same_chip_ex};
 #[allow(unused_imports)]
 pub use greenfield_2v::{
     DiscoverHit, DiscoverMultiHit, discover_score_batch, discover_drum_score_batch,
-    discover_greenfield_2v3v_batch, pack_erb_sig436,
+    discover_greenfield_2v3v_batch, pack_erb_sig444,
 };

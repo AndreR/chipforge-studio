@@ -281,11 +281,48 @@ pub fn compute_patch_loss_ms(
         let rise_log_diff = (((cand_f.onset_rise_ms + 4.0) / (ref_f.onset_rise_ms + 4.0)) as f64).log2();
         let att_timing_loss = (rise_log_diff / 1.2).powi(2);
 
+        let mut ref_t50_i = ref_f.gate_frames;
+        let mut ref_t90_i = ref_f.gate_frames;
+        let r_t_end = ref_f.gate_frames.min(ref_f.rms.len());
+        for t in 0..r_t_end {
+            let v = ref_f.rms[t];
+            if ref_t50_i == ref_f.gate_frames && v >= 0.50 {
+                ref_t50_i = t;
+            }
+            if v >= 0.90 {
+                ref_t90_i = t;
+                break;
+            }
+        }
+        let mut cand_t50_i = cand_f.gate_frames;
+        let mut cand_t90_i = cand_f.gate_frames;
+        let c_t_end = cand_f.gate_frames.min(cand_f.rms.len());
+        for t in 0..c_t_end {
+            let v = cand_f.rms[t];
+            if cand_t50_i == cand_f.gate_frames && v >= 0.50 {
+                cand_t50_i = t;
+            }
+            if v >= 0.90 {
+                cand_t90_i = t;
+                break;
+            }
+        }
+        let d_t50 = (((cand_t50_i as f64 + 3.0) / (ref_t50_i as f64 + 3.0)).log2()) / 1.5;
+        let d_t90 = (((cand_t90_i as f64 + 3.0) / (ref_t90_i as f64 + 3.0)).log2()) / 1.5;
+        let env_ramp_loss = 0.16 * d_t50 * d_t50 + 0.18 * d_t90 * d_t90;
+
         let decay_drop_loss = 0.45
             * (((ref_f.sust_early_rms - cand_f.sust_early_rms) as f64).powi(2)
                 + ((ref_f.sust_late_rms - cand_f.sust_late_rms) as f64).powi(2))
             + 0.25 * ((ref_f.rel_rms - cand_f.rel_rms) as f64).powi(2)
             + 0.45 * ((ref_f.rel_late_rms - cand_f.rel_late_rms) as f64).powi(2);
+
+        let rel_def_loss = if ref_f.rel_rms > 0.08 {
+            let d = (ref_f.rel_rms as f64 - cand_f.rel_rms as f64 - 0.04).max(0.0) / 0.25;
+            0.35 * d * d
+        } else {
+            0.0
+        };
 
         // Post-gate-off release-envelope slope & energy matching (prevents abrupt release drop-off)
         let rel_s = ref_f.gate_frames.min(nf);
@@ -405,18 +442,37 @@ pub fn compute_patch_loss_ms(
         let mut sust_h_sum = 0.0f64;
         let mut rel_h_sum = 0.0f64;
         let mut sust_h_invented_max = 0.0f64;
+        let mut sust_h_deficit_max = 0.0f64;
+        let mut low_h_slope_sq_sum = 0.0f64;
+        let mut prev_ref_h = 0.0f64;
+        let mut prev_cand_h = 0.0f64;
         for i in 0..16 {
             let de = (ref_f.early_harm[i] - cand_f.early_harm[i]) as f64;
             early_h_sum += de * de;
-            let dse = (ref_f.sust_harm_early[i] - cand_f.sust_harm_early[i]) as f64;
-            let dsl = (ref_f.sust_harm_late[i] - cand_f.sust_harm_late[i]) as f64;
+            let rse = ref_f.sust_harm_early[i] as f64;
+            let cse = cand_f.sust_harm_early[i] as f64;
+            let rsl = ref_f.sust_harm_late[i] as f64;
+            let csl = cand_f.sust_harm_late[i] as f64;
+            let dse = rse - cse;
+            let dsl = rsl - csl;
             let dsf = (ref_f.sust_harm_flicker[i] - cand_f.sust_harm_flicker[i]) as f64;
             sust_h_sum += 0.45 * dse * dse + 0.55 * dsl * dsl + dsf * dsf;
+            let ref_h = 0.45 * rse + 0.55 * rsl;
+            let cand_h = 0.45 * cse + 0.55 * csl;
+            if ref_h > 0.20 {
+                let def_h = (ref_h - cand_h - 0.10).max(0.0);
+                if def_h > sust_h_deficit_max {
+                    sust_h_deficit_max = def_h;
+                }
+            }
+            if (1..6).contains(&i) {
+                let d_slope = (prev_ref_h - ref_h) - (prev_cand_h - cand_h);
+                low_h_slope_sq_sum += d_slope * d_slope;
+            }
+            prev_ref_h = ref_h;
+            prev_cand_h = cand_h;
             if i >= 1 {
-                let ex_h = (0.45 * (cand_f.sust_harm_early[i] - ref_f.sust_harm_early[i]) as f64
-                    + 0.55 * (cand_f.sust_harm_late[i] - ref_f.sust_harm_late[i]) as f64
-                    - 0.08)
-                    .max(0.0);
+                let ex_h = (0.45 * (cse - rse) + 0.55 * (csl - rsl) - 0.08).max(0.0);
                 if ex_h > sust_h_invented_max {
                     sust_h_invented_max = ex_h;
                 }
@@ -424,16 +480,25 @@ pub fn compute_patch_loss_ms(
             let dr = (ref_f.rel_harm[i] - cand_f.rel_harm[i]) as f64;
             rel_h_sum += dr * dr;
         }
+        let low_h_slope_loss = low_h_slope_sq_sum / 5.0;
         let mut sust_fine_excess_max = 0.0f64;
         let mut sust_fine_excess_sq_sum = 0.0f64;
+        let mut sust_fine_deficit_sq_sum = 0.0f64;
         for b in 0..48 {
-            let ex_f = ((cand_f.sust_fine_spec[b] - ref_f.sust_fine_spec[b]) as f64 - 0.10).max(0.0);
+            let rf_s = ref_f.sust_fine_spec[b] as f64;
+            let cf_s = cand_f.sust_fine_spec[b] as f64;
+            let ex_f = (cf_s - rf_s - 0.10).max(0.0);
             if ex_f > sust_fine_excess_max {
                 sust_fine_excess_max = ex_f;
             }
             sust_fine_excess_sq_sum += ex_f * ex_f;
+            if rf_s > 0.25 {
+                let def_f = (rf_s - cf_s - 0.12).max(0.0);
+                sust_fine_deficit_sq_sum += def_f * def_f;
+            }
         }
         let sust_fine_excess_mean_sq = sust_fine_excess_sq_sum / 48.0;
+        let sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum / 48.0;
         let early_h_loss = early_h_sum / 16.0;
         let sust_h_loss = sust_h_sum / 16.0;
         let rel_h_loss = rel_h_sum / 16.0;
@@ -672,8 +737,14 @@ pub fn compute_patch_loss_ms(
             let pdev_ex = ((cand_f.p95_pitch_dev_cents - ref_f.p95_pitch_dev_cents - 5.0).max(0.0) as f64 / 12.0).powi(2) * 1.4;
             let fast_ex = ((cand_f.fast_vib_cents - ref_f.fast_vib_cents - 2.0).max(0.0) as f64 / 6.0).powi(2) * 2.5;
             let fast_sym = (((ref_f.fast_vib_cents - cand_f.fast_vib_cents) as f64) / 15.0).powi(2) * 0.3;
-            let rate_match = if ref_f.sust_vib_cents >= 6.0 && cand_f.sust_vib_cents >= 6.0 {
-                (((ref_f.vib_rate_hz - cand_f.vib_rate_hz) as f64) / 2.0).powi(2) * 0.6
+            let rate_match = if ref_f.sust_vib_cents >= 6.0 {
+                if cand_f.sust_vib_cents >= 6.0 {
+                    let lr = (((cand_f.vib_rate_hz as f64 + 0.5) / (ref_f.vib_rate_hz as f64 + 0.5)).log2()) / 0.45;
+                    lr * lr * 0.8
+                } else {
+                    let mv = ((ref_f.sust_vib_cents - cand_f.sust_vib_cents) as f64) / 10.0;
+                    mv * mv * 0.8
+                }
             } else {
                 0.0
             };
@@ -741,9 +812,11 @@ pub fn compute_patch_loss_ms(
             + 0.16 * onset_env_loss
             + 0.18 * onset_punch_loss
             + 0.07 * decay_drop_loss
+            + rel_def_loss
             + 0.22 * rel_env_loss
             + hang_loss
             + 0.14 * att_timing_loss
+            + env_ramp_loss
             + 0.11 * onset_mr_loss
             + 0.06 * att_seq_loss
             + 0.10 * onset_click_loss
@@ -753,9 +826,12 @@ pub fn compute_patch_loss_ms(
             + 0.05 * early_h_loss
             + 0.15 * sust_h_loss
             + 0.45 * sust_h_invented_max * sust_h_invented_max
+            + 0.18 * sust_h_deficit_max * sust_h_deficit_max
             + 0.75 * sust_fine_excess_max * sust_fine_excess_max
             + 0.60 * sust_fine_excess_mean_sq
+            + 0.25 * sust_fine_deficit_mean_sq
             + 0.12 * low_h14_loss
+            + 0.10 * low_h_slope_loss
             + 0.03 * rel_h_loss
             + 0.22 * sust_erb_loss
             + 0.05 * rel_erb_loss
@@ -771,7 +847,7 @@ pub fn compute_patch_loss_ms(
             + tick_flux_loss
             + impurity_loss
             + flatness_crest_loss
-            + 0.14 * vib_loss
+            + 0.22 * vib_loss
             + 0.03 * sust_c_loss
             + 0.02 * att_c_loss
             + 0.04 * c_drop_loss

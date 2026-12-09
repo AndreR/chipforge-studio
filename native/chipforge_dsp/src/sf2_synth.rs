@@ -60,6 +60,105 @@ pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
     Ok(Arc::clone(entry))
 }
 
+/// Inspects a bank-0 GM preset in `sf2_path` and returns its effective playable MIDI key range
+/// `(min_key, max_key)`, clamped to `24..=103` with at least a 12-semitone span.
+///
+/// Intersects non-global preset regions with their instrument regions and trims open-ended GM outer
+/// zones (`<= 12` / `>= 115`) using valid zone root keys so extreme low/high out-of-range pitches
+/// are avoided. Falls back to `(36, 84)` if the preset or intersecting zones are missing.
+pub fn get_sf2_program_keyrange(sf2_path: &str, gm_program: i32) -> Result<(i32, i32), String> {
+    let sf2 = load_soundfont_cached(sf2_path)?;
+    let Some(preset) = sf2
+        .get_presets()
+        .iter()
+        .find(|p| p.get_bank_number() == 0 && p.get_patch_number() == gm_program)
+    else {
+        return Ok((36, 84));
+    };
+
+    let instruments = sf2.get_instruments();
+    let sample_headers = sf2.get_sample_headers();
+    let mut raw_lo = i32::MAX;
+    let mut raw_hi = i32::MIN;
+    let mut min_root = i32::MAX;
+    let mut max_root = i32::MIN;
+    let mut has_zone = false;
+
+    for p_reg in preset.get_regions() {
+        let p_lo = p_reg.get_key_range_start().clamp(0, 127);
+        let p_hi = p_reg.get_key_range_end().clamp(0, 127);
+        if p_lo > p_hi {
+            continue;
+        }
+        let Some(inst) = instruments.get(p_reg.get_instrument_id()) else {
+            continue;
+        };
+        for i_reg in inst.get_regions() {
+            let i_lo = i_reg.get_key_range_start().clamp(0, 127);
+            let i_hi = i_reg.get_key_range_end().clamp(0, 127);
+            let zone_lo = p_lo.max(i_lo);
+            let zone_hi = p_hi.min(i_hi);
+            if zone_lo > zone_hi {
+                continue;
+            }
+            has_zone = true;
+            raw_lo = raw_lo.min(zone_lo);
+            raw_hi = raw_hi.max(zone_hi);
+
+            let rk = i_reg.get_root_key();
+            let sample_orig = sample_headers
+                .get(i_reg.get_sample_id())
+                .map(|s| s.get_original_pitch())
+                .unwrap_or(-1);
+            let valid_root = if rk == 0 && (1..=127).contains(&sample_orig) {
+                Some(sample_orig)
+            } else if (1..=127).contains(&rk) && rk != sample_orig {
+                Some(rk)
+            } else if (21..=108).contains(&sample_orig) {
+                Some(sample_orig)
+            } else if (1..=127).contains(&rk) {
+                Some(rk)
+            } else {
+                None
+            };
+            if let Some(root) = valid_root {
+                min_root = min_root.min(root);
+                max_root = max_root.max(root);
+            }
+        }
+    }
+
+    if !has_zone {
+        return Ok((36, 84));
+    }
+
+    let mut min_key = raw_lo;
+    let mut max_key = raw_hi;
+    if min_root <= max_root {
+        if min_key <= 12 && max_key >= 115 && (max_root - min_root) < 12 {
+            min_key = (min_root - 18).max(24);
+            max_key = (min_root + 18).min(103);
+        } else {
+            if min_key <= 12 {
+                min_key = min_root.saturating_sub(3).max(min_key);
+            }
+            if max_key >= 115 {
+                max_key = (max_root + 3).min(max_key);
+            }
+        }
+    }
+
+    min_key = min_key.clamp(24, 103);
+    max_key = max_key.clamp(24, 103);
+    if max_key < min_key + 12 {
+        max_key = (min_key + 12).min(103);
+        if max_key < min_key + 12 {
+            min_key = (max_key - 12).max(24);
+        }
+    }
+    Ok((min_key, max_key))
+}
+
 /// Renders a single probe note (or layered programs) using `rustysynth` with default MIDI velocity
 /// (96 melodic / 100 percussion).
 pub fn render_sf2_probe(
@@ -497,5 +596,26 @@ mod tests {
         let mut silent = vec![0.0f32, 5e-6, -5e-6];
         peak_normalize_mono(&mut silent, 0.85);
         assert!((silent[1] - 5e-6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn get_sf2_program_keyrange_handles_missing_and_musescore_presets() {
+        assert!(get_sf2_program_keyrange("nonexistent_font_12345.sf2", 40).is_err());
+
+        let ms_path = r"C:\C64\SoundFonts\MuseScore_General.sf2";
+        if Path::new(ms_path).exists() {
+            let (v_min, v_max) =
+                get_sf2_program_keyrange(ms_path, 40).expect("Violin GM 40 keyrange");
+            assert!(v_min >= 50, "Expected Violin min_key >= 50, got {}", v_min);
+            assert!(v_max >= v_min + 12 && v_max <= 103);
+
+            let (c_min, c_max) =
+                get_sf2_program_keyrange(ms_path, 42).expect("Cello GM 42 keyrange");
+            assert!(c_min <= 42, "Expected Cello min_key <= 42, got {}", c_min);
+            assert!(c_max >= c_min + 12 && c_max <= 103);
+
+            let fallback = get_sf2_program_keyrange(ms_path, 999).expect("Fallback keyrange");
+            assert_eq!(fallback, (36, 84));
+        }
     }
 }

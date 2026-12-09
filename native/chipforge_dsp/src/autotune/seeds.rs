@@ -667,12 +667,55 @@ pub(super) fn generate_analytical_seeds_ex(
     seeds.push(make_seed(&[(0x71, 0x00)], a_est, d_est, s_est, r_est, pw_best1, true));
     // 7c. Analytical Vibrato seed if reference has vibrato
     let max_vib_cents = ref_feats.iter().map(|f| f.max_win_vib_cents).fold(0.0f32, f32::max);
-    if max_vib_cents > 12.0 {
+    if max_vib_cents > 6.0 {
         let mut vib_g = make_seed(&[(0x41, 0x00)], a_est, d_est, s_est, r_est, pw_best1, true);
+        let (vr_sum, vr_cnt) = ref_feats
+            .iter()
+            .filter(|f| f.vib_rate_hz > 0.5)
+            .fold((0.0f64, 0usize), |(s, c), f| (s + f.vib_rate_hz as f64, c + 1));
+        let rate = if vr_cnt > 0 { vr_sum / (vr_cnt as f64) } else { 5.5 };
+        let eff_fps = 50.125 * ms_scale;
+        let cmp = ((eff_fps / (2.0 * rate) - 2.0).round() as i32 & 0xFE).clamp(2, 0x7E);
+        let sh = (((cmp / 2 + 1) as f64 * 100.0) / (max_vib_cents.max(4.0) as f64))
+            .log2()
+            .round() as i32;
+        vib_g.has_vib = 1;
         vib_g.vibdelay = ((3.0 * ms_scale).round() as i32).clamp(1, 12) as u8;
-        vib_g.vib_cmp = (((6.0 * ms_scale).round() as i32) & 0xFE).clamp(2, 16) as u8;
-        vib_g.vib_shift = if max_vib_cents > 45.0 { 4 } else { 5 };
+        vib_g.vib_cmp = cmp as u8;
+        vib_g.vib_shift = sh.clamp(2, 7) as u8;
         seeds.push(vib_g);
+    }
+    // 7c-bis. Analytical slow-swell ADSR seed for slow-bow / pad attacks (t90 >= 10 frames)
+    let best_w_est = if spectral_slope >= 3.5 {
+        0x11u8
+    } else if odd_even_ratio < 1.35 && spectral_slope < 1.8 {
+        0x21u8
+    } else {
+        0x41u8
+    };
+    let (t90_sum, t90_cnt) = ref_feats.iter().fold((0.0f64, 0usize), |(s, c), f| {
+        let gf = f.gate_frames.min(f.rms.len());
+        if gf > 0 {
+            if let Some(idx) = f.rms[..gf].iter().position(|&v| v >= 0.90) {
+                return (s + idx as f64, c + 1);
+            }
+        }
+        (s, c)
+    });
+    if t90_cnt > 0 && (t90_sum / t90_cnt as f64) >= 10.0 {
+        let t90_ms = (t90_sum / t90_cnt as f64) * (1000.0 / PAL_FPS);
+        let mut a_swell = 8u8;
+        let mut best_swell_diff = f64::INFINITY;
+        for a in 8u8..=12u8 {
+            let diff = (SID_ATT_MS_TBL[a as usize] - t90_ms).abs();
+            if diff < best_swell_diff {
+                best_swell_diff = diff;
+                a_swell = a;
+            }
+        }
+        let mut swell_g = make_seed(&[(best_w_est, 0x00)], a_swell, d_est, s_est, r_est, pw_best1, true);
+        swell_g.ad = (a_swell << 4) | (swell_g.ad & 0x0F);
+        seeds.push(swell_g);
     }
     // 7d. Analytical Onset-Noise/Chiff seed if reference has noisy attack
     let avg_flux = ref_feats.iter().map(|f| f.onset_post_flux_rms).sum::<f32>() / n;
@@ -687,13 +730,6 @@ pub(super) fn generate_analytical_seeds_ex(
         .map(|s| s.gate_sec as f64)
         .unwrap_or_else(|| ((ref_feats[mid_i].gate_frames as f64) / PAL_FPS).max(0.15));
     let f0_adsr_pairs = solve_adsr_envelope_f0(&ref_feats[mid_i], mid_gate, sr, is_6581, multispeed);
-    let best_w_est = if spectral_slope >= 3.5 {
-        0x11u8
-    } else if odd_even_ratio < 1.35 && spectral_slope < 1.8 {
-        0x21u8
-    } else {
-        0x41u8
-    };
     let alt_w_est = if best_w_est == 0x41 { 0x21u8 } else { 0x41u8 };
     for (p_idx, &(ad_b, sr_b)) in f0_adsr_pairs.iter().enumerate() {
         let a = (ad_b >> 4) & 0x0F;
@@ -898,8 +934,10 @@ pub fn generate_random_genome(
     if can_long_fx && rng.random_bool(0.45) {
         g.has_vib = 1;
         g.vibdelay = ((rng.random_range(8..=24) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
-        g.vib_cmp = if rng.random_bool(0.5) { 2 } else { 4 };
-        g.vib_shift = rng.random_range(4u8..=6u8);
+        let base_cmp = [2u8, 4, 6, 8][rng.random_range(0..4)];
+        g.vib_cmp = (((base_cmp as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8;
+        let shift_add = (ms_scale.max(1.0).log2().round() as i32).max(0);
+        g.vib_shift = (rng.random_range(4i32..=6i32) + shift_add).clamp(2, 7) as u8;
     } else {
         g.has_vib = 0;
         g.vibdelay = 0;
@@ -1054,7 +1092,9 @@ pub fn mutate_genome_ex(
                 ops.push(12);
             }
             if max_wt_cap >= 3 {
-                ops.push(13); // Portamento 0xF1/0xF2 pitch-scoop / percussive drop
+                if opts.enable_cmd_porta != 0 {
+                    ops.push(13); // Portamento 0xF1/0xF2 pitch-scoop / percussive drop
+                }
                 ops.push(14); // Mid-WT Gate-Off / Re-Gating (Bit 0 = 0 or 0x00)
                 ops.push(15); // Attack/Mid-WT Test-Bit Reset (0x08)
                 ops.push(16); // Free wt_note step / wide jump (+1..+36, 0x80)
@@ -1526,12 +1566,14 @@ pub fn mutate_genome_ex(
             .collect();
         let s_opts = [3 + shift_add, 4 + shift_add, 5 + shift_add, 6 + shift_add];
 
-        if cur_vd == 0 {
+        if cur_vd == 0 || g.has_vib == 0 {
+            g.has_vib = 1;
             g.vibdelay = ((rng.random_range(1..20) as f64 * ms_scale).round() as i32).clamp(1, 220) as u8;
             g.vib_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
             g.vib_shift = s_opts[rng.random_range(0..s_opts.len())].min(7) as u8;
         } else if rng.random::<f64>() < 0.30 {
             g.vibdelay = 0;
+            g.has_vib = 0;
         } else {
             let raw_vstep = rng.random_range(-4..=4);
             let vstep = if raw_vstep != 0 {

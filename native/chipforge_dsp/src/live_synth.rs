@@ -13,13 +13,14 @@
 use crate::audio_player::SidPreviewNote;
 use crate::resid_fp::{EnvState, SidFpSingleVoice};
 use crate::sid_model::{
-    genome_uses_pulse, gt2_note_to_freq_word, FilterSpec, SidGenome, PAL_FPS,
+    apply_filter_keytrack, filter_keytrack_factor, genome_uses_pulse, gt2_note_to_freq_word,
+    FilterSpec, SidGenome, PAL_FPS,
 };
 #[cfg(test)]
 use crate::sid_model::FastGt2SidRenderer;
 
 const MAX_VOICES: usize = 6;
-const MAX_MOD_TBL_LEN: usize = 8;
+const MAX_MOD_TBL_LEN: usize = 17;
 
 fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &mut [u8; MAX_MOD_TBL_LEN]) -> usize {
     let mut len = 0usize;
@@ -59,31 +60,72 @@ fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &
 fn build_ftbl_into(
     fs: &FilterSpec,
     is_6581: bool,
+    midi_pitch: i32,
     ft_l: &mut [u8; MAX_MOD_TBL_LEN],
     ft_r: &mut [u8; MAX_MOD_TBL_LEN],
 ) -> usize {
     if fs.filt_enabled == 0 {
         return 0;
     }
+    let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
+    if fs.ft_len > 0 {
+        let len = (fs.ft_len as usize).min(16);
+        let apply_kt = filter_keytrack_factor(fs.filt_res) != 0.0 && midi_pitch != 60;
+        for i in 0..len {
+            ft_l[i] = fs.ft_l[i];
+            ft_r[i] = if ft_l[i] == 0x00 && apply_kt {
+                apply_filter_keytrack(
+                    fs.ft_r[i].clamp(cut_floor, 0xFF),
+                    midi_pitch,
+                    fs.filt_res,
+                    is_6581,
+                )
+                .clamp(cut_floor, 0xFF)
+            } else {
+                fs.ft_r[i]
+            };
+        }
+        let loop_target = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
+            (fs.ft_loop as u8) + 1
+        } else {
+            0
+        };
+        ft_l[len] = 0xFF;
+        ft_r[len] = loop_target;
+        return len + 1;
+    }
+
     let mut f_mode = fs.filt_mode & 0xF0;
     if (f_mode & 0x70) == 0 {
         f_mode = 0x90;
     } else {
         f_mode |= 0x80;
     }
-    let f_res = fs.filt_res.min(15);
+    let f_res = fs.filt_res & 0x0F;
     let mut f_mask = fs.filt_voice_mask & 0x07;
     if f_mask == 0 {
         f_mask = 0x03;
     }
-    let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
-    let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xF4);
+    let f_cut = apply_filter_keytrack(
+        fs.filt_cutoff.clamp(cut_floor, 0xFF),
+        midi_pitch,
+        fs.filt_res,
+        is_6581,
+    )
+    .clamp(cut_floor, 0xFF);
 
     if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
+        let env_start = apply_filter_keytrack(
+            fs.filt_env_start.clamp(cut_floor, 0xFF),
+            midi_pitch,
+            fs.filt_res,
+            is_6581,
+        )
+        .clamp(cut_floor, 0xFF);
         ft_l[0] = 0x80 | (f_mode & 0x70);
         ft_r[0] = ((f_res & 0x0F) << 4) | (f_mask & 0x07);
         ft_l[1] = 0x00;
-        ft_r[1] = fs.filt_env_start;
+        ft_r[1] = env_start;
         ft_l[2] = fs.filt_env_ticks.clamp(1, 127) & 0x7F;
         ft_r[2] = fs.filt_env_step as u8;
         ft_l[3] = 0x00;
@@ -333,11 +375,23 @@ impl LiveVoice {
         self.pt_time = 0;
 
         if self.has_filter {
-            self.ft_len = build_ftbl_into(&self.filter, is_6581, &mut self.ft_l, &mut self.ft_r);
+            self.ft_len = build_ftbl_into(
+                &self.filter,
+                is_6581,
+                self.midi_pitch,
+                &mut self.ft_l,
+                &mut self.ft_r,
+            );
             self.ft_ptr = if self.ft_len > 0 { 1 } else { 0 };
-            let cut_floor: u8 = if is_6581 { 0x34 } else { 0x0C };
-            self.cur_filt_cutoff = self.filter.filt_cutoff.clamp(cut_floor, 0xF4);
-            self.cur_filt_res = self.filter.filt_res.min(15);
+            let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
+            self.cur_filt_cutoff = apply_filter_keytrack(
+                self.filter.filt_cutoff.clamp(cut_floor, 0xFF),
+                self.midi_pitch,
+                self.filter.filt_res,
+                is_6581,
+            )
+            .clamp(cut_floor, 0xFF);
+            self.cur_filt_res = self.filter.filt_res & 0x0F;
             let fm = self.filter.filt_mode & 0xF0;
             self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
         } else {
@@ -407,7 +461,7 @@ impl LiveVoice {
         if self.has_filter {
             self.sid.filter.write_fc_lo(0x00);
             self.sid.filter.write_fc_hi(self.cur_filt_cutoff);
-            self.sid.filter.write_res_filt((self.cur_filt_res << 4) | 0x01);
+            self.sid.filter.write_res_filt(((self.cur_filt_res & 0x0F) << 4) | 0x01);
             self.sid.filter.write_mode_vol((self.cur_filt_mode & 0x70) | 0x0F);
         } else {
             self.sid.filter.write_res_filt(0x00);

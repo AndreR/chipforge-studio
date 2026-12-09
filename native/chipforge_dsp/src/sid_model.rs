@@ -245,10 +245,59 @@ pub fn compute_physical_gatetimers(multispeed: i32) -> (u8, u8) {
     (gt_hr, gt_nohr)
 }
 
+#[inline]
+fn cutoff_hz_lut(is_6581: bool) -> &'static [f32; 256] {
+    static LUT_8580: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    static LUT_6581: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lock = if is_6581 { &LUT_6581 } else { &LUT_8580 };
+    lock.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let fc11 = ((i as u16) * 8).min(2047);
+            FilterFp::cutoff_hz_for_fc(fc11, is_6581) as f32
+        })
+    })
+}
+
 pub fn gt2_cutoff_byte_to_hz(cutoff_byte: f64, is_6581: bool) -> f64 {
     let c = cutoff_byte.clamp(0.0, 255.0);
+    if (c - c.round()).abs() < 1e-9 {
+        return cutoff_hz_lut(is_6581)[c.round() as usize] as f64;
+    }
     let fc11 = (c * 8.0).round().clamp(0.0, 2047.0) as u16;
     FilterFp::cutoff_hz_for_fc(fc11, is_6581)
+}
+
+#[inline]
+pub fn filter_keytrack_factor(filt_res: u8) -> f32 {
+    match (filt_res >> 4) & 0x07 {
+        1 => 0.25,
+        2 => 0.50,
+        3 => 0.75,
+        4 => 1.00,
+        _ => 0.0,
+    }
+}
+
+#[inline]
+pub fn apply_filter_keytrack(cutoff: u8, midi_pitch: i32, filt_res: u8, is_6581: bool) -> u8 {
+    let kt = filter_keytrack_factor(filt_res);
+    if kt == 0.0 || midi_pitch == 60 {
+        return cutoff;
+    }
+    let lut = cutoff_hz_lut(is_6581);
+    let base_hz = lut[cutoff as usize] as f64;
+    let target_hz = base_hz * 2.0f64.powf(((midi_pitch - 60) as f64) * (kt as f64) / 12.0);
+    let cut_floor: usize = if is_6581 { 0x34 } else { 0x04 };
+    let mut best_c = cut_floor;
+    let mut best_diff = f64::INFINITY;
+    for c in cut_floor..=0xFF {
+        let diff = ((lut[c] as f64) - target_hz).abs();
+        if diff < best_diff {
+            best_diff = diff;
+            best_c = c;
+        }
+    }
+    best_c as u8
 }
 
 pub fn genome_uses_pulse(g: &SidGenome) -> bool {
@@ -295,7 +344,7 @@ pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
 
     let has_self_osc = f.map_or(false, |fl| {
         fl.filt_enabled != 0
-            && (fl.filt_res >= 12
+            && ((fl.filt_res & 0x0F) >= 12
                 || fl.ft_len > 0
                 || (fl.filt_stage2_delay > 0 && ((fl.filt_stage2_res_mask >> 4) & 0x0F) >= 12))
     });
@@ -578,7 +627,7 @@ impl FastGt2SidRenderer {
         Self::build_temp_ptbl_static(genome)
     }
 
-    pub fn build_temp_ftbl_static(fs: &FilterSpec, is_6581: bool) -> (Vec<u8>, Vec<u8>) {
+    pub fn build_temp_ftbl_static(fs: &FilterSpec, is_6581: bool, midi_pitch: i32) -> (Vec<u8>, Vec<u8>) {
         if fs.filt_enabled == 0 {
             return (Vec::new(), Vec::new());
         }
@@ -586,6 +635,20 @@ impl FastGt2SidRenderer {
             let len = (fs.ft_len as usize).min(16);
             let mut ft_l = fs.ft_l[..len].to_vec();
             let mut ft_r = fs.ft_r[..len].to_vec();
+            if filter_keytrack_factor(fs.filt_res) != 0.0 && midi_pitch != 60 {
+                let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
+                for i in 0..len {
+                    if ft_l[i] == 0x00 {
+                        ft_r[i] = apply_filter_keytrack(
+                            ft_r[i].clamp(cut_floor, 0xFF),
+                            midi_pitch,
+                            fs.filt_res,
+                            is_6581,
+                        )
+                        .clamp(cut_floor, 0xFF);
+                    }
+                }
+            }
             let loop_target = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
                 (fs.ft_loop as u8) + 1
             } else {
@@ -603,13 +666,19 @@ impl FastGt2SidRenderer {
         } else {
             f_mode |= 0x80;
         }
-        let f_res = fs.filt_res.min(15);
+        let f_res = fs.filt_res & 0x0F;
         let mut f_mask = fs.filt_voice_mask & 0x07;
         if f_mask == 0 {
             f_mask = 0x03;
         }
         let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
-        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
+        let f_cut = apply_filter_keytrack(
+            fs.filt_cutoff.clamp(cut_floor, 0xFF),
+            midi_pitch,
+            fs.filt_res,
+            is_6581,
+        )
+        .clamp(cut_floor, 0xFF);
 
         ft_l.push(f_mode);
         ft_r.push((f_res << 4) | f_mask);
@@ -625,7 +694,13 @@ impl FastGt2SidRenderer {
             let s2_mode = if s2_bypass { 0x90 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
             let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
             let s2_mask = if s2_bypass { 0x00 } else { f_mask };
-            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF);
+            let s2_cut = apply_filter_keytrack(
+                fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF),
+                midi_pitch,
+                fs.filt_res,
+                is_6581,
+            )
+            .clamp(cut_floor, 0xFF);
             return (
                 vec![s1_mode, 0x00, s2_delay, s2_mode, 0x00, 0xFF],
                 vec![(f_res << 4) | s1_mask, f_cut, 0x00, (s2_res << 4) | s2_mask, s2_cut, 0x00],
@@ -633,6 +708,13 @@ impl FastGt2SidRenderer {
         }
 
         if fs.ft_len == 0 && fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
+            let env_start = apply_filter_keytrack(
+                fs.filt_env_start.clamp(cut_floor, 0xFF),
+                midi_pitch,
+                fs.filt_res,
+                is_6581,
+            )
+            .clamp(cut_floor, 0xFF);
             return (
                 vec![
                     0x80 | (f_mode & 0x70),
@@ -643,7 +725,7 @@ impl FastGt2SidRenderer {
                 ],
                 vec![
                     ((f_res & 0x0F) << 4) | (f_mask & 0x07),
-                    fs.filt_env_start,
+                    env_start,
                     fs.filt_env_step as u8,
                     f_cut,
                     0x00,
@@ -671,11 +753,16 @@ impl FastGt2SidRenderer {
         (ft_l, ft_r)
     }
 
-    fn build_temp_ftbl(&self, fs: &FilterSpec) -> (Vec<u8>, Vec<u8>) {
-        Self::build_temp_ftbl_static(fs, self.is_6581)
+    fn build_temp_ftbl(&self, fs: &FilterSpec, midi_pitch: i32) -> (Vec<u8>, Vec<u8>) {
+        Self::build_temp_ftbl_static(fs, self.is_6581, midi_pitch)
     }
 
-    pub(crate) fn compute_filter_frames_raw(&self, fs: Option<&FilterSpec>, n_frames: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    pub(crate) fn compute_filter_frames_raw(
+        &self,
+        fs: Option<&FilterSpec>,
+        n_frames: usize,
+        midi_pitch: i32,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let fs = match fs {
             Some(f) if f.filt_enabled != 0 => f,
             _ => {
@@ -693,9 +780,15 @@ impl FastGt2SidRenderer {
         } else {
             f_mode |= 0x80;
         }
-        let f_res = fs.filt_res.min(15);
+        let f_res = fs.filt_res & 0x0F;
         let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x04 };
-        let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
+        let f_cut = apply_filter_keytrack(
+            fs.filt_cutoff.clamp(cut_floor, 0xFF),
+            midi_pitch,
+            fs.filt_res,
+            self.is_6581,
+        )
+        .clamp(cut_floor, 0xFF);
 
         if fs.ft_len == 0 && fs.filt_stage2_delay > 0 {
             let s1_bypass = (fs.filt_mode & 0x70) == 0;
@@ -703,7 +796,13 @@ impl FastGt2SidRenderer {
             let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
             let s2_fmode = if s2_bypass { 0x00 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
             let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
-            let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF);
+            let s2_cut = apply_filter_keytrack(
+                fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF),
+                midi_pitch,
+                fs.filt_res,
+                self.is_6581,
+            )
+            .clamp(cut_floor, 0xFF);
             let delay_f = (fs.filt_stage2_delay as usize).clamp(1, 32).min(n_frames);
             let mut frame_cut = vec![f_cut; n_frames];
             let mut frame_res = vec![f_res; n_frames];
@@ -717,7 +816,13 @@ impl FastGt2SidRenderer {
         }
 
         if fs.ft_len == 0 && fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
-            let env_start = fs.filt_env_start as i32;
+            let env_start = apply_filter_keytrack(
+                fs.filt_env_start.clamp(cut_floor, 0xFF),
+                midi_pitch,
+                fs.filt_res,
+                self.is_6581,
+            )
+            .clamp(cut_floor, 0xFF) as i32;
             let env_step = fs.filt_env_step as i32;
             let sweep_n = (fs.filt_env_ticks as usize).clamp(1, 127).min(n_frames);
             let mut frame_cut = vec![f_cut; n_frames];
@@ -734,7 +839,7 @@ impl FastGt2SidRenderer {
             return (vec![f_cut; n_frames], vec![f_res; n_frames], vec![f_mode; n_frames]);
         }
 
-        let (ft_l, ft_r) = self.build_temp_ftbl(fs);
+        let (ft_l, ft_r) = self.build_temp_ftbl(fs, midi_pitch);
         let mut c_ft_ptr: usize = if !ft_l.is_empty() { 1 } else { 0 };
         let mut c_filttime: u8 = 0;
         let mut c_filt_cutoff: u8 = f_cut;
@@ -936,6 +1041,7 @@ impl FastGt2SidRenderer {
         shared_filter: Option<&FilterSpec>,
         voice_filt_mask: u8,
         aa_decimation: bool,
+        midi_pitch: i32,
     ) -> Vec<f32> {
         let k = dry_voices.len().min(3);
         if k == 0 {
@@ -963,7 +1069,7 @@ impl FastGt2SidRenderer {
         let has_filter = shared_filter.map_or(false, |f| f.filt_enabled != 0) && v_mask_active != 0;
 
         let (frame_cut, frame_res, frame_fmode) = if has_filter {
-            self.compute_filter_frames_raw(shared_filter, n_frames.max(1))
+            self.compute_filter_frames_raw(shared_filter, n_frames.max(1), midi_pitch)
         } else {
             (vec![0u8; 1], vec![0u8; 1], vec![0x00u8; 1])
         };
@@ -1639,26 +1745,7 @@ impl FastGt2SidRenderer {
         (dry_out, vf.n_frames, vf.has_test_f0, env_peak)
     }
 
-    pub fn apply_filter_to_dry(
-        &self,
-        dry_out: &[f32],
-        n_frames: usize,
-        has_test_f0: bool,
-        section_filter: Option<&FilterSpec>,
-        role_ch: u8,
-        trim_test_f0: bool,
-    ) -> Vec<f32> {
-        self.apply_filter_to_dry_ex(
-            dry_out,
-            n_frames,
-            has_test_f0,
-            section_filter,
-            role_ch,
-            trim_test_f0,
-            false,
-        )
-    }
-
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_filter_to_dry_ex(
         &self,
         dry_out: &[f32],
@@ -1668,6 +1755,7 @@ impl FastGt2SidRenderer {
         role_ch: u8,
         trim_test_f0: bool,
         aa_decimation: bool,
+        midi_pitch: i32,
     ) -> Vec<f32> {
         let voice_bit = 1u8 << (role_ch & 0x07);
         let voice_is_filtered = match section_filter {
@@ -1676,7 +1764,7 @@ impl FastGt2SidRenderer {
         };
 
         let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
-            self.compute_filter_frames_raw(section_filter, n_frames)
+            self.compute_filter_frames_raw(section_filter, n_frames, midi_pitch)
         } else {
             (vec![0xFF; 1], vec![0; 1], vec![0x90; 1])
         };
@@ -2145,6 +2233,7 @@ impl FastGt2SidRenderer {
             genome.role_ch,
             trim_test_f0,
             aa_decimation,
+            midi_pitch,
         );
         (out, env_peak)
     }
@@ -2614,7 +2703,7 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             let voice_bit = 1u8 << (lspec.genome.role_ch & 0x07);
             let has_filter = lspec.filter.filt_enabled != 0 && (lspec.filter.filt_voice_mask & voice_bit) != 0;
             let (f_cut, f_res, f_mode) = if has_filter {
-                renderer.compute_filter_frames_raw(Some(&lspec.filter), span_f.max(vf.n_frames))
+                renderer.compute_filter_frames_raw(Some(&lspec.filter), span_f.max(vf.n_frames), an.midi_pitch)
             } else {
                 (Vec::new(), Vec::new(), Vec::new())
             };

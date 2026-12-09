@@ -36,7 +36,10 @@ use loss::{compute_audio_features, compute_patch_loss_ms, AudioFeatures};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
-use sf2_synth::{render_fallback_probe, render_sf2_combo_probe, render_sf2_probe_with_vel, Sf2MixLayer};
+use sf2_synth::{
+    get_sf2_program_keyrange, render_fallback_probe, render_sf2_combo_probe,
+    render_sf2_probe_with_vel, Sf2MixLayer,
+};
 use shared_opt::active_filter_opt;
 pub use sid_model::{
     render_sidfont_sequence_stereo, FastGt2SidRenderer, FilterSpec, SequenceLayerSpec, SidGenome,
@@ -3230,6 +3233,52 @@ pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
     )
 }
 
+/// Applies pitch-relative filter keytracking to a GT2 cutoff byte using cached 8580/6581 LUTs.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_apply_filter_keytrack(
+    cutoff: u8,
+    midi_pitch: i32,
+    filt_res: u8,
+    is_6581: u8,
+) -> u8 {
+    ffi_guard(
+        cutoff,
+        AssertUnwindSafe(|| {
+            sid_model::apply_filter_keytrack(cutoff, midi_pitch, filt_res, is_6581 != 0)
+        }),
+    )
+}
+
+/// Queries the playable MIDI key range `(min_key, max_key)` for a bank-0 GM program in `sf2_path`.
+/// Returns `1` on success (writing `*out_min_key` and `*out_max_key`), or `0` on failure.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_get_sf2_program_keyrange(
+    sf2_path: *const c_char,
+    gm_program: i32,
+    out_min_key: *mut i32,
+    out_max_key: *mut i32,
+) -> i32 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if sf2_path.is_null() || out_min_key.is_null() || out_max_key.is_null() {
+                return 0;
+            }
+            let Ok(sf2_str) = CStr::from_ptr(sf2_path).to_str() else {
+                return 0;
+            };
+            match get_sf2_program_keyrange(sf2_str, gm_program) {
+                Ok((min_key, max_key)) => {
+                    *out_min_key = min_key;
+                    *out_max_key = max_key;
+                    1
+                }
+                Err(_) => 0,
+            }
+        }),
+    )
+}
+
 /// Optimizes a single SID percussion patch (when `enable_filter != 0`, includes per-drum HP/BP/LP
 /// filter co-tuning, RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length)
 /// against `ref_wav`. Returns `0` on success, `-1` on invalid arguments.
@@ -3560,12 +3609,12 @@ pub unsafe extern "C" fn chipforge_extract_ref_erb_sig(
     sr: u32,
     midi_pitch: i32,
     gate_sec: f32,
-    out_sig436: *mut f32,
+    out_sig444: *mut f32,
 ) -> i32 {
     ffi_guard(
         -1,
         AssertUnwindSafe(|| {
-            if wav_ptr.is_null() || out_sig436.is_null() || wav_len <= 0 || sr == 0 || !gate_sec.is_finite() {
+            if wav_ptr.is_null() || out_sig444.is_null() || wav_len <= 0 || sr == 0 || !gate_sec.is_finite() {
                 return -1;
             }
             let wav = std::slice::from_raw_parts(wav_ptr, wav_len as usize);
@@ -3575,8 +3624,8 @@ pub unsafe extern "C" fn chipforge_extract_ref_erb_sig(
             let eff_gate = (gate_sec as f64 - trim_sec).max(0.02);
             let peak = trimmed.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
             let feat = loss::compute_audio_features(trimmed, sr, midi_pitch, Some(eff_gate), peak);
-            let sig = autotune::pack_erb_sig436(&feat);
-            std::ptr::copy_nonoverlapping(sig.as_ptr(), out_sig436, 436);
+            let sig = autotune::pack_erb_sig444(&feat);
+            std::ptr::copy_nonoverlapping(sig.as_ptr(), out_sig444, 444);
             0
         }),
     )
@@ -3615,7 +3664,7 @@ pub unsafe extern "C" fn chipforge_discover_score_batch(
             {
                 return -1;
             }
-            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+            let Some(sig_floats) = (num_targets as usize).checked_mul(444) else {
                 return -1;
             };
             let sig_slice = std::slice::from_raw_parts(target_sigs_ptr, sig_floats);
@@ -3677,7 +3726,7 @@ pub unsafe extern "C" fn chipforge_discover_drum_score_batch(
             {
                 return -1;
             }
-            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+            let Some(sig_floats) = (num_targets as usize).checked_mul(444) else {
                 return -1;
             };
             let sig_slice = std::slice::from_raw_parts(target_sigs_ptr, sig_floats);
@@ -3742,7 +3791,7 @@ pub unsafe extern "C" fn chipforge_discover_greenfield_2v3v_batch(
             {
                 return -1;
             }
-            let Some(sig_floats) = (num_targets as usize).checked_mul(436) else {
+            let Some(sig_floats) = (num_targets as usize).checked_mul(444) else {
                 return -1;
             };
             if seed_count > 0 && (seed_genomes.is_null() || seed_filters.is_null()) {

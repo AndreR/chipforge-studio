@@ -1462,7 +1462,7 @@ pub(super) fn screen_filter_grid_for_bases(
                         .iter()
                         .map(|fspec| {
                             (fspec.filt_enabled != 0 && (fspec.filt_voice_mask & 0x07) != 0)
-                                .then(|| renderer.compute_filter_frames_raw(Some(fspec), nf_l))
+                                .then(|| renderer.compute_filter_frames_raw(Some(fspec), nf_l, eff_pitch))
                         })
                         .collect();
 
@@ -1486,7 +1486,7 @@ pub(super) fn screen_filter_grid_for_bases(
                                     ff_l.push((c.clone(), r.clone(), m.clone(), true));
                                 } else {
                                     let (c, r, m) =
-                                        renderer.compute_filter_frames_raw(Some(fspec), nf_l);
+                                        renderer.compute_filter_frames_raw(Some(fspec), nf_l, eff_pitch);
                                     ff_l.push((c, r, m, true));
                                 }
                             } else {
@@ -1536,7 +1536,7 @@ pub(super) fn screen_filter_grid_for_bases(
                                         (fspec.filt_enabled != 0
                                             && (fspec.filt_voice_mask & 0x07) != 0)
                                             .then(|| {
-                                                renderer.compute_filter_frames_raw(Some(fspec), nf_s)
+                                                renderer.compute_filter_frames_raw(Some(fspec), nf_s, eff_pitch)
                                             })
                                     })
                                     .collect();
@@ -1564,7 +1564,7 @@ pub(super) fn screen_filter_grid_for_bases(
                                                 ff_s.push((c.clone(), r.clone(), m.clone(), true));
                                             } else {
                                                 let (c, r, m) = renderer
-                                                    .compute_filter_frames_raw(Some(fspec), nf_s);
+                                                    .compute_filter_frames_raw(Some(fspec), nf_s, eff_pitch);
                                                 ff_s.push((c, r, m, true));
                                             }
                                         } else {
@@ -1671,7 +1671,7 @@ pub(super) fn screen_filter_grid_for_bases(
                     .map(|fspec| {
                         let vf = fspec.filt_enabled != 0 && (fspec.filt_voice_mask & voice_bit) != 0;
                         if vf {
-                            let (c, r, m) = renderer.compute_filter_frames_raw(Some(fspec), nf);
+                            let (c, r, m) = renderer.compute_filter_frames_raw(Some(fspec), nf, eff_pitch);
                             (c, r, m, true)
                         } else {
                             (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
@@ -1756,6 +1756,7 @@ pub(super) fn screen_filter_grid_for_bases(
                     bg.role_ch,
                     true,
                     aa_decim,
+                    eff_pitch,
                 );
                 if wl.len() > n_target {
                     wl.truncate(n_target);
@@ -1779,6 +1780,7 @@ pub(super) fn screen_filter_grid_for_bases(
                     bg.role_ch,
                     true,
                     aa_decim,
+                    eff_pitch,
                 );
                 if ws.len() > n_target {
                     ws.truncate(n_target);

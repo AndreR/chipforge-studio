@@ -2807,6 +2807,25 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float rise_log_diff = log2f((cf->onset_rise_ms + 4.0f) / (rf->onset_rise_ms + 4.0f));
     const float att_timing_loss = (rise_log_diff / 1.2f) * (rise_log_diff / 1.2f);
 
+    const int32_t c_gf = cf->gate_frames;
+    int32_t ref_t50 = r_gf, ref_t90 = r_gf;
+    const int32_t r_t_end = (r_gf < r_nf) ? r_gf : r_nf;
+    for (int32_t t = 0; t < r_t_end; ++t) {
+        const float v = __ldg(&rf->rms[t]);
+        if (ref_t50 == r_gf && v >= 0.50f) ref_t50 = t;
+        if (v >= 0.90f) { ref_t90 = t; break; }
+    }
+    int32_t cand_t50 = c_gf, cand_t90 = c_gf;
+    const int32_t c_t_end = (c_gf < c_nf) ? c_gf : c_nf;
+    for (int32_t t = 0; t < c_t_end; ++t) {
+        const float v = __ldg(&cf->rms[t]);
+        if (cand_t50 == c_gf && v >= 0.50f) cand_t50 = t;
+        if (v >= 0.90f) { cand_t90 = t; break; }
+    }
+    const float d_t50 = log2f(((float)cand_t50 + 3.0f) / ((float)ref_t50 + 3.0f)) / 1.5f;
+    const float d_t90 = log2f(((float)cand_t90 + 3.0f) / ((float)ref_t90 + 3.0f)) / 1.5f;
+    const float env_ramp_loss = 0.16f * d_t50 * d_t50 + 0.18f * d_t90 * d_t90;
+
     const float d_se_r = rf->sust_early_rms - cf->sust_early_rms;
     const float d_sl_r = rf->sust_late_rms - cf->sust_late_rms;
     const float d_rl_r = rf->rel_rms - cf->rel_rms;
@@ -2814,6 +2833,12 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float decay_drop_loss = 0.45f * (d_se_r * d_se_r + d_sl_r * d_sl_r)
         + 0.25f * (d_rl_r * d_rl_r)
         + 0.45f * (d_rll_r * d_rll_r);
+
+    float rel_def_loss = 0.0f;
+    if (rf->rel_rms > 0.08f) {
+        const float d = fmaxf(rf->rel_rms - cf->rel_rms - 0.04f, 0.0f) / 0.25f;
+        rel_def_loss = 0.35f * d * d;
+    }
 
     const int32_t n_ed = (rf->early_decay_len < cf->early_decay_len) ? rf->early_decay_len : cf->early_decay_len;
     float early_decay_loss = 0.0f;
@@ -2893,7 +2918,8 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
 
     // 3. Harmonic Partials H1..H16 & Fine 48-band Sustain Ceiling
     float early_h_sum = 0.0f, sust_h_sum = 0.0f, rel_h_sum = 0.0f;
-    float sust_h_invented_max = 0.0f, low_h14_sum = 0.0f;
+    float sust_h_invented_max = 0.0f, sust_h_deficit_max = 0.0f, low_h14_sum = 0.0f;
+    float low_h_slope_sq_sum = 0.0f, prev_ref_h = 0.0f, prev_cand_h = 0.0f;
     for (int32_t i = 0; i < 16; ++i) {
         const float reh = __ldg(&rf->early_harm[i]);
         const float ceh = __ldg(&cf->early_harm[i]);
@@ -2912,6 +2938,18 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         const float dsl = rsl - csl;
         const float dsf = rsf - csf;
         sust_h_sum += 0.45f * dse * dse + 0.55f * dsl * dsl + dsf * dsf;
+        const float ref_h = 0.45f * rse + 0.55f * rsl;
+        const float cand_h = 0.45f * cse + 0.55f * csl;
+        if (ref_h > 0.20f) {
+            const float def_h = fmaxf(ref_h - cand_h - 0.10f, 0.0f);
+            if (def_h > sust_h_deficit_max) sust_h_deficit_max = def_h;
+        }
+        if (i >= 1 && i < 6) {
+            const float d_slope = (prev_ref_h - ref_h) - (prev_cand_h - cand_h);
+            low_h_slope_sq_sum += d_slope * d_slope;
+        }
+        prev_ref_h = ref_h;
+        prev_cand_h = cand_h;
         if (i >= 1) {
             const float ex_h = fmaxf(0.45f * (cse - rse) + 0.55f * (csl - rsl) - 0.08f, 0.0f);
             if (ex_h > sust_h_invented_max) sust_h_invented_max = ex_h;
@@ -2926,15 +2964,24 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float sust_h_loss = sust_h_sum * (1.0f / 16.0f);
     const float rel_h_loss = rel_h_sum * (1.0f / 16.0f);
     const float low_h14_loss = low_h14_sum * 0.25f;
+    const float low_h_slope_loss = low_h_slope_sq_sum * (1.0f / 5.0f);
 
     float sust_fine_excess_max = 0.0f;
     float sust_fine_excess_sq_sum = 0.0f;
+    float sust_fine_deficit_sq_sum = 0.0f;
     for (int32_t b = 0; b < 48; ++b) {
-        const float ex_f = fmaxf((__ldg(&cf->sust_fine_spec[b]) - __ldg(&rf->sust_fine_spec[b])) - 0.10f, 0.0f);
+        const float rf_s = __ldg(&rf->sust_fine_spec[b]);
+        const float cf_s = __ldg(&cf->sust_fine_spec[b]);
+        const float ex_f = fmaxf((cf_s - rf_s) - 0.10f, 0.0f);
         if (ex_f > sust_fine_excess_max) sust_fine_excess_max = ex_f;
         sust_fine_excess_sq_sum += ex_f * ex_f;
+        if (rf_s > 0.25f) {
+            const float def_f = fmaxf(rf_s - cf_s - 0.12f, 0.0f);
+            sust_fine_deficit_sq_sum += def_f * def_f;
+        }
     }
     const float sust_fine_excess_mean_sq = sust_fine_excess_sq_sum * (1.0f / 48.0f);
+    const float sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum * (1.0f / 48.0f);
 
     // 4. Time-Evolving 24-Band ERB Spectrum
     const float brightness = job.brightness;
@@ -3141,9 +3188,14 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
             const float fe = fmaxf(cf->fast_vib_cents - rf->fast_vib_cents - 2.0f, 0.0f) / 6.0f;
             const float fs = (rf->fast_vib_cents - cf->fast_vib_cents) / 15.0f;
             float rate_match = 0.0f;
-            if (rf->sust_vib_cents >= 6.0f && cf->sust_vib_cents >= 6.0f) {
-                const float rm = (rf->vib_rate_hz - cf->vib_rate_hz) / 2.0f;
-                rate_match = rm * rm * 0.6f;
+            if (rf->sust_vib_cents >= 6.0f) {
+                if (cf->sust_vib_cents >= 6.0f) {
+                    const float lr = log2f((cf->vib_rate_hz + 0.5f) / (rf->vib_rate_hz + 0.5f)) / 0.45f;
+                    rate_match = lr * lr * 0.8f;
+                } else {
+                    const float mv = (rf->sust_vib_cents - cf->sust_vib_cents) / 10.0f;
+                    rate_match = mv * mv * 0.8f;
+                }
             }
             vib_loss = bv * bv + be * be * 1.5f + we * we * 1.5f + wd * wd * 0.5f
                 + le * le * 1.4f + pe * pe * 1.4f + fe * fe * 2.5f + fs * fs * 0.3f + rate_match;
@@ -3204,9 +3256,11 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.16f * onset_env_loss
         + 0.18f * onset_punch_loss
         + 0.07f * decay_drop_loss
+        + rel_def_loss
         + 0.22f * rel_env_loss
         + hang_loss
         + 0.14f * att_timing_loss
+        + env_ramp_loss
         + 0.11f * onset_mr_loss
         + 0.06f * att_seq_loss
         + 0.10f * onset_click_loss
@@ -3216,9 +3270,12 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.05f * early_h_loss
         + 0.15f * sust_h_loss
         + 0.45f * sust_h_invented_max * sust_h_invented_max
+        + 0.18f * sust_h_deficit_max * sust_h_deficit_max
         + 0.75f * sust_fine_excess_max * sust_fine_excess_max
         + 0.60f * sust_fine_excess_mean_sq
+        + 0.25f * sust_fine_deficit_mean_sq
         + 0.12f * low_h14_loss
+        + 0.10f * low_h_slope_loss
         + 0.03f * rel_h_loss
         + 0.22f * sust_erb_loss
         + 0.05f * rel_erb_loss
@@ -3234,7 +3291,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + tick_flux_loss
         + impurity_loss
         + flatness_crest_loss
-        + 0.14f * vib_loss
+        + 0.22f * vib_loss
         + 0.03f * sust_c_loss
         + 0.02f * att_c_loss
         + 0.04f * c_drop_loss
@@ -4293,6 +4350,25 @@ __device__ float stft_eval_finalize_loss(
             + 1.5f * (rel_slope_err_sum / (float)(nf - rel_s - 1));
     }
 
+    const int32_t r_nf = rf->n_frames;
+    int32_t ref_t50 = r_gf, ref_t90 = r_gf;
+    const int32_t r_t_end = (r_gf < r_nf) ? r_gf : r_nf;
+    for (int32_t t = 0; t < r_t_end; ++t) {
+        const float v = __ldg(&rf->rms[t]);
+        if (ref_t50 == r_gf && v >= 0.50f) ref_t50 = t;
+        if (v >= 0.90f) { ref_t90 = t; break; }
+    }
+    int32_t cand_t50 = gate_f, cand_t90 = gate_f;
+    const int32_t c_t_end = (gate_f < n_frames) ? gate_f : n_frames;
+    for (int32_t t = 0; t < c_t_end; ++t) {
+        const float v = S.s_norm_rms[t];
+        if (cand_t50 == gate_f && v >= 0.50f) cand_t50 = t;
+        if (v >= 0.90f) { cand_t90 = t; break; }
+    }
+    const float d_t50 = log2f(((float)cand_t50 + 3.0f) / ((float)ref_t50 + 3.0f)) / 1.5f;
+    const float d_t90 = log2f(((float)cand_t90 + 3.0f) / ((float)ref_t90 + 3.0f)) / 1.5f;
+    const float env_ramp_loss = 0.16f * d_t50 * d_t50 + 0.18f * d_t90 * d_t90;
+
     float cand_se_r = S.s_norm_rms[n_frames - 1];
     if (sust_mid > sust_start) {
         float s = 0.0f;
@@ -4321,6 +4397,12 @@ __device__ float stft_eval_finalize_loss(
         + (rf->sust_late_rms - cand_sl_r) * (rf->sust_late_rms - cand_sl_r))
         + 0.25f * (rf->rel_rms - cand_rl_r) * (rf->rel_rms - cand_rl_r)
         + 0.45f * (rf->rel_late_rms - cand_rll_r) * (rf->rel_late_rms - cand_rll_r);
+
+    float rel_def_loss = 0.0f;
+    if (rf->rel_rms > 0.08f) {
+        const float d = fmaxf(rf->rel_rms - cand_rl_r - 0.04f, 0.0f) / 0.25f;
+        rel_def_loss = 0.35f * d * d;
+    }
 
     int ed_len = (gate_f < 16) ? gate_f : 16;
     ed_len = (ed_len > 1) ? (ed_len - 1) : 0;
@@ -4359,7 +4441,8 @@ __device__ float stft_eval_finalize_loss(
     const bool has_rel = (rel_end > gate_f);
     const float inv_rel = has_rel ? (1.0f / (float)(rel_end - gate_f)) : 1.0f;
 
-    float early_h_sum = 0.0f, sust_h_sum = 0.0f, rel_h_sum = 0.0f, sust_h_inv_max = 0.0f, low_h14_sum = 0.0f;
+    float early_h_sum = 0.0f, sust_h_sum = 0.0f, rel_h_sum = 0.0f, sust_h_inv_max = 0.0f, sust_h_def_max = 0.0f, low_h14_sum = 0.0f;
+    float low_h_slope_sq_sum = 0.0f, prev_ref_h = 0.0f, prev_cand_h = 0.0f;
     for (int i = 0; i < 16; ++i) {
         const float ah = S.s_harm_att[i] * inv_att;
         const float eh = has_early ? (S.s_harm_early[i] * inv_early) : ah;
@@ -4381,6 +4464,18 @@ __device__ float stft_eval_finalize_loss(
         const float dr = __ldg(&rf->rel_harm[i]) - rh;
         early_h_sum += de * de;
         sust_h_sum += 0.45f * dse * dse + 0.55f * dsl * dsl + dsf * dsf;
+        const float ref_h = 0.45f * rse + 0.55f * rsl;
+        const float cand_h = 0.45f * she + 0.55f * shl;
+        if (ref_h > 0.20f) {
+            const float def_h = fmaxf(ref_h - cand_h - 0.10f, 0.0f);
+            if (def_h > sust_h_def_max) sust_h_def_max = def_h;
+        }
+        if (i >= 1 && i < 6) {
+            const float d_slope = (prev_ref_h - ref_h) - (prev_cand_h - cand_h);
+            low_h_slope_sq_sum += d_slope * d_slope;
+        }
+        prev_ref_h = ref_h;
+        prev_cand_h = cand_h;
         if (i >= 1) {
             const float ex_h = fmaxf(0.45f * (she - rse) + 0.55f * (shl - rsl) - 0.08f, 0.0f);
             if (ex_h > sust_h_inv_max) sust_h_inv_max = ex_h;
@@ -4388,14 +4483,23 @@ __device__ float stft_eval_finalize_loss(
         rel_h_sum += dr * dr;
         if (i < 4) low_h14_sum += 0.25f * de * de + 0.35f * dse * dse + 0.40f * dsl * dsl;
     }
+    const float low_h_slope_loss = low_h_slope_sq_sum * (1.0f / 5.0f);
     float sust_fine_excess_max = 0.0f;
     float sust_fine_excess_sq_sum = 0.0f;
+    float sust_fine_deficit_sq_sum = 0.0f;
     for (int b = 0; b < 48; ++b) {
-        const float ex_f = fmaxf((S.s_fine[b] - __ldg(&rf->sust_fine_spec[b])) - 0.10f, 0.0f);
+        const float rf_s = __ldg(&rf->sust_fine_spec[b]);
+        const float cf_s = S.s_fine[b];
+        const float ex_f = fmaxf((cf_s - rf_s) - 0.10f, 0.0f);
         if (ex_f > sust_fine_excess_max) sust_fine_excess_max = ex_f;
         sust_fine_excess_sq_sum += ex_f * ex_f;
+        if (rf_s > 0.25f) {
+            const float def_f = fmaxf(rf_s - cf_s - 0.12f, 0.0f);
+            sust_fine_deficit_sq_sum += def_f * def_f;
+        }
     }
     const float sust_fine_excess_mean_sq = sust_fine_excess_sq_sum * (1.0f / 48.0f);
+    const float sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum * (1.0f / 48.0f);
 
     // 24-Band ERB losses
     const float b_clamp = fminf(fmaxf(brightness, -1.0f), 1.0f) * 0.10f;
@@ -4583,12 +4687,14 @@ __device__ float stft_eval_finalize_loss(
 
     const float sample_loss = headroom_loss
         + 0.16f * env_loss + 0.24f * env_db_loss + 0.18f * early_decay_loss
-        + 0.07f * decay_drop_loss + 0.22f * rel_env_loss + hang_loss
+        + 0.07f * decay_drop_loss + rel_def_loss + 0.22f * rel_env_loss + hang_loss
+        + env_ramp_loss
         + 0.06f * att_seq_loss + static_pitch_loss + early_pitch_loss + chroma_loss
         + 0.05f * (early_h_sum * (1.0f / 16.0f)) + 0.15f * (sust_h_sum * (1.0f / 16.0f))
-        + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.75f * sust_fine_excess_max * sust_fine_excess_max
-        + 0.60f * sust_fine_excess_mean_sq
-        + 0.12f * (low_h14_sum * 0.25f) + 0.03f * (rel_h_sum * (1.0f / 16.0f))
+        + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.18f * sust_h_def_max * sust_h_def_max
+        + 0.75f * sust_fine_excess_max * sust_fine_excess_max + 0.60f * sust_fine_excess_mean_sq
+        + 0.25f * sust_fine_deficit_mean_sq
+        + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
         + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
         + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
         + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.16f * hf_missing_loss
