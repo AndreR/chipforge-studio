@@ -1,6 +1,6 @@
 use crate::live_synth::LiveSidSynth;
 use crate::sf2_synth::load_soundfont_cached;
-use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome};
+use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome, StatefulSidChip};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
@@ -9,7 +9,7 @@ use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[repr(C)]
@@ -415,9 +415,12 @@ fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
     }
 }
 
+const CTRL_STRIDE: usize = 128;
+
 struct ProgressiveAudioBuffer {
     samples: Vec<AtomicU32>,
     voice_mono: Vec<Vec<AtomicI16>>,
+    voice_ctrl: Vec<Vec<AtomicU8>>,
     buffered_frames: AtomicUsize,
     render_done: AtomicBool,
     total_frames: usize,
@@ -1473,6 +1476,7 @@ pub fn load_sid_preview_voices_progressive(
     let prog_buf = Arc::new(ProgressiveAudioBuffer {
         samples,
         voice_mono,
+        voice_ctrl: Vec::new(),
         buffered_frames: AtomicUsize::new(0),
         render_done: AtomicBool::new(false),
         total_frames,
@@ -1727,6 +1731,37 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
         }
     }
     true
+}
+
+/// Returns the live SID hardware voice control register (`$D404/$D40B/$D412`) at the current
+/// playback position for `voice_idx`, or `-1` when per-tick control telemetry is unavailable.
+pub fn get_voice_ctrl(voice_idx: usize) -> i32 {
+    if voice_idx >= MAX_SCOPE_VOICES {
+        return -1;
+    }
+    let data = match PLAYER.buffer.lock() {
+        Ok(g) => g.data.clone(),
+        Err(_) => return -1,
+    };
+    let AudioData::Progressive(p) = data else {
+        return -1;
+    };
+    let Some(ctrls) = p.voice_ctrl.get(voice_idx) else {
+        return -1;
+    };
+    if ctrls.is_empty() || p.total_frames == 0 {
+        return -1;
+    }
+    let avail = p.buffered_frames.load(Ordering::Acquire).min(p.total_frames);
+    if avail == 0 {
+        return 0;
+    }
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(avail.saturating_sub(1));
+    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= p.total_frames.saturating_sub(1)) {
+        return 0;
+    }
+    let blk = (pos / CTRL_STRIDE).min(ctrls.len().saturating_sub(1));
+    ctrls[blk].load(Ordering::Relaxed) as i32
 }
 
 /// Extracts a zero-crossing-aligned post-filter mono scope window for a SID chip (voices chip*3..chip*3+3).
@@ -2221,6 +2256,7 @@ mod tests {
         let prog = Arc::new(ProgressiveAudioBuffer {
             samples,
             voice_mono: Vec::new(),
+            voice_ctrl: Vec::new(),
             buffered_frames: AtomicUsize::new(10),
             render_done: AtomicBool::new(false),
             total_frames,
@@ -2320,5 +2356,21 @@ mod tests {
             }
         }
         assert!(ended, "reaching end of finished buffer must signal end");
+    }
+
+    #[test]
+    fn silent_or_muted_modulator_exposes_oscillator_scope() {
+        // Direct StatefulSidChip HW-modulator tap test: V0 silent/muted while V1 uses TRI+RM (0x15)
+        let mut sid = StatefulSidChip::new(false, 44100, false);
+        sid.write_hw_voice(0, 0x10, 0x1800, 0x800, 0x00, 0xF0, 0.0); // muted TRI modulator, gate=0
+        sid.write_hw_voice(1, 0x15, 0x2200, 0x800, 0x00, 0xF0, 1.0); // audible TRI+RM carrier on V1
+        let mut min_v0 = f32::MAX;
+        let mut max_v0 = f32::MIN;
+        for _ in 0..256 {
+            let (_, vs) = sid.render_hw_sample_with_voices();
+            min_v0 = min_v0.min(vs[0]);
+            max_v0 = max_v0.max(vs[0]);
+        }
+        assert!(max_v0 - min_v0 > 0.25, "Expected active modulator oscillator scope when V1 uses RM, span={}", max_v0 - min_v0);
     }
 }

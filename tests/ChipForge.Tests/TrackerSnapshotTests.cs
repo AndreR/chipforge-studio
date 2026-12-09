@@ -1,4 +1,6 @@
 using ChipForge.Core;
+using ChipForge.Core.MixOptimization;
+using ChipForge.Core.SidFont;
 using Xunit;
 
 namespace ChipForge.Tests;
@@ -962,6 +964,224 @@ public sealed class TrackerSnapshotTests
         }
         finally
         {
+            PreviewAudioService.ClearSidInstruments();
+            if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
+
+    [Fact]
+    public void InstantBpm_ReflectsBeatLocalTimingChangesFunktempoAndSpeedOverride()
+    {
+        var tables = new SongTables();
+        var rows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            rows[ch] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+        rows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 };
+        rows[1][4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 1 };
+
+        // Beat 0 (rows 0..3): 0.50s total with Funktempo-style alternation (0.10 / 0.15 / 0.10 / 0.15) -> 120 BPM steady
+        // Beat 1 (rows 4..7): 0.40s total (0.10 per row) -> 150 BPM
+        double[] rowTimes = [0.00, 0.10, 0.25, 0.35, 0.50, 0.60, 0.70, 0.80, 0.90];
+
+        var snap = PreviewTrackerSnapshot.Build(
+            rows, 8, 0.125, 8, 4, 8, 1, 4, 4, 1,
+            [SidChipModel.Mos8580],
+            [new InstrumentDef { Id = 1, Name = "Lead" }],
+            tables,
+            overridePatternLen: 4,
+            rowTimesSec: rowTimes);
+
+        // Funktempo jitter inside beat 0 averages cleanly to 120 BPM on every row in the beat
+        for (int r = 0; r < 4; r++)
+        {
+            Assert.Equal(120.0, snap.InstantBpm(r, 100), 1e-6);
+            Assert.Equal(180.0, snap.InstantBpm(r, 150), 1e-6);
+        }
+
+        // Beat 1 reflects 0x0F acceleration to 150 BPM
+        Assert.Equal(150.0, snap.InstantBpm(4, 100), 1e-6);
+        Assert.Equal(75.0, snap.InstantBpm(4, 50), 1e-6);
+
+        // Raw ticks fallback from RowTimesSec @ PAL 1x (50 Hz): 0.125s -> 6 ticks, 0.10s -> 5 ticks
+        Assert.Equal(new RawTempoState(6, 0), snap.GetRawTempoAt(1, multispeed: 1, isNtsc: false));
+        Assert.Equal(new RawTempoState(5, 0), snap.GetRawTempoAt(5, multispeed: 1, isNtsc: false));
+
+        // Explicit GT2 0x0F + 0x0E Funktempo commands take precedence over beat estimation
+        var fkTables = new SongTables();
+        fkTables.StL.Add(7);
+        fkTables.StR.Add(5);
+        var fkRows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            fkRows[ch] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+        fkRows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1, Cmd = Gt2Constants.CmdSetTempo, Data = 0x08 };
+        fkRows[0][4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 50), Inst = 1, Cmd = Gt2Constants.CmdFunkTempo, Data = 0x01 };
+        var fkSnap = PreviewTrackerSnapshot.Build(
+            fkRows, 8, 0.125, 8, 4, 8, 1, 4, 4, 1,
+            [SidChipModel.Mos8580],
+            [new InstrumentDef { Id = 1, Name = "Lead" }],
+            fkTables,
+            rowTimesSec: rowTimes);
+        Assert.Equal(new RawTempoState(8, 0), fkSnap.GetRawTempoAt(2, multispeed: 1, isNtsc: false));
+        Assert.Equal(new RawTempoState(7, 5), fkSnap.GetRawTempoAt(6, multispeed: 1, isNtsc: false));
+
+        // Channel order entries map cleanly to distinct patterns for V1 and V2
+        var ordV1Beat0 = snap.FindOrderEntryAtRow(0, 2);
+        var ordV2Beat1 = snap.FindOrderEntryAtRow(1, 5);
+        Assert.NotNull(ordV1Beat0);
+        Assert.NotNull(ordV2Beat1);
+        Assert.NotEqual(ordV1Beat0!.PatternId, ordV2Beat1!.PatternId);
+    }
+
+    [Fact]
+    public unsafe void RunPostImportMixOptimization_AndPrewarmSidSnapshot_HasZeroFilterConflicts_WithCompetingStaticFilters()
+    {
+        string tmpMidi = Path.Combine(Path.GetTempPath(), $"cf_mixopt_filter_{Guid.NewGuid():N}.mid");
+        try
+        {
+            static void WriteVarLen(List<byte> buf, int val)
+            {
+                var stack = new Stack<byte>();
+                stack.Push((byte)(val & 0x7F));
+                val >>= 7;
+                while (val > 0)
+                {
+                    stack.Push((byte)((val & 0x7F) | 0x80));
+                    val >>= 7;
+                }
+                while (stack.Count > 0)
+                    buf.Add(stack.Pop());
+            }
+
+            var midi = new List<byte>();
+            midi.AddRange("MThd"u8);
+            midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]); // format 1, 3 tracks, div 480
+
+            void AddTrack(List<byte> evBytes)
+            {
+                midi.AddRange("MTrk"u8);
+                int len = evBytes.Count + 4;
+                midi.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+                midi.AddRange(evBytes);
+                midi.AddRange([0x00, 0xFF, 0x2F, 0x00]);
+            }
+
+            // Track 0: tempo 120 BPM
+            AddTrack([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+
+            // Track 1 (ch 0, prog 40) & Track 2 (ch 1, prog 48): simultaneous notes over 2 bars
+            for (int t = 0; t < 2; t++)
+            {
+                var trk = new List<byte>();
+                byte ch = (byte)t;
+                byte prog = t == 0 ? (byte)40 : (byte)48;
+                byte pitch = t == 0 ? (byte)72 : (byte)60;
+                trk.AddRange([0x00, (byte)(0xC0 | ch), prog]);
+                for (int i = 0; i < 4; i++)
+                {
+                    trk.Add(0x00);
+                    trk.AddRange([(byte)(0x90 | ch), pitch, 100]);
+                    WriteVarLen(trk, 960);
+                    trk.AddRange([(byte)(0x80 | ch), pitch, 0]);
+                }
+                AddTrack(trk);
+            }
+            File.WriteAllBytes(tmpMidi, [.. midi]);
+
+            static SidFontEntry MakeStaticFilterEntry(int prog, string name, byte mode, byte cut, byte res)
+            {
+                var g = new NativeSidGenome
+                {
+                    Ad = 0x09,
+                    Sr = 0xC8,
+                    GateTimer = Gt2Constants.DefaultGateTimer,
+                    FirstWave = Gt2Constants.FirstWaveTestGate,
+                    WtLen = 1,
+                    WtLoop = -1,
+                    PtInit = 0x0500,
+                    MaxGateSec = 1.0f,
+                    DurRows = -1,
+                };
+                g.WtWave[0] = 0x41;
+                g.WtNote[0] = 0x00;
+
+                var f = new NativeFilterSpec
+                {
+                    FiltEnabled = 1,
+                    FiltMode = mode,
+                    FiltCutoff = cut,
+                    FiltRes = res,
+                    FiltVoiceMask = 0x07,
+                    FiltEnvTicks = 0, // static filter -> MaterializeTrellisDecisions sets IsPerNoteFilter=false while FtPtr>0
+                };
+                NativeFilterSpec dryF = default;
+                var tierFilt = new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Filtered1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    NeedsFilter = true,
+                    Loss = 0.15f,
+                    Layers = [SidFontLayer.FromNative(in g, in f, "8580", 0f, 15)],
+                };
+                var tierDry = new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    NeedsFilter = false,
+                    Loss = 0.55f,
+                    Layers = [SidFontLayer.FromNative(in g, in dryF, "8580", 0f, 15)],
+                };
+                return new SidFontEntry
+                {
+                    Id = $"gm:{prog:D3}",
+                    Name = name,
+                    Category = SidFontCategories.ForGmProgram(prog),
+                    GmProgram = prog,
+                    Cells =
+                    [
+                        new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", LoudnessDb = -14.0f, Tiers = [tierFilt, tierDry] },
+                    ],
+                };
+            }
+
+            var pack = new SidFontFile
+            {
+                Manifest = new SidFontManifest { Id = "test", Name = "test", PrimaryChip = "8580", Multispeed = 1 },
+                Bank = new SidFontBank
+                {
+                    Entries =
+                    [
+                        MakeStaticFilterEntry(40, "ViolinLP", Gt2Constants.FilterLp, 0x20, 5),
+                        MakeStaticFilterEntry(48, "StringsHP", Gt2Constants.FilterHp, 0x80, 4),
+                    ],
+                },
+            };
+            var stack = new SidFontStack([pack]);
+
+            PreviewAudioService.ClearSidInstruments();
+            var opts = new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                SidFontStack = stack,
+                SidModel = SidChipModel.Mos8580,
+                NumSids = 1,
+                Multispeed = 1,
+                Autotune = true,
+                Accompany = AccompanimentMode.Off,
+                Strophes = 1,
+            };
+
+            PreviewAudioService.RunPostImportMixOptimization(opts, MixOptimizationEffort.Fast, ct: TestContext.Current.CancellationToken);
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+
+            var snap = PreviewAudioService.LastTrackerSnapshot;
+            Assert.NotNull(snap);
+            Assert.Equal(0, snap!.CountChipFilterConflicts(0));
+        }
+        finally
+        {
+            PreviewAudioService.ClearMixOptimizationOverlay();
             PreviewAudioService.ClearSidInstruments();
             if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
         }

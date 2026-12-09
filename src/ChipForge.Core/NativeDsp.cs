@@ -982,6 +982,9 @@ public static unsafe partial class NativeDsp
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_audio_get_voice_ctrl(uint voiceIdx);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte chipforge_audio_get_chip_scope(
         uint chipIdx,
         float* outScope,
