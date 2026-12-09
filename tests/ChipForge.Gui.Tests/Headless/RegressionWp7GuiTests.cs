@@ -676,6 +676,17 @@ public sealed class RegressionWp7GuiTests : IDisposable
             // HideGroupHeaders is bound to StageVfdMode (true by default), so Voice 1 header starts at top=12
             var localPt = new Point(strip.Bounds.Width * 0.25, 20);
             var winPt = strip.TranslatePoint(localPt, win)!.Value;
+            // Hovering over the voice header shows Hand cursor; hovering over the waveform body resets to Default
+            win.MouseMove(winPt);
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotNull(strip.Cursor);
+            Assert.NotEqual(Cursor.Default, strip.Cursor);
+
+            var bodyWinPt = strip.TranslatePoint(new Point(strip.Bounds.Width * 0.25, 110), win)!.Value;
+            win.MouseMove(bodyWinPt);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Cursor.Default, strip.Cursor);
+
             win.MouseDown(winPt, MouseButton.Left);
             win.MouseUp(winPt, MouseButton.Left);
             Dispatcher.UIThread.RunJobs();
@@ -830,6 +841,77 @@ public sealed class RegressionWp7GuiTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerStandalone_CutSelection_PreservesUncutNotesAfterRerender_AndPerColumnPatternLenUpdates()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.StartNewStandaloneSong(bpm: 120, bars: 4, tsNum: 4, tsDen: 4, rowsPerBeat: 4);
+            Dispatcher.UIThread.RunJobs();
+            await vm.Tracker.EnsureSnapshotAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(vm.Tracker.HasSnapshot);
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.EditStep = 1;
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
+            for (int r = 0; r < 8; r++)
+                vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 36 + r));
+
+            // Select rows 4..7 and Cut (Ctrl+X)
+            vm.Tracker.SelectCell(4, 0, TrackerSubColumn.Note, extendSelection: false);
+            vm.Tracker.SelectCell(7, 0, TrackerSubColumn.Note, extendSelection: true);
+            Assert.True(vm.Tracker.HasBlockSelection);
+            vm.Tracker.CutSelection();
+            Assert.False(vm.Tracker.HasBlockSelection);
+
+            // Simulate the 300ms background re-render + snapshot refresh
+            await vm.Preview.RenderAndLoadAsync(0, false);
+            vm.Tracker.RefreshFromPreview();
+            Dispatcher.UIThread.RunJobs();
+
+            var snap = vm.Tracker.Snapshot!;
+            for (int r = 0; r < 4; r++)
+                Assert.Equal((byte)(Gt2Constants.NoteMin + 36 + r), snap.ChannelRows[0][r].Note);
+            for (int r = 4; r < 8; r++)
+                Assert.Equal(Gt2Constants.NoteRest, snap.ChannelRows[0][r].Note);
+            Assert.Equal(16, snap.ChannelOrders[0][0].PatternLength);
+
+            // Per-column pattern length: set V1 (channel 0) to 32 while V2 (channel 1) stays Auto (16)
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
+            Assert.Equal("V1 Pat", vm.Tracker.SelectedColumnPatternLengthLabel);
+            vm.Tracker.SelectedColumnPatternLengthIndex = 5; // "32"
+            await vm.Preview.RenderAndLoadAsync(0, false);
+            vm.Tracker.RefreshFromPreview();
+            Dispatcher.UIThread.RunJobs();
+
+            snap = vm.Tracker.Snapshot!;
+            Assert.Equal(32, snap.ChannelOrders[0][0].PatternLength);
+            Assert.Equal(16, snap.ChannelOrders[1][0].PatternLength);
+
+            vm.Tracker.SelectCell(0, 1, TrackerSubColumn.Note);
+            Assert.Equal("V2 Pat", vm.Tracker.SelectedColumnPatternLengthLabel);
+            Assert.Equal(0, vm.Tracker.SelectedColumnPatternLengthIndex);
+
+            // Gate-Off / Release (===) via EditSetNote(NoteKeyOff)
+            vm.Tracker.SelectCell(4, 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(Gt2Constants.NoteKeyOff);
+            Assert.Equal(Gt2Constants.NoteKeyOff, vm.Tracker.Snapshot!.ChannelRows[0][4].Note);
+        }
+        finally
+        {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 

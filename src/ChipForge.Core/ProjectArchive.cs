@@ -59,6 +59,7 @@ public sealed record ProjectEngineSpec
     public bool AutotuneAlways { get; init; }
     public int? TrackerTempo { get; init; }
     public int? PatternLen { get; init; }
+    public int?[]? ChannelPatternLens { get; init; }
     public int? MaxRamBytes { get; init; }
 }
 
@@ -354,6 +355,7 @@ public static class ProjectArchive
         options.AutotuneAlways = m.Engine.AutotuneAlways;
         options.TrackerTempo = m.Engine.TrackerTempo;
         options.PatternLen = m.Engine.PatternLen;
+        options.ChannelPatternLens = m.Engine.ChannelPatternLens?.ToArray();
         options.MaxRamBytes = m.Engine.MaxRamBytes;
 
         options.NumSids = Math.Clamp(m.Hardware.NumSids, 1, 3);

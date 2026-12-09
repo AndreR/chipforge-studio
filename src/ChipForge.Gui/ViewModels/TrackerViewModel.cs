@@ -171,6 +171,42 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _selectedCellSummary = "";
     [ObservableProperty] private bool _hasFocusedInstrument;
 
+    private static readonly int?[] PatternLengthValues = [null, 8, 12, 16, 24, 32, 48, 64];
+
+    public IReadOnlyList<string> PatternLengthChoices => [Loc.Instance["TrackerPatLenAuto"], "8", "12", "16", "24", "32", "48", "64"];
+
+    public string SelectedColumnPatternLengthLabel => $"V{Math.Clamp(SelectedChannel, 0, 8) + 1} Pat";
+
+    public int SelectedColumnPatternLengthIndex
+    {
+        get
+        {
+            int ch = Math.Clamp(SelectedChannel, 0, _session.ChannelPatternLens.Length - 1);
+            int? cur = _session.ChannelPatternLens[ch];
+            int idx = Array.IndexOf(PatternLengthValues, cur);
+            return idx >= 0 ? idx : 0;
+        }
+        set
+        {
+            int ch = Math.Clamp(SelectedChannel, 0, _session.ChannelPatternLens.Length - 1);
+            int clamped = Math.Clamp(value, 0, PatternLengthValues.Length - 1);
+            int? next = PatternLengthValues[clamped];
+            if (_session.ChannelPatternLens[ch] == next) return;
+            _session.ChannelPatternLens[ch] = next;
+            OnPropertyChanged();
+            _session.MarkDirty();
+            _session.NotifyTrackerOverridesChanged();
+            if (_session.HasActiveSong && !_preview.IsRendering)
+                _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
+        }
+    }
+
+    partial void OnSelectedChannelChanged(int value)
+    {
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthLabel));
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
+    }
+
     public bool IsPatternMode { get => ViewMode == TrackerViewMode.Patterns; set { if (value) ViewMode = TrackerViewMode.Patterns; } }
     public bool IsSinglePatternMode { get => ViewMode == TrackerViewMode.SinglePattern; set { if (value) ViewMode = TrackerViewMode.SinglePattern; } }
     public bool IsSongFlowMode { get => ViewMode == TrackerViewMode.SongFlow; set { if (value) ViewMode = TrackerViewMode.SongFlow; } }
@@ -253,6 +289,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
             SelectedRow = Math.Clamp(SelectedRow, 0, Math.Max(0, snap.TotalRows - 1));
             SelectedChannel = Math.Clamp(SelectedChannel, 0, Math.Max(0, snap.TotalVoices - 1));
+            OnPropertyChanged(nameof(SelectedColumnPatternLengthLabel));
+            OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
             SyncFocusedPatternFromSelection();
             UpdateCellSummary();
 

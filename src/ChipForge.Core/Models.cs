@@ -607,6 +607,7 @@ public sealed class ConversionOptions
     public string? Copyright { get; set; }
     public int? TrackerTempo { get; set; }
     public int? PatternLen { get; set; }
+    public int?[]? ChannelPatternLens { get; set; }
     public AccompanimentMode Accompany { get; set; } = AccompanimentMode.Auto;
     public string AccompanyStyle { get; set; } = "auto";
     public bool Score { get; set; }

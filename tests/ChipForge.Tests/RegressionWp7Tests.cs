@@ -294,6 +294,34 @@ public sealed class RegressionWp7Tests : IDisposable
         }
     }
 
+    [Fact]
+    public void PatternOptimizer_ChannelPatternLens_AppliesPerColumnIndependently()
+    {
+        var chRows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+        {
+            chRows[ch] = new TrackerRow[64];
+            for (int r = 0; r < 64; r++)
+                chRows[ch][r] = new TrackerRow
+                {
+                    Note = (r % 2 == 0) ? (byte)(Gt2Constants.NoteMin + 24 + ch * 4 + (r % 7)) : Gt2Constants.NoteRest,
+                    Inst = 1,
+                };
+        }
+
+        var snap = PreviewTrackerSnapshot.Build(
+            chRows, totalRows: 64, secPerRow: 0.125, barRows: 16, beatRows: 4,
+            stropheStrideRows: 64, stropheCount: 1, tsNum: 4, tsDen: 4, numSids: 1,
+            chipModels: [SidChipModel.Mos8580],
+            instruments: [new InstrumentDef { Id = 1, Name = "Lead", Ad = 0x09, Sr = 0xF4, FirstWave = 0x41 }],
+            tables: new SongTables(),
+            channelPatternLens: [32, 8, null]);
+
+        Assert.All(snap.ChannelOrders[0], e => Assert.Equal(32, e.PatternLength));
+        Assert.All(snap.ChannelOrders[1], e => Assert.Equal(8, e.PatternLength));
+        Assert.NotEmpty(snap.ChannelOrders[2]);
+    }
+
     private static string CreateFakeNonPsidRelocExecutable(string dir)
     {
         string payload = new string('A', 140);

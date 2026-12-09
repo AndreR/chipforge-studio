@@ -1094,5 +1094,9 @@
   "ForgeAutoPauseTip": "Automatically pauses Forge workers while audio playback is active in the studio player",
   "ForgeScopeSummarySingular": "Scope: {0} cell ({1} instr., {2} drums)",
   "ForgeScopeSummaryWithBankSingular": "Scope: {0} cell ({1} instr., {2} drums) · {3} in bank",
-  "ForgeMatchesSummarySingular": "Matches: {0} / {1} cell ({2} instr., {3} drums){4}"
+  "ForgeMatchesSummarySingular": "Matches: {0} / {1} cell ({2} instr., {3} drums){4}",
+  "TrackerPatLenAuto": "Auto",
+  "TrackerPatLenTip": "Set pattern length for the currently selected voice column (per column, not per chip)",
+  "TrackerGateOffBtn": "=== Off",
+  "TrackerGateOffTip": "Insert Gate-Off / Release (===) at cursor (Key 1 or -)"
 }

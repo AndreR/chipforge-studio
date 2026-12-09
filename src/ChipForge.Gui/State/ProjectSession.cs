@@ -172,6 +172,8 @@ public sealed partial class ProjectSession : ObservableObject
     public List<TrackOverride> TrackOverrides { get; private set; } = [];
     public List<StrophePlanEntry> StrophePlan { get; private set; } = [];
     public List<TrackerCellOverride> TrackerOverrides { get; private set; } = [];
+    public int?[] ChannelPatternLens { get; private set; } = new int?[9];
+    public int?[]? SnapshotChannelPatternLens() => ChannelPatternLens.Any(x => x is not null) ? ChannelPatternLens.ToArray() : null;
     public List<TrackerBookmark> TrackerBookmarks { get; private set; } = [];
     public List<ChordTrackEntry> ChordTrack { get; private set; } = [];
     public List<SubtuneEntry> Subtunes { get; private set; } = [new SubtuneEntry { Name = "00 Main" }];
@@ -533,6 +535,7 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = [];
         StrophePlan = [];
         TrackerOverrides = [];
+        Array.Clear(ChannelPatternLens);
         TrackerBookmarks = [];
         ChordTrack = [];
         Subtunes = [new SubtuneEntry { Name = "00 Main" }];
@@ -591,6 +594,7 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = [];
         StrophePlan = [];
         TrackerOverrides = [];
+        Array.Clear(ChannelPatternLens);
         TrackerBookmarks = [];
         ChordTrack = [];
         Subtunes = [];
@@ -641,6 +645,7 @@ public sealed partial class ProjectSession : ObservableObject
         TrackOverrides = TrackSummaries.Select(s => new TrackOverride { TrackIndex = s.TrackIndex, Enabled = true }).ToList();
         StrophePlan = [];
         TrackerOverrides = [];
+        Array.Clear(ChannelPatternLens);
         TrackerBookmarks = [];
         ChordTrack = [];
         Subtunes = [new SubtuneEntry { Name = "00 Main" }];
@@ -932,6 +937,9 @@ public sealed partial class ProjectSession : ObservableObject
             AutotuneAlways = m.Engine.AutotuneAlways;
             TempoText = m.Engine.TrackerTempo?.ToString() ?? "";
             MaxRamBytesText = m.Engine.MaxRamBytes?.ToString() ?? "";
+            Array.Clear(ChannelPatternLens);
+            if (m.Engine.ChannelPatternLens is { Length: > 0 } loadedLens)
+                Array.Copy(loadedLens, ChannelPatternLens, Math.Min(loadedLens.Length, ChannelPatternLens.Length));
 
             SongTitle = m.SongTitle ?? "";
             Author = m.Author ?? "";
@@ -1137,6 +1145,7 @@ public sealed partial class ProjectSession : ObservableObject
                     AutotuneAlways = AutotuneAlways,
                     TrackerTempo = opts?.TrackerTempo,
                     PatternLen = opts?.PatternLen,
+                    ChannelPatternLens = SnapshotChannelPatternLens(),
                     MaxRamBytes = opts?.MaxRamBytes,
                 },
             },
@@ -1252,6 +1261,7 @@ public sealed partial class ProjectSession : ObservableObject
             TrackOverrides = HasCustomTrackOverrides ? TrackOverrides.Select(t => t.Clone()).ToList() : null,
             StrophePlan = StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null,
             TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null,
+            ChannelPatternLens = SnapshotChannelPatternLens(),
             Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
         };
@@ -1283,6 +1293,7 @@ public sealed partial class ProjectSession : ObservableObject
         opts.TrackOverrides = TrackOverrides.Select(t => t.Clone()).ToList();
         opts.StrophePlan = includePlan && StrophePlan.Count > 0 ? StrophePlan.Select(s => s.Clone()).ToList() : null;
         opts.TrackerOverrides = !BypassTrackerEdits && TrackerOverrides.Count > 0 ? TrackerOverrides.Select(o => o.Clone()).ToList() : null;
+        opts.ChannelPatternLens = SnapshotChannelPatternLens();
         opts.Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null;
         opts.StandaloneSong = StandaloneSong?.Clone();
         return opts;
@@ -1303,6 +1314,8 @@ public sealed partial class ProjectSession : ObservableObject
         ViceStereoPreviewMode = src.ViceStereoPreviewMode,
         Multispeed = src.Multispeed,
         TrackerTempo = src.TrackerTempo,
+        PatternLen = src.PatternLen,
+        ChannelPatternLens = src.ChannelPatternLens?.ToArray(),
         VoiceAlloc = src.VoiceAlloc,
         Reverb = src.Reverb,
         AudibilityMode = src.AudibilityMode,

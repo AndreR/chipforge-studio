@@ -531,7 +531,8 @@ public sealed class PreviewTrackerSnapshot
         List<InstrumentDef> instruments,
         SongTables tables,
         int? overridePatternLen = null,
-        double[]? rowTimesSec = null)
+        double[]? rowTimesSec = null,
+        int?[]? channelPatternLens = null)
     {
         int voices = Math.Clamp(numSids, 1, 3) * 3;
         var clonedRows = new TrackerRow[voices][];
@@ -556,7 +557,7 @@ public sealed class PreviewTrackerSnapshot
             if (totalRows > 0)
             {
                 var (patterns, chOrders, bestCand, reuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                    chRowsList, totalRows, overridePatternLen, instruments, tables);
+                    chRowsList, totalRows, overridePatternLen, instruments, tables, channelPatternLens);
                 patternsOut = patterns.Select(p => (IReadOnlyList<TrackerRow>)p.ToArray()).ToList();
                 basePlen = bestCand;
                 reusePct = reuse;

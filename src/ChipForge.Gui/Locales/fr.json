@@ -1094,5 +1094,9 @@
   "ForgeAutoPauseTip": "Met automatiquement en pause les workers Forge pendant la lecture audio dans le lecteur du studio",
   "ForgeScopeSummarySingular": "Portée : {0} cellule ({1} instr., {2} batt.)",
   "ForgeScopeSummaryWithBankSingular": "Portée : {0} cellule ({1} instr., {2} batt.) · {3} en banque",
-  "ForgeMatchesSummarySingular": "Correspondances : {0} / {1} cellule ({2} instr., {3} batt.){4}"
+  "ForgeMatchesSummarySingular": "Correspondances : {0} / {1} cellule ({2} instr., {3} batt.){4}",
+  "TrackerPatLenAuto": "Auto",
+  "TrackerPatLenTip": "Définir la longueur de motif pour la colonne de voix active (par colonne, non par puce)",
+  "TrackerGateOffBtn": "=== Off",
+  "TrackerGateOffTip": "Insérer Gate-Off / Release (===) au curseur (touche 1 ou -)"
 }

@@ -1080,7 +1080,8 @@ public static unsafe class PreviewAudioService
             alloc.Instruments,
             alloc.Tables,
             opts.PatternLen,
-            rowTimes);
+            rowTimes,
+            opts.ChannelPatternLens);
     }
 
     /// <summary>
@@ -1555,9 +1556,10 @@ public static unsafe class PreviewAudioService
         var chipModelEnums = chipModels
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
+        int? effectivePatternLen = opts.PatternLen ?? (!isImportedSng ? Math.Clamp(barRows, 4, 128) : null);
         LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
             chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
-            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, opts.PatternLen, rowTimes);
+            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, effectivePatternLen, rowTimes, opts.ChannelPatternLens);
 
         var previewNotes = new List<NativeSidPreviewNote>();
         var voiceIndices = new List<byte>();

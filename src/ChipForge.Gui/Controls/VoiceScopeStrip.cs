@@ -163,6 +163,7 @@ public partial class VoiceScopeStrip : WidgetBase
     private byte[] _latchedModFlags = [];
     private PreviewTrackerSnapshot? _stageSnapshot;
     private string _stageSid2Address = "$D420";
+    private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
     private readonly List<(Rect Frame, double HeaderBottom, int VoiceIdx)> _stageVoiceHitBoxes = [];
 
     public event Action<int>? VoiceMuteToggled;
@@ -251,6 +252,8 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             _hoveredChipIdx = -1;
             ToolTip.SetTip(this, null);
+            if (Cursor != Avalonia.Input.Cursor.Default)
+                Cursor = Avalonia.Input.Cursor.Default;
         };
     }
 
@@ -283,7 +286,34 @@ public partial class VoiceScopeStrip : WidgetBase
 
     private void OnStripPointerMoved(object? sender, Avalonia.Input.PointerEventArgs e)
     {
-        if (!StageMode || _lastChipTelemetry.Length == 0)
+        if (!StageMode)
+        {
+            if (_hoveredChipIdx >= 0)
+            {
+                _hoveredChipIdx = -1;
+                ToolTip.SetTip(this, null);
+            }
+            if (Cursor != Avalonia.Input.Cursor.Default)
+                Cursor = Avalonia.Input.Cursor.Default;
+            return;
+        }
+
+        var pt = e.GetPosition(this);
+        bool overVoiceHeader = false;
+        for (int i = 0; i < _stageVoiceHitBoxes.Count; i++)
+        {
+            var (frame, headerBottom, _) = _stageVoiceHitBoxes[i];
+            if (frame.Contains(pt) && pt.Y <= headerBottom)
+            {
+                overVoiceHeader = true;
+                break;
+            }
+        }
+        var desiredCursor = overVoiceHeader ? HandCursor : Avalonia.Input.Cursor.Default;
+        if (Cursor != desiredCursor)
+            Cursor = desiredCursor;
+
+        if (_lastChipTelemetry.Length == 0)
         {
             if (_hoveredChipIdx >= 0)
             {
@@ -292,7 +322,6 @@ public partial class VoiceScopeStrip : WidgetBase
             }
             return;
         }
-        var pt = e.GetPosition(this);
         int hit = -1;
         for (int i = 0; i < _lastChipTelemetry.Length; i++)
         {

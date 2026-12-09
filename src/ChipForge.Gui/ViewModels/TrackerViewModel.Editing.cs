@@ -277,6 +277,7 @@ public sealed partial class TrackerViewModel
                 ov.Data = 0;
             }
         }
+        ClearBlockSelection();
         CommitLiveEdit(advanceRow: false);
     }
 

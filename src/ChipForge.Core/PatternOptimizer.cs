@@ -153,8 +153,10 @@ public static class PatternOptimizer
             int totalRows,
             int? overridePlen = null,
             List<InstrumentDef>? instruments = null,
-            SongTables? tables = null)
+            SongTables? tables = null,
+            int?[]? channelPatternLens = null)
     {
+        bool hasExplicitPerCh = channelPatternLens is not null && channelPatternLens.Any(x => x is >= 4 and <= 128);
         int[] candidates = overridePlen is { } ov && ov is >= 4 and <= 128
             ? [ov]
             : [4, 6, 8, 12, 16, 24, 32, 48, 64, 72, 96, 128];
@@ -564,76 +566,97 @@ public static class PatternOptimizer
                 chOrders.Add([]);
             int[] chCarriedInst = new int[numCh];
 
-            for (int pIdx = 0; pIdx < numPats; pIdx++)
+            void ProcessChannelSlice(int ch, int sR, int eR)
             {
-                int sR = pIdx * candLen;
-                int eR = Math.Min(totalRows, sR + candLen);
-                for (int ch = 0; ch < numCh; ch++)
-                {
-                    var rawSlice = new TrackerRow[eR - sR];
-                    for (int k = 0; k < rawSlice.Length; k++)
-                        rawSlice[k] = workRows[ch][sR + k];
+                var rawSlice = new TrackerRow[eR - sR];
+                for (int k = 0; k < rawSlice.Length; k++)
+                    rawSlice[k] = workRows[ch][sR + k];
 
-                    var subSlices = new List<TrackerRow[]>();
-                    var stackS = new Stack<TrackerRow[]>();
-                    stackS.Push(rawSlice);
-                    while (stackS.Count > 0)
+                var subSlices = new List<TrackerRow[]>();
+                var stackS = new Stack<TrackerRow[]>();
+                stackS.Push(rawSlice);
+                while (stackS.Count > 0)
+                {
+                    TrackerRow[] curS = stackS.Pop();
+                    if (curS.Length > 1 && EstimateGt2PackedBytes(curS) > 250)
                     {
-                        TrackerRow[] curS = stackS.Pop();
-                        if (curS.Length > 1 && EstimateGt2PackedBytes(curS) > 250)
-                        {
-                            int midS = curS.Length / 2;
-                            stackS.Push(curS[midS..]);
-                            stackS.Push(curS[..midS]);
-                        }
-                        else
-                        {
-                            subSlices.Add(curS);
-                        }
+                        int midS = curS.Length / 2;
+                        stackS.Push(curS[midS..]);
+                        stackS.Push(curS[..midS]);
+                    }
+                    else
+                    {
+                        subSlices.Add(curS);
+                    }
+                }
+
+                foreach (TrackerRow[] patData in subSlices)
+                {
+                    int carriedBefore = chCarriedInst[ch];
+                    for (int k = 0; k < patData.Length; k++)
+                    {
+                        if (patData[k].Inst > 0)
+                            chCarriedInst[ch] = patData[k].Inst;
                     }
 
-                    foreach (TrackerRow[] patData in subSlices)
+                    var patKey = new RowSeqKey(patData);
+                    if (patCache.TryGetValue(patKey, out int existingPid))
                     {
-                        int carriedBefore = chCarriedInst[ch];
-                        for (int k = 0; k < patData.Length; k++)
-                        {
-                            if (patData[k].Inst > 0)
-                                chCarriedInst[ch] = patData[k].Inst;
-                        }
+                        chOrders[ch].Add((existingPid, 0));
+                        continue;
+                    }
 
-                        var patKey = new RowSeqKey(patData);
-                        if (patCache.TryGetValue(patKey, out int existingPid))
+                    var ct = CanTransposePat(patData, carriedBefore);
+                    if (ct is { } ctVal && canonCache.TryGetValue(ctVal.CanonRows, out var cEntry))
+                    {
+                        int diffT = ctVal.P0 - cEntry.BaseP0;
+                        int effWtRel = Math.Max(ctVal.MaxWtRel, cEntry.BaseWtRel);
+                        if (diffT is >= -16 and <= 14 && (ctVal.MinIdx + diffT) >= 0 && (ctVal.MaxIdx + diffT + effWtRel) <= 95)
                         {
-                            chOrders[ch].Add((existingPid, 0));
+                            chOrders[ch].Add((cEntry.BasePid, diffT));
                             continue;
                         }
-
-                        var ct = CanTransposePat(patData, carriedBefore);
-                        if (ct is { } ctVal && canonCache.TryGetValue(ctVal.CanonRows, out var cEntry))
-                        {
-                            int diffT = ctVal.P0 - cEntry.BaseP0;
-                            int effWtRel = Math.Max(ctVal.MaxWtRel, cEntry.BaseWtRel);
-                            if (diffT is >= -16 and <= 14 && (ctVal.MinIdx + diffT) >= 0 && (ctVal.MaxIdx + diffT + effWtRel) <= 95)
-                            {
-                                chOrders[ch].Add((cEntry.BasePid, diffT));
-                                continue;
-                            }
-                        }
-
-                        int newPid = patterns.Count;
-                        patCache[patKey] = newPid;
-                        patterns.Add([.. patData]);
-                        if (ct is { } ctVal2 && !canonCache.ContainsKey(ctVal2.CanonRows))
-                            canonCache[ctVal2.CanonRows] = (newPid, ctVal2.P0, ctVal2.MaxWtRel);
-                        chOrders[ch].Add((newPid, 0));
                     }
+
+                    int newPid = patterns.Count;
+                    patCache[patKey] = newPid;
+                    patterns.Add([.. patData]);
+                    if (ct is { } ctVal2 && !canonCache.ContainsKey(ctVal2.CanonRows))
+                        canonCache[ctVal2.CanonRows] = (newPid, ctVal2.P0, ctVal2.MaxWtRel);
+                    chOrders[ch].Add((newPid, 0));
+                }
+            }
+
+            if (hasExplicitPerCh)
+            {
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    int chLen = (channelPatternLens is not null && ch < channelPatternLens.Length && channelPatternLens[ch] is { } cl && cl is >= 4 and <= 128)
+                        ? cl
+                        : candLen;
+                    for (int sR = 0; sR < totalRows; sR += chLen)
+                    {
+                        int eR = Math.Min(totalRows, sR + chLen);
+                        ProcessChannelSlice(ch, sR, eR);
+                    }
+                }
+            }
+            else
+            {
+                for (int pIdx = 0; pIdx < numPats; pIdx++)
+                {
+                    int sR = pIdx * candLen;
+                    int eR = Math.Min(totalRows, sR + candLen);
+                    for (int ch = 0; ch < numCh; ch++)
+                        ProcessChannelSlice(ch, sR, eR);
                 }
             }
 
             if (patterns.Count > 900)
                 continue;
 
-            RunBondedPairConsolidation(patterns, chOrders);
+            if (overridePlen is null && !hasExplicitPerCh)
+                RunBondedPairConsolidation(patterns, chOrders);
 
             var usedPats = new HashSet<int>();
             for (int ch = 0; ch < numCh; ch++)
@@ -674,7 +697,7 @@ public static class PatternOptimizer
             }
         }
 
-        if (overridePlen is null && totalRows >= 32)
+        if (overridePlen is null && !hasExplicitPerCh && totalRows >= 32)
         {
             int numCh2s = workRows.Count;
             var rowTuples = new TrackerRow[numCh2s][];

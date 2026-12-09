@@ -41,6 +41,7 @@ public sealed partial class PreviewController : ObservableObject
     private readonly DispatcherTimer _prewarmTimer;
     private bool _previewDirty = true;
     private bool _sidCountDirty;
+    private bool _channelMuteDirty;
     private bool _auditioningLead;
     private Task<bool>? _activeRenderTask;
     private ulong _loopStartFrame;
@@ -96,17 +97,26 @@ public sealed partial class PreviewController : ObservableObject
         _reRenderTimer.Tick += async (_, _) =>
         {
             _reRenderTimer.Stop();
-            if (!_previewDirty || !_session.HasActiveSong || IsRendering)
+            if (!_previewDirty || !_session.HasActiveSong)
                 return;
+            if (IsRendering)
+            {
+                _reRenderTimer.Start();
+                return;
+            }
             try
             {
                 var st = PreviewAudioService.GetStatus();
                 bool forcePausedSid = _sidCountDirty && _session.HasActiveSong;
-                if (IsSidPreview && PlayingTrackIndex is null
+                bool shouldRender = PlayingTrackIndex is null
                     && AuditioningSlot is null && !_auditioningLead
-                    && (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid))
+                    && (IsSidPreview
+                        ? (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid)
+                        : (_channelMuteDirty && st.IsPlaying));
+                if (shouldRender)
                 {
                     _sidCountDirty = false;
+                    _channelMuteDirty = false;
                     await RenderAndLoadAsync(st.CurrentSec, autoPlay: st.IsPlaying);
                 }
             }
@@ -257,11 +267,17 @@ public sealed partial class PreviewController : ObservableObject
 
     private void RebuildChannels()
     {
+        foreach (var old in Channels)
+            old.PropertyChanged -= OnChannelPropertyChanged;
         Channels.Clear();
         if (IsSidPreview)
         {
             for (int v = 0; v < _session.VoiceCount; v++)
-                Channels.Add(new MonitorChannel(v, $"V{v + 1}", v));
+            {
+                var ch = new MonitorChannel(v, $"V{v + 1}", v);
+                ch.PropertyChanged += OnChannelPropertyChanged;
+                Channels.Add(ch);
+            }
         }
         else
         {
@@ -270,10 +286,29 @@ public sealed partial class PreviewController : ObservableObject
             {
                 var ov = _session.TrackOverrides.FirstOrDefault(o => o.TrackIndex == sum.TrackIndex);
                 if (ov is { Enabled: false }) continue;
-                Channels.Add(new MonitorChannel(sum.TrackIndex, $"T{sum.TrackIndex}", i++));
+                var ch = new MonitorChannel(sum.TrackIndex, $"T{sum.TrackIndex}", i++);
+                ch.PropertyChanged += OnChannelPropertyChanged;
+                Channels.Add(ch);
             }
         }
         OnPropertyChanged(nameof(MonitorVoiceCount));
+    }
+
+    private void OnChannelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(MonitorChannel.IsEnabled))
+            return;
+        _previewDirty = true;
+        _channelMuteDirty = true;
+        if (_session.HasActiveSong && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
+        {
+            var st = PreviewAudioService.GetStatus();
+            if (st.IsPlaying || (IsSidPreview && _session.IsStandaloneMode))
+            {
+                _reRenderTimer.Stop();
+                _reRenderTimer.Start();
+            }
+        }
     }
 
     // ───────────────────────────── Source A/B ─────────────────────────────
@@ -620,6 +655,7 @@ public sealed partial class PreviewController : ObservableObject
         IsRendering = true;
         _previewDirty = false;
         _sidCountDirty = false;
+        _channelMuteDirty = false;
         _reRenderTimer.Stop();
         try
         {

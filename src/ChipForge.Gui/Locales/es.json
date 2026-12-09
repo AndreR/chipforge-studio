@@ -1094,5 +1094,9 @@
   "ForgeAutoPauseTip": "Pausa automáticamente los trabajadores de Forge mientras haya reproducción de audio en el reproductor del estudio",
   "ForgeScopeSummarySingular": "Alcance: {0} celda ({1} instr., {2} bat.)",
   "ForgeScopeSummaryWithBankSingular": "Alcance: {0} celda ({1} instr., {2} bat.) · {3} en banco",
-  "ForgeMatchesSummarySingular": "Coincidencias: {0} / {1} celda ({2} instr., {3} bat.){4}"
+  "ForgeMatchesSummarySingular": "Coincidencias: {0} / {1} celda ({2} instr., {3} bat.){4}",
+  "TrackerPatLenAuto": "Auto",
+  "TrackerPatLenTip": "Definir duración de patrón para la columna de voz actual (por columna, no por chip)",
+  "TrackerGateOffBtn": "=== Off",
+  "TrackerGateOffTip": "Insertar Gate-Off / Release (===) en el cursor (tecla 1 o -)"
 }
