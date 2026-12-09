@@ -389,7 +389,7 @@
   "SidFontPlayMelodyTip": "Reproducir una breve melodía de prueba adaptada a la duración, velocidad y articulación seleccionadas",
   "SidFontPlayShowcase": "✦ Demo Matriz",
   "SidFontPlayShowcaseTip": "Reproducir una pieza de demostración de rango completo pasando por Grave/Medio/Agudo, Corto/Largo/Sostenido, Suave/Medio/Fuerte y Legato con resaltado en vivo de la matriz",
-  "SidFontLossInfoTip": "Pérdida = distancia respecto a la referencia SF2 (0.00 = idéntico).\nPesos: ~45% timbre/espectro (ERB), ~30% envolvente/dinámica, ~15% tono/vibrato, ~10% protección de artefactos.\n\nEscala (Melódico): ≤ 0.20 muy cercano · 0.20–0.45 bueno · > 0.45 compromiso\nEscala (Batería): ≤ 1.30 muy cercano · 1.30–2.20 bueno · > 2.20 compromiso",
+  "SidFontLossInfoTip": "Pérdida = distancia respecto a la referencia SF2 (0.00 = idéntico).\nPesos: ~45% timbre/espectro (ERB), ~30% envolvente/dinámica, ~15% tono/vibrato, ~10% protección de artefactos.\n\nEscala (Melódico): ≤ 0.55 muy cercano · ≤ 0.95 bueno · ≤ 1.50 compromiso · > 1.50 débil\nEscala (Batería): ≤ 1.60 muy cercano · ≤ 2.30 bueno · ≤ 3.20 compromiso · > 3.20 débil",
   "SidFontExpandedBtn": "🔍 Vista detallada",
   "SidFontExpandedTip": "Expandir espectrogramas con ejes Hz/dB, perfil ERB de 24 bandas y registros de capa lado a lado",
   "AboutTip": "Acerca de ChipForge Studio",

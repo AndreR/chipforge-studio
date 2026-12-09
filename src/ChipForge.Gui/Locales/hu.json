@@ -389,7 +389,7 @@
   "SidFontPlayMelodyTip": "Rövid tesztdallam lejátszása a választott időtartamhoz, dinamikához és artikulációhoz igazítva",
   "SidFontPlayShowcase": "✦ Mátrix demó",
   "SidFontPlayShowcaseTip": "Teljes tartományú bemutatódarab lejátszása Low/Mid/High, Short/Long/Sustained, Soft/Mid/Hard és Legato lépésekkel, élő mátrix-kiemeléssel",
-  "SidFontLossInfoTip": "Veszteség (Loss) = távolság az SF2 referenciától (0.00 = azonos).\nSúlyok: ~45% hangszín/spektrum (ERB), ~30% burkológörbe/dinamika, ~15% hangmagasság/vibrato, ~10% műtermék-védelem.\n\nSkála (Dallam): ≤ 0.20 nagyon közeli · 0.20–0.45 jó · > 0.45 kompromisszum\nSkála (Dob): ≤ 1.30 nagyon közeli · 1.30–2.20 jó · > 2.20 kompromisszum",
+  "SidFontLossInfoTip": "Veszteség (Loss) = távolság az SF2 referenciától (0.00 = azonos).\nSúlyok: ~45% hangszín/spektrum (ERB), ~30% burkológörbe/dinamika, ~15% hangmagasság/vibrato, ~10% műtermék-védelem.\n\nSkála (Dallam): ≤ 0.55 nagyon közeli · ≤ 0.95 jó · ≤ 1.50 kompromisszum · > 1.50 gyenge\nSkála (Dob): ≤ 1.60 nagyon közeli · ≤ 2.30 jó · ≤ 3.20 kompromisszum · > 3.20 gyenge",
   "SidFontExpandedBtn": "🔍 Részletes nézet",
   "SidFontExpandedTip": "Spektrogramok kibontása Hz/dB tengelyekkel, 24-sávos ERB profillal és egymás melletti réteg-regiszterekkel",
   "AboutTip": "A ChipForge Studio névjegye",

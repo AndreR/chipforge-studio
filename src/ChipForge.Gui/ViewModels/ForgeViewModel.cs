@@ -2764,9 +2764,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             if (t.State is not (ForgeTileVisualState.Done or ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved or ForgeTileVisualState.Worsened) || t.BestLoss is not { } l)
                 continue;
             scoredTiles.Add(t);
-            float vcMax = t.IsDrum ? 1.00f : 0.15f;
-            float gMax = t.IsDrum ? 1.50f : 0.28f;
-            float cMax = t.IsDrum ? 2.20f : 0.48f;
+            var (vcMax, gMax, cMax) = SidFontLossScale.GetThresholds(t.IsDrum);
             if (l <= vcMax) veryClose++;
             else if (l <= gMax) good++;
             else if (l <= cMax) compromise++;

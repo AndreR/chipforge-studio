@@ -133,6 +133,7 @@ public sealed partial class SidFontTierCardItem : ObservableObject
     [ObservableProperty] private string _fallbackLabel = "";
     [ObservableProperty] private string _lossText = "—";
     [ObservableProperty] private string _deltaLossText = "";
+    [ObservableProperty] private IBrush _deltaLossBrush = Brushes.Gray;
     [ObservableProperty] private string _costText = "";
     [ObservableProperty] private string _layerSummary = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
@@ -404,9 +405,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private static bool IsPercussionEntry(SidFontEntryItem entry) =>
         entry.Entry.GmPercNote is not null || string.Equals(entry.Category, "Drums", StringComparison.OrdinalIgnoreCase);
 
-    private static IBrush GetLossBrush(float loss, bool isPerc) => isPerc
-        ? (loss <= 1.00f ? LossVeryClose : loss <= 1.50f ? LossGood : loss <= 2.20f ? LossAmber : LossRed)
-        : (loss <= 0.15f ? LossVeryClose : loss <= 0.28f ? LossGood : loss <= 0.48f ? LossAmber : LossRed);
+    private static IBrush GetLossBrush(float loss, bool isPerc)
+    {
+        var (vcMax, gMax, cMax) = SidFontLossScale.GetThresholds(isPerc);
+        return loss <= vcMax ? LossVeryClose : loss <= gMax ? LossGood : loss <= cMax ? LossAmber : LossRed;
+    }
 
     private static Color InterpolateHeatmapColor(float t)
     {
@@ -2252,9 +2255,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     ? $"Fallback → {FormatTierKindName(effective.Kind)} · Loss {effective.Loss:F3}"
                     : Loc.Instance["SidFontNotAvailable"]);
             card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
+            float pctGain = baselineLoss > 0.001f ? dLoss / baselineLoss * 100f : 0f;
             card.DeltaLossText = isStored && dLoss > 0.0005f
-                ? (baselineLoss > 0.001f ? Loc.Format("SidFontDeltaPctVsBase", dLoss, dLoss / baselineLoss * 100f) : Loc.Format("SidFontDeltaVsBase", dLoss))
+                ? (baselineLoss > 0.001f ? Loc.Format("SidFontDeltaPctVsBase", dLoss, pctGain) : Loc.Format("SidFontDeltaVsBase", dLoss))
                 : (isStored ? Loc.Instance["SidFontBase1vRef"] : "");
+            card.DeltaLossBrush = !isStored || dLoss <= 0.0005f
+                ? PrunedBrush
+                : (pctGain >= 15f ? LossVeryClose : pctGain >= 5f ? LossGood : PrunedBrush);
             string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f ? $" · {tDb:+0.0;-0.0;0.0} dB" : "";
             int memBytes = effective?.EstimateSidMemoryBytes() ?? 0;
             card.CostText = effective is not null ? $"WT {wt} · {memBytes} B · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";

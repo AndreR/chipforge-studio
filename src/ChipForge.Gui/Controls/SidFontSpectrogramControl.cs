@@ -96,11 +96,22 @@ public sealed class SidFontSpectrogramControl : WidgetBase
         {
             var metrics = SidFontVisuals.ComputeSpectrogramMetrics(_refVisual, _sidVisual);
             int corrPct = (int)Math.Round(metrics.SpecCorr2D * 100f);
-            diffHeader = expanded
-                ? $"DIFF (SID − SF2) · Δ{metrics.SpecDeltaDb:F1}dB · r {corrPct}%"
-                : $"DIFF · Δ{metrics.SpecDeltaDb:F1}dB · r {corrPct}%";
+            string prefix = expanded
+                ? $"DIFF (SID − SF2) · Δ{metrics.SpecDeltaDb:F1}dB · "
+                : $"DIFF · Δ{metrics.SpecDeltaDb:F1}dB · ";
+            var prefixFt = GetText(prefix, label, fs, mono: true, bold: true);
+            context.DrawText(prefixFt, new Point(rDiff.X + 7, rDiff.Y + 4));
+            var corrBrush = corrPct >= 90
+                ? new ImmutableSolidColorBrush(Color.Parse("#10B981"))
+                : corrPct >= 80
+                    ? new ImmutableSolidColorBrush(Color.Parse("#F59E0B"))
+                    : new ImmutableSolidColorBrush(Color.Parse("#F2555A"));
+            context.DrawText(GetText($"r {corrPct}%", corrBrush, fs, mono: true, bold: true), new Point(rDiff.X + 7 + prefixFt.Width, rDiff.Y + 4));
         }
-        context.DrawText(GetText(diffHeader, label, fs, mono: true, bold: true), new Point(rDiff.X + 7, rDiff.Y + 4));
+        else
+        {
+            context.DrawText(GetText(diffHeader, label, fs, mono: true, bold: true), new Point(rDiff.X + 7, rDiff.Y + 4));
+        }
         context.DrawText(GetText("RMS ENVELOPE", label, fs, mono: true, bold: true), new Point(rEnv.X + 7, rEnv.Y + 4));
         context.DrawText(GetText("━ SF2 Ref", cyan, 9.0, mono: true), new Point(rEnv.Right - 134, rEnv.Y + 4));
         context.DrawText(GetText("━ Live SID", amber, 9.0, mono: true), new Point(rEnv.Right - 66, rEnv.Y + 4));

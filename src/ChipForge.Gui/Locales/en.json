@@ -403,7 +403,7 @@
   "SidFontPlayMelodyTip": "Play a short test melody adapted to the selected duration, velocity and articulation",
   "SidFontPlayShowcase": "✦ Matrix Demo",
   "SidFontPlayShowcaseTip": "Play a full-range showcase piece stepping through Low/Mid/High, Short/Long/Sustained, Soft/Mid/Hard & Legato with live matrix highlight",
-  "SidFontLossInfoTip": "Loss = distance to the SF2 reference (0.00 = identical).\nWeights: ~45% timbre/spectrum (ERB), ~30% envelope/dynamics, ~15% pitch/vibrato, ~10% artifact guards.\n\nScale (Melodic): ≤ 0.20 very close · 0.20–0.45 good · > 0.45 compromise\nScale (Drums): ≤ 1.30 very close · 1.30–2.20 good · > 2.20 compromise",
+  "SidFontLossInfoTip": "Loss = distance to the SF2 reference (0.00 = identical).\nWeights: ~45% timbre/spectrum (ERB), ~30% envelope/dynamics, ~15% pitch/vibrato, ~10% artifact guards.\n\nScale (Melodic): ≤ 0.55 very close · ≤ 0.95 good · ≤ 1.50 compromise · > 1.50 weak\nScale (Drums): ≤ 1.60 very close · ≤ 2.30 good · ≤ 3.20 compromise · > 3.20 weak",
   "SidFontExpandedBtn": "🔍 Detail View",
   "SidFontExpandedTip": "Expand spectrograms with Hz/dB axes, 24-band ERB profile & side-by-side layer registers",
   "AboutTip": "About ChipForge Studio",

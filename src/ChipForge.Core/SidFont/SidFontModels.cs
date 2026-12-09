@@ -419,6 +419,25 @@ public static class SidFontGmCatalog
         note >= MinPercNote && note <= MaxPercNote ? PercussionNames[note - MinPercNote] : $"Perc {note}";
 }
 
+public static class SidFontLossScale
+{
+    public const float MelodicVeryCloseMax = 0.55f;
+    public const float MelodicGoodMax = 0.95f;
+    public const float MelodicCompromiseMax = 1.50f;
+
+    public const float DrumVeryCloseMax = 1.60f;
+    public const float DrumGoodMax = 2.30f;
+    public const float DrumCompromiseMax = 3.20f;
+
+    /// <summary>
+    /// Returns the calibrated 4-tier quality thresholds (VeryClose, Good, Compromise) for Loss v8.4+.
+    /// </summary>
+    public static (float VeryCloseMax, float GoodMax, float CompromiseMax) GetThresholds(bool isDrum) =>
+        isDrum
+            ? (DrumVeryCloseMax, DrumGoodMax, DrumCompromiseMax)
+            : (MelodicVeryCloseMax, MelodicGoodMax, MelodicCompromiseMax);
+}
+
 public sealed record SidFontEngineInfo
 {
     public int DspVersion { get; init; } = 1;

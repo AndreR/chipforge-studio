@@ -403,7 +403,7 @@
   "SidFontPlayMelodyTip": "Kurze Testmelodie passend zur gewählten Dauer, Velocity und Artikulation abspielen",
   "SidFontPlayShowcase": "✦ Matrix-Demo",
   "SidFontPlayShowcaseTip": "Komplettes Teststück über Low/Mid/High, Short/Long/Sustained, Soft/Mid/Hard & Legato mit Live-Hervorhebung in der Matrix",
-  "SidFontLossInfoTip": "Loss = Abweichung vom SF2-Original (0,00 = identisch).\nGewichtung: ~45 % Klangfarbe/Spektrum (ERB), ~30 % Hüllkurve/Dynamik, ~15 % Tonhöhe/Vibrato, ~10 % Artefakt-Schutz.\n\nAmpel (Melodie): ≤ 0,20 sehr nah · 0,20–0,45 gut · > 0,45 Kompromiss\nAmpel (Drums): ≤ 1,30 sehr nah · 1,30–2,20 gut · > 2,20 Kompromiss",
+  "SidFontLossInfoTip": "Loss = Abweichung vom SF2-Original (0,00 = identisch).\nGewichtung: ~45 % Klangfarbe/Spektrum (ERB), ~30 % Hüllkurve/Dynamik, ~15 % Tonhöhe/Vibrato, ~10 % Artefakt-Schutz.\n\nAmpel (Melodie): ≤ 0,55 sehr nah · ≤ 0,95 gut · ≤ 1,50 Kompromiss · > 1,50 schwach\nAmpel (Drums): ≤ 1,60 sehr nah · ≤ 2,30 gut · ≤ 3,20 Kompromiss · > 3,20 schwach",
   "SidFontExpandedBtn": "🔍 Detail-Modus",
   "SidFontExpandedTip": "Erweiterte Spektrogramme mit Hz/dB-Achsen, 24-Band-ERB-Profil & Layer-Registern nebeneinander",
   "AboutTip": "Über ChipForge Studio",
