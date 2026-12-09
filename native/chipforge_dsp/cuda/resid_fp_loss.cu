@@ -2155,7 +2155,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         __syncthreads();
 
         if (tid == 0) {
-            float max_spike = 0.0f, max_step = 0.0f, mean_step = 0.0f;
+            float max_spike = 0.0f, max_step = 0.0f, mean_step = 0.0f, max_rms_dropout = 0.0f;
             if (n_20_cap >= 3) {
                 float max_e20 = 0.0f;
                 for (int k = 0; k < n_20_cap; ++k) if (s_env20[k] > max_e20) max_e20 = s_env20[k];
@@ -2175,6 +2175,31 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                     step_cnt += 1;
                 }
                 if (step_cnt > 0) mean_step = step_sum / (float)step_cnt;
+                if (gate_knee_bin >= 0) {
+                    const int gate_end = (gate_knee_bin < n_20_cap) ? gate_knee_bin : n_20_cap;
+                    const float min_bridge = 0.12f * p90;
+                    for (int i = 1; i < gate_end; ++i) {
+                        if (i + 1 < gate_end) {
+                            const float bridge1 = fminf(s_env20[i - 1], s_env20[i + 1]);
+                            if (bridge1 >= min_bridge && bridge1 > s_env20[i]) {
+                                const float dip = bridge1 - s_env20[i];
+                                const float dip_frac = fminf(fmaxf(dip / bridge1, 0.0f), 1.0f);
+                                const float sc = (dip / p90) * dip_frac * dip_frac;
+                                if (sc > max_rms_dropout) max_rms_dropout = sc;
+                            }
+                        }
+                        if (i + 2 < gate_end) {
+                            const float bridge2 = fminf(s_env20[i - 1], s_env20[i + 2]);
+                            const float cur2 = fmaxf(s_env20[i], s_env20[i + 1]);
+                            if (bridge2 >= min_bridge && bridge2 > cur2) {
+                                const float dip = bridge2 - cur2;
+                                const float dip_frac = fminf(fmaxf(dip / bridge2, 0.0f), 1.0f);
+                                const float sc = (dip / p90) * dip_frac * dip_frac;
+                                if (sc > max_rms_dropout) max_rms_dropout = sc;
+                            }
+                        }
+                    }
+                }
             }
 
             float max_hf_burst = 0.0f, max_sample_click = 0.0f;
@@ -2203,6 +2228,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             dst->mean_interior_step = mean_step;
             dst->max_interior_hf_burst = max_hf_burst;
             dst->max_interior_sample_click = max_sample_click;
+            dst->max_interior_rms_dropout = max_rms_dropout;
         }
         __syncthreads();
     }
@@ -3235,7 +3261,9 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float sample_click_ex   = fmaxf(cf->max_interior_sample_click - rf->max_interior_sample_click - 0.35f, 0.0f);
     const float dc_thump_ex       = fmaxf(cf->max_interior_dc_thump - rf->max_interior_dc_thump - 0.015f, 0.0f);
     const float erb_notch_ex      = fmaxf(cf->max_interior_erb_notch - rf->max_interior_erb_notch - 0.025f, 0.0f);
+    const float rms_dropout_ex    = fmaxf(cf->max_interior_rms_dropout - rf->max_interior_rms_dropout - 0.04f, 0.0f);
     const float hf_burst_scale    = fminf(fmaxf((rf->tonal_strength - 0.15f) / 0.20f, 0.0f), 1.0f);
+    const float dropout_scale     = 0.35f + 0.65f * hf_burst_scale;
     const float smoothness_guard_loss = 1.2f * spike_ex
         + 0.8f * step_max_ex
         + 0.35f * step_mean_ex
@@ -3246,6 +3274,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 8.0f * up_erb_jump_ex * up_erb_jump_ex
         + 4.5f * erb_notch_ex
         + 8.0f * erb_notch_ex * erb_notch_ex
+        + (5.0f * rms_dropout_ex + 14.0f * rms_dropout_ex * rms_dropout_ex) * dropout_scale
         + (0.9f * hf_burst_ex + 0.45f * sample_click_ex) * hf_burst_scale
         + 8.0f * dc_thump_ex;
 
@@ -4681,9 +4710,37 @@ __device__ float stft_eval_finalize_loss(
     const float upj_ex = fmaxf(S.s_f[22] - rf->max_interior_up_erb_jump - 0.04f, 0.0f);
     const float dct_ex = fmaxf(S.s_f[23] - rf->max_interior_dc_thump - 0.015f, 0.0f);
     const float en_ex  = fmaxf(S.s_f[24] - rf->max_interior_erb_notch - 0.025f, 0.0f);
+    float max_rms_dropout = 0.0f;
+    {
+        const int gate_end = (gate_f < n_frames) ? gate_f : n_frames;
+        for (int i = 2; i < gate_end; ++i) {
+            if (i + 1 < gate_end) {
+                const float b1 = fminf(S.s_norm_rms[i - 1], S.s_norm_rms[i + 1]);
+                if (b1 >= 0.12f && b1 > S.s_norm_rms[i]) {
+                    const float dip = b1 - S.s_norm_rms[i];
+                    const float df = fminf(fmaxf(dip / b1, 0.0f), 1.0f);
+                    const float sc = dip * df * df;
+                    if (sc > max_rms_dropout) max_rms_dropout = sc;
+                }
+            }
+            if (i + 2 < gate_end) {
+                const float b2 = fminf(S.s_norm_rms[i - 1], S.s_norm_rms[i + 2]);
+                const float c2 = fmaxf(S.s_norm_rms[i], S.s_norm_rms[i + 1]);
+                if (b2 >= 0.12f && b2 > c2) {
+                    const float dip = b2 - c2;
+                    const float df = fminf(fmaxf(dip / b2, 0.0f), 1.0f);
+                    const float sc = dip * df * df;
+                    if (sc > max_rms_dropout) max_rms_dropout = sc;
+                }
+            }
+        }
+    }
+    const float rd_ex = fmaxf(max_rms_dropout - rf->max_interior_rms_dropout - 0.04f, 0.0f);
+    const float rd_scale = 0.35f + 0.65f * fminf(fmaxf((rf->tonal_strength - 0.15f) / 0.20f, 0.0f), 1.0f);
     const float smoothness_loss = 2.4f * sj_ex + 3.0f * hfb_ex + 3.2f * flb_ex
         + 4.5f * upj_ex + 8.0f * upj_ex * upj_ex
-        + 4.5f * en_ex + 8.0f * en_ex * en_ex + 8.0f * dct_ex;
+        + 4.5f * en_ex + 8.0f * en_ex * en_ex + 8.0f * dct_ex
+        + (5.0f * rd_ex + 14.0f * rd_ex * rd_ex) * rd_scale;
 
     const float sample_loss = headroom_loss
         + 0.16f * env_loss + 0.24f * env_db_loss + 0.18f * early_decay_loss

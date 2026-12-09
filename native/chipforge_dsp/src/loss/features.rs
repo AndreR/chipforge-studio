@@ -1316,6 +1316,7 @@ pub fn compute_audio_features_with_flags(
     let mut max_interior_spike = 0.0f32;
     let mut max_interior_step = 0.0f32;
     let mut mean_interior_step = 0.0f32;
+    let mut max_interior_rms_dropout = 0.0f32;
     if i1_20 > i0_20 {
         let n_20 = (i1_20 - i0_20) / hop_20;
         if n_20 >= 3 {
@@ -1356,6 +1357,35 @@ pub fn compute_audio_features_with_flags(
             }
             if step_cnt > 0 {
                 mean_interior_step = step_sum / step_cnt as f32;
+            }
+            if let Some(kb) = gate_knee_bin {
+                let gate_end = kb.min(n_20);
+                let min_bridge = 0.12 * p90_20;
+                for i in 1..gate_end {
+                    if i + 1 < gate_end {
+                        let bridge1 = env20[i - 1].min(env20[i + 1]);
+                        if bridge1 >= min_bridge && bridge1 > env20[i] {
+                            let dip = bridge1 - env20[i];
+                            let dip_frac = (dip / bridge1).clamp(0.0, 1.0);
+                            let sc = (dip / p90_20) * dip_frac * dip_frac;
+                            if sc > max_interior_rms_dropout {
+                                max_interior_rms_dropout = sc;
+                            }
+                        }
+                    }
+                    if i + 2 < gate_end {
+                        let bridge2 = env20[i - 1].min(env20[i + 2]);
+                        let cur2 = env20[i].max(env20[i + 1]);
+                        if bridge2 >= min_bridge && bridge2 > cur2 {
+                            let dip = bridge2 - cur2;
+                            let dip_frac = (dip / bridge2).clamp(0.0, 1.0);
+                            let sc = (dip / p90_20) * dip_frac * dip_frac;
+                            if sc > max_interior_rms_dropout {
+                                max_interior_rms_dropout = sc;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1759,6 +1789,7 @@ pub fn compute_audio_features_with_flags(
         max_interior_sample_click,
         max_interior_dc_thump,
         max_interior_erb_notch,
+        max_interior_rms_dropout,
         chroma_vec,
         sust_fine_spec,
         tonal_pitch_st,
