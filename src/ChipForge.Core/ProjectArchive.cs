@@ -135,7 +135,12 @@ public sealed record ProjectInstrumentSnapshot
             || Def.DualLayerInstId != other.Def.DualLayerInstId
             || Def.AutoVariantRule != other.Def.AutoVariantRule
             || Def.AutotuneRmVariant != other.Def.AutotuneRmVariant
-            || Def.LufsProfile != other.Def.LufsProfile)
+            || Def.LufsProfile != other.Def.LufsProfile
+            || Def.PrimaryLayerVol != other.Def.PrimaryLayerVol
+            || !string.Equals(Def.SidFontEntryId, other.Def.SidFontEntryId, StringComparison.Ordinal)
+            || !string.Equals(Def.SidFontCellKey, other.Def.SidFontCellKey, StringComparison.Ordinal)
+            || !string.Equals(Def.SidFontTierKind, other.Def.SidFontTierKind, StringComparison.Ordinal)
+            || Def.IsSongLocalCombo != other.Def.IsSongLocalCombo)
             return false;
 
         int exA = Def.ExtraLayers?.Count ?? 0;
@@ -192,12 +197,117 @@ public sealed record ProjectInstrumentsData
     public List<ProjectInstrumentEntry> Entries { get; init; } = [];
 }
 
+public sealed record ProjectMixPhraseDecision
+{
+    public int StartRow { get; init; }
+    public int EndRow { get; init; }
+    public Dictionary<int, string> TrackTiers { get; init; } = [];
+    public Dictionary<int, int> ChipFtPtrs { get; init; } = [];
+    public Dictionary<int, byte> ChipMasterVols { get; init; } = [];
+}
+
+public sealed record ComboInstrumentSuggestion
+{
+    public string SuggestionId { get; init; } = "";
+    public List<int> TrackIndices { get; init; } = [];
+    public List<int> GmPrograms { get; init; } = [];
+    public string Label { get; init; } = "";
+    public string Reason { get; init; } = "";
+    public int EstimatedVoiceSavings { get; init; }
+    public double EstimatedLossGain { get; init; }
+    public bool IsApplied { get; init; }
+    public int? BuiltInstrumentId { get; init; }
+    public double? OverlapRatio { get; init; }
+    public bool IsParallelInterval { get; init; }
+    public bool SavesFilterContention { get; init; }
+    public string? MatchedSidFontComboId { get; init; }
+}
+
+public sealed record MixOptimizationReport
+{
+    public bool RanWithSf2 { get; init; }
+    public double ElapsedSeconds { get; init; }
+    public int ResolvedFilterConflicts { get; init; }
+    public int ChipVolumeAdjustments { get; init; }
+    public int TierChanges { get; init; }
+    public int UnifiedSubVariants { get; init; }
+    public double BeforeMixLoss { get; init; }
+    public double AfterMixLoss { get; init; }
+    public List<ComboInstrumentSuggestion> ComboSuggestions { get; init; } = [];
+    public List<string> SummaryLines { get; init; } = [];
+}
+
+public sealed record ProjectDryTwinEntry(int DryInstId, double FilterDeprivationCost);
+
+public sealed record ProjectChipMasterVolEntry(int ChipIdx, int Row, byte Vol);
+
+public sealed record ProjectChipAffinityEntry(int SecId, string ProgKey, int ChipIdx);
+
+public sealed record ProjectSongTablesSnapshot(
+    byte[] WtL,
+    byte[] WtR,
+    byte[] PtL,
+    byte[] PtR,
+    byte[] FtL,
+    byte[] FtR,
+    byte[] StL,
+    byte[] StR)
+{
+    public static ProjectSongTablesSnapshot FromSongTables(SongTables tables)
+    {
+        ArgumentNullException.ThrowIfNull(tables);
+        return new ProjectSongTablesSnapshot(
+            [.. tables.WtL],
+            [.. tables.WtR],
+            [.. tables.PtL],
+            [.. tables.PtR],
+            [.. tables.FtL],
+            [.. tables.FtR],
+            [.. tables.StL],
+            [.. tables.StR]);
+    }
+
+    public SongTables ToSongTables()
+    {
+        var t = new SongTables();
+        if (WtL is { Length: > 0 }) t.WtL.AddRange(WtL);
+        if (WtR is { Length: > 0 }) t.WtR.AddRange(WtR);
+        if (PtL is { Length: > 0 }) t.PtL.AddRange(PtL);
+        if (PtR is { Length: > 0 }) t.PtR.AddRange(PtR);
+        if (FtL is { Length: > 0 }) t.FtL.AddRange(FtL);
+        if (FtR is { Length: > 0 }) t.FtR.AddRange(FtR);
+        if (StL is { Length: > 0 }) t.StL.AddRange(StL);
+        if (StR is { Length: > 0 }) t.StR.AddRange(StR);
+        return t;
+    }
+}
+
+public sealed record ProjectMixOptimizationLayer
+{
+    public bool IsActive { get; init; }
+    public string? AppliedUtc { get; init; }
+    public string Effort { get; init; } = "";
+    public List<ProjectMixPhraseDecision> PhraseDecisions { get; init; } = [];
+    public MixOptimizationReport? Report { get; init; }
+    public Dictionary<int, int>? EventInstMap { get; init; }
+    public Dictionary<int, ProjectDryTwinEntry>? DryTwinMap { get; init; }
+    public List<ProjectChipMasterVolEntry>? ChipMasterVolTimeline { get; init; }
+    public Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip { get; init; }
+    public List<int>? MixOptimizedInstIds { get; init; }
+    public List<int>? MixCreatedInstIds { get; init; }
+    public ProjectSongTablesSnapshot? OverlayTables { get; init; }
+    public Dictionary<int, int>? PercInstMap { get; init; }
+    public List<ProjectChipAffinityEntry>? ChipAffinityMap { get; init; }
+    public Dictionary<string, LoudnessProfileEntry>? LufsProfiles { get; init; }
+}
+
 public sealed record ProjectArrangementData
 {
     public List<TrackOverride> Tracks { get; init; } = [];
     public List<StrophePlanEntry> StrophePlan { get; init; } = [];
     public List<ChordTrackEntry> ChordTrack { get; init; } = [];
     public List<TrackerBookmark> TrackerBookmarks { get; init; } = [];
+    public ProjectMixOptimizationLayer? MixOptimization { get; init; }
 }
 
 public sealed record ProjectTrackerData

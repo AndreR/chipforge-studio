@@ -448,13 +448,11 @@ public sealed class PreviewTrackerSnapshot
         int clampedRow = Math.Clamp(row, 0, TotalRows - 1);
         int activePtr = 0;
         byte voiceMask = 0;
-        var rowPtrs = new HashSet<int>();
 
         // Scan backwards up to 32 rows to find the most recent filter activation on this chip
         int scanStart = Math.Max(0, clampedRow - 32);
         for (int r = scanStart; r <= clampedRow; r++)
         {
-            if (r == clampedRow) rowPtrs.Clear();
             for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
             {
                 var cell = ChannelRows[baseCh + v][r];
@@ -486,13 +484,11 @@ public sealed class PreviewTrackerSnapshot
                 if (cellPtr >= 0)
                 {
                     activePtr = cellPtr;
-                    if (r == clampedRow && cellPtr > 0)
-                        rowPtrs.Add(cellPtr);
                 }
             }
         }
 
-        bool conflict = rowPtrs.Count >= 2;
+        bool conflict = HasRowFilterConflict(baseCh, clampedRow);
         if (activePtr <= 0 || activePtr > Tables.FtL.Count)
             return new ChipFilterState("OFF", 0, 0, 0, conflict);
 
@@ -522,29 +518,98 @@ public sealed class PreviewTrackerSnapshot
         return new ChipFilterState(mode, cutoff, res, activePtr, conflict, voiceMask);
     }
 
-    /// <summary>Counts rows where 2+ voices on the same SID chip simultaneously trigger different filter pointers.</summary>
+    private bool HasRowFilterConflict(int baseCh, int row, int[]? activeInst = null)
+    {
+        if (row < 0 || row >= TotalRows || baseCh < 0 || baseCh >= ChannelRows.Length)
+            return false;
+
+        if (activeInst is null)
+        {
+            activeInst = new int[3];
+            for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
+            {
+                for (int rPrev = row - 1; rPrev >= 0; rPrev--)
+                {
+                    byte instPrev = ChannelRows[baseCh + v][rPrev].Inst;
+                    if (instPrev > 0)
+                    {
+                        activeInst[v] = instPrev;
+                        break;
+                    }
+                }
+            }
+        }
+
+        int firstNotePtr = 0;
+        bool multiNoteConflict = false;
+        int notePtrCount = 0;
+        int noteVc0 = -1, noteVal0 = 0;
+        int noteVc1 = -1, noteVal1 = 0;
+        int noteVc2 = -1, noteVal2 = 0;
+
+        int firstCmdPtr = 0;
+        int winCmdPtr = 0;
+        bool multiCmdConflict = false;
+        int maxCmdVc = -1;
+
+        for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
+        {
+            var cell = ChannelRows[baseCh + v][row];
+            if (cell.Inst > 0)
+                activeInst[v] = cell.Inst;
+            int effInst = activeInst[v];
+
+            if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
+            {
+                if (firstCmdPtr == 0)
+                    firstCmdPtr = cell.Data;
+                else if (cell.Data != firstCmdPtr)
+                    multiCmdConflict = true;
+                winCmdPtr = cell.Data;
+                maxCmdVc = v;
+            }
+            else if (effInst > 0
+                     && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                     && cell.Cmd != Gt2Constants.CmdTonePorta)
+            {
+                var ins = FindInstrument(effInst);
+                if (ins is { FtPtr: > 0 })
+                {
+                    if (firstNotePtr == 0)
+                        firstNotePtr = ins.FtPtr;
+                    else if (ins.FtPtr != firstNotePtr)
+                        multiNoteConflict = true;
+                    if (notePtrCount == 0) { noteVc0 = v; noteVal0 = ins.FtPtr; }
+                    else if (notePtrCount == 1) { noteVc1 = v; noteVal1 = ins.FtPtr; }
+                    else { noteVc2 = v; noteVal2 = ins.FtPtr; }
+                    notePtrCount++;
+                }
+            }
+        }
+
+        bool noteOverwritesCmd = winCmdPtr > 0 && (
+            (noteVc0 > maxCmdVc && noteVal0 != winCmdPtr) ||
+            (noteVc1 > maxCmdVc && noteVal1 != winCmdPtr) ||
+            (noteVc2 > maxCmdVc && noteVal2 != winCmdPtr));
+
+        return multiCmdConflict || multiNoteConflict || noteOverwritesCmd;
+    }
+
+    /// <summary>
+    /// Counts rows where 2+ voices on the same SID chip simultaneously trigger conflicting filter pointers.
+    /// In GT2 c0->c1->c2 tick-0 order, a single chip-level 0x0A override placed at or after a single filtered
+    /// voice's note-on (e.g. masked $D417 routing from FilterTimelineViterbi) is intentional and conflict-free.
+    /// </summary>
     public int CountChipFilterConflicts(int chipIdx)
     {
         int baseCh = chipIdx * 3;
         if (chipIdx < 0 || baseCh >= ChannelRows.Length) return 0;
         int conflicts = 0;
-        var ptrs = new HashSet<int>();
+        var activeInst = new int[3];
         for (int r = 0; r < TotalRows; r++)
         {
-            ptrs.Clear();
-            for (int v = 0; v < 3 && baseCh + v < ChannelRows.Length; v++)
-            {
-                var cell = ChannelRows[baseCh + v][r];
-                if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
-                    ptrs.Add(cell.Data);
-                else if (cell.Inst > 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
-                {
-                    var ins = FindInstrument(cell.Inst);
-                    if (ins is { FtPtr: > 0 })
-                        ptrs.Add(ins.FtPtr);
-                }
-            }
-            if (ptrs.Count >= 2) conflicts++;
+            if (HasRowFilterConflict(baseCh, r, activeInst))
+                conflicts++;
         }
         return conflicts;
     }

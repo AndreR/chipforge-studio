@@ -1731,7 +1731,7 @@ public static partial class ChannelAllocator
         {
             Stage3Fx.ApplyDualVoiceLayering(
                 chRows, chActiveEv, chInstAt, totalRows, instruments, instMaxWtRel,
-                audibilityMap, chTailRing, tables);
+                audibilityMap, chTailRing, tables, multispeed);
         }
 
         if (!(effVoiceAlloc == "poly" && reverb is null && polySpillCount > 0))
@@ -1804,6 +1804,7 @@ public static partial class ChannelAllocator
             }
         }
 
+        var dryTwinFallbacks = autotune ? autotuneRes?.DryTwinMap : null;
         for (int chipI = 0; chipI < numSids; chipI++)
         {
             IReadOnlyDictionary<int, int>? chipSecFt = (secFtMapByChip is not null && secFtMapByChip.TryGetValue(chipI, out var fm))
@@ -1811,7 +1812,104 @@ public static partial class ChannelAllocator
                 : (chipI == 0 ? secFtMap : null);
             Stage3Fx.ApplyStage3FilterSovereignty(
                 chRows, chActiveEv, totalRows, instruments, tables, origInstFp, chipSecFt, GetSecId,
-                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec);
+                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec, dryTwinFallbacks);
+        }
+
+        var chipMasterVolTimeline = autotune ? autotuneRes?.ChipMasterVolTimeline : null;
+        if (chipMasterVolTimeline is { Count: > 0 } && totalRows > 0)
+        {
+            var mvSrBakeCache = new Dictionary<(int OrigInst, byte Sr), int>();
+            foreach (var ((chipIdx, row), vol) in chipMasterVolTimeline.OrderBy(kv => kv.Key.ChipIdx).ThenBy(kv => kv.Key.Row))
+            {
+                if (chipIdx < 0 || chipIdx >= numSids || row < 0 || row >= totalRows)
+                    continue;
+
+                byte clampedVol = Math.Clamp(vol, (byte)0, (byte)15);
+                var (c0, c1, c2) = DualSid.ChipChannels(chipIdx);
+                int[] chipChs = [c2, c1, c0];
+
+                int? FindBestFreeMasterVolCh(int targetRow)
+                {
+                    int? bestCh = null;
+                    int bestRank = int.MaxValue;
+                    foreach (int c in chipChs)
+                    {
+                        if (c < 0 || c >= numCh || chRows[c][targetRow].Cmd != Gt2Constants.CmdNone)
+                            continue;
+
+                        bool hasNoteOn = chRows[c][targetRow].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
+                        bool isActive = chActiveEv[c][targetRow] is not null;
+                        int rank = (isActive ? 2 : 0) + (hasNoteOn ? 1 : 0);
+                        if (rank < bestRank)
+                        {
+                            bestRank = rank;
+                            bestCh = c;
+                            if (rank == 0)
+                                break;
+                        }
+                    }
+                    return bestCh;
+                }
+
+                if (FindBestFreeMasterVolCh(row) is { } chSel)
+                {
+                    chRows[chSel][row].Cmd = Gt2Constants.CmdSetMasterVol;
+                    chRows[chSel][row].Data = clampedVol;
+                    continue;
+                }
+
+                // All 3 channels at `row` already have a non-zero Cmd: try baking CmdSetSr into an instrument clone (< 63 instruments).
+                bool placedByBake = false;
+                foreach (int c in chipChs)
+                {
+                    if (c < 0 || c >= numCh)
+                        continue;
+                    if (chRows[c][row].Cmd != Gt2Constants.CmdSetSr)
+                        continue;
+                    if (chRows[c][row].Note is not (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax))
+                        continue;
+                    int insId = chRows[c][row].Inst;
+                    if (insId < 1 || insId > instruments.Count)
+                        continue;
+
+                    byte srArg = chRows[c][row].Data;
+                    var bakeKey = (insId, srArg);
+                    if (!mvSrBakeCache.TryGetValue(bakeKey, out int bakedId))
+                    {
+                        if (instruments.Count >= Gt2Constants.MaxInstruments)
+                            continue;
+                        var cloneIns = instruments[insId - 1].Clone();
+                        cloneIns.Id = instruments.Count + 1;
+                        cloneIns.Sr = srArg;
+                        cloneIns.IsMelodicClone = true;
+                        instruments.Add(cloneIns);
+                        bakedId = cloneIns.Id;
+                        if (cloneIns.LufsProfile is not null)
+                            songLufsProfile[bakedId.ToString()] = cloneIns.LufsProfile;
+                        instMaxWtRel[bakedId] = instMaxWtRel.GetValueOrDefault(insId, 0);
+                        mvSrBakeCache[bakeKey] = bakedId;
+                    }
+
+                    chRows[c][row].Inst = (byte)bakedId;
+                    chRows[c][row].Cmd = Gt2Constants.CmdSetMasterVol;
+                    chRows[c][row].Data = clampedVol;
+                    placedByBake = true;
+                    break;
+                }
+                if (placedByBake)
+                    continue;
+
+                // Fallback: place 0x0D at row + 1 (if CmdNone and row + 1 isn't superseded by another ChipMasterVolTimeline entry).
+                if (row + 1 < totalRows && !chipMasterVolTimeline.ContainsKey((chipIdx, row + 1)))
+                {
+                    bool nextHasMv = chipChs.Any(c => c >= 0 && c < numCh && chRows[c][row + 1].Cmd == Gt2Constants.CmdSetMasterVol);
+                    if (!nextHasMv && FindBestFreeMasterVolCh(row + 1) is { } nextCh)
+                    {
+                        chRows[nextCh][row + 1].Cmd = Gt2Constants.CmdSetMasterVol;
+                        chRows[nextCh][row + 1].Data = clampedVol;
+                    }
+                }
+            }
         }
 
         for (int idxLp = 1; idxLp <= instruments.Count; idxLp++)
@@ -1823,10 +1921,10 @@ public static partial class ChannelAllocator
         if (returnSounding)
         {
             var soundingEvents = BuildSoundingEvents(chActiveEv, numCh, totalRows);
-            return new AllocationResult(chRows, instruments, tables, soundingEvents);
+            return new AllocationResult(chRows, instruments, tables, soundingEvents, chipMasterVolTimeline);
         }
 
-        return new AllocationResult(chRows, instruments, tables);
+        return new AllocationResult(chRows, instruments, tables, ChipMasterVolTimeline: chipMasterVolTimeline);
     }
 
     private static void ApplyEnsembleMicroDetune(

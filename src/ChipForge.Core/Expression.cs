@@ -6,110 +6,6 @@ namespace ChipForge.Core;
 /// </summary>
 public static class Expression
 {
-    private static void SyncSid3TempoRows(
-        List<List<TrackerRow>> chRows,
-        int totalRows,
-        List<InstrumentDef>? instruments = null)
-    {
-        if (chRows.Count < 9 || totalRows <= 0)
-            return;
-
-        var sid3BakeCache = new Dictionary<(string Kind, byte Ins, byte Arg), byte>();
-
-        for (int r = 0; r < totalRows; r++)
-        {
-            (byte Cmd, byte Arg)? globT = null;
-            for (int cG = 0; cG < 6; cG++)
-            {
-                byte cmdG = chRows[cG][r].Cmd;
-                byte argG = chRows[cG][r].Data;
-                if (cmdG == 0x0E)
-                {
-                    globT = (0x0E, 0x00);
-                    break;
-                }
-                if (cmdG == 0x0F && argG < 0x80)
-                {
-                    globT = (0x0F, argG);
-                    break;
-                }
-            }
-
-            if (globT is null)
-                continue;
-
-            byte sid3Arg = (byte)(0x80 | (globT.Value.Arg & 0x7F));
-            for (int c3 = 6; c3 <= 8; c3++)
-            {
-                TrackerRow row3 = chRows[c3][r];
-                byte curCmd = row3.Cmd;
-                byte curArg = row3.Data;
-                byte curIns = row3.Inst;
-
-                if (curCmd == 0x0F && curArg == sid3Arg)
-                    continue;
-
-                if (curCmd == 0x0A)
-                {
-                    if (curIns > 0 && instruments is not null && curIns <= instruments.Count)
-                    {
-                        var bkK = ("fp", curIns, curArg);
-                        if (sid3BakeCache.TryGetValue(bkK, out byte cachedId))
-                        {
-                            row3.Inst = cachedId;
-                        }
-                        else
-                        {
-                            InstrumentDef cl = instruments[curIns - 1].Clone();
-                            cl.FtPtr = curArg;
-                            cl.IsPerNoteFilter = true;
-                            cl.Id = instruments.Count + 1;
-                            instruments.Add(cl);
-                            byte newId = (byte)instruments.Count;
-                            sid3BakeCache[bkK] = newId;
-                            row3.Inst = newId;
-                        }
-                    }
-                    else if (r + 1 < totalRows)
-                    {
-                        for (int cDef = 6; cDef <= 8; cDef++)
-                        {
-                            TrackerRow nextRow = chRows[cDef][r + 1];
-                            if (nextRow.Cmd == 0)
-                            {
-                                nextRow.Cmd = 0x0A;
-                                nextRow.Data = curArg;
-                                chRows[cDef][r + 1] = nextRow;
-                                break;
-                            }
-                        }
-                    }
-                }
-                else if (curCmd == 0x06 && curIns > 0 && instruments is not null && curIns <= instruments.Count)
-                {
-                    var bkK = ("sr", curIns, curArg);
-                    if (sid3BakeCache.TryGetValue(bkK, out byte cachedId))
-                    {
-                        row3.Inst = cachedId;
-                    }
-                    else
-                    {
-                        InstrumentDef cl = instruments[curIns - 1].Clone();
-                        cl.Sr = curArg;
-                        cl.Id = instruments.Count + 1;
-                        instruments.Add(cl);
-                        byte newId = (byte)instruments.Count;
-                        sid3BakeCache[bkK] = newId;
-                        row3.Inst = newId;
-                    }
-                }
-
-                row3.Cmd = 0x0F;
-                row3.Data = sid3Arg;
-                chRows[c3][r] = row3;
-            }
-        }
-    }
 
     public static (double DurationSec, List<(int Row, double Tempo)> TempoLog) ApplyExpressiveMidiTempos(
         List<List<TrackerRow>> chRows,
@@ -163,7 +59,7 @@ public static class Expression
                 freeC = 0;
                 foreach (int c in revTChs)
                 {
-                    if (chRows[c][0].Cmd is not (0x0A or 0x03 or 0x06))
+                    if (chRows[c][0].Cmd is not (0x0A or 0x03 or 0x06 or 0x0D))
                     {
                         freeC = c;
                         break;
@@ -338,7 +234,7 @@ public static class Expression
                     else
                     {
                         var candChs = revTChs
-                            .Where(c => chRows[c][r].Cmd is not (0x0A or 0x03 or 0x06 or 0x0E or 0x0F or 0x01 or 0x02 or 0x05))
+                            .Where(c => chRows[c][r].Cmd is not (0x0A or 0x03 or 0x06 or 0x0E or 0x0F or 0x01 or 0x02 or 0x05 or 0x0D))
                             .ToList();
                         if (candChs.Count > 0)
                             tCh = candChs.OrderBy(cK => chRows[cK][r].Note is >= 0x60 and <= 0xBC ? 1 : 0).First();
@@ -349,7 +245,7 @@ public static class Expression
                         int fallback0 = revTChs[0];
                         foreach (int c in revTChs)
                         {
-                            if (chRows[c][0].Cmd is not (0x0A or 0x03 or 0x05 or 0x01 or 0x02))
+                            if (chRows[c][0].Cmd is not (0x0A or 0x03 or 0x05 or 0x01 or 0x02 or 0x0D))
                             {
                                 fallback0 = c;
                                 break;
@@ -378,6 +274,21 @@ public static class Expression
                                 r1.Cmd = 0x06;
                                 r1.Data = sr0Arg;
                                 chRows[fallback0][1] = r1;
+                            }
+                        }
+                        else if (chRows[fallback0][0].Cmd == 0x0D && totalRows > 1)
+                        {
+                            byte mv0Arg = chRows[fallback0][0].Data;
+                            if (!revTChs.Any(c => chRows[c][1].Cmd == 0x0D))
+                            {
+                                int mvNext = revTChs.FirstOrDefault(c => chRows[c][1].Cmd == 0, -1);
+                                if (mvNext >= 0)
+                                {
+                                    TrackerRow r1 = chRows[mvNext][1];
+                                    r1.Cmd = 0x0D;
+                                    r1.Data = mv0Arg;
+                                    chRows[mvNext][1] = r1;
+                                }
                             }
                         }
                     }
@@ -414,13 +325,28 @@ public static class Expression
                         int fallbackR = revTChs[0];
                         foreach (int c in revTChs)
                         {
-                            if (chRows[c][r].Cmd is not (0x0A or 0x03 or 0x05 or 0x01 or 0x02))
+                            if (chRows[c][r].Cmd is not (0x0A or 0x03 or 0x05 or 0x01 or 0x02 or 0x0D))
                             {
                                 fallbackR = c;
                                 break;
                             }
                         }
                         tCh = fallbackR;
+                        if (chRows[fallbackR][r].Cmd == 0x0D && r + 1 < totalRows)
+                        {
+                            byte mvRArg = chRows[fallbackR][r].Data;
+                            if (!revTChs.Any(c => chRows[c][r + 1].Cmd == 0x0D))
+                            {
+                                int mvNext = revTChs.FirstOrDefault(c => chRows[c][r + 1].Cmd == 0, -1);
+                                if (mvNext >= 0)
+                                {
+                                    TrackerRow r1 = chRows[mvNext][r + 1];
+                                    r1.Cmd = 0x0D;
+                                    r1.Data = mvRArg;
+                                    chRows[mvNext][r + 1] = r1;
+                                }
+                            }
+                        }
                     }
 
                     int chosen = tCh.Value;
@@ -717,11 +643,25 @@ public static class Expression
             }
         }
 
-        SyncSid3TempoRows(chRows, totalRows, instruments);
+        ChannelAllocator.SyncSid3TempoRows(chRows, totalRows, instruments, tables);
+
+        bool hasExplicitMasterVol = false;
+        for (int cMv = 0; cMv < numCh && !hasExplicitMasterVol; cMv++)
+        {
+            int rLim = Math.Min(totalRows, chRows[cMv].Count);
+            for (int rMv = 0; rMv < rLim; rMv++)
+            {
+                if (chRows[cMv][rMv].Cmd == Gt2Constants.CmdSetMasterVol)
+                {
+                    hasExplicitMasterVol = true;
+                    break;
+                }
+            }
+        }
 
         int numSidsMv = Math.Max(1, chRows.Count / 3);
         string[] chipModelsMv = DualSid.ResolveSidModels(sidModel, numSidsMv, sidModels);
-        if (!noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
+        if (!hasExplicitMasterVol && !noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
         {
             var rowActiveDyns = new List<double>[totalRows];
             for (int r = 0; r < totalRows; r++)
@@ -908,7 +848,49 @@ public static class Expression
         IReadOnlyList<byte> stLRef = tables?.StL ?? (IReadOnlyList<byte>)[];
         IReadOnlyList<byte> stRRef = tables?.StR ?? (IReadOnlyList<byte>)[];
 
-        static bool IsContFx(byte cmd) => cmd is 0x01 or 0x02 or 0x03 or 0x04;
+        var stHalfCache = new Dictionary<byte, byte>();
+        bool IsHalvableDetuneOnEvenRow(TrackerRow evenCell)
+        {
+            if (evenCell.Cmd is not (0x01 or 0x02))
+                return false;
+            if (tables is null || evenCell.Note is < 0x60 or > 0xBC)
+                return false;
+            int stPtr = evenCell.Data;
+            return stPtr >= 1 && stPtr <= tables.StL.Count && tables.StL[stPtr - 1] == 0;
+        }
+
+        byte GetHalvedDetuneStPtr(byte origPtr)
+        {
+            if (stHalfCache.TryGetValue(origPtr, out byte cached))
+                return cached;
+            if (tables is null || origPtr < 1 || origPtr > tables.StR.Count)
+                return origPtr;
+            byte origR = tables.StR[origPtr - 1];
+            byte halfR = (byte)Math.Max(1, origR / 2);
+            if (halfR == origR)
+            {
+                stHalfCache[origPtr] = origPtr;
+                return origPtr;
+            }
+            for (int i = 0; i < tables.StL.Count && i < tables.StR.Count; i++)
+            {
+                if (tables.StL[i] == 0 && tables.StR[i] == halfR)
+                {
+                    byte existing = (byte)(i + 1);
+                    stHalfCache[origPtr] = existing;
+                    return existing;
+                }
+            }
+            if (tables.StL.Count < 250)
+            {
+                tables.StL.Add(0x00);
+                tables.StR.Add(halfR);
+                byte added = (byte)tables.StL.Count;
+                stHalfCache[origPtr] = added;
+                return added;
+            }
+            return origPtr;
+        }
 
         List<List<TrackerRow>> curRows = chRows;
         int curTotal = totalRows;
@@ -994,7 +976,10 @@ public static class Expression
                         TrackerRow cell = curRows[c][r];
                         if (cell.Note != 0xBD || cell.Inst != 0 || cell.Cmd != 0)
                             return false;
-                        if (IsContFx(curRows[c][r - 1].Cmd))
+                        TrackerRow evenCell = curRows[c][r - 1];
+                        if (evenCell.Cmd is 0x03 or 0x04)
+                            return false;
+                        if (evenCell.Cmd is 0x01 or 0x02 && !IsHalvableDetuneOnEvenRow(evenCell))
                             return false;
                     }
                 }
@@ -1099,7 +1084,11 @@ public static class Expression
                     for (int r = r0; r < r1; r += 2)
                     {
                         for (int c = 0; c < numCh; c++)
+                        {
                             cells[c] = curRows[c][r];
+                            if (IsHalvableDetuneOnEvenRow(cells[c]))
+                                cells[c].Data = GetHalvedDetuneStPtr(cells[c].Data);
+                        }
                         byte dT = (byte)MusicMath.RoundToInt(2.0 * rowEffF[r]);
                         bool hasTCmd = sid1Rev.Any(c => cells[c].Cmd is 0x0F or 0x0E);
                         if (runStarts.Contains(r) || hasTCmd)
@@ -1129,7 +1118,7 @@ public static class Expression
             curRows = newRows;
             curTotal = curRows[0].Count;
             if (numCh >= 9)
-                SyncSid3TempoRows(curRows, curTotal, instruments);
+                ChannelAllocator.SyncSid3TempoRows(curRows, curTotal, instruments, tables);
             totalHalvedSlices += nHalvedSlices;
             curSlice = (curSlice / 2 >= 4 && (curSlice / 2) % 2 == 0) ? (curSlice / 2) : 0;
         }

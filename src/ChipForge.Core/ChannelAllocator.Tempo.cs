@@ -20,14 +20,29 @@ public static partial class ChannelAllocator
         return null;
     }
 
-    public static void SyncSid3TempoRows(TrackerRow[][] chRows, int totalRows, List<InstrumentDef>? instruments = null)
+    public static void SyncSid3TempoRows(TrackerRow[][] chRows, int totalRows, List<InstrumentDef>? instruments = null, SongTables? tables = null) =>
+        SyncSid3TempoRowsCore(chRows, totalRows, instruments, tables);
+
+    internal static void SyncSid3TempoRows(IReadOnlyList<IList<TrackerRow>> chRows, int totalRows, List<InstrumentDef>? instruments = null, SongTables? tables = null) =>
+        SyncSid3TempoRowsCore(chRows, totalRows, instruments, tables);
+
+    private static void SyncSid3TempoRowsCore(IReadOnlyList<IList<TrackerRow>> chRows, int totalRows, List<InstrumentDef>? instruments, SongTables? tables)
     {
-        if (chRows.Length < 9 || totalRows <= 0)
+        if (chRows.Count < 9 || totalRows <= 0)
             return;
 
         var sid3BakeCache = new Dictionary<(string Kind, int Ins, byte Arg), int>();
+        var activeSid3Inst = new int[3];
+        bool touchedSid3Filter = false;
+
         for (int r = 0; r < totalRows; r++)
         {
+            for (int c3 = 6; c3 <= 8; c3++)
+            {
+                if (chRows[c3][r].Inst > 0)
+                    activeSid3Inst[c3 - 6] = chRows[c3][r].Inst;
+            }
+
             (byte Cmd, byte Arg)? globT = null;
             for (int cg = 0; cg < 6; cg++)
             {
@@ -48,20 +63,62 @@ public static partial class ChannelAllocator
                 continue;
 
             byte sid3Arg = (byte)(0x80 | (gt.Arg & 0x7F));
-            foreach (int c3 in new[] { 6, 7, 8 })
+            for (int c3 = 6; c3 <= 8; c3++)
             {
-                byte curCmd = chRows[c3][r].Cmd;
-                byte curArg = chRows[c3][r].Data;
-                int curIns = chRows[c3][r].Inst;
+                var row3 = chRows[c3][r];
+                byte curCmd = row3.Cmd;
+                byte curArg = row3.Data;
+                int curIns = row3.Inst;
                 if (curCmd == Gt2Constants.CmdSetTempo && curArg == sid3Arg)
                     continue;
 
                 if (curCmd == Gt2Constants.CmdSetFilterPtr)
                 {
-                    if (curIns > 0 && instruments is not null && curIns <= instruments.Count)
+                    touchedSid3Filter = true;
+                    bool canBakeFp = curIns > 0
+                        && instruments is not null
+                        && curIns <= instruments.Count
+                        && row3.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
+
+                    if (canBakeFp)
+                    {
+                        for (int oc = 6; oc <= 8; oc++)
+                        {
+                            if (oc == c3)
+                                continue;
+                            var oCell = chRows[oc][r];
+                            if (oCell.Cmd == Gt2Constants.CmdSetFilterPtr && oCell.Data > 0 && oCell.Data != curArg)
+                            {
+                                canBakeFp = false;
+                                break;
+                            }
+                            if (oCell.Cmd != Gt2Constants.CmdSetFilterPtr
+                                && oCell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                                && oCell.Cmd != Gt2Constants.CmdTonePorta)
+                            {
+                                int oInst = activeSid3Inst[oc - 6];
+                                if (oInst >= 1 && oInst <= instruments!.Count
+                                    && instruments[oInst - 1].FtPtr > 0
+                                    && instruments[oInst - 1].FtPtr != curArg)
+                                {
+                                    canBakeFp = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    bool bakedFp = false;
+                    if (canBakeFp)
                     {
                         var bkK = ("fp", curIns, curArg);
-                        if (!sid3BakeCache.TryGetValue(bkK, out int newId))
+                        if (sid3BakeCache.TryGetValue(bkK, out int newId))
+                        {
+                            row3.Inst = (byte)newId;
+                            activeSid3Inst[c3 - 6] = newId;
+                            bakedFp = true;
+                        }
+                        else if (instruments!.Count < Gt2Constants.MaxInstruments)
                         {
                             var cl = instruments[curIns - 1].Clone();
                             cl.Id = instruments.Count + 1;
@@ -70,17 +127,49 @@ public static partial class ChannelAllocator
                             instruments.Add(cl);
                             newId = cl.Id;
                             sid3BakeCache[bkK] = newId;
+                            row3.Inst = (byte)newId;
+                            activeSid3Inst[c3 - 6] = newId;
+                            bakedFp = true;
                         }
-                        chRows[c3][r].Inst = (byte)newId;
                     }
-                    else if (r + 1 < totalRows)
+                    if (!bakedFp && r + 1 < totalRows)
                     {
-                        foreach (int cDef in new[] { 6, 7, 8 })
+                        bool nextHasFpCmd = chRows[6][r + 1].Cmd == Gt2Constants.CmdSetFilterPtr
+                            || chRows[7][r + 1].Cmd == Gt2Constants.CmdSetFilterPtr
+                            || chRows[8][r + 1].Cmd == Gt2Constants.CmdSetFilterPtr;
+                        if (!nextHasFpCmd)
                         {
-                            if (chRows[cDef][r + 1].Cmd == Gt2Constants.CmdNone)
+                            foreach (int cDef in new[] { 8, 7, 6 })
                             {
-                                chRows[cDef][r + 1].Cmd = Gt2Constants.CmdSetFilterPtr;
-                                chRows[cDef][r + 1].Data = curArg;
+                                if (chRows[cDef][r + 1].Cmd != Gt2Constants.CmdNone)
+                                    continue;
+                                bool higherOverwrites = false;
+                                if (instruments is not null)
+                                {
+                                    for (int hc = cDef + 1; hc <= 8; hc++)
+                                    {
+                                        var hCell = chRows[hc][r + 1];
+                                        if (hCell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                                            && hCell.Cmd != Gt2Constants.CmdTonePorta)
+                                        {
+                                            int hInst = hCell.Inst > 0 ? hCell.Inst : activeSid3Inst[hc - 6];
+                                            if (hInst >= 1 && hInst <= instruments.Count
+                                                && instruments[hInst - 1].FtPtr > 0
+                                                && instruments[hInst - 1].FtPtr != curArg)
+                                            {
+                                                higherOverwrites = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (higherOverwrites)
+                                    continue;
+
+                                var nextRow = chRows[cDef][r + 1];
+                                nextRow.Cmd = Gt2Constants.CmdSetFilterPtr;
+                                nextRow.Data = curArg;
+                                chRows[cDef][r + 1] = nextRow;
                                 break;
                             }
                         }
@@ -89,7 +178,12 @@ public static partial class ChannelAllocator
                 else if (curCmd == Gt2Constants.CmdSetSr && curIns > 0 && instruments is not null && curIns <= instruments.Count)
                 {
                     var bkK = ("sr", curIns, curArg);
-                    if (!sid3BakeCache.TryGetValue(bkK, out int newId))
+                    if (sid3BakeCache.TryGetValue(bkK, out int newId))
+                    {
+                        row3.Inst = (byte)newId;
+                        activeSid3Inst[c3 - 6] = newId;
+                    }
+                    else if (instruments.Count < Gt2Constants.MaxInstruments)
                     {
                         var cl = instruments[curIns - 1].Clone();
                         cl.Id = instruments.Count + 1;
@@ -97,12 +191,94 @@ public static partial class ChannelAllocator
                         instruments.Add(cl);
                         newId = cl.Id;
                         sid3BakeCache[bkK] = newId;
+                        row3.Inst = (byte)newId;
+                        activeSid3Inst[c3 - 6] = newId;
                     }
-                    chRows[c3][r].Inst = (byte)newId;
+                }
+                else if (curCmd == Gt2Constants.CmdSetMasterVol)
+                {
+                    bool preservedMv = false;
+                    if (r + 1 < totalRows)
+                    {
+                        bool nextRowHasMv = chRows[6][r + 1].Cmd == Gt2Constants.CmdSetMasterVol
+                            || chRows[7][r + 1].Cmd == Gt2Constants.CmdSetMasterVol
+                            || chRows[8][r + 1].Cmd == Gt2Constants.CmdSetMasterVol;
+                        if (nextRowHasMv)
+                        {
+                            preservedMv = true;
+                        }
+                        else
+                        {
+                            foreach (int cDef in new[] { 6, 7, 8 })
+                            {
+                                if (chRows[cDef][r + 1].Cmd == Gt2Constants.CmdNone)
+                                {
+                                    var nextRow = chRows[cDef][r + 1];
+                                    nextRow.Cmd = Gt2Constants.CmdSetMasterVol;
+                                    nextRow.Data = curArg;
+                                    chRows[cDef][r + 1] = nextRow;
+                                    preservedMv = true;
+                                    break;
+                                }
+                            }
+                            if (!preservedMv && instruments is not null)
+                            {
+                                foreach (int cDef in new[] { 6, 7, 8 })
+                                {
+                                    byte nextCmd = chRows[cDef][r + 1].Cmd;
+                                    byte nextArg = chRows[cDef][r + 1].Data;
+                                    int nextIns = chRows[cDef][r + 1].Inst;
+                                    byte nextNote = chRows[cDef][r + 1].Note;
+                                    if (nextCmd == Gt2Constants.CmdSetSr
+                                        && nextNote is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                                        && nextIns > 0 && nextIns <= instruments.Count)
+                                    {
+                                        var bkSr = ("sr", nextIns, nextArg);
+                                        if (!sid3BakeCache.TryGetValue(bkSr, out int newId))
+                                        {
+                                            if (instruments.Count >= Gt2Constants.MaxInstruments)
+                                                continue;
+                                            var cl = instruments[nextIns - 1].Clone();
+                                            cl.Id = instruments.Count + 1;
+                                            cl.Sr = nextArg;
+                                            instruments.Add(cl);
+                                            newId = cl.Id;
+                                            sid3BakeCache[bkSr] = newId;
+                                        }
+                                        var nextRow = chRows[cDef][r + 1];
+                                        nextRow.Inst = (byte)newId;
+                                        nextRow.Cmd = Gt2Constants.CmdSetMasterVol;
+                                        nextRow.Data = curArg;
+                                        chRows[cDef][r + 1] = nextRow;
+                                        preservedMv = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!preservedMv && r == totalRows - 1)
+                        continue;
                 }
 
-                chRows[c3][r].Cmd = Gt2Constants.CmdSetTempo;
-                chRows[c3][r].Data = sid3Arg;
+                row3.Cmd = Gt2Constants.CmdSetTempo;
+                row3.Data = sid3Arg;
+                chRows[c3][r] = row3;
+            }
+        }
+
+        if (touchedSid3Filter && instruments is not null && tables is not null && chRows is not TrackerRow[][])
+        {
+            var sid3Arr = new TrackerRow[chRows.Count][];
+            for (int c = 0; c < chRows.Count; c++)
+                sid3Arr[c] = chRows[c] is TrackerRow[] arr ? arr : chRows[c].ToArray();
+            Stage3Fx.EnforceChipZeroFilterConflicts(sid3Arr, totalRows, instruments, tables, DualSid.ChipChannels(2));
+            for (int c = 6; c < 9; c++)
+            {
+                var src = sid3Arr[c];
+                var dst = chRows[c];
+                for (int r = 0; r < totalRows; r++)
+                    dst[r] = src[r];
             }
         }
     }
@@ -142,7 +318,7 @@ public static partial class ChannelAllocator
             int ot = Math.Max(3, Math.Min(0x7F, MusicMath.RoundToInt(ovTempo * msT)));
             int freeC = revTChs.FirstOrDefault(c => chRows[c][0].Cmd == Gt2Constants.CmdNone, -1);
             if (freeC < 0)
-                freeC = revTChs.FirstOrDefault(c => chRows[c][0].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetSr), 0);
+                freeC = revTChs.FirstOrDefault(c => chRows[c][0].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetSr or Gt2Constants.CmdSetMasterVol), 0);
             chRows[freeC][0].Cmd = Gt2Constants.CmdSetTempo;
             chRows[freeC][0].Data = (byte)ot;
             totalFrames = totalRows * (double)ot;
@@ -279,7 +455,7 @@ public static partial class ChannelAllocator
                     }
                     else
                     {
-                        var candChs = revTChs.Where(c => chRows[c][r].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetSr or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetTempo or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdSetAd)).ToList();
+                        var candChs = revTChs.Where(c => chRows[c][r].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetSr or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetTempo or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdSetAd or Gt2Constants.CmdSetMasterVol)).ToList();
                         if (candChs.Count > 0)
                         {
                             candChs.Sort((a, b) => (chRows[a][r].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0).CompareTo(chRows[b][r].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0));
@@ -289,7 +465,7 @@ public static partial class ChannelAllocator
 
                     if (tCh < 0 && r == 0)
                     {
-                        tCh = revTChs.FirstOrDefault(c => chRows[c][0].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetAd or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown), revTChs[0]);
+                        tCh = revTChs.FirstOrDefault(c => chRows[c][0].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetAd or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdSetMasterVol), revTChs[0]);
                         if (chRows[tCh][0].Cmd == Gt2Constants.CmdSetSr)
                         {
                             byte sr0Arg = chRows[tCh][0].Data;
@@ -312,6 +488,19 @@ public static partial class ChannelAllocator
                                 chRows[tCh][1].Data = sr0Arg;
                             }
                         }
+                        else if (chRows[tCh][0].Cmd == Gt2Constants.CmdSetMasterVol && totalRows > 1)
+                        {
+                            byte mv0Arg = chRows[tCh][0].Data;
+                            if (!revTChs.Any(c => chRows[c][1].Cmd == Gt2Constants.CmdSetMasterVol))
+                            {
+                                int mvNext = revTChs.FirstOrDefault(c => chRows[c][1].Cmd == Gt2Constants.CmdNone, -1);
+                                if (mvNext >= 0)
+                                {
+                                    chRows[mvNext][1].Cmd = Gt2Constants.CmdSetMasterVol;
+                                    chRows[mvNext][1].Data = mv0Arg;
+                                }
+                            }
+                        }
                     }
                     else if (tCh < 0)
                     {
@@ -326,7 +515,20 @@ public static partial class ChannelAllocator
                             totalFrames += prevT;
                             continue;
                         }
-                        tCh = revTChs.FirstOrDefault(c => chRows[c][r].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetAd or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown), revTChs[0]);
+                        tCh = revTChs.FirstOrDefault(c => chRows[c][r].Cmd is not (Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdTonePorta or Gt2Constants.CmdSetAd or Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdSetMasterVol), revTChs[0]);
+                        if (chRows[tCh][r].Cmd == Gt2Constants.CmdSetMasterVol && r + 1 < totalRows)
+                        {
+                            byte mvRArg = chRows[tCh][r].Data;
+                            if (!revTChs.Any(c => chRows[c][r + 1].Cmd == Gt2Constants.CmdSetMasterVol))
+                            {
+                                int mvNext = revTChs.FirstOrDefault(c => chRows[c][r + 1].Cmd == Gt2Constants.CmdNone, -1);
+                                if (mvNext >= 0)
+                                {
+                                    chRows[mvNext][r + 1].Cmd = Gt2Constants.CmdSetMasterVol;
+                                    chRows[mvNext][r + 1].Data = mvRArg;
+                                }
+                            }
+                        }
                     }
 
                     if (tCmd is { } tc3 && tArg is { } ta3)
@@ -596,11 +798,25 @@ public static partial class ChannelAllocator
             }
         }
 
-        SyncSid3TempoRows(chRows, totalRows, instruments);
+        SyncSid3TempoRows(chRows, totalRows, instruments, tables);
+
+        bool hasExplicitMasterVol = false;
+        for (int cMv = 0; cMv < numCh && !hasExplicitMasterVol; cMv++)
+        {
+            int rLim = Math.Min(totalRows, chRows[cMv].Length);
+            for (int rMv = 0; rMv < rLim; rMv++)
+            {
+                if (chRows[cMv][rMv].Cmd == Gt2Constants.CmdSetMasterVol)
+                {
+                    hasExplicitMasterVol = true;
+                    break;
+                }
+            }
+        }
 
         int numSidsMv = Math.Max(1, numCh / 3);
         string[] chipModelsMv = DualSid.ResolveSidModels(sidModel, numSidsMv, sidModels);
-        if (!noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
+        if (!hasExplicitMasterVol && !noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
         {
             var rowActiveDyns = new List<double>[totalRows];
             for (int r = 0; r < totalRows; r++)
@@ -751,6 +967,9 @@ public static partial class ChannelAllocator
                 }
             }
         }
+
+        if (tables is not null && instruments is not null)
+            Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, Math.Max(1, numCh / 3), totalRows);
 
         return (totalFrames / effFps, tempoLog);
     }

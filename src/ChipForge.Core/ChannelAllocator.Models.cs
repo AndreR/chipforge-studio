@@ -10,6 +10,8 @@ public sealed class AutotuneResult
     public Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip { get; init; }
     public Dictionary<int, int>? PercInstMap { get; init; }
     public Dictionary<string, LoudnessProfileEntry>? LufsProfiles { get; init; }
+    public Dictionary<int, Stage3Fx.DryTwinFallback>? DryTwinMap { get; init; }
+    public Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline { get; init; }
     public object? State { get; set; }
 }
 
@@ -47,5 +49,6 @@ public sealed record AllocationResult(
     TrackerRow[][] ChRows,
     List<InstrumentDef> Instruments,
     SongTables Tables,
-    IReadOnlyList<SoundingEvent>? SoundingEvents = null
+    IReadOnlyList<SoundingEvent>? SoundingEvents = null,
+    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null
 );
