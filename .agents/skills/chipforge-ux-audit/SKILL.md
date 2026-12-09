@@ -13,7 +13,7 @@ description: >-
 ## 1. Core Audit Discipline (Black-Box First)
 - **No Source-Code Reading During Discovery:** Launch and operate the compiled Release binary (`src\ChipForge.Gui\bin\Release\net10.0\ChipForge.Gui.exe`) purely as an experienced C64/GoatTracker2/DAW user. Only inspect source files *after* documenting UX defects, if transitioning to planning/fixes.
 - **Inspect Every Screenshot Visually:** Never rely solely on UIA bounding rectangles—inspect every captured `.png` directly with `read_file` to catch clipped badges, overlapping toasts, VFD ghost glyphs, or truncated labels.
-- **Keep Sample Workspaces Clean:** Copy test `.mid`/`.sng` files into a temporary scratch folder before converting so external asset repositories (e.g. `Kontor1364`) are never modified in place.
+- **Keep Sample Workspaces Clean:** Copy test `.mid`/`.sng` files into a temporary scratch folder before converting so external asset repositories are never modified in place.
 
 ## 2. Windows Live UI Automation & Screenshot Harness
 - **UIPI-Safe Input:** Windows UIPI blocks `SendKeys.SendWait`, `Keyboard.SendInput`, and `mouse_event`. Drive the UI with **pure UIA3 patterns** (`InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ValuePattern`, `WindowPattern.Close`). For Win32 `#32770` file dialogs, use `WM_SETTEXT` / `BM_CLICK`.
