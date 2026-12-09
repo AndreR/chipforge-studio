@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -18,7 +19,7 @@ public sealed partial class SidFontBuilderService
         float GateSec,
         string Velocity,
         int MidiVel,
-        float[] Sig436);
+        float[] Sig444);
 
     private SidFontBuildSummary RunDiscoverCore(SidFontBuildOptions options, CancellationToken ct)
     {
@@ -32,7 +33,7 @@ public sealed partial class SidFontBuilderService
 
         int[] programs = ResolvePrograms(options.Programs, options.IncludeMelodic);
         int[] drumNotes = ResolveDrums(options.Drums, options.IncludeDrums);
-        string[] regs = NormalizeList(options.Registers, RegisterSpecs.Keys, "Registers", ["low", "mid", "high"]);
+        string[] regs = NormalizeList(options.Registers, SidFontRegisterSpecs.Order.Keys, "Registers", ["low", "mid", "high"]);
         string[] durs = SidFontDurationSpecs.Parse(string.Join(",", options.Durations is { Count: > 0 } ? options.Durations : ["short", "long"]));
         string[] vels = NormalizeVelocities(options.Velocities);
 
@@ -41,11 +42,10 @@ public sealed partial class SidFontBuilderService
             options.DiscoverBucketCapacity,
             options.DiscoverBucketTarget);
 
-        // Build target signatures grouped by (register, duration) so time axes match 1:1
-        var byGroup = new Dictionary<(string Reg, string Dur), List<DiscoverTargetSlot>>();
-        foreach (string r in regs)
-            foreach (string d in durs)
-                byGroup[(r, d)] = [];
+        // Build target signatures grouped by (anchorPitchBucket, duration) so each program is discovered
+        // at its own playable register pitch while still sharing GPU synthesis batches in 3-semitone buckets.
+        var byGroup = new Dictionary<(int AnchorPitchBucket, string Dur), List<DiscoverTargetSlot>>();
+        var progRegCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches)>();
 
         var comboEntries = new List<(string Id, IReadOnlyList<SidFontComboLayer> Layers)>();
         var seenCombo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -93,14 +93,12 @@ public sealed partial class SidFontBuilderService
             if (ct.IsCancellationRequested)
                 break;
             string entryId = $"gm:{prog:D3}";
+            var (_, entryPitches) = ResolveProgramRegisterSpec(options.Sf2Path, prog, progRegCache);
             foreach (string reg in regs)
             {
-                int anchorPitch = reg switch
-                {
-                    "low" => 48,
-                    "high" => 79,
-                    _ => 60,
-                };
+                int[] regPitches = entryPitches[reg];
+                int anchorPitch = regPitches[regPitches.Length / 2];
+                int anchorPitchBucket = ((anchorPitch + 1) / 3) * 3;
                 foreach (string dur in durs)
                 {
                     float gateSec = dur switch
@@ -125,11 +123,17 @@ public sealed partial class SidFontBuilderService
                         }
                         else
                         {
-                            float[] sig = new float[436];
+                            float[] sig = new float[444];
                             if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
                             {
                                 string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
-                                byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
+                                var groupKey = (anchorPitchBucket, dur);
+                                if (!byGroup.TryGetValue(groupKey, out var groupList))
+                                {
+                                    groupList = [];
+                                    byGroup[groupKey] = groupList;
+                                }
+                                groupList.Add(new DiscoverTargetSlot(
                                     bucketKey, prog, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
                             }
                         }
@@ -157,14 +161,12 @@ public sealed partial class SidFontBuilderService
             if (ct.IsCancellationRequested)
                 break;
             int baseProg = Math.Clamp(comboLayers[0].Program, 0, 127);
+            var (_, entryPitches) = ResolveComboRegisterSpec(options.Sf2Path, comboLayers);
             foreach (string reg in regs)
             {
-                int anchorPitch = reg switch
-                {
-                    "low" => 48,
-                    "high" => 79,
-                    _ => 60,
-                };
+                int[] regPitches = entryPitches[reg];
+                int anchorPitch = regPitches[regPitches.Length / 2];
+                int anchorPitchBucket = ((anchorPitch + 1) / 3) * 3;
                 foreach (string dur in durs)
                 {
                     float gateSec = dur switch
@@ -189,11 +191,17 @@ public sealed partial class SidFontBuilderService
                         }
                         else
                         {
-                            float[] sig = new float[436];
+                            float[] sig = new float[444];
                             if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, anchorPitch, gateSec, sig))
                             {
                                 string bucketKey = SidFontBucketStore.FormatBucketKey(comboId, SidFontCellKey.Format(reg, dur, vel, "retrigger"));
-                                byGroup[(reg, dur)].Add(new DiscoverTargetSlot(
+                                var groupKey = (anchorPitchBucket, dur);
+                                if (!byGroup.TryGetValue(groupKey, out var groupList))
+                                {
+                                    groupList = [];
+                                    byGroup[groupKey] = groupList;
+                                }
+                                groupList.Add(new DiscoverTargetSlot(
                                     bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
                             }
                         }
@@ -229,7 +237,7 @@ public sealed partial class SidFontBuilderService
             }
             else
             {
-                float[] sig = new float[436];
+                float[] sig = new float[444];
                 if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, 48, 0.14f, sig))
                 {
                     string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format("any", "short", "mid", "retrigger"));
@@ -248,9 +256,9 @@ public sealed partial class SidFontBuilderService
         float[]? flatDrumSigs = null;
         if (drumSlots.Count > 0)
         {
-            flatDrumSigs = new float[drumSlots.Count * 436];
+            flatDrumSigs = new float[drumSlots.Count * 444];
             for (int i = 0; i < drumSlots.Count; i++)
-                Array.Copy(drumSlots[i].Sig436, 0, flatDrumSigs, i * 436, 436);
+                Array.Copy(drumSlots[i].Sig444, 0, flatDrumSigs, i * 444, 444);
         }
 
         if (silentSkipped > 0)
@@ -270,16 +278,20 @@ public sealed partial class SidFontBuilderService
         foreach (var s in drumSlots)
             targetBucketKeys.Add(s.BucketKey);
 
-        // Flatten target signatures per (register, duration)
-        var regFlat = new List<(string Reg, string Dur, int AnchorPitch, float GateSec, float TotalSec, List<DiscoverTargetSlot> Slots, float[] FlatSigs)>();
-        foreach (var ((reg, dur), slots) in byGroup)
+        // Flatten target signatures per (anchorPitchBucket, duration)
+        var regFlat = new List<(int AnchorPitchBucket, string Dur, float GateSec, float TotalSec, string DominantReg, List<DiscoverTargetSlot> Slots, float[] FlatSigs)>();
+        foreach (var ((anchorPitchBucket, dur), slots) in byGroup.OrderBy(kv => kv.Key.AnchorPitchBucket).ThenBy(kv => kv.Key.Dur, StringComparer.Ordinal))
         {
             if (slots.Count == 0)
                 continue;
-            var flat = new float[slots.Count * 436];
+            var flat = new float[slots.Count * 444];
             for (int i = 0; i < slots.Count; i++)
-                Array.Copy(slots[i].Sig436, 0, flat, i * 436, 436);
-            regFlat.Add((reg, dur, slots[0].AnchorPitch, slots[0].GateSec, slots[0].GateSec + 0.25f, slots, flat));
+                Array.Copy(slots[i].Sig444, 0, flat, i * 444, 444);
+            string dominantReg = slots
+                .GroupBy(s => s.Register, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .First().Key;
+            regFlat.Add((anchorPitchBucket, dur, slots[0].GateSec, slots[0].GateSec + 0.25f, dominantReg, slots, flat));
         }
 
         const int BatchSize = 1024;
@@ -306,7 +318,7 @@ public sealed partial class SidFontBuilderService
 
             try { _pauseGate.Wait(ct); } catch (OperationCanceledException) { break; }
 
-            foreach (var (reg, dur, anchorPitch, gateSec, totalSec, slots, flatSigs) in regFlat)
+            foreach (var (anchorPitchBucket, dur, gateSec, totalSec, _, slots, flatSigs) in regFlat)
             {
                 if (ct.IsCancellationRequested)
                     break;
@@ -321,7 +333,7 @@ public sealed partial class SidFontBuilderService
                 int nHits = NativeDsp.DiscoverScoreBatch(
                     seedBase,
                     BatchSize,
-                    anchorPitch,
+                    anchorPitchBucket,
                     gateSec,
                     totalSec,
                     sampleRate,
@@ -349,7 +361,7 @@ public sealed partial class SidFontBuilderService
                     var stats = store.GetStats(totalTargetBuckets);
                     double pps = totalPatches / Math.Max(0.05, swTotal.Elapsed.TotalSeconds);
                     DiscoverProgress?.Invoke(new SidFontDiscoverProgress(
-                        stats, totalPatches, pps, swTotal.Elapsed.TotalSeconds, $"{reg}/{dur}", store.GetInstrumentSummaries()));
+                        stats, totalPatches, pps, swTotal.Elapsed.TotalSeconds, $"p{anchorPitchBucket}/{dur}", store.GetInstrumentSummaries()));
                     OnProgress?.Invoke(new SidFontProgressSnapshot(
                         stats.BucketsFull,
                         Math.Max(1, stats.TotalTargetBuckets),
@@ -358,7 +370,7 @@ public sealed partial class SidFontBuilderService
                         pps * 60.0,
                         null,
                         null,
-                        $"Discover [{reg}/{dur}]: {stats.BucketsFull}/{stats.TotalTargetBuckets} full | {stats.TotalActiveHits} hits",
+                        $"Discover [p{anchorPitchBucket}/{dur}]: {stats.BucketsFull}/{stats.TotalTargetBuckets} full | {stats.TotalActiveHits} hits",
                         []));
                 }
 
@@ -372,7 +384,7 @@ public sealed partial class SidFontBuilderService
             // Option B (2V) & Option C (3V) Green-Field discovery every 16th round (and final round) using top bucket seeds + base pool
             if (round % 16 == 0 || round == maxBatchesPerReg - 1)
             {
-                foreach (var (reg, dur, anchorPitch, gateSec, totalSec, slots, flatSigs) in regFlat)
+                foreach (var (anchorPitchBucket, dur, gateSec, totalSec, dominantReg, slots, flatSigs) in regFlat)
                 {
                     if (ct.IsCancellationRequested)
                         break;
@@ -383,7 +395,7 @@ public sealed partial class SidFontBuilderService
                     }
                     if (slots.Count == 0)
                         continue;
-                    var poolSeeds = store.GetSamplePoolSeedsForRegister(reg, maxTotal: 48);
+                    var poolSeeds = store.GetSamplePoolSeedsForRegister(dominantReg, maxTotal: 48);
                     var seedG = new NativeSidGenome[poolSeeds.Count];
                     var seedF = new NativeFilterSpec[poolSeeds.Count];
                     for (int si = 0; si < poolSeeds.Count; si++)
@@ -393,7 +405,7 @@ public sealed partial class SidFontBuilderService
                     }
                     var multiBuf = new NativeDsp.NativeDiscoverMultiHit[slots.Count * 3];
                     int nMulti = NativeDsp.DiscoverGreenfield2v3vBatch(
-                        seedG, seedF, anchorPitch, isDrum: false, gateSec, totalSec,
+                        seedG, seedF, anchorPitchBucket, isDrum: false, gateSec, totalSec,
                         sampleRate, is6581, multispeed,
                         flatSigs, slots.Count, options.DiscoverScoreThreshold, multiBuf);
                     for (int mi = 0; mi < nMulti; mi++)

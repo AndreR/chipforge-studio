@@ -106,6 +106,7 @@ pub(super) fn build_gpu_note_job_with_filter(
     filter_opt: Option<&FilterSpec>,
     renderer: &FastGt2SidRenderer,
     trim_test_f0: bool,
+    midi_pitch: i32,
 ) -> crate::cuda_backend::GpuNoteJob {
     let voice_bit = 1u8 << (genome.role_ch & 0x07);
     let voice_is_filtered = match filter_opt {
@@ -113,7 +114,7 @@ pub(super) fn build_gpu_note_job_with_filter(
         _ => false,
     };
     let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
-        renderer.compute_filter_frames_raw(filter_opt, vf.n_frames)
+        renderer.compute_filter_frames_raw(filter_opt, vf.n_frames, midi_pitch)
     } else {
         (vec![0xFF; vf.n_frames], vec![0; vf.n_frames], vec![0x90; vf.n_frames])
     };
@@ -574,7 +575,7 @@ pub(super) fn eval_population_cached_ex(
                         );
                         (
                             job_i,
-                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true, s.midi_pitch),
                         )
                     })
                     .collect()
@@ -596,7 +597,7 @@ pub(super) fn eval_population_cached_ex(
                         );
                         v.push((
                             job_i,
-                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true, s.midi_pitch),
                         ));
                     }
                 }
@@ -803,7 +804,7 @@ pub(crate) fn eval_genome_filter_pairs_ms_ex(
                     );
                     (
                         job_i,
-                        build_gpu_note_job_with_filter(&vf, cg, active_filter_opt(cf), renderer, true),
+                        build_gpu_note_job_with_filter(&vf, cg, active_filter_opt(cf), renderer, true, s.midi_pitch),
                     )
                 })
                 .collect()
@@ -825,7 +826,7 @@ pub(crate) fn eval_genome_filter_pairs_ms_ex(
                     );
                     v.push((
                         p_idx * n_s + s_idx,
-                        build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true),
+                        build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true, s.midi_pitch),
                     ));
                 }
             }
@@ -1004,6 +1005,7 @@ pub(super) fn render_single_chip_layer(
         g.role_ch,
         true,
         aa_decim,
+        sample.midi_pitch,
     );
     (wav, env_peak)
 }
@@ -1116,7 +1118,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         );
                         single_1v_jobs.push((
                             cand_i * n_s + s_idx,
-                            build_gpu_note_job_with_filter(&vf, g0, f0, renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g0, f0, renderer, true, s.midi_pitch),
                         ));
                         single_1v_pitches.push(s.midi_pitch);
                         single_1v_gates.push(Some(s.gate_sec as f64));
@@ -1184,7 +1186,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         );
                         prefix_jobs.push((
                             u_id * n_s + s_idx,
-                            build_gpu_note_job_with_filter(&vf, g, f_opt.as_ref(), renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g, f_opt.as_ref(), renderer, true, s.midi_pitch),
                         ));
                     }
                 }
@@ -1239,6 +1241,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                                 last_f_opt,
                                 renderer,
                                 true,
+                                s.midi_pitch,
                             ));
                         }
                     }
@@ -1439,7 +1442,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                                 exact_sec,
                                 det0,
                             );
-                            let job = build_gpu_note_job_with_filter(&vf, g0, f0, renderer, true);
+                            let job = build_gpu_note_job_with_filter(&vf, g0, f0, renderer, true, s.midi_pitch);
                             let nf = job.frame_ctrl.len().max(1);
                             min_nf = min_nf.min(nf);
                             max_nf = max_nf.max(nf);
@@ -1549,7 +1552,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                         let j_idx = prefix_jobs.len();
                         prefix_jobs.push((
                             j_idx,
-                            build_gpu_note_job_with_filter(&vf, g, f_opt.as_ref(), renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g, f_opt.as_ref(), renderer, true, s.midi_pitch),
                         ));
                     }
                     prefix_ranges.push((start, samp_sub.len()));
@@ -1609,6 +1612,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                                 last_f_opt,
                                 renderer,
                                 true,
+                                s.midi_pitch,
                             );
                             let nf = job.frame_ctrl.len().max(1);
                             min_nf = min_nf.min(nf);
@@ -2494,6 +2498,7 @@ pub(super) fn eval_filter_list_against_fixed(
                     f_opt,
                     renderer,
                     true,
+                    samples[s_idx].midi_pitch,
                 ));
             }
         }
@@ -2580,6 +2585,7 @@ pub(super) fn eval_filter_list_against_fixed(
                 cand_g.role_ch,
                 true,
                 aa_decim,
+                s.midi_pitch,
             );
             let mix = mix_fixed_and_layer_vol(&fixed_sum_wavs[i], fixed_gain_sum, &y, cand_vol);
             let ep_max = fixed_peaks[i].max(env_peak);

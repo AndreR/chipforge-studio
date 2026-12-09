@@ -1372,6 +1372,96 @@ impl Drop for CudaResidEngine {
 }
 
 
+#[inline]
+fn analytic_mix_vib_penalty(
+    ref_f: &AudioFeatures,
+    g: &SidGenome,
+    multispeed: u8,
+    gate_sec_opt: Option<f64>,
+) -> f32 {
+    let has_stbl = g.has_vib != 0 || g.vibdelay > 0;
+    let tick_fps = PAL_FPS * (multispeed.max(1) as f64);
+    let span_sec = if ref_f.n_frames > 0 {
+        (ref_f.n_frames as f64) / PAL_FPS
+    } else {
+        gate_sec_opt.unwrap_or_else(|| (ref_f.gate_frames as f64) / PAL_FPS)
+    }
+    .max(gate_sec_opt.unwrap_or(0.0))
+    .max(0.05);
+    let vib_delay_sec = if g.vibdelay > 1 {
+        (g.vibdelay as f64 - 1.0) / tick_fps
+    } else {
+        0.0
+    };
+    let active_sec = (span_sec - vib_delay_sec).max(0.0);
+    let active_frac = (active_sec / (span_sec * 0.65).max(0.05)).clamp(0.0, 1.0);
+
+    let (
+        cand_sust_vib,
+        cand_max_win_vib,
+        cand_late_vib,
+        cand_fast_vib,
+        cand_p95_dev,
+        cand_rate_hz,
+    ) = if has_stbl && active_frac > 0.05 {
+        let vib_cmp = (g.vib_cmp & 0x7E) as f64;
+        let vib_shift = g.vib_shift.clamp(2, 7) as u32;
+        let half_ticks = vib_cmp + 2.0;
+        let rate_hz = tick_fps / (2.0 * half_ticks);
+        let peak_cents = 50.0 * half_ticks / ((1u32 << vib_shift) as f64);
+        let rms_cents = (0.573 * peak_cents * active_frac.sqrt()).min(60.0);
+        let p95_dev = (0.95 * peak_cents * active_frac.sqrt()).min(60.0);
+        if (1.8..=9.0).contains(&rate_hz) {
+            let win_frac = (active_sec / 0.24).clamp(0.0, 1.0);
+            let max_win = (0.573 * peak_cents * win_frac.sqrt()).min(60.0).max(rms_cents);
+            let late_frac = ((span_sec - vib_delay_sec.max(span_sec * 0.5)) / (span_sec * 0.5).max(0.05))
+                .clamp(0.0, 1.0);
+            let late_vib = (0.573 * peak_cents * late_frac.sqrt()).min(60.0);
+            (rms_cents, max_win, late_vib, 0.0, p95_dev, rate_hz)
+        } else if rate_hz > 9.0 && rate_hz <= 24.0 {
+            (0.0, 0.0, 0.0, rms_cents, p95_dev, rate_hz)
+        } else {
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
+
+    let ref_sust = ref_f.sust_vib_cents as f64;
+    let vib_active = ref_sust >= 6.0
+        || cand_sust_vib >= 6.0
+        || ref_f.max_win_vib_cents >= 6.0
+        || cand_max_win_vib >= 6.0
+        || ref_f.p95_pitch_dev_cents >= 6.0
+        || cand_p95_dev >= 6.0
+        || ref_f.fast_vib_cents >= 6.0
+        || cand_fast_vib >= 6.0;
+    if !vib_active {
+        return 0.0;
+    }
+
+    let base_v = ((ref_sust - cand_sust_vib) / 18.0).powi(2);
+    let base_ex = ((cand_sust_vib - ref_sust - 3.0).max(0.0) / 8.0).powi(2) * 1.5;
+    let win_ex = ((cand_max_win_vib - ref_f.max_win_vib_cents as f64 - 3.5).max(0.0) / 8.0).powi(2) * 1.5;
+    let win_diff = (((ref_f.max_win_vib_cents as f64) - cand_max_win_vib) / 20.0).powi(2) * 0.5;
+    let late_ex = ((cand_late_vib - ref_f.late_vib_cents as f64 - 3.0).max(0.0) / 8.0).powi(2) * 1.4;
+    let pdev_ex = ((cand_p95_dev - ref_f.p95_pitch_dev_cents as f64 - 5.0).max(0.0) / 12.0).powi(2) * 1.4;
+    let fast_ex = ((cand_fast_vib - ref_f.fast_vib_cents as f64 - 2.0).max(0.0) / 6.0).powi(2) * 2.5;
+    let fast_sym = (((ref_f.fast_vib_cents as f64) - cand_fast_vib) / 15.0).powi(2) * 0.3;
+    let rate_match = if ref_sust >= 6.0 {
+        if cand_sust_vib >= 6.0 {
+            let lr = (((cand_rate_hz + 0.5) / (ref_f.vib_rate_hz as f64 + 0.5)).log2()) / 0.45;
+            lr * lr * 0.8
+        } else {
+            let mv = (ref_sust - cand_sust_vib) / 10.0;
+            mv * mv * 0.8
+        }
+    } else {
+        0.0
+    };
+    (0.22 * (base_v + base_ex + win_ex + win_diff + late_ex + pdev_ex + fast_ex + fast_sym + rate_match)) as f32
+}
+
 impl CudaResidEngine {
     pub fn try_init() -> Option<Self> {
         if let Ok(dis) = std::env::var("CHIPFORGE_DISABLE_CUDA") {
@@ -3850,7 +3940,13 @@ impl CudaResidEngine {
                     let g_k = (sp.layer_vol.clamp(1, 15) as f32) / 15.0;
                     let inv_gain = 1.0f32 / (sp.fixed_gain_sum + g_k).max(1e-6);
                     let mask_idx = mc.ensure_mask_index(sr, sp.midi_pitch)? as u32;
-                    let static_pitch_loss = compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32;
+                    let vib_penalty = if fast_f1_loss {
+                        0.0
+                    } else {
+                        analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, sp.gate_sec)
+                    };
+                    let static_pitch_loss =
+                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                     specs.push(MixStftSpecGpu {
                         lib_idx: sp.layer_job_idx as u32,
@@ -4042,7 +4138,13 @@ impl CudaResidEngine {
                     let pitch = midi_pitches.get(ji).copied().unwrap_or(midi_pitches[0]);
                     let gate_s = gate_secs.get(ji).copied().flatten();
                     let mask_idx = mc.ensure_mask_index(sr, pitch)? as u32;
-                    let static_pitch_loss = compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32;
+                    let vib_penalty = if fast_f1_loss {
+                        0.0
+                    } else {
+                        analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, gate_s)
+                    };
+                    let static_pitch_loss =
+                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                     let nf_j = filter_frames[ji].0.len().clamp(1, max_filt_frames) as i32;
                     jobs.push(AnalyticFilterJobGpu {

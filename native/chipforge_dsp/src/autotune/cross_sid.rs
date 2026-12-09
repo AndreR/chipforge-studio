@@ -374,7 +374,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                     exact_sec,
                     cur_detune,
                 );
-                layer_jobs.push(build_gpu_note_job_with_filter(&vf, cur_g, f_opt, renderer, true));
+                layer_jobs.push(build_gpu_note_job_with_filter(&vf, cur_g, f_opt, renderer, true, s.midi_pitch));
             }
             let v_cands: Vec<u8> = (1u8..=15u8).filter(|&v| v != *cur_vol).collect();
             if !v_cands.is_empty() {
@@ -554,7 +554,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                         exact_sec,
                         cur_detune,
                     );
-                    flat_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true));
+                    flat_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true, s.midi_pitch));
                 }
             }
             let mix_cands: Vec<(usize, usize, u8, &SidGenome)> = g_cands
@@ -698,7 +698,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                         exact_sec,
                         det,
                     );
-                    flat_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true));
+                    flat_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true, s.midi_pitch));
                 }
                 mix_cands.push((c_idx, 0usize, cur_vol, primary_g1_if_fixed.unwrap_or(cg)));
             }
@@ -756,10 +756,12 @@ pub(super) fn polish_cross_sid_layer_capped(
                     f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF8) as u8;
                     push_f(1, f);
                 }
+                let kt = best_f.filt_res & 0xF0;
                 for r in 0u8..=15u8 {
-                    if r != best_f.filt_res {
+                    let cand_res = kt | (r & 0x0F);
+                    if cand_res != best_f.filt_res {
                         let mut f = best_f;
-                        f.filt_res = r;
+                        f.filt_res = cand_res;
                         push_f(2, f);
                     }
                 }
@@ -899,6 +901,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                             f_opt_best,
                             renderer,
                             true,
+                            samples[s_idx].midi_pitch,
                         ));
                     }
                     let v_cands: Vec<u8> = (1u8..=15u8).filter(|&v| v != best_vol).collect();
@@ -916,6 +919,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                                 f_opt_cf,
                                 renderer,
                                 true,
+                                samples[s_idx].midi_pitch,
                             ));
                         }
                         combo_vols.push(best_vol);
@@ -1262,10 +1266,12 @@ pub(super) fn polish_cross_sid_layer_capped(
                     f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF8) as u8;
                     cut_res_cands.push(f);
                 }
+                let kt = cur_f.filt_res & 0xF0;
                 for r in 0u8..=15u8 {
-                    if r != cur_f.filt_res {
+                    let cand_res = kt | (r & 0x0F);
+                    if cand_res != cur_f.filt_res {
                         let mut f = *cur_f;
-                        f.filt_res = r;
+                        f.filt_res = cand_res;
                         cut_res_cands.push(f);
                     }
                 }
@@ -1282,10 +1288,11 @@ pub(super) fn polish_cross_sid_layer_capped(
                         .collect();
                     eval_f_cands(cut_cands, cur_g, cur_detune, cur_vol, cur_f, cur_l);
                 }
+                let kt = cur_f.filt_res & 0xF0;
                 let res_cands: Vec<FilterSpec> = (0u8..=15u8)
                     .map(|r| {
                         let mut f = *cur_f;
-                        f.filt_res = r;
+                        f.filt_res = kt | (r & 0x0F);
                         f
                     })
                     .collect();
@@ -1664,6 +1671,7 @@ pub(super) fn finalize_ranked_and_polish_cross_sid_layer(
                             f_opt,
                             renderer,
                             true,
+                            s.midi_pitch,
                         ));
                     }
                 }
@@ -1921,6 +1929,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
                     active_filter_opt(&fspec),
                     renderer,
                     true,
+                    samples[s_idx].midi_pitch,
                 )
             })
             .collect()
@@ -1936,6 +1945,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
                     f_opt,
                     renderer,
                     true,
+                    samples[s_idx].midi_pitch,
                 ));
             }
         }
@@ -2337,6 +2347,7 @@ pub(super) fn screen_and_polish_cross_sid_layer(
                         active_filter_opt(&fspec),
                         renderer,
                         true,
+                        samples[s_idx].midi_pitch,
                     )
                 })
                 .collect()
@@ -2352,6 +2363,7 @@ pub(super) fn screen_and_polish_cross_sid_layer(
                         f_opt,
                         renderer,
                         true,
+                        samples[s_idx].midi_pitch,
                     ));
                 }
             }
@@ -2487,6 +2499,7 @@ pub(super) fn screen_and_polish_cross_sid_layer(
                     g.role_ch,
                     true,
                     aa_decim,
+                    samples[i].midi_pitch,
                 );
                 layer_wavs.push(y);
                 layer_peaks.push(env_peak);
@@ -3328,7 +3341,9 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                 cand.filter.filt_cutoff =
                     ((cand.filter.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
             } else if f_act < 72 {
-                cand.filter.filt_res = rng.random_range(0..=15);
+                let kt = cand.filter.filt_res & 0xF0;
+                let new_res = rng.random_range(0..=15);
+                cand.filter.filt_res = kt | (new_res & 0x0F);
             } else if cand.filter.filt_lfo_speed == 0 && rng.random_bool(0.15) {
                 cand.filter.filt_lfo_ticks = rng.random_range(6..=16);
                 cand.filter.filt_lfo_speed = rng.random_range(2..=6);
@@ -3431,8 +3446,20 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
         sanitize_pulsetable(&mut cand.genome);
     } else if m_kind < 82 {
         let base_semi = (cand.detune_cents / 100.0).round() * 100.0;
-        let micro = cand.detune_cents - base_semi;
-        if rng.random_bool(0.5) {
+        let micro = (cand.detune_cents - base_semi).clamp(-12.0, 12.0);
+        if is_pitched_tonal_layer(&cand.genome) && rng.random_bool(0.35) {
+            const BASE_SEMIS: [f32; 6] = [0.0, -1200.0, 1200.0, 1900.0, 2400.0, 2800.0];
+            let mut choices: [f32; 6] = [0.0; 6];
+            let mut n_ch = 0usize;
+            for &b in &BASE_SEMIS {
+                if (b - base_semi).abs() > 1.0 {
+                    choices[n_ch] = b;
+                    n_ch += 1;
+                }
+            }
+            let new_base = choices[rng.random_range(0..n_ch)];
+            cand.detune_cents = new_base + micro;
+        } else if rng.random_bool(0.5) {
             let grid = [-12.0f32, -8.0, -5.0, -3.0, 0.0, 3.0, 5.0, 8.0, 12.0];
             cand.detune_cents = base_semi + grid[rng.random_range(0..grid.len())];
         } else {
@@ -3444,26 +3471,52 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
         && cur_layers[0].genome.has_vib != 0
         && is_pitched_tonal_layer(&cand.genome)
     {
-        let is_synced = cand.genome.has_vib == cur_layers[0].genome.has_vib
-            && cand.genome.vibdelay == cur_layers[0].genome.vibdelay
-            && cand.genome.vib_cmp == cur_layers[0].genome.vib_cmp
-            && cand.genome.vib_shift == cur_layers[0].genome.vib_shift;
-        if is_synced {
-            clear_vibrato(&mut cand.genome);
+        let primary = &cur_layers[0].genome;
+        let is_synced = cand.genome.has_vib == primary.has_vib
+            && cand.genome.vibdelay == primary.vibdelay
+            && cand.genome.vib_cmp == primary.vib_cmp
+            && cand.genome.vib_shift == primary.vib_shift;
+        let target_state = if cand.genome.has_vib == 0 {
+            if rng.random_bool(0.5) { 0u8 } else { 1u8 }
+        } else if is_synced {
+            if rng.random_bool(0.5) { 1u8 } else { 2u8 }
         } else {
-            sync_vibrato_from_primary(&mut cand.genome, &cur_layers[0].genome);
+            rng.random_range(0u8..3u8)
+        };
+        match target_state {
+            0 => sync_vibrato_from_primary(&mut cand.genome, primary),
+            1 => {
+                sync_vibrato_from_primary(&mut cand.genome, primary);
+                let ms_scale = ms.max(1);
+                let offsets = [2i32, 4, 6];
+                let offset = offsets[rng.random_range(0..offsets.len())] * ms_scale;
+                cand.genome.vibdelay = ((primary.vibdelay as i32) + offset).clamp(1, 220) as u8;
+                if rng.random_bool(0.5) {
+                    let cur_cmp = (cand.genome.vib_cmp & 0x7E) as i32;
+                    let dc = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
+                    let max_cmp = (24 * ms_scale).clamp(2, 0x7E);
+                    let bit7 = cand.genome.vib_cmp & 0x80;
+                    let next_cmp = ((cur_cmp + dc) & 0xFE).clamp(2, max_cmp) as u8;
+                    cand.genome.vib_cmp = bit7 | next_cmp;
+                }
+            }
+            _ => clear_vibrato(&mut cand.genome),
         }
     } else if m_kind >= 94 && k == 0 && orig.genome.has_vib != 0 {
+        let ms_scale = ms.max(1);
         match rng.random_range(0..3) {
             0 => {
-                let dd = rng.random_range(-6i32..=6);
-                cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, 60) as u8;
+                let max_vd = (60 * ms_scale).min(220);
+                let dd = rng.random_range(-6i32..=6) * ms_scale;
+                cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
             }
             1 => {
-                let cur_cmp = (cand.genome.vib_cmp & 0x7F) as i32;
-                let dc = rng.random_range(-2i32..=2);
+                let cur_cmp = (cand.genome.vib_cmp & 0x7E) as i32;
+                let dc = rng.random_range(-2i32..=2) * 2 * ms_scale;
+                let max_cmp = (24 * ms_scale).clamp(2, 0x7E);
                 let bit7 = cand.genome.vib_cmp & 0x80;
-                cand.genome.vib_cmp = bit7 | ((cur_cmp + dc).clamp(1, 24) as u8);
+                let next_cmp = ((cur_cmp + dc) & 0xFE).clamp(2, max_cmp) as u8;
+                cand.genome.vib_cmp = bit7 | next_cmp;
             }
             _ => {
                 let ds = if rng.random_bool(0.5) { 1i32 } else { -1 };
@@ -3610,7 +3663,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                 let job_i = (s_i * K + k) * n_s + samp_i;
                 init_jobs_with_idx.push((
                     job_i,
-                    build_gpu_note_job_with_filter(&vf, &cur_layers[k].genome, f_opt, renderer, true),
+                    build_gpu_note_job_with_filter(&vf, &cur_layers[k].genome, f_opt, renderer, true, s.midi_pitch),
                 ));
             }
         }
@@ -3811,6 +3864,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                                 f_opt,
                                 renderer,
                                 true,
+                                s.midi_pitch,
                             ));
                         }
                         let new_lg = n_gpu_layer_groups;
@@ -3835,7 +3889,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             exact_sec,
                             cand.detune_cents,
                         );
-                        gpu_jobs.push(build_gpu_note_job_with_filter(&vf, &cand.genome, f_opt, renderer, true));
+                        gpu_jobs.push(build_gpu_note_job_with_filter(&vf, &cand.genome, f_opt, renderer, true, s.midi_pitch));
                     }
                     let lg_idx = n_gpu_layer_groups;
                     n_gpu_layer_groups += 1;
@@ -4015,7 +4069,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                         );
                         jobs_with_idx.push((
                             r_idx * n_s + samp_i,
-                            build_gpu_note_job_with_filter(&vf, &spec.genome, f_opt, renderer, true),
+                            build_gpu_note_job_with_filter(&vf, &spec.genome, f_opt, renderer, true, s.midi_pitch),
                         ));
                     }
                 }
@@ -4316,7 +4370,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                 );
                 jobs.push((
                     k * n_s + s_idx,
-                    build_gpu_note_job_with_filter(&vf, &layers[k].genome, f_opt, renderer, true),
+                    build_gpu_note_job_with_filter(&vf, &layers[k].genome, f_opt, renderer, true, s.midi_pitch),
                 ));
             }
         }
@@ -4393,10 +4447,12 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                     f_tagged.push((0, f));
                 }
             }
+            let kt = orig_f.filt_res & 0xF0;
             for r in 0u8..=15u8 {
-                if r != orig_f.filt_res {
+                let cand_res = kt | (r & 0x0F);
+                if cand_res != orig_f.filt_res {
                     let mut f = orig_f;
-                    f.filt_res = r;
+                    f.filt_res = cand_res;
                     if seen_f.insert(filter_cache_key(&f)) {
                         f_tagged.push((1, f));
                     }
@@ -4483,6 +4539,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                     f_opt,
                     renderer,
                     true,
+                    samples[s_idx].midi_pitch,
                 ));
             }
             let mut mix_cands: Vec<(usize, usize, u8, &SidGenome)> = v_cands
@@ -4499,6 +4556,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                         f_opt_cf,
                         renderer,
                         true,
+                        samples[s_idx].midi_pitch,
                     ));
                 }
                 let cur_v = layers[k].vol;
@@ -4568,7 +4626,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                     );
                     (
                         s_idx,
-                        build_gpu_note_job_with_filter(&vf, &layers[k].genome, f_opt, renderer, true),
+                        build_gpu_note_job_with_filter(&vf, &layers[k].genome, f_opt, renderer, true, s.midi_pitch),
                     )
                 })
                 .collect();

@@ -53,7 +53,7 @@ pub fn optimize_melodic_same_chip_ex(
             let nf = vf.n_frames.max(1);
             min_nf = min_nf.min(nf);
             max_nf = max_nf.max(nf);
-            jobs.push(build_gpu_note_job_with_filter(&vf, g, None, renderer, false));
+            jobs.push(build_gpu_note_job_with_filter(&vf, g, None, renderer, false, s.midi_pitch));
         }
         let nf = target_nf.map_or(max_nf, |tnf| tnf.max(max_nf));
         if nf == 0 || nf > 256 || nf.saturating_sub(min_nf) > 2 {
@@ -96,10 +96,11 @@ pub fn optimize_melodic_same_chip_ex(
         let has_filter = shared_f.filt_enabled != 0 && vmask != 0;
         let sf_opt = if has_filter { Some(shared_f) } else { None };
         let (f_cut, f_res, f_fmode) = if let Some(sf) = sf_opt {
-            renderer.compute_filter_frames_raw(Some(sf), nf_common)
+            renderer.compute_filter_frames_raw(Some(sf), nf_common, 60)
         } else {
             (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common])
         };
+        let has_kt = sf_opt.is_some_and(|sf| crate::sid_model::filter_keytrack_factor(sf.filt_res) != 0.0);
         let n_out = nf_common * renderer.samples_per_frame;
         let mut s_jobs = Vec::with_capacity(samples.len());
         for (si, s) in samples.iter().enumerate() {
@@ -107,6 +108,11 @@ pub fn optimize_melodic_same_chip_ex(
             if k_len == 3 {
                 peak = peak.max(vram_drys[2].env_peaks[si]);
             }
+            let (frame_cut, frame_res, frame_fmode) = if has_kt && s.midi_pitch != 60 {
+                renderer.compute_filter_frames_raw(sf_opt, nf_common, s.midi_pitch)
+            } else {
+                (f_cut.clone(), f_res.clone(), f_fmode.clone())
+            };
             s_jobs.push(crate::cuda_backend::SharedFilterJob {
                 idx1: si,
                 idx2: si,
@@ -114,9 +120,9 @@ pub fn optimize_melodic_same_chip_ex(
                 gain1: 1.0,
                 gain2: 1.0,
                 gain3: if k_len == 3 { 1.0 } else { 0.0 },
-                frame_cut: f_cut.clone(),
-                frame_res: f_res.clone(),
-                frame_fmode: f_fmode.clone(),
+                frame_cut,
+                frame_res,
+                frame_fmode,
                 voice_filt_mask: vmask,
                 has_filter,
                 trim_test_f0: false,
@@ -216,6 +222,7 @@ pub fn optimize_melodic_same_chip_ex(
                 sf_opt,
                 vmask,
                 aa_decim,
+                s.midi_pitch,
             );
             if mixed.is_empty() {
                 return f32::INFINITY;
@@ -303,7 +310,11 @@ pub fn optimize_melodic_same_chip_ex(
                 } else {
                     match rng.random_range(0..4) {
                         0 => nxt_sf.filt_mode = modes[rng.random_range(0..modes.len())],
-                        1 => nxt_sf.filt_res = ((nxt_sf.filt_res as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8,
+                        1 => {
+                            let kt = nxt_sf.filt_res & 0xF0;
+                            let new_res = (((nxt_sf.filt_res & 0x0F) as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                            nxt_sf.filt_res = kt | (new_res & 0x0F);
+                        }
                         2 => {
                             if nxt_sf.filt_env_ticks > 0 && rng.random_bool(0.30) {
                                 nxt_sf.filt_env_ticks = 0;

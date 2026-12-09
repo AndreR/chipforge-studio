@@ -251,7 +251,7 @@ fn compute_filter_frames_raw_local(
         );
     }
 
-    let (ft_l, ft_r) = FastGt2SidRenderer::build_temp_ftbl_static(fs, is_6581);
+    let (ft_l, ft_r) = FastGt2SidRenderer::build_temp_ftbl_static(fs, is_6581, 60);
     let mut c_ft_ptr: usize = if !ft_l.is_empty() { 1 } else { 0 };
     let mut c_filttime: u8 = 0;
     let mut c_filt_cutoff: u8 = f_cut;

@@ -87,7 +87,8 @@ public sealed record DiscoverInstrumentDetail(
 public sealed class SidFontBucketStore
 {
     private const uint Magic = 0x4B424643; // "CFBK"
-    private const uint FormatVersion = 3;
+    private const uint FormatVersion = 4;
+    private const int MaxElitesPerBucket = 8;
     private const int MaxRecordCount = 1_000_000;
     private const int MaxPayloadBytes = 1_000_000;
 
@@ -96,6 +97,7 @@ public sealed class SidFontBucketStore
     private readonly Dictionary<string, HashSet<ulong>> _consumedMultiByBucket = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<DiscoverBucketEntry>> _buckets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<DiscoverMultiBucketEntry>> _multiBuckets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DiscoverBucketEntry>> _elites = new(StringComparer.Ordinal);
     private ulong _nextSeedOffset;
     private bool _dirty;
 
@@ -252,7 +254,11 @@ public sealed class SidFontBucketStore
 
     public bool TryAddHit(string bucketKey, in NativeDsp.NativeDiscoverHit hit)
     {
+        if (!float.IsFinite(hit.Score))
+            return false;
+
         string key = NormalizeBucketKey(bucketKey);
+        int hitBin = ClassifyQdBin(in hit.Genome, in hit.Filter);
         lock (_lock)
         {
             if (IsConsumedLocked(key, hit.PatchHash))
@@ -270,8 +276,58 @@ public sealed class SidFontBucketStore
                     return false;
             }
 
-            if (list.Count >= BucketCapacity && hit.Score >= list[^1].Score)
-                return false;
+            if (list.Count >= BucketCapacity)
+            {
+                int perBinCap = Math.Max(4, BucketCapacity / 8);
+                Span<int> binCounts = stackalloc int[16];
+                var entryBins = new int[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int b = 15;
+                    if (BytesToStruct<NativeSidGenome>(list[i].GenomeBytes, out var eg) &&
+                        BytesToStruct<NativeFilterSpec>(list[i].FilterBytes, out var ef))
+                    {
+                        b = ClassifyQdBin(in eg, in ef);
+                    }
+                    entryBins[i] = b;
+                    binCounts[b]++;
+                }
+
+                int victimIdx = -1;
+                if (binCounts[hitBin] >= perBinCap)
+                {
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        if (entryBins[i] == hitBin)
+                        {
+                            victimIdx = i;
+                            break;
+                        }
+                    }
+                    if (victimIdx < 0 || hit.Score >= list[victimIdx].Score)
+                        return false;
+                }
+                else
+                {
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        if (binCounts[entryBins[i]] > perBinCap)
+                        {
+                            victimIdx = i;
+                            break;
+                        }
+                    }
+                    if (victimIdx < 0)
+                    {
+                        if (hit.Score >= list[^1].Score)
+                            return false;
+                        victimIdx = list.Count - 1;
+                    }
+                }
+
+                if (victimIdx >= 0)
+                    list.RemoveAt(victimIdx);
+            }
 
             var gBytes = StructToBytes(hit.Genome);
             var fBytes = StructToBytes(hit.Filter);
@@ -298,6 +354,159 @@ public sealed class SidFontBucketStore
         }
     }
 
+    public bool AddElite(
+        string bucketKey,
+        float loss,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        bool? isRingModOrSync = null,
+        ulong? patchHash = null)
+    {
+        if (!float.IsFinite(loss) || string.IsNullOrWhiteSpace(bucketKey))
+            return false;
+
+        string key = NormalizeBucketKey(bucketKey);
+        byte[] gBytes = StructToBytes(in genome);
+        byte[] fBytes = StructToBytes(in filter);
+        ulong hash = patchHash ?? ComputePatchHash(gBytes, fBytes);
+        bool isRm = isRingModOrSync ?? HasRingModOrSync(in genome);
+
+        lock (_lock)
+        {
+            if (!_elites.TryGetValue(key, out var list))
+            {
+                list = new List<DiscoverBucketEntry>(MaxElitesPerBucket);
+                _elites[key] = list;
+            }
+
+            int existingIdx = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].PatchHash == hash)
+                {
+                    existingIdx = i;
+                    break;
+                }
+            }
+
+            if (existingIdx >= 0)
+            {
+                if (loss >= list[existingIdx].Score)
+                    return false;
+                list.RemoveAt(existingIdx);
+            }
+            else if (list.Count >= MaxElitesPerBucket && loss >= list[^1].Score)
+            {
+                return false;
+            }
+
+            var entry = new DiscoverBucketEntry(loss, hash, isRm, gBytes, fBytes, Consumed: false);
+            int ins = list.FindIndex(e => loss < e.Score);
+            if (ins < 0)
+                list.Add(entry);
+            else
+                list.Insert(ins, entry);
+
+            if (list.Count > MaxElitesPerBucket)
+                list.RemoveRange(MaxElitesPerBucket, list.Count - MaxElitesPerBucket);
+
+            _dirty = true;
+            return true;
+        }
+    }
+
+    public bool AddElite(
+        string bucketKey,
+        float loss,
+        SidFontGenomeData genome,
+        SidFontFilterData? filter = null,
+        bool? isRingModOrSync = null,
+        ulong? patchHash = null)
+    {
+        if (!float.IsFinite(loss))
+            return false;
+
+        var ng = genome.ToNative();
+        var nf = filter is not null ? filter.ToNative() : default;
+        return AddElite(bucketKey, loss, in ng, in nf, isRingModOrSync, patchHash);
+    }
+
+    public List<(NativeSidGenome Genome, NativeFilterSpec Filter, ulong PatchHash, float Score, bool IsRingModOrSync)>
+        GetElites(string bucketKey, int maxCount = MaxElitesPerBucket)
+    {
+        string key = NormalizeBucketKey(bucketKey);
+        int cap = Math.Clamp(maxCount, 0, MaxElitesPerBucket);
+        var result = new List<(NativeSidGenome, NativeFilterSpec, ulong, float, bool)>(cap);
+        if (cap == 0)
+            return result;
+        lock (_lock)
+        {
+            if (!_elites.TryGetValue(key, out var list))
+                return result;
+
+            foreach (var e in list)
+            {
+                if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
+                    BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
+                {
+                    result.Add((g, f, e.PatchHash, e.Score, e.IsRingModOrSync));
+                    if (result.Count >= cap)
+                        break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static unsafe int ClassifyQdBin(in NativeSidGenome g, in NativeFilterSpec f)
+    {
+        byte w = g.WtWave[0];
+        int waveClass = (w & 0x06) != 0
+            ? 3
+            : (w & 0xF0) switch
+            {
+                0x10 or 0x20 => 0,
+                0x40 or 0x50 or 0x60 or 0x70 => 1,
+                0x80 => 2,
+                _ => 3,
+            };
+        int filtBit = f.FiltEnabled != 0 ? 1 : 0;
+        int vibBit = (g.HasVib != 0 || g.VibDelay > 0) ? 1 : 0;
+        return (waveClass << 2) | (filtBit << 1) | vibBit;
+    }
+
+    private static unsafe bool HasRingModOrSync(in NativeSidGenome g)
+    {
+        int len = Math.Clamp((int)g.WtLen, 0, 16);
+        for (int i = 0; i < len; i++)
+        {
+            byte w = g.WtWave[i];
+            if (w >= 0x10 && w < 0xF0 && (w & 0x06) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static ulong ComputePatchHash(ReadOnlySpan<byte> gBytes, ReadOnlySpan<byte> fBytes)
+    {
+        const ulong offset = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong h = offset;
+        foreach (byte b in gBytes)
+        {
+            h ^= b;
+            h *= prime;
+        }
+        h ^= 0xFF;
+        h *= prime;
+        foreach (byte b in fBytes)
+        {
+            h ^= b;
+            h *= prime;
+        }
+        return h;
+    }
+
     public List<(NativeSidGenome Genome, NativeFilterSpec Filter, ulong PatchHash, float Score, bool IsRingModOrSync)>
         GetUnconsumedSeeds(string bucketKey, int maxCount = 8)
     {
@@ -312,6 +521,57 @@ public sealed class SidFontBucketStore
             {
                 if (e.Consumed || IsConsumedLocked(key, e.PatchHash))
                     continue;
+                if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
+                    BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
+                {
+                    result.Add((g, f, e.PatchHash, e.Score, e.IsRingModOrSync));
+                    if (result.Count >= maxCount)
+                        break;
+                }
+            }
+        }
+        return result;
+    }
+
+    public List<(NativeSidGenome Genome, NativeFilterSpec Filter, ulong PatchHash, float Score, bool IsRingModOrSync)>
+        GetCrossEntrySeeds(IEnumerable<string> donorBucketKeys, HashSet<ulong> excludeHashes, int maxCount = 8)
+    {
+        var result = new List<(NativeSidGenome, NativeFilterSpec, ulong, float, bool)>();
+        if (donorBucketKeys is null || maxCount <= 0)
+            return result;
+
+        var candidates = new List<DiscoverBucketEntry>();
+        var seenHashes = excludeHashes is not null ? new HashSet<ulong>(excludeHashes) : new HashSet<ulong>();
+        lock (_lock)
+        {
+            foreach (string rawKey in donorBucketKeys)
+            {
+                if (string.IsNullOrWhiteSpace(rawKey))
+                    continue;
+                string key = NormalizeBucketKey(rawKey);
+                if (_buckets.TryGetValue(key, out var list))
+                {
+                    foreach (var e in list)
+                    {
+                        if (e.Consumed || IsConsumedLocked(key, e.PatchHash) || !seenHashes.Add(e.PatchHash))
+                            continue;
+                        candidates.Add(e);
+                    }
+                }
+                if (_elites.TryGetValue(key, out var eList))
+                {
+                    foreach (var e in eList)
+                    {
+                        if (e.Consumed || !seenHashes.Add(e.PatchHash))
+                            continue;
+                        candidates.Add(e);
+                    }
+                }
+            }
+
+            candidates.Sort((a, b) => a.Score.CompareTo(b.Score));
+            foreach (var e in candidates)
+            {
                 if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
                     BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
                 {
@@ -1033,24 +1293,7 @@ public sealed class SidFontBucketStore
                     bw.Write(_nextSeedOffset);
 
                     WriteConsumedMap(bw, _consumedByBucket);
-
-                    bw.Write(_buckets.Count);
-                    foreach (var (key, list) in _buckets)
-                    {
-                        bw.Write(key);
-                        bw.Write(list.Count);
-                        foreach (var e in list)
-                        {
-                            bw.Write(e.Score);
-                            bw.Write(e.PatchHash);
-                            bw.Write(e.IsRingModOrSync);
-                            bw.Write(e.Consumed);
-                            bw.Write(e.GenomeBytes.Length);
-                            bw.Write(e.GenomeBytes);
-                            bw.Write(e.FilterBytes.Length);
-                            bw.Write(e.FilterBytes);
-                        }
-                    }
+                    WriteBucketMap(bw, _buckets);
 
                     bw.Write(_multiBuckets.Count);
                     foreach (var (mKey, mList) in _multiBuckets)
@@ -1080,6 +1323,7 @@ public sealed class SidFontBucketStore
                     }
 
                     WriteConsumedMap(bw, _consumedMultiByBucket);
+                    WriteBucketMap(bw, _elites);
                 }
                 File.Move(tmp, FilePath, overwrite: true);
                 _dirty = false;
@@ -1121,79 +1365,14 @@ public sealed class SidFontBucketStore
                 if (!TryReadConsumedMap(br, fs, out var localConsumed))
                     return false;
 
-                if (!TryReadCount(br, fs, minBytesPerItem: 5, out int bucketCount))
-                    return false;
-
-                var localBuckets = new Dictionary<string, List<DiscoverBucketEntry>>(
-                    Math.Min(bucketCount, 4096), StringComparer.Ordinal);
                 int expectedGenomeSize = Marshal.SizeOf<NativeSidGenome>();
                 int expectedFilterSize = Marshal.SizeOf<NativeFilterSpec>();
 
-                for (int i = 0; i < bucketCount; i++)
-                {
-                    if (!TryReadString(br, fs, out string rawKey))
-                        return false;
-                    string key = NormalizeBucketKey(rawKey);
-                    if (!TryReadCount(br, fs, minBytesPerItem: 22, out int entryCount))
-                        return false;
-
-                    if (!localBuckets.TryGetValue(key, out var list))
-                    {
-                        list = new List<DiscoverBucketEntry>(Math.Min(entryCount, BucketCapacity));
-                        localBuckets[key] = list;
-                    }
-
-                    localConsumed.TryGetValue(key, out var consumedSet);
-
-                    for (int j = 0; j < entryCount; j++)
-                    {
-                        if (fs.Length - fs.Position < 22)
-                            return false;
-                        float score = br.ReadSingle();
-                        ulong hash = br.ReadUInt64();
-                        bool isRm = br.ReadBoolean();
-                        bool consumed = br.ReadBoolean();
-
-                        if (!TryReadPayload(br, fs, out int gLen, out byte[] gBytes))
-                            return false;
-                        if (!TryReadPayload(br, fs, out int fLen, out byte[] fBytes))
-                            return false;
-                        if (gLen != expectedGenomeSize || fLen != expectedFilterSize || float.IsNaN(score))
-                            return false;
-
-                        if (!consumed && (consumedSet is null || !consumedSet.Contains(hash)))
-                            list.Add(new DiscoverBucketEntry(score, hash, isRm, gBytes, fBytes, false));
-                    }
-                }
-
-                var emptyKeys = new List<string>();
-                foreach (var (key, list) in localBuckets)
-                {
-                    if (list.Count == 0)
-                    {
-                        emptyKeys.Add(key);
-                        continue;
-                    }
-                    list.Sort((a, b) =>
-                    {
-                        int c = a.Score.CompareTo(b.Score);
-                        return c != 0 ? c : a.PatchHash.CompareTo(b.PatchHash);
-                    });
-                    var seenHashes = new HashSet<ulong>(list.Count);
-                    int writeIdx = 0;
-                    for (int i = 0; i < list.Count; i++)
-                    {
-                        var entry = list[i];
-                        if (seenHashes.Add(entry.PatchHash))
-                            list[writeIdx++] = entry;
-                    }
-                    if (writeIdx < list.Count)
-                        list.RemoveRange(writeIdx, list.Count - writeIdx);
-                    if (list.Count > BucketCapacity)
-                        list.RemoveRange(BucketCapacity, list.Count - BucketCapacity);
-                }
-                foreach (string k in emptyKeys)
-                    localBuckets.Remove(k);
+                if (!TryReadBucketMap(
+                        br, fs, expectedGenomeSize, expectedFilterSize,
+                        localConsumed, BucketCapacity, filterConsumed: true,
+                        out var localBuckets))
+                    return false;
 
                 if (!TryReadCount(br, fs, minBytesPerItem: 5, out int multiCount))
                     return false;
@@ -1287,6 +1466,12 @@ public sealed class SidFontBucketStore
                 foreach (string k in emptyMultiKeys)
                     localMultiBuckets.Remove(k);
 
+                if (!TryReadBucketMap(
+                        br, fs, expectedGenomeSize, expectedFilterSize,
+                        consumedMap: null, MaxElitesPerBucket, filterConsumed: false,
+                        out var localElites))
+                    return false;
+
                 if (fs.Position != fs.Length)
                     return false;
 
@@ -1307,6 +1492,10 @@ public sealed class SidFontBucketStore
                 foreach (var (k, v) in localMultiBuckets)
                     _multiBuckets[k] = v;
 
+                _elites.Clear();
+                foreach (var (k, v) in localElites)
+                    _elites[k] = v;
+
                 _dirty = false;
                 return true;
             }
@@ -1315,6 +1504,115 @@ public sealed class SidFontBucketStore
         {
             return false;
         }
+    }
+
+    private static void WriteBucketMap(BinaryWriter bw, Dictionary<string, List<DiscoverBucketEntry>> map)
+    {
+        bw.Write(map.Count);
+        foreach (var (key, list) in map)
+        {
+            bw.Write(key);
+            bw.Write(list.Count);
+            foreach (var e in list)
+            {
+                bw.Write(e.Score);
+                bw.Write(e.PatchHash);
+                bw.Write(e.IsRingModOrSync);
+                bw.Write(e.Consumed);
+                bw.Write(e.GenomeBytes.Length);
+                bw.Write(e.GenomeBytes);
+                bw.Write(e.FilterBytes.Length);
+                bw.Write(e.FilterBytes);
+            }
+        }
+    }
+
+    private static bool TryReadBucketMap(
+        BinaryReader br,
+        Stream fs,
+        int expectedGenomeSize,
+        int expectedFilterSize,
+        Dictionary<string, HashSet<ulong>>? consumedMap,
+        int maxPerBucket,
+        bool filterConsumed,
+        out Dictionary<string, List<DiscoverBucketEntry>> map)
+    {
+        map = new Dictionary<string, List<DiscoverBucketEntry>>(StringComparer.Ordinal);
+        if (!TryReadCount(br, fs, minBytesPerItem: 5, out int bucketCount))
+            return false;
+
+        map = new Dictionary<string, List<DiscoverBucketEntry>>(
+            Math.Min(bucketCount, 4096), StringComparer.Ordinal);
+
+        for (int i = 0; i < bucketCount; i++)
+        {
+            if (!TryReadString(br, fs, out string rawKey))
+                return false;
+            string key = NormalizeBucketKey(rawKey);
+            if (!TryReadCount(br, fs, minBytesPerItem: 22, out int entryCount))
+                return false;
+
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = new List<DiscoverBucketEntry>(Math.Min(entryCount, maxPerBucket));
+                map[key] = list;
+            }
+
+            HashSet<ulong>? consumedSet = null;
+            if (filterConsumed && consumedMap is not null)
+                consumedMap.TryGetValue(key, out consumedSet);
+
+            for (int j = 0; j < entryCount; j++)
+            {
+                if (fs.Length - fs.Position < 22)
+                    return false;
+                float score = br.ReadSingle();
+                ulong hash = br.ReadUInt64();
+                bool isRm = br.ReadBoolean();
+                bool consumed = br.ReadBoolean();
+
+                if (!TryReadPayload(br, fs, out int gLen, out byte[] gBytes))
+                    return false;
+                if (!TryReadPayload(br, fs, out int fLen, out byte[] fBytes))
+                    return false;
+                if (gLen != expectedGenomeSize || fLen != expectedFilterSize || float.IsNaN(score))
+                    return false;
+
+                if (!filterConsumed || (!consumed && (consumedSet is null || !consumedSet.Contains(hash))))
+                    list.Add(new DiscoverBucketEntry(score, hash, isRm, gBytes, fBytes, false));
+            }
+        }
+
+        var emptyKeys = new List<string>();
+        foreach (var (key, list) in map)
+        {
+            if (list.Count == 0)
+            {
+                emptyKeys.Add(key);
+                continue;
+            }
+            list.Sort((a, b) =>
+            {
+                int c = a.Score.CompareTo(b.Score);
+                return c != 0 ? c : a.PatchHash.CompareTo(b.PatchHash);
+            });
+            var seenHashes = new HashSet<ulong>(list.Count);
+            int writeIdx = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var entry = list[i];
+                if (seenHashes.Add(entry.PatchHash))
+                    list[writeIdx++] = entry;
+            }
+            if (writeIdx < list.Count)
+                list.RemoveRange(writeIdx, list.Count - writeIdx);
+            if (list.Count > maxPerBucket)
+                list.RemoveRange(maxPerBucket, list.Count - maxPerBucket);
+        }
+        foreach (string k in emptyKeys)
+            map.Remove(k);
+
+        return true;
     }
 
     private static void WriteConsumedMap(BinaryWriter bw, Dictionary<string, HashSet<ulong>> map)

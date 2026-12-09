@@ -30,6 +30,7 @@ fn render_drum_wav_for_gate_detuned(
         g.role_ch,
         true,
         aa_decim,
+        eff_pitch,
     );
     if wav.len() > n_target {
         wav.truncate(n_target);
@@ -419,7 +420,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         for fspec in f_list {
             let f_opt = active_filter_opt(fspec);
             let mut y2_l = renderer.apply_filter_to_dry_ex(
-                &dry_l, nf_l, t0_l, f_opt, g2.role_ch, true, aa_decim,
+                &dry_l, nf_l, t0_l, f_opt, g2.role_ch, true, aa_decim, eff_pitch,
             );
             if y2_l.len() > n_target {
                 y2_l.truncate(n_target);
@@ -430,7 +431,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 None
             } else {
                 let mut y2_s = renderer.apply_filter_to_dry_ex(
-                    &dry_s, nf_s, t0_s, f_opt, g2.role_ch, true, aa_decim,
+                    &dry_s, nf_s, t0_s, f_opt, g2.role_ch, true, aa_decim, eff_pitch,
                 );
                 if y2_s.len() > n_target {
                     y2_s.truncate(n_target);
@@ -800,14 +801,14 @@ fn optimize_drum_cross_sid_2v_from_1v(
             };
             let eval_f2 = |fspec: &FilterSpec| {
                 let mut y2_l = renderer.apply_filter_to_dry_ex(
-                    &dry_l, nf_l, t0_l, Some(fspec), cg2.role_ch, true, aa_decim,
+                    &dry_l, nf_l, t0_l, Some(fspec), cg2.role_ch, true, aa_decim, eff_pitch,
                 );
                 if y2_l.len() > n_target { y2_l.truncate(n_target); } else if y2_l.len() < n_target { y2_l.resize(n_target, 0.0); }
                 let y2_s_opt = if g2_same {
                     None
                 } else {
                     let mut y2_s = renderer.apply_filter_to_dry_ex(
-                        &dry_s, nf_s, t0_s, Some(fspec), cg2.role_ch, true, aa_decim,
+                        &dry_s, nf_s, t0_s, Some(fspec), cg2.role_ch, true, aa_decim, eff_pitch,
                     );
                     if y2_s.len() > n_target { y2_s.truncate(n_target); } else if y2_s.len() < n_target { y2_s.resize(n_target, 0.0); }
                     Some(y2_s)
@@ -1113,12 +1114,12 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 };
                 let eval_f1_cached = |cf1: &FilterSpec| -> f32 {
                     let cf1_opt = active_filter_opt(cf1);
-                    let mut y1_l = renderer.apply_filter_to_dry_ex(&d1_l, nf1_l, t0_1_l, cf1_opt, p_g1.role_ch, true, aa_sc);
+                    let mut y1_l = renderer.apply_filter_to_dry_ex(&d1_l, nf1_l, t0_1_l, cf1_opt, p_g1.role_ch, true, aa_sc, eff_pitch);
                     if y1_l.len() > n_target { y1_l.truncate(n_target); } else if y1_l.len() < n_target { y1_l.resize(n_target, 0.0); }
                     let y1_s_opt = if g1_same {
                         None
                     } else {
-                        let mut y1_s = renderer.apply_filter_to_dry_ex(&d1_s, nf1_s, t0_1_s, cf1_opt, p_g1.role_ch, true, aa_sc);
+                        let mut y1_s = renderer.apply_filter_to_dry_ex(&d1_s, nf1_s, t0_1_s, cf1_opt, p_g1.role_ch, true, aa_sc, eff_pitch);
                         if y1_s.len() > n_target { y1_s.truncate(n_target); } else if y1_s.len() < n_target { y1_s.resize(n_target, 0.0); }
                         Some(y1_s)
                     };
@@ -1229,12 +1230,12 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 };
                 let eval_f2_cached = |cf2: &FilterSpec| -> f32 {
                     let cf2_opt = active_filter_opt(cf2);
-                    let mut yl = renderer.apply_filter_to_dry_ex(&d2_l, nf2_l, t0_2_l, cf2_opt, p_g2.role_ch, true, aa_sc);
+                    let mut yl = renderer.apply_filter_to_dry_ex(&d2_l, nf2_l, t0_2_l, cf2_opt, p_g2.role_ch, true, aa_sc, eff_pitch);
                     if yl.len() > n_target { yl.truncate(n_target); } else if yl.len() < n_target { yl.resize(n_target, 0.0); }
                     let ys_opt = if g2_same {
                         None
                     } else {
-                        let mut ys = renderer.apply_filter_to_dry_ex(&d2_s, nf2_s, t0_2_s, cf2_opt, p_g2.role_ch, true, aa_sc);
+                        let mut ys = renderer.apply_filter_to_dry_ex(&d2_s, nf2_s, t0_2_s, cf2_opt, p_g2.role_ch, true, aa_sc, eff_pitch);
                         if ys.len() > n_target { ys.truncate(n_target); } else if ys.len() < n_target { ys.resize(n_target, 0.0); }
                         Some(ys)
                     };
@@ -1754,12 +1755,12 @@ fn optimize_drum_cross_sid_3v_with_feat(
         let mut best_f = FilterSpec::default();
         let mut best_v = 8u8;
         for &fspec in flist {
-            let mut y3_l = renderer.apply_filter_to_dry_ex(&dry_l, nf_l, t0_l, active_filter_opt(&fspec), g3.role_ch, true, aa_decim);
+            let mut y3_l = renderer.apply_filter_to_dry_ex(&dry_l, nf_l, t0_l, active_filter_opt(&fspec), g3.role_ch, true, aa_decim, eff_pitch);
             if y3_l.len() > n_target { y3_l.truncate(n_target); } else if y3_l.len() < n_target { y3_l.resize(n_target, 0.0); }
             let y3_s_opt = if g3_same {
                 None
             } else {
-                let mut y3_s = renderer.apply_filter_to_dry_ex(&dry_s, nf_s, t0_s, active_filter_opt(&fspec), g3.role_ch, true, aa_decim);
+                let mut y3_s = renderer.apply_filter_to_dry_ex(&dry_s, nf_s, t0_s, active_filter_opt(&fspec), g3.role_ch, true, aa_decim, eff_pitch);
                 if y3_s.len() > n_target { y3_s.truncate(n_target); } else if y3_s.len() < n_target { y3_s.resize(n_target, 0.0); }
                 Some(y3_s)
             };
@@ -1900,12 +1901,12 @@ fn optimize_drum_cross_sid_3v_with_feat(
             };
             let eval_f3_cached = |tf: &FilterSpec| -> f32 {
                 let f_opt = active_filter_opt(tf);
-                let mut y3_l = renderer.apply_filter_to_dry_ex(&d3_l, nf3_l, t0_3_l, f_opt, bg3.role_ch, true, aa_decim);
+                let mut y3_l = renderer.apply_filter_to_dry_ex(&d3_l, nf3_l, t0_3_l, f_opt, bg3.role_ch, true, aa_decim, eff_pitch);
                 if y3_l.len() > n_target { y3_l.truncate(n_target); } else if y3_l.len() < n_target { y3_l.resize(n_target, 0.0); }
                 let y3_s_opt = if g3_same {
                     None
                 } else {
-                    let mut y3_s = renderer.apply_filter_to_dry_ex(&d3_s, nf3_s, t0_3_s, f_opt, bg3.role_ch, true, aa_decim);
+                    let mut y3_s = renderer.apply_filter_to_dry_ex(&d3_s, nf3_s, t0_3_s, f_opt, bg3.role_ch, true, aa_decim, eff_pitch);
                     if y3_s.len() > n_target { y3_s.truncate(n_target); } else if y3_s.len() < n_target { y3_s.resize(n_target, 0.0); }
                     Some(y3_s)
                 };
@@ -2352,7 +2353,7 @@ fn optimize_drum_same_chip_2v_with_feat(
         let eval_shared_dry = |d1: &DryPair, d2: &DryPair, cf: &FilterSpec, _cv: u8| -> f32 {
             let f_opt = active_filter_opt(cf);
             let vmask = if f_opt.is_some() { 0x01u8 } else { 0x00u8 };
-            let mut mix_l = renderer.apply_shared_single_sid_filter_ex(&[(&d1.0, 1.0f32), (&d2.0, 1.0f32)], d1.1.max(d2.1), f_opt, vmask, aa_sc);
+            let mut mix_l = renderer.apply_shared_single_sid_filter_ex(&[(&d1.0, 1.0f32), (&d2.0, 1.0f32)], d1.1.max(d2.1), f_opt, vmask, aa_sc, eff_pitch);
             if mix_l.len() > n_target { mix_l.truncate(n_target); } else if mix_l.len() < n_target { mix_l.resize(n_target, 0.0); }
             let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
             if d1.2.is_none() && d2.2.is_none() {
@@ -2360,7 +2361,7 @@ fn optimize_drum_same_chip_2v_with_feat(
             }
             let (d1_s, n1_s) = match &d1.2 { Some((s, n)) => (s.as_slice(), *n), None => (d1.0.as_slice(), d1.1) };
             let (d2_s, n2_s) = match &d2.2 { Some((s, n)) => (s.as_slice(), *n), None => (d2.0.as_slice(), d2.1) };
-            let mut mix_s = renderer.apply_shared_single_sid_filter_ex(&[(d1_s, 1.0f32), (d2_s, 1.0f32)], n1_s.max(n2_s), f_opt, vmask, aa_sc);
+            let mut mix_s = renderer.apply_shared_single_sid_filter_ex(&[(d1_s, 1.0f32), (d2_s, 1.0f32)], n1_s.max(n2_s), f_opt, vmask, aa_sc, eff_pitch);
             if mix_s.len() > n_target { mix_s.truncate(n_target); } else if mix_s.len() < n_target { mix_s.resize(n_target, 0.0); }
             DRUM_GATE_LONG_W * l_long
                 + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
@@ -2609,6 +2610,7 @@ pub fn eval_drum_cross_sid_loss(
             g.role_ch,
             true,
             enable_aa,
+            eff_pitch,
         );
         if wav.len() > n_target {
             wav.truncate(n_target);

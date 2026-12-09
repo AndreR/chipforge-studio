@@ -1880,6 +1880,7 @@ fn polish_drum_filtered_pair(
                 best_fg.role_ch,
                 true,
                 aa_decim,
+                eff_pitch,
             );
             if wl.len() > n_target {
                 wl.truncate(n_target);
@@ -1902,6 +1903,7 @@ fn polish_drum_filtered_pair(
                 best_fg.role_ch,
                 true,
                 aa_decim,
+                eff_pitch,
             );
             if ws.len() > n_target {
                 ws.truncate(n_target);
@@ -2283,6 +2285,7 @@ fn polish_drum_filtered_pair(
                     best_fg.role_ch,
                     true,
                     aa_decim,
+                    eff_pitch,
                 );
                 if wl.len() > n_target {
                     wl.truncate(n_target);
@@ -2305,6 +2308,7 @@ fn polish_drum_filtered_pair(
                     best_fg.role_ch,
                     true,
                     aa_decim,
+                    eff_pitch,
                 );
                 if ws.len() > n_target {
                     ws.truncate(n_target);

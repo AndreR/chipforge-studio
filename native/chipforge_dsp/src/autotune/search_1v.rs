@@ -9,10 +9,7 @@ fn select_reanchor_branch(
     reanchor_idx: usize,
     voices_mode: i32,
     multispeed: i32,
-) -> (f32, SidGenome) {
-    if top_branches.is_empty() {
-        return (restart_best_loss, restart_best_genome);
-    }
+) -> Option<(f32, SidGenome)> {
     let cur_key = genome_cache_key(cur_genome, voices_mode, multispeed);
     let mut sorted: Vec<(f32, SidGenome)> = top_branches.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -22,10 +19,12 @@ fn select_reanchor_branch(
         .filter(|(_, g)| genome_cache_key(g, voices_mode, multispeed) != cur_key)
         .take(4)
         .collect();
-    if distinct.is_empty() {
-        (restart_best_loss, restart_best_genome)
+    if !distinct.is_empty() {
+        Some(distinct[reanchor_idx % distinct.len()])
+    } else if genome_cache_key(&restart_best_genome, voices_mode, multispeed) != cur_key {
+        Some((restart_best_loss, restart_best_genome))
     } else {
-        distinct[reanchor_idx % distinct.len()]
+        None
     }
 }
 
@@ -230,7 +229,7 @@ pub(super) fn run_sa_restart(
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
         if is_f2_step {
             let f1_win_g = best_f1_window.take().map(|(_, g)| g);
-            let need_cur_f2 = cur_f1_loss.take().is_some();
+            let need_cur_f2 = cur_f1_loss.take().is_some() || cur_loss.is_infinite();
             let (cand_genome, loss) = if eff_pop <= 1 {
                 let mut eval_f2_one = |g: &SidGenome| -> f32 {
                     let ck = genome_cache_key(g, voices_mode, multispeed);
@@ -359,7 +358,7 @@ pub(super) fn run_sa_restart(
                             multispeed,
                             brightness,
                             renderer,
-                            aa_decimation,
+                            false,
                             true,
                         );
                         fast_cache.insert(cur_ck, v);
@@ -385,7 +384,7 @@ pub(super) fn run_sa_restart(
                         multispeed,
                         brightness,
                         renderer,
-                        aa_decimation,
+                        false,
                         true,
                     );
                     fast_cache.insert(ck, v);
@@ -419,7 +418,7 @@ pub(super) fn run_sa_restart(
                     multispeed,
                     brightness,
                     renderer,
-                    aa_decimation,
+                    false,
                     should_use_rayon(opts.max_inner_threads),
                     true,
                 );
@@ -473,7 +472,7 @@ pub(super) fn run_sa_restart(
             last_reanchor_no_improve = 0;
         } else if no_improve >= last_reanchor_no_improve + reanchor_interval {
             last_reanchor_no_improve = no_improve;
-            let (ra_loss, ra_genome) = select_reanchor_branch(
+            if let Some((ra_loss, ra_genome)) = select_reanchor_branch(
                 &cur_genome,
                 restart_best_loss,
                 restart_best_genome,
@@ -481,9 +480,15 @@ pub(super) fn run_sa_restart(
                 reanchor_count,
                 voices_mode,
                 multispeed,
-            );
-            cur_genome = ra_genome;
-            cur_loss = ra_loss;
+            ) {
+                cur_genome = ra_genome;
+                cur_loss = ra_loss;
+            } else {
+                // Macro-perturbation when cur_genome is already restart_best with no distinct branch.
+                let m1 = mutate_genome_ex(&cur_genome, rng, 1.0, multispeed, opts);
+                cur_genome = mutate_genome_ex(&m1, rng, 1.0, multispeed, opts);
+                cur_loss = f32::INFINITY;
+            }
             cur_f1_loss = None;
             best_f1_window = None;
             reanchor_count += 1;
@@ -841,18 +846,23 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 continue;
             }
             active_indices.push(r_i);
-            let better_donors: Vec<SidGenome> = donor_snapshot
-                .iter()
-                .filter(|&&(di, dl, _)| di != r_i && dl <= st.restart_best_loss)
-                .map(|&(_, _, dg)| dg)
-                .collect();
+            // Island separation: even restarts explore independently; odd restarts use strict donor crossover.
+            let better_donors: Vec<SidGenome> = if (r_i & 1) == 1 {
+                donor_snapshot
+                    .iter()
+                    .filter(|&&(di, dl, _)| di != r_i && dl < st.restart_best_loss - 1e-4)
+                    .map(|&(_, _, dg)| dg)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             local_cands.clear();
             for m_idx in 0..cands_per_r {
                 let cand = if p_wild > 0.0 && st.rng.random::<f64>() < p_wild {
                     generate_random_genome(&mut st.rng, seed_genome, multispeed, opts)
                 } else if n_active >= 2
                     && !better_donors.is_empty()
-                    && st.rng.random::<f64>() < 0.20
+                    && st.rng.random::<f64>() < 0.10
                 {
                     let donor = better_donors[st.rng.random_range(0..better_donors.len())];
                     let child = crossover_genomes(&st.cur_genome, &donor, &mut st.rng, multispeed);
@@ -874,7 +884,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 if let Some((_, f1_g)) = st.best_f1_cand {
                     extra_eval.push(f1_g);
                 }
-                if st.cur_f1_loss.is_some() {
+                if st.cur_f1_loss.is_some() || st.cur_loss.is_infinite() {
                     extra_eval.push(st.cur_genome);
                 }
             } else if st.cur_f1_loss.is_none() {
@@ -919,7 +929,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 multispeed,
                 brightness,
                 renderer,
-                aa_decimation,
+                false,
                 use_par,
                 true,
             );
@@ -941,7 +951,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
 
             let st = &mut states[r_i];
             if is_f2_step {
-                if st.cur_f1_loss.take().is_some() {
+                if st.cur_f1_loss.take().is_some() || st.cur_loss.is_infinite() {
                     st.cur_loss = step_cache[&genome_cache_key(&st.cur_genome, voices_mode, multispeed)];
                 }
                 if let Some((_, f1_g)) = st.best_f1_cand.take() {
@@ -1018,7 +1028,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 st.last_reanchor_no_improve = 0;
             } else if st.no_improve >= st.last_reanchor_no_improve + reanchor_interval {
                 st.last_reanchor_no_improve = st.no_improve;
-                let (ra_loss, ra_genome) = select_reanchor_branch(
+                if let Some((ra_loss, ra_genome)) = select_reanchor_branch(
                     &st.cur_genome,
                     st.restart_best_loss,
                     st.restart_best_genome,
@@ -1026,9 +1036,14 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     st.reanchor_count,
                     voices_mode,
                     multispeed,
-                );
-                st.cur_genome = ra_genome;
-                st.cur_loss = ra_loss;
+                ) {
+                    st.cur_genome = ra_genome;
+                    st.cur_loss = ra_loss;
+                } else {
+                    let m1 = mutate_genome_ex(&st.cur_genome, &mut st.rng, 1.0, multispeed, opts);
+                    st.cur_genome = mutate_genome_ex(&m1, &mut st.rng, 1.0, multispeed, opts);
+                    st.cur_loss = f32::INFINITY;
+                }
                 st.cur_f1_loss = None;
                 st.best_f1_cand = None;
                 st.reanchor_count += 1;
@@ -1281,9 +1296,9 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         seed_genomes
     };
     let aa_decimation = opts.enable_aa_decimation != 0;
-    // Speedup 2: Main coarse sweep and SA restarts run without expensive AA decimation;
-    // only CoordPolish / 48kPolish evaluate with AA decimation when enabled.
-    let search_aa_decimation = false;
+    // In Master/Exhaustive (iterations >= 2000), F2 full-pitch steps use AA decimation directly
+    // so SA scores match final quality evaluation; fast F1 screening stays AA-free.
+    let search_aa_decimation = aa_decimation && iterations >= 2000;
     let use_fine_rescore = !samples.is_empty() && (iterations >= 200 || ref_feats.iter().any(|rf| rf.fine_am_ring > 0.06));
     let collect_top_k = top_k > 1 || use_fine_rescore || compute_compact;
     let use_par = should_use_rayon(opts.max_inner_threads);
@@ -1848,7 +1863,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         aa_decimation
     };
     if opts.enable_coord_polish != 0 {
-        if coord_aa_decimation {
+        if coord_aa_decimation != search_aa_decimation {
             eval_cache.clear();
             global_best_loss = eval_single_genome_ms_ex(
                 &global_best_genome,
@@ -1859,7 +1874,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                 multispeed,
                 brightness,
                 renderer,
-                true,
+                coord_aa_decimation,
                 false,
             );
             eval_cache.insert(
@@ -2350,7 +2365,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                         );
                         jobs_with_idx.push((
                             g_idx * n_s + s_idx,
-                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true),
+                            build_gpu_note_job_with_filter(&vf, g, section_filter, renderer, true, s.midi_pitch),
                         ));
                         job_pitches.push(s.midi_pitch);
                         job_gates.push(Some(s.gate_sec as f64));
@@ -3006,23 +3021,28 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                 continue;
             }
             active_indices.push(r_i);
-            let better_donors: Vec<SidGenome> = donor_snapshot
-                .iter()
-                .filter(|&&(di, dl, _, df_en, df_mode)| {
-                    di != r_i
-                        && dl <= st.restart_best_loss
-                        && df_en == st.filter.filt_enabled
-                        && (df_en == 0 || df_mode == st.filter.filt_mode)
-                })
-                .map(|&(_, _, dg, _, _)| dg)
-                .collect();
+            // Island separation: even restarts explore independently; odd restarts use strict donor crossover.
+            let better_donors: Vec<SidGenome> = if (r_i & 1) == 1 {
+                donor_snapshot
+                    .iter()
+                    .filter(|&&(di, dl, _, df_en, df_mode)| {
+                        di != r_i
+                            && dl < st.restart_best_loss - 1e-4
+                            && df_en == st.filter.filt_enabled
+                            && (df_en == 0 || df_mode == st.filter.filt_mode)
+                    })
+                    .map(|&(_, _, dg, _, _)| dg)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             local_cands.clear();
             for m_idx in 0..cands_per_r {
                 let cand = if p_wild > 0.0 && st.rng.random::<f64>() < p_wild {
                     generate_random_genome(&mut st.rng, &st.seed_genome, multispeed, opts)
                 } else if n_active >= 2
                     && !better_donors.is_empty()
-                    && st.rng.random::<f64>() < 0.20
+                    && st.rng.random::<f64>() < 0.10
                 {
                     let donor = better_donors[st.rng.random_range(0..better_donors.len())];
                     let child = crossover_genomes(&st.cur_genome, &donor, &mut st.rng, multispeed);
@@ -3310,7 +3330,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
     };
     if opts.enable_coord_polish != 0 {
         let mut coord_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
-        if coord_aa_decimation {
+        if coord_aa_decimation != search_aa_decimation {
             global_best_loss = eval_single_genome_ms_ex(
                 &global_best_genome,
                 samples,
@@ -3320,7 +3340,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                 multispeed,
                 brightness,
                 renderer,
-                true,
+                coord_aa_decimation,
                 false,
             );
         }
@@ -3422,6 +3442,11 @@ pub(super) fn coordinate_descent_polish(
 ) -> (f32, SidGenome) {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let mut cmp_pool: Vec<u8> = [2u8, 4, 6, 8, 10, 12]
+        .iter()
+        .map(|&base_c| (((base_c as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8)
+        .collect();
+    cmp_pool.dedup();
     let mut best = init_genome;
     let mut best_loss = init_loss;
     report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
@@ -3613,7 +3638,7 @@ pub(super) fn coordinate_descent_polish(
                             tagged.push((11, c));
                         }
                     }
-                    for &cmp in &[2u8, 4, 6, 8] {
+                    for &cmp in &cmp_pool {
                         let mut c = best;
                         c.vib_cmp = cmp;
                         if c != best {
@@ -3931,7 +3956,7 @@ pub(super) fn coordinate_descent_polish(
                 .collect();
             eval_axis(vs_cands, &mut best, &mut best_loss);
 
-            let vc_cands: Vec<SidGenome> = [2u8, 4, 6, 8]
+            let vc_cands: Vec<SidGenome> = cmp_pool
                 .iter()
                 .map(|&cmp| {
                     let mut c = best;
@@ -4681,6 +4706,7 @@ pub fn refine_legato_retrigger(
             cand_g.role_ch,
             false,
             use_aa,
+            p1,
         );
         let (c_dip, c_n2el, c_jump, c_hf, c_burst, c_dc, c_n2n1, c_n3n1) =
             compute_2note_boundary_stats(&wav_3n, sr, dur_2n, Some(p2), Some(&dry_3n));

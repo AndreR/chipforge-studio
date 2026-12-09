@@ -923,6 +923,23 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_apply_filter_keytrack(
+        byte cutoff,
+        int midiPitch,
+        byte filtRes,
+        byte is6581);
+
+    public static byte ApplyFilterKeytrack(byte cutoff, int midiPitch, byte filtRes, bool is6581) =>
+        chipforge_apply_filter_keytrack(cutoff, midiPitch, filtRes, is6581 ? (byte)1 : (byte)0);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_get_sf2_program_keyrange(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int gmProgram,
+        out int minKey,
+        out int maxKey);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_audio_load_midi_preview(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
@@ -1379,7 +1396,7 @@ public static unsafe partial class NativeDsp
         uint sr,
         int midiPitch,
         float gateSec,
-        float* outSig436);
+        float* outSig444);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     private static extern int chipforge_discover_score_batch(
@@ -1410,17 +1427,33 @@ public static unsafe partial class NativeDsp
         NativeDiscoverHit* outHits,
         int maxHits);
 
+    public static bool TryGetSf2ProgramKeyrange(
+        string sf2Path,
+        int gmProgram,
+        out int minKey,
+        out int maxKey)
+    {
+        minKey = 0;
+        maxKey = 127;
+        if (string.IsNullOrWhiteSpace(sf2Path) || gmProgram is < 0 or > 127)
+            return false;
+        return chipforge_get_sf2_program_keyrange(sf2Path, gmProgram, out minKey, out maxKey) != 0
+            && minKey >= 0
+            && maxKey <= 127
+            && minKey <= maxKey;
+    }
+
     public static bool TryExtractRefErbSig(
         ReadOnlySpan<float> wav,
         uint sampleRate,
         int midiPitch,
         float gateSec,
-        Span<float> outSig436)
+        Span<float> outSig444)
     {
-        if (wav.IsEmpty || outSig436.Length < 436)
+        if (wav.IsEmpty || outSig444.Length < 444)
             return false;
         fixed (float* pWav = wav)
-        fixed (float* pOut = outSig436)
+        fixed (float* pOut = outSig444)
         {
             return chipforge_extract_ref_erb_sig(pWav, wav.Length, sampleRate, midiPitch, gateSec, pOut) == 0;
         }
@@ -1435,14 +1468,14 @@ public static unsafe partial class NativeDsp
         uint sampleRate,
         bool is6581,
         int multispeed,
-        ReadOnlySpan<float> targetSigs436,
+        ReadOnlySpan<float> targetSigs444,
         int numTargets,
         float scoreThreshold,
         Span<NativeDiscoverHit> outHits)
     {
-        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs444.Length < numTargets * 444)
             return 0;
-        fixed (float* pSigs = targetSigs436)
+        fixed (float* pSigs = targetSigs444)
         fixed (NativeDiscoverHit* pOut = outHits)
         {
             int n = chipforge_discover_score_batch(
@@ -1469,14 +1502,14 @@ public static unsafe partial class NativeDsp
         uint sampleRate,
         bool is6581,
         int multispeed,
-        ReadOnlySpan<float> targetSigs436,
+        ReadOnlySpan<float> targetSigs444,
         int numTargets,
         float scoreThreshold,
         Span<NativeDiscoverHit> outHits)
     {
-        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs444.Length < numTargets * 444)
             return 0;
-        fixed (float* pSigs = targetSigs436)
+        fixed (float* pSigs = targetSigs444)
         fixed (NativeDiscoverHit* pOut = outHits)
         {
             int n = chipforge_discover_drum_score_batch(
@@ -1504,17 +1537,17 @@ public static unsafe partial class NativeDsp
         uint sampleRate,
         bool is6581,
         int multispeed,
-        ReadOnlySpan<float> targetSigs436,
+        ReadOnlySpan<float> targetSigs444,
         int numTargets,
         float scoreThreshold,
         Span<NativeDiscoverMultiHit> outHits)
     {
-        if (numTargets <= 0 || outHits.IsEmpty || targetSigs436.Length < numTargets * 436)
+        if (numTargets <= 0 || outHits.IsEmpty || targetSigs444.Length < numTargets * 444)
             return 0;
         int sc = Math.Min(seedGenomes.Length, seedFilters.Length);
         fixed (NativeSidGenome* pSg = seedGenomes)
         fixed (NativeFilterSpec* pSf = seedFilters)
-        fixed (float* pSigs = targetSigs436)
+        fixed (float* pSigs = targetSigs444)
         fixed (NativeDiscoverMultiHit* pOut = outHits)
         {
             int n = chipforge_discover_greenfield_2v3v_batch(

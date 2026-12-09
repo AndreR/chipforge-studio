@@ -1,5 +1,25 @@
 use super::*;
 
+#[inline]
+fn resolve_filter_frames_for_sample(
+    cached: &(Vec<u8>, Vec<u8>, Vec<u8>, bool),
+    fspec: &FilterSpec,
+    voice_bit: u8,
+    nf: usize,
+    midi_pitch: i32,
+    renderer: &FastGt2SidRenderer,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, bool) {
+    let active = cached.3 && (fspec.filt_voice_mask & voice_bit) != 0;
+    if active && crate::sid_model::filter_keytrack_factor(fspec.filt_res) != 0.0 && midi_pitch != 60 {
+        let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fspec), nf, midi_pitch);
+        (cut, res, fmode, true)
+    } else {
+        let mut ff = cached.clone();
+        ff.3 = active;
+        ff
+    }
+}
+
 pub fn eval_filter_grid_parallel(
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
@@ -124,6 +144,7 @@ pub(super) fn eval_filter_grid_ms_ex(
                         f_opt,
                         renderer,
                         true,
+                        samples[s_idx].midi_pitch,
                     ),
                 ));
                 job_pitches.push(samples[s_idx].midi_pitch);
@@ -233,7 +254,7 @@ pub(super) fn eval_filter_grid_ms_ex(
                                 .map(|fspec| {
                                     if fspec.filt_enabled != 0 {
                                         let (cut, res, fmode) =
-                                            renderer.compute_filter_frames_raw(Some(fspec), nf);
+                                            renderer.compute_filter_frames_raw(Some(fspec), nf, 60);
                                         (cut, res, fmode, true)
                                     } else {
                                         (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
@@ -259,9 +280,14 @@ pub(super) fn eval_filter_grid_ms_ex(
                                     None
                                 };
                                 for (s_idx, s) in samples.iter().enumerate() {
-                                    let mut ff = filter_frame_cache[f_idx].clone();
-                                    ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
-                                    b_frames.push(ff);
+                                    b_frames.push(resolve_filter_frames_for_sample(
+                                        &filter_frame_cache[f_idx],
+                                        &filters[f_idx],
+                                        voice_bit,
+                                        nf,
+                                        s.midi_pitch,
+                                        renderer,
+                                    ));
                                     b_dry_idx.push(s_idx as i32);
                                     b_ep.push(dry_cache[s_idx].3);
                                     b_trim.push(dry_cache[s_idx].2);
@@ -328,7 +354,7 @@ pub(super) fn eval_filter_grid_ms_ex(
                         .map(|fspec| {
                             if fspec.filt_enabled != 0 {
                                 let (cut, res, fmode) =
-                                    renderer.compute_filter_frames_raw(Some(fspec), nf);
+                                    renderer.compute_filter_frames_raw(Some(fspec), nf, 60);
                                 (cut, res, fmode, true)
                             } else {
                                 (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
@@ -350,9 +376,14 @@ pub(super) fn eval_filter_grid_ms_ex(
                         let voice_bit = 1u8 << (g.role_ch & 0x07);
                         let s = &samples[s_idx];
                         for f_idx in 0..n_f {
-                            let mut ff = filter_frame_cache[f_idx].clone();
-                            ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
-                            b_frames.push(ff);
+                            b_frames.push(resolve_filter_frames_for_sample(
+                                &filter_frame_cache[f_idx],
+                                &filters[f_idx],
+                                voice_bit,
+                                nf,
+                                s.midi_pitch,
+                                renderer,
+                            ));
                             b_dry_idx.push(local_d as i32);
                             b_ep.push(env_peak);
                             b_trim.push(has_t0);
@@ -431,8 +462,11 @@ pub(super) fn eval_filter_grid_ms_ex(
                         let voice_filtered =
                             fspec.filt_enabled != 0 && (fspec.filt_voice_mask & voice_bit) != 0;
                         if voice_filtered {
-                            let (cut, res, fmode) =
-                                renderer.compute_filter_frames_raw(Some(fspec), *n_frames);
+                            let (cut, res, fmode) = renderer.compute_filter_frames_raw(
+                                Some(fspec),
+                                *n_frames,
+                                samples[s_idx].midi_pitch,
+                            );
                             (cut, res, fmode, true)
                         } else {
                             (
@@ -547,6 +581,7 @@ pub(super) fn eval_filter_grid_ms_ex(
                 g.role_ch,
                 true,
                 aa_decimation,
+                s.midi_pitch,
             );
             let flags = ref_feats
                 .get(i)
@@ -817,6 +852,87 @@ pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
     grid
 }
 
+fn build_preferred_filter_grid_for_refs(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    is_6581: bool,
+) -> Vec<FilterSpec> {
+    let mut grid = build_preferred_filter_grid();
+    if samples.is_empty() || ref_feats.is_empty() {
+        return grid;
+    }
+    let mut seen: HashSet<(u8, u8, u8, u8, u8, u8)> = grid
+        .iter()
+        .map(|f| {
+            (
+                f.filt_mode,
+                f.filt_cutoff,
+                f.filt_res,
+                f.filt_env_ticks,
+                f.filt_stage2_delay,
+                f.ft_len,
+            )
+        })
+        .collect();
+    let mut push_unique = |mode: u8, cut_hz: f32, res: u8| {
+        let cut = hz_to_gt2_cutoff_byte(cut_hz.clamp(60.0, 12000.0), is_6581);
+        let key = (mode, cut, res, 0u8, 0u8, 0u8);
+        if seen.insert(key) {
+            grid.push(FilterSpec {
+                filt_enabled: 1,
+                filt_mode: mode,
+                filt_cutoff: cut,
+                filt_res: res,
+                filt_voice_mask: 0x07,
+                ..FilterSpec::default()
+            });
+        }
+    };
+
+    for (sample, rf) in samples.iter().zip(ref_feats.iter()) {
+        let h1 = 0.45 * rf.sust_harm_early[0] + 0.55 * rf.sust_harm_late[0];
+        let h2 = 0.45 * rf.sust_harm_early[1] + 0.55 * rf.sust_harm_late[1];
+        if h1 + 0.15 < h2 {
+            let f0_hz = 440.0f32 * 2.0f32.powf((sample.midi_pitch as f32 - 69.0) / 12.0);
+            let f_h2 = 2.0 * f0_hz;
+            let mut best_h = 1usize;
+            let mut best_hv = h2;
+            for h in 2..16 {
+                let hv = 0.45 * rf.sust_harm_early[h] + 0.55 * rf.sust_harm_late[h];
+                if hv > best_hv {
+                    best_hv = hv;
+                    best_h = h;
+                }
+            }
+            let f_formant = ((best_h + 1) as f32) * f0_hz;
+            let mut best_b = 0usize;
+            let mut best_eb = f32::NEG_INFINITY;
+            for b in 0..24 {
+                let eb = 0.45 * rf.sust_erb_early[b] + 0.55 * rf.sust_erb_late[b];
+                if eb > best_eb {
+                    best_eb = eb;
+                    best_b = b;
+                }
+            }
+            let f_erb = 0.5
+                * (crate::sid_model::ERB_BAND_EDGES[best_b]
+                    + crate::sid_model::ERB_BAND_EDGES[best_b + 1]) as f32;
+
+            for &hp_hz in &[1.55 * f0_hz, f_h2, f_formant.min(f_h2 * 1.5)] {
+                for &res in &[2u8, 5, 9] {
+                    push_unique(0xC0, hp_hz, res);
+                }
+            }
+            for &bp_hz in &[f_h2, f_formant, f_erb] {
+                for &res in &[3u8, 6, 10] {
+                    push_unique(0xA0, bp_hz, res);
+                }
+            }
+        }
+    }
+    grid
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_eval_analytic_8580_filter_grid(
     cuda: &crate::cuda_backend::CudaResidEngine,
@@ -891,6 +1007,7 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
                 None,
                 renderer,
                 true,
+                samples[s_idx].midi_pitch,
             ));
         }
     }
@@ -920,7 +1037,7 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
         .iter()
         .map(|fs| {
             if fs.filt_enabled != 0 {
-                let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common);
+                let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common, 60);
                 (cut, res, fmode, true)
             } else {
                 (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common], false)
@@ -938,14 +1055,15 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
         for f_idx in 0..n_f {
             pair_genomes.push(filter_bases[b_idx]);
             let base_ff = &filter_frame_cache[f_idx];
-            let active_for_voice = base_ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
             for s_idx in 0..n_s {
                 dry_indices.push((b_idx * n_s + s_idx) as i32);
-                filter_frames.push((
-                    base_ff.0.clone(),
-                    base_ff.1.clone(),
-                    base_ff.2.clone(),
-                    active_for_voice,
+                filter_frames.push(resolve_filter_frames_for_sample(
+                    base_ff,
+                    &filters[f_idx],
+                    voice_bit,
+                    nf_common,
+                    samples[s_idx].midi_pitch,
+                    renderer,
                 ));
                 pitches.push(samples[s_idx].midi_pitch);
                 gates.push(Some(samples[s_idx].gate_sec as f64));
@@ -1039,6 +1157,7 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
                     f_opt,
                     renderer,
                     true,
+                    samples[s_idx].midi_pitch,
                 ),
             ));
             fin_pitches.push(samples[s_idx].midi_pitch);
@@ -1263,7 +1382,7 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                                 .map(|fs| {
                                     if fs.filt_enabled != 0 {
                                         let (cut, res, fmode) =
-                                            renderer.compute_filter_frames_raw(Some(fs), nf);
+                                            renderer.compute_filter_frames_raw(Some(fs), nf, 60);
                                         (cut, res, fmode, true)
                                     } else {
                                         (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
@@ -1294,9 +1413,14 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                                     };
                                     for (s_idx, s) in samples.iter().enumerate() {
                                         let d_idx = b_idx * n_s + s_idx;
-                                        let mut ff = filter_frame_cache[f_idx].clone();
-                                        ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
-                                        b_frames.push(ff);
+                                        b_frames.push(resolve_filter_frames_for_sample(
+                                            &filter_frame_cache[f_idx],
+                                            &filters[f_idx],
+                                            voice_bit,
+                                            nf,
+                                            s.midi_pitch,
+                                            renderer,
+                                        ));
                                         b_dry_idx.push(d_idx as i32);
                                         b_ep.push(dry_caches[d_idx].3);
                                         b_trim.push(dry_caches[d_idx].2);
@@ -1371,7 +1495,7 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                             let is_filt = fs.filt_enabled != 0;
                             if is_filt {
                                 let (cut, res, fmode) =
-                                    renderer.compute_filter_frames_raw(Some(fs), nf);
+                                    renderer.compute_filter_frames_raw(Some(fs), nf, 60);
                                 (cut, res, fmode, true)
                             } else {
                                 (vec![0xFF; nf], vec![0; nf], vec![0x90; nf], false)
@@ -1399,9 +1523,14 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
 
                         for f_idx in 0..n_f {
                             let orig_job_i = (b_idx * n_f + f_idx) * n_s + s_idx;
-                            let mut ff = filter_frame_cache[f_idx].clone();
-                            ff.3 = ff.3 && (filters[f_idx].filt_voice_mask & voice_bit) != 0;
-                            b_frames.push(ff);
+                            b_frames.push(resolve_filter_frames_for_sample(
+                                &filter_frame_cache[f_idx],
+                                &filters[f_idx],
+                                voice_bit,
+                                nf,
+                                s.midi_pitch,
+                                renderer,
+                            ));
                             b_dry_idx.push(local_d as i32);
                             b_ep.push(ep);
                             b_trim.push(ht0);
@@ -1524,6 +1653,7 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                             f_opt,
                             renderer,
                             true,
+                            samples[s_idx].midi_pitch,
                         ),
                     )
                 })
@@ -1547,6 +1677,7 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                                 f_opt,
                                 renderer,
                                 true,
+                                samples[s_idx].midi_pitch,
                             ),
                         ));
                     }
@@ -1695,6 +1826,69 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
     (out, None)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn sweep_filter_keytrack(
+    best_fg: &SidGenome,
+    mut best_ff: FilterSpec,
+    mut best_fl: f32,
+    gf_cache: &mut HashMap<GenomeFilterCacheKey, f32>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    use_par: bool,
+) -> (FilterSpec, f32) {
+    if best_ff.filt_enabled == 0 || !best_fl.is_finite() {
+        return (best_ff, best_fl);
+    }
+    let base_res = best_ff.filt_res & 0x0F;
+    let cur_kt = (best_ff.filt_res >> 4) & 0x0F;
+    let mut uncached_pairs: Vec<(SidGenome, FilterSpec)> = Vec::with_capacity(3);
+    let mut seen = HashSet::new();
+    for &kt_idx in &[0u8, 2u8, 4u8] {
+        if kt_idx == cur_kt {
+            continue;
+        }
+        let mut f = best_ff;
+        f.filt_res = (kt_idx << 4) | base_res;
+        let key = genome_filter_cache_key(best_fg, active_filter_opt(&f), voices_mode, multispeed);
+        if let Some(&cached_l) = gf_cache.get(&key) {
+            if cached_l.is_finite() && cached_l < best_fl {
+                best_fl = cached_l;
+                best_ff = f;
+            }
+        } else if seen.insert(key) {
+            uncached_pairs.push((*best_fg, f));
+        }
+    }
+    if !uncached_pairs.is_empty() {
+        let losses = eval_genome_filter_pairs_ms_ex(
+            &uncached_pairs,
+            samples,
+            ref_feats,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            use_par,
+            false,
+        );
+        for (fl, (_, fspec)) in losses.into_iter().zip(uncached_pairs.into_iter()) {
+            let key = genome_filter_cache_key(best_fg, active_filter_opt(&fspec), voices_mode, multispeed);
+            gf_cache.insert(key, fl);
+            if fl.is_finite() && fl < best_fl {
+                best_fl = fl;
+                best_ff = fspec;
+            }
+        }
+    }
+    (best_ff, best_fl)
+}
+
 pub(super) fn polish_filtered_pair(
     init_g: SidGenome,
     init_f: FilterSpec,
@@ -1799,10 +1993,11 @@ pub(super) fn polish_filtered_pair(
                     f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF8) as u8;
                     all_pairs.push((best_g, f));
                 }
+                let kt_nibble = best_f.filt_res & 0xF0;
                 for r in 0u8..=15u8 {
-                    if r != best_f.filt_res {
+                    if r != (best_f.filt_res & 0x0F) {
                         let mut f = best_f;
-                        f.filt_res = r;
+                        f.filt_res = kt_nibble | r;
                         all_pairs.push((best_g, f));
                     }
                 }
@@ -1981,7 +2176,21 @@ pub(super) fn polish_filtered_pair(
                 break;
             }
         }
-        return (best_l, best_g, best_f);
+        let (kt_f, kt_l) = sweep_filter_keytrack(
+            &best_g,
+            best_f,
+            best_l,
+            gf_cache,
+            samples,
+            ref_feats,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            use_par,
+        );
+        return (kt_l, best_g, kt_f);
     }
 
     if best_f.filt_enabled != 0 {
@@ -2007,10 +2216,11 @@ pub(super) fn polish_filtered_pair(
                 .collect();
             eval_f_cands(cut_cands, &best_g, &mut best_f, &mut best_l, gf_cache);
         }
+        let kt_nibble = best_f.filt_res & 0xF0;
         let res_cands: Vec<FilterSpec> = (0u8..=15u8)
             .map(|r| {
                 let mut f = best_f;
-                f.filt_res = r;
+                f.filt_res = kt_nibble | r;
                 f
             })
             .collect();
@@ -2165,7 +2375,21 @@ pub(super) fn polish_filtered_pair(
         }
     }
 
-    (best_l, best_g, best_f)
+    let (kt_f, kt_l) = sweep_filter_keytrack(
+        &best_g,
+        best_f,
+        best_l,
+        gf_cache,
+        samples,
+        ref_feats,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+        use_par,
+    );
+    (kt_l, best_g, kt_f)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2388,7 +2612,8 @@ pub(super) fn compass_guided_polish_1v(
                     for &dr in &[0i32, 2, 4] {
                         let mut f = best_f;
                         f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF4) as u8;
-                        f.filt_res = ((f.filt_res as i32) + dr).clamp(0, 15) as u8;
+                        f.filt_res = (f.filt_res & 0xF0)
+                            | (((f.filt_res & 0x0F) as i32) + dr).clamp(0, 15) as u8;
                         if (f.filt_mode & 0x10) == 0 {
                             f.filt_mode = 0x90;
                         }
@@ -2615,7 +2840,7 @@ pub(crate) fn refine_filtered_1v_ex(
         }
     }
 
-    let grid = build_preferred_filter_grid();
+    let grid = build_preferred_filter_grid_for_refs(samples, ref_feats, renderer.is_6581);
     let mut best_fg = *dry_winner;
     let mut best_ff = FilterSpec::default();
     let mut best_fl = dry_1v_loss;
@@ -2832,7 +3057,11 @@ pub(crate) fn refine_filtered_1v_ex(
                 } else {
                     match rng_f1.random_range(0..7) {
                         0 => { tf.ft_len = 0; tf.filt_mode = f_modes[rng_f1.random_range(0..f_modes.len())]; }
-                        1 => tf.filt_res = ((tf.filt_res as i32) + rng_f1.random_range(-3..=3)).clamp(0, 15) as u8,
+                        1 => {
+                            tf.filt_res = (tf.filt_res & 0xF0)
+                                | (((tf.filt_res & 0x0F) as i32) + rng_f1.random_range(-3..=3))
+                                    .clamp(0, 15) as u8;
+                        }
                         2 => {
                             if tf.filt_lfo_speed > 0 {
                                 tf.filt_lfo_ticks = 0;
@@ -2948,6 +3177,23 @@ pub(crate) fn refine_filtered_1v_ex(
         }
     }
 
+    let (kt_ff, kt_fl) = sweep_filter_keytrack(
+        &best_fg,
+        best_ff,
+        best_fl,
+        &mut gf_cache,
+        samples,
+        ref_feats,
+        1,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+        use_par,
+    );
+    best_ff = kt_ff;
+    best_fl = kt_fl;
+
     (best_ff.filt_enabled != 0 && best_fl.is_finite(), best_fg, best_ff, best_fl)
 }
 
@@ -3007,7 +3253,7 @@ pub fn refine_instrument_variants_ex(
         }
     }
 
-    let grid = build_preferred_filter_grid();
+    let grid = build_preferred_filter_grid_for_refs(samples, ref_feats, renderer.is_6581);
     let mut best_fg = *dry_winner;
     let mut best_ff = FilterSpec::default();
     let mut best_fl = dry_1v_loss;
@@ -3145,7 +3391,11 @@ pub fn refine_instrument_variants_ex(
                 } else {
                     match rng_f1.random_range(0..7) {
                         0 => { tf.ft_len = 0; tf.filt_mode = f_modes[rng_f1.random_range(0..f_modes.len())]; }
-                        1 => tf.filt_res = ((tf.filt_res as i32) + rng_f1.random_range(-3..=3)).clamp(0, 15) as u8,
+                        1 => {
+                            tf.filt_res = (tf.filt_res & 0xF0)
+                                | (((tf.filt_res & 0x0F) as i32) + rng_f1.random_range(-3..=3))
+                                    .clamp(0, 15) as u8;
+                        }
                         2 => {
                             if tf.filt_lfo_speed > 0 {
                                 tf.filt_lfo_ticks = 0;
@@ -3261,6 +3511,22 @@ pub fn refine_instrument_variants_ex(
             step += b_sz;
         }
     }
+    let (kt_ff, kt_fl) = sweep_filter_keytrack(
+        &best_fg,
+        best_ff,
+        best_fl,
+        &mut gf_cache,
+        samples,
+        ref_feats,
+        1,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decim,
+        use_par,
+    );
+    best_ff = kt_ff;
+    best_fl = kt_fl;
     if best_ff.filt_enabled != 0 && best_fl <= dry_1v_loss - 0.015 {
         res.has_filtered_1v = 1;
         res.filtered_1v_genome = best_fg;

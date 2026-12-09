@@ -55,7 +55,7 @@ mod tests {
         g.sr = 0xF8;
         g.wt_wave[0] = 0x21; // Bright sawtooth at C5 (523 Hz)
         let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry(&g, 72, 0.4, 1.0, 1, true);
-        let unfilt = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, None, 0, true);
+        let unfilt = renderer.apply_filter_to_dry_ex(&dry, n_frames, has_t0, None, 0, true, false, 72);
         let lp = FilterSpec {
             filt_enabled: 1,
             filt_mode: 0x90,
@@ -64,7 +64,7 @@ mod tests {
             filt_voice_mask: 0x07,
             ..Default::default()
         };
-        let lp_out = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, Some(&lp), 0, true);
+        let lp_out = renderer.apply_filter_to_dry_ex(&dry, n_frames, has_t0, Some(&lp), 0, true, false, 72);
         let feat_unfilt = compute_audio_features(&unfilt, 22050, 72, Some(0.4), 1.0);
         let feat_lp = compute_audio_features(&lp_out, 22050, 72, Some(0.4), 1.0);
         assert!(
@@ -82,7 +82,7 @@ mod tests {
             filt_voice_mask: 0x07,
             ..Default::default()
         };
-        let hp_out = renderer.apply_filter_to_dry(&dry, n_frames, has_t0, Some(&hp), 0, true);
+        let hp_out = renderer.apply_filter_to_dry_ex(&dry, n_frames, has_t0, Some(&hp), 0, true, false, 72);
         let feat_hp = compute_audio_features(&hp_out, 22050, 72, Some(0.4), 1.0);
         assert!(
             feat_hp.sust_centroid > feat_unfilt.sust_centroid,
@@ -3098,7 +3098,7 @@ mod tests {
         // FFI invalid input guards should return -1 without panicking
         unsafe {
             assert_eq!(chipforge_extract_ref_erb_sig(std::ptr::null(), 100, 22050, 60, 0.8, std::ptr::null_mut()), -1);
-            let sig = [0.0f32; 436];
+            let sig = [0.0f32; 444];
             let mut hit = std::mem::MaybeUninit::<NativeDiscoverHit>::uninit();
             assert_eq!(
                 chipforge_discover_score_batch(1, 16, 60, 0.8, 1.24, 0, 0, 1, sig.as_ptr(), 1, 10.0, hit.as_mut_ptr(), 4),
@@ -4323,9 +4323,9 @@ mod tests {
         let (w_noise, p_noise) = renderer.synthesize_genome(&g_noise, 48, 0.14, 1.0, 1, None, true);
         let f_noise = compute_audio_features(&w_noise, sr, 48, Some(0.14), p_noise);
 
-        let mut mel_sigs = Vec::with_capacity(872);
-        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig436(&f_bell));
-        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig436(&f_noise));
+        let mut mel_sigs = Vec::with_capacity(888);
+        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig444(&f_bell));
+        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig444(&f_noise));
 
         for &ms in &[1i32, 4i32] {
             let mel_hits = crate::autotune::discover_score_batch(
@@ -4351,7 +4351,7 @@ mod tests {
                 }
             }
 
-            let drum_sigs = crate::autotune::pack_erb_sig436(&f_noise);
+            let drum_sigs = crate::autotune::pack_erb_sig444(&f_noise);
             let drum_hits = crate::autotune::discover_drum_score_batch(
                 0x8765_4321,
                 72,

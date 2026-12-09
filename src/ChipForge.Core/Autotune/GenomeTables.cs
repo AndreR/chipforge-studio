@@ -139,7 +139,7 @@ public sealed class TableEmitter
     /// (mode/res/mask header, initial cutoff, optional env start/ticks/step or env_delta, optional LFO + loop target).
     /// Returns 0 when <paramref name="f"/> is disabled.
     /// </summary>
-    public unsafe int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, bool is6581 = false)
+    public unsafe int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, bool is6581 = false, int midiPitch = 60)
     {
         if (f.FiltEnabled == 0)
             return 0;
@@ -147,9 +147,20 @@ public sealed class TableEmitter
         if (f.FtLen > 0)
         {
             int len = Math.Clamp((int)f.FtLen, 1, 16);
+            byte ftCutFloor = is6581 ? (byte)0x34 : (byte)0x04;
+            bool applyKt = (f.FiltRes >> 4) > 0 && midiPitch != 60;
             var rawRows = new List<(byte L, byte R)>(len);
             for (int i = 0; i < len; i++)
-                rawRows.Add((f.FtL[i], f.FtR[i]));
+            {
+                byte l = f.FtL[i];
+                byte r = f.FtR[i];
+                if (applyKt && l == 0x00)
+                {
+                    r = Math.Clamp(r, ftCutFloor, (byte)0xFF);
+                    r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
+                }
+                rawRows.Add((l, r));
+            }
             int? rawLoop = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
             string rawKey = BuildTableKey(rawRows, rawLoop);
             if (_ftCache.TryGetValue(rawKey, out int rawCached))
@@ -172,13 +183,16 @@ public sealed class TableEmitter
         else
             fMode |= 0x80;
 
-        byte fRes = Math.Min(f.FiltRes, (byte)15);
+        byte fRes = (byte)(f.FiltRes & 0x0F);
         byte fMask = (byte)(f.FiltVoiceMask & 0x07);
         if (fMask == 0)
             fMask = 0x03;
 
         byte cutFloor = is6581 ? (byte)0x34 : (byte)0x04;
-        byte fCut = Math.Clamp(f.FiltCutoff, cutFloor, (byte)0xFF);
+        byte fCut = Math.Clamp(
+            GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.FiltCutoff, cutFloor, (byte)0xFF), midiPitch, f.FiltRes, is6581),
+            cutFloor,
+            (byte)0xFF);
         byte resMask = (byte)((fRes << 4) | fMask);
 
         var rows = new List<(byte L, byte R)>(5);
@@ -194,7 +208,10 @@ public sealed class TableEmitter
             byte s2Mode = s2Bypass ? Gt2Constants.FilterLp : (byte)(0x80 | (f.FiltStage2Mode & 0x70));
             byte s2Res = (byte)((f.FiltStage2ResMask >> 4) & 0x0F);
             byte s2Mask = s2Bypass ? (byte)0x00 : fMask;
-            byte s2Cut = Math.Clamp(f.FiltStage2Cutoff, cutFloor, (byte)0xFF);
+            byte s2Cut = Math.Clamp(
+                GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.FiltStage2Cutoff, cutFloor, (byte)0xFF), midiPitch, f.FiltRes, is6581),
+                cutFloor,
+                (byte)0xFF);
             rows.Add((s1Mode, (byte)((fRes << 4) | s1Mask)));
             rows.Add((0x00, fCut));
             rows.Add((s2Delay, 0x00));
@@ -203,8 +220,13 @@ public sealed class TableEmitter
         }
         else if (f.FiltEnvTicks > 0 && f.FiltEnvStep != 0)
         {
+            byte envStart = GenomeTables.ApplyFilterKeytrack(
+                Math.Clamp(f.FiltEnvStart, cutFloor, (byte)0xFF),
+                midiPitch,
+                f.FiltRes,
+                is6581);
             rows.Add(((byte)(0x80 | (fMode & 0x70)), resMask));
-            rows.Add((0x00, f.FiltEnvStart));
+            rows.Add((0x00, envStart));
             rows.Add(((byte)(Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127) & 0x7F), unchecked((byte)f.FiltEnvStep)));
             rows.Add((0x00, fCut));
         }
@@ -669,8 +691,20 @@ public static class GenomeTables
     public static int AppendPulseTable(SongTables tables, in NativeSidGenome g, TableEmitter? emitter = null) =>
         (emitter ?? new TableEmitter()).AppendPulseTable(tables, in g);
 
-    public static int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, TableEmitter? emitter = null, bool is6581 = false) =>
-        (emitter ?? new TableEmitter()).AppendFilterProgram(tables, in f, is6581);
+    public static float FilterKeytrackFactor(byte filtRes) => ((filtRes >> 4) & 0x07) switch
+    {
+        1 => 0.25f,
+        2 => 0.50f,
+        3 => 0.75f,
+        4 => 1.00f,
+        _ => 0.0f,
+    };
+
+    public static byte ApplyFilterKeytrack(byte cutoff, int midiPitch, byte filtRes, bool is6581 = false) =>
+        NativeDsp.ApplyFilterKeytrack(cutoff, midiPitch, filtRes, is6581);
+
+    public static int AppendFilterProgram(SongTables tables, in NativeFilterSpec f, TableEmitter? emitter = null, bool is6581 = false, int midiPitch = 60) =>
+        (emitter ?? new TableEmitter()).AppendFilterProgram(tables, in f, is6581, midiPitch);
 
     public static int AppendVibratoSpeedRow(SongTables tables, byte vibCmp, byte vibShift, TableEmitter? emitter = null) =>
         (emitter ?? new TableEmitter()).AppendVibratoSpeedRow(tables, vibCmp, vibShift);
@@ -690,7 +724,8 @@ public static class GenomeTables
         bool isPerc = false,
         NativeFilterSpec? perNoteFilter = null,
         bool is6581 = false,
-        bool forcePulseTable = false)
+        bool forcePulseTable = false,
+        int midiPitch = 60)
     {
         int wtPtr = emitter.AppendWavetable(tables, in g);
         int ptPtr = (forcePulseTable || GenomeUsesPulse(in g)) ? emitter.AppendPulseTable(tables, in g) : 0;
@@ -703,7 +738,7 @@ public static class GenomeTables
         bool isPerNoteFilter = false;
         if (perNoteFilter is { FiltEnabled: not 0 } pnf)
         {
-            ftPtr = emitter.AppendFilterProgram(tables, in pnf, is6581);
+            ftPtr = emitter.AppendFilterProgram(tables, in pnf, is6581, midiPitch);
             isPerNoteFilter = ftPtr > 0;
         }
 

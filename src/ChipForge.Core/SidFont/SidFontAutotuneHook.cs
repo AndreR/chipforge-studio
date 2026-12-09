@@ -45,6 +45,19 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         _ => "high",
     };
 
+    public static string ClassifyRegister(int midiPitch, int[]? registerAnchors)
+    {
+        if (registerAnchors is not { Length: 3 })
+            return ClassifyRegister(midiPitch);
+        int lowMidCut = (registerAnchors[0] + registerAnchors[1]) / 2;
+        int midHighCut = (registerAnchors[1] + registerAnchors[2]) / 2;
+        if (midiPitch < lowMidCut)
+            return "low";
+        if (midiPitch <= midHighCut)
+            return "mid";
+        return "high";
+    }
+
     public static string ClassifyDuration(double gateSec) => gateSec switch
     {
         < 0.45 => "short",
@@ -236,14 +249,50 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var percInstMap = new Dictionary<int, int>();
         var matchedEventIds = new HashSet<int>();
         var matchedPercNotes = new HashSet<int>();
-        var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier), int>();
+        var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KeytrackPitch), int>();
         var groupPrimaryByEntry = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var tierKindsUsed = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         bool canMeasureNativeLufs = NativeDsp.IsAvailable();
 
-        int? ExportResolvedTier(SidFontResolvedCell resolved, SidFontTierSelection selection, string labelTag)
+        static bool TierHasFilterKeytrack(SidFontTier tier) =>
+            tier.Layers.Any(l => l.Filter is { Enabled: not 0 } f && GenomeTables.FilterKeytrackFactor(f.Res) > 0.0f);
+
+        int? ExportLayerWithPitch(
+            SidFontLayer layer,
+            string instrumentName,
+            int? baseProg,
+            bool isPerc,
+            int midiPitch)
         {
-            var cacheKey = (resolved.Entry.Id, resolved.Cell, selection.Tier);
+            NativeFilterSpec filter = layer.ResolveFilter();
+            if (filter.FiltEnabled != 0 && GenomeTables.FilterKeytrackFactor(filter.FiltRes) > 0.0f && midiPitch != 60)
+            {
+                NativeSidGenome genome = layer.ResolveGenome();
+                if ((filter.FiltVoiceMask & 0x07) is 0 or 0x01)
+                    filter = filter with { FiltVoiceMask = 0x07 };
+                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
+                return GenomeTables.ExportGenomeAsInstrument(
+                    instruments,
+                    tables,
+                    emitter,
+                    in genome,
+                    safeName,
+                    baseProg: baseProg,
+                    isPerc: isPerc,
+                    perNoteFilter: filter,
+                    is6581: is6581,
+                    midiPitch: midiPitch);
+            }
+
+            return SidFontInsCodec.ExportLayerAsInstrument(
+                layer, instrumentName, instruments, tables, emitter, baseProg: baseProg, isPerc: isPerc);
+        }
+
+        int? ExportResolvedTier(SidFontResolvedCell resolved, SidFontTierSelection selection, string labelTag, int midiPitch)
+        {
+            int ktPitch = TierHasFilterKeytrack(selection.Tier) ? midiPitch : 60;
+            var cacheKey = (resolved.Entry.Id, resolved.Cell, selection.Tier, ktPitch);
             if (exportedTierCache.TryGetValue(cacheKey, out int cachedId))
                 return cachedId;
 
@@ -259,8 +308,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             string primaryName = $"{prefix} {shortTitle}";
 
             SidFontLayer layer0 = selection.Tier.Layers[0];
-            int? primaryIdOpt = SidFontInsCodec.ExportLayerAsInstrument(
-                layer0, primaryName, instruments, tables, emitter, baseProg: baseProg, isPerc: isPerc);
+            int? primaryIdOpt = ExportLayerWithPitch(
+                layer0, primaryName, baseProg: baseProg, isPerc: isPerc, midiPitch: ktPitch);
             if (primaryIdOpt is not { } primaryId)
                 return null;
 
@@ -304,8 +353,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 {
                     SidFontLayer subLayer = selection.Tier.Layers[li];
                     string subName = $"SL{li} {shortTitle}";
-                    int? subIdOpt = SidFontInsCodec.ExportLayerAsInstrument(
-                        subLayer, subName, instruments, tables, emitter, baseProg: baseProg, isPerc: false);
+                    int? subIdOpt = ExportLayerWithPitch(
+                        subLayer, subName, baseProg: baseProg, isPerc: false, midiPitch: ktPitch);
                     if (subIdOpt is not { } subId)
                         continue;
 
@@ -339,20 +388,21 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             HashSet<int> legatoIds = DetectLegatoEventIds(request.ActiveCleanEvents, request.SecPerRow);
 
             var eventQueries = new List<(QuantizedEvent Ev, string ProgKey, int Prog, string Reg, string Dur, string Vel, string Art, SidFontResolvedCell? Resolved, SidFontTierSelection? Selection)>(request.ActiveCleanEvents.Count);
-            var uniqueFineKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier)>();
+            var uniqueFineKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KeytrackPitch)>();
             var comboEntryIdCache = new Dictionary<string, string?>(StringComparer.Ordinal);
 
-            foreach (QuantizedEvent ev in request.ActiveCleanEvents)
+            SidFontResolvedCell? ResolveMelodicCellForPitch(
+                int pitch,
+                TrackOverride? trkOv,
+                string pk,
+                int prog,
+                IReadOnlyCollection<int> progs,
+                string dur,
+                string vel,
+                string art,
+                out string reg)
             {
-                string pk = SidFontPostOptimizer.BuildProgKey(ev);
-                int prog = ev.Prog;
-                string reg = ClassifyRegister(ev.Pitch);
-                double gateSec = Math.Max(1, ev.R1 - ev.R0) * request.SecPerRow;
-                string dur = ClassifyDuration(gateSec);
-                string vel = ClassifyVelocity(ev.Vel, ev.Dyn);
-                string art = legatoIds.Contains(ev.Id) ? "legato" : "retrigger";
-
-                _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
+                reg = ClassifyRegister(pitch);
                 SidFontResolvedCell? resolved = null;
                 if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
                 {
@@ -360,11 +410,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 }
                 else
                 {
-                    if (ev.Progs.Count >= 2)
+                    if (progs.Count >= 2)
                     {
                         if (!comboEntryIdCache.TryGetValue(pk, out string? comboId))
                         {
-                            comboId = _stack.ResolveComboPrograms(ev.Progs, request.Multispeed)?.Id;
+                            comboId = _stack.ResolveComboPrograms(progs, request.Multispeed)?.Id;
                             comboEntryIdCache[pk] = comboId;
                         }
                         if (!string.IsNullOrEmpty(comboId))
@@ -372,12 +422,37 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     }
                     resolved ??= _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
                 }
+
+                if (resolved?.Entry.RegisterAnchors is { Length: 3 } anchors)
+                {
+                    string anchoredReg = ClassifyRegister(pitch, anchors);
+                    if (!string.Equals(anchoredReg, reg, StringComparison.Ordinal))
+                    {
+                        reg = anchoredReg;
+                        resolved = _stack.ResolveEntryCell(resolved.Entry.Id, anchoredReg, dur, vel, art, request.Multispeed) ?? resolved;
+                    }
+                }
+                return resolved;
+            }
+
+            foreach (QuantizedEvent ev in request.ActiveCleanEvents)
+            {
+                string pk = SidFontPostOptimizer.BuildProgKey(ev);
+                int prog = ev.Prog;
+                double gateSec = Math.Max(1, ev.R1 - ev.R0) * request.SecPerRow;
+                string dur = ClassifyDuration(gateSec);
+                string vel = ClassifyVelocity(ev.Vel, ev.Dyn);
+                string art = legatoIds.Contains(ev.Id) ? "legato" : "retrigger";
+
+                _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
+                SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
+                    ev.Pitch, trkOv, pk, prog, ev.Progs, dur, vel, art, out string reg);
                 SidFontTierSelection? sel = resolved is not null
                     ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                     : null;
 
                 if (resolved is not null && sel is not null)
-                    uniqueFineKeys.Add((resolved.Entry.Id, resolved.Cell, sel.Tier));
+                    uniqueFineKeys.Add((resolved.Entry.Id, resolved.Cell, sel.Tier, TierHasFilterKeytrack(sel.Tier) ? ev.Pitch : 60));
 
                 eventQueries.Add((ev, pk, prog, reg, dur, vel, art, resolved, sel));
             }
@@ -390,7 +465,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     if (item.Resolved is null || item.Selection is null)
                         continue;
 
-                    int? instId = ExportResolvedTier(item.Resolved, item.Selection, $"GM{item.Prog:D3}");
+                    int? instId = ExportResolvedTier(item.Resolved, item.Selection, $"GM{item.Prog:D3}", item.Ev.Pitch);
                     if (instId is not { } idVal)
                         continue;
 
@@ -417,39 +492,20 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     double medDyn = items.Select(x => x.Ev.Dyn).OrderBy(d => d).ElementAt(items.Count / 2);
                     bool domLegato = items.Count(x => x.Art == "legato") * 2 >= items.Count;
 
-                    string reg = ClassifyRegister(medPitch);
                     string dur = ClassifyDuration(medGate);
                     string vel = ClassifyVelocity(medVel, medDyn);
                     string art = domLegato ? "legato" : "retrigger";
 
                     _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
-                    SidFontResolvedCell? resolved = null;
-                    if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
-                    {
-                        resolved = _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
-                    }
-                    else
-                    {
-                        var groupProgs = items[0].Ev.Progs;
-                        if (groupProgs.Count >= 2)
-                        {
-                            if (!comboEntryIdCache.TryGetValue(trkGrp.Key.ProgKey, out string? comboId))
-                            {
-                                comboId = _stack.ResolveComboPrograms(groupProgs, request.Multispeed)?.Id;
-                                comboEntryIdCache[trkGrp.Key.ProgKey] = comboId;
-                            }
-                            if (!string.IsNullOrEmpty(comboId))
-                                resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
-                        }
-                        resolved ??= _stack.ResolveGmProgram(trkGrp.Key.Prog, reg, dur, vel, art, request.Multispeed);
-                    }
+                    SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
+                        medPitch, trkOv, trkGrp.Key.ProgKey, trkGrp.Key.Prog, items[0].Ev.Progs, dur, vel, art, out _);
                     SidFontTierSelection? sel = resolved is not null
                         ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
                         : null;
                     if (resolved is null || sel is null)
                         continue;
 
-                    int? instId = ExportResolvedTier(resolved, sel, $"GM{trkGrp.Key.Prog:D3}");
+                    int? instId = ExportResolvedTier(resolved, sel, $"GM{trkGrp.Key.Prog:D3}", medPitch);
                     if (instId is not { } idVal)
                         continue;
 
@@ -494,7 +550,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     continue;
                 }
 
-                int? pidOpt = ExportResolvedTier(resolved, sel, $"Perc {drumNote}");
+                int? pidOpt = ExportResolvedTier(resolved, sel, $"Perc {drumNote}", 60);
                 if (pidOpt is not { } pid)
                 {
                     unmatchedPerc.AddRange(pList);

@@ -167,6 +167,110 @@ public static class SidFontDurationSpecs
 }
 
 /// <summary>
+/// Per-instrument register anchor and 3-pitch probe calculation from SF2 playable keyranges.
+/// </summary>
+public static class SidFontRegisterSpecs
+{
+    public static readonly IReadOnlyDictionary<string, int> Order =
+        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["low"] = 0,
+            ["mid"] = 1,
+            ["high"] = 2,
+        };
+
+    public static readonly int[] DefaultAnchors = [43, 60, 79];
+
+    public static (int[] Anchors, Dictionary<string, int[]> Pitches) ComputeFromKeyrange(int minKey, int maxKey)
+    {
+        if (minKey > maxKey || maxKey < 0 || minKey > 127)
+            return ComputeFromAnchors(null);
+
+        int loKey = Math.Clamp(minKey, 0, 127);
+        int hiKey = Math.Clamp(maxKey, loKey, 127);
+        double span = hiKey - loKey;
+        int lowC = Math.Clamp((int)Math.Round(loKey + 0.15 * span), 24, 103);
+        int midC = Math.Clamp((int)Math.Round(loKey + 0.50 * span), 24, 103);
+        int highC = Math.Clamp((int)Math.Round(loKey + 0.85 * span), 24, 103);
+
+        if (loKey > 103 || hiKey < 24)
+        {
+            lowC = Math.Clamp((int)Math.Round(loKey + 0.15 * span), loKey, hiKey);
+            midC = Math.Clamp((int)Math.Round(loKey + 0.50 * span), loKey, hiKey);
+            highC = Math.Clamp((int)Math.Round(loKey + 0.85 * span), loKey, hiKey);
+        }
+
+        int[] anchors = [lowC, midC, highC];
+        var pitches = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["low"] = BuildProbeTriplet(lowC, loKey, hiKey),
+            ["mid"] = BuildProbeTriplet(midC, loKey, hiKey),
+            ["high"] = BuildProbeTriplet(highC, loKey, hiKey),
+        };
+        return (anchors, pitches);
+    }
+
+    public static (int[] Anchors, Dictionary<string, int[]> Pitches) ComputeFromAnchors(int[]? anchors)
+    {
+        if (anchors is null || anchors.Length != 3
+            || (anchors[0] == DefaultAnchors[0] && anchors[1] == DefaultAnchors[1] && anchors[2] == DefaultAnchors[2]))
+        {
+            return (
+                [.. DefaultAnchors],
+                new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["low"] = [36, 43, 48],
+                    ["mid"] = [55, 60, 67],
+                    ["high"] = [72, 79, 84],
+                });
+        }
+
+        int a0 = Math.Clamp(anchors[0], 0, 127);
+        int a1 = Math.Clamp(anchors[1], a0, 127);
+        int a2 = Math.Clamp(anchors[2], a1, 127);
+        int[] norm = [a0, a1, a2];
+        var pitches = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["low"] = BuildProbeTriplet(a0, 0, 127),
+            ["mid"] = BuildProbeTriplet(a1, 0, 127),
+            ["high"] = BuildProbeTriplet(a2, 0, 127),
+        };
+        return (norm, pitches);
+    }
+
+    private static int[] BuildProbeTriplet(int center, int minKey, int maxKey)
+    {
+        int c = Math.Clamp(center, minKey, maxKey);
+        int lo = Math.Clamp(c - 5, minKey, maxKey);
+        int hi = Math.Clamp(c + 5, minKey, maxKey);
+
+        if (maxKey - minKey >= 2)
+        {
+            if (lo >= c)
+            {
+                lo = c;
+                c = Math.Min(maxKey - 1, c + 2);
+                hi = Math.Min(maxKey, Math.Max(c + 2, hi));
+            }
+            if (hi <= c)
+            {
+                hi = c;
+                c = Math.Max(minKey + 1, c - 2);
+                lo = Math.Max(minKey, Math.Min(c - 2, lo));
+            }
+            if (lo >= c)
+                c = Math.Min(maxKey - 1, lo + 1);
+            if (hi <= c)
+                hi = Math.Min(maxKey, c + 1);
+            if (lo >= c)
+                lo = Math.Max(minKey, c - 1);
+        }
+
+        return [lo, c, hi];
+    }
+}
+
+/// <summary>
 /// Standard General MIDI Level 1 categories, melodic names (0..127), and percussion names (35..81).
 /// </summary>
 public static class SidFontCategories
@@ -452,6 +556,15 @@ public sealed record SidFontEntry
     public string VelocityMode { get; init; } = "cutoff_and_sustain";
     public string? PreviewPattern { get; init; }
     public List<string>? SimilarIds { get; init; }
+
+    [JsonPropertyName("register_anchors")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? RegisterAnchors { get; set; }
+
+    [JsonPropertyName("key_range")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? KeyRange { get; set; }
+
     public List<SidFontCell> Cells { get; init; } = [];
 
     [JsonPropertyName("aliases")]
