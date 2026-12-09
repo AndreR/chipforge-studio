@@ -150,9 +150,7 @@ public sealed partial class SidFontBuilderService
                                     bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null)
                                     continue;
                                 bool isDrum = job.Drum is not null;
-                                float veryCloseMax = isDrum ? 1.00f : 0.15f;
-                                float goodMax = isDrum ? 1.50f : 0.28f;
-                                float compromiseMax = isDrum ? 2.20f : 0.48f;
+                                var (veryCloseMax, goodMax, compromiseMax) = SidFontLossScale.GetThresholds(isDrum);
                                 float excessLoss = Math.Max(0f, job.BestLoss - veryCloseMax);
                                 float baseScore = job.BestLoss
                                     + excessLoss * excessLoss * 0.5f

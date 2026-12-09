@@ -389,7 +389,7 @@
   "SidFontPlayMelodyTip": "Odtwórz krótką melodię testową dopasowaną do wybranego czasu trwania, dynamiki i artykulacji",
   "SidFontPlayShowcase": "✦ Demo macierzy",
   "SidFontPlayShowcaseTip": "Odtwórz pełnozakresowy utwór pokazowy przechodzący przez Low/Mid/High, Short/Long/Sustained, Soft/Mid/Hard i Legato z podświetleniem macierzy na żywo",
-  "SidFontLossInfoTip": "Strata (Loss) = dystans do referencji SF2 (0.00 = identyczne).\nWagi: ~45% barwa/spektrum (ERB), ~30% obwiednia/dynamika, ~15% wysokość/vibrato, ~10% ochrona przed artefaktami.\n\nSkala (Melodia): ≤ 0.20 bardzo blisko · 0.20–0.45 dobrze · > 0.45 kompromis\nSkala (Perkusja): ≤ 1.30 bardzo blisko · 1.30–2.20 dobrze · > 2.20 kompromis",
+  "SidFontLossInfoTip": "Strata (Loss) = dystans do referencji SF2 (0.00 = identyczne).\nWagi: ~45% barwa/spektrum (ERB), ~30% obwiednia/dynamika, ~15% wysokość/vibrato, ~10% ochrona przed artefaktami.\n\nSkala (Melodia): ≤ 0.55 bardzo blisko · ≤ 0.95 dobrze · ≤ 1.50 kompromis · > 1.50 słabo\nSkala (Perkusja): ≤ 1.60 bardzo blisko · ≤ 2.30 dobrze · ≤ 3.20 kompromis · > 3.20 słabo",
   "SidFontExpandedBtn": "🔍 Widok szczegółowy",
   "SidFontExpandedTip": "Rozwiń spektrogramy z osiami Hz/dB, 24-pasmowym profilem ERB i rejestrami warstw obok siebie",
   "AboutTip": "O programie ChipForge Studio",

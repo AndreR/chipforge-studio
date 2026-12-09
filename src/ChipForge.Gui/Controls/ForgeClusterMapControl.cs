@@ -522,7 +522,6 @@ public sealed class ForgeClusterMapControl : Control
         private static readonly SKPaint s_bgPaintDark = new() { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill };
         private static readonly SKPaint s_activeStroke = new() { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.4f };
         private static readonly SKPaint s_filterMatchStroke = new() { Color = new SKColor(0xC0, 0x84, 0xFC, 0xCC), Style = SKPaintStyle.Stroke, StrokeWidth = 1.2f };
-        private static readonly SKPaint s_improvedStroke = new() { Color = new SKColor(0xFF, 0xFF, 0xFF, 0xD8), Style = SKPaintStyle.Stroke, StrokeWidth = 1.3f };
         private static readonly SKPaint s_hoverStroke = new() { Color = new SKColor(0xFF, 0x9F, 0x2E), Style = SKPaintStyle.Stroke, StrokeWidth = 1.6f };
         private static readonly SKPaint s_siblingHoverStroke = new() { Color = new SKColor(0xFF, 0x9F, 0x2E, 0x88), Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f };
         private static readonly SKPaint s_symbolFillLight = new() { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -534,6 +533,7 @@ public sealed class ForgeClusterMapControl : Control
         private static readonly SKPaint s_aliasFillDark = new() { Color = new SKColor(0x38, 0xBD, 0xF8), Style = SKPaintStyle.Fill, IsAntialias = false };
 
         [ThreadStatic] private static SKPaint? t_tilePaint;
+        [ThreadStatic] private static SKPaint? t_improvedStroke;
         [ThreadStatic] private static SKPaint? t_chkOutlineLight;
         [ThreadStatic] private static SKPaint? t_chkOutlineDark;
         [ThreadStatic] private static SKPaint? t_chkFillDark;
@@ -612,7 +612,7 @@ public sealed class ForgeClusterMapControl : Control
 
             var tilePaint = t_tilePaint ??= new SKPaint { Style = SKPaintStyle.Fill };
             var filterMatchStroke = s_filterMatchStroke;
-            var improvedStroke = s_improvedStroke;
+            var improvedStroke = t_improvedStroke ??= new SKPaint { Style = SKPaintStyle.Stroke };
             var symbolFillLight = s_symbolFillLight;
             var symbolOutlineDark = s_symbolOutlineDark;
             var symbolFillDark = s_symbolFillDark;
@@ -677,8 +677,20 @@ public sealed class ForgeClusterMapControl : Control
                     {
                         canvas.DrawPath(reusablePath, brightBg ? symbolOutlineLight : symbolOutlineDark);
                         canvas.DrawPath(reusablePath, brightBg ? symbolFillDark : symbolFillLight);
-                        if (t.State == ForgeTileVisualState.Improved)
-                            canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
+                    }
+
+                    if (t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.TierImproved)
+                    {
+                        float relGain = (t.PreviousLoss is { } prev && prev > 0.001f && t.BestLoss is { } best && prev > best)
+                            ? Math.Clamp((prev - best) / prev, 0f, 1f)
+                            : 0.15f;
+                        float normGain = Math.Clamp(relGain / 0.25f, 0f, 1f);
+                        byte alpha = (byte)(0x68 + (int)(normGain * (0xF5 - 0x68)));
+                        improvedStroke.StrokeWidth = 1.0f + normGain * 0.8f;
+                        improvedStroke.Color = t.State == ForgeTileVisualState.TierImproved
+                            ? new SKColor(0x38, 0xBD, 0xF8, alpha)
+                            : new SKColor(0xFF, 0xFF, 0xFF, alpha);
+                        canvas.DrawRoundRect(rect, 1.5f, 1.5f, improvedStroke);
                     }
                 }
                 else if (t.State == ForgeTileVisualState.Failed)
@@ -741,10 +753,8 @@ public sealed class ForgeClusterMapControl : Control
         {
             if (loss is not { } l)
                 return isLight ? new SKColor(0x05, 0x96, 0x69) : new SKColor(0x10, 0xB9, 0x81);
-            // 4-tier quality scale matching SidFontViewModel: Sehr nah (deep green) · Gut (lime) · Kompromiss (yellow) · Schwach (red)
-            float veryCloseMax = isDrum ? 1.00f : 0.15f;
-            float goodMax = isDrum ? 1.50f : 0.28f;
-            float compromiseMax = isDrum ? 2.20f : 0.48f;
+            // 4-tier quality scale matching SidFontLossScale: Sehr nah (deep green) · Gut (lime) · Kompromiss (yellow) · Schwach (red)
+            var (veryCloseMax, goodMax, compromiseMax) = ChipForge.Core.SidFont.SidFontLossScale.GetThresholds(isDrum);
             if (l <= veryCloseMax) return isLight ? new SKColor(0x05, 0x96, 0x69) : new SKColor(0x10, 0xB9, 0x81);
             if (l <= goodMax) return isLight ? new SKColor(0x65, 0xA3, 0x0D) : new SKColor(0x84, 0xCC, 0x16);
             if (l <= compromiseMax) return isLight ? new SKColor(0xCA, 0x8A, 0x04) : new SKColor(0xFA, 0xCC, 0x15);

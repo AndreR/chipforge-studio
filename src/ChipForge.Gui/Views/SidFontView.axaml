@@ -130,7 +130,7 @@
             <DockPanel IsVisible="{Binding IsStored}" VerticalAlignment="Center">
               <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="11" FontWeight="SemiBold"
                          Foreground="{Binding AccentBrush}" Text="{Binding LossText}" VerticalAlignment="Center" />
-              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}"
+              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Foreground="{Binding DeltaLossBrush}"
                          Text="{Binding DeltaLossText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
             </DockPanel>
 
@@ -187,8 +187,9 @@
     <Style Selector="Button.matrixCell">
       <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
       <Setter Property="BorderBrush" Value="{ReflectionBinding BorderBrush}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Padding" Value="3,1" />
+      <!-- Keep BorderThickness constant across all states so hover/playing highlights never shift matrix column widths. -->
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Padding" Value="2.5,0.5" />
       <Setter Property="MinHeight" Value="18" />
       <Setter Property="MinWidth" Value="0" />
       <Setter Property="CornerRadius" Value="3" />
@@ -209,17 +210,14 @@
     <Style Selector="Button.matrixCell.playing">
       <Setter Property="Background" Value="#38C084FC" />
       <Setter Property="BorderBrush" Value="#C084FC" />
-      <Setter Property="BorderThickness" Value="1.5" />
     </Style>
     <Style Selector="Button.matrixCell.aliasTarget">
       <Setter Property="Background" Value="#3838BDF8" />
       <Setter Property="BorderBrush" Value="#38BDF8" />
-      <Setter Property="BorderThickness" Value="1.5" />
     </Style>
     <Style Selector="Button.matrixCell.aliasSource">
       <Setter Property="Background" Value="#282DD4BF" />
       <Setter Property="BorderBrush" Value="#2DD4BF" />
-      <Setter Property="BorderThickness" Value="1.5" />
     </Style>
   </UserControl.Styles>
 
