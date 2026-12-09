@@ -1,6 +1,74 @@
 use super::*;
 
 #[inline]
+fn select_reanchor_branch(
+    cur_genome: &SidGenome,
+    restart_best_loss: f32,
+    restart_best_genome: SidGenome,
+    top_branches: &[(f32, SidGenome)],
+    reanchor_idx: usize,
+    voices_mode: i32,
+    multispeed: i32,
+) -> (f32, SidGenome) {
+    if top_branches.is_empty() {
+        return (restart_best_loss, restart_best_genome);
+    }
+    let cur_key = genome_cache_key(cur_genome, voices_mode, multispeed);
+    let mut sorted: Vec<(f32, SidGenome)> = top_branches.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let distinct: Vec<(f32, SidGenome)> = sorted
+        .iter()
+        .copied()
+        .filter(|(_, g)| genome_cache_key(g, voices_mode, multispeed) != cur_key)
+        .take(4)
+        .collect();
+    if distinct.is_empty() {
+        (restart_best_loss, restart_best_genome)
+    } else {
+        distinct[reanchor_idx % distinct.len()]
+    }
+}
+
+/// Selects up to the worst 20% of active restarts that are clearly behind the best
+/// restart (relatively `> best * 1.15` and absolutely `> best + 0.025`) and stagnant
+/// (`no_improve >= recent_improve_grace`). Never shrinks below 3 active restarts.
+#[inline]
+fn select_funnel_laggards(
+    active_losses: &[(usize, f32, usize)],
+    recent_improve_grace: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    if active_losses.len() <= 3 {
+        let mut sorted = active_losses.to_vec();
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let donors = sorted.iter().take(2).map(|x| x.0).collect();
+        return (donors, Vec::new());
+    }
+    let mut sorted = active_losses.to_vec();
+    sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let best_loss = sorted[0].1;
+    let donors: Vec<usize> = sorted.iter().take(2).map(|x| x.0).collect();
+    let max_kick = (sorted.len() / 5).max(1).min(sorted.len().saturating_sub(3));
+    let mut laggards = Vec::with_capacity(max_kick);
+    for &(idx, loss, no_imp) in sorted.iter().rev().take(max_kick) {
+        let clearly_behind = !loss.is_finite()
+            || (best_loss.is_finite() && loss > best_loss * 1.15 && (loss - best_loss) > 0.025);
+        if clearly_behind && no_imp >= recent_improve_grace {
+            laggards.push(idx);
+        }
+    }
+    (donors, laggards)
+}
+
+#[inline]
+pub(super) fn sa_patience_params(steps_per_restart: usize) -> (usize, usize, usize) {
+    let plateau_patience = (steps_per_restart / 2).max(10);
+    // Allow hot exploration + initial cooling (down to T=0.50) before sig_patience can stop restarts.
+    let explore_steps = (steps_per_restart / 2).max(8);
+    let sig_patience = ((steps_per_restart * 25) / 100).max(10);
+    (plateau_patience, explore_steps, sig_patience)
+}
+
+#[inline]
 pub(super) fn cuda_sa_target_notes() -> usize {
     static TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *TARGET.get_or_init(|| {
@@ -125,8 +193,12 @@ pub(super) fn run_sa_restart(
     let mut restart_best_genome = cur_genome;
     let mut no_improve = 0usize;
     let mut no_sig_improve = 0usize;
-    let explore_steps = (steps_per_restart / 5).max(4);
-    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    let mut reanchor_count = 0usize;
+    let mut last_reanchor_no_improve = 0usize;
+    let reanchor_interval = (plateau_patience / 2).max(6);
+    let (_, explore_steps, sig_patience) = sa_patience_params(steps_per_restart);
+    let mut branch_archive: Vec<(f32, SidGenome)> = Vec::with_capacity(6);
+    record_top_candidate(&mut branch_archive, cur_loss, cur_genome, 6, voices_mode, multispeed);
     if let Some(ref mut top) = top_local {
         record_top_candidate(top, cur_loss, cur_genome, 6, voices_mode, multispeed);
     }
@@ -246,6 +318,7 @@ pub(super) fn run_sa_restart(
                 record_top_candidate(top, loss, cand_genome, 6, voices_mode, multispeed);
             }
 
+            record_top_candidate(&mut branch_archive, loss, cand_genome, 6, voices_mode, multispeed);
             if loss < restart_best_loss {
                 restart_best_loss = loss;
                 restart_best_genome = cand_genome;
@@ -369,6 +442,7 @@ pub(super) fn run_sa_restart(
                 (best_g, best_l, c_f1)
             };
 
+            let had_f1_best = best_f1_window.is_some();
             let f1_improved = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 1e-4);
             let f1_sig = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 0.002);
             if best_f1_window.as_ref().map_or(true, |&(bl, _)| f1_loss < bl) {
@@ -379,19 +453,40 @@ pub(super) fn run_sa_restart(
                 cur_genome = cand_genome;
                 cur_f1_loss = Some(f1_loss);
             }
-            if !f1_improved {
-                no_improve += step_advance;
-            } else {
-                no_improve = 0;
-            }
-            if !f1_sig {
-                no_sig_improve += step_advance;
-            } else {
-                no_sig_improve = 0;
+            if had_f1_best {
+                if f1_improved {
+                    no_improve = 0;
+                } else {
+                    no_improve += step_advance;
+                }
+                if f1_sig {
+                    no_sig_improve = 0;
+                } else {
+                    no_sig_improve += step_advance;
+                }
             }
         }
         if no_improve >= plateau_patience || (step_i >= explore_steps && no_sig_improve >= sig_patience) {
             break;
+        }
+        if no_improve == 0 {
+            last_reanchor_no_improve = 0;
+        } else if no_improve >= last_reanchor_no_improve + reanchor_interval {
+            last_reanchor_no_improve = no_improve;
+            let (ra_loss, ra_genome) = select_reanchor_branch(
+                &cur_genome,
+                restart_best_loss,
+                restart_best_genome,
+                top_local.as_deref().unwrap_or(&branch_archive),
+                reanchor_count,
+                voices_mode,
+                multispeed,
+            );
+            cur_genome = ra_genome;
+            cur_loss = ra_loss;
+            cur_f1_loss = None;
+            best_f1_window = None;
+            reanchor_count += 1;
         }
         step_i += step_advance;
     }
@@ -462,7 +557,7 @@ pub(super) fn run_sa_restart(
 }
 
 #[inline]
-fn report_worker_top_losses(
+pub(super) fn report_worker_top_losses(
     step: usize,
     total_steps: usize,
     temp: f64,
@@ -528,6 +623,8 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
         restart_best_genome: SidGenome,
         no_improve: usize,
         no_sig_improve: usize,
+        reanchor_count: usize,
+        last_reanchor_no_improve: usize,
         active: bool,
         rng: SmallRng,
         top_local: Vec<(f32, SidGenome)>,
@@ -536,14 +633,8 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
     let mut states: Vec<RestartState> = starts
         .into_iter()
         .map(|(r_loss, r_seed, rng)| {
-            let mut top_local = if collect_top_k {
-                Vec::with_capacity(6)
-            } else {
-                Vec::new()
-            };
-            if collect_top_k {
-                record_top_candidate(&mut top_local, r_loss, r_seed, 6, voices_mode, multispeed);
-            }
+            let mut top_local = Vec::with_capacity(6);
+            record_top_candidate(&mut top_local, r_loss, r_seed, 6, voices_mode, multispeed);
             RestartState {
                 cur_genome: r_seed,
                 cur_loss: r_loss,
@@ -555,6 +646,8 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 restart_best_genome: r_seed,
                 no_improve: 0,
                 no_sig_improve: 0,
+                reanchor_count: 0,
+                last_reanchor_no_improve: 0,
                 active: true,
                 rng,
                 top_local,
@@ -564,34 +657,22 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
 
     let n_r = states.len();
     let funnel_enabled = n_r >= 6;
-    let cut1 = ((steps_per_restart * 35) / 100).max(1);
-    let cut2 = ((steps_per_restart * 65) / 100).max(cut1 + 1);
-    let keep1 = ((n_r * 2 + 2) / 3).min(n_r);
-    let keep2 = ((n_r + 1) / 2).max(3).min(keep1);
-    let mut stage1_pruned = false;
-    let mut stage2_pruned = false;
-    let prune_funnel = |st_slice: &mut [RestartState], keep: usize| {
-        let mut order: Vec<(f32, usize)> = st_slice
-            .iter()
-            .enumerate()
-            .map(|(i, st)| (st.restart_best_loss, i))
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for &(_, idx) in order.iter().skip(keep) {
-            st_slice[idx].active = false;
-        }
-    };
+    let cp_steps = [
+        ((steps_per_restart * 30) / 100).max(1),
+        ((steps_per_restart * 50) / 100).max(2),
+        ((steps_per_restart * 70) / 100).max(3),
+    ];
+    let recent_improve_grace = (steps_per_restart / 20).max(3);
+    let mut next_cp = 0usize;
 
-    let explore_steps = (steps_per_restart / 5).max(4);
-    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    let (_, explore_steps, sig_patience) = sa_patience_params(steps_per_restart);
     let base_pop = pop.max(8);
     let mut fast_cache: HashMap<GenomeCacheKey, f32> = HashMap::new();
     let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
     let mut step_i = 0usize;
     while step_i < steps_per_restart {
-        let hit_cut1 = funnel_enabled && !stage1_pruned && step_i >= cut1;
-        let hit_cut2 = funnel_enabled && !stage2_pruned && step_i >= cut2;
-        if hit_cut1 || hit_cut2 {
+        let hit_cp = funnel_enabled && next_cp < cp_steps.len() && step_i >= cp_steps[next_cp];
+        if hit_cp {
             let mut verify_bests: Vec<SidGenome> = Vec::with_capacity(states.len() * 2);
             for s in states.iter().filter(|s| s.active) {
                 verify_bests.push(s.restart_best_genome);
@@ -630,14 +711,77 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     st.restart_best_genome = best_g;
                 }
             }
-        }
-        if hit_cut1 {
-            stage1_pruned = true;
-            prune_funnel(&mut states, keep1);
-        }
-        if hit_cut2 {
-            stage2_pruned = true;
-            prune_funnel(&mut states, keep2);
+            let active_losses: Vec<(usize, f32, usize)> = states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.active)
+                .map(|(i, s)| (i, s.restart_best_loss, s.no_improve))
+                .collect();
+            let (donors, laggards) = select_funnel_laggards(&active_losses, recent_improve_grace);
+            if next_cp < 2 {
+                // Early/mid phase (30%, 50%): PBT-Replace lagging restarts with mutated/crossed top donors.
+                let donor_snapshots: Vec<(f32, SidGenome)> = donors
+                    .iter()
+                    .map(|&di| (states[di].restart_best_loss, states[di].restart_best_genome))
+                    .collect();
+                let mut replaced_genomes: Vec<(usize, SidGenome)> = Vec::with_capacity(laggards.len());
+                let pbt_temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25);
+                for (li_pos, &idx) in laggards.iter().enumerate() {
+                    if donor_snapshots.is_empty() {
+                        break;
+                    }
+                    let base_d = donor_snapshots[li_pos % donor_snapshots.len()].1;
+                    let st = &mut states[idx];
+                    let crossed = if donor_snapshots.len() >= 2 {
+                        let other_d = donor_snapshots[(li_pos + 1) % donor_snapshots.len()].1;
+                        crossover_genomes(&base_d, &other_d, &mut st.rng, multispeed)
+                    } else {
+                        base_d
+                    };
+                    let mutated = mutate_genome_ex(&crossed, &mut st.rng, pbt_temp, multispeed, opts);
+                    replaced_genomes.push((idx, mutated));
+                }
+                if !replaced_genomes.is_empty() {
+                    let g_list: Vec<SidGenome> = replaced_genomes.iter().map(|&(_, g)| g).collect();
+                    let _ = eval_population_cached_ex(
+                        &g_list,
+                        eval_cache,
+                        None,
+                        samples,
+                        ref_feats,
+                        section_filter,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        renderer,
+                        aa_decimation,
+                        use_par,
+                        false,
+                    );
+                    for (idx, new_g) in replaced_genomes {
+                        let new_l = eval_cache[&genome_cache_key(&new_g, voices_mode, multispeed)];
+                        let st = &mut states[idx];
+                        st.cur_genome = new_g;
+                        st.cur_loss = new_l;
+                        st.cur_f1_loss = None;
+                        st.best_f1_cand = None;
+                        st.restart_best_genome = new_g;
+                        st.restart_best_loss = new_l;
+                        st.plateau_best_loss = new_l;
+                        st.sig_best_loss = new_l;
+                        st.no_improve = 0;
+                        st.no_sig_improve = 0;
+                        st.last_reanchor_no_improve = 0;
+                        record_top_candidate(&mut st.top_local, new_l, new_g, 6, voices_mode, multispeed);
+                    }
+                }
+            } else {
+                // Late phase (70%): Prune lagging restarts so finalists get larger cands_per_r batches.
+                for idx in laggards {
+                    states[idx].active = false;
+                }
+            }
+            next_cp += 1;
         }
 
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
@@ -645,9 +789,9 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
         if n_active == 0 {
             break;
         }
-        let sub_stage = if !funnel_enabled || stage2_pruned {
+        let sub_stage = if !funnel_enabled || next_cp >= 2 {
             SUBSTAGE_FUNNEL_S3
-        } else if stage1_pruned {
+        } else if next_cp >= 1 {
             SUBSTAGE_FUNNEL_S2
         } else {
             SUBSTAGE_FUNNEL_S1
@@ -677,8 +821,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
             cuda_sa_batch_params(n_active, pop, samples.len(), plateau_patience);
         let is_f2_step = ref_has_vib
             || (step_i % 6 == 0)
-            || hit_cut1
-            || hit_cut2
+            || hit_cp
             || (step_i + step_advance >= steps_per_restart);
 
         let donor_snapshot: Vec<(usize, f32, SidGenome)> = states
@@ -808,16 +951,14 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                         cand_genome = f1_g;
                     }
                 }
-                if collect_top_k {
-                    record_top_candidate(
-                        &mut st.top_local,
-                        loss,
-                        cand_genome,
-                        6,
-                        voices_mode,
-                        multispeed,
-                    );
-                }
+                record_top_candidate(
+                    &mut st.top_local,
+                    loss,
+                    cand_genome,
+                    6,
+                    voices_mode,
+                    multispeed,
+                );
                 if loss < st.restart_best_loss {
                     st.restart_best_loss = loss;
                     st.restart_best_genome = cand_genome;
@@ -844,6 +985,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                 let cur_f1_l = st
                     .cur_f1_loss
                     .unwrap_or_else(|| step_cache[&genome_cache_key(&st.cur_genome, voices_mode, multispeed)]);
+                let had_f1_best = st.best_f1_cand.is_some();
                 let f1_improved = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 1e-4);
                 let f1_sig = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 0.002);
                 if st.best_f1_cand.as_ref().map_or(true, |&(bl, _)| loss < bl) {
@@ -854,26 +996,48 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     st.cur_genome = cand_genome;
                     st.cur_f1_loss = Some(loss);
                 }
-                if !f1_improved {
-                    st.no_improve += step_advance;
-                } else {
-                    st.no_improve = 0;
-                }
-                if !f1_sig {
-                    st.no_sig_improve += step_advance;
-                } else {
-                    st.no_sig_improve = 0;
+                if had_f1_best {
+                    if f1_improved {
+                        st.no_improve = 0;
+                    } else {
+                        st.no_improve += step_advance;
+                    }
+                    if f1_sig {
+                        st.no_sig_improve = 0;
+                    } else {
+                        st.no_sig_improve += step_advance;
+                    }
                 }
             }
+            let reanchor_interval = (plateau_patience / 2).max(6);
             if st.no_improve >= plateau_patience
                 || (step_i >= explore_steps && st.no_sig_improve >= sig_patience)
             {
                 st.active = false;
+            } else if st.no_improve == 0 {
+                st.last_reanchor_no_improve = 0;
+            } else if st.no_improve >= st.last_reanchor_no_improve + reanchor_interval {
+                st.last_reanchor_no_improve = st.no_improve;
+                let (ra_loss, ra_genome) = select_reanchor_branch(
+                    &st.cur_genome,
+                    st.restart_best_loss,
+                    st.restart_best_genome,
+                    &st.top_local,
+                    st.reanchor_count,
+                    voices_mode,
+                    multispeed,
+                );
+                st.cur_genome = ra_genome;
+                st.cur_loss = ra_loss;
+                st.cur_f1_loss = None;
+                st.best_f1_cand = None;
+                st.reanchor_count += 1;
             }
         }
 
         step_i += step_advance;
     }
+    clear_worker_detail();
 
     let mut verify_final: Vec<SidGenome> = states
         .iter()
@@ -2643,35 +2807,23 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         .collect();
 
     let funnel_enabled = n_r >= 6;
-    let cut1 = ((steps_per_restart * 35) / 100).max(1);
-    let cut2 = ((steps_per_restart * 65) / 100).max(cut1 + 1);
-    let keep1 = ((n_r * 2 + 2) / 3).min(n_r);
-    let keep2 = ((n_r + 1) / 2).max(3).min(keep1);
-    let mut stage1_pruned = false;
-    let mut stage2_pruned = false;
-    let prune_funnel = |st_slice: &mut [PairRestartState], keep: usize| {
-        let mut order: Vec<(f32, usize)> = st_slice
-            .iter()
-            .enumerate()
-            .map(|(i, st)| (st.restart_best_loss, i))
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for &(_, idx) in order.iter().skip(keep) {
-            st_slice[idx].active = false;
-        }
-    };
+    let cp_steps = [
+        ((steps_per_restart * 30) / 100).max(1),
+        ((steps_per_restart * 50) / 100).max(2),
+        ((steps_per_restart * 70) / 100).max(3),
+    ];
+    let recent_improve_grace = (steps_per_restart / 20).max(3);
+    let mut next_cp = 0usize;
 
-    let explore_steps = (steps_per_restart / 5).max(4);
-    let sig_patience = ((steps_per_restart * 15) / 100).max(6);
+    let (_, explore_steps, sig_patience) = sa_patience_params(steps_per_restart);
     let base_pop = if use_cuda_batch { pop.max(8) } else { pop.max(1) };
     let mut fast_cache: HashMap<GenomeFilterCacheKey, f32> = HashMap::new();
     let ref_has_vib = ref_feats.iter().any(|rf| rf.sust_vib_cents >= 4.0);
     let mut step_i = 0usize;
 
     while step_i < steps_per_restart {
-        let hit_cut1 = funnel_enabled && !stage1_pruned && step_i >= cut1;
-        let hit_cut2 = funnel_enabled && !stage2_pruned && step_i >= cut2;
-        if hit_cut1 || hit_cut2 {
+        let hit_cp = funnel_enabled && next_cp < cp_steps.len() && step_i >= cp_steps[next_cp];
+        if hit_cp {
             let mut verify_bests: Vec<(SidGenome, FilterSpec)> =
                 Vec::with_capacity(states.len() * 2);
             for s in states.iter().filter(|s| s.active) {
@@ -2721,14 +2873,75 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                     }
                 }
             }
-        }
-        if hit_cut1 {
-            stage1_pruned = true;
-            prune_funnel(&mut states, keep1);
-        }
-        if hit_cut2 {
-            stage2_pruned = true;
-            prune_funnel(&mut states, keep2);
+            let active_losses: Vec<(usize, f32, usize)> = states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.active)
+                .map(|(i, s)| (i, s.restart_best_loss, s.no_improve))
+                .collect();
+            let (donors, laggards) = select_funnel_laggards(&active_losses, recent_improve_grace);
+            if next_cp < 2 {
+                let donor_snapshots: Vec<(SidGenome, FilterSpec)> = donors
+                    .iter()
+                    .map(|&di| (states[di].restart_best_genome, states[di].filter))
+                    .collect();
+                let mut replaced_pairs: Vec<(usize, SidGenome, FilterSpec)> =
+                    Vec::with_capacity(laggards.len());
+                let pbt_temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25);
+                for (li_pos, &idx) in laggards.iter().enumerate() {
+                    if donor_snapshots.is_empty() {
+                        break;
+                    }
+                    let (base_d, base_f) = donor_snapshots[li_pos % donor_snapshots.len()];
+                    let st = &mut states[idx];
+                    let crossed = if donor_snapshots.len() >= 2 {
+                        let (other_d, _) = donor_snapshots[(li_pos + 1) % donor_snapshots.len()];
+                        crossover_genomes(&base_d, &other_d, &mut st.rng, multispeed)
+                    } else {
+                        base_d
+                    };
+                    let mutated = mutate_genome_ex(&crossed, &mut st.rng, pbt_temp, multispeed, opts);
+                    replaced_pairs.push((idx, mutated, base_f));
+                }
+                if !replaced_pairs.is_empty() {
+                    let pair_list: Vec<(SidGenome, FilterSpec)> =
+                        replaced_pairs.iter().map(|&(_, g, f)| (g, f)).collect();
+                    eval_pairs_cached_ms_ex(
+                        &pair_list,
+                        &mut gf_cache,
+                        samples,
+                        ref_feats,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        renderer,
+                        search_aa_decimation,
+                        use_par,
+                        false,
+                    );
+                    for (idx, new_g, new_f) in replaced_pairs {
+                        let f_opt = active_filter_opt(&new_f);
+                        let new_l = gf_cache[&genome_filter_cache_key(&new_g, f_opt, voices_mode, multispeed)];
+                        let st = &mut states[idx];
+                        st.cur_genome = new_g;
+                        st.filter = new_f;
+                        st.cur_loss = new_l;
+                        st.cur_f1_loss = None;
+                        st.best_f1_cand = None;
+                        st.restart_best_genome = new_g;
+                        st.restart_best_loss = new_l;
+                        st.plateau_best_loss = new_l;
+                        st.sig_best_loss = new_l;
+                        st.no_improve = 0;
+                        st.no_sig_improve = 0;
+                    }
+                }
+            } else {
+                for idx in laggards {
+                    states[idx].active = false;
+                }
+            }
+            next_cp += 1;
         }
 
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
@@ -2736,9 +2949,9 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         if n_active == 0 {
             break;
         }
-        let sub_stage = if !funnel_enabled || stage2_pruned {
+        let sub_stage = if !funnel_enabled || next_cp >= 2 {
             SUBSTAGE_FUNNEL_S3
-        } else if stage1_pruned {
+        } else if next_cp >= 1 {
             SUBSTAGE_FUNNEL_S2
         } else {
             SUBSTAGE_FUNNEL_S1
@@ -2772,8 +2985,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         };
         let is_f2_step = ref_has_vib
             || (step_i % 6 == 0)
-            || hit_cut1
-            || hit_cut2
+            || hit_cp
             || (step_i + step_advance >= steps_per_restart);
 
         let donor_snapshot: Vec<(usize, f32, SidGenome, u8, u8)> = states
@@ -2960,15 +3172,17 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                     st.cur_genome = cand_genome;
                     st.cur_f1_loss = Some(loss);
                 }
-                if !had_f1_best || f1_improved {
-                    st.no_improve = 0;
-                } else {
-                    st.no_improve += step_advance;
-                }
-                if !had_f1_best || f1_sig {
-                    st.no_sig_improve = 0;
-                } else {
-                    st.no_sig_improve += step_advance;
+                if had_f1_best {
+                    if f1_improved {
+                        st.no_improve = 0;
+                    } else {
+                        st.no_improve += step_advance;
+                    }
+                    if f1_sig {
+                        st.no_sig_improve = 0;
+                    } else {
+                        st.no_sig_improve += step_advance;
+                    }
                 }
             } else {
                 st.no_improve += step_advance;

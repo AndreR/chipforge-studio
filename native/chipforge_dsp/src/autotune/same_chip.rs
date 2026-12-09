@@ -266,6 +266,10 @@ pub fn optimize_melodic_same_chip_ex(
         let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
 
         for step in 0..n_steps {
+            let base_pct = if k_len == 2 { 10 } else { 55 };
+            let span_pct = if k_len == 2 { 35 } else { 40 };
+            let pct = (base_pct + (step * span_pct) / n_steps.max(1)).min(95) as u8;
+            report_subprogress(SUBSTAGE_SAME_CHIP, pct, 1, 1, best_l);
             let mut nxt_layers = cur_layers.clone();
             let mut nxt_mask = cur_mask.clone();
             let mut nxt_sf = cur_sf;
@@ -438,6 +442,7 @@ pub fn optimize_melodic_same_chip_ex(
     // --- 1. Independent SameChip2v ---
     let mut best_2v_loss = base_1v_loss;
     if cross.has_cross_2v != 0 {
+        report_subprogress(SUBSTAGE_SAME_CHIP, 5, 1, 1, base_1v_loss);
         let base_l0 = CrossSidLayerSpec {
             genome: cross.cross_2v_genomes[0],
             filter: cross.cross_2v_filters[0],
@@ -552,6 +557,7 @@ pub fn optimize_melodic_same_chip_ex(
 
     // --- 2. Independent SameChip3v ---
     if cross.has_cross_3v != 0 {
+        report_subprogress(SUBSTAGE_SAME_CHIP, 50, 1, 1, best_2v_loss);
         let mut base3: [CrossSidLayerSpec; 3] = [
             CrossSidLayerSpec { genome: cross.cross_3v_genomes[0], filter: cross.cross_3v_filters[0], detune_cents: 0.0, vol: 15 },
             CrossSidLayerSpec { genome: cross.cross_3v_genomes[1], filter: cross.cross_3v_filters[1], detune_cents: cross.cross_3v_detune_cents[1], vol: 15 },
@@ -673,6 +679,7 @@ pub fn optimize_melodic_same_chip_ex(
         }
     }
 
+    report_subprogress(SUBSTAGE_SAME_CHIP, 99, 1, 1, out.cross_3v_loss.min(out.cross_2v_loss).min(best_2v_loss));
     out
 }
 

@@ -70,7 +70,7 @@ public sealed class ForgeStageBarControl : Control
 
     public ForgeStageBarControl()
     {
-        ToolTip.SetTip(this, "Sub-Phasen: Sweep (Cyan) → Funnel (Violett) → Polish (Amber) → Multi-V / Stereo (Grün)");
+        ToolTip.SetTip(this, "Sub-Phasen: Sweep (Cyan) → Funnel (Violett) → Polish (Amber) → Multi-V / Same-SID / Finalize (Grün)");
     }
 
     public override void Render(DrawingContext context)

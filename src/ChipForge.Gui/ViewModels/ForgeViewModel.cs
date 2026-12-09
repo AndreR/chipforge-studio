@@ -2700,6 +2700,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             "RingMod" => "Ring-Mod",
             "Cross2v" => "Cross-SID 2V",
             "Cross3v" => "Cross-SID 3V",
+            "SameChip" => Loc.Instance["ForgeSubStageSameChip"],
+            "Finalize" => Loc.Instance["ForgeSubStageFinalize"],
+            "Legato" => Loc.Instance["ForgeSubStageLegato"],
+            "CrossEval" => Loc.Instance["ForgeSubStageCrossEval"],
             _ => $"{subStage}{count}",
         };
     }
@@ -2716,9 +2720,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             "LocalPolish" => (2, p * 0.40),
             "CoordPolish" => (2, 0.40 + p * 0.35),
             "FilterGrid" => (2, 0.75 + p * 0.25),
-            "RingMod" => (3, p / 3.0),
-            "Cross2v" => (3, (1.0 + p) / 3.0),
-            "Cross3v" => (3, (2.0 + p) / 3.0),
+            "RingMod" => (3, p * 0.25),
+            "Cross2v" => (3, 0.25 + p * 0.25),
+            "Cross3v" => (3, 0.50 + p * 0.25),
+            "SameChip" => (3, 0.75 + p * 0.15),
+            "Finalize" => (3, 0.90 + p * 0.04),
+            "Legato" => (3, 0.94 + p * 0.03),
+            "CrossEval" => (3, 0.97 + p * 0.03),
             _ => (0, p),
         };
     }
