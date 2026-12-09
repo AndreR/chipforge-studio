@@ -31,6 +31,7 @@ pub const SUBSTAGE_FILTER_GRID: u8 = 7;
 pub const SUBSTAGE_RINGMOD: u8 = 8;
 pub const SUBSTAGE_CROSS_2V: u8 = 9;
 pub const SUBSTAGE_CROSS_3V: u8 = 10;
+pub const SUBSTAGE_SAME_CHIP: u8 = 11;
 
 const MAX_WORKER_SUBPROGRESS_SLOTS: usize = 64;
 const MAX_WORKER_TOP_LOSSES: usize = 8;
@@ -88,6 +89,16 @@ pub(crate) fn report_subprogress(
             | ((total_restarts as u64) << 48)
             | ((sub_stage as u64) << 56);
         WORKER_SUBPROGRESS[slot as usize].store(packed, Ordering::Relaxed);
+        if !matches!(
+            sub_stage,
+            SUBSTAGE_FUNNEL_S1
+                | SUBSTAGE_FUNNEL_S2
+                | SUBSTAGE_FUNNEL_S3
+                | SUBSTAGE_CROSS_2V
+                | SUBSTAGE_CROSS_3V
+        ) {
+            WORKER_STEP_TEMP[slot as usize].store(0, Ordering::Release);
+        }
     }
 }
 
@@ -125,6 +136,14 @@ pub(crate) fn report_worker_detail(
         let temp_milli = (temp.clamp(0.0, 65.535) * 1000.0).round() as u64;
         let packed = s16 | (t16 << 16) | (temp_milli << 32) | ((cnt as u64) << 48);
         WORKER_STEP_TEMP[idx].store(packed, Ordering::Release);
+    }
+}
+
+#[inline]
+pub(crate) fn clear_worker_detail() {
+    let slot = CURRENT_WORKER_SLOT.with(|c| c.get());
+    if slot >= 0 && (slot as usize) < MAX_WORKER_SUBPROGRESS_SLOTS {
+        WORKER_STEP_TEMP[slot as usize].store(0, Ordering::Release);
     }
 }
 

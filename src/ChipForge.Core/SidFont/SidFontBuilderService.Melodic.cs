@@ -1394,10 +1394,14 @@ public sealed partial class SidFontBuilderService
                 SidFontVisualRecord? centerRefVis = visualRec ?? existingCenterVis;
 
                 List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
-                    .Select(t =>
+                    .Select((t, idx) =>
                     {
                         if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                             return t;
+                        int pct = Math.Clamp((idx * 100) / Math.Max(1, candidates.Count), 0, 99);
+                        s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
+                            "Finalize", pct, idx + 1, candidates.Count,
+                            float.IsFinite(currentBest) ? currentBest : null);
                         float[] tWav = RenderTierMonoForLoudness(
                             t, centerPitch, item.GateSec, velDyn,
                             ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
@@ -1464,6 +1468,8 @@ public sealed partial class SidFontBuilderService
                 float? legatoIdenticalEvalLoss = null;
                 if (ctx.Options.Legato)
                 {
+                    s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
+                        "Legato", 50, 1, 1, prunedBestLoss);
                     NativeNoteSample centerSample = samples[centerIdx];
                     int legatoRc;
                     NativeSidGenome legatoGenome;
@@ -1616,6 +1622,8 @@ public sealed partial class SidFontBuilderService
 
                         if (batchItems.Count > 0)
                         {
+                            s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
+                                "CrossEval", 50, batchItems.Count, batchItems.Count, prunedBestLoss);
                             var rows = ComputeTiersCrossEvalMatrixBatched(batchItems, ceTargets, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
                             for (int bi = 0; bi < dirtyTierIndices.Count; bi++)
                             {
@@ -1864,6 +1872,7 @@ public sealed partial class SidFontBuilderService
             }
             finally
             {
+                s_managedSubProgress.TryRemove(workerId, out _);
                 NativeDsp.chipforge_set_worker_slot(-1);
             }
     }

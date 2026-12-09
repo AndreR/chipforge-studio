@@ -3692,11 +3692,17 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
             break;
         }
         let j_stage = if K == 2 { SUBSTAGE_CROSS_2V } else { SUBSTAGE_CROSS_3V };
-        let j_pct = (20 + ((step * 78) / n_steps.max(1))).min(99) as u8;
+        let j_pct = (20 + ((step * 70) / n_steps.max(1))).min(90) as u8;
         let j_best = states.iter().map(|s| s.best_loss).fold(f32::INFINITY, f32::min);
-        report_subprogress(j_stage, j_pct, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
         let frac = (step as f32) / denom;
         let temp = t_start * (t_end / t_start).powf(frac);
+        report_subprogress(j_stage, j_pct, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
+        super::search_1v::report_worker_top_losses(
+            step + 1,
+            n_steps,
+            temp as f64,
+            states.iter().map(|s| s.best_loss),
+        );
 
         // Track best evaluated proposal per seed
         struct PropResult<const K: usize> {
@@ -4056,6 +4062,11 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         step += step_adv;
     }
 
+    let j_stage = if K == 2 { SUBSTAGE_CROSS_2V } else { SUBSTAGE_CROSS_3V };
+    let j_best = states.iter().map(|s| s.best_loss).fold(f32::INFINITY, f32::min);
+    report_subprogress(j_stage, 90, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
+    clear_worker_detail();
+
     states.into_iter().map(|s| (s.best_loss, s.best_layers)).collect()
 }
 
@@ -4270,6 +4281,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    sub_stage: u8,
 ) -> (f32, [CrossSidLayerSpec; K]) {
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
@@ -4335,6 +4347,8 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
     }
 
     for k in 0..K {
+        let pol_pct = (91 + (k * 8) / K.max(1)).min(98) as u8;
+        report_subprogress(sub_stage, pol_pct, 1, 1, cur_loss);
         let mut fixed_sum = vec![vec![0.0f32; samples.first().map_or(0, |_| layer_wavs[0][0].len())]; samples.len()];
         let mut fixed_peaks = vec![0.0f32; samples.len()];
         let mut fixed_gain = 0.0f32;
@@ -4603,6 +4617,7 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
         }
     }
 
+    report_subprogress(sub_stage, 99, 1, 1, cur_loss);
     (cur_loss, layers)
 }
 
@@ -5226,6 +5241,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         brightness,
         renderer,
         opts,
+        SUBSTAGE_CROSS_2V,
     );
     let (loss_2v, final_2v) = if greedy_2v_loss < pol2_loss {
         (greedy_2v_loss, greedy_2v)
@@ -5644,6 +5660,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         brightness,
         renderer,
         opts,
+        SUBSTAGE_CROSS_3V,
     );
     let (loss_3v, final_3v) = if greedy_best_loss < pol3_loss {
         (greedy_best_loss, greedy_best_3v)

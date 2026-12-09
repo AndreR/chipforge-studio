@@ -52,6 +52,7 @@ public sealed partial class SidFontBuilderService
             8 => "RingMod",
             9 => "Cross2v",
             10 => "Cross3v",
+            11 => "SameChip",
             _ => null,
         };
         if (subStage is null)
