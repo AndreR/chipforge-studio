@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ChipForge.Core;
 using ChipForge.Gui.Shell;
 using ChipForge.Gui.ViewModels;
 
@@ -219,6 +224,385 @@ public sealed class ShellAndNavigationTests
         finally
         {
             win.ViewModel.MonitorStageOpen = false;
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void SynthView_MixOptimizationCard_EffortLocalizationAndBusyStates_WorkCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { Width = 1024, Height = 680 };
+        try
+        {
+            win.Show();
+            win.ViewModel.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synth = win.ViewModel.Synth;
+            synth.MixOptEffortIndex = 2; // Thorough
+            synth.MixOptEffortIndex = -1; // Avalonia ComboBox detach writeback must be ignored
+            Assert.Equal(2, synth.MixOptEffortIndex);
+
+            // Switch languages and verify Effort selection survives & MixReportHeader localizes Effort
+            int deIdx = win.ViewModel.Languages.IndexOf("DE");
+            int enIdx = win.ViewModel.Languages.IndexOf("EN");
+            Assert.True(deIdx >= 0 && enIdx >= 0);
+
+            PreviewAudioService.SetActiveMixOptimizationLayer(new ProjectMixOptimizationLayer
+            {
+                IsActive = true,
+                Effort = "thorough",
+                Report = new MixOptimizationReport
+                {
+                    RanWithSf2 = false,
+                    ElapsedSeconds = 3.4,
+                    ResolvedFilterConflicts = 2,
+                    ChipVolumeAdjustments = 1,
+                    TierChanges = 1,
+                    UnifiedSubVariants = 0,
+                    BeforeMixLoss = 0.510,
+                    AfterMixLoss = 0.420,
+                    ComboSuggestions =
+                    [
+                        new ComboInstrumentSuggestion
+                        {
+                            SuggestionId = "combo_0-1_40_42",
+                            TrackIndices = [0, 1],
+                            GmPrograms = [40, 42],
+                            Label = "Violin + Cello",
+                            Reason = "75% overlap",
+                            EstimatedVoiceSavings = 1,
+                            OverlapRatio = 0.75,
+                            IsParallelInterval = true,
+                            SavesFilterContention = true,
+                            IsApplied = true,
+                            BuiltInstrumentId = 5,
+                        },
+                    ],
+                },
+            });
+
+            win.ViewModel.LanguageIndex = deIdx;
+            synth.RefreshMixOptimizationState();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, synth.MixOptEffortIndex);
+            Assert.True(synth.HasMixOptimizationOverlay);
+            Assert.Contains(Loc.Instance["MixOptEffortThorough"], synth.MixReportHeaderText);
+            Assert.Contains("(1)", synth.MixComboSuggestionsLabel);
+            Assert.Equal($"{0.510:F3} → {0.420:F3}", synth.MixStatLossValue);
+            Assert.True(synth.IsMixLossImproved);
+            var row = Assert.Single(synth.ComboSuggestions);
+            Assert.Equal("#05", row.BuiltInstrumentBadge);
+            Assert.Contains(Loc.Instance["MixOptComboFilterContention"], row.Reason);
+
+            // Verify joined Bootstrap-style btnGroup geometry (constant width across options + matching height + 1px shared border)
+            var effortCombo = win.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "MixOptEffortCombo");
+            var optBtn = win.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "OptimizeMixBtn");
+            double widthThorough = effortCombo.Bounds.Width;
+            synth.MixOptEffortIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(widthThorough, effortCombo.Bounds.Width, 0.5);
+            synth.MixOptEffortIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(effortCombo.Bounds.Height, optBtn.Bounds.Height, 0.5);
+            Assert.Equal(effortCombo.Bounds.Right - 1.0, optBtn.Bounds.Left, 0.5);
+
+            win.ViewModel.LanguageIndex = enIdx;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, synth.MixOptEffortIndex);
+            Assert.Contains("Thorough", synth.MixReportHeaderText);
+            Assert.Contains("relieves filter contention", row.Reason);
+
+            // Global AppProgressService drives StatusBar, Taskbar, and Preview.IsBusy (scope spectrum animation)
+            bool cancelled = false;
+            using (var activity = win.ViewModel.Progress.Begin(
+                status: "50% · Stage B: Testing layout",
+                isIndeterminate: false,
+                animateScope: true,
+                showInTaskbar: true,
+                onCancel: () => cancelled = true))
+            {
+                activity.Report(percent: 50.0);
+                synth.IsMixOptimizing = true;
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.True(win.ViewModel.Progress.IsActive);
+                Assert.False(win.ViewModel.Progress.IsIndeterminate);
+                Assert.Equal(50.0, win.ViewModel.Progress.Progress, 0.1);
+                Assert.True(win.ViewModel.Progress.HasTaskbarProgress);
+                Assert.True(win.ViewModel.Progress.CanCancel);
+                Assert.True(win.ViewModel.Preview.IsBusy);
+                Assert.False(synth.CanResetAuto);
+                Assert.False(synth.CanDeleteSelected);
+                Assert.False(synth.CanExportSelectedToCustomSidFont);
+                Assert.False(synth.CanBuildSf2);
+                Assert.False(synth.CanRunMixAction);
+                Assert.False(synth.CanOptimizeMix);
+
+                var frame = win.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                Assert.True(frame!.PixelSize.Width >= 1024);
+
+                win.ViewModel.Progress.CancelActive();
+                Assert.True(cancelled);
+                synth.IsMixOptimizing = false;
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.ViewModel.Progress.IsActive);
+            Assert.False(win.ViewModel.Preview.IsBusy);
+        }
+        finally
+        {
+            PreviewAudioService.ClearMixOptimizationOverlay();
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ScopeStageView_ShowsLiveTempoAndRendersStandardAndVfdHudCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            win.ViewModel.Session.StartNewStandaloneSong(bpm: 120.0, bars: 4, tsNum: 4, tsDen: 4, rowsPerBeat: 4);
+            win.ViewModel.MonitorStageOpen = true;
+            win.ViewModel.StageVfdMode = false;
+            Dispatcher.UIThread.RunJobs();
+
+            var stage = win.GetVisualDescendants().OfType<ChipForge.Gui.Shell.ScopeStageView>().Single();
+            var tempoReadout = stage.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "TempoReadout");
+            var vfdBar = stage.GetVisualDescendants().OfType<ChipForge.Gui.Controls.VfdTelemetryBarControl>().Single();
+
+            var updateMethod = typeof(ChipForge.Gui.Shell.ScopeStageView).GetMethod(
+                "UpdateTelemetryHud",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var toggleMethod = typeof(ChipForge.Gui.Shell.ScopeStageView).GetMethod(
+                "ToggleTempoDisplayMode",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(updateMethod);
+            Assert.NotNull(toggleMethod);
+
+            // <100 BPM vs >=100 BPM preserves constant fixed-width display without shifting layout
+            win.ViewModel.Session.StartNewStandaloneSong(bpm: 95.0, bars: 4, tsNum: 4, tsDen: 4, rowsPerBeat: 4);
+            updateMethod!.Invoke(stage, [win.ViewModel.Preview, win.ViewModel.Session, null, 1, 0.0]);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(" 95 BPM", tempoReadout.Text);
+            double widthUnder100 = tempoReadout.Bounds.Width;
+
+            win.ViewModel.Session.StartNewStandaloneSong(bpm: 120.0, bars: 4, tsNum: 4, tsDen: 4, rowsPerBeat: 4);
+            updateMethod.Invoke(stage, [win.ViewModel.Preview, win.ViewModel.Session, null, 1, 0.0]);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("120 BPM", tempoReadout.Text);
+            Assert.Equal(widthUnder100, tempoReadout.Bounds.Width, 0.1);
+
+            win.ViewModel.Preview.SpeedPct = 150;
+            updateMethod.Invoke(stage, [win.ViewModel.Preview, win.ViewModel.Session, null, 1, 0.0]);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("180 BPM", tempoReadout.Text);
+            Assert.Equal(widthUnder100, tempoReadout.Bounds.Width, 0.1);
+
+            // Click toggle switches cleanly between BPM and raw ticks/row (and back)
+            toggleMethod!.Invoke(stage, null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.EndsWith(" TKS", tempoReadout.Text);
+            Assert.Equal(7, tempoReadout.Text!.Length);
+            Assert.Equal(widthUnder100, tempoReadout.Bounds.Width, 0.1);
+
+            toggleMethod.Invoke(stage, null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("180 BPM", tempoReadout.Text);
+
+            win.ViewModel.StageVfdMode = true;
+            Dispatcher.UIThread.RunJobs();
+            updateMethod.Invoke(stage, [win.ViewModel.Preview, win.ViewModel.Session, null, 1, 0.0]);
+            vfdBar.UpdateTelemetry("T001 $000", 2, "PAL 1X", "1/3", true, "-12.0DB", 0.5f, false, 60, " 95 BPM", false, true, "1.2/32.0K", 0, "32/312  10%", 0);
+            Dispatcher.UIThread.RunJobs();
+
+            // VFD voice header always reserves all 10 annunciator etchings (including fixed SUB and MOD flags)
+            var scopeStrip = stage.GetVisualDescendants().OfType<ChipForge.Gui.Controls.VoiceScopeStrip>().Single();
+            var buildAnn = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetMethod(
+                "BuildVoiceVfdAnnunciators",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var voiceStateType = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetNestedType(
+                "VoiceState",
+                System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(buildAnn);
+            Assert.NotNull(voiceStateType);
+            var idleState = Activator.CreateInstance(voiceStateType!);
+            var anns = Assert.IsAssignableFrom<IReadOnlyList<ChipForge.Gui.Controls.VfdAnnunciator>>(
+                buildAnn!.Invoke(scopeStrip, [-1, 0, idleState, false]));
+            Assert.Equal(10, anns.Count);
+            Assert.Equal("SUB", anns[0].Label);
+            Assert.False(anns[0].Active);
+            Assert.Equal("FLT", anns[1].Label);
+            Assert.Equal("MOD", anns[8].Label);
+            Assert.False(anns[8].Active);
+            Assert.Equal("MUTE", anns[9].Label);
+
+            Assert.NotNull(win.CaptureRenderedFrame());
+        }
+        finally
+        {
+            win.ViewModel.MonitorStageOpen = false;
+            win.ViewModel.Preview.SpeedPct = 100;
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void VoiceScopeStrip_RendersCouplingOnBothSynthesizeAndConcurrentAudibleModulator()
+    {
+        // 1. Hardware-accurate Synthesize coupling: RM affects TRI (0x11) only, HardSync resets phase for any wave
+        var plainTri = new float[128];
+        var rmTri = new float[128];
+        var plainSaw = new float[128];
+        var rmSawNoTri = new float[128];
+        var syncSaw = new float[128];
+        ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(plainTri, 0x11, 2.0, 0.9, 1);
+        ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(rmTri, 0x11, 2.0, 0.9, 1, modFlags: 0x04, modCycles: 3.1);
+        ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(plainSaw, 0x21, 2.0, 0.9, 1);
+        ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(rmSawNoTri, 0x21, 2.0, 0.9, 1, modFlags: 0x04, modCycles: 3.1);
+        ChipForge.Gui.Controls.VoiceScopeStrip.Synthesize(syncSaw, 0x21, 2.0, 0.9, 1, modFlags: 0x02, modCycles: 2.7);
+
+        Assert.NotEqual(plainTri, rmTri);
+        Assert.Equal(plainSaw, rmSawNoTri); // SAW without TRI ignores RingMod on real SID
+        Assert.NotEqual(plainSaw, syncSaw);
+
+        // 2. Concurrent audible modulator (V1 playing C-3 while modulating V2 TRI+RM C-4) keeps own note & gains role tag
+        PreviewAudioService.Stop();
+        var scope = new ChipForge.Gui.Controls.VoiceScopeStrip
+        {
+            Width = 900,
+            Height = 540,
+            StageMode = true,
+            VfdMode = true,
+        };
+        var win = new Window { Width = 920, Height = 560, Content = scope };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var timeline = new PreviewNoteEvent[]
+            {
+                new(0.0, 1.0, 0, 48, 0x21, 0, SidInstId: 1, SidInstName: "Bass"),   // V1: audible modulator
+                new(0.0, 1.0, 1, 60, 0x15, 0, SidInstId: 2, SidInstName: "RmLead"), // V2: TRI+RM carrier
+            };
+            scope.Update(0.25, 3, 1, timeline, isSidMode: true, mutedVoices: null);
+            scope.InvalidateVisual();
+            Dispatcher.UIThread.RunJobs();
+
+            var statesField = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetField(
+                "_voiceStates",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var states = statesField!.GetValue(scope) as Array;
+            Assert.NotNull(states);
+            Assert.True(states!.Length >= 3);
+
+            var v0 = states.GetValue(0)!;
+            var vsType = v0.GetType();
+            Assert.Equal("C-3", (string)vsType.GetProperty("Note")!.GetValue(v0)!);
+            Assert.Contains("RM→V2", (string)vsType.GetProperty("Wave")!.GetValue(v0)!);
+            Assert.True((bool)vsType.GetProperty("ModulatorIsAudible")!.GetValue(v0)!);
+            Assert.Equal(1, (int)vsType.GetProperty("ModTargetVoice")!.GetValue(v0)!);
+
+            // Carrier with non-TRI waveform + RM bit does NOT light [RNG] annunciator; audible modulator lights [MOD]
+            var buildAnn = typeof(ChipForge.Gui.Controls.VoiceScopeStrip).GetMethod(
+                "BuildVoiceVfdAnnunciators",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var modAnns = Assert.IsAssignableFrom<IReadOnlyList<ChipForge.Gui.Controls.VfdAnnunciator>>(
+                buildAnn!.Invoke(scope, [-1, 0, v0, false]));
+            Assert.True(modAnns.Single(a => a.Label == "MOD").Active);
+
+            var sawRmState = Activator.CreateInstance(
+                vsType,
+                [new float[128], "C-4", "Saw", 0.5f, false, true, -1, (byte)0, (byte)0x25, 2, "Saw", false]);
+            var anns = Assert.IsAssignableFrom<IReadOnlyList<ChipForge.Gui.Controls.VfdAnnunciator>>(
+                buildAnn.Invoke(scope, [-1, 1, sawRmState, false]));
+            var rngAnn = anns.Single(a => a.Label == "RNG");
+            Assert.False(rngAnn.Active);
+
+            Assert.NotNull(win.CaptureRenderedFrame());
+        }
+        finally
+        {
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async System.Threading.Tasks.Task AppProgressService_StaleWorkerPublish_DoesNotReviveAfterSyncDispose()
+    {
+        var progress = new ChipForge.Gui.Services.AppProgressService();
+        var activity = progress.Begin("initial", isIndeterminate: false, animateScope: true);
+        Assert.True(progress.IsActive);
+
+        // Worker thread queues Apply(active=true) asynchronously onto Dispatcher.UIThread without draining it yet.
+        await System.Threading.Tasks.Task.Run(() => activity.Report(status: "stale worker", percent: 55.0));
+
+        // UI thread completes synchronously while queued worker callback is still pending.
+        activity.Dispose();
+        Assert.False(progress.IsActive);
+
+        // Draining the queued stale callback must NOT revive IsActive or StatusText.
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(progress.IsActive);
+        Assert.False(progress.HasScopeActivity);
+        Assert.Equal("", progress.StatusText);
+        Assert.Equal(0.0, progress.Progress);
+    }
+
+    [AvaloniaFact]
+    public void SynthViewModel_IsBusyAndIsMixOptimizing_NotifyCanUseLoadedInstrumentsOnly()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { Width = 1024, Height = 680 };
+        try
+        {
+            win.Show();
+            win.ViewModel.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synth = win.ViewModel.Synth;
+            var changedProps = new List<string>();
+            synth.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is not null) changedProps.Add(e.PropertyName);
+            };
+
+            synth.IsBusy = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(nameof(SynthViewModel.CanUseLoadedInstrumentsOnly), changedProps);
+            Assert.False(synth.CanUseLoadedInstrumentsOnly);
+
+            changedProps.Clear();
+            synth.IsBusy = false;
+            synth.IsMixOptimizing = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(nameof(SynthViewModel.CanUseLoadedInstrumentsOnly), changedProps);
+            Assert.False(synth.CanUseLoadedInstrumentsOnly);
+        }
+        finally
+        {
+            win.ViewModel.Synth.IsBusy = false;
+            win.ViewModel.Synth.IsMixOptimizing = false;
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();

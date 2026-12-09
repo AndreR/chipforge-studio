@@ -57,6 +57,7 @@
       <!-- Multi-voice Skia scope strip -->
       <c:VoiceScopeStrip Grid.Row="1" Name="ScopeStrip" Height="96"
                          IsBusy="{Binding Preview.IsBusy}"
+                         IsLivePlaying="{Binding Preview.IsPlaying}"
                          ViceStereo="{Binding Session.IsViceStereoActive}"
                          ShowRoll="{Binding #RollToggle.IsChecked}"
                          ShowSpectrum="{Binding #SpecToggle.IsChecked}" />

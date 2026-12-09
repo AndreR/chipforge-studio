@@ -294,7 +294,9 @@ public sealed class RegressionWp7GuiTests : IDisposable
                 var stageView = main.GetVisualDescendants().OfType<ScopeStageView>().Single();
                 var vfdChip1 = stageView.FindControl<VfdDisplayControl>("VfdChip1");
                 Assert.NotNull(vfdChip1);
-                Assert.Contains(vfdChip1!.Annunciators ?? [], a => a.Label == "$D460" && a.Active);
+                Assert.Contains(vfdChip1!.Annunciators ?? [], a => a.Label == "SID2" && a.Active);
+                Assert.DoesNotContain(vfdChip1.Annunciators ?? [], a => a.Label == "$D460");
+                Assert.Contains(vfdChip1.SegmentFields ?? [], f => f.Label == "ADDR" && f.FixedPrefix == "$" && f.Text == "D460");
             }
             finally
             {
@@ -607,7 +609,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
             win.ViewModel.ActiveWorkspace = Workspace.SidFont;
             Dispatcher.UIThread.RunJobs();
 
-            var sfView = win.GetVisualDescendants().OfType<SidFontView>().Single();
+            var sfView = win.GetVisualDescendants().OfType<SidFontView>().Single(v => v.IsEffectivelyVisible);
             var leftPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfLeftPane"));
             var rightPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfRightPane"));
 
