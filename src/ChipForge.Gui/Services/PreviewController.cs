@@ -36,9 +36,13 @@ public sealed partial class PreviewController : ObservableObject
 {
     private readonly ProjectSession _session;
     private readonly LogService _log;
+    private readonly AppProgressService _progress;
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _reRenderTimer;
     private readonly DispatcherTimer _prewarmTimer;
+    private AppProgressService.ActivityHandle? _renderProgressHandle;
+    private AppProgressService.ActivityHandle? _prewarmProgressHandle;
+    private AppProgressService.ActivityHandle? _exportProgressHandle;
     private bool _previewDirty = true;
     private bool _sidCountDirty;
     private bool _channelMuteDirty;
@@ -47,10 +51,12 @@ public sealed partial class PreviewController : ObservableObject
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
 
-    public PreviewController(ProjectSession session, LogService log)
+    public PreviewController(ProjectSession session, LogService log, AppProgressService? progress = null)
     {
         _session = session;
         _log = log;
+        _progress = progress ?? new AppProgressService();
+        _progress.PropertyChanged += OnProgressPropertyChanged;
         _session.MidiLoaded += () =>
         {
             _previewDirty = true;
@@ -91,8 +97,7 @@ public sealed partial class PreviewController : ObservableObject
                 }
             }
         };
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        _timer.Tick += (_, _) => Poll();
+        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) => Poll());
         _reRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _reRenderTimer.Tick += async (_, _) =>
         {
@@ -184,12 +189,48 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isRendering;
     [ObservableProperty] private bool _isPrewarming;
-    [ObservableProperty] private bool _isImportingAudio;
-    [ObservableProperty] private string _audioImportStatus = "";
-    public bool IsBusy => IsRendering || IsPrewarming || IsImportingAudio;
-    partial void OnIsRenderingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
-    partial void OnIsPrewarmingChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
-    partial void OnIsImportingAudioChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
+    public bool IsBusy => IsRendering || IsPrewarming || _progress.HasScopeActivity;
+
+    private void OnProgressPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppProgressService.HasScopeActivity))
+            OnPropertyChanged(nameof(IsBusy));
+    }
+
+    partial void OnIsRenderingChanged(bool value)
+    {
+        if (value)
+            _renderProgressHandle ??= _progress.Begin("", isIndeterminate: true, animateScope: true, showInTaskbar: false, priority: ActivityPriority.Background);
+        else
+        {
+            _renderProgressHandle?.Dispose();
+            _renderProgressHandle = null;
+        }
+        OnPropertyChanged(nameof(IsBusy));
+    }
+
+    partial void OnIsPrewarmingChanged(bool value)
+    {
+        if (value)
+            _prewarmProgressHandle ??= _progress.Begin("", isIndeterminate: true, animateScope: true, showInTaskbar: false, priority: ActivityPriority.Background);
+        else
+        {
+            _prewarmProgressHandle?.Dispose();
+            _prewarmProgressHandle = null;
+        }
+        OnPropertyChanged(nameof(IsBusy));
+    }
+
+    partial void OnIsExportingChanged(bool value)
+    {
+        if (value)
+            _exportProgressHandle ??= _progress.Begin("", isIndeterminate: true, animateScope: false, showInTaskbar: false, priority: ActivityPriority.Normal);
+        else
+        {
+            _exportProgressHandle?.Dispose();
+            _exportProgressHandle = null;
+        }
+    }
     [ObservableProperty] private double _positionSec;
     [ObservableProperty] private double _bufferedSec;
     [ObservableProperty] private double _durationSec;
@@ -264,6 +305,13 @@ public sealed partial class PreviewController : ObservableObject
 
     public void Shutdown()
     {
+        _progress.PropertyChanged -= OnProgressPropertyChanged;
+        _renderProgressHandle?.Dispose();
+        _renderProgressHandle = null;
+        _prewarmProgressHandle?.Dispose();
+        _prewarmProgressHandle = null;
+        _exportProgressHandle?.Dispose();
+        _exportProgressHandle = null;
         PreviewAudioService.InstrumentsCustomized -= OnInstrumentsCustomized;
         PreviewAudioService.InstrumentsReset -= OnInstrumentsReset;
         _timer.Stop();

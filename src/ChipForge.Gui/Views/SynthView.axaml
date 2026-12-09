@@ -37,7 +37,7 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,Auto,*" Margin="14,10,14,12" RowSpacing="10">
+  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="14,10,14,12" RowSpacing="10">
 
     <!-- Top Autotune & SF2 Toolbar -->
     <Border Grid.Row="0" Classes="card" Padding="10,6">
@@ -61,13 +61,49 @@
                            IsChecked="{Binding Synth.IsSidFontImportMode, Mode=OneWay}" Click="OnModeSidFontClick" />
             </StackPanel>
           </Border>
+          <Separator Classes="v" />
           <Button Classes="primary dense" Name="AutotuneAllBtn" Click="OnAutotuneAllClick"
-                  IsEnabled="{Binding Session.HasMidi}">
+                  IsEnabled="{Binding Synth.CanAutotuneAll}">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <PathIcon Classes="sm" Data="{StaticResource IconSparkle}" />
               <TextBlock Text="{l:T SynthAutotuneAll}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
+          <Separator Classes="v" />
+          <ToggleButton Name="PreferTrackOverridesToggle" Classes="chip" CornerRadius="4" MinHeight="26"
+                        IsChecked="{Binding Synth.PreferTrackOverrides}"
+                        IsEnabled="{Binding Synth.CanOptimizeMix}"
+                        Content="{l:T MixOptPreferTrackOverrides}"
+                        ToolTip.Tip="{l:T MixOptPreferTrackOverridesTip}" />
+          <ToggleButton Name="LoadedInstsOnlyToggle" Classes="chip" CornerRadius="4" MinHeight="26"
+                        IsChecked="{Binding Synth.UseLoadedInstrumentsOnly}"
+                        IsEnabled="{Binding Synth.CanUseLoadedInstrumentsOnly}"
+                        Content="{l:T MixOptLoadedOnly}"
+                        ToolTip.Tip="{l:T MixOptLoadedOnlyTip}" />
+          <StackPanel Classes="btnGroup">
+            <ComboBox Name="MixOptEffortCombo" Classes="dense joinLeft" Width="116" Height="26"
+                      ItemsSource="{Binding Synth.MixOptEffortOptions}"
+                      SelectedIndex="{Binding Synth.MixOptEffortIndex}"
+                      IsEnabled="{Binding Synth.CanOptimizeMix}"
+                      ToolTip.Tip="{l:T MixOptEffortTip}" />
+            <Button Classes="dense joinRight" Name="OptimizeMixBtn" Height="26" Click="OnOptimizeMixClick"
+                    IsVisible="{Binding !Synth.IsMixOptimizing}"
+                    IsEnabled="{Binding Synth.CanOptimizeMix}"
+                    ToolTip.Tip="{l:T SynthOptimizeMixTip}">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconSliders}" Foreground="{DynamicResource AccentBrush}" />
+                <TextBlock Text="{l:T SynthOptimizeMixBtn}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Name="CancelMixOptBtn" Classes="dense danger joinRight" Height="26"
+                    IsVisible="{Binding Synth.IsMixOptimizing}"
+                    Click="OnCancelMixOptClick">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+                <TextBlock Text="{l:T MixOptCancelBtn}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
         </FlexPanel>
       </FlexPanel>
     </Border>
@@ -75,28 +111,185 @@
     <!-- Instrument validation warning banner -->
     <Border Grid.Row="1" Classes="card" Padding="10,7"
             IsVisible="{Binding Preview.HasInstrumentWarning}"
-            BorderBrush="{DynamicResource DangerBrush}">
-      <TextBlock Text="{Binding Preview.InstrumentWarningText}"
-                 Foreground="{DynamicResource DangerBrush}"
-                 FontWeight="SemiBold" TextWrapping="Wrap" />
+            Background="{DynamicResource ErrorSoftBrush}"
+            BorderBrush="{DynamicResource ErrorBrush}">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <PathIcon Classes="sm" Data="{StaticResource IconError}" Foreground="{DynamicResource ErrorBrush}" VerticalAlignment="Center" />
+        <TextBlock Text="{Binding Preview.InstrumentWarningText}"
+                   Foreground="{DynamicResource ErrorBrush}"
+                   FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+      </StackPanel>
+    </Border>
+
+    <!-- Mix & Filter Optimization Report & Combo Suggestions Card -->
+    <Border Grid.Row="2" Classes="card"
+            IsVisible="{Binding Synth.HasMixOptimizationOverlay}"
+            BorderBrush="{DynamicResource AccentLineBrush}">
+      <Grid RowDefinitions="Auto,*">
+        <Border Grid.Row="0" Classes="cardHeader" Padding="10,5">
+          <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
+            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+              <Border Classes="led ok" />
+              <Border Classes="badge accent">
+                <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"
+                           Text="{Binding Synth.MixReportHeaderText}" />
+              </Border>
+              <Border Classes="badge warn" IsVisible="{Binding Synth.HasMixReportNoSf2Warning}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconWarning}" Foreground="{DynamicResource WarnBrush}" />
+                  <TextBlock FontSize="10.5" Foreground="{DynamicResource WarnBrush}"
+                             Text="{Binding Synth.MixReportNoSf2Warning}" />
+                </StackPanel>
+              </Border>
+            </FlexPanel>
+            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
+              <ToggleButton Classes="chip" MinHeight="22" Padding="8,2"
+                            IsVisible="{Binding Synth.HasComboSuggestions}"
+                            IsChecked="{Binding Synth.IsMixReportExpanded}">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <TextBlock Text="{Binding Synth.MixComboSuggestionsLabel}" VerticalAlignment="Center" />
+                  <PathIcon Classes="sm" Data="{StaticResource IconChevronDown}" IsVisible="{Binding !Synth.IsMixReportExpanded}" />
+                  <PathIcon Classes="sm" Data="{StaticResource IconChevronUp}" IsVisible="{Binding Synth.IsMixReportExpanded}" />
+                </StackPanel>
+              </ToggleButton>
+              <Button Name="ResetMixOptBtn" Classes="dense ghost"
+                      ToolTip.Tip="{l:T MixOptResetTip}"
+                      IsEnabled="{Binding Synth.CanResetMixOpt}"
+                      Click="OnResetMixOptClick">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+                  <TextBlock Text="{l:T MixOptResetBtn}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </FlexPanel>
+          </FlexPanel>
+        </Border>
+
+        <StackPanel Grid.Row="1" Spacing="8" Margin="10,7">
+          <FlexPanel Wrap="Wrap" ColumnSpacing="6" RowSpacing="4">
+            <Border Classes="inset" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T MixOptStatFilters}" />
+                <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding Synth.MixStatFiltersValue}" />
+              </StackPanel>
+            </Border>
+            <Border Classes="inset" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T MixOptStatVol}" />
+                <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding Synth.MixStatVolValue}" />
+              </StackPanel>
+            </Border>
+            <Border Classes="inset" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T MixOptStatTiers}" />
+                <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding Synth.MixStatTiersValue}" />
+              </StackPanel>
+            </Border>
+            <Border Classes="inset" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T MixOptStatSubVars}" />
+                <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding Synth.MixStatSubVarsValue}" />
+              </StackPanel>
+            </Border>
+            <Border Classes="badge" Classes.ok="{Binding Synth.IsMixLossImproved}" Padding="8,3">
+              <StackPanel Orientation="Horizontal" Spacing="5">
+                <TextBlock Classes="muted" FontSize="10" Text="{l:T MixOptStatLoss}" />
+                <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding Synth.MixStatLossValue}" />
+              </StackPanel>
+            </Border>
+          </FlexPanel>
+
+          <StackPanel Spacing="4" IsVisible="{Binding Synth.ShowComboSuggestionsPanel}">
+            <TextBlock Classes="section" Text="{l:T MixOptComboSuggestionsTitle}" />
+            <ScrollViewer MaxHeight="168" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding Synth.ComboSuggestions}"
+                            IsEnabled="{Binding Synth.CanRunMixAction}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="4" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ComboSuggestionRowVm">
+                    <Border Classes="inset" Padding="8,5">
+                      <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="2">
+                          <Border Classes="badge accent" IsVisible="{Binding IsApplied}">
+                            <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       Text="{Binding BuiltInstrumentBadge}" />
+                          </Border>
+                          <TextBlock FontSize="11.5" FontWeight="SemiBold" Text="{Binding Label}" VerticalAlignment="Center" />
+                          <Border Classes="badge ok">
+                            <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource OkBrush}" Text="{Binding SavingsBadge}" />
+                          </Border>
+                          <TextBlock Classes="muted" FontSize="10.5" Text="{Binding Reason}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </FlexPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                          <Button Classes="dense"
+                                  IsVisible="{Binding CanBuild}"
+                                  Tag="{Binding}"
+                                  Click="OnBuildComboSuggestionClick">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                              <PathIcon Classes="sm" Data="{StaticResource IconPlus}" Foreground="{DynamicResource AccentBrush}" />
+                              <TextBlock Text="{l:T MixOptBuildComboBtn}" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </Button>
+                          <Button Classes="dense"
+                                  IsVisible="{Binding CanExportToSidFont}"
+                                  Tag="{Binding}"
+                                  Click="OnExportComboSuggestionToSidFontClick">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                              <PathIcon Classes="sm" Data="{StaticResource IconExport}" />
+                              <TextBlock Text="{l:T MixOptExportSidFontBtn}" VerticalAlignment="Center" />
+                            </StackPanel>
+                          </Button>
+                        </StackPanel>
+                      </FlexPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </StackPanel>
+        </StackPanel>
+      </Grid>
     </Border>
 
     <!-- Main Split: Left Instrument Browser | Right Synth Rack -->
-    <Grid Grid.Row="2" ColumnDefinitions="268,*" ColumnSpacing="12">
+    <Grid Grid.Row="3" ColumnDefinitions="268,*" ColumnSpacing="12">
 
       <!-- Left: Instrument Browser -->
       <Border Grid.Column="0" Classes="card" Padding="8">
         <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
-          <FlexPanel Grid.Row="0" Wrap="Wrap" ColumnSpacing="5" RowSpacing="4">
-            <Button Classes="dense" Content="{l:T SynthNewFree}" Click="OnNewFreeClick" />
-            <Button Classes="primary dense" Content="{l:T SynthAddFromSidFont}" Click="OnOpenSidFontImportClick" />
-            <ToggleButton Name="Sf2BuilderToggle" Classes="chip" CornerRadius="4" MinHeight="24"
-                          Content="{l:T SynthNewFromSf2}" />
-            <Button Classes="dense danger" Content="{l:T SynthDeleteInst}" Click="OnDeleteInstrumentClick"
-                    IsEnabled="{Binding Synth.CanDeleteSelected}" ToolTip.Tip="{l:T SynthDeleteInstTip}" />
-            <Button Name="ResetAutoBtn" Classes="dense" Content="{l:T SynthResetAuto}" Click="OnResetAutoClick"
-                    IsEnabled="{Binding !Synth.IsBusy}" ToolTip.Tip="{l:T SynthResetAutoTip}" />
-          </FlexPanel>
+          <StackPanel Grid.Row="0" Spacing="4">
+            <FlexPanel Wrap="Wrap" ColumnSpacing="4" RowSpacing="4">
+              <Button Classes="dense" Content="{l:T SynthNewFree}" Click="OnNewFreeClick" />
+              <Button Classes="primary dense" Content="{l:T SynthAddFromSidFont}" Click="OnOpenSidFontImportClick" />
+              <ToggleButton Name="Sf2BuilderToggle" Classes="chip" CornerRadius="4" MinHeight="24"
+                            Content="{l:T SynthNewFromSf2}" />
+            </FlexPanel>
+            <FlexPanel Wrap="Wrap" ColumnSpacing="4" RowSpacing="4">
+              <Button Name="ExportCustomSidFontBtn" Classes="dense"
+                      Click="OnExportSelectedToCustomSidFontClick"
+                      IsEnabled="{Binding Synth.CanExportSelectedToCustomSidFont}"
+                      ToolTip.Tip="{l:T SynthExportCustomSidFontTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconExport}" />
+                  <TextBlock Text="{l:T SynthExportCustomSidFont}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="ResetAutoBtn" Classes="dense" Content="{l:T SynthResetAuto}" Click="OnResetAutoClick"
+                      IsEnabled="{Binding Synth.CanResetAuto}" ToolTip.Tip="{l:T SynthResetAutoTip}" />
+              <Button Classes="dense danger" Click="OnDeleteInstrumentClick"
+                      IsEnabled="{Binding Synth.CanDeleteSelected}" ToolTip.Tip="{l:T SynthDeleteInstTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconTrash}" />
+                  <TextBlock Text="{l:T SynthDeleteInst}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </FlexPanel>
+          </StackPanel>
 
           <!-- Collapsible 1-3 Layer SF2 Builder -->
           <Border Grid.Row="1" Classes="inset" Padding="8" IsVisible="{Binding #Sf2BuilderToggle.IsChecked}">
@@ -106,7 +299,7 @@
               <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding Synth.Sf2ProgramsOptional}" SelectedIndex="{Binding Synth.Sf2Prog2}" />
               <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding Synth.Sf2ProgramsOptional}" SelectedIndex="{Binding Synth.Sf2Prog3}" />
               <Button Classes="primary dense" Name="Sf2BuildBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                      Content="{l:T Sf2BuildBtn}" Click="OnBuildFromSf2Click" IsEnabled="{Binding !Synth.IsBuildingSf2}" />
+                      Content="{l:T Sf2BuildBtn}" Click="OnBuildFromSf2Click" IsEnabled="{Binding Synth.CanBuildSf2}" />
             </StackPanel>
           </Border>
 
@@ -248,25 +441,25 @@
                 <FlexPanel Wrap="Wrap" ColumnSpacing="12" RowSpacing="6" AlignItems="Center" IsVisible="{Binding Synth.ProRoutingMode}">
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Classes="mono muted" FontSize="10.5" Text="Pitch:" VerticalAlignment="Center" />
-                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMinPitch}" FormatString="0" />
+                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMinPitchDec}" FormatString="0" />
                     <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
-                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMaxPitch}" FormatString="0" />
+                    <NumericUpDown Width="84" Minimum="0" Maximum="127" Value="{Binding Synth.RuleMaxPitchDec}" FormatString="0" />
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Classes="mono muted" FontSize="10.5" Text="Vel:" VerticalAlignment="Center" />
-                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMinVel}" FormatString="0" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMinVelDec}" FormatString="0" />
                     <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
-                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMaxVel}" FormatString="0" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.RuleMaxVelDec}" FormatString="0" />
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Classes="mono muted" FontSize="10.5" Text="Dur(s):" VerticalAlignment="Center" />
-                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMinDurSec}" FormatString="0.##" />
+                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMinDurSecDec}" FormatString="0.##" />
                     <TextBlock Classes="mono muted" Text="–" VerticalAlignment="Center" />
-                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMaxDurSec}" FormatString="0.##" />
+                    <NumericUpDown Width="92" Minimum="0" Maximum="99" Increment="0.05" Value="{Binding Synth.RuleMaxDurSecDec}" FormatString="0.##" />
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Classes="mono muted" FontSize="10.5" Text="Key-Vel:" VerticalAlignment="Center" />
-                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.AuditionVelocity}" FormatString="0" />
+                    <NumericUpDown Width="84" Minimum="1" Maximum="127" Value="{Binding Synth.AuditionVelocityDec}" FormatString="0" />
                   </StackPanel>
                 </FlexPanel>
               </StackPanel>
@@ -514,7 +707,7 @@
                       BorderThickness="1" CornerRadius="6" Padding="14,10">
                 <StackPanel Spacing="6" HorizontalAlignment="Center">
                   <ProgressBar IsIndeterminate="True" Width="160" Height="6" />
-                  <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="Rendering…" />
+                  <TextBlock Classes="mono muted" FontSize="10.5" HorizontalAlignment="Center" Text="{l:T SynthRenderingSpec}" />
                 </StackPanel>
               </Border>
             </Grid>

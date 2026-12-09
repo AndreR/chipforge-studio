@@ -34,16 +34,18 @@ public sealed partial class ConversionController : ObservableObject
 {
     private readonly ProjectSession _session;
     private readonly LogService _log;
+    private readonly AppProgressService _appProgress;
     private readonly HashSet<string> _sessionOwnedOutputs = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
     private ConversionOptions? _advisorOptions;
 
     public Func<IReadOnlyList<string>, Task<bool>>? ConfirmOverwriteAsync { get; set; }
 
-    public ConversionController(ProjectSession session, LogService log)
+    public ConversionController(ProjectSession session, LogService log, AppProgressService? progress = null)
     {
         _session = session;
         _log = log;
+        _appProgress = progress ?? new AppProgressService();
         _session.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ProjectSession.VsidPath) or nameof(ProjectSession.Gt2ExePath) or nameof(ProjectSession.Ultimate64Host))
@@ -220,6 +222,13 @@ public sealed partial class ConversionController : ObservableObject
 
         _log.Clear();
         _log.Append($"Starting conversion ({jobs.Count} file(s))...");
+        using var activity = _appProgress.Begin(
+            status: jobs.Count > 1 ? $"{Loc.Instance["Converting"]} 1/{jobs.Count}" : Loc.Instance["Converting"],
+            isIndeterminate: jobs.Count == 1,
+            animateScope: true,
+            showInTaskbar: jobs.Count > 1,
+            priority: ActivityPriority.Foreground,
+            onCancel: Cancel);
 
         try
         {
@@ -232,7 +241,10 @@ public sealed partial class ConversionController : ObservableObject
 
             await Task.Run(() =>
             {
-                var pipeline = new ConversionPipeline();
+                IAutotuneHook? activeOverlayHook = jobs.Count == 1
+                    ? PreviewAudioService.TryCreateActiveMixOverlayHook()
+                    : null;
+                var pipeline = new ConversionPipeline(autotuneHook: activeOverlayHook);
                 for (int i = 0; i < jobs.Count; i++)
                 {
                     if (ct.IsCancellationRequested)
@@ -246,7 +258,9 @@ public sealed partial class ConversionController : ObservableObject
                     {
                         _log.Post($"=== [{i + 1}/{jobs.Count}] {Path.GetFileName(midi)} ===");
                         int idx = i;
-                        Dispatcher.UIThread.Post(() => StatusText = $"{Loc.Instance["Converting"]} {idx + 1}/{jobs.Count}");
+                        string msg = $"{Loc.Instance["Converting"]} {idx + 1}/{jobs.Count}";
+                        Dispatcher.UIThread.Post(() => StatusText = msg);
+                        activity.Report(status: msg, percent: 100.0 * idx / jobs.Count, isIndeterminate: false);
                     }
 
                     if (!string.IsNullOrWhiteSpace(sng))
@@ -292,6 +306,8 @@ public sealed partial class ConversionController : ObservableObject
                     {
                         int doneCount = i + 1;
                         Dispatcher.UIThread.Post(() => Progress = doneCount);
+                        if (jobs.Count > 1)
+                            activity.Report(percent: 100.0 * doneCount / jobs.Count, isIndeterminate: false);
                     }
                 }
             }, ct);
@@ -391,7 +407,8 @@ public sealed partial class ConversionController : ObservableObject
             try
             {
                 var opts = _advisorOptions;
-                var resTuple = await Task.Run(() => RamBudgetAdvisor.TryAutoFit(opts, _log.Post));
+                var activeOverlayHook = PreviewAudioService.TryCreateActiveMixOverlayHook();
+                var resTuple = await Task.Run(() => RamBudgetAdvisor.TryAutoFit(opts, _log.Post, activeOverlayHook));
                 if (resTuple.Success && resTuple.Result is { } fitted)
                 {
                     ShowRamAdvisor = false;

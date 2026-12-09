@@ -38,6 +38,7 @@ public partial class MainWindow : Window
         _vm.Conversion.ConfirmOverwriteAsync = ConfirmOverwriteFilesAsync;
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         _vm.Forge.PropertyChanged += OnForgePropertyChanged;
+        _vm.Progress.PropertyChanged += OnGlobalProgressPropertyChanged;
         DataContext = _vm;
         InitializeComponent();
 
@@ -73,17 +74,38 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnGlobalProgressPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AppProgressService.HasTaskbarProgress)
+            or nameof(AppProgressService.TaskbarProgress))
+        {
+            SyncWindowsTaskbarProgress();
+        }
+    }
+
     private void SyncWindowsTaskbarProgress()
     {
-        var state = !_vm.Forge.IsRunning
-            ? WindowsTaskbarProgress.State.NoProgress
-            : _vm.Forge.IsPaused
-                ? WindowsTaskbarProgress.State.Paused
-                : WindowsTaskbarProgress.State.Normal;
-        double pct = _vm.Forge.ProgressPercent;
-        WindowsTaskbarProgress.SetProgress(this, state, pct);
+        var mainState = _vm.Progress.HasTaskbarProgress
+            ? WindowsTaskbarProgress.State.Normal
+            : !_vm.Forge.IsRunning
+                ? WindowsTaskbarProgress.State.NoProgress
+                : _vm.Forge.IsPaused
+                    ? WindowsTaskbarProgress.State.Paused
+                    : WindowsTaskbarProgress.State.Normal;
+        double mainPct = _vm.Progress.HasTaskbarProgress
+            ? _vm.Progress.TaskbarProgress
+            : _vm.Forge.ProgressPercent;
+        WindowsTaskbarProgress.SetProgress(this, mainState, mainPct);
+
         if (_forgeWindow is { IsVisible: true })
-            WindowsTaskbarProgress.SetProgress(_forgeWindow, state, pct);
+        {
+            var forgeState = !_vm.Forge.IsRunning
+                ? WindowsTaskbarProgress.State.NoProgress
+                : _vm.Forge.IsPaused
+                    ? WindowsTaskbarProgress.State.Paused
+                    : WindowsTaskbarProgress.State.Normal;
+            WindowsTaskbarProgress.SetProgress(_forgeWindow, forgeState, _vm.Forge.ProgressPercent);
+        }
     }
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
