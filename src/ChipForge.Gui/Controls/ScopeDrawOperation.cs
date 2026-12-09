@@ -45,7 +45,10 @@ internal readonly record struct ModBridge(
     Rect ToFrame,
     byte ModFlags,
     bool SourceMuted,
-    bool IsAudibleModulator);
+    bool IsAudibleModulator,
+    float FromModX = float.NaN,
+    float ToSynX = float.NaN,
+    float ToRngX = float.NaN);
 
 /// <summary>Per-SID chip-global hardware telemetry rendered in StageMode chip column headers.</summary>
 internal readonly record struct StageChipTelemetry(
@@ -1144,10 +1147,14 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 // Downward V1->V2 / V2->V3 parallel etched bus lines in the 8px vertical gap:
                 // SYN runs on the upper lane (midY = y0 + 2.5) to [SYN]; RM runs on the lower lane (midY = y0 + 5.5) to [RNG]
                 float xSrc = vfdMode
-                    ? (float)Math.Clamp(m.FromFrame.Right - (isRm ? 51.0 : 59.0), m.FromFrame.Left + 24.0, m.FromFrame.Right - 14.0)
+                    ? (!float.IsNaN(m.FromModX)
+                        ? m.FromModX + (isRm ? 3.5f : -3.5f)
+                        : (float)Math.Clamp(m.FromFrame.Right - (isRm ? 44.0 : 51.0), m.FromFrame.Left + 24.0, m.FromFrame.Right - 14.0))
                     : (float)Math.Clamp(m.FromFrame.Left + (isRm ? 32.0 : 22.0), m.FromFrame.Left + 12.0, m.FromFrame.Right - 12.0);
                 float xDst = vfdMode
-                    ? (float)Math.Clamp(m.ToFrame.Right - (isRm ? 86.0 : 114.0), m.ToFrame.Left + 24.0, m.ToFrame.Right - 14.0)
+                    ? (!float.IsNaN(isRm ? m.ToRngX : m.ToSynX)
+                        ? (isRm ? m.ToRngX : m.ToSynX)
+                        : (float)Math.Clamp(m.ToFrame.Right - (isRm ? 74.0 : 99.0), m.ToFrame.Left + 24.0, m.ToFrame.Right - 14.0))
                     : xSrc;
                 float y0 = (float)m.FromFrame.Bottom - 0.5f;
                 float y1 = (float)m.ToFrame.Top + 0.5f;
