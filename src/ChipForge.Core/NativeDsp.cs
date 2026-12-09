@@ -125,6 +125,59 @@ public struct NativeSidPreviewNote
     public byte HasFilter;
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct NativeTrackerPreviewRow
+{
+    public byte Note;
+    public byte Inst;
+    public byte Cmd;
+    public byte Data;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeTrackerPreviewInst
+{
+    public byte Ad;
+    public byte Sr;
+    public byte GateTimer;
+    public byte FirstWave;
+    public byte VibDelay;
+    public byte IsPerNoteFilter;
+    public ushort Pad;
+    public ushort WtPtr;
+    public ushort PtPtr;
+    public ushort FtPtr;
+    public ushort StPtr;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeTrackerPreviewSong
+{
+    public uint NumSids;
+    public int Multispeed;
+    public uint SampleRate;
+    public ushort MutedVoiceMask;
+    public ushort Pad0;
+    public byte* ChipIs6581;
+    public nuint TotalRows;
+    public double* RowTimes;
+    public NativeTrackerPreviewRow* Rows;
+    public NativeTrackerPreviewInst* Insts;
+    public nuint NumInsts;
+    public byte* WtL;
+    public byte* WtR;
+    public nuint WtLen;
+    public byte* PtL;
+    public byte* PtR;
+    public nuint PtLen;
+    public byte* FtL;
+    public byte* FtR;
+    public nuint FtLen;
+    public byte* StL;
+    public byte* StR;
+    public nuint StLen;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct NativeSearchOptions
 {
@@ -971,6 +1024,92 @@ public static unsafe partial class NativeDsp
         uint sampleRate,
         byte is6581,
         int multispeed);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_audio_load_sid_preview_chips_progressive(
+        NativeTrackerPreviewSong* song);
+
+    /// <summary>
+    /// Pins managed tracker-row, instrument, timing, and GT2 table spans and loads them into the
+    /// progressive multi-chip <c>StatefulSidChip</c> audio player.
+    /// </summary>
+    public static ulong LoadSidPreviewChipsProgressive(
+        uint numSids,
+        int multispeed,
+        uint sampleRate,
+        ushort mutedVoiceMask,
+        ReadOnlySpan<byte> chipIs6581,
+        int totalRows,
+        ReadOnlySpan<double> rowTimes,
+        ReadOnlySpan<NativeTrackerPreviewRow> rows,
+        ReadOnlySpan<NativeTrackerPreviewInst> insts,
+        ReadOnlySpan<byte> wtL,
+        ReadOnlySpan<byte> wtR,
+        ReadOnlySpan<byte> ptL,
+        ReadOnlySpan<byte> ptR,
+        ReadOnlySpan<byte> ftL,
+        ReadOnlySpan<byte> ftR,
+        ReadOnlySpan<byte> stL,
+        ReadOnlySpan<byte> stR)
+    {
+        uint clampedSids = Math.Clamp(numSids, 1u, 3u);
+        int numVoices = (int)clampedSids * 3;
+        if (totalRows <= 0)
+            return 0;
+        if (chipIs6581.Length < (int)clampedSids)
+            throw new ArgumentException($"chipIs6581 length ({chipIs6581.Length}) must be >= {clampedSids}.", nameof(chipIs6581));
+        if (rowTimes.Length < totalRows + 1)
+            throw new ArgumentException($"rowTimes length ({rowTimes.Length}) must be >= totalRows + 1 ({totalRows + 1}).", nameof(rowTimes));
+        if (rows.Length < numVoices * totalRows)
+            throw new ArgumentException($"rows length ({rows.Length}) must be >= {numVoices * totalRows}.", nameof(rows));
+
+        nuint wtLen = (nuint)Math.Min(wtL.Length, wtR.Length);
+        nuint ptLen = (nuint)Math.Min(ptL.Length, ptR.Length);
+        nuint ftLen = (nuint)Math.Min(ftL.Length, ftR.Length);
+        nuint stLen = (nuint)Math.Min(stL.Length, stR.Length);
+
+        fixed (byte* pChip6581 = chipIs6581)
+        fixed (double* pRowTimes = rowTimes)
+        fixed (NativeTrackerPreviewRow* pRows = rows)
+        fixed (NativeTrackerPreviewInst* pInsts = insts)
+        fixed (byte* pWtL = wtL)
+        fixed (byte* pWtR = wtR)
+        fixed (byte* pPtL = ptL)
+        fixed (byte* pPtR = ptR)
+        fixed (byte* pFtL = ftL)
+        fixed (byte* pFtR = ftR)
+        fixed (byte* pStL = stL)
+        fixed (byte* pStR = stR)
+        {
+            var song = new NativeTrackerPreviewSong
+            {
+                NumSids = clampedSids,
+                Multispeed = multispeed,
+                SampleRate = sampleRate,
+                MutedVoiceMask = mutedVoiceMask,
+                Pad0 = 0,
+                ChipIs6581 = pChip6581,
+                TotalRows = (nuint)totalRows,
+                RowTimes = pRowTimes,
+                Rows = pRows,
+                Insts = pInsts,
+                NumInsts = (nuint)insts.Length,
+                WtL = wtLen > 0 ? pWtL : null,
+                WtR = wtLen > 0 ? pWtR : null,
+                WtLen = wtLen,
+                PtL = ptLen > 0 ? pPtL : null,
+                PtR = ptLen > 0 ? pPtR : null,
+                PtLen = ptLen,
+                FtL = ftLen > 0 ? pFtL : null,
+                FtR = ftLen > 0 ? pFtR : null,
+                FtLen = ftLen,
+                StL = stLen > 0 ? pStL : null,
+                StR = stLen > 0 ? pStR : null,
+                StLen = stLen,
+            };
+            return (ulong)chipforge_audio_load_sid_preview_chips_progressive(&song);
+        }
+    }
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_audio_buffered_frames();

@@ -15,6 +15,9 @@ use audio_player::{
     load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm, render_sid_preview_pcm,
     seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewNote, SidPreviewNote,
 };
+pub use audio_player::{
+    NativeTrackerPreviewInst, NativeTrackerPreviewRow, NativeTrackerPreviewSong,
+};
 
 use autotune::{
     coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
@@ -319,6 +322,21 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices_progressive(
                 is_6581 != 0,
                 multispeed,
             )
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_load_sid_preview_chips_progressive(
+    song: *const NativeTrackerPreviewSong,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if song.is_null() {
+                return audio_player::load_pcm_buffer(Vec::new(), 44100);
+            }
+            audio_player::load_sid_preview_chips_progressive(&*song)
         }),
     )
 }

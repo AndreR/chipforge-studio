@@ -1,6 +1,8 @@
 use crate::live_synth::LiveSidSynth;
 use crate::sf2_synth::load_soundfont_cached;
-use crate::sid_model::{FastGt2SidRenderer, FilterSpec, SidGenome, StatefulSidChip};
+use crate::sid_model::{
+    gt2_note_to_freq_word, FastGt2SidRenderer, FilterSpec, SidGenome, StatefulSidChip, PAL_FPS,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
@@ -33,6 +35,63 @@ pub struct SidPreviewNote {
     pub genome: SidGenome,
     pub filter: FilterSpec,
     pub has_filter: u8,
+}
+
+/// Flat GT2 tracker cell (`4` bytes, align `1`).
+/// Passed as a channel-major array of length `num_ch * total_rows` (`rows[ch * total_rows + row]`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeTrackerPreviewRow {
+    pub note: u8,
+    pub inst: u8,
+    pub cmd: u8,
+    pub data: u8,
+}
+
+/// Compact GT2 instrument definition for chip-stateful preview (`16` bytes, align `2`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeTrackerPreviewInst {
+    pub ad: u8,
+    pub sr: u8,
+    pub gate_timer: u8,
+    pub first_wave: u8,
+    pub vib_delay: u8,
+    pub is_per_note_filter: u8,
+    pub _pad: u16,
+    pub wt_ptr: u16,
+    pub pt_ptr: u16,
+    pub ft_ptr: u16,
+    pub st_ptr: u16,
+}
+
+/// Chip-stateful GT2 tracker song descriptor (`160` bytes on 64-bit, align `8`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NativeTrackerPreviewSong {
+    pub num_sids: u32,
+    pub multispeed: i32,
+    pub sample_rate: u32,
+    pub muted_voice_mask: u16,
+    pub _pad0: u16,
+    pub chip_is_6581: *const u8,
+    pub total_rows: usize,
+    pub row_times: *const f64,
+    pub rows: *const NativeTrackerPreviewRow,
+    pub insts: *const NativeTrackerPreviewInst,
+    pub num_insts: usize,
+    pub wt_l: *const u8,
+    pub wt_r: *const u8,
+    pub wt_len: usize,
+    pub pt_l: *const u8,
+    pub pt_r: *const u8,
+    pub pt_len: usize,
+    pub ft_l: *const u8,
+    pub ft_r: *const u8,
+    pub ft_len: usize,
+    pub st_l: *const u8,
+    pub st_r: *const u8,
+    pub st_len: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1189,14 +1248,7 @@ struct ActiveSidNote {
     wav: Vec<f32>,
 }
 
-struct SidChunkRenderState {
-    planned: Vec<PlannedSidNote>,
-    next_note_idx: usize,
-    active: Vec<ActiveSidNote>,
-    sr: u32,
-    is_6581: bool,
-    multispeed: i32,
-    stereo_mode: u8,
+struct ProgressiveOutputState {
     total_frames: usize,
     fade_in: usize,
     fade_out: usize,
@@ -1209,122 +1261,42 @@ struct SidChunkRenderState {
     used_voices: [bool; MAX_SCOPE_VOICES],
 }
 
-#[inline]
-fn soft_limit_sample(x: f32) -> f32 {
-    let ax = x.abs();
-    if ax <= 0.90 {
-        x
-    } else {
-        let over = (ax - 0.90) / 0.10;
-        let shaped = 0.90 + 0.10 * over.tanh();
-        x.signum() * shaped
+impl ProgressiveOutputState {
+    fn new(sr: u32, total_frames: usize, used_voices: [bool; MAX_SCOPE_VOICES]) -> Self {
+        Self {
+            total_frames,
+            fade_in: ((sr as f32 * 0.012) as usize).min(total_frames / 4),
+            fade_out: ((sr as f32 * 0.020) as usize).min(total_frames / 4),
+            dc_x1_l: 0.0,
+            dc_y1_l: 0.0,
+            dc_x1_r: 0.0,
+            dc_y1_r: 0.0,
+            v_dc_x1: [0.0; MAX_SCOPE_VOICES],
+            v_dc_y1: [0.0; MAX_SCOPE_VOICES],
+            used_voices,
+        }
     }
-}
 
-impl SidChunkRenderState {
-    fn render_chunk(
-        &mut self,
-        buf: &ProgressiveAudioBuffer,
-        chunk_start: usize,
-        chunk_end: usize,
-        cancel: &AtomicBool,
-    ) -> bool {
-        if cancel.load(Ordering::Acquire) {
-            return false;
-        }
-        let len = chunk_end.saturating_sub(chunk_start);
-        if len == 0 {
-            return true;
-        }
-
-        let start_idx = self.next_note_idx;
-        let mut end_idx = start_idx;
-        while end_idx < self.planned.len() && self.planned[end_idx].start_frame < chunk_end {
-            end_idx += 1;
-        }
-        self.next_note_idx = end_idx;
-
-        if end_idx > start_idx {
-            let sr = self.sr;
-            let is_6581 = self.is_6581;
-            let multispeed = self.multispeed;
-            let new_notes: Vec<ActiveSidNote> = self.planned[start_idx..end_idx]
-                .par_iter()
-                .filter_map(|pn| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
-                    let f_opt = if pn.note.has_filter != 0 {
-                        Some(&pn.note.filter)
-                    } else {
-                        None
-                    };
-                    let dur = if pn.note.dur_sec.is_finite() {
-                        pn.note.dur_sec.max(0.02) as f64
-                    } else {
-                        0.02
-                    };
-                    let dyn_v = if pn.note.dyn_val.is_finite() {
-                        pn.note.dyn_val.clamp(0.05, 1.0) as f64
-                    } else {
-                        0.5
-                    };
-                    let (wav, _) = renderer.synthesize_genome(
-                        &pn.note.genome,
-                        pn.note.pitch,
-                        dur,
-                        dyn_v,
-                        1,
-                        f_opt,
-                        false,
-                    );
-                    let actual_end = pn.start_frame.saturating_add(wav.len()).min(self.total_frames);
-                    Some(ActiveSidNote {
-                        voice_idx: pn.voice_idx,
-                        start_frame: pn.start_frame,
-                        end_frame: actual_end,
-                        wav,
-                    })
-                })
-                .collect();
-            if cancel.load(Ordering::Acquire) {
-                return false;
-            }
-            self.active.extend(new_notes);
-        }
-
-        let mut chunk_pcm = vec![0.0_f32; len * 2];
-        let mut chunk_voice: [Vec<f32>; MAX_SCOPE_VOICES] = std::array::from_fn(|v| {
+    fn alloc_voice_chunk(&self, len: usize) -> [Vec<f32>; MAX_SCOPE_VOICES] {
+        std::array::from_fn(|v| {
             if self.used_voices[v] {
                 vec![0.0_f32; len]
             } else {
                 Vec::new()
             }
-        });
+        })
+    }
 
-        for an in &self.active {
-            let ov_start = an.start_frame.max(chunk_start);
-            let ov_end = an.end_frame.min(chunk_end);
-            if ov_start >= ov_end {
-                continue;
-            }
-            let (gl, gr) = vice_chip_gains(an.voice_idx, self.stereo_mode);
-            let has_v = an.voice_idx < MAX_SCOPE_VOICES && self.used_voices[an.voice_idx];
-            for f in ov_start..ov_end {
-                let s = an.wav[f - an.start_frame];
-                let local = f - chunk_start;
-                let scaled = s * 0.45;
-                chunk_pcm[local * 2] += scaled * gl;
-                chunk_pcm[local * 2 + 1] += scaled * gr;
-                if has_v {
-                    chunk_voice[an.voice_idx][local] += s;
-                }
-            }
-        }
-
-        self.active.retain(|an| an.end_frame > chunk_end);
-
+    fn finalize_chunk(
+        &mut self,
+        buf: &ProgressiveAudioBuffer,
+        chunk_start: usize,
+        chunk_end: usize,
+        chunk_pcm: &[f32],
+        chunk_voice: &[Vec<f32>; MAX_SCOPE_VOICES],
+        cancel: &AtomicBool,
+    ) -> bool {
+        let len = chunk_end.saturating_sub(chunk_start);
         const R_DC: f32 = 0.9985;
         let fade_out_start = self.total_frames.saturating_sub(self.fade_out);
         for local in 0..len {
@@ -1389,12 +1361,255 @@ impl SidChunkRenderState {
     }
 }
 
+struct SidChunkRenderState {
+    planned: Vec<PlannedSidNote>,
+    next_note_idx: usize,
+    active: Vec<ActiveSidNote>,
+    sr: u32,
+    is_6581: bool,
+    multispeed: i32,
+    stereo_mode: u8,
+    out: ProgressiveOutputState,
+}
+
+#[inline]
+fn soft_limit_sample(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax <= 0.90 {
+        x
+    } else {
+        let over = (ax - 0.90) / 0.10;
+        let shaped = 0.90 + 0.10 * over.tanh();
+        x.signum() * shaped
+    }
+}
+
+impl SidChunkRenderState {
+    fn render_chunk(
+        &mut self,
+        buf: &ProgressiveAudioBuffer,
+        chunk_start: usize,
+        chunk_end: usize,
+        cancel: &AtomicBool,
+    ) -> bool {
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        let len = chunk_end.saturating_sub(chunk_start);
+        if len == 0 {
+            return true;
+        }
+
+        let start_idx = self.next_note_idx;
+        let mut end_idx = start_idx;
+        while end_idx < self.planned.len() && self.planned[end_idx].start_frame < chunk_end {
+            end_idx += 1;
+        }
+        self.next_note_idx = end_idx;
+
+        if end_idx > start_idx {
+            let sr = self.sr;
+            let is_6581 = self.is_6581;
+            let multispeed = self.multispeed;
+            let total_frames = self.out.total_frames;
+            let new_notes: Vec<ActiveSidNote> = self.planned[start_idx..end_idx]
+                .par_iter()
+                .filter_map(|pn| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
+                    let f_opt = if pn.note.has_filter != 0 {
+                        Some(&pn.note.filter)
+                    } else {
+                        None
+                    };
+                    let dur = if pn.note.dur_sec.is_finite() {
+                        pn.note.dur_sec.max(0.02) as f64
+                    } else {
+                        0.02
+                    };
+                    let dyn_v = if pn.note.dyn_val.is_finite() {
+                        pn.note.dyn_val.clamp(0.05, 1.0) as f64
+                    } else {
+                        0.5
+                    };
+                    let (wav, _) = renderer.synthesize_genome(
+                        &pn.note.genome,
+                        pn.note.pitch,
+                        dur,
+                        dyn_v,
+                        1,
+                        f_opt,
+                        false,
+                    );
+                    let actual_end = pn.start_frame.saturating_add(wav.len()).min(total_frames);
+                    Some(ActiveSidNote {
+                        voice_idx: pn.voice_idx,
+                        start_frame: pn.start_frame,
+                        end_frame: actual_end,
+                        wav,
+                    })
+                })
+                .collect();
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            self.active.extend(new_notes);
+        }
+
+        let mut chunk_pcm = vec![0.0_f32; len * 2];
+        let mut chunk_voice = self.out.alloc_voice_chunk(len);
+
+        for an in &self.active {
+            let ov_start = an.start_frame.max(chunk_start);
+            let ov_end = an.end_frame.min(chunk_end);
+            if ov_start >= ov_end {
+                continue;
+            }
+            let (gl, gr) = vice_chip_gains(an.voice_idx, self.stereo_mode);
+            let has_v = an.voice_idx < MAX_SCOPE_VOICES && self.out.used_voices[an.voice_idx];
+            for f in ov_start..ov_end {
+                let s = an.wav[f - an.start_frame];
+                let local = f - chunk_start;
+                let scaled = s * 0.45;
+                chunk_pcm[local * 2] += scaled * gl;
+                chunk_pcm[local * 2 + 1] += scaled * gr;
+                if has_v {
+                    chunk_voice[an.voice_idx][local] += s;
+                }
+            }
+        }
+
+        self.active.retain(|an| an.end_frame > chunk_end);
+        self.out
+            .finalize_chunk(buf, chunk_start, chunk_end, &chunk_pcm, &chunk_voice, cancel)
+    }
+}
+
 struct RenderDoneGuard(Arc<ProgressiveAudioBuffer>);
 
 impl Drop for RenderDoneGuard {
     fn drop(&mut self) {
         self.0.render_done.store(true, Ordering::Release);
     }
+}
+
+fn begin_progressive_player_session() -> u64 {
+    PLAYER.is_playing.store(false, Ordering::SeqCst);
+    let my_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    cancel_and_join_render_job();
+    PLAYER.frame_pos.store(0, Ordering::SeqCst);
+    PLAYER.loop_start.store(0, Ordering::SeqCst);
+    PLAYER.loop_end.store(0, Ordering::SeqCst);
+    my_epoch
+}
+
+fn alloc_progressive_buffer(
+    sr: u32,
+    total_frames: usize,
+    used_voices: [bool; MAX_SCOPE_VOICES],
+    track_ctrl: bool,
+) -> Option<Arc<ProgressiveAudioBuffer>> {
+    let total_samples = total_frames.checked_mul(2)?;
+    let mut samples = Vec::with_capacity(total_samples);
+    samples.resize_with(total_samples, || AtomicU32::new(0));
+    let voice_mono: Vec<Vec<AtomicI16>> = (0..MAX_SCOPE_VOICES)
+        .map(|v| {
+            if used_voices[v] {
+                let mut vec = Vec::with_capacity(total_frames);
+                vec.resize_with(total_frames, || AtomicI16::new(0));
+                vec
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let ctrl_blocks = if track_ctrl { total_frames.div_ceil(CTRL_STRIDE) } else { 0 };
+    let voice_ctrl: Vec<Vec<AtomicU8>> = (0..MAX_SCOPE_VOICES)
+        .map(|v| {
+            if track_ctrl && used_voices[v] {
+                let mut vec = Vec::with_capacity(ctrl_blocks);
+                vec.resize_with(ctrl_blocks, || AtomicU8::new(0));
+                vec
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+
+    Some(Arc::new(ProgressiveAudioBuffer {
+        samples,
+        voice_mono,
+        voice_ctrl,
+        buffered_frames: AtomicUsize::new(0),
+        render_done: AtomicBool::new(false),
+        total_frames,
+        sample_rate: sr,
+    }))
+}
+
+fn launch_progressive_render<F>(
+    sr: u32,
+    total_frames: usize,
+    my_epoch: u64,
+    prog_buf: Arc<ProgressiveAudioBuffer>,
+    mut render_chunk: F,
+) -> usize
+where
+    F: FnMut(&ProgressiveAudioBuffer, usize, usize, &AtomicBool) -> bool + Send + 'static,
+{
+    let chunk_frames = (sr as usize) * PROGRESSIVE_CHUNK_SECONDS;
+    let initial_end = chunk_frames.min(total_frames);
+    let no_cancel = AtomicBool::new(false);
+    let _ = render_chunk(&prog_buf, 0, initial_end, &no_cancel);
+
+    if initial_end >= total_frames {
+        prog_buf.render_done.store(true, Ordering::Release);
+    }
+
+    if let Ok(mut g) = PLAYER.buffer.lock() {
+        g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+    }
+    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+
+    if initial_end < total_frames {
+        if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_bg = Arc::clone(&cancel);
+            let buf_bg = Arc::clone(&prog_buf);
+            let handle = std::thread::spawn(move || {
+                let _done_guard = RenderDoneGuard(Arc::clone(&buf_bg));
+                let mut cur = initial_end;
+                while cur < total_frames {
+                    if cancel_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let next = (cur + chunk_frames).min(total_frames);
+                    if !render_chunk(&buf_bg, cur, next, &cancel_bg) {
+                        break;
+                    }
+                    cur = next;
+                }
+            });
+            if let Ok(mut job_guard) = PLAYER.render_job.lock() {
+                if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
+                    *job_guard = Some(RenderJob {
+                        cancel,
+                        handle: Some(handle),
+                    });
+                } else {
+                    cancel.store(true, Ordering::SeqCst);
+                    let _ = handle.join();
+                }
+            }
+        } else {
+            prog_buf.render_done.store(true, Ordering::Release);
+        }
+    }
+
+    ensure_audio_thread_started();
+    total_frames
 }
 
 /// Progressively renders a SID preview: renders the first ~2 seconds synchronously so playback
@@ -1412,13 +1627,7 @@ pub fn load_sid_preview_voices_progressive(
         return load_pcm_buffer(Vec::new(), sr);
     }
 
-    PLAYER.is_playing.store(false, Ordering::SeqCst);
-    let my_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-    cancel_and_join_render_job();
-    PLAYER.frame_pos.store(0, Ordering::SeqCst);
-    PLAYER.loop_start.store(0, Ordering::SeqCst);
-    PLAYER.loop_end.store(0, Ordering::SeqCst);
-
+    let my_epoch = begin_progressive_player_session();
     let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
     let mut planned = Vec::with_capacity(notes.len());
     let mut used_voices = [false; MAX_SCOPE_VOICES];
@@ -1452,40 +1661,11 @@ pub fn load_sid_preview_voices_progressive(
         });
     }
 
-    let Some(total_samples) = total_frames.checked_mul(2) else {
+    let Some(prog_buf) = alloc_progressive_buffer(sr, total_frames, used_voices, false) else {
         return load_pcm_buffer(Vec::new(), sr);
     };
 
     planned.sort_by_key(|p| p.start_frame);
-
-    let mut samples = Vec::with_capacity(total_samples);
-    samples.resize_with(total_samples, || AtomicU32::new(0));
-
-    let voice_mono: Vec<Vec<AtomicI16>> = (0..MAX_SCOPE_VOICES)
-        .map(|v| {
-            if used_voices[v] {
-                let mut vec = Vec::with_capacity(total_frames);
-                vec.resize_with(total_frames, || AtomicI16::new(0));
-                vec
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-
-    let prog_buf = Arc::new(ProgressiveAudioBuffer {
-        samples,
-        voice_mono,
-        voice_ctrl: Vec::new(),
-        buffered_frames: AtomicUsize::new(0),
-        render_done: AtomicBool::new(false),
-        total_frames,
-        sample_rate: sr,
-    });
-
-    let fade_in = ((sr as f32 * 0.012) as usize).min(total_frames / 4);
-    let fade_out = ((sr as f32 * 0.020) as usize).min(total_frames / 4);
-    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
 
     let mut state = SidChunkRenderState {
         planned,
@@ -1494,70 +1674,929 @@ pub fn load_sid_preview_voices_progressive(
         sr,
         is_6581,
         multispeed,
-        stereo_mode,
-        total_frames,
-        fade_in,
-        fade_out,
-        dc_x1_l: 0.0,
-        dc_y1_l: 0.0,
-        dc_x1_r: 0.0,
-        dc_y1_r: 0.0,
-        v_dc_x1: [0.0; MAX_SCOPE_VOICES],
-        v_dc_y1: [0.0; MAX_SCOPE_VOICES],
-        used_voices,
+        stereo_mode: VICE_STEREO_MODE.load(Ordering::Relaxed),
+        out: ProgressiveOutputState::new(sr, total_frames, used_voices),
     };
 
-    let chunk_frames = (sr as usize) * PROGRESSIVE_CHUNK_SECONDS;
-    let initial_end = chunk_frames.min(total_frames);
-    let no_cancel = AtomicBool::new(false);
-    let _ = state.render_chunk(&prog_buf, 0, initial_end, &no_cancel);
+    launch_progressive_render(sr, total_frames, my_epoch, prog_buf, move |buf, s, e, c| {
+        state.render_chunk(buf, s, e, c)
+    })
+}
 
-    if initial_end >= total_frames {
-        prog_buf.render_done.store(true, Ordering::Release);
+const GT2_NOTE_MIN: u8 = 0x60;
+const GT2_NOTE_MAX: u8 = 0xBC;
+const GT2_NOTE_KEYOFF: u8 = 0xBE;
+const GT2_NOTE_KEYON: u8 = 0xBF;
+
+const GT2_CMD_NONE: u8 = 0x00;
+const GT2_CMD_PORTA_UP: u8 = 0x01;
+const GT2_CMD_PORTA_DOWN: u8 = 0x02;
+const GT2_CMD_TONE_PORTA: u8 = 0x03;
+const GT2_CMD_VIBRATO: u8 = 0x04;
+const GT2_CMD_SET_AD: u8 = 0x05;
+const GT2_CMD_SET_SR: u8 = 0x06;
+const GT2_CMD_SET_WAVE_PTR: u8 = 0x08;
+const GT2_CMD_SET_PULSE_PTR: u8 = 0x09;
+const GT2_CMD_SET_FILTER_PTR: u8 = 0x0A;
+const GT2_CMD_STOP_FILTER: u8 = 0x0B;
+const GT2_CMD_SET_FILTER_CUTOFF: u8 = 0x0C;
+const GT2_CMD_SET_MASTER_VOL: u8 = 0x0D;
+
+#[derive(Clone, Copy)]
+struct RowSchedule {
+    start_sample: usize,
+    end_sample: usize,
+    n_ticks: usize,
+}
+
+#[derive(Clone)]
+struct ChannelPlayerState {
+    active_inst: u8,
+    note: i32,
+    last_note: i32,
+    freq: u16,
+    target_freq: u16,
+    gate: u8,
+    wave: u8,
+    ad: u8,
+    sr: u8,
+    pulse: u16,
+    pulsetime: u8,
+    pt_ptr: usize,
+    wt_ptr: usize,
+    wavetime: u8,
+    st_ptr: usize,
+    vibtime: u8,
+    vibdelay: u8,
+    porta_speed: i32,
+    cmd: u8,
+    cmd_data: u8,
+    muted: bool,
+}
+
+impl ChannelPlayerState {
+    fn new(default_inst: u8, muted: bool) -> Self {
+        Self {
+            active_inst: default_inst,
+            note: 48,
+            last_note: 48,
+            freq: gt2_note_to_freq_word(48),
+            target_freq: gt2_note_to_freq_word(48),
+            gate: 0xFE,
+            wave: 0x41,
+            ad: 0x09,
+            sr: 0xA6,
+            pulse: 0x0800,
+            pulsetime: 0,
+            pt_ptr: 0,
+            wt_ptr: 0,
+            wavetime: 0,
+            st_ptr: 0,
+            vibtime: 0,
+            vibdelay: 0,
+            porta_speed: 0,
+            cmd: GT2_CMD_NONE,
+            cmd_data: 0,
+            muted,
+        }
     }
+}
 
-    if let Ok(mut g) = PLAYER.buffer.lock() {
-        g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+struct ChipPlayerState {
+    sid: StatefulSidChip,
+    channels: [ChannelPlayerState; 3],
+    ft_ptr: usize,
+    filttime: u8,
+    filt_cutoff: u8,
+    filt_res: u8,
+    filt_mask: u8,
+    filt_mode: u8,
+    master_vol: u8,
+}
+
+impl ChipPlayerState {
+    fn new(is_6581: bool, sr: u32, default_inst: u8, muted_mask: u16, chip_idx: usize) -> Self {
+        let base = chip_idx * 3;
+        Self {
+            sid: StatefulSidChip::new(is_6581, sr, false),
+            channels: [
+                ChannelPlayerState::new(default_inst, (muted_mask & (1 << base)) != 0),
+                ChannelPlayerState::new(default_inst, (muted_mask & (1 << (base + 1))) != 0),
+                ChannelPlayerState::new(default_inst, (muted_mask & (1 << (base + 2))) != 0),
+            ],
+            ft_ptr: 0,
+            filttime: 0,
+            filt_cutoff: 0xFF,
+            filt_res: 0,
+            filt_mask: 0,
+            filt_mode: 0,
+            master_vol: 15,
+        }
     }
-    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+}
 
-    if initial_end < total_frames {
-        if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let cancel_bg = Arc::clone(&cancel);
-            let buf_bg = Arc::clone(&prog_buf);
-            let handle = std::thread::spawn(move || {
-                let _done_guard = RenderDoneGuard(Arc::clone(&buf_bg));
-                let mut cur = initial_end;
-                while cur < total_frames {
-                    if cancel_bg.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let next = (cur + chunk_frames).min(total_frames);
-                    if !state.render_chunk(&buf_bg, cur, next, &cancel_bg) {
-                        break;
-                    }
-                    cur = next;
-                }
-            });
-            if let Ok(mut job_guard) = PLAYER.render_job.lock() {
-                if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
-                    *job_guard = Some(RenderJob {
-                        cancel,
-                        handle: Some(handle),
-                    });
-                } else {
-                    cancel.store(true, Ordering::SeqCst);
-                    let _ = handle.join();
-                }
+struct ChipChunkRenderState {
+    chips: Vec<ChipPlayerState>,
+    total_rows: usize,
+    rows: Vec<NativeTrackerPreviewRow>,
+    insts: Vec<NativeTrackerPreviewInst>,
+    wt_l: Vec<u8>,
+    wt_r: Vec<u8>,
+    pt_l: Vec<u8>,
+    pt_r: Vec<u8>,
+    ft_l: Vec<u8>,
+    ft_r: Vec<u8>,
+    st_l: Vec<u8>,
+    st_r: Vec<u8>,
+    row_schedule: Vec<RowSchedule>,
+    cur_row: usize,
+    cur_tick: usize,
+    cur_sample: usize,
+    tick_prepared: bool,
+    stereo_mode: u8,
+    chip_scale: f32,
+    out: ProgressiveOutputState,
+}
+
+#[inline]
+fn calc_gt2_stbl_speed(ptr_1based: u8, last_note: i32, st_l: &[u8], st_r: &[u8]) -> i32 {
+    if ptr_1based == 0 {
+        return 0;
+    }
+    let idx = (ptr_1based as usize) - 1;
+    if idx >= st_l.len() || idx >= st_r.len() {
+        return 0;
+    }
+    let l = st_l[idx];
+    let r = st_r[idx];
+    if (l & 0x80) != 0 {
+        let n0 = last_note.clamp(0, 95);
+        let n1 = (n0 + 1).clamp(0, 95);
+        let diff = (gt2_note_to_freq_word(n1) as i32 - gt2_note_to_freq_word(n0) as i32).max(0) as u32;
+        diff.checked_shr(r as u32).unwrap_or(0) as i32
+    } else {
+        ((l as i32) << 8) | (r as i32)
+    }
+}
+
+#[inline]
+fn step_gt2_vibrato(ch: &mut ChannelPlayerState, ptr_1based: usize, st_l: &[u8], st_r: &[u8]) {
+    if ptr_1based == 0 || ptr_1based > st_l.len() || ptr_1based > st_r.len() {
+        return;
+    }
+    let l = st_l[ptr_1based - 1];
+    let r = st_r[ptr_1based - 1];
+    let vib_cmp = l & 0x7F;
+    let speed = if (l & 0x80) != 0 {
+        let n0 = ch.last_note.clamp(0, 95);
+        let n1 = (n0 + 1).clamp(0, 95);
+        let diff = (gt2_note_to_freq_word(n1) as i32 - gt2_note_to_freq_word(n0) as i32).max(0) as u32;
+        diff.checked_shr(r as u32).unwrap_or(0) as i32
+    } else {
+        r as i32
+    };
+    if ch.vibtime < 0x80 && ch.vibtime > vib_cmp {
+        ch.vibtime ^= 0xFF;
+    }
+    ch.vibtime = ch.vibtime.wrapping_add(0x02);
+    if (ch.vibtime & 0x01) != 0 {
+        ch.freq = (ch.freq as i32 - speed).clamp(0, 0xFFFF) as u16;
+    } else {
+        ch.freq = (ch.freq as i32 + speed).clamp(0, 0xFFFF) as u16;
+    }
+}
+
+#[inline]
+fn step_gt2_toneporta(ch: &mut ChannelPlayerState, ptr_1based: u8, st_l: &[u8], st_r: &[u8]) {
+    let spd = calc_gt2_stbl_speed(ptr_1based, ch.last_note, st_l, st_r);
+    if ch.freq < ch.target_freq {
+        ch.freq = (ch.freq as i32 + spd)
+            .min(ch.target_freq as i32)
+            .clamp(0, 0xFFFF) as u16;
+    } else if ch.freq > ch.target_freq {
+        ch.freq = (ch.freq as i32 - spd)
+            .max(ch.target_freq as i32)
+            .clamp(0, 0xFFFF) as u16;
+    }
+}
+
+#[inline]
+fn resolve_table_jump(ptr: &mut usize, tbl_l: &[u8], tbl_r: &[u8]) {
+    let len = tbl_l.len().min(tbl_r.len());
+    for _ in 0..4 {
+        if *ptr == 0 || *ptr > len {
+            *ptr = 0;
+            return;
+        }
+        if tbl_l[*ptr - 1] == 0xFF {
+            let target = tbl_r[*ptr - 1] as usize;
+            if target == 0 || target > len {
+                *ptr = 0;
+                return;
             }
+            *ptr = target;
         } else {
-            prog_buf.render_done.store(true, Ordering::Release);
+            return;
+        }
+    }
+    *ptr = 0;
+}
+
+impl ChipChunkRenderState {
+    fn get_inst(&self, inst_id: u8) -> NativeTrackerPreviewInst {
+        if inst_id >= 1 && (inst_id as usize) <= self.insts.len() {
+            self.insts[inst_id as usize - 1]
+        } else if let Some(&first) = self.insts.first() {
+            first
+        } else {
+            NativeTrackerPreviewInst {
+                ad: 0x09,
+                sr: 0xA6,
+                gate_timer: 0x02,
+                first_wave: 0x09,
+                vib_delay: 0,
+                is_per_note_filter: 0,
+                _pad: 0,
+                wt_ptr: 0,
+                pt_ptr: 0,
+                ft_ptr: 0,
+                st_ptr: 0,
+            }
         }
     }
 
-    ensure_audio_thread_started();
-    total_frames
+    fn exec_wtbl(&mut self, chip_idx: usize, v_idx: usize) -> bool {
+        let mut skip_tickn = false;
+        let wt_len = self.wt_l.len().min(self.wt_r.len());
+        let ch = &mut self.chips[chip_idx].channels[v_idx];
+        resolve_table_jump(&mut ch.wt_ptr, &self.wt_l, &self.wt_r);
+        if ch.wt_ptr == 0 || ch.wt_ptr > wt_len {
+            return false;
+        }
+
+        let idx = ch.wt_ptr - 1;
+        let mut wave_b = self.wt_l[idx];
+        let note_b = self.wt_r[idx];
+        if wave_b >= 0xF0 {
+            let cmd_num = wave_b & 0x0F;
+            let last_note = ch.last_note;
+            match cmd_num {
+                0x01 => {
+                    let spd = calc_gt2_stbl_speed(note_b, last_note, &self.st_l, &self.st_r);
+                    self.chips[chip_idx].channels[v_idx].porta_speed = spd;
+                }
+                0x02 => {
+                    let spd = calc_gt2_stbl_speed(note_b, last_note, &self.st_l, &self.st_r);
+                    self.chips[chip_idx].channels[v_idx].porta_speed = -spd;
+                }
+                0x03 if note_b > 0 => {
+                    let ch = &mut self.chips[chip_idx].channels[v_idx];
+                    step_gt2_toneporta(ch, note_b, &self.st_l, &self.st_r);
+                }
+                0x04 if note_b > 0 => {
+                    let ch = &mut self.chips[chip_idx].channels[v_idx];
+                    step_gt2_vibrato(ch, note_b as usize, &self.st_l, &self.st_r);
+                }
+                0x05 => self.chips[chip_idx].channels[v_idx].ad = note_b,
+                0x06 => self.chips[chip_idx].channels[v_idx].sr = note_b,
+                0x07 => self.chips[chip_idx].channels[v_idx].wave = note_b,
+                0x08 => {
+                    let ch = &mut self.chips[chip_idx].channels[v_idx];
+                    ch.wt_ptr = note_b as usize;
+                    ch.wavetime = 0;
+                }
+                0x09 => {
+                    let ch = &mut self.chips[chip_idx].channels[v_idx];
+                    ch.pt_ptr = note_b as usize;
+                    ch.pulsetime = 0;
+                }
+                0x0A => {
+                    self.chips[chip_idx].ft_ptr = note_b as usize;
+                    self.chips[chip_idx].filttime = 0;
+                }
+                0x0B => {
+                    let chip = &mut self.chips[chip_idx];
+                    if note_b == 0 {
+                        chip.ft_ptr = 0;
+                        chip.filttime = 0;
+                        chip.filt_mask = 0;
+                        chip.filt_res = 0;
+                    } else {
+                        chip.filt_res = (note_b >> 4) & 0x0F;
+                        chip.filt_mask = note_b & 0x07;
+                    }
+                }
+                0x0C => {
+                    self.chips[chip_idx].filt_cutoff = note_b;
+                }
+                0x0D => {
+                    self.chips[chip_idx].master_vol = note_b & 0x0F;
+                }
+                _ => {}
+            }
+            let ch = &mut self.chips[chip_idx].channels[v_idx];
+            if cmd_num != 0x08 {
+                ch.wt_ptr += 1;
+            }
+            if ch.wt_ptr >= 1 && ch.wt_ptr <= wt_len && self.wt_l[ch.wt_ptr - 1] == 0xFF {
+                resolve_table_jump(&mut ch.wt_ptr, &self.wt_l, &self.wt_r);
+            }
+        } else {
+            if wave_b > 0x0F {
+                ch.wave = if wave_b < 0xE0 { wave_b } else { wave_b & 0x0F };
+            } else if ch.wavetime != wave_b {
+                ch.wavetime = ch.wavetime.wrapping_add(1);
+                wave_b = 0xFF;
+            }
+            if wave_b != 0xFF {
+                ch.wavetime = 0;
+                ch.wt_ptr += 1;
+                if ch.wt_ptr <= wt_len && self.wt_l[ch.wt_ptr - 1] == 0xFF {
+                    resolve_table_jump(&mut ch.wt_ptr, &self.wt_l, &self.wt_r);
+                }
+                if note_b != 0x80 {
+                    let eff_n = if note_b < 0x80 {
+                        ((ch.note + note_b as i32) & 0x7F).min(95)
+                    } else {
+                        ((note_b as i32) & 0x7F).min(95)
+                    };
+                    ch.freq = gt2_note_to_freq_word(eff_n);
+                    ch.vibtime = 0;
+                    ch.last_note = eff_n;
+                    skip_tickn = true;
+                }
+            }
+        }
+        skip_tickn
+    }
+
+    fn exec_ptbl(&mut self, chip_idx: usize, v_idx: usize) {
+        let pt_len = self.pt_l.len().min(self.pt_r.len());
+        let ch = &mut self.chips[chip_idx].channels[v_idx];
+        resolve_table_jump(&mut ch.pt_ptr, &self.pt_l, &self.pt_r);
+        if ch.pt_ptr == 0 || ch.pt_ptr > pt_len {
+            return;
+        }
+        if ch.pulsetime == 0 {
+            let b_l = self.pt_l[ch.pt_ptr - 1];
+            let b_r = self.pt_r[ch.pt_ptr - 1];
+            if b_l >= 0x80 {
+                ch.pulse = (((b_l & 0x0F) as u16) << 8) | (b_r as u16);
+                ch.pt_ptr += 1;
+            } else {
+                ch.pulsetime = b_l;
+            }
+        }
+        if ch.pulsetime > 0 && ch.pt_ptr >= 1 && ch.pt_ptr <= pt_len {
+            let spd = self.pt_r[ch.pt_ptr - 1] as i32;
+            let delta = if spd < 0x80 { spd } else { spd - 0x100 };
+            ch.pulse = ((ch.pulse as i32 + delta) & 0x0FFF) as u16;
+            ch.pulsetime -= 1;
+            if ch.pulsetime == 0 {
+                ch.pt_ptr += 1;
+            }
+        }
+    }
+
+    fn exec_ftbl(&mut self, chip_idx: usize) {
+        let ft_len = self.ft_l.len().min(self.ft_r.len());
+        let chip = &mut self.chips[chip_idx];
+        resolve_table_jump(&mut chip.ft_ptr, &self.ft_l, &self.ft_r);
+        if chip.ft_ptr >= 1 && chip.ft_ptr <= ft_len {
+            if chip.filttime == 0 {
+                let b_l = self.ft_l[chip.ft_ptr - 1];
+                let b_r = self.ft_r[chip.ft_ptr - 1];
+                if b_l >= 0x80 {
+                    chip.filt_mode = b_l & 0x70;
+                    chip.filt_res = (b_r >> 4) & 0x0F;
+                    chip.filt_mask = b_r & 0x07;
+                    chip.ft_ptr += 1;
+                    if chip.ft_ptr <= ft_len && self.ft_l[chip.ft_ptr - 1] == 0x00 {
+                        chip.filt_cutoff = self.ft_r[chip.ft_ptr - 1];
+                        chip.ft_ptr += 1;
+                    }
+                } else if b_l == 0x00 {
+                    chip.filt_cutoff = b_r;
+                    chip.ft_ptr += 1;
+                } else {
+                    chip.filttime = b_l;
+                }
+            }
+            if chip.filttime > 0 && chip.ft_ptr >= 1 && chip.ft_ptr <= ft_len {
+                chip.filt_cutoff = chip.filt_cutoff.wrapping_add(self.ft_r[chip.ft_ptr - 1]);
+                chip.filttime -= 1;
+                if chip.filttime == 0 {
+                    chip.ft_ptr += 1;
+                }
+            }
+        }
+        chip.sid.write_hw_filter(
+            chip.filt_mask,
+            0x00,
+            chip.filt_cutoff,
+            chip.filt_res,
+            chip.filt_mode,
+            chip.master_vol,
+        );
+    }
+
+    fn step_gt2_tick(&mut self, row_idx: usize, tick_in_row: usize, row_n_ticks: usize) {
+        let num_chips = self.chips.len();
+        for c_idx in 0..num_chips {
+            for v_idx in 0..3 {
+                let global_ch = c_idx * 3 + v_idx;
+                let row = self.rows[global_ch * self.total_rows + row_idx];
+                let mut run_wtbl = true;
+
+                if tick_in_row == 0 {
+                    if row.inst > 0 {
+                        self.chips[c_idx].channels[v_idx].active_inst = row.inst;
+                    }
+                    self.chips[c_idx].channels[v_idx].cmd = row.cmd;
+                    self.chips[c_idx].channels[v_idx].cmd_data = row.data;
+
+                    if (GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&row.note) {
+                        let gt_note = (row.note - GT2_NOTE_MIN) as i32;
+                        if row.cmd == GT2_CMD_TONE_PORTA {
+                            let target_f = gt2_note_to_freq_word(gt_note);
+                            let ch = &mut self.chips[c_idx].channels[v_idx];
+                            ch.target_freq = target_f;
+                            ch.note = gt_note;
+                            ch.last_note = gt_note;
+                            ch.gate = 0xFF;
+                            if row.data == 0 {
+                                ch.freq = target_f;
+                            }
+                        } else {
+                            let active_inst = self.chips[c_idx].channels[v_idx].active_inst;
+                            let inst = self.get_inst(active_inst);
+                            let freq_w = gt2_note_to_freq_word(gt_note);
+                            let ch = &mut self.chips[c_idx].channels[v_idx];
+                            ch.note = gt_note;
+                            ch.last_note = gt_note;
+                            ch.freq = freq_w;
+                            ch.target_freq = freq_w;
+                            ch.ad = inst.ad;
+                            ch.sr = inst.sr;
+                            ch.vibdelay = inst.vib_delay;
+                            ch.vibtime = 0;
+                            ch.st_ptr = inst.st_ptr as usize;
+                            ch.wt_ptr = inst.wt_ptr as usize;
+                            ch.wavetime = 0;
+                            ch.pt_ptr = inst.pt_ptr as usize;
+                            ch.pulsetime = 0;
+                            ch.porta_speed = 0;
+
+                            if inst.first_wave >= 0xFE {
+                                ch.gate = inst.first_wave;
+                            } else if inst.first_wave > 0 {
+                                ch.wave = inst.first_wave;
+                                ch.gate = 0xFF;
+                                if ch.wt_ptr > 0 {
+                                    run_wtbl = false;
+                                } else if (inst.first_wave & 0xF0) == 0 {
+                                    // Safety fallback if instrument specifies 0x09 with empty WTBL
+                                    ch.wave = 0x41;
+                                }
+                            } else {
+                                ch.gate = 0xFF;
+                                if ch.wt_ptr == 0 {
+                                    ch.wave = 0x41;
+                                }
+                            }
+
+                            if inst.ft_ptr > 0 {
+                                self.chips[c_idx].ft_ptr = inst.ft_ptr as usize;
+                                self.chips[c_idx].filttime = 0;
+                            }
+                        }
+                    } else if row.note == GT2_NOTE_KEYOFF {
+                        self.chips[c_idx].channels[v_idx].gate = 0xFE;
+                    } else if row.note == GT2_NOTE_KEYON {
+                        self.chips[c_idx].channels[v_idx].gate = 0xFF;
+                    }
+
+                    // Tick-0 pattern commands
+                    match row.cmd {
+                        GT2_CMD_SET_AD => self.chips[c_idx].channels[v_idx].ad = row.data,
+                        GT2_CMD_SET_SR => self.chips[c_idx].channels[v_idx].sr = row.data,
+                        GT2_CMD_SET_WAVE_PTR => {
+                            let ch = &mut self.chips[c_idx].channels[v_idx];
+                            ch.wt_ptr = row.data as usize;
+                            ch.wavetime = 0;
+                        }
+                        GT2_CMD_SET_PULSE_PTR => {
+                            let ch = &mut self.chips[c_idx].channels[v_idx];
+                            ch.pt_ptr = row.data as usize;
+                            ch.pulsetime = 0;
+                        }
+                        GT2_CMD_SET_FILTER_PTR => {
+                            let chip = &mut self.chips[c_idx];
+                            if row.data == 0 {
+                                chip.ft_ptr = 0;
+                                chip.filttime = 0;
+                                chip.filt_mask = 0;
+                                chip.filt_mode = 0;
+                            } else {
+                                chip.ft_ptr = row.data as usize;
+                                chip.filttime = 0;
+                            }
+                        }
+                        GT2_CMD_STOP_FILTER => {
+                            let chip = &mut self.chips[c_idx];
+                            if row.data == 0 {
+                                chip.ft_ptr = 0;
+                                chip.filttime = 0;
+                                chip.filt_mask = 0;
+                                chip.filt_mode = 0;
+                                chip.filt_res = 0;
+                            } else {
+                                chip.filt_res = (row.data >> 4) & 0x0F;
+                                chip.filt_mask = row.data & 0x07;
+                            }
+                        }
+                        GT2_CMD_SET_FILTER_CUTOFF => {
+                            self.chips[c_idx].filt_cutoff = row.data;
+                        }
+                        GT2_CMD_SET_MASTER_VOL => {
+                            self.chips[c_idx].master_vol = row.data & 0x0F;
+                        }
+                        _ => {}
+                    }
+                } else if row_idx + 1 < self.total_rows {
+                    // Pre-note Hard Restart / gate-off window before next row's note
+                    let next_row = self.rows[global_ch * self.total_rows + (row_idx + 1)];
+                    if (GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&next_row.note)
+                        && next_row.cmd != GT2_CMD_TONE_PORTA
+                    {
+                        let next_inst_id = if next_row.inst > 0 {
+                            next_row.inst
+                        } else {
+                            self.chips[c_idx].channels[v_idx].active_inst
+                        };
+                        let next_gt = self.get_inst(next_inst_id).gate_timer;
+                        let hr_ticks = (next_gt & 0x3F) as usize;
+                        let no_gate_off = (next_gt & 0x40) != 0;
+                        let no_hr = (next_gt & 0x80) != 0;
+                        if hr_ticks > 0
+                            && row_n_ticks > hr_ticks
+                            && tick_in_row >= row_n_ticks - hr_ticks
+                        {
+                            let ch = &mut self.chips[c_idx].channels[v_idx];
+                            if !no_hr {
+                                ch.gate = 0xFE;
+                                ch.ad = 0x00;
+                                ch.sr = 0x00;
+                            } else if !no_gate_off {
+                                ch.gate = 0xFE;
+                            }
+                        }
+                    }
+                }
+
+                let skip_tickn = if run_wtbl {
+                    self.exec_wtbl(c_idx, v_idx)
+                } else {
+                    false
+                };
+
+                if tick_in_row > 0 && !skip_tickn {
+                    let ch = &mut self.chips[c_idx].channels[v_idx];
+                    if ch.porta_speed != 0 {
+                        ch.freq = (ch.freq as i32 + ch.porta_speed).clamp(0, 0xFFFF) as u16;
+                    } else {
+                        match ch.cmd {
+                            GT2_CMD_PORTA_UP => {
+                                let spd = calc_gt2_stbl_speed(
+                                    ch.cmd_data,
+                                    ch.last_note,
+                                    &self.st_l,
+                                    &self.st_r,
+                                );
+                                ch.freq = (ch.freq as i32 + spd).clamp(0, 0xFFFF) as u16;
+                            }
+                            GT2_CMD_PORTA_DOWN => {
+                                let spd = calc_gt2_stbl_speed(
+                                    ch.cmd_data,
+                                    ch.last_note,
+                                    &self.st_l,
+                                    &self.st_r,
+                                );
+                                ch.freq = (ch.freq as i32 - spd).clamp(0, 0xFFFF) as u16;
+                            }
+                            GT2_CMD_TONE_PORTA if ch.cmd_data > 0 => {
+                                step_gt2_toneporta(ch, ch.cmd_data, &self.st_l, &self.st_r);
+                            }
+                            GT2_CMD_VIBRATO if ch.cmd_data > 0 => {
+                                let ptr = ch.cmd_data as usize;
+                                step_gt2_vibrato(ch, ptr, &self.st_l, &self.st_r);
+                            }
+                            _ if ch.st_ptr > 0 && !(1..=4).contains(&ch.cmd) => {
+                                if ch.vibdelay > 1 {
+                                    ch.vibdelay -= 1;
+                                } else {
+                                    let ptr = ch.st_ptr;
+                                    step_gt2_vibrato(ch, ptr, &self.st_l, &self.st_r);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                self.exec_ptbl(c_idx, v_idx);
+
+                let (ctrl, freq, pulse, ad, sr_v, mix_gain) = {
+                    let ch = &self.chips[c_idx].channels[v_idx];
+                    (
+                        ch.wave & ch.gate,
+                        ch.freq,
+                        ch.pulse,
+                        ch.ad,
+                        ch.sr,
+                        if ch.muted { 0.0 } else { 1.0 },
+                    )
+                };
+                self.chips[c_idx]
+                    .sid
+                    .write_hw_voice(v_idx, ctrl, freq, pulse, ad, sr_v, mix_gain);
+            }
+
+            self.exec_ftbl(c_idx);
+        }
+    }
+
+    fn render_chunk(
+        &mut self,
+        buf: &ProgressiveAudioBuffer,
+        chunk_start: usize,
+        chunk_end: usize,
+        cancel: &AtomicBool,
+    ) -> bool {
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        let len = chunk_end.saturating_sub(chunk_start);
+        if len == 0 {
+            return true;
+        }
+
+        let mut chunk_pcm = vec![0.0_f32; len * 2];
+        let mut chunk_voice = self.out.alloc_voice_chunk(len);
+        let num_chips = self.chips.len();
+        let chip_gains: [(f32, f32); 3] = [
+            vice_chip_gains(0, self.stereo_mode),
+            vice_chip_gains(3, self.stereo_mode),
+            vice_chip_gains(6, self.stereo_mode),
+        ];
+
+        while self.cur_sample < chunk_end {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            if self.cur_row >= self.row_schedule.len() {
+                self.cur_sample = chunk_end;
+                break;
+            }
+
+            let rs = self.row_schedule[self.cur_row];
+            if self.cur_sample < rs.start_sample {
+                self.cur_sample = rs.start_sample.min(chunk_end);
+                continue;
+            }
+
+            let row_len = rs.end_sample - rs.start_sample;
+            let tick_s1 = rs.start_sample + ((self.cur_tick + 1) * row_len) / rs.n_ticks;
+            if !self.tick_prepared {
+                self.step_gt2_tick(self.cur_row, self.cur_tick, rs.n_ticks);
+                self.tick_prepared = true;
+            }
+
+            let seg_end = tick_s1.min(chunk_end);
+            for global_f in self.cur_sample..seg_end {
+                let local = global_f - chunk_start;
+                let write_ctrl = local == 0 || (global_f & (CTRL_STRIDE - 1)) == 0;
+                let ctrl_blk = global_f / CTRL_STRIDE;
+                for c_idx in 0..num_chips {
+                    let (s, vs) = self.chips[c_idx].sid.render_hw_sample_with_voices();
+                    let scaled = s * self.chip_scale;
+                    let (gl, gr) = chip_gains[c_idx];
+                    chunk_pcm[local * 2] += scaled * gl;
+                    chunk_pcm[local * 2 + 1] += scaled * gr;
+
+                    let mv_scale = self.chips[c_idx].master_vol as f32 / 15.0;
+                    let v_base = c_idx * 3;
+                    for v in 0..3 {
+                        let g_v = v_base + v;
+                        if g_v < MAX_SCOPE_VOICES && self.out.used_voices[g_v] {
+                            chunk_voice[g_v][local] = vs[v] * mv_scale;
+                            if write_ctrl {
+                                if let Some(ctrl_row) = buf.voice_ctrl.get(g_v).and_then(|c| c.get(ctrl_blk)) {
+                                    ctrl_row.store(self.chips[c_idx].sid.voice_ctrl(v), Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.cur_sample = seg_end;
+
+            if self.cur_sample >= tick_s1 {
+                self.tick_prepared = false;
+                self.cur_tick += 1;
+                if self.cur_tick >= rs.n_ticks {
+                    self.cur_row += 1;
+                    self.cur_tick = 0;
+                }
+            }
+        }
+
+        self.out
+            .finalize_chunk(buf, chunk_start, chunk_end, &chunk_pcm, &chunk_voice, cancel)
+    }
+}
+
+/// Safe slice-based entry point for chip-stateful GT2 tracker preview playback (`1..=3` `StatefulSidChip`s).
+#[allow(clippy::too_many_arguments)]
+pub fn load_sid_preview_chips_progressive_slices(
+    num_sids: u32,
+    chip_is_6581: &[bool],
+    multispeed: i32,
+    sample_rate: u32,
+    muted_voice_mask: u16,
+    total_rows: usize,
+    row_times: &[f64],
+    rows: &[NativeTrackerPreviewRow],
+    insts: &[NativeTrackerPreviewInst],
+    wt_l: &[u8],
+    wt_r: &[u8],
+    pt_l: &[u8],
+    pt_r: &[u8],
+    ft_l: &[u8],
+    ft_r: &[u8],
+    st_l: &[u8],
+    st_r: &[u8],
+) -> usize {
+    let sr = sample_rate.max(22050);
+    let n_sids = (num_sids as usize).clamp(1, 3);
+    let n_ch = n_sids * 3;
+    if total_rows == 0 || row_times.len() < total_rows + 1 || rows.len() < n_ch * total_rows {
+        return load_pcm_buffer(Vec::new(), sr);
+    }
+
+    let my_epoch = begin_progressive_player_session();
+    let ms = multispeed.clamp(0, 16);
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let eff_fps = PAL_FPS * ms_scale;
+
+    let mut row_schedule = Vec::with_capacity(total_rows);
+    let mut prev_s = 0usize;
+    for r in 0..total_rows {
+        let t0 = if row_times[r].is_finite() {
+            row_times[r].max(0.0)
+        } else {
+            0.0
+        };
+        let t1 = if row_times[r + 1].is_finite() {
+            row_times[r + 1].max(t0)
+        } else {
+            t0
+        };
+        let s0 = if r == 0 {
+            (t0 * sr as f64).round() as usize
+        } else {
+            prev_s
+        };
+        let s1 = ((t1 * sr as f64).round() as usize).max(s0);
+        let n_ticks = ((t1 - t0) * eff_fps).round().max(1.0) as usize;
+        prev_s = s1;
+        row_schedule.push(RowSchedule {
+            start_sample: s0,
+            end_sample: s1,
+            n_ticks,
+        });
+    }
+
+    let total_frames = prev_s.max(1);
+    let mut used_voices = [false; MAX_SCOPE_VOICES];
+    for v in 0..n_ch.min(MAX_SCOPE_VOICES) {
+        used_voices[v] = true;
+    }
+
+    let Some(prog_buf) = alloc_progressive_buffer(sr, total_frames, used_voices, true) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+
+    let default_inst = if insts.is_empty() { 0 } else { 1 };
+    let chips: Vec<ChipPlayerState> = (0..n_sids)
+        .map(|c| {
+            let is_6581 = chip_is_6581.get(c).copied().unwrap_or(false);
+            ChipPlayerState::new(is_6581, sr, default_inst, muted_voice_mask, c)
+        })
+        .collect();
+
+    let chip_scale = if n_sids == 1 {
+        0.45
+    } else {
+        0.45 / (n_sids as f32).sqrt()
+    };
+
+    let mut state = ChipChunkRenderState {
+        chips,
+        total_rows,
+        rows: rows[..n_ch * total_rows].to_vec(),
+        insts: insts.to_vec(),
+        wt_l: wt_l.to_vec(),
+        wt_r: wt_r.to_vec(),
+        pt_l: pt_l.to_vec(),
+        pt_r: pt_r.to_vec(),
+        ft_l: ft_l.to_vec(),
+        ft_r: ft_r.to_vec(),
+        st_l: st_l.to_vec(),
+        st_r: st_r.to_vec(),
+        row_schedule,
+        cur_row: 0,
+        cur_tick: 0,
+        cur_sample: 0,
+        tick_prepared: false,
+        stereo_mode: VICE_STEREO_MODE.load(Ordering::Relaxed),
+        chip_scale,
+        out: ProgressiveOutputState::new(sr, total_frames, used_voices),
+    };
+
+    launch_progressive_render(sr, total_frames, my_epoch, prog_buf, move |buf, s, e, c| {
+        state.render_chunk(buf, s, e, c)
+    })
+}
+
+/// FFI entry point converting `NativeTrackerPreviewSong` raw pointers into safe slices and launching progressive chip playback.
+///
+/// # Safety
+/// All non-null pointers in `song` must point to valid, aligned arrays of at least the specified lengths.
+pub unsafe fn load_sid_preview_chips_progressive(song: &NativeTrackerPreviewSong) -> usize {
+    let sr = song.sample_rate.max(22050);
+    let n_sids = (song.num_sids as usize).clamp(1, 3);
+    let n_ch = n_sids * 3;
+    if song.total_rows == 0 || song.row_times.is_null() || song.rows.is_null() {
+        return load_pcm_buffer(Vec::new(), sr);
+    }
+    let Some(total_cells) = n_ch.checked_mul(song.total_rows) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+    let Some(time_len) = song.total_rows.checked_add(1) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+
+    let mut chip_6581 = [false; 3];
+    if !song.chip_is_6581.is_null() {
+        let s = std::slice::from_raw_parts(song.chip_is_6581, n_sids);
+        for c in 0..n_sids {
+            chip_6581[c] = s[c] != 0;
+        }
+    }
+
+    let row_times = std::slice::from_raw_parts(song.row_times, time_len);
+    let rows = std::slice::from_raw_parts(song.rows, total_cells);
+    let insts = if !song.insts.is_null() && song.num_insts > 0 {
+        std::slice::from_raw_parts(song.insts, song.num_insts)
+    } else {
+        &[]
+    };
+
+    let table_pair = |l: *const u8, r: *const u8, len: usize| -> (&[u8], &[u8]) {
+        if !l.is_null() && !r.is_null() && len > 0 {
+            (
+                std::slice::from_raw_parts(l, len),
+                std::slice::from_raw_parts(r, len),
+            )
+        } else {
+            (&[], &[])
+        }
+    };
+    let (wt_l, wt_r) = table_pair(song.wt_l, song.wt_r, song.wt_len);
+    let (pt_l, pt_r) = table_pair(song.pt_l, song.pt_r, song.pt_len);
+    let (ft_l, ft_r) = table_pair(song.ft_l, song.ft_r, song.ft_len);
+    let (st_l, st_r) = table_pair(song.st_l, song.st_r, song.st_len);
+
+    load_sid_preview_chips_progressive_slices(
+        song.num_sids,
+        &chip_6581[..n_sids],
+        song.multispeed,
+        sr,
+        song.muted_voice_mask,
+        song.total_rows,
+        row_times,
+        rows,
+        insts,
+        wt_l,
+        wt_r,
+        pt_l,
+        pt_r,
+        ft_l,
+        ft_r,
+        st_l,
+        st_r,
+    )
 }
 
 pub fn buffered_audio_frames() -> usize {
@@ -2358,9 +3397,457 @@ mod tests {
         assert!(ended, "reaching end of finished buffer must signal end");
     }
 
+    fn wait_for_progressive_done(total_frames: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while crate::chipforge_audio_buffered_frames() < total_frames {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "progressive render timed out at {}/{}",
+                crate::chipforge_audio_buffered_frames(),
+                total_frames
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn measure_active_rms_and_hf(sr: u32, start_f: usize, end_f: usize, hf_cutoff_hz: f32) -> (f32, f32) {
+        let data = PLAYER.buffer.lock().unwrap().data.clone();
+        assert!(data.is_render_done());
+        let mut sum_sq = 0.0_f64;
+        let n = (end_f - start_f).max(1);
+        for f in start_f..end_f {
+            let (l, r) = data.sample_lr(f);
+            assert!(l.is_finite() && r.is_finite());
+            let m = 0.5 * (l + r) as f64;
+            sum_sq += m * m;
+        }
+        let rms = (sum_sq / n as f64).sqrt() as f32;
+
+        const FFT_N: usize = 2048;
+        let fft_start = start_f;
+        let mut input = vec![0.0_f32; FFT_N];
+        for (i, dst) in input.iter_mut().enumerate() {
+            let (l, r) = data.sample_lr(fft_start + i);
+            let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
+            *dst = 0.5 * (l + r) * win;
+        }
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(FFT_N);
+        let mut spec = r2c.make_output_vec();
+        r2c.process(&mut input, &mut spec).unwrap();
+        let bin_hz = sr as f32 / FFT_N as f32;
+        let min_k = ((hf_cutoff_hz / bin_hz).ceil() as usize).max(1);
+        let mut hf_energy = 0.0_f32;
+        for c in spec.iter().skip(min_k) {
+            hf_energy += c.norm_sqr();
+        }
+        (rms, hf_energy)
+    }
+
     #[test]
-    fn silent_or_muted_modulator_exposes_oscillator_scope() {
-        // Direct StatefulSidChip HW-modulator tap test: V0 silent/muted while V1 uses TRI+RM (0x15)
+    fn test_chip_stateful_tracker_preview_vol_and_filter() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+
+        assert_eq!(std::mem::size_of::<NativeTrackerPreviewRow>(), 4);
+        assert_eq!(std::mem::align_of::<NativeTrackerPreviewRow>(), 1);
+        assert_eq!(std::mem::size_of::<NativeTrackerPreviewInst>(), 16);
+        assert_eq!(std::mem::align_of::<NativeTrackerPreviewInst>(), 2);
+        assert_eq!(std::mem::align_of::<NativeTrackerPreviewSong>(), 8);
+
+        let sr = 22050_u32;
+        let total_rows = 12_usize;
+        let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.12).collect();
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x08,
+            sr: 0xF4,
+            gate_timer: 0x02,
+            first_wave: 0x09,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 1,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let wt_l = [0x21_u8, 0xFF]; // Sawtooth + Gate, then Stop
+        let wt_r = [0x00_u8, 0x00];
+        let ft_l = [0x90_u8, 0x00, 0xFF]; // LP mode, set cutoff, stop
+        let ft_r = [0x01_u8, 0x0C, 0x00]; // res=0, voice0 mask=1, cutoff=0x0C (~548 Hz on 8580)
+        let chip_is_6581 = [0_u8];
+
+        let run_case = |vol_cmd_data: u8, ft_ptr_cmd: Option<u8>| -> (f32, f32) {
+            let mut rows = vec![
+                NativeTrackerPreviewRow {
+                    note: 0xBD,
+                    inst: 0,
+                    cmd: 0,
+                    data: 0,
+                };
+                3 * total_rows
+            ];
+            rows[0] = NativeTrackerPreviewRow {
+                note: 0x60 + 48, // C-4
+                inst: 1,
+                cmd: 0x0D,
+                data: vol_cmd_data,
+            };
+            if let Some(fp) = ft_ptr_cmd {
+                rows[1] = NativeTrackerPreviewRow {
+                    note: 0xBD,
+                    inst: 0,
+                    cmd: 0x0A,
+                    data: fp,
+                };
+            }
+            let song = NativeTrackerPreviewSong {
+                num_sids: 1,
+                multispeed: 1,
+                sample_rate: sr,
+                muted_voice_mask: 0,
+                _pad0: 0,
+                chip_is_6581: chip_is_6581.as_ptr(),
+                total_rows,
+                row_times: row_times.as_ptr(),
+                rows: rows.as_ptr(),
+                insts: insts.as_ptr(),
+                num_insts: insts.len(),
+                wt_l: wt_l.as_ptr(),
+                wt_r: wt_r.as_ptr(),
+                wt_len: wt_l.len(),
+                pt_l: std::ptr::null(),
+                pt_r: std::ptr::null(),
+                pt_len: 0,
+                ft_l: ft_l.as_ptr(),
+                ft_r: ft_r.as_ptr(),
+                ft_len: ft_l.len(),
+                st_l: std::ptr::null(),
+                st_r: std::ptr::null(),
+                st_len: 0,
+            };
+            let frames = unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
+            assert!(frames > 25000);
+            wait_for_progressive_done(frames);
+            measure_active_rms_and_hf(sr, 4000, 24000, 1500.0)
+        };
+
+        let (rms_vol15, hf_bypass) = run_case(15, None);
+        let (rms_vol4, _) = run_case(4, None);
+        let (rms_filt, hf_filt) = run_case(15, Some(1));
+
+        assert!(
+            rms_vol15 > 0.05 && rms_vol4 > 0.005,
+            "expected audible signal (vol15={rms_vol15}, vol4={rms_vol4})"
+        );
+        assert!(
+            rms_vol4 < rms_vol15 * 0.45,
+            "0x0D $D418 vol=4 (rms={rms_vol4}) should be clearly quieter than vol=15 (rms={rms_vol15})"
+        );
+        assert!(
+            rms_filt > 0.01 && hf_bypass > 1.0,
+            "expected audible filtered signal and strong bypass HF (rms_filt={rms_filt}, hf_bypass={hf_bypass})"
+        );
+        assert!(
+            hf_filt < hf_bypass * 0.15,
+            "0x0A LP filter at cutoff 0x0C should strongly attenuate >1.5kHz energy (hf_filt={hf_filt}, hf_bypass={hf_bypass})"
+        );
+
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn test_chip_stateful_tracker_preview_progressive_chunks_and_commands() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+
+        let sr = 22050_u32;
+        let total_rows = 40_usize; // 4.8s -> spans 3 chunks
+        let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.12).collect();
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x09,
+            sr: 0xC6,
+            gate_timer: 0x02,
+            first_wave: 0x09,
+            vib_delay: 2,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 1,
+            pt_ptr: 1,
+            ft_ptr: 0,
+            st_ptr: 1,
+        }];
+        let wt_l = [0x41_u8, 0xFF];
+        let wt_r = [0x00_u8, 0x00];
+        let pt_l = [0x84_u8, 0x08, 0x08, 0xFF];
+        let pt_r = [0x00_u8, 0x10, 0xF0, 0x02];
+        let st_l = [0x82_u8]; // calculated vibrato / porta
+        let st_r = [0x04_u8];
+        let chip_is_6581 = [0_u8, 1_u8]; // mixed 8580 + 6581
+
+        let mut rows = vec![
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            };
+            6 * total_rows
+        ];
+        // SID 1 ch 0: note + 0x05 AD + 0x01 porta up + 0xBE keyoff
+        rows[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0x05, data: 0x18 };
+        rows[4] = NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x01, data: 1 };
+        rows[12] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0, data: 0 };
+        rows[20] = NativeTrackerPreviewRow { note: 0x60 + 52, inst: 1, cmd: 0x06, data: 0xD4 };
+        // SID 2 ch 3: note at 2.4s (second chunk) + 0x02 porta down
+        rows[3 * total_rows + 20] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 1, cmd: 0, data: 0 };
+        rows[3 * total_rows + 24] = NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x02, data: 1 };
+
+        let song = NativeTrackerPreviewSong {
+            num_sids: 2,
+            multispeed: 1,
+            sample_rate: sr,
+            muted_voice_mask: 0,
+            _pad0: 0,
+            chip_is_6581: chip_is_6581.as_ptr(),
+            total_rows,
+            row_times: row_times.as_ptr(),
+            rows: rows.as_ptr(),
+            insts: insts.as_ptr(),
+            num_insts: insts.len(),
+            wt_l: wt_l.as_ptr(),
+            wt_r: wt_r.as_ptr(),
+            wt_len: wt_l.len(),
+            pt_l: pt_l.as_ptr(),
+            pt_r: pt_r.as_ptr(),
+            pt_len: pt_l.len(),
+            ft_l: std::ptr::null(),
+            ft_r: std::ptr::null(),
+            ft_len: 0,
+            st_l: st_l.as_ptr(),
+            st_r: st_r.as_ptr(),
+            st_len: st_l.len(),
+        };
+
+        let total_frames = unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
+        assert!(total_frames > (sr as usize) * 4);
+        assert_eq!(crate::chipforge_audio_buffered_frames(), (sr as usize) * PROGRESSIVE_CHUNK_SECONDS);
+        wait_for_progressive_done(total_frames);
+
+        let _ = play_audio();
+        crate::chipforge_audio_seek((sr as usize) * 3); // inside SID 2 note
+        let mut scope = [0.0_f32; 128];
+        assert!(get_voice_scope(3, &mut scope));
+        assert!(scope.iter().any(|&v| v.abs() > 0.005), "SID 2 voice 3 scope should have signal");
+        assert!(get_chip_scope(1, &mut scope));
+        assert!(scope.iter().any(|&v| v.abs() > 0.005), "SID 2 chip scope should have signal");
+
+        crate::chipforge_audio_stop();
+    }
+
+    fn make_unit_chunk_state(
+        rows: Vec<NativeTrackerPreviewRow>,
+        insts: Vec<NativeTrackerPreviewInst>,
+        wt_l: Vec<u8>,
+        wt_r: Vec<u8>,
+        st_l: Vec<u8>,
+        st_r: Vec<u8>,
+    ) -> ChipChunkRenderState {
+        let total_rows = rows.len() / 3;
+        let row_schedule = (0..total_rows)
+            .map(|r| RowSchedule {
+                start_sample: r * 1000,
+                end_sample: (r + 1) * 1000,
+                n_ticks: 6,
+            })
+            .collect();
+        ChipChunkRenderState {
+            chips: vec![ChipPlayerState::new(false, 22050, 1, 0, 0)],
+            total_rows,
+            rows,
+            insts,
+            wt_l,
+            wt_r,
+            pt_l: Vec::new(),
+            pt_r: Vec::new(),
+            ft_l: Vec::new(),
+            ft_r: Vec::new(),
+            st_l,
+            st_r,
+            row_schedule,
+            cur_row: 0,
+            cur_tick: 0,
+            cur_sample: 0,
+            tick_prepared: false,
+            stereo_mode: 0,
+            chip_scale: 0.45,
+            out: ProgressiveOutputState::new(22050, total_rows * 1000, [true, false, false, false, false, false, false, false, false]),
+        }
+    }
+
+    #[test]
+    fn test_tick0_cmd_set_sr_preserves_instrument_vibrato() {
+        let insts = vec![NativeTrackerPreviewInst {
+            ad: 0x09,
+            sr: 0xA6,
+            gate_timer: 0x02,
+            first_wave: 0x21,
+            vib_delay: 1,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 1,
+        }];
+        let mut rows = vec![
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            };
+            6
+        ];
+        // Note-on row with 0x06 CmdSetSr must still run instrument st_ptr vibrato on ticks > 0.
+        rows[0] = NativeTrackerPreviewRow {
+            note: GT2_NOTE_MIN + 48,
+            inst: 1,
+            cmd: GT2_CMD_SET_SR,
+            data: 0xD4,
+        };
+        let mut state = make_unit_chunk_state(rows, insts, vec![], vec![], vec![0x02], vec![0x20]);
+
+        state.step_gt2_tick(0, 0, 6);
+        let base_freq = state.chips[0].channels[0].freq;
+        assert_eq!(state.chips[0].channels[0].sr, 0xD4);
+        assert_eq!(state.chips[0].channels[0].st_ptr, 1);
+
+        state.step_gt2_tick(0, 1, 6);
+        let vib_freq = state.chips[0].channels[0].freq;
+        assert_ne!(
+            vib_freq, base_freq,
+            "0x06 CmdSetSr on note-on row must not suppress instrument st_ptr vibrato"
+        );
+    }
+
+    #[test]
+    fn test_exec_wtbl_extended_fx_commands() {
+        let insts = vec![NativeTrackerPreviewInst {
+            ad: 0x09,
+            sr: 0xA6,
+            gate_timer: 0x02,
+            first_wave: 0x00,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 1,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let rows = vec![
+            NativeTrackerPreviewRow {
+                note: GT2_NOTE_MIN + 48,
+                inst: 1,
+                cmd: 0,
+                data: 0,
+            },
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            },
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            },
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            },
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            },
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            },
+        ];
+        // STBL: #1 = 0x0030 (fixed 48), #2 = 0x02,0x10 (vibrato speed 16)
+        let st_l = vec![0x00, 0x02];
+        let st_r = vec![0x30, 0x10];
+        // WTBL:
+        // 1: F1 01 (porta up from STBL #1 -> +48)
+        // 2: F2 01 (porta down from STBL #1 -> -48)
+        // 3: F3 01 (toneporta step toward target_freq by STBL #1)
+        // 4: F4 02 (vibrato from STBL #2)
+        // 5: FB A5 (filt_res = 0xA, filt_mask = 0x5)
+        // 6: FC 77 (filt_cutoff = 0x77)
+        // 7: F8 09 (jump wt_ptr -> 9)
+        // 8: F1 00 (skipped by F8 09)
+        // 9: FB 00 (stop filter -> ft_ptr=0, filt_mask=0)
+        // 10: FF 00 (stop)
+        let wt_l = vec![0xF1, 0xF2, 0xF3, 0xF4, 0xFB, 0xFC, 0xF8, 0xF1, 0xFB, 0xFF];
+        let wt_r = vec![0x01, 0x01, 0x01, 0x02, 0xA5, 0x77, 0x09, 0x00, 0x00, 0x00];
+
+        let mut state = make_unit_chunk_state(rows, insts, wt_l, wt_r, st_l, st_r);
+        state.chips[0].channels[0].last_note = 48;
+        state.chips[0].channels[0].wt_ptr = 1;
+
+        // 1: F1 01
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].channels[0].porta_speed, 0x30);
+
+        // 2: F2 01
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].channels[0].porta_speed, -0x30);
+
+        // 3: F3 01
+        state.chips[0].channels[0].freq = 1000;
+        state.chips[0].channels[0].target_freq = 1100;
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].channels[0].freq, 1000 + 0x30);
+
+        // 4: F4 02
+        let f_before_vib = state.chips[0].channels[0].freq;
+        state.exec_wtbl(0, 0);
+        assert_ne!(state.chips[0].channels[0].freq, f_before_vib);
+
+        // 5: FB A5
+        state.chips[0].ft_ptr = 3;
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].filt_res, 0x0A);
+        assert_eq!(state.chips[0].filt_mask, 0x05);
+
+        // 6: FC 77
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].filt_cutoff, 0x77);
+
+        // 7: F8 09 -> wt_ptr becomes 9 (NOT 10)
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].channels[0].wt_ptr, 9);
+
+        // 9: FB 00 -> stops filter, advances to 10 (FF 00) -> 0
+        state.exec_wtbl(0, 0);
+        assert_eq!(state.chips[0].ft_ptr, 0);
+        assert_eq!(state.chips[0].filt_mask, 0);
+        assert_eq!(state.chips[0].channels[0].wt_ptr, 0);
+    }
+
+    #[test]
+    fn silent_or_muted_modulator_exposes_oscillator_scope_and_live_ctrl_tracks_wtbl() {
+        // 1. Direct StatefulSidChip HW-modulator tap test: V0 silent/muted while V1 uses TRI+RM (0x15)
         let mut sid = StatefulSidChip::new(false, 44100, false);
         sid.write_hw_voice(0, 0x10, 0x1800, 0x800, 0x00, 0xF0, 0.0); // muted TRI modulator, gate=0
         sid.write_hw_voice(1, 0x15, 0x2200, 0x800, 0x00, 0xF0, 1.0); // audible TRI+RM carrier on V1
@@ -2372,5 +3859,89 @@ mod tests {
             max_v0 = max_v0.max(vs[0]);
         }
         assert!(max_v0 - min_v0 > 0.25, "Expected active modulator oscillator scope when V1 uses RM, span={}", max_v0 - min_v0);
+
+        // 2. Progressive GT2 tracker buffer captures muted modulator scope AND live per-tick ctrl
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100_u32;
+        let row_times = [0.0_f64, 0.20, 0.40];
+        let chip_is_6581 = [false];
+        let mut rows = vec![
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            };
+            6
+        ]; // 3 voices * 2 rows
+        // Row 0 on V0 (voice 0): muted note driving freq for V1
+        rows[0] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 2, cmd: 0, data: 0 };
+        // Row 0 on V1 (voice 1): note C-4 with Inst 1 (firstwave 0x11 -> WT step 1 switches to 0x15 TRI+RM)
+        rows[2] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
+
+        let insts = vec![
+            NativeTrackerPreviewInst {
+                ad: 0x00,
+                sr: 0xF0,
+                gate_timer: 0x02,
+                first_wave: 0x11,
+                vib_delay: 0,
+                is_per_note_filter: 0,
+                _pad: 0,
+                wt_ptr: 1,
+                pt_ptr: 0,
+                ft_ptr: 0,
+                st_ptr: 0,
+            },
+            NativeTrackerPreviewInst {
+                ad: 0x00,
+                sr: 0xF0,
+                gate_timer: 0x02,
+                first_wave: 0x11,
+                vib_delay: 0,
+                is_per_note_filter: 0,
+                _pad: 0,
+                wt_ptr: 0,
+                pt_ptr: 0,
+                ft_ptr: 0,
+                st_ptr: 0,
+            },
+        ];
+        // WTBL: 1 = 0x15 (TRI+RM), 0x00; 2 = 0xFF 0x01
+        let wt_l = vec![0x15u8, 0xFF];
+        let wt_r = vec![0x00u8, 0x01];
+
+        let total = load_sid_preview_chips_progressive_slices(
+            1,
+            &chip_is_6581,
+            1,
+            sr,
+            1, // mute V0!
+            2,
+            &row_times,
+            &rows,
+            &insts,
+            &wt_l,
+            &wt_r,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        );
+        assert!(total > 0);
+        let _ = play_audio();
+        crate::chipforge_audio_seek((sr as usize) / 10); // 100 ms in: after WTBL step 1
+
+        let mut scope_v0 = [0.0_f32; 128];
+        assert!(get_voice_scope(0, &mut scope_v0));
+        assert!(scope_v0.iter().any(|&v| v.abs() > 0.02), "Muted modulator V0 should still display oscillator waveform");
+
+        let ctrl_v1 = get_voice_ctrl(1);
+        assert!(ctrl_v1 >= 0 && (ctrl_v1 as u8 & 0x14) == 0x14, "Expected live V1 ctrl 0x14 (TRI+RM) from WTBL, got {ctrl_v1}");
+
+        crate::chipforge_audio_stop();
     }
 }
