@@ -123,6 +123,20 @@
 
               <Border Width="1" Height="12" Background="#232D42" />
 
+              <!-- Live Tempo (BPM / Raw Ticks toggle on click) -->
+              <Border Background="Transparent" Cursor="Hand"
+                      PointerPressed="OnTempoTogglePointerPressed"
+                      ToolTip.Tip="{l:T StageTempoToggleTip}">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                  <TextBlock Text="TEMPO" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                  <TextBlock Name="TempoReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                             Width="58" TextAlignment="Right"
+                             Text="--- BPM" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+
+              <Border Width="1" Height="12" Background="#232D42" />
+
               <!-- Clock & Engine Rate -->
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                 <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
@@ -149,31 +163,32 @@
                 <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="#FFB257"
                            Text="-∞ dB" VerticalAlignment="Center" />
               </StackPanel>
+            </FlexPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" />
-
+            <!-- Right: Live FPS + C64 Hardware Budget (RAM & Raster) -->
+            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">
               <!-- Live Measured FPS -->
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                 <TextBlock Text="FPS" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
                 <TextBlock Name="FpsReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
                            Text="--" VerticalAlignment="Center" />
               </StackPanel>
-            </FlexPanel>
 
-            <!-- Right: C64 Hardware Budget (RAM & Raster) -->
-            <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4"
-                       IsVisible="{Binding Tracker.HasSnapshot}">
-              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <Border Width="1" Height="12" Background="#232D42" IsVisible="{Binding Tracker.HasSnapshot}" />
+
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
+                          IsVisible="{Binding Tracker.HasSnapshot}">
                 <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
                 <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
                            Foreground="{Binding Tracker.RamStatusBrush}"
                            Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="#232D42" IsVisible="{Binding Tracker.HasSnapshot}" />
 
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
-                          ToolTip.Tip="{l:T TrackerRasterTip}">
+                          ToolTip.Tip="{l:T TrackerRasterTip}"
+                          IsVisible="{Binding Tracker.HasSnapshot}">
                 <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
                 <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
                            Foreground="{Binding Tracker.RasterStatusBrush}"
@@ -203,6 +218,7 @@
       <c:VoiceScopeStrip Grid.Row="3" Name="StageScope"
                          StageMode="True"
                          IsBusy="{Binding Preview.IsBusy}"
+                         IsLivePlaying="{Binding Preview.IsPlaying}"
                          HideGroupHeaders="{Binding #VfdToggle.IsChecked}"
                          VfdMode="{Binding #VfdToggle.IsChecked}"
                          SwapSid23="{Binding StageSwapSid23}"

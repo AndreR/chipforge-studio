@@ -34,9 +34,18 @@ internal sealed class ScopeFrame
     public bool ExpandedVfd { get; init; }
     public bool VfdMode { get; init; }
     public StageChipTelemetry[]? ChipTelemetry { get; init; }
+    public ModBridge[]? ModBridges { get; init; }
     public float MasterRms { get; init; }
     public float MasterPeak { get; init; }
 }
+
+/// <summary>Hardware voice modulation bridge rendered between modulator and carrier scopes in StageMode.</summary>
+internal readonly record struct ModBridge(
+    Rect FromFrame,
+    Rect ToFrame,
+    byte ModFlags,
+    bool SourceMuted,
+    bool IsAudibleModulator);
 
 /// <summary>Per-SID chip-global hardware telemetry rendered in StageMode chip column headers.</summary>
 internal readonly record struct StageChipTelemetry(
@@ -80,7 +89,11 @@ internal sealed class ScopeCell
     public string? VfdSeg2Prefix { get; init; }
     public string? VfdSeg2Text { get; init; }
     public Color? VfdSeg2Color { get; init; }
+    public string? VfdSeg3Prefix { get; init; }
+    public string? VfdSeg3Text { get; init; }
+    public Color? VfdSeg3Color { get; init; }
     public float? VfdBusMeterLevel { get; init; }
+    public string? ModReticleText { get; init; }
 }
 
 internal readonly record struct RollNote(float X0, float X1, float Y, Color Color, bool Playing, byte ChipIndex = 0);
@@ -128,7 +141,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
     [ThreadStatic] private static SKPath? t_specCyanPath, t_specAmberPath, t_specRedPath;
     [ThreadStatic] private static SKPath? t_vuMeshPath, t_curvePath, t_areaPath;
     [ThreadStatic] private static SKPath? t_vuOffPath, t_vuNormPath, t_vuAmberPath, t_vuRedPath;
-    [ThreadStatic] private static SKPath? t_hdrOffPath, t_hdrLit1Path, t_hdrLit2Path, t_expDotPath, t_bloomClipPath;
+    [ThreadStatic] private static SKPath? t_hdrOffPath, t_hdrLit1Path, t_hdrLit2Path, t_expDotPath, t_bloomClipPath, t_bridgePath;
     [ThreadStatic] private static Dictionary<uint, SKPath>? t_rollGlowPaths;
     [ThreadStatic] private static SKSurface? t_bloomSurface;
     [ThreadStatic] private static int t_bloomW, t_bloomH;
@@ -422,7 +435,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     float y = (float)(cy - s[i] * amp);
                     if (i == 0) path.MoveTo(x, y); else path.LineTo(x, y);
                 }
-                if (!c.Muted && !c.IsModulatorOnly)
+                if (!c.Muted)
                     hasActiveBloom = true;
             }
         }
@@ -449,17 +462,20 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
                 stroke.PathEffect = null;
                 stroke.Shader = null;
-                stroke.StrokeWidth = (_f.StageMode && _f.EnhancedGlow) ? 7.0f : (_f.StageMode ? 5.0f : 4.0f);
+                float normalBloomWidth = (_f.StageMode && _f.EnhancedGlow) ? 7.0f : (_f.StageMode ? 5.0f : 4.0f);
                 double bloomAlpha = (_f.StageMode && _f.EnhancedGlow) ? 0.50 : 0.55;
                 var bloomClip = t_bloomClipPath ??= new SKPath();
                 bloomClip.Rewind();
                 for (int ci = 0; ci < cellCount; ci++)
                 {
                     var c = _f.Cells[ci];
-                    if (c.Samples is not { Length: > 1 } || c.Muted || c.IsModulatorOnly) continue;
+                    if (c.Samples is not { Length: > 1 } || c.Muted) continue;
                     var bodyRect = Sk(c.Body);
                     bloomClip.AddRect(bodyRect);
-                    stroke.Color = Sk(c.Color, bloomAlpha);
+                    stroke.StrokeWidth = c.IsModulatorOnly
+                        ? (_f.StageMode ? 3.2f : 2.6f)
+                        : normalBloomWidth;
+                    stroke.Color = Sk(c.Color, c.IsModulatorOnly ? bloomAlpha * 0.36 : bloomAlpha);
                     bc.Save();
                     bc.ClipRect(bodyRect);
                     bc.DrawPath(cellPaths[ci], stroke);
@@ -492,13 +508,22 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
             if (c.Samples is { Length: > 1 })
             {
-                stroke.StrokeWidth = c.IsModulatorOnly ? Math.Max(1.1f, traceWidth * 0.85f) : traceWidth;
-                stroke.Color = Sk(c.Color, c.IsModulatorOnly ? 0.62 * dim : dim);
                 if (c.IsModulatorOnly)
-                    stroke.PathEffect = t_modDash ??= SKPathEffect.CreateDash([4f, 3f], 0f);
-                canvas.DrawPath(cellPaths[ci], stroke);
-                if (c.IsModulatorOnly)
+                {
+                    stroke.StrokeWidth = 1.15f;
+                    stroke.StrokeCap = SKStrokeCap.Round;
+                    stroke.Color = Sk(c.Color, 0.62 * dim);
+                    stroke.PathEffect = t_modDash ??= SKPathEffect.CreateDash([1.6f, 2.2f], 0f);
+                    canvas.DrawPath(cellPaths[ci], stroke);
                     stroke.PathEffect = null;
+                    stroke.StrokeCap = SKStrokeCap.Butt;
+                }
+                else
+                {
+                    stroke.StrokeWidth = traceWidth;
+                    stroke.Color = Sk(c.Color, dim);
+                    canvas.DrawPath(cellPaths[ci], stroke);
+                }
             }
             else
             {
@@ -507,12 +532,15 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 canvas.DrawLine((float)b.X + 2, cy, (float)b.Right - 2, cy, stroke);
             }
 
-            // Frame
-            stroke.StrokeWidth = 1;
-            stroke.Color = c.Highlight && !c.Muted ? Sk(c.Color, _f.StageMode ? 0.65 : 0.55) : Sk(_f.Frame);
-            canvas.DrawRoundRect(new SKRect(fr.Left + 0.5f, fr.Top + 0.5f, fr.Right - 0.5f, fr.Bottom - 0.5f), cellRadius, cellRadius, stroke);
+            if (_f.StageMode && b.Height >= 30 && !string.IsNullOrEmpty(c.ModReticleText))
+            {
+                var retFont = t_vfdFont ??= new SKFont(SharedVfdTypeface, 9.2f);
+                retFont.Size = 9.0f;
+                fill.Color = new SKColor(255, 178, 91, c.Muted ? (byte)105 : (byte)175);
+                canvas.DrawText(c.ModReticleText, (float)b.Left + 7f, (float)b.Bottom - 6f, SKTextAlign.Left, retFont, fill);
+            }
 
-            // Integrated VFD Header Strip above CRT waveform when VfdMode is active
+            // Integrated VFD Header Strip above CRT waveform BEFORE cell border so top round corners stay crisp
             if (_f.StageMode && _f.VfdMode && (!string.IsNullOrEmpty(c.VfdHeaderText) || !string.IsNullOrEmpty(c.VfdSegText)))
             {
                 var hRect = new SKRect(fr.Left + 1f, fr.Top + 1f, fr.Right - 1f, Math.Max(fr.Top + 14f, (float)c.Body.Top - 1f));
@@ -531,10 +559,13 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     c.VfdSeg2Prefix,
                     c.VfdSeg2Text,
                     c.VfdSeg2Color,
-                    topCornerRadius: _f.StageMode ? 6f : 3f,
+                    topCornerRadius: Math.Max(1f, cellRadius - 1f),
                     busMeterLevel: c.VfdBusMeterLevel,
                     dotRightText: c.VfdHeaderRightText,
-                    dotRightColor: c.VfdHeaderRightColor);
+                    dotRightColor: c.VfdHeaderRightColor,
+                    seg3PrefixLabel: c.VfdSeg3Prefix,
+                    seg3Text: c.VfdSeg3Text,
+                    seg3Color: c.VfdSeg3Color);
             }
             // LED (minimal mode)
             else if (c.LedPos != default)
@@ -550,6 +581,11 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 fill.Color = c.Led > 0.01f && !c.Muted ? Sk(c.Color, 0.35 + 0.65 * c.Led) : Sk(_f.Frame);
                 canvas.DrawCircle(lx, ly, ledRadius, fill);
             }
+
+            // Frame drawn AFTER header strip so upper rounded corners wrap the VFD bezel cleanly
+            stroke.StrokeWidth = 1;
+            stroke.Color = c.Highlight && !c.Muted ? Sk(c.Color, _f.StageMode ? 0.65 : 0.55) : Sk(_f.Frame);
+            canvas.DrawRoundRect(new SKRect(fr.Left + 0.5f, fr.Top + 0.5f, fr.Right - 0.5f, fr.Bottom - 0.5f), cellRadius, cellRadius, stroke);
         }
 
         // Roll / spectrum cell backgrounds
@@ -563,9 +599,16 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             {
                 var rh = new SKRect(rr.Left + 1f, rr.Top + 1f, rr.Right - 1f, rr.Top + 21f);
                 bool singleSid = _f.Cells.Length <= 5;
-                VfdAnnunciator[] rollAnns = singleSid
-                    ? [new("V1", true, VfdDisplayControl.VfdCyan), new("V2", true, VfdDisplayControl.VfdAmber), new("V3", true, Color.Parse("#78FF9C"))]
-                    : [new("SID1", true, VfdDisplayControl.VfdCyan), new("SID2", true, VfdDisplayControl.VfdAmber), new("SID3", true, Color.Parse("#78FF9C"))];
+                int chipCnt = _f.ChipTelemetry is { Length: > 0 } ct ? ct.Length : (singleSid ? 1 : 2);
+                VfdAnnunciator[] rollAnns =
+                [
+                    new("SID1", true, VfdDisplayControl.VfdCyan),
+                    new("SID2", !singleSid && chipCnt >= 2, VfdDisplayControl.VfdAmber),
+                    new("SID3", !singleSid && chipCnt >= 3, Color.Parse("#78FF9C")),
+                    new("V1", singleSid, VfdDisplayControl.VfdCyan),
+                    new("V2", singleSid, VfdDisplayControl.VfdAmber),
+                    new("V3", singleSid, Color.Parse("#78FF9C")),
+                ];
                 VfdDisplayControl.DrawVfdStripHeader(canvas, rh, "PIANO ROLL", VfdDisplayControl.VfdCyan,
                     rollAnns, fill, stroke);
             }
@@ -1069,7 +1112,120 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             canvas.Restore();
         }
 
+        if (_f.StageMode && _f.ModBridges is { Length: > 0 } bridges)
+            DrawModBridges(canvas, bridges, _f.VfdMode, stroke, glow, fill);
+
         canvas.Restore();
+    }
+
+    private static void DrawModBridges(
+        SKCanvas canvas,
+        ModBridge[] bridges,
+        bool vfdMode,
+        SKPaint stroke,
+        SKPaint glow,
+        SKPaint fill)
+    {
+        var path = t_bridgePath ??= new SKPath();
+
+        void DrawTrace(bool isRm, bool active, bool muted, ModBridge m)
+        {
+            byte activeAlpha = muted ? (byte)110 : (byte)220;
+            SKColor col = active
+                ? (isRm ? new SKColor(255, 174, 62, activeAlpha) : new SKColor(70, 246, 218, activeAlpha))
+                : (isRm ? new SKColor(68, 56, 40, 78) : new SKColor(42, 74, 88, 78));
+
+            path.Rewind();
+            float tipX, tipY, dirY;
+            float padX, padY;
+
+            if (m.ToFrame.Top > m.FromFrame.Bottom)
+            {
+                // Downward V1->V2 / V2->V3 parallel etched bus lines in the 8px vertical gap:
+                // SYN runs on the upper lane (midY = y0 + 2.5) to [SYN]; RM runs on the lower lane (midY = y0 + 5.5) to [RNG]
+                float xSrc = vfdMode
+                    ? (float)Math.Clamp(m.FromFrame.Right - (isRm ? 51.0 : 59.0), m.FromFrame.Left + 24.0, m.FromFrame.Right - 14.0)
+                    : (float)Math.Clamp(m.FromFrame.Left + (isRm ? 32.0 : 22.0), m.FromFrame.Left + 12.0, m.FromFrame.Right - 12.0);
+                float xDst = vfdMode
+                    ? (float)Math.Clamp(m.ToFrame.Right - (isRm ? 86.0 : 114.0), m.ToFrame.Left + 24.0, m.ToFrame.Right - 14.0)
+                    : xSrc;
+                float y0 = (float)m.FromFrame.Bottom - 0.5f;
+                float y1 = (float)m.ToFrame.Top + 0.5f;
+                float midY = y0 + (isRm ? 5.5f : 2.5f);
+
+                path.MoveTo(xSrc, y0);
+                path.LineTo(xSrc, midY);
+                path.LineTo(xDst, midY);
+                path.LineTo(xDst, y1);
+                padX = xSrc; padY = y0;
+                tipX = xDst; tipY = y1;
+                dirY = 1f;
+            }
+            else
+            {
+                // Non-crossing V3->V1 dual return buses along the right column margin:
+                // RM runs inner rail (edgeX + 4.0) at y = Top + 15.0; SYN runs outer rail (edgeX + 8.0) at y = Top + 10.5
+                float edgeX = (float)Math.Max(m.FromFrame.Right, m.ToFrame.Right);
+                float railX = edgeX + (isRm ? 4.0f : 8.0f);
+                float yOff = isRm ? 15.0f : 10.5f;
+                float y0 = (float)m.FromFrame.Top + yOff;
+                float y1 = (float)m.ToFrame.Top + yOff;
+
+                path.MoveTo((float)m.FromFrame.Right - 0.5f, y0);
+                path.LineTo(railX, y0);
+                path.LineTo(railX, y1);
+                path.LineTo((float)m.ToFrame.Right + 0.5f, y1);
+                padX = (float)m.FromFrame.Right - 0.5f; padY = y0;
+                tipX = (float)m.ToFrame.Right + 0.5f; tipY = y1;
+                dirY = 0f;
+            }
+
+            if (active)
+            {
+                glow.StrokeWidth = 3.0f;
+                glow.Color = col.WithAlpha((byte)(activeAlpha * 0.35f));
+                canvas.DrawPath(path, glow);
+            }
+
+            stroke.StrokeWidth = active ? 1.4f : 0.95f;
+            stroke.StrokeCap = SKStrokeCap.Round;
+            stroke.StrokeJoin = SKStrokeJoin.Round;
+            stroke.Color = col;
+            canvas.DrawPath(path, stroke);
+            stroke.StrokeCap = SKStrokeCap.Butt;
+            stroke.StrokeJoin = SKStrokeJoin.Miter;
+
+            fill.Color = col;
+            canvas.DrawCircle(padX, padY, active ? 2.0f : 1.4f, fill);
+            float ah = active ? 3.2f : 2.3f;
+            path.Rewind();
+            if (dirY > 0.5f)
+            {
+                path.MoveTo(tipX, tipY + 0.5f);
+                path.LineTo(tipX - ah, tipY - ah);
+                path.LineTo(tipX + ah, tipY - ah);
+            }
+            else
+            {
+                path.MoveTo(tipX - 0.5f, tipY);
+                path.LineTo(tipX + ah, tipY - ah);
+                path.LineTo(tipX + ah, tipY + ah);
+            }
+            path.Close();
+            canvas.DrawPath(path, fill);
+        }
+
+        // Render inactive pre-etched traces first, then active glowing traces on top
+        foreach (var m in bridges)
+        {
+            if ((m.ModFlags & 0x02) == 0) DrawTrace(isRm: false, active: false, m.SourceMuted, m);
+            if ((m.ModFlags & 0x04) == 0) DrawTrace(isRm: true, active: false, m.SourceMuted, m);
+        }
+        foreach (var m in bridges)
+        {
+            if ((m.ModFlags & 0x02) != 0) DrawTrace(isRm: false, active: true, m.SourceMuted, m);
+            if ((m.ModFlags & 0x04) != 0) DrawTrace(isRm: true, active: true, m.SourceMuted, m);
+        }
     }
 
     internal static Color Lerp(Color a, Color b, double t) => Color.FromArgb(

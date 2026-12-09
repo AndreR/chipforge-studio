@@ -1,3 +1,6 @@
+using System;
+using System.ComponentModel;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using ChipForge.Core;
@@ -9,6 +12,9 @@ namespace ChipForge.Gui.Shell;
 public partial class MonitorDock : UserControl
 {
     private MainViewModel? _vm;
+    private bool _isAttached;
+    private bool _rafScheduled;
+    private bool _rafRunning;
 
     public MonitorDock()
     {
@@ -33,23 +39,139 @@ public partial class MonitorDock : UserControl
         }
     }
 
-    protected override void OnDataContextChanged(System.EventArgs e)
+    protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
-        if (_vm is not null) _vm.Preview.Tick -= OnTick;
+        if (_vm is not null)
+        {
+            _vm.Preview.Tick -= OnTick;
+            _vm.Preview.PropertyChanged -= OnPreviewPropertyChanged;
+        }
         _vm = DataContext as MainViewModel;
-        if (_vm is not null) _vm.Preview.Tick += OnTick;
+        if (_vm is not null)
+        {
+            _vm.Preview.Tick += OnTick;
+            _vm.Preview.PropertyChanged += OnPreviewPropertyChanged;
+            if (ShouldRunRaf())
+                EnsureRafStarted();
+        }
+        else
+        {
+            StopRaf();
+        }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttached = true;
+        if (IsVisible && _vm is not null)
+        {
+            UpdateStrip();
+            EnsureRafStarted();
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _isAttached = false;
+        StopRaf();
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty)
+        {
+            if (IsVisible)
+            {
+                UpdateStrip();
+                EnsureRafStarted();
+            }
+            else
+            {
+                StopRaf();
+            }
+        }
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Services.PreviewController.IsPlaying) or nameof(Services.PreviewController.IsBusy))
+        {
+            if (ShouldRunRaf())
+                EnsureRafStarted();
+            else
+                StopRaf();
+        }
+    }
+
+    private bool ShouldRunRaf() =>
+        _isAttached && IsVisible && _vm is not null && (_vm.Preview.IsPlaying || _vm.Preview.IsBusy);
+
+    private void EnsureRafStarted()
+    {
+        if (_rafScheduled || !ShouldRunRaf())
+            return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null)
+            return;
+        _rafScheduled = true;
+        _rafRunning = true;
+        top.RequestAnimationFrame(OnRafFrame);
+    }
+
+    private void StopRaf() => _rafRunning = false;
+
+    private void OnRafFrame(TimeSpan _)
+    {
+        _rafScheduled = false;
+        if (!ShouldRunRaf())
+        {
+            _rafRunning = false;
+            return;
+        }
+
+        UpdateStrip();
+
+        if (ShouldRunRaf())
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top is not null)
+            {
+                _rafScheduled = true;
+                _rafRunning = true;
+                top.RequestAnimationFrame(OnRafFrame);
+                return;
+            }
+        }
+        _rafRunning = false;
     }
 
     private void OnTick()
     {
         if (_vm is null || !IsVisible) return;
+        if (ShouldRunRaf())
+        {
+            if (!_rafRunning)
+                EnsureRafStarted();
+            if (_rafRunning)
+                return;
+        }
+        _rafRunning = false;
+        UpdateStrip();
+    }
+
+    private void UpdateStrip()
+    {
+        if (_vm is null || !IsVisible) return;
         var p = _vm.Preview;
         int chipCount = p.IsPlaying && p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
-            ? System.Math.Max(_vm.Session.NumSids, PreviewAudioService.LastSidPreviewChipCount)
+            ? Math.Max(_vm.Session.NumSids, PreviewAudioService.LastSidPreviewChipCount)
             : _vm.Session.NumSids;
         int voiceCount = p.IsSidPreview
-            ? System.Math.Max(p.MonitorVoiceCount, chipCount * 3)
+            ? Math.Max(p.MonitorVoiceCount, chipCount * 3)
             : p.MonitorVoiceCount;
         ScopeStrip.Update(
             p.PositionSec,

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using ChipForge.Core;
 using ChipForge.Gui.Controls;
 using ChipForge.Gui.ViewModels;
@@ -34,6 +35,8 @@ public partial class ScopeStageView : UserControl
         string Language);
 
     private static readonly ChipFilterState OffFilterState = new("OFF", 0, 0, 0, false);
+    private static readonly IBrush TempoNormalBrush = new SolidColorBrush(Color.Parse("#3DD6C6"));
+    private static readonly IBrush TempoModifiedBrush = new SolidColorBrush(Color.Parse("#FFB257"));
 
     private MainViewModel? _vm;
     private readonly float[] _vfdBusPeaks = new float[3];
@@ -57,12 +60,41 @@ public partial class ScopeStageView : UserControl
     private bool _rafRunning;
     private bool _rafScheduled;
     private bool _isAttached;
+    private bool _showRawTempo;
 
     public ScopeStageView()
     {
         InitializeComponent();
         StageScope.VoiceMuteToggled += v => _vm?.Preview.ToggleChannelMute(v);
         StageScope.VoiceSoloToggled += v => _vm?.Preview.ToggleChannelSolo(v);
+        VfdTelemetryBar.TempoClicked += ToggleTempoDisplayMode;
+        VfdTelemetryBar.TempoHoverChanged += over =>
+            ToolTip.SetTip(VfdTelemetryBar, over ? Loc.Instance["StageTempoToggleTip"] : null);
+    }
+
+    private void OnTempoTogglePointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            e.Handled = true;
+            ToggleTempoDisplayMode();
+        }
+    }
+
+    private void ToggleTempoDisplayMode()
+    {
+        _showRawTempo = !_showRawTempo;
+        if (_vm is null) return;
+        var p = _vm.Preview;
+        var s = _vm.Session;
+        var snap = _vm.Tracker.Snapshot;
+        double posSec = p.IsPlaying
+            ? (PreviewAudioService.GetStatus() is { TotalFrames: > 0 } st ? st.CurrentSec : 0.0)
+            : p.PositionSec;
+        int chipCount = p.IsPlaying && p.IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+            ? Math.Max(s.NumSids, PreviewAudioService.LastSidPreviewChipCount)
+            : s.NumSids;
+        UpdateTelemetryHud(p, s, snap, chipCount, posSec);
     }
 
     private void OnChannelChipPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
@@ -328,7 +360,6 @@ public partial class ScopeStageView : UserControl
             vfd.Annunciators =
             [
                 new($"SID{c + 1}", true, VfdDisplayControl.VfdCyan),
-                new(addr, true, VfdDisplayControl.VfdCyan),
                 new("8580", !is6581, VfdDisplayControl.VfdCyan),
                 new("6581", is6581, VfdDisplayControl.VfdAmber),
                 new("L", stereo == "L", VfdDisplayControl.VfdAmber, Width: 15),
@@ -345,12 +376,14 @@ public partial class ScopeStageView : UserControl
 
             string cutHex = fltOn ? $"{filt.Cutoff:X2}" : "00";
             string resHex = fltOn ? $"{filt.Resonance:X1}" : "0";
+            string addrHex = addr.TrimStart('$');
             var cutCol = filt.HasConflict ? VfdDisplayControl.VfdRed : VfdDisplayControl.VfdCyan;
             vfd.SegmentFields =
             [
                 new($"V{baseVoice + 1} NOTE", vNote0, vOn0 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
                 new($"V{baseVoice + 2} NOTE", vNote1, vOn1 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
                 new($"V{baseVoice + 3} NOTE", vNote2, vOn2 ? VfdDisplayControl.VfdCyan : VfdDisplayControl.VfdAmber, 3),
+                new("ADDR", addrHex, VfdDisplayControl.VfdCyan, 4, FixedPrefix: "$"),
                 new("CUT", cutHex, cutCol, 2, FixedPrefix: "$"),
                 new("RES", resHex, VfdDisplayControl.VfdAmber, 1),
                 new("VOL", noMasterVol ? "-" : "F", VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
@@ -417,20 +450,56 @@ public partial class ScopeStageView : UserControl
         string posText;
         bool isBarDownbeat = false;
         bool isBeat = false;
+        int curRow = 0;
+        double liveBpm;
+        double baseBpm = s.HasMidi ? (s.MidiStats?.Bpm ?? 0.0) : (s.StandaloneSong?.Bpm ?? 0.0);
         if (snap is not null && snap.TotalRows > 0)
         {
-            int row = snap.RowForTime(posSec);
+            curRow = snap.RowForTime(posSec);
             int barRows = Math.Max(1, snap.BarRows);
             int beatRows = Math.Max(1, snap.BeatRows);
-            int bar = row / barRows + 1;
-            posText = $"T{bar:D3} · ${row:X3}";
+            int bar = curRow / barRows + 1;
+            posText = $"T{bar:D3} · ${curRow:X3}";
 
-            isBarDownbeat = p.IsPlaying && (row % barRows) == 0;
-            isBeat = p.IsPlaying && (row % beatRows) == 0;
+            isBarDownbeat = p.IsPlaying && (curRow % barRows) == 0;
+            isBeat = p.IsPlaying && (curRow % beatRows) == 0;
+            liveBpm = snap.InstantBpm(curRow, p.SpeedPct);
         }
         else
         {
             posText = $"{TimeSpan.FromSeconds(Math.Max(0, posSec)):mm\\:ss\\.f}";
+            liveBpm = baseBpm > 0 ? baseBpm * (Math.Clamp(p.SpeedPct, 25, 400) / 100.0) : 0.0;
+        }
+        bool tempoSpeedModified = p.SpeedPct != 100 && (liveBpm > 0.0 || snap is { TotalRows: > 0 });
+        string tempoText;
+        if (_showRawTempo)
+        {
+            bool isNtsc = s.VideoStandardIndex == 1;
+            if (snap is { TotalRows: > 0 })
+            {
+                var raw = snap.GetRawTempoAt(curRow, s.Multispeed, isNtsc);
+                tempoText = raw.FunkR > 0
+                    ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"F {raw.Ticks:D2}/{raw.FunkR:D2}")
+                    : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{raw.Ticks,3} TKS");
+            }
+            else if (baseBpm > 0)
+            {
+                double frameHz = isNtsc ? 60.0 : 50.0;
+                double tickHz = frameHz * (s.Multispeed == 0 ? 0.5 : Math.Max(1, s.Multispeed));
+                int rawTicks = Math.Clamp((int)Math.Round((60.0 / (baseBpm * 4.0)) * tickHz), 2, 255);
+                tempoText = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{rawTicks,3} TKS");
+            }
+            else
+            {
+                tempoText = "--- TKS";
+            }
+        }
+        else
+        {
+            int roundedBpm = liveBpm > 0.0 ? Math.Clamp((int)Math.Round(liveBpm), 1, 999) : 0;
+            tempoText = roundedBpm > 0
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{roundedBpm,3} BPM")
+                : "--- BPM";
         }
 
         if (_vm is not null && _vm.StageVfdMode)
@@ -471,12 +540,12 @@ public partial class ScopeStageView : UserControl
 
                     var m = snap.ComputeBudgetMetrics(maxRam);
                     _cachedRamText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"{m.EstimatedTotalRamBytes / 1024.0:F1}/{m.TargetRamBytes / 1024.0:F1}K");
+                        $"{m.EstimatedTotalRamBytes / 1024.0,4:F1}/{m.TargetRamBytes / 1024.0,4:F1}K");
                     _cachedRamStatus = m.RamRatio > 1.0 ? 2 : (m.RamRatio >= 0.80 ? 1 : 0);
 
                     var r = snap.EstimateRasterTime(multispeed, isNtsc);
                     _cachedRasterText = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"{r.EstimatedLines}/{r.FrameLines}  {r.CpuPct:F0}%");
+                        $"{r.EstimatedLines,3}/{r.FrameLines} {r.CpuPct,3:F0}%");
                     _cachedRasterStatus = r.CpuPct > 70.0 ? 2 : (r.CpuPct >= 40.0 ? 1 : 0);
                 }
 
@@ -497,6 +566,8 @@ public partial class ScopeStageView : UserControl
                 peakNorm,
                 isClip,
                 fps,
+                tempoText,
+                tempoSpeedModified,
                 snap is not null,
                 ramText,
                 ramStatus,
@@ -509,6 +580,12 @@ public partial class ScopeStageView : UserControl
         string fpsText = stdFps > 0 ? $"{stdFps}" : "--";
         if (!string.Equals(FpsReadout.Text, fpsText, StringComparison.Ordinal))
             FpsReadout.Text = fpsText;
+
+        if (!string.Equals(TempoReadout.Text, tempoText, StringComparison.Ordinal))
+            TempoReadout.Text = tempoText;
+        var tempoBrush = tempoSpeedModified ? TempoModifiedBrush : TempoNormalBrush;
+        if (!ReferenceEquals(TempoReadout.Foreground, tempoBrush))
+            TempoReadout.Foreground = tempoBrush;
 
         string polyText = $"{active} / {totalVoices}";
         if (!string.Equals(PolyReadout.Text, polyText, StringComparison.Ordinal))
