@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Kopiuj, wytnij, wklej, wklej mieszanie"
+              "description": "Kopiuj, Wytnij, Wklej, Interpolacja FX"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,35 +239,23 @@
     {
       "id": "shortcuts",
       "title": "Skróty klawiszowe",
-      "subtitle": "Skróty globalne i robocze",
+      "subtitle": "Wszystkie skróty globalne, Trackera, Syntha i myszy",
       "sections": [
         {
           "heading": "Skróty globalne",
-          "body": "Dostępne w każdym widoku:",
+          "body": "Dostępne w każdym obszarze roboczym:",
           "rows": [
             {
               "key": "F1",
-              "description": "Otwórz ten podręcznik"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Otwórz skróty klawiszowe SID Trackera"
+              "description": "Otwórz ten podręcznik pomocy (Esc zamyka)"
             },
             {
               "key": "F5",
               "description": "Konwertuj utwór (.sng / .sid)"
             },
             {
-              "key": "F6 / F7",
-              "description": "Odtwórz od bieżącego wiersza kursora w Trackerze"
-            },
-            {
-              "key": "F8",
-              "description": "Zatrzymaj odtwarzanie"
-            },
-            {
               "key": "F11",
-              "description": "Pełnoekranowa scena oscyloskopów"
+              "description": "Przełącz pełnoekranową scenę oscyloskopów"
             },
             {
               "key": "Esc",
@@ -286,16 +274,152 @@
               "description": "Zapisz projekt (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
-              "description": "Odtwórz / wstrzymaj podgląd"
+              "key": "Ctrl+Spacja",
+              "description": "Odtwórz / Wstrzymaj podgląd"
             },
             {
               "key": "Ctrl+1 .. 8",
-              "description": "Przełącz obszar roboczy"
+              "description": "Przełącz obszary robocze"
             },
             {
               "key": "Ctrl+~",
-              "description": "Pokaż/ukryj konsolę diagnostyczną"
+              "description": "Pokaż / ukryj konsolę diagnostyczną"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Nawigacja i odtwarzanie",
+          "body": "W edytorze patternów (Shift+F1 otwiera ściągawkę):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Pokaż / ukryj skróty Trackera"
+            },
+            {
+              "key": "Spacja",
+              "description": "Włącz / wyłącz tryb edycji"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Odtwarzaj od wiersza kursora"
+            },
+            {
+              "key": "F8",
+              "description": "Zatrzymaj odtwarzanie"
+            },
+            {
+              "key": "Alt+Spacja",
+              "description": "Odsłuchaj bieżący wiersz na wszystkich głosach"
+            },
+            {
+              "key": "Strzałki",
+              "description": "Nawigacja po komórkach (z Shiftem: zaznacz blok)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Skok o takt"
+            },
+            {
+              "key": "Home / End",
+              "description": "Skok na początek / koniec patternu"
+            },
+            {
+              "key": "Tab / Shift+Tab",
+              "description": "Przejdź do następnego / poprzedniego głosu"
+            },
+            {
+              "key": "Enter",
+              "description": "Otwórz instrument pod kursorem w edytorze Synth"
+            },
+            {
+              "key": "Esc",
+              "description": "Wyczyść zaznaczenie / zamknij nakładkę"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Edycja i bloki",
+          "body": "Wprowadzanie w trybie edycji i operacje na blokach:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Wpisuj nuty w 2+ oktawach (0–F hex w Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Zmień oktawę edycji o −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Wstaw Gate-Off / Release (===) w kolumnie nut"
+            },
+            {
+              "key": "+ / =",
+              "description": "Wstaw Gate-On (---) w kolumnie nut"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Wyczyść bieżącą podkolumnę"
+            },
+            {
+              "key": "Ins / Shift+Back",
+              "description": "Wstaw wiersz / usuń wiersz"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Cofnij / Ponów"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Kopiuj / Wytnij / Wklej blok"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "Interpoluj FX w zaznaczeniu / resetuj komórkę"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Transponuj zaznaczenie o ±1 półton"
+            },
+            {
+              "key": "Shift+Alt+↑ / ↓",
+              "description": "Transponuj zaznaczenie o ±1 oktawę"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Paleta poleceń / Znajdź i zamień"
+            }
+          ]
+        },
+        {
+          "heading": "Edytor Synth",
+          "body": "Odsłuch na żywo wybranego instrumentu SID:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Graj instrumentem w 2 oktawach z klawiatury PC"
+            },
+            {
+              "key": ", / .",
+              "description": "Przesuń oktawę klawiatury o −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Mysz i modyfikatory precyzji",
+          "body": "Modyfikatory dla pokręteł, transportu, oscyloskopów i osi czasu:",
+          "rows": [
+            {
+              "key": "Shift+Przeciągnij",
+              "description": "Precyzyjna regulacja (×0,1) · pętla A/B na pasku transportu"
+            },
+            {
+              "key": "Prawy / Ctrl+Klik",
+              "description": "Solo głosu na Scenie / Oscyloskopie (Lewy: Mute)"
+            },
+            {
+              "key": "Shift+ / Dwuklik",
+              "description": "Oś czasu: zakres (Shift) · otwórz pattern (Dwuklik) · wycisz (Prawy)"
             }
           ]
         }

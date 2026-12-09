@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Strg+C / X / V / I",
-              "description": "Kopieren, Ausschneiden, Einfügen, Misch-Einfügen"
+              "description": "Kopieren, Ausschneiden, Einfügen, FX-Interpolation"
             },
             {
               "key": "Alt+↑ / Alt+↓",
@@ -239,7 +239,7 @@
     {
       "id": "shortcuts",
       "title": "Tastenkürzel",
-      "subtitle": "Alle globalen und modulbezogenen Shortcuts",
+      "subtitle": "Alle globalen, Tracker-, Synth- und Maus-Shortcuts",
       "sections": [
         {
           "heading": "Globale Shortcuts",
@@ -247,23 +247,11 @@
           "rows": [
             {
               "key": "F1",
-              "description": "Dieses Hilfe-Handbuch öffnen"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Tracker-Tastenkürzel im SID Tracker öffnen"
+              "description": "Dieses Hilfe-Handbuch öffnen (Esc zum Schließen)"
             },
             {
               "key": "F5",
               "description": "Song konvertieren (.sng / .sid)"
-            },
-            {
-              "key": "F6 / F7",
-              "description": "Ab aktueller Cursor-Zeile im Tracker abspielen"
-            },
-            {
-              "key": "F8",
-              "description": "Wiedergabe stoppen"
             },
             {
               "key": "F11",
@@ -296,6 +284,142 @@
             {
               "key": "Strg+~",
               "description": "Diagnose-Konsole ein-/ausblenden"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigation & Wiedergabe",
+          "body": "Im Pattern-Editor (Shift+F1 öffnet die Kurzübersicht direkt im Tracker):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Tracker-Tastenkürzel-Overlay ein-/ausblenden"
+            },
+            {
+              "key": "Leertaste",
+              "description": "Edit-Modus ein-/ausschalten"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Ab aktueller Cursor-Zeile abspielen"
+            },
+            {
+              "key": "F8",
+              "description": "Wiedergabe stoppen"
+            },
+            {
+              "key": "Alt+Leertaste",
+              "description": "Aktuelle Zeile über alle Stimmen vorhören"
+            },
+            {
+              "key": "Pfeiltasten",
+              "description": "Zelle / Unterspalte navigieren (mit Umschalt: Block markieren)"
+            },
+            {
+              "key": "Bild↑ / Bild↓",
+              "description": "Taktweise im Pattern springen"
+            },
+            {
+              "key": "Pos1 / Ende",
+              "description": "Zum Pattern-Anfang / -Ende springen"
+            },
+            {
+              "key": "Tab / Umschalt+Tab",
+              "description": "Zur nächsten / vorherigen Stimme wechseln"
+            },
+            {
+              "key": "Enter",
+              "description": "Instrument unter dem Cursor im Synth-Editor öffnen"
+            },
+            {
+              "key": "Esc",
+              "description": "Markierung aufheben bzw. Overlay schließen"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Bearbeiten & Blöcke",
+          "body": "Eingabe im Edit-Modus und Block-Operationen:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Noten über 2+ Oktaven per PC-Klaviatur eingeben (Hex 0–F in Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Edit-Oktave um −1 / +1 verschieben"
+            },
+            {
+              "key": "1 / -",
+              "description": "Gate-Off / Release (===) in Notenspalte setzen"
+            },
+            {
+              "key": "+ / =",
+              "description": "Gate-On (---) in Notenspalte setzen"
+            },
+            {
+              "key": "Entf / Backspace",
+              "description": "Aktuelle Unterspalte leeren"
+            },
+            {
+              "key": "Einfg / Umsch.+Back",
+              "description": "Zeile einfügen / Zeile löschen"
+            },
+            {
+              "key": "Strg+Z / Strg+Y",
+              "description": "Rückgängig / Wiederholen"
+            },
+            {
+              "key": "Strg+C / X / V",
+              "description": "Block kopieren / ausschneiden / einfügen"
+            },
+            {
+              "key": "Strg+I / Strg+R",
+              "description": "FX im Block interpolieren / Zellen-Override zurücksetzen"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Markierten Block um ±1 Halbton transponieren"
+            },
+            {
+              "key": "Umsch.+Alt+↑ / ↓",
+              "description": "Markierten Block um ±1 Oktave transponieren"
+            },
+            {
+              "key": "Strg+K / Strg+H",
+              "description": "Command Palette / Suchen & Ersetzen öffnen"
+            }
+          ]
+        },
+        {
+          "heading": "Synth-Editor",
+          "body": "Live-Vorhören des ausgewählten SID-Instruments:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Instrument über 2 Oktaven per PC-Klaviatur anspielen"
+            },
+            {
+              "key": ", / .",
+              "description": "Klaviatur-Oktave um −1 / +1 verschieben"
+            }
+          ]
+        },
+        {
+          "heading": "Maus- & Präzisionskürzel",
+          "body": "Modifikatoren für Regler, Transport, Oszilloskope und Timeline:",
+          "rows": [
+            {
+              "key": "Umschalt+Ziehen",
+              "description": "Feinjustierung (×0,1) auf Reglern · A/B-Loop in der Transport-Leiste"
+            },
+            {
+              "key": "Rechts- / Strg+Klick",
+              "description": "Stimme auf Bühne / Oszilloskop solo schalten (Linksklick: Mute)"
+            },
+            {
+              "key": "Umschalt+ / Doppelklick",
+              "description": "Timeline: Bereich markieren (Shift) · Pattern öffnen (Doppel) · Takt stumm (Rechts)"
             }
           ]
         }

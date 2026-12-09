@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Kopiera, klipp ut, klistra in, mix-klistra"
+              "description": "Kopiera, Klipp ut, Klistra in, Interpolera FX"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,46 +239,34 @@
     {
       "id": "shortcuts",
       "title": "Kortkommandon",
-      "subtitle": "Globala och arbetsyte-genvägar",
+      "subtitle": "Alla globala, Tracker-, Synth- och muskortkommandon",
       "sections": [
         {
           "heading": "Globala kortkommandon",
-          "body": "Tillgängliga överallt:",
+          "body": "Fungerar i alla arbetsytor:",
           "rows": [
             {
               "key": "F1",
-              "description": "Öppna denna handbok"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Öppna kortkommandon för SID Tracker"
+              "description": "Öppna denna hjälpmanual (Esc stänger)"
             },
             {
               "key": "F5",
               "description": "Konvertera låt (.sng / .sid)"
             },
             {
-              "key": "F6 / F7",
-              "description": "Spela från aktuell markörrad i Trackern"
-            },
-            {
-              "key": "F8",
-              "description": "Stoppa uppspelning"
-            },
-            {
               "key": "F11",
-              "description": "Växla helskärms-oscilloskopscen"
+              "description": "Växla helskärmsläge för oscilloskopscen"
             },
             {
               "key": "Esc",
-              "description": "Avsluta scenen / avbryt konvertering"
+              "description": "Avsluta scen / avbryt konvertering"
             },
             {
               "key": "Ctrl+O",
               "description": "Öppna MIDI-fil"
             },
             {
-              "key": "Ctrl+Shift+O",
+              "key": "Ctrl+Skift+O",
               "description": "Ladda projekt (.chipforge.json)"
             },
             {
@@ -286,8 +274,8 @@
               "description": "Spara projekt (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
-              "description": "Spela / pausa förhandsvisning"
+              "key": "Ctrl+Mellanslag",
+              "description": "Spela / Pausa förhandslyssning"
             },
             {
               "key": "Ctrl+1 .. 8",
@@ -295,7 +283,143 @@
             },
             {
               "key": "Ctrl+~",
-              "description": "Visa/dölj diagnoskonsol"
+              "description": "Visa / dölj diagnoskonsol"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigering & Uppspelning",
+          "body": "I mönsterredigeraren (Skift+F1 öppnar snabböversikten):",
+          "rows": [
+            {
+              "key": "Skift+F1",
+              "description": "Visa / dölj Tracker-kortkommandon"
+            },
+            {
+              "key": "Mellanslag",
+              "description": "Växla redigeringsläge"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Spela från markörraden"
+            },
+            {
+              "key": "F8",
+              "description": "Stoppa uppspelning"
+            },
+            {
+              "key": "Alt+Mellanslag",
+              "description": "Provlyssna aktuell rad över alla röster"
+            },
+            {
+              "key": "Piltangenter",
+              "description": "Navigera cell/underkolumn (Skift markerar block)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Hoppa taktvis"
+            },
+            {
+              "key": "Home / End",
+              "description": "Hoppa till början / slutet av mönstret"
+            },
+            {
+              "key": "Tab / Skift+Tab",
+              "description": "Byt till nästa / föregående röst"
+            },
+            {
+              "key": "Enter",
+              "description": "Öppna instrumentet under markören i Synth"
+            },
+            {
+              "key": "Esc",
+              "description": "Rensa markering / stäng överlägg"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Redigering & Block",
+          "body": "Inmatning i redigeringsläge och blockåtgärder:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Mata in toner över 2+ oktaver (0–F hex i Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Flytta redigeringsoktav −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Infoga Gate-Off / Release (===) i notkolumn"
+            },
+            {
+              "key": "+ / =",
+              "description": "Infoga Gate-On (---) i notkolumn"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Rensa aktuell underkolumn"
+            },
+            {
+              "key": "Ins / Skift+Back",
+              "description": "Infoga rad / ta bort rad"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Ångra / Gör om"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Kopiera / Klipp ut / Klistra in block"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "Interpolera FX i markering / återställ cell"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Transponera markering ±1 halvton"
+            },
+            {
+              "key": "Skift+Alt+↑ / ↓",
+              "description": "Transponera markering ±1 oktav"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Öppna kommandopalett / Sök & ersätt"
+            }
+          ]
+        },
+        {
+          "heading": "Synth-redigerare",
+          "body": "Provlyssna valt SID-instrument direkt:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Spela instrumentet över 2 oktaver med PC-tangentbord"
+            },
+            {
+              "key": ", / .",
+              "description": "Flytta tangentbordsoktav −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Mus- & precisionsmodifierare",
+          "body": "Modifierare för rattar, transport, oscilloskop och tidslinje:",
+          "rows": [
+            {
+              "key": "Skift+Dra",
+              "description": "Finjustering (×0,1) · A/B-loop i transportfältet"
+            },
+            {
+              "key": "Höger / Ctrl+Klick",
+              "description": "Solo röst på Scen / Scope (Vänster: Mute)"
+            },
+            {
+              "key": "Skift+ / Dubbelklick",
+              "description": "Tidslinje: intervall (Skift) · öppna mönster (Dubbel) · tysta (Höger)"
             }
           ]
         }

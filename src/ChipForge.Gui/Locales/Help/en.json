@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Copy, Cut, Paste, Mix-Paste"
+              "description": "Copy, Cut, Paste, Interpolate FX"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,7 +239,7 @@
     {
       "id": "shortcuts",
       "title": "Keyboard Shortcuts",
-      "subtitle": "Global and workspace keyboard shortcuts",
+      "subtitle": "All global, Tracker, Synth, and mouse shortcuts",
       "sections": [
         {
           "heading": "Global Shortcuts",
@@ -247,23 +247,11 @@
           "rows": [
             {
               "key": "F1",
-              "description": "Open this Help Manual"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Open Tracker Keyboard Shortcuts"
+              "description": "Open this Help Manual (Esc to close)"
             },
             {
               "key": "F5",
               "description": "Convert song (.sng / .sid)"
-            },
-            {
-              "key": "F6 / F7",
-              "description": "Play from current cursor row in Tracker"
-            },
-            {
-              "key": "F8",
-              "description": "Stop playback"
             },
             {
               "key": "F11",
@@ -296,6 +284,142 @@
             {
               "key": "Ctrl+~",
               "description": "Toggle diagnostic console"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigation & Playback",
+          "body": "Inside the Pattern Editor (Shift+F1 opens the quick cheat-sheet):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Toggle Tracker Shortcuts overlay"
+            },
+            {
+              "key": "Space",
+              "description": "Toggle Edit mode"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Play from current cursor row"
+            },
+            {
+              "key": "F8",
+              "description": "Stop playback"
+            },
+            {
+              "key": "Alt+Space",
+              "description": "Audition current row across all voices"
+            },
+            {
+              "key": "Arrow Keys",
+              "description": "Navigate cell / sub-column (hold Shift to select block)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Jump by bar"
+            },
+            {
+              "key": "Home / End",
+              "description": "Jump to start / end of pattern"
+            },
+            {
+              "key": "Tab / Shift+Tab",
+              "description": "Switch to next / previous voice"
+            },
+            {
+              "key": "Enter",
+              "description": "Open instrument under cursor in Synth Editor"
+            },
+            {
+              "key": "Esc",
+              "description": "Clear selection / close active overlay"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Editing & Blocks",
+          "body": "Edit-mode note/hex entry and block operations:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Enter notes across 2+ octaves (0–F hex in Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Shift edit octave −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Insert Gate-Off / Release (===) in Note column"
+            },
+            {
+              "key": "+ / =",
+              "description": "Insert Gate-On (---) in Note column"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Clear current sub-column"
+            },
+            {
+              "key": "Ins / Shift+Back",
+              "description": "Insert row / delete row"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Undo / Redo"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Copy / Cut / Paste block"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "Interpolate FX in selection / reset cell override"
+            },
+            {
+              "key": "Alt+Up / Alt+Down",
+              "description": "Transpose selection by ±1 semitone"
+            },
+            {
+              "key": "Shift+Alt+Up / Down",
+              "description": "Transpose selection by ±1 octave"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Open Command Palette / Find & Replace"
+            }
+          ]
+        },
+        {
+          "heading": "Synth Editor",
+          "body": "Live-audition the selected SID instrument:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Play instrument across 2 octaves via PC keyboard"
+            },
+            {
+              "key": ", / .",
+              "description": "Shift keyboard octave −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Mouse & Precision Modifiers",
+          "body": "Modifiers for knobs, transport, scopes, and timeline:",
+          "rows": [
+            {
+              "key": "Shift+Drag",
+              "description": "Fine-adjust (×0.1) knobs · set A/B loop on Transport bar"
+            },
+            {
+              "key": "Right / Ctrl+Click",
+              "description": "Solo voice on Stage / Scope (Left-click: Mute)"
+            },
+            {
+              "key": "Shift+ / Double-Click",
+              "description": "Timeline: select range (Shift) · open pattern (Double) · mute bar (Right)"
             }
           ]
         }

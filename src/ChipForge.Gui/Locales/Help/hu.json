@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Másolás, kivágás, beillesztés, keverő beillesztés"
+              "description": "Másolás, Kivágás, Beillesztés, FX-interpoláció"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,31 +239,19 @@
     {
       "id": "shortcuts",
       "title": "Billentyűparancsok",
-      "subtitle": "Globális és munkaterület-parancsok",
+      "subtitle": "Globális, Tracker-, Synth- és egérparancsok",
       "sections": [
         {
-          "heading": "Globális gyorsbillentyűk",
-          "body": "Minden nézetben működnek:",
+          "heading": "Globális parancsok",
+          "body": "Bármely munkaterületről elérhetők:",
           "rows": [
             {
               "key": "F1",
-              "description": "Súgó kézikönyv megnyitása"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Tracker billentyűparancsok megnyitása"
+              "description": "Súgó kézikönyv megnyitása (Esc bezárja)"
             },
             {
               "key": "F5",
               "description": "Dal konvertálása (.sng / .sid)"
-            },
-            {
-              "key": "F6 / F7",
-              "description": "Lejátszás a kurzor sorától a Trackerben"
-            },
-            {
-              "key": "F8",
-              "description": "Lejátszás leállítása"
             },
             {
               "key": "F11",
@@ -275,7 +263,7 @@
             },
             {
               "key": "Ctrl+O",
-              "description": "MIDI fájl megnyitása"
+              "description": "MIDI-fájl megnyitása"
             },
             {
               "key": "Ctrl+Shift+O",
@@ -286,8 +274,8 @@
               "description": "Projekt mentése (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
-              "description": "Lejátszás / szünet"
+              "key": "Ctrl+Szóköz",
+              "description": "Lejátszás indítása / szüneteltetése"
             },
             {
               "key": "Ctrl+1 .. 8",
@@ -295,7 +283,143 @@
             },
             {
               "key": "Ctrl+~",
-              "description": "Diagnosztikai konzol megjelenítése/elrejtése"
+              "description": "Diagnosztikai konzol be/ki"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigáció és lejátszás",
+          "body": "A Pattern-szerkesztőben (Shift+F1 megnyitja a gyorslistát):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Tracker billentyűparancsok be/ki"
+            },
+            {
+              "key": "Szóköz",
+              "description": "Szerkesztési mód be/ki"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Lejátszás a kurzor sorától"
+            },
+            {
+              "key": "F8",
+              "description": "Lejátszás leállítása"
+            },
+            {
+              "key": "Alt+Szóköz",
+              "description": "Aktuális sor meghallgatása minden csatornán"
+            },
+            {
+              "key": "Nyilak",
+              "description": "Mozgás cellákban/aloszlopokban (Shift: blokk kijelölése)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Ugrás ütemenként"
+            },
+            {
+              "key": "Home / End",
+              "description": "Ugrás a pattern elejére / végére"
+            },
+            {
+              "key": "Tab / Shift+Tab",
+              "description": "Váltás a következő / előző csatornára"
+            },
+            {
+              "key": "Enter",
+              "description": "Kurzor alatti hangszer megnyitása a Synthben"
+            },
+            {
+              "key": "Esc",
+              "description": "Kijelölés törlése / panel bezárása"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Szerkesztés és blokkok",
+          "body": "Szerkesztési mód és blokkműveletek:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Hangjegyek bevitele 2+ oktávon (0–F hex Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Szerkesztési oktáv léptetése −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Gate-Off / Release (===) a hang oszlopban"
+            },
+            {
+              "key": "+ / =",
+              "description": "Gate-On (---) a hang oszlopban"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Aktuális aloszlop törlése"
+            },
+            {
+              "key": "Ins / Shift+Back",
+              "description": "Sor beszúrása / sor törlése"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Visszavonás / Újra"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Blokk másolása / kivágása / beillesztése"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "FX interpolálása / cella felülírás törlése"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Kijelölés transzponálása ±1 félhanggal"
+            },
+            {
+              "key": "Shift+Alt+↑ / ↓",
+              "description": "Kijelölés transzponálása ±1 oktávval"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Parancspaletta / Keresés és csere"
+            }
+          ]
+        },
+        {
+          "heading": "Synth szerkesztő",
+          "body": "A kiválasztott SID hangszer élő meghallgatása:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Hangszer megszólaltatása 2 oktávon PC-billentyűzettel"
+            },
+            {
+              "key": ", / .",
+              "description": "Billentyűzet oktávjának léptetése −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Egér- és finombeállító módosítók",
+          "body": "Módosítók potméterekhez, transzporthoz, oszcilloszkóphoz és idővonalhoz:",
+          "rows": [
+            {
+              "key": "Shift+Húzás",
+              "description": "Finomhangolás (×0,1) · A/B loop a transzport sávon"
+            },
+            {
+              "key": "Jobb / Ctrl+Katt",
+              "description": "Csatorna szólózása a Színpadon / Szkópon (Bal: Mute)"
+            },
+            {
+              "key": "Shift+ / Dupla katt",
+              "description": "Idővonal: tartomány (Shift) · pattern (Dupla) · némítás (Jobb)"
             }
           ]
         }

@@ -78,7 +78,7 @@
           "rows": [
             {
               "key": "Ctrl+C / X / V / I",
-              "description": "Kopioi, leikkaa, liitä, sekoitusliitä"
+              "description": "Kopioi, Leikkaa, Liitä, Interpoloi FX"
             },
             {
               "key": "Alt+Up / Alt+Down",
@@ -239,39 +239,27 @@
     {
       "id": "shortcuts",
       "title": "Pikanäppäimet",
-      "subtitle": "Globaalit ja näkymäkohtaiset pikanäppäimet",
+      "subtitle": "Kaikki yleiset, Tracker-, Synth- ja hiirioikotiet",
       "sections": [
         {
-          "heading": "Globaalit pikanäppäimet",
-          "body": "Käytettävissä kaikkialla:",
+          "heading": "Yleiset pikanäppäimet",
+          "body": "Toimivat kaikissa työtiloissa:",
           "rows": [
             {
               "key": "F1",
-              "description": "Avaa tämä ohjekirja"
-            },
-            {
-              "key": "Shift+F1",
-              "description": "Avaa SID-trackerin pikanäppäimet"
+              "description": "Avaa tämä ohjekirja (Esc sulkee)"
             },
             {
               "key": "F5",
               "description": "Muunna kappale (.sng / .sid)"
             },
             {
-              "key": "F6 / F7",
-              "description": "Toista nykyiseltä kursoririviltä trackerissa"
-            },
-            {
-              "key": "F8",
-              "description": "Pysäytä toisto"
-            },
-            {
               "key": "F11",
-              "description": "Koko näytön oskilloskooppinäyttämö"
+              "description": "Koko näytön oskilloskooppilava päälle/pois"
             },
             {
               "key": "Esc",
-              "description": "Poistu koko näytöstä / peruuta muunnos"
+              "description": "Poistu lavalta / peruuta muunnos"
             },
             {
               "key": "Ctrl+O",
@@ -286,8 +274,8 @@
               "description": "Tallenna projekti (.chipforge.json)"
             },
             {
-              "key": "Ctrl+Space",
-              "description": "Toista / keskeytä esikatselu"
+              "key": "Ctrl+Välilyönti",
+              "description": "Toista / Tauota esikuuntelu"
             },
             {
               "key": "Ctrl+1 .. 8",
@@ -295,7 +283,143 @@
             },
             {
               "key": "Ctrl+~",
-              "description": "Näytä/piilota diagnostiikkakonsoli"
+              "description": "Näytä / piilota diagnostiikkakonsoli"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Navigointi ja toisto",
+          "body": "Pattern-editorissa (Shift+F1 avaa pikaoppaan):",
+          "rows": [
+            {
+              "key": "Shift+F1",
+              "description": "Näytä / piilota Trackerin pikanäppäimet"
+            },
+            {
+              "key": "Välilyönti",
+              "description": "Muokkaustila päälle/pois"
+            },
+            {
+              "key": "F6 / F7",
+              "description": "Toista kursoririviltä"
+            },
+            {
+              "key": "F8",
+              "description": "Pysäytä toisto"
+            },
+            {
+              "key": "Alt+Välilyönti",
+              "description": "Esikuuntele nykyinen rivi kaikilla äänillä"
+            },
+            {
+              "key": "Nuolinäppäimet",
+              "description": "Liiku soluissa/alisarakkeissa (Shift valitsee alueen)"
+            },
+            {
+              "key": "PageUp / PageDown",
+              "description": "Hyppää tahdeittain"
+            },
+            {
+              "key": "Home / End",
+              "description": "Hyppää patternin alkuun / loppuun"
+            },
+            {
+              "key": "Tab / Shift+Tab",
+              "description": "Vaihda seuraavaan / edelliseen ääneen"
+            },
+            {
+              "key": "Enter",
+              "description": "Avaa kursorin alla oleva soitin Synth-editorissa"
+            },
+            {
+              "key": "Esc",
+              "description": "Poista valinta / sulje peittokuva"
+            }
+          ]
+        },
+        {
+          "heading": "SID Tracker — Muokkaus ja lohkot",
+          "body": "Muokkaustilan syöttö ja lohkotoiminnot:",
+          "rows": [
+            {
+              "key": "Z–M / Q–P",
+              "description": "Syötä nuotteja 2+ oktaavilla (0–F heksa Inst/FX)"
+            },
+            {
+              "key": ", / . (Num -/+)",
+              "description": "Siirrä muokkausoktaavia −1 / +1"
+            },
+            {
+              "key": "1 / -",
+              "description": "Lisää Gate-Off / Release (===) nuottisarakkeeseen"
+            },
+            {
+              "key": "+ / =",
+              "description": "Lisää Gate-On (---) nuottisarakkeeseen"
+            },
+            {
+              "key": "Del / Backspace",
+              "description": "Tyhjennä nykyinen alisarake"
+            },
+            {
+              "key": "Ins / Shift+Back",
+              "description": "Lisää rivi / poista rivi"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y",
+              "description": "Kumoa / Tee uudelleen"
+            },
+            {
+              "key": "Ctrl+C / X / V",
+              "description": "Kopioi / Leikkaa / Liitä lohko"
+            },
+            {
+              "key": "Ctrl+I / Ctrl+R",
+              "description": "Interpoloi FX valinnassa / nollaa solun ohitus"
+            },
+            {
+              "key": "Alt+↑ / Alt+↓",
+              "description": "Transponoi valintaa ±1 puolisävelaskel"
+            },
+            {
+              "key": "Shift+Alt+↑ / ↓",
+              "description": "Transponoi valintaa ±1 oktaavi"
+            },
+            {
+              "key": "Ctrl+K / Ctrl+H",
+              "description": "Avaa komentovalikko / Etsi ja korvaa"
+            }
+          ]
+        },
+        {
+          "heading": "Synth-editori",
+          "body": "Valitun SID-soittimen live-esikuuntelu:",
+          "rows": [
+            {
+              "key": "Z–M / Q–I",
+              "description": "Soita soitinta 2 oktaavilla PC-näppäimistöllä"
+            },
+            {
+              "key": ", / .",
+              "description": "Siirrä koskettimiston oktaavia −1 / +1"
+            }
+          ]
+        },
+        {
+          "heading": "Hiiri- ja tarkkuusmuuntimet",
+          "body": "Muuntonäppäimet säätimille, toistolle, oskilloskoopeille ja aikajanalle:",
+          "rows": [
+            {
+              "key": "Shift+Veto",
+              "description": "Hienosäätö (×0,1) säätimissä · A/B-silmukka toistopalkissa"
+            },
+            {
+              "key": "Oikea / Ctrl+Klik",
+              "description": "Sooloa ääni lavalla / oskilloskoopissa (Vasen: Mute)"
+            },
+            {
+              "key": "Shift+ / Tuplaklik",
+              "description": "Aikajana: valitse alue (Shift) · avaa pattern (Tupla) · mykistä (Oikea)"
             }
           ]
         }
