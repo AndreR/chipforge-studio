@@ -103,7 +103,7 @@ public partial class HeaderBar : UserControl
     private async void OnAboutClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is Window owner)
-            await new AboutDialog().ShowDialog(owner);
+            await new AboutDialog(_vm).ShowDialog(owner);
     }
 
     private async void OnHelpClick(object? sender, RoutedEventArgs e)

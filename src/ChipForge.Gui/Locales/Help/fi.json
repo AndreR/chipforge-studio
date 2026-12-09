@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Avaa tai pudota tiedosto",
-          "body": "Vedä .mid-, .sng-, .chipforge.json- tai .sidfont-tiedosto ikkunaan tai käytä vasemman yläkulman Tiedosto-valikkoa (Ctrl+O MIDI:lle, 'Avaa .sng' GoatTracker 2:lle)."
+          "body": "Vedä .mid-, .sng-, .chipforge- tai .sidfont-tiedosto ikkunaan tai käytä vasemman yläkulman Tiedosto-valikkoa (Ctrl+O MIDI:lle, 'Avaa .sng' GoatTracker 2:lle)."
         },
         {
           "heading": "2. Muunna ja kuuntele",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Näkymät & laitebudjetti",
-          "body": "Vaihda Patternit-, Yksittäinen- ja Lähde-/Kappalekulku-tilojen välillä. Budjettirivi näyttää RAM-muistin, deduplikoinnin, WT/PT/FT-taulukot ja C64-rasteriajan. Käyttöliittymä ja .chipforge.json säilyttävät yli 63 soitinta ja rajoittamattomat nimet; GT2-rajat (enint. 63 soitinta ja 15 merkin nimet) käytetään vasta .sng-viennissä."
+          "body": "Vaihda Patternit-, Yksittäinen- ja Lähde-/Kappalekulku-tilojen välillä. Budjettirivi näyttää RAM-muistin, deduplikoinnin, WT/PT/FT-taulukot ja C64-rasteriajan. Käyttöliittymä ja .chipforge säilyttävät yli 63 soitinta ja rajoittamattomat nimet; GT2-rajat (enint. 63 soitinta ja 15 merkin nimet) käytetään vasta .sng-viennissä."
         },
         {
           "heading": "Muokkaustila & live-syöttö",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Shift+O",
-              "description": "Lataa projekti (.chipforge.json)"
+              "description": "Lataa projekti (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Tallenna projekti (.chipforge.json)"
+              "description": "Tallenna projekti (.chipforge)"
             },
             {
               "key": "Ctrl+Välilyönti",

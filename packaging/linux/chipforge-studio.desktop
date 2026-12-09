@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ChipForge Studio
+Comment=C64 SID Music & SoundFont Studio
+Exec=/opt/chipforge-studio/gui/ChipForge.Gui %f
+Icon=chipforge-studio
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=application/x-chipforge-project;application/x-chipforge-sidfont;application/x-goattracker-sng;audio/midi;
+StartupWMClass=ChipForge.Gui

@@ -423,8 +423,7 @@ public sealed class ShellActions
         e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
 
     private static bool IsProjectFile(string path) =>
-        Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith(".chipforge.json", StringComparison.OrdinalIgnoreCase);
+        Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase);
 
     public async void OnDrop(DragEventArgs e)
     {

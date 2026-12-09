@@ -132,21 +132,70 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $arc = "chipforge-${{ github.ref_name }}-${{ matrix.rid }}.zip"
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $arc = "release-assets/chipforge-${{ github.ref_name }}-${{ matrix.rid }}.zip"
           Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath $arc
           $hash = (Get-FileHash $arc -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $arc" | Out-File -FilePath "$arc.sha256" -Encoding ascii -NoNewline
+          "$hash  $(Split-Path $arc -Leaf)" | Out-File -FilePath "$arc.sha256" -Encoding ascii -NoNewline
+
+      - name: Build Windows Installer (Inno Setup) + SHA-256
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          & $iscc `
+            "/DMyAppVersion=${{ steps.meta.outputs.version }}" `
+            "/DMyRid=${{ matrix.rid }}" `
+            "/DDistDir=$PWD\dist\${{ matrix.rid }}" `
+            "/DRepoRoot=$PWD" `
+            "/DOutDir=$PWD\release-assets" `
+            "packaging\windows\ChipForgeStudio.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem "release-assets/ChipForgeStudio-Setup-*.exe" | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Out-File -FilePath "$($exe.FullName).sha256" -Encoding ascii -NoNewline
 
       - name: Create Archive (tar.gz) + SHA-256
         if: matrix.archive == 'tar.gz'
         run: |
+          mkdir -p release-assets
           arc="chipforge-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz"
-          tar -czf "$arc" -C "dist/${{ matrix.rid }}" .
-          sha256sum "$arc" > "$arc.sha256"
+          tar -czf "release-assets/$arc" -C "dist/${{ matrix.rid }}" .
+          (cd release-assets && sha256sum "$arc" > "$arc.sha256")
+
+      - name: Build Linux DEB Package + SHA-256
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/build-deb.sh "${{ steps.meta.outputs.version }}" "${{ matrix.rid }}" "dist/${{ matrix.rid }}" "." "release-assets"
+          (cd release-assets && for f in *.deb; do sha256sum "$f" > "$f.sha256"; done)
+
+      - name: Build macOS DMG Bundle + SHA-256
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos/build-dmg.sh "${{ steps.meta.outputs.version }}" "${{ matrix.rid }}" "dist/${{ matrix.rid }}" "." "release-assets"
+          (cd release-assets && for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done)
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
-          files: chipforge-${{ github.ref_name }}-${{ matrix.rid }}.*
+          files: release-assets/*
+
+  winget:
+    needs: package
+    if: ${{ !contains(github.ref_name, '-') && vars.ENABLE_WINGET_PR == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Submit Winget Manifest PR
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: vonBlankenburg.ChipForgeStudio
+          version: ${{ github.ref_name }}
+          installers-regex: 'ChipForgeStudio-Setup-.*\.exe$'
+          token: ${{ secrets.WINGET_GITHUB_TOKEN }}

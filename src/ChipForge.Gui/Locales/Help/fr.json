@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Ouvrir ou déposer un fichier",
-          "body": "Glissez-déposez un fichier .mid, .sng, .chipforge.json ou .sidfont dans la fenêtre, ou utilisez le menu Fichier en haut à gauche (Ctrl+O pour MIDI, « Ouvrir .sng » pour GoatTracker 2, « Fichiers récents »)."
+          "body": "Glissez-déposez un fichier .mid, .sng, .chipforge ou .sidfont dans la fenêtre, ou utilisez le menu Fichier en haut à gauche (Ctrl+O pour MIDI, « Ouvrir .sng » pour GoatTracker 2, « Fichiers récents »)."
         },
         {
           "heading": "2. Convertir et écouter",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Modes d'affichage & budget matériel",
-          "body": "Basculez entre Patterns, Pattern unique et Flux du morceau. La barre de budget affiche la RAM, la déduplication, les tables WT/PT/FT et l'estimation des lignes raster C64. L'interface et .chipforge.json conservent >63 instruments et des noms illimités ; les limites GT2 (max. 63 instruments, noms à 15 caractères) ne s'appliquent qu'à l'export .sng."
+          "body": "Basculez entre Patterns, Pattern unique et Flux du morceau. La barre de budget affiche la RAM, la déduplication, les tables WT/PT/FT et l'estimation des lignes raster C64. L'interface et .chipforge conservent >63 instruments et des noms illimités ; les limites GT2 (max. 63 instruments, noms à 15 caractères) ne s'appliquent qu'à l'export .sng."
         },
         {
           "heading": "Mode Édition & saisie en direct",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Maj+O",
-              "description": "Charger un projet (.chipforge.json)"
+              "description": "Charger un projet (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Enregistrer le projet (.chipforge.json)"
+              "description": "Enregistrer le projet (.chipforge)"
             },
             {
               "key": "Ctrl+Espace",

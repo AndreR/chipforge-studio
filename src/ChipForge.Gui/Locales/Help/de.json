@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Datei öffnen",
-          "body": "Eine .mid-, .sng-, .chipforge.json- oder .sidfont-Datei per Drag & Drop ins Fenster ziehen oder oben links im Dateimenü öffnen (Strg+O für MIDI, '.sng öffnen' für GoatTracker-2-Songs, 'Zuletzt geöffnet' für letzte Dateien)."
+          "body": "Eine .mid-, .sng-, .chipforge- oder .sidfont-Datei per Drag & Drop ins Fenster ziehen oder oben links im Dateimenü öffnen (Strg+O für MIDI, '.sng öffnen' für GoatTracker-2-Songs, 'Zuletzt geöffnet' für letzte Dateien)."
         },
         {
           "heading": "2. Konvertieren & Probehören",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Ansichtsmodi & Hardware-Budget",
-          "body": "Wechsle zwischen 'Patterns', 'Einzel' (Fokus auf ein Pattern) und 'Song-Fluss'. Der Budget-Streifen zeigt live Song-RAM, Pattern-Deduplizierung, Tabellen-Füllstand (WT/PT/FT) und die geschätzte C64-Rasterlast. UI und .chipforge.json behalten über 63 Instrumente sowie unbegrenzte Instrumentennamen; die GT2-Limits (max. 63 Instrumente, 15 Zeichen) werden erst beim .sng-Export angewendet."
+          "body": "Wechsle zwischen 'Patterns', 'Einzel' (Fokus auf ein Pattern) und 'Song-Fluss'. Der Budget-Streifen zeigt live Song-RAM, Pattern-Deduplizierung, Tabellen-Füllstand (WT/PT/FT) und die geschätzte C64-Rasterlast. UI und .chipforge behalten über 63 Instrumente sowie unbegrenzte Instrumentennamen; die GT2-Limits (max. 63 Instrumente, 15 Zeichen) werden erst beim .sng-Export angewendet."
         },
         {
           "heading": "Edit-Modus & Live-Einspielen",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Strg+Umschalt+O",
-              "description": "Projekt (.chipforge.json) laden"
+              "description": "Projekt (.chipforge) laden"
             },
             {
               "key": "Strg+S",
-              "description": "Projekt (.chipforge.json) speichern"
+              "description": "Projekt (.chipforge) speichern"
             },
             {
               "key": "Strg+Leertaste",

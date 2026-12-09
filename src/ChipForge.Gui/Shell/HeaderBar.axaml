@@ -112,36 +112,68 @@
           </StackPanel>
           <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedLeft">
-              <StackPanel Spacing="10" Width="260" Margin="4">
-                <TextBlock Classes="section" Text="{l:T SectionHardwareQuick}" />
-                <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+              <StackPanel Spacing="8" MinWidth="312" Margin="4">
+                <TextBlock Classes="section" Text="{l:T SectionHardwareQuick}" Margin="0,0,0,2" />
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
                   <TextBlock Classes="label" Text="{l:T NumSids}" />
-                  <Border Grid.Column="1" Classes="segGroup">
-                    <StackPanel Orientation="Horizontal">
+                  <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="3">
                       <RadioButton Classes="seg" GroupName="hdrNumSids" Content="1" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
                       <RadioButton Classes="seg" GroupName="hdrNumSids" Content="2" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
                       <RadioButton Classes="seg" GroupName="hdrNumSids" Content="3" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
-                    </StackPanel>
+                    </UniformGrid>
                   </Border>
-                  <TextBlock Grid.Row="1" Classes="label" Text="{l:T SidModel}" />
-                  <Border Grid.Row="1" Grid.Column="1" Classes="segGroup">
-                    <StackPanel Orientation="Horizontal">
-                      <RadioButton Classes="seg" GroupName="hdrModel" Content="8580" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                      <RadioButton Classes="seg" GroupName="hdrModel" Content="6581" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                    </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
+                  <TextBlock Classes="label" Text="{l:T SidModel}" />
+                  <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
+                      <RadioButton Classes="seg" GroupName="hdrModel1" Content="8580" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrModel1" Content="6581" IsChecked="{Binding Session.Sid1ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </UniformGrid>
                   </Border>
-                  <TextBlock Grid.Row="2" Classes="label" Text="{l:T VideoStandard}" />
-                  <Border Grid.Row="2" Grid.Column="1" Classes="segGroup">
-                    <StackPanel Orientation="Horizontal">
+                </Grid>
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10" IsVisible="{Binding Session.IsMultiSid}">
+                  <TextBlock Classes="label" Text="{l:T Sid2Model}" />
+                  <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
+                      <RadioButton Classes="seg" GroupName="hdrModel2" Content="8580" IsChecked="{Binding Session.Sid2ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrModel2" Content="6581" IsChecked="{Binding Session.Sid2ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </UniformGrid>
+                  </Border>
+                </Grid>
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10" IsVisible="{Binding Session.IsTripleSid}">
+                  <TextBlock Classes="label" Text="{l:T Sid3Model}" />
+                  <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
+                      <RadioButton Classes="seg" GroupName="hdrModel3" Content="8580" IsChecked="{Binding Session.Sid3ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrModel3" Content="6581" IsChecked="{Binding Session.Sid3ModelIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                    </UniformGrid>
+                  </Border>
+                </Grid>
+
+                <Separator Margin="0,2" />
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
+                  <TextBlock Classes="label" Text="{l:T VideoStandard}" />
+                  <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                    <UniformGrid Columns="2">
                       <RadioButton Classes="seg" GroupName="hdrTv" Content="PAL" IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
                       <RadioButton Classes="seg" GroupName="hdrTv" Content="NTSC" IsChecked="{Binding Session.VideoStandardIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                    </StackPanel>
+                    </UniformGrid>
                   </Border>
-                  <TextBlock Grid.Row="3" Classes="label" Text="{l:T Multispeed}" />
-                  <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                    <c:ValueStepper Minimum="0" Maximum="16" DefaultValue="1" Value="{Binding Session.Multispeed}" Width="110" />
-                    <TextBlock Classes="value" Text="{Binding Session.MultispeedLabel}" />
-                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
+                  <TextBlock Classes="label" Text="{l:T Multispeed}" />
+                  <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <c:ValueStepper Minimum="0" Maximum="16" DefaultValue="1" Value="{Binding Session.Multispeed}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" MinWidth="78" TextAlignment="Right" />
+                  </Grid>
                 </Grid>
               </StackPanel>
             </Flyout>

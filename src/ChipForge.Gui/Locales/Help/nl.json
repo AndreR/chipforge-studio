@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Bestand openen of slepen",
-          "body": "Sleep een .mid-, .sng-, .chipforge.json- of .sidfont-bestand in het venster of gebruik het menu linksboven (Ctrl+O voor MIDI, '.sng openen' voor GoatTracker 2)."
+          "body": "Sleep een .mid-, .sng-, .chipforge- of .sidfont-bestand in het venster of gebruik het menu linksboven (Ctrl+O voor MIDI, '.sng openen' voor GoatTracker 2)."
         },
         {
           "heading": "2. Converteren & beluisteren",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Weergaven & hardwarebudget",
-          "body": "Wissel tussen Patterns, Enkel pattern en Song-verloop. De budgetbalk toont live RAM, deduplicatie, WT/PT/FT-tabellen en geschatte C64-rasterlijnen. De UI en .chipforge.json behouden >63 instrumenten en onbeperkte namen; de GT2-limieten (max. 63 instrumenten en 15 tekens per naam) gelden pas bij .sng-export."
+          "body": "Wissel tussen Patterns, Enkel pattern en Song-verloop. De budgetbalk toont live RAM, deduplicatie, WT/PT/FT-tabellen en geschatte C64-rasterlijnen. De UI en .chipforge behouden >63 instrumenten en onbeperkte namen; de GT2-limieten (max. 63 instrumenten en 15 tekens per naam) gelden pas bij .sng-export."
         },
         {
           "heading": "Bewerkmodus & live invoer",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Shift+O",
-              "description": "Project laden (.chipforge.json)"
+              "description": "Project laden (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Project opslaan (.chipforge.json)"
+              "description": "Project opslaan (.chipforge)"
             },
             {
               "key": "Ctrl+Spatie",

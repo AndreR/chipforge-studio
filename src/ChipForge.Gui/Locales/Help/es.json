@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Abrir o soltar un archivo",
-          "body": "Arrastra un archivo .mid, .sng, .chipforge.json o .sidfont a la ventana, o usa el menú Archivo arriba a la izquierda (Ctrl+O para MIDI, «Abrir .sng» para GoatTracker 2)."
+          "body": "Arrastra un archivo .mid, .sng, .chipforge o .sidfont a la ventana, o usa el menú Archivo arriba a la izquierda (Ctrl+O para MIDI, «Abrir .sng» para GoatTracker 2)."
         },
         {
           "heading": "2. Convertir y escuchar",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Modos de vista y presupuesto",
-          "body": "Alterna entre Patrones, Patrón único y Flujo. La barra de presupuesto muestra RAM, deduplicación, uso de tablas WT/PT/FT y líneas raster C64 estimadas. La interfaz y .chipforge.json conservan >63 instrumentos y nombres sin límite; los límites GT2 (máx. 63 instrumentos y nombres de 15 caracteres) solo se aplican al exportar .sng."
+          "body": "Alterna entre Patrones, Patrón único y Flujo. La barra de presupuesto muestra RAM, deduplicación, uso de tablas WT/PT/FT y líneas raster C64 estimadas. La interfaz y .chipforge conservan >63 instrumentos y nombres sin límite; los límites GT2 (máx. 63 instrumentos y nombres de 15 caracteres) solo se aplican al exportar .sng."
         },
         {
           "heading": "Modo Edición y entrada en vivo",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Mayús+O",
-              "description": "Cargar proyecto (.chipforge.json)"
+              "description": "Cargar proyecto (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Guardar proyecto (.chipforge.json)"
+              "description": "Guardar proyecto (.chipforge)"
             },
             {
               "key": "Ctrl+Espacio",

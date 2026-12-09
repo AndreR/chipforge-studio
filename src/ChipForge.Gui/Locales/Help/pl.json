@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Otwórz lub upuść plik",
-          "body": "Przeciągnij plik .mid, .sng, .chipforge.json lub .sidfont do okna lub użyj menu Plik (Ctrl+O dla MIDI, 'Otwórz .sng' dla GoatTracker 2)."
+          "body": "Przeciągnij plik .mid, .sng, .chipforge lub .sidfont do okna lub użyj menu Plik (Ctrl+O dla MIDI, 'Otwórz .sng' dla GoatTracker 2)."
         },
         {
           "heading": "2. Konwertuj i odsłuchaj",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Tryby widoku i budżet",
-          "body": "Przełączaj między Patternami, Pojedynczym patternem i Przebiegiem. Pasek budżetu pokazuje RAM, deduplikację, tabele WT/PT/FT i szacowane linie rastra C64. Interfejs oraz .chipforge.json zachowują >63 instrumenty i nieograniczone nazwy; limity GT2 (maks. 63 instrumenty i nazwy do 15 znaków) są stosowane dopiero przy eksporcie .sng."
+          "body": "Przełączaj między Patternami, Pojedynczym patternem i Przebiegiem. Pasek budżetu pokazuje RAM, deduplikację, tabele WT/PT/FT i szacowane linie rastra C64. Interfejs oraz .chipforge zachowują >63 instrumenty i nieograniczone nazwy; limity GT2 (maks. 63 instrumenty i nazwy do 15 znaków) są stosowane dopiero przy eksporcie .sng."
         },
         {
           "heading": "Tryb edycji i nagrywanie",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Shift+O",
-              "description": "Wczytaj projekt (.chipforge.json)"
+              "description": "Wczytaj projekt (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Zapisz projekt (.chipforge.json)"
+              "description": "Zapisz projekt (.chipforge)"
             },
             {
               "key": "Ctrl+Spacja",

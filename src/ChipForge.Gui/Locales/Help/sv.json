@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Öppna eller släpp en fil",
-          "body": "Dra och släpp en .mid-, .sng-, .chipforge.json- eller .sidfont-fil i fönstret, eller använd Arkiv-menyn uppe till vänster (Ctrl+O för MIDI, 'Öppna .sng' för GoatTracker 2)."
+          "body": "Dra och släpp en .mid-, .sng-, .chipforge- eller .sidfont-fil i fönstret, eller använd Arkiv-menyn uppe till vänster (Ctrl+O för MIDI, 'Öppna .sng' för GoatTracker 2)."
         },
         {
           "heading": "2. Konvertera & provlyssna",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Vylägen & hårdvarubudget",
-          "body": "Växla mellan Mönster, Enskilt mönster och Låtflöde. Budgetraden visar RAM, deduplicering, WT/PT/FT-tabeller och uppskattad C64-rastertid. Gränssnittet och .chipforge.json behåller >63 instrument och obegränsade namn; GT2-gränserna (max 63 instrument och 15 tecken i namn) tillämpas först vid .sng-export."
+          "body": "Växla mellan Mönster, Enskilt mönster och Låtflöde. Budgetraden visar RAM, deduplicering, WT/PT/FT-tabeller och uppskattad C64-rastertid. Gränssnittet och .chipforge behåller >63 instrument och obegränsade namn; GT2-gränserna (max 63 instrument och 15 tecken i namn) tillämpas först vid .sng-export."
         },
         {
           "heading": "Redigeringsläge & live-inmatning",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Skift+O",
-              "description": "Ladda projekt (.chipforge.json)"
+              "description": "Ladda projekt (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Spara projekt (.chipforge.json)"
+              "description": "Spara projekt (.chipforge)"
             },
             {
               "key": "Ctrl+Mellanslag",
