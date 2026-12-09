@@ -1735,6 +1735,24 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static bool TryGetVoiceCtrl(int voiceIdx, out byte ctrl)
+    {
+        ctrl = 0;
+        if (voiceIdx < 0)
+            return false;
+        try
+        {
+            int raw = NativeDsp.chipforge_audio_get_voice_ctrl((uint)voiceIdx);
+            if (raw < 0) return false;
+            ctrl = (byte)raw;
+            return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     public static bool TryGetChipScope(int chipIdx, float[] outScope)
     {
         if (chipIdx < 0 || outScope.Length == 0)

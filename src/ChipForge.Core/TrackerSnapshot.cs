@@ -9,6 +9,9 @@ public sealed record C64RasterEstimate(int EstimatedLines, int FrameLines, doubl
 /// <summary>Hardware-level SID register summary ($D400–$D418) for a single voice at a given row.</summary>
 public sealed record VoiceRegisterSummary(int Channel, string NoteText, byte WaveBits, byte Ad, byte Sr, bool GateOn, string FilterTag);
 
+/// <summary>Effective GoatTracker 2 raw speed at a row: <see cref="Ticks"/> ticks/row, or alternating <see cref="Ticks"/>/<see cref="FunkR"/> when <see cref="FunkR"/> &gt; 0.</summary>
+public readonly record struct RawTempoState(int Ticks, int FunkR);
+
 /// <summary>Hardware-accurate GoatTracker 2 / C64 memory &amp; table budget breakdown.</summary>
 public sealed record TrackerBudgetMetrics(
     int PatternCount,
@@ -78,6 +81,9 @@ public sealed class PreviewTrackerSnapshot
 
     public double[]? RowTimesSec { get; init; }
 
+    private sealed record RawTempoCache(int Multispeed, bool IsNtsc, RawTempoState[] States);
+    private volatile RawTempoCache? _rawTempoCache;
+
     public int RowForTime(double sec)
     {
         if (TotalRows <= 0) return 0;
@@ -100,6 +106,144 @@ public sealed class PreviewTrackerSnapshot
         if (RowTimesSec is { Length: > 0 } rt)
             return rt[Math.Min(r, rt.Length - 1)];
         return r * SecPerRow;
+    }
+
+    /// <summary>
+    /// Computes the instantaneous live tempo in BPM around <paramref name="row"/>,
+    /// averaging across the containing beat in <see cref="RowTimesSec"/> (absorbing
+    /// 0x0E Funktempo alternation while tracking 0x0F tempo changes) and scaling
+    /// by <paramref name="speedPct"/>. Returns 0 when timing metadata is unavailable.
+    /// </summary>
+    public double InstantBpm(int row, int speedPct = 100)
+    {
+        int bRows = Math.Max(1, BeatRows);
+        double rowSec = SecPerRow;
+        if (RowTimesSec is { Length: > 1 } rt && TotalRows > 0)
+        {
+            int maxEnd = Math.Min(TotalRows, rt.Length - 1);
+            if (maxEnd >= 1)
+            {
+                int r = Math.Clamp(row, 0, maxEnd - 1);
+                int spanStart = (r / bRows) * bRows;
+                int spanEnd = Math.Min(spanStart + bRows, maxEnd);
+                if (spanEnd <= spanStart)
+                {
+                    spanStart = Math.Max(0, maxEnd - 1);
+                    spanEnd = maxEnd;
+                }
+                double dt = rt[spanEnd] - rt[spanStart];
+                int count = spanEnd - spanStart;
+                if (dt > 1e-6 && count > 0)
+                    rowSec = dt / count;
+            }
+        }
+        if (rowSec <= 1e-6) return 0.0;
+        double speedScale = Math.Clamp(speedPct, 25, 400) / 100.0;
+        return (60.0 / (rowSec * bRows)) * speedScale;
+    }
+
+    /// <summary>
+    /// Returns the active GoatTracker 2 raw speed (ticks/row, or alternating Funktempo pair)
+    /// at <paramref name="row"/> for the given engine rate (<paramref name="multispeed"/>, <paramref name="isNtsc"/>).
+    /// </summary>
+    public RawTempoState GetRawTempoAt(int row, int multispeed, bool isNtsc)
+    {
+        double frameHz = isNtsc ? 60.0 : 50.0;
+        double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
+        if (TotalRows <= 0)
+        {
+            int fallback = SecPerRow > 1e-6 ? Math.Clamp((int)Math.Round(SecPerRow * tickHz), 2, 255) : 6;
+            return new RawTempoState(fallback, 0);
+        }
+
+        var cache = _rawTempoCache;
+        if (cache is null || cache.Multispeed != multispeed || cache.IsNtsc != isNtsc)
+        {
+            var states = new RawTempoState[TotalRows];
+            int curTicks = SecPerRow > 1e-6 ? Math.Clamp((int)Math.Round(SecPerRow * tickHz), 2, 255) : 6;
+            int funkL = curTicks;
+            int funkR = 0;
+            bool funkActive = false;
+            bool seenTempoCmd = false;
+            int bRows = Math.Max(1, BeatRows);
+            int maxEnd = RowTimesSec is { Length: > 1 } rt0 ? Math.Min(TotalRows, rt0.Length - 1) : 0;
+
+            for (int r = 0; r < TotalRows; r++)
+            {
+                for (int ch = 0; ch < ChannelRows.Length; ch++)
+                {
+                    var col = ChannelRows[ch];
+                    if (r >= col.Length) continue;
+                    var cell = col[r];
+                    if (cell.Cmd == Gt2Constants.CmdFunkTempo && cell.Data > 0)
+                    {
+                        int idx = cell.Data - 1;
+                        if (idx < Tables.StL.Count && idx < Tables.StR.Count
+                            && Tables.StL[idx] >= 2 && Tables.StR[idx] >= 2)
+                        {
+                            funkL = Tables.StL[idx];
+                            funkR = Tables.StR[idx];
+                            funkActive = true;
+                            seenTempoCmd = true;
+                        }
+                    }
+                    else if (cell.Cmd == Gt2Constants.CmdSetTempo)
+                    {
+                        byte d = cell.Data;
+                        if (d < 0x80)
+                        {
+                            if (d >= 2)
+                            {
+                                curTicks = d;
+                                funkActive = false;
+                                seenTempoCmd = true;
+                            }
+                            else if (Tables.StL.Count > 0 && Tables.StR.Count > 0
+                                && Tables.StL[0] >= 2 && Tables.StR[0] >= 2)
+                            {
+                                funkL = Tables.StL[0];
+                                funkR = Tables.StR[0];
+                                funkActive = true;
+                                seenTempoCmd = true;
+                            }
+                        }
+                        else if (ch == 0)
+                        {
+                            int localT = d & 0x7F;
+                            if (localT >= 2)
+                            {
+                                curTicks = localT;
+                                funkActive = false;
+                                seenTempoCmd = true;
+                            }
+                        }
+                    }
+                }
+
+                if (!seenTempoCmd && RowTimesSec is { Length: > 1 } rt && maxEnd >= 1)
+                {
+                    int rr = Math.Clamp(r, 0, maxEnd - 1);
+                    int spanStart = (rr / bRows) * bRows;
+                    int spanEnd = Math.Min(spanStart + bRows, maxEnd);
+                    if (spanEnd <= spanStart) { spanStart = Math.Max(0, maxEnd - 1); spanEnd = maxEnd; }
+                    double dt = rt[spanEnd] - rt[spanStart];
+                    int count = spanEnd - spanStart;
+                    if (dt > 1e-6 && count > 0)
+                    {
+                        int est = Math.Clamp((int)Math.Round((dt / count) * tickHz), 2, 255);
+                        states[r] = new RawTempoState(est, 0);
+                        continue;
+                    }
+                }
+
+                states[r] = funkActive ? new RawTempoState(funkL, funkR) : new RawTempoState(curTicks, 0);
+            }
+
+            cache = new RawTempoCache(multispeed, isNtsc, states);
+            _rawTempoCache = cache;
+        }
+
+        return cache.States[Math.Clamp(row, 0, cache.States.Length - 1)];
     }
 
     public int BarForRow(int row)

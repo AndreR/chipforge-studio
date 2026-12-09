@@ -2296,6 +2296,8 @@ pub struct StatefulSidChip {
     filter: FilterFp,
     extfilt: ExternalFilterFp,
     last_voice: [f32; 3],
+    last_raw_osc: [f32; 3],
+    last_ctrl: [u8; 3],
     filter_cycle_gate: u8,
     cycle_accum: f64,
     cycles_per_sample: f64,
@@ -2328,6 +2330,8 @@ impl StatefulSidChip {
             filter,
             extfilt,
             last_voice: [voice_dc; 3],
+            last_raw_osc: [0.0; 3],
+            last_ctrl: [0; 3],
             filter_cycle_gate: 0,
             cycle_accum: 0.0,
             cycles_per_sample: PAL_CLOCK_HZ / sr,
@@ -2335,6 +2339,57 @@ impl StatefulSidChip {
             aa_decimation,
             aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
         }
+    }
+
+    /// Writes hardware SID voice registers ($D400-$D406) using cross-voice modulation `(v_idx + 2) % 3`.
+    #[inline]
+    pub fn write_hw_voice(
+        &mut self,
+        v_idx: usize,
+        ctrl: u8,
+        freq: u16,
+        pw: u16,
+        ad: u8,
+        sr: u8,
+        mix_gain: f32,
+    ) {
+        let mod_acc = self.voices[(v_idx + 2) % 3].wave.accumulator;
+        let v = &mut self.voices[v_idx];
+        v.env.write_attack_decay(ad);
+        v.env.write_sustain_release(sr);
+        v.wave.write_pw(pw & 0x0FFE);
+        v.wave.write_freq(freq);
+        v.use_mod = false;
+        v.mix_gain = mix_gain;
+        v.wave.write_control_reg(mod_acc, ctrl);
+        v.env.write_control_reg(ctrl);
+        self.last_ctrl[v_idx] = ctrl;
+    }
+
+    /// Returns the last control register byte written to hardware voice `v_idx`.
+    #[inline]
+    pub fn voice_ctrl(&self, v_idx: usize) -> u8 {
+        self.last_ctrl.get(v_idx).copied().unwrap_or(0)
+    }
+
+    /// Writes shared chip filter & master volume registers ($D415-$D418).
+    #[inline]
+    pub fn write_hw_filter(
+        &mut self,
+        filt_mask: u8,
+        cut_lo: u8,
+        cut_hi: u8,
+        res: u8,
+        fmode: u8,
+        master_vol: u8,
+    ) {
+        let mv = master_vol & 0x0F;
+        self.filter.write_fc_lo(cut_lo & 0x07);
+        self.filter.write_fc_hi(cut_hi);
+        self.filter
+            .write_res_filt(((res & 0x0F) << 4) | (filt_mask & 0x07));
+        let mode_bits = fmode & 0x70;
+        self.filter.write_mode_vol(mode_bits | mv);
     }
 
     #[inline]
@@ -2362,6 +2417,7 @@ impl StatefulSidChip {
         v.mix_gain = mix_gain;
         v.wave.write_control_reg(v.mod_wave.accumulator, ctrl);
         v.env.write_control_reg(ctrl);
+        self.last_ctrl[v_idx] = ctrl;
     }
 
     #[inline]
@@ -2378,7 +2434,7 @@ impl StatefulSidChip {
     }
 
     #[inline]
-    fn clock_boxcar_step(&mut self, cycles_step: f64) -> f32 {
+    fn clock_boxcar_step_inner<const HW_MOD: bool>(&mut self, cycles_step: f64) -> f32 {
         self.cycle_accum += cycles_step;
         let n_cycles = self.cycle_accum as u32;
         self.cycle_accum -= n_cycles as f64;
@@ -2389,18 +2445,56 @@ impl StatefulSidChip {
 
         for _ in 0..n_cycles {
             let mut cur_v = [vdc; 3];
-            for vi in 0..3 {
-                let v = &mut self.voices[vi];
-                v.env.clock();
-                v.wave.clock();
-                if v.use_mod {
-                    v.mod_wave.clock();
-                    if v.mod_wave.msb_rising && v.wave.sync {
-                        v.wave.accumulator = 0;
+            if HW_MOD {
+                let mut msb_risings = [false; 3];
+                for vi in 0..3 {
+                    let v = &mut self.voices[vi];
+                    v.env.clock();
+                    v.wave.clock();
+                    msb_risings[vi] = v.wave.msb_rising;
+                }
+                for vi in 0..3 {
+                    let mod_vi = (vi + 2) % 3;
+                    if self.voices[vi].wave.sync && msb_risings[mod_vi] {
+                        self.voices[vi].wave.accumulator = 0;
                     }
                 }
-                let raw = v.wave.output(v.mod_wave.accumulator) * v.env.output() * v.mix_gain;
-                cur_v[vi] = raw + vdc;
+                for vi in 0..3 {
+                    let mod_acc = self.voices[(vi + 2) % 3].wave.accumulator;
+                    let v = &mut self.voices[vi];
+                    let wave_out = v.wave.output(mod_acc);
+                    let raw = wave_out * v.env.output() * v.mix_gain;
+                    cur_v[vi] = raw + vdc;
+                    self.last_raw_osc[vi] = if v.wave.waveform != 0 {
+                        (wave_out / 2048.0).clamp(-1.0, 1.0)
+                    } else if !v.wave.test {
+                        (((v.wave.accumulator >> 12) as f32) / 2048.0) - 1.0
+                    } else {
+                        0.0
+                    };
+                }
+            } else {
+                for vi in 0..3 {
+                    let v = &mut self.voices[vi];
+                    v.env.clock();
+                    v.wave.clock();
+                    if v.use_mod {
+                        v.mod_wave.clock();
+                        if v.mod_wave.msb_rising && v.wave.sync {
+                            v.wave.accumulator = 0;
+                        }
+                    }
+                    let wave_out = v.wave.output(v.mod_wave.accumulator);
+                    let raw = wave_out * v.env.output() * v.mix_gain;
+                    cur_v[vi] = raw + vdc;
+                    self.last_raw_osc[vi] = if v.wave.waveform != 0 {
+                        (wave_out / 2048.0).clamp(-1.0, 1.0)
+                    } else if !v.wave.test {
+                        (((v.wave.accumulator >> 12) as f32) / 2048.0) - 1.0
+                    } else {
+                        0.0
+                    };
+                }
             }
 
             let gate = self.filter_cycle_gate;
@@ -2425,14 +2519,14 @@ impl StatefulSidChip {
     }
 
     #[inline]
-    fn render_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+    fn render_sample_with_voices_inner<const HW_MOD: bool>(&mut self) -> (f32, [f32; 3]) {
         let _ = self.is_6581;
         let out = if !self.aa_decimation {
-            self.clock_boxcar_step(self.cycles_per_sample)
+            self.clock_boxcar_step_inner::<HW_MOD>(self.cycles_per_sample)
         } else {
             let mut acc = 0.0f32;
             for _ in 0..4 {
-                let s = self.clock_boxcar_step(self.cycles_per_sample_4x);
+                let s = self.clock_boxcar_step_inner::<HW_MOD>(self.cycles_per_sample_4x);
                 acc = self.aa_filter.process(s);
             }
             acc
@@ -2444,6 +2538,30 @@ impl StatefulSidChip {
             ((self.last_voice[1] - vdc) * norm).clamp(-1.0, 1.0),
             ((self.last_voice[2] - vdc) * norm).clamp(-1.0, 1.0),
         ];
+        (out, voices)
+    }
+
+    #[inline]
+    fn render_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+        self.render_sample_with_voices_inner::<false>()
+    }
+
+    /// Renders one output sample plus 3 pre-filter per-voice taps using true hardware cross-voice sync/ringmod.
+    /// Silent or muted voices actively modulating their neighbor `(vi + 1) % 3` expose their live raw oscillator tap.
+    #[inline]
+    pub fn render_hw_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+        let (out, mut voices) = self.render_sample_with_voices_inner::<true>();
+        for vi in 0..3 {
+            let next_vi = (vi + 1) % 3;
+            let next_ctrl = self.last_ctrl[next_vi];
+            let next_needs_mod = (next_ctrl & 0x02) != 0 || (next_ctrl & 0x14) == 0x14;
+            if next_needs_mod
+                && self.voices[next_vi].env.output() > 0.0
+                && (self.voices[vi].env.output() <= 0.0 || self.voices[vi].mix_gain <= 0.0)
+            {
+                voices[vi] = (self.last_raw_osc[vi] * 0.5).clamp(-1.0, 1.0);
+            }
+        }
         (out, voices)
     }
 }

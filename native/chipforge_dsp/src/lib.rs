@@ -345,6 +345,14 @@ pub unsafe extern "C" fn chipforge_audio_get_voice_scope(
 }
 
 #[no_mangle]
+pub extern "C" fn chipforge_audio_get_voice_ctrl(voice_idx: u32) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| audio_player::get_voice_ctrl(voice_idx as usize)),
+    )
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_chip_scope(
     chip_idx: u32,
     out_scope: *mut f32,
