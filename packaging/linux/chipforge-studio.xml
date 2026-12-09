@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-chipforge-project">
+    <comment>ChipForge Studio Project</comment>
+    <glob pattern="*.chipforge"/>
+  </mime-type>
+  <mime-type type="application/x-chipforge-sidfont">
+    <comment>ChipForge SidFont Bank</comment>
+    <glob pattern="*.sidfont"/>
+  </mime-type>
+  <mime-type type="application/x-goattracker-sng">
+    <comment>GoatTracker 2 Song</comment>
+    <glob pattern="*.sng"/>
+  </mime-type>
+</mime-info>

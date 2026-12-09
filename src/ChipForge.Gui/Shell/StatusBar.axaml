@@ -7,7 +7,7 @@
   <Border Background="{DynamicResource BgRailBrush}"
           BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,1,0,0"
           Padding="10,0">
-    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="10">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="10">
 
       <!-- Status LED + text + conversion progress -->
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -83,7 +83,19 @@
                  VerticalAlignment="Center" ToolTip.Tip="{Binding CliPreview}" />
 
       <!-- Quick copy CLI -->
-      <Button Grid.Column="6" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
+      <!-- Update available pill -->
+      <Button Grid.Column="6" Classes="ghost dense" Height="20" MinHeight="20" Padding="7,0"
+              ClickMode="Press" Click="OnUpdatePillClick" VerticalAlignment="Center"
+              IsVisible="{Binding HasAvailableUpdate}"
+              ToolTip.Tip="{l:T UpdateCheckTip}">
+        <Border Classes="badge accent" Padding="6,0">
+          <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource AccentBrush}"
+                     Text="{Binding UpdatePillText}" VerticalAlignment="Center" />
+        </Border>
+      </Button>
+
+      <Button Grid.Column="7" Classes="ghost icon small" Click="OnCopyCliClick" ToolTip.Tip="{l:T CopyCli}">
         <PathIcon Classes="sm" Data="{StaticResource IconCopy}" />
       </Button>
     </Grid>

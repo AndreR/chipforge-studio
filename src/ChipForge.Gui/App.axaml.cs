@@ -41,6 +41,7 @@ public partial class App : Application
                     main.Show();
                     splash.Close();
                     await OpenStartupArgAsync(main, desktop.Args);
+                    _ = main.ViewModel.CheckForUpdatesIfDueAsync();
                 }
                 catch
                 {

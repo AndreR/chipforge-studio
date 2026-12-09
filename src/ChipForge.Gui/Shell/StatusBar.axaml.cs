@@ -102,3 +102,9 @@ public partial class StatusBar : UserControl
             await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
     }
 }
+    private async void OnUpdatePillClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && TopLevel.GetTopLevel(this) is Window owner)
+            await new AboutDialog(_vm).ShowDialog(owner);
+    }
+

@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Fájl megnyitása vagy behúzása",
-          "body": "Húzz egy .mid, .sng, .chipforge.json vagy .sidfont fájlt az ablakba, vagy használd a bal felső Fájl menüt (Ctrl+O MIDI-hez, '.sng megnyitása' GoatTracker 2-höz)."
+          "body": "Húzz egy .mid, .sng, .chipforge vagy .sidfont fájlt az ablakba, vagy használd a bal felső Fájl menüt (Ctrl+O MIDI-hez, '.sng megnyitása' GoatTracker 2-höz)."
         },
         {
           "heading": "2. Konvertálás és meghallgatás",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "Nézetek és hardverkeret",
-          "body": "Válts a Patternek, Egyetlen pattern és Dalmenet nézetek között. A keretsáv élőben mutatja a Song RAM-ot, a deduplikálást, a WT/PT/FT táblákat és a becsült C64 raszterterhelést. A felület és a .chipforge.json korlátlan hangszernevet és >63 hangszert is megőriz; a GT2 korlátai (max. 63 hangszer, 15 karakteres nevek) csak .sng exportkor lépnek érvénybe."
+          "body": "Válts a Patternek, Egyetlen pattern és Dalmenet nézetek között. A keretsáv élőben mutatja a Song RAM-ot, a deduplikálást, a WT/PT/FT táblákat és a becsült C64 raszterterhelést. A felület és a .chipforge korlátlan hangszernevet és >63 hangszert is megőriz; a GT2 korlátai (max. 63 hangszer, 15 karakteres nevek) csak .sng exportkor lépnek érvénybe."
         },
         {
           "heading": "Szerkesztő mód és élő bevitel",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Shift+O",
-              "description": "Projekt betöltése (.chipforge.json)"
+              "description": "Projekt betöltése (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Projekt mentése (.chipforge.json)"
+              "description": "Projekt mentése (.chipforge)"
             },
             {
               "key": "Ctrl+Szóköz",

@@ -208,6 +208,17 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stageVfdLocalizeFilters;
     [ObservableProperty] private string _cliPreview = "";
     [ObservableProperty] private string _toastMessage = "";
+    [ObservableProperty] private bool _autoCheckUpdates = true;
+    [ObservableProperty] private bool _hasAvailableUpdate;
+    [ObservableProperty] private string _availableUpdateVersion = "";
+    [ObservableProperty] private string _availableUpdateUrl = "";
+    [ObservableProperty] private string? _availableWindowsInstallerUrl;
+    [ObservableProperty] private string? _availableWindowsSha256Url;
+    [ObservableProperty] private bool _isCheckingUpdates;
+    [ObservableProperty] private bool _isInstallingUpdate;
+    [ObservableProperty] private double _updateDownloadPercent;
+    [ObservableProperty] private string _updateStatusText = "";
+    private DateTimeOffset? _lastUpdateCheckUtc;
     [ObservableProperty] private bool _isToastVisible;
 
     public ObservableCollection<string> RecentFiles { get; } = [];
@@ -251,6 +262,113 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnStageVfdLocalizeFiltersChanged(bool value) => ScheduleSave();
     [ObservableProperty] private string _themeMode = "System";
     [ObservableProperty] private int _languageIndex;
+    partial void OnAutoCheckUpdatesChanged(bool value) => ScheduleSave();
+
+    public string UpdatePillText => string.IsNullOrWhiteSpace(AvailableUpdateVersion)
+        ? ""
+        : $"↑ v{AvailableUpdateVersion}";
+
+    public bool CanInstallWindowsUpdate =>
+        OperatingSystem.IsWindows()
+        && UpdateCheckService.IsTrustedGitHubUrl(AvailableWindowsInstallerUrl)
+        && UpdateCheckService.IsTrustedGitHubUrl(AvailableWindowsSha256Url);
+
+    partial void OnAvailableUpdateVersionChanged(string value) => OnPropertyChanged(nameof(UpdatePillText));
+    partial void OnAvailableWindowsInstallerUrlChanged(string? value) => OnPropertyChanged(nameof(CanInstallWindowsUpdate));
+    partial void OnAvailableWindowsSha256UrlChanged(string? value) => OnPropertyChanged(nameof(CanInstallWindowsUpdate));
+
+    public async Task CheckForUpdatesIfDueAsync()
+    {
+        if (!AutoCheckUpdates) return;
+        if (_lastUpdateCheckUtc is { } last && (DateTimeOffset.UtcNow - last) < TimeSpan.FromHours(24))
+            return;
+        await CheckForUpdatesAsync(manual: false);
+    }
+
+    public async Task CheckForUpdatesAsync(bool manual = true)
+    {
+        if (IsCheckingUpdates) return;
+        IsCheckingUpdates = true;
+        if (manual)
+            UpdateStatusText = Loc.Instance["UpdateChecking"];
+
+        try
+        {
+            var res = await UpdateCheckService.CheckForUpdatesAsync();
+            _lastUpdateCheckUtc = DateTimeOffset.UtcNow;
+            ScheduleSave();
+
+            if (res.IsUpdateAvailable)
+            {
+                AvailableUpdateVersion = res.LatestVersion;
+                AvailableUpdateUrl = res.ReleaseUrl;
+                AvailableWindowsInstallerUrl = res.WindowsInstallerUrl;
+                AvailableWindowsSha256Url = res.WindowsSha256Url;
+                HasAvailableUpdate = true;
+                UpdateStatusText = Loc.Format("UpdateAvailableFmt", res.LatestVersion);
+                if (!manual)
+                    ShowToast(Loc.Format("UpdateAvailableFmt", res.LatestVersion), 4500);
+            }
+            else
+            {
+                HasAvailableUpdate = false;
+                if (manual)
+                    UpdateStatusText = Loc.Format("UpdateUpToDateFmt", res.CurrentVersion);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (manual)
+                UpdateStatusText = Loc.Format("UpdateCheckErrorFmt", ex.Message);
+        }
+        finally
+        {
+            IsCheckingUpdates = false;
+        }
+    }
+
+    public async Task InstallOrOpenUpdateAsync(Action<string>? onInstallerReady = null)
+    {
+        if (!HasAvailableUpdate) return;
+        if (CanInstallWindowsUpdate && AvailableWindowsInstallerUrl is { } url)
+        {
+            if (IsInstallingUpdate) return;
+            IsInstallingUpdate = true;
+            UpdateDownloadPercent = 0;
+            UpdateStatusText = Loc.Instance["UpdateDownloading"];
+            try
+            {
+                var progress = new Progress<double>(p => UpdateDownloadPercent = Math.Round(p * 100.0, 1));
+                string exePath = await UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                    url, AvailableWindowsSha256Url, progress);
+                if (onInstallerReady is not null)
+                    onInstallerReady(exePath);
+                else
+                    UpdateCheckService.LaunchWindowsInstaller(exePath);
+            }
+            catch (Exception ex)
+            {
+                UpdateStatusText = Loc.Format("UpdateCheckErrorFmt", ex.Message);
+            }
+            finally
+            {
+                IsInstallingUpdate = false;
+            }
+            return;
+        }
+
+        if (UpdateCheckService.IsTrustedGitHubUrl(AvailableUpdateUrl))
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AvailableUpdateUrl)
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        }
+    }
     [ObservableProperty] private int _presetIndex;
     public bool AutoOpenConsoleOnError { get; set; } = true;
 
@@ -459,6 +577,8 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.StageVfdLocalizeFilters is bool svl) StageVfdLocalizeFilters = svl;
                 RecentFiles.Clear();
                 if (s.RecentFiles is { Count: > 0 })
+                if (s.AutoCheckUpdates is bool acu) AutoCheckUpdates = acu;
+                _lastUpdateCheckUtc = s.LastUpdateCheckUtc;
                 {
                     foreach (var rf in s.RecentFiles)
                         if (!string.IsNullOrWhiteSpace(rf) && File.Exists(rf))
@@ -520,6 +640,8 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.StageVfdLocalizeFilters = StageVfdLocalizeFilters;
         _settings.RecentFiles = RecentFiles.ToList();
         _settings.SidFontPaths = SidFont.LoadedPacks
+        _settings.AutoCheckUpdates = AutoCheckUpdates;
+        _settings.LastUpdateCheckUtc = _lastUpdateCheckUtc;
             .Select(p => p.Path)
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .ToList();

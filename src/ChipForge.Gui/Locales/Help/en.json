@@ -7,7 +7,7 @@
       "sections": [
         {
           "heading": "1. Open or Drop a File",
-          "body": "Drag & drop any .mid, .sng, .chipforge.json, or .sidfont file onto the window, or use the top-left file menu (Ctrl+O for MIDI, 'Open .sng' for GoatTracker 2 songs, 'Recent Files' for quick reopen)."
+          "body": "Drag & drop any .mid, .sng, .chipforge, or .sidfont file onto the window, or use the top-left file menu (Ctrl+O for MIDI, 'Open .sng' for GoatTracker 2 songs, 'Recent Files' for quick reopen)."
         },
         {
           "heading": "2. Convert & Audition",
@@ -66,7 +66,7 @@
       "sections": [
         {
           "heading": "View Modes & Hardware Budget",
-          "body": "Switch between Patterns, Single Pattern, and Song Flow. The budget strip displays live Song RAM, pattern deduplication, WT/PT/FT table usage, and estimated C64 rasterlines. The UI and .chipforge.json preserve >63 instruments and unlimited instrument names; GT2 limits (max 63 instruments and 15-character names) are applied only on .sng export."
+          "body": "Switch between Patterns, Single Pattern, and Song Flow. The budget strip displays live Song RAM, pattern deduplication, WT/PT/FT table usage, and estimated C64 rasterlines. The UI and .chipforge preserve >63 instruments and unlimited instrument names; GT2 limits (max 63 instruments and 15-character names) are applied only on .sng export."
         },
         {
           "heading": "Edit Mode & Live Input",
@@ -267,11 +267,11 @@
             },
             {
               "key": "Ctrl+Shift+O",
-              "description": "Load project (.chipforge.json)"
+              "description": "Load project (.chipforge)"
             },
             {
               "key": "Ctrl+S",
-              "description": "Save project (.chipforge.json)"
+              "description": "Save project (.chipforge)"
             },
             {
               "key": "Ctrl+Space",
