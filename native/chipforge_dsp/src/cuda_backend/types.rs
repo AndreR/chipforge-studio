@@ -130,7 +130,7 @@ pub struct GpuAudioFeatures {
     pub gate_frames: i32,
     pub n_frames: i32,
     pub n_eframes: i32,
-    pub _pad: [i32; 1],
+    pub max_interior_rms_dropout: f32,
 }
 
 const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_712);
@@ -228,6 +228,7 @@ impl GpuAudioFeatures {
             max_interior_sample_click: self.max_interior_sample_click,
             max_interior_dc_thump: self.max_interior_dc_thump,
             max_interior_erb_notch: self.max_interior_erb_notch,
+            max_interior_rms_dropout: self.max_interior_rms_dropout,
             chroma_vec: self.chroma_vec,
             sust_fine_spec: self.sust_fine_spec,
             tonal_pitch_st: self.tonal_pitch_st,
@@ -318,6 +319,7 @@ impl GpuAudioFeatures {
         dst.max_interior_sample_click = af.max_interior_sample_click;
         dst.max_interior_dc_thump = af.max_interior_dc_thump;
         dst.max_interior_erb_notch = af.max_interior_erb_notch;
+        dst.max_interior_rms_dropout = af.max_interior_rms_dropout;
         dst.tonal_pitch_st = af.tonal_pitch_st;
         dst.tonal_strength = af.tonal_strength;
         dst.early_pitch_dev_st = af.early_pitch_dev_st;

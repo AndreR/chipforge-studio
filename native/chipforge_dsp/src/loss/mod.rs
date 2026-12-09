@@ -96,6 +96,7 @@ pub struct AudioFeatures {
     pub max_interior_sample_click: f32,
     pub max_interior_dc_thump: f32,
     pub max_interior_erb_notch: f32,
+    pub max_interior_rms_dropout: f32,
     pub chroma_vec: [f32; 12],
     pub sust_fine_spec: [f32; 48],
     pub tonal_pitch_st: f32,
