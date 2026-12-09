@@ -27,7 +27,7 @@ public sealed partial class ProjectSession : ObservableObject
     public const string PresetStandard = "standard";
     public const string PresetMulti2 = "multi2";
     public const string PresetMulti3 = "multi3";
-    public const string PresetRomBudget = "kontor";
+    public const string PresetRomBudget = "rom_budget";
 
     private bool _suspendOptionEvents;
     private bool _applyingPreset;
