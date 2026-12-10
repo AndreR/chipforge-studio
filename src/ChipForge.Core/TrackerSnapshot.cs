@@ -518,6 +518,31 @@ public sealed class PreviewTrackerSnapshot
         return new ChipFilterState(mode, cutoff, res, activePtr, conflict, voiceMask);
     }
 
+    /// <summary>
+    /// Returns the active master volume nibble (<c>0..15</c>) for <paramref name="chipIdx"/> at <paramref name="row"/>
+    /// by scanning backwards for the most recent <see cref="Gt2Constants.CmdSetMasterVol"/> command on that chip's 3 voices.
+    /// </summary>
+    public (byte Vol, bool HasExplicitCmd) GetChipMasterVolAt(int chipIdx, int row)
+    {
+        int baseCh = chipIdx * 3;
+        if (chipIdx < 0 || baseCh >= ChannelRows.Length || TotalRows <= 0)
+            return (15, false);
+
+        int clampedRow = Math.Clamp(row, 0, TotalRows - 1);
+        for (int r = clampedRow; r >= 0; r--)
+        {
+            for (int v = 2; v >= 0; v--)
+            {
+                int ch = baseCh + v;
+                if (ch >= ChannelRows.Length) continue;
+                var cell = ChannelRows[ch][r];
+                if (cell.Cmd == Gt2Constants.CmdSetMasterVol)
+                    return ((byte)(cell.Data & 0x0F), true);
+            }
+        }
+        return (15, false);
+    }
+
     private bool HasRowFilterConflict(int baseCh, int row, int[]? activeInst = null)
     {
         if (row < 0 || row >= TotalRows || baseCh < 0 || baseCh >= ChannelRows.Length)

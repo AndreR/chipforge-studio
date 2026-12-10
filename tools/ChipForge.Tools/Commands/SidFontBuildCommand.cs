@@ -208,7 +208,7 @@ public static class SidFontBuildCommand
 
     public static int RunInfo(string[] args)
     {
-        var ap = ArgParser.Parse(args);
+        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "json" });
         string? path = ap.Positional.FirstOrDefault() ?? ap.GetString("in") ?? ap.GetString("file");
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -221,6 +221,10 @@ public static class SidFontBuildCommand
             return 1;
         }
 
+        bool asJson = ap.HasFlag("json");
+        float minCorr = (float)ap.GetDouble("min-corr", 0.85);
+        float maxDb = (float)ap.GetDouble("max-db", 12.0);
+
         var sw = Stopwatch.StartNew();
         SidFontFile file = SidFontArchive.Load(path);
         sw.Stop();
@@ -231,6 +235,87 @@ public static class SidFontBuildCommand
 
         int totalCells = file.Bank.Entries.Sum(e => e.Cells.Count);
         int totalTiers = file.Bank.Entries.Sum(e => e.Cells.Sum(c => c.Tiers.Count));
+
+        var bestTierDeltas = file.Bank.Entries
+            .SelectMany(e => e.Cells)
+            .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+            .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+            .ToList();
+
+        float? medDb = null;
+        float? medCorr = null;
+        if (bestTierDeltas.Count > 0)
+        {
+            var sortedDb = bestTierDeltas.Select(t => t!.SpecDeltaDb!.Value).OrderBy(v => v).ToList();
+            var sortedCorr = bestTierDeltas.Select(t => t!.SpecCorr2D!.Value).OrderBy(v => v).ToList();
+            medDb = sortedDb[sortedDb.Count / 2];
+            medCorr = sortedCorr[sortedCorr.Count / 2];
+        }
+
+        if (asJson)
+        {
+            var outliers = new List<object>();
+            var failProgs = new SortedSet<int>();
+            var failDrums = new SortedSet<int>();
+
+            foreach (var entry in file.Bank.Entries)
+            {
+                var entryBest = entry.Cells
+                    .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+                    .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+                    .ToList();
+                if (entryBest.Count == 0)
+                    continue;
+
+                var eDb = entryBest.Select(t => t!.SpecDeltaDb!.Value).OrderBy(v => v).ToList();
+                var eCorr = entryBest.Select(t => t!.SpecCorr2D!.Value).OrderBy(v => v).ToList();
+                var eLoss = entryBest.Select(t => t!.Loss).OrderBy(v => v).ToList();
+                float entryMedDb = eDb[eDb.Count / 2];
+                float entryMedCorr = eCorr[eCorr.Count / 2];
+                float entryMedLoss = eLoss[eLoss.Count / 2];
+
+                if (entryMedCorr < minCorr || entryMedDb > maxDb)
+                {
+                    if (entry.GmProgram is int prog) failProgs.Add(prog);
+                    if (entry.GmPercNote is int drum) failDrums.Add(drum);
+                    outliers.Add(new
+                    {
+                        id = entry.Id,
+                        name = entry.Name,
+                        gmProgram = entry.GmProgram,
+                        gmPercNote = entry.GmPercNote,
+                        medianSpecCorr2D = Math.Round(entryMedCorr, 4),
+                        medianSpecDeltaDb = Math.Round(entryMedDb, 2),
+                        medianLoss = Math.Round(entryMedLoss, 4),
+                    });
+                }
+            }
+
+            var payload = new
+            {
+                file = Path.GetFileName(path),
+                multispeed = m.Multispeed,
+                chip = m.PrimaryChip.ToString(),
+                lossVersion = m.Engine?.LossVersion,
+                sourceSf2 = m.SourceSf2?.FileName,
+                melodicEntries = cov.MelodicEntries,
+                percussionEntries = cov.PercussionEntries,
+                customEntries = cov.CustomEntries,
+                entries = file.Bank.Entries.Count,
+                cells = totalCells,
+                tiers = totalTiers,
+                visuals = file.Visuals.Count,
+                medianLoss1v = cov.MedianLoss1v.HasValue ? Math.Round(cov.MedianLoss1v.Value, 4) : (double?)null,
+                medianLossBest = cov.MedianLossBest.HasValue ? Math.Round(cov.MedianLossBest.Value, 4) : (double?)null,
+                medianSpecDeltaDb = medDb.HasValue ? Math.Round(medDb.Value, 2) : (double?)null,
+                medianSpecCorr2D = medCorr.HasValue ? Math.Round(medCorr.Value, 4) : (double?)null,
+                trainerPrograms = string.Join(",", failProgs),
+                trainerDrums = string.Join(",", failDrums),
+                outliers,
+            };
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(payload, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
 
         Console.WriteLine($"SidFont Info: {Path.GetFileName(path)} ({sizeBytes:N0} bytes, loaded in {sw.Elapsed.TotalMilliseconds:F1} ms)");
         Console.WriteLine($"  ID / Name     : {m.Id} | {m.Name}");
@@ -249,20 +334,11 @@ public static class SidFontBuildCommand
             cov.MedianLoss1v.HasValue ? cov.MedianLoss1v.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a",
             cov.MedianLossBest.HasValue ? cov.MedianLossBest.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a"));
 
-        var bestTierDeltas = file.Bank.Entries
-            .SelectMany(e => e.Cells)
-            .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
-            .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
-            .ToList();
-        if (bestTierDeltas.Count > 0)
+        if (medDb.HasValue && medCorr.HasValue)
         {
-            var sortedDb = bestTierDeltas.Select(t => t!.SpecDeltaDb!.Value).OrderBy(v => v).ToList();
-            var sortedCorr = bestTierDeltas.Select(t => t!.SpecCorr2D!.Value).OrderBy(v => v).ToList();
-            float medDb = sortedDb[sortedDb.Count / 2];
-            float medCorr = sortedCorr[sortedCorr.Count / 2];
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "  Median SpecΔ  : Δ={0:F2} dB, 2D-Corr={1:F1}% ({2} cells)",
-                medDb, medCorr * 100f, bestTierDeltas.Count));
+                medDb.Value, medCorr.Value * 100f, bestTierDeltas.Count));
         }
 
         var catCounts = file.Bank.Entries
