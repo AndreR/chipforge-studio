@@ -1130,6 +1130,23 @@ public static unsafe partial class NativeDsp
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_audio_get_voice_scope_at(
+        uint voiceIdx,
+        nuint framePos,
+        float* outScope,
+        nuint scopeLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_audio_get_voice_ctrl_at(uint voiceIdx, nuint framePos);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_audio_get_chip_scope_at(
+        uint chipIdx,
+        nuint framePos,
+        float* outScope,
+        nuint scopeLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_set_vice_stereo(byte mode);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

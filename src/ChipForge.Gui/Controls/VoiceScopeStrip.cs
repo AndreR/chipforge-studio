@@ -474,7 +474,7 @@ public partial class VoiceScopeStrip : WidgetBase
     /// and reconstructs per-voice waveforms from the note timeline.
     /// </summary>
     public void Update(double currentSec, int voiceCount, int chipCount, IReadOnlyList<PreviewNoteEvent> timeline,
-        bool isSidMode, IReadOnlySet<int>? mutedVoices)
+        bool isSidMode, IReadOnlySet<int>? mutedVoices, ulong? offlineFramePos = null, double? fixedDeltaSec = null)
     {
         int slot = AcquireFreeSlot(_updateSlotOwners, ref _ringSlot);
         _lastUpdateSlot = slot;
@@ -490,7 +490,10 @@ public partial class VoiceScopeStrip : WidgetBase
         EnsureTimelineIndexed();
 
         // Master scope + spectrum (fence-tracked ring slot → safe snapshot for render thread)
-        PreviewAudioService.GetScopeAndSpectrum(_scopeBuf, _binBuf);
+        if (offlineFramePos is { } fpMaster)
+            PreviewAudioService.GetScopeAndSpectrumAt(fpMaster, _scopeBuf, _binBuf);
+        else
+            PreviewAudioService.GetScopeAndSpectrum(_scopeBuf, _binBuf);
         if (IsBusy)
         {
             float maxLive = 0f;
@@ -528,13 +531,14 @@ public partial class VoiceScopeStrip : WidgetBase
         Array.Copy(_scopeBuf, master, master.Length);
         var bins = slot >= 0 ? _binsRing[slot] : new float[SpectrumBinCount];
         var peaks = slot >= 0 ? _peaksRing[slot] : new float[SpectrumBinCount];
+        float decayScale = fixedDeltaSec is { } fixedDt ? Math.Clamp((float)(fixedDt * 60.0), 0.2f, 3.0f) : 1f;
         for (int i = 0; i < _smooth.Length; i++)
         {
             _smooth[i] = _smooth[i] * 0.55f + _binBuf[i] * 0.45f;
             bins[i] = _smooth[i];
             _specPeakHold[i] = _smooth[i] >= _specPeakHold[i]
                 ? _smooth[i]
-                : MathF.Max(0f, _specPeakHold[i] - 0.014f);
+                : MathF.Max(0f, _specPeakHold[i] - 0.014f * decayScale);
             peaks[i] = _specPeakHold[i];
         }
         _master = master;
@@ -555,7 +559,7 @@ public partial class VoiceScopeStrip : WidgetBase
         float truePeak = Math.Clamp(masterPeak / 1.65f, 0f, 1f);
         float trueRms = Math.Clamp(rms / 1.65f, 0f, 1f);
         _masterRms = _masterRms * 0.55f + trueRms * 0.45f;
-        _masterPeakHold = truePeak >= _masterPeakHold ? truePeak : MathF.Max(0f, _masterPeakHold - 0.022f);
+        _masterPeakHold = truePeak >= _masterPeakHold ? truePeak : MathF.Max(0f, _masterPeakHold - 0.022f * decayScale);
 
         bool needChipBus = StageMode && _sid && ShowChipBus;
         var chipSlot = slot >= 0
@@ -565,7 +569,9 @@ public partial class VoiceScopeStrip : WidgetBase
         {
             int chipLim = Math.Min(MaxChips, _chips);
             for (int c = 0; c < chipLim; c++)
-                _hasChipScopes[c] = PreviewAudioService.TryGetChipScope(c, chipSlot[c]);
+                _hasChipScopes[c] = offlineFramePos is { } fpChip
+                    ? PreviewAudioService.TryGetChipScopeAt(c, fpChip, chipSlot[c])
+                    : PreviewAudioService.TryGetChipScope(c, chipSlot[c]);
             for (int c = chipLim; c < MaxChips; c++)
                 _hasChipScopes[c] = false;
         }
@@ -609,7 +615,11 @@ public partial class VoiceScopeStrip : WidgetBase
         Array.Clear(usedRealScope, 0, _voices);
         var voiceSlot = slot >= 0 ? _voiceRing[slot] : CreateRing2D(_voices, SampleCount);
         bool canTapLiveAudio = false;
-        if (isSidMode)
+        if (offlineFramePos.HasValue)
+        {
+            canTapLiveAudio = isSidMode;
+        }
+        else if (isSidMode)
         {
             try
             {
@@ -629,7 +639,10 @@ public partial class VoiceScopeStrip : WidgetBase
             if (canTapLiveAudio)
             {
                 var realSamples = voiceSlot[v];
-                if (PreviewAudioService.TryGetVoiceScope(v, realSamples))
+                bool gotVoice = offlineFramePos is { } fpVoice
+                    ? PreviewAudioService.TryGetVoiceScopeAt(v, fpVoice, realSamples)
+                    : PreviewAudioService.TryGetVoiceScope(v, realSamples);
+                if (gotVoice)
                 {
                     usedRealScope[v] = true;
                     float peak = 0f;
@@ -641,7 +654,9 @@ public partial class VoiceScopeStrip : WidgetBase
                     bool hasAudio = peak > 0.008f;
                     if (hasAudio) anyRealAudio = true;
                     bool sounding = ev is not null && currentSec <= ev.EndSec;
-                    bool hasLiveCtrl = PreviewAudioService.TryGetVoiceCtrl(v, out byte liveCtrl);
+                    bool hasLiveCtrl = offlineFramePos is { } fpCtrl
+                        ? PreviewAudioService.TryGetVoiceCtrlAt(v, fpCtrl, out byte liveCtrl)
+                        : PreviewAudioService.TryGetVoiceCtrl(v, out liveCtrl);
                     byte effWaveMask = hasLiveCtrl && (hasAudio || sounding)
                         ? (byte)(liveCtrl & 0xFE)
                         : (ev?.WaveMask ?? 0);

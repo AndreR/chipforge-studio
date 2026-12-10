@@ -61,6 +61,19 @@ public partial class ScopeStageView : UserControl
     private bool _rafScheduled;
     private bool _isAttached;
     private bool _showRawTempo;
+    private OfflineStageConfig? _offlineConfig;
+
+    public readonly record struct OfflineStageConfig(
+        bool ShowHud,
+        bool StageGlow,
+        bool ShowVfd,
+        bool VfdLocalizeFilters,
+        bool ShowChipBus,
+        bool ShowRoll,
+        bool ShowSpectrum,
+        bool SwapSid23,
+        int TargetFps,
+        bool HideHeader = true);
 
     public ScopeStageView()
     {
@@ -182,6 +195,7 @@ public partial class ScopeStageView : UserControl
 
     private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_offlineConfig.HasValue) return;
         if (e.PropertyName is nameof(Services.PreviewController.IsPlaying) or nameof(Services.PreviewController.IsBusy))
         {
             if (ShouldRunRaf())
@@ -192,7 +206,7 @@ public partial class ScopeStageView : UserControl
     }
 
     private bool ShouldRunRaf() =>
-        _isAttached && IsVisible && _vm is not null && (_vm.Preview.IsPlaying || _vm.Preview.IsBusy);
+        !_offlineConfig.HasValue && _isAttached && IsVisible && _vm is not null && (_vm.Preview.IsPlaying || _vm.Preview.IsBusy);
 
     private void EnsureRafStarted()
     {
@@ -238,7 +252,7 @@ public partial class ScopeStageView : UserControl
 
     private void OnTick()
     {
-        if (_vm is null || !IsVisible) return;
+        if (_offlineConfig.HasValue || _vm is null || !IsVisible) return;
         if (ShouldRunRaf())
         {
             if (!_rafRunning)
@@ -250,9 +264,70 @@ public partial class ScopeStageView : UserControl
         OnStageFrame();
     }
 
+    public void ConfigureOfflineExport(MainViewModel vm, OfflineStageConfig config)
+    {
+        _offlineConfig = config;
+        StopRaf();
+        DataContext = vm;
+        StageHeaderBar.IsVisible = !config.HideHeader;
+        HudPanel.IsVisible = config.ShowHud;
+        StdHudBorder.IsVisible = !config.ShowVfd;
+        VfdTelemetryBar.IsVisible = config.ShowVfd;
+        VfdStripGrid.IsVisible = config.ShowVfd;
+
+        StageScope.HideGroupHeaders = config.ShowVfd;
+        StageScope.VfdMode = config.ShowVfd;
+        StageScope.SwapSid23 = config.SwapSid23;
+        StageScope.ShowChipBus = config.ShowChipBus;
+        StageScope.StageGlow = config.StageGlow;
+        StageScope.ShowRoll = config.ShowRoll;
+        StageScope.ShowSpectrum = config.ShowSpectrum;
+        StageScope.IsBusy = false;
+        StageScope.IsLivePlaying = true;
+    }
+
+    public void DetachOfflineExport()
+    {
+        _offlineConfig = null;
+        StopRaf();
+        DataContext = null;
+    }
+
+    public void UpdateOfflineFrame(
+        ulong framePos,
+        double posSec,
+        double deltaSec,
+        int voiceCount,
+        int chipCount,
+        System.Collections.Generic.IReadOnlyList<PreviewNoteEvent> timeline,
+        bool isSidPreview,
+        System.Collections.Generic.IReadOnlySet<int>? mutedVoices)
+    {
+        if (_vm is null || _offlineConfig is not { } cfg) return;
+        var p = _vm.Preview;
+        var s = _vm.Session;
+        var snap = _vm.Tracker.Snapshot;
+
+        StageScope.UpdateStageTelemetry(snap, s.Sid2Address, s.NoMasterVol);
+        StageScope.Update(
+            posSec,
+            voiceCount,
+            chipCount,
+            timeline,
+            isSidPreview,
+            mutedVoices,
+            offlineFramePos: framePos,
+            fixedDeltaSec: deltaSec);
+
+        if (cfg.ShowHud)
+            UpdateTelemetryHudCore(p, s, snap, chipCount, posSec, cfg);
+        if (cfg.ShowVfd)
+            UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, cfg, deltaSec);
+    }
+
     private void OnStageFrame()
     {
-        if (_vm is null || !IsVisible) return;
+        if (_offlineConfig.HasValue || _vm is null || !IsVisible) return;
         var p = _vm.Preview;
         var s = _vm.Session;
         var snap = _vm.Tracker.Snapshot;
@@ -298,7 +373,17 @@ public partial class ScopeStageView : UserControl
         return _cachedVfdFilterStates[chipIdx];
     }
 
-    private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec)
+    private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec) =>
+        UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, null, null);
+
+    private void UpdateVfdDisplaysCore(
+        Services.PreviewController p,
+        State.ProjectSession s,
+        PreviewTrackerSnapshot? snap,
+        int chipCount,
+        double posSec,
+        OfflineStageConfig? offlineConfig,
+        double? fixedDeltaSec)
     {
         if (!VfdStripGrid.IsVisible) return;
         int cols = p.IsSidPreview ? Math.Clamp(chipCount, 1, 3) : 1;
@@ -313,8 +398,9 @@ public partial class ScopeStageView : UserControl
 
         int curRow = snap is not null && snap.TotalRows > 0 ? snap.RowForTime(posSec) : 0;
 
-        bool swap23 = _vm?.StageSwapSid23 == true && cols == 3;
-        bool localize = _vm?.StageVfdLocalizeFilters == true;
+        bool swap23 = (offlineConfig?.SwapSid23 ?? (_vm?.StageSwapSid23 == true)) && cols == 3;
+        bool localize = offlineConfig?.VfdLocalizeFilters ?? (_vm?.StageVfdLocalizeFilters == true);
+        float decayScale = fixedDeltaSec is { } dt ? Math.Clamp((float)(dt * 60.0), 0.2f, 3.0f) : 1f;
         bool noMasterVol = s.NoMasterVol;
         string lang = Loc.Instance.CurrentLanguage;
 
@@ -337,7 +423,7 @@ public partial class ScopeStageView : UserControl
             string vNote2 = StageScope.GetVoiceNote(baseVoice + 2);
 
             float rawBus = Math.Clamp(StageScope.GetChipBusLevel(c) * 1.7f, 0f, 1f);
-            _vfdBusPeaks[c] = rawBus >= _vfdBusPeaks[c] ? rawBus : MathF.Max(0f, _vfdBusPeaks[c] - 0.025f);
+            _vfdBusPeaks[c] = rawBus >= _vfdBusPeaks[c] ? rawBus : MathF.Max(0f, _vfdBusPeaks[c] - 0.025f * decayScale);
             int cutSegs = fltOn && filt.Cutoff > 0 ? Math.Clamp((int)Math.Ceiling((filt.Cutoff / 255.0) * 16), 1, 16) : 0;
             int resSegs = fltOn && filt.Resonance > 0 ? Math.Clamp((int)Math.Ceiling((filt.Resonance / 15.0) * 8), 1, 8) : 0;
             int busLit = (int)Math.Round(rawBus * 20);
@@ -434,8 +520,18 @@ public partial class ScopeStageView : UserControl
         return $"{modeFull} {hzStr}";
     }
 
-    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec)
+    private void UpdateTelemetryHud(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec) =>
+        UpdateTelemetryHudCore(p, s, snap, chipCount, posSec, null);
+
+    private void UpdateTelemetryHudCore(
+        Services.PreviewController p,
+        State.ProjectSession s,
+        PreviewTrackerSnapshot? snap,
+        int chipCount,
+        double posSec,
+        OfflineStageConfig? offlineConfig)
     {
+        bool isPlayingOrOffline = p.IsPlaying || offlineConfig.HasValue;
         int totalVoices = p.IsSidPreview
             ? Math.Clamp(Math.Max(p.MonitorVoiceCount, chipCount * 3), 1, 9)
             : Math.Clamp(p.MonitorVoiceCount, 1, 9);
@@ -461,8 +557,8 @@ public partial class ScopeStageView : UserControl
             int bar = curRow / barRows + 1;
             posText = $"T{bar:D3} · ${curRow:X3}";
 
-            isBarDownbeat = p.IsPlaying && (curRow % barRows) == 0;
-            isBeat = p.IsPlaying && (curRow % beatRows) == 0;
+            isBarDownbeat = isPlayingOrOffline && (curRow % barRows) == 0;
+            isBeat = isPlayingOrOffline && (curRow % beatRows) == 0;
             liveBpm = snap.InstantBpm(curRow, p.SpeedPct);
         }
         else
@@ -502,7 +598,7 @@ public partial class ScopeStageView : UserControl
                 : "--- BPM";
         }
 
-        if (_vm is not null && _vm.StageVfdMode)
+        if (offlineConfig?.ShowVfd ?? (_vm is not null && _vm.StageVfdMode))
         {
             if (!VfdTelemetryBar.IsVisible) return;
             string vfdSync = snap is not null && snap.TotalRows > 0 ? posText.Replace(" · ", " ") : posText;
@@ -555,7 +651,7 @@ public partial class ScopeStageView : UserControl
                 rasterStatus = _cachedRasterStatus;
             }
 
-            int fps = (int)Math.Round(StageScope.MeasuredFps);
+            int fps = offlineConfig?.TargetFps ?? (int)Math.Round(StageScope.MeasuredFps);
             VfdTelemetryBar.UpdateTelemetry(
                 vfdSync,
                 isBarDownbeat ? 2 : (isBeat ? 1 : 0),
@@ -576,7 +672,7 @@ public partial class ScopeStageView : UserControl
             return;
         }
 
-        int stdFps = (int)Math.Round(StageScope.MeasuredFps);
+        int stdFps = offlineConfig?.TargetFps ?? (int)Math.Round(StageScope.MeasuredFps);
         string fpsText = stdFps > 0 ? $"{stdFps}" : "--";
         if (!string.Equals(FpsReadout.Text, fpsText, StringComparison.Ordinal))
             FpsReadout.Text = fpsText;

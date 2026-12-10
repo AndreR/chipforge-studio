@@ -392,6 +392,58 @@ pub unsafe extern "C" fn chipforge_audio_get_chip_scope(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_get_voice_scope_at(
+    voice_idx: u32,
+    frame_pos: usize,
+    out_scope: *mut f32,
+    scope_len: usize,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(dst) = slice_from_raw_mut_checked(out_scope, scope_len) else {
+                return 0;
+            };
+            if audio_player::get_voice_scope_at(voice_idx as usize, frame_pos, dst) {
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn chipforge_audio_get_voice_ctrl_at(voice_idx: u32, frame_pos: usize) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| audio_player::get_voice_ctrl_at(voice_idx as usize, frame_pos)),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_get_chip_scope_at(
+    chip_idx: u32,
+    frame_pos: usize,
+    out_scope: *mut f32,
+    scope_len: usize,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(dst) = slice_from_raw_mut_checked(out_scope, scope_len) else {
+                return 0;
+            };
+            if audio_player::get_chip_scope_at(chip_idx as usize, frame_pos, dst) {
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+#[no_mangle]
 pub extern "C" fn chipforge_audio_set_vice_stereo(mode: u8) {
     ffi_guard(
         (),

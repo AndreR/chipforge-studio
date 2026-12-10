@@ -878,25 +878,72 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
-    public async Task ExportMp4Async(string path)
+    public async Task<bool> ExportMp4Async(
+        string path,
+        VideoExportOptions? options = null,
+        ViewModels.MainViewModel? stageVm = null,
+        IProgress<(int Frame, int TotalFrames)>? progress = null,
+        CancellationToken ct = default)
     {
-        if (!await EnsureRenderedAsync()) return;
+        if (!await EnsureRenderedAsync()) return false;
         IsExporting = true;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var mp4Activity = _progress.Begin(
+            Loc.Instance["Mp4StatusPreparing"],
+            isIndeterminate: false,
+            animateScope: false,
+            showInTaskbar: true,
+            priority: ActivityPriority.Foreground,
+            onCancel: () => linkedCts.Cancel());
         try
         {
-            int vCount = MonitorVoiceCount;
+            var opts = options ?? new VideoExportOptions();
+            int chipCount = IsSidPreview && PreviewAudioService.LastSidPreviewChipCount > 0
+                ? Math.Max(_session.NumSids, PreviewAudioService.LastSidPreviewChipCount)
+                : _session.NumSids;
+            int vCount = IsSidPreview
+                ? Math.Max(MonitorVoiceCount, chipCount * 3)
+                : MonitorVoiceCount;
             var timeline = PreviewAudioService.LastPreviewTimeline.ToList();
-            await Task.Run(() => SidVideoExporter.ExportMp4(path, vCount, timeline));
-            _log.Append($"[MP4] Exported visualizer video: {path}");
+            bool isSid = IsSidPreview;
+            var muted = MutedChannelPositions.ToHashSet();
+
+            var combinedProgress = new SyncProgress<(int Frame, int TotalFrames)>(p =>
+            {
+                double pct = p.TotalFrames > 0 ? Math.Clamp(p.Frame * 100.0 / p.TotalFrames, 0.0, 100.0) : 0.0;
+                string status = Loc.Format("Mp4StatusProgress", p.Frame, p.TotalFrames, (int)Math.Round(pct));
+                mp4Activity.Report(status, pct, isIndeterminate: false);
+                progress?.Report(p);
+            });
+
+            await Task.Run(() => SidVideoExporter.ExportMp4(
+                path, vCount, timeline, opts, stageVm, chipCount, isSid, muted, combinedProgress, linkedCts.Token), linkedCts.Token);
+
+            mp4Activity.Report(Loc.Instance["Mp4StatusDone"], 100.0, isIndeterminate: false);
+            string enc = opts.UseCudaNvenc && SidVideoExporter.IsNvencAvailable() ? "NVENC" : "x264";
+            string modeLbl = opts.Mode == VideoExportMode.Stage ? "Stage" : "Visualizer";
+            _log.Append($"[MP4] Exported {modeLbl} ({opts.Width}×{opts.Height} @ {opts.Fps} fps, {enc}): {path}");
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Append("[MP4] Export cancelled.");
+            return false;
         }
         catch (Exception ex)
         {
             _log.Append($"ERROR exporting MP4: {ex.Message}");
+            throw;
         }
         finally
         {
             IsExporting = false;
         }
+    }
+
+    private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value) => handler(value);
     }
 
     public async Task ExportStemsAsync(string outputDir)

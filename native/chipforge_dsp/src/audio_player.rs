@@ -2703,8 +2703,18 @@ pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
 }
 
 /// Extracts a rising-zero-crossing triggered oscilloscope window for a single SID voice
-/// from the real rendered per-voice PCM buffer. Returns `true` if real per-voice data is available.
+/// from the real rendered per-voice PCM buffer at the current playback position.
 pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
+    get_voice_scope_impl(voice_idx, None, out_scope)
+}
+
+/// Extracts a rising-zero-crossing triggered oscilloscope window for a single SID voice
+/// at an explicit `frame_pos` (for offline MP4/stage export).
+pub fn get_voice_scope_at(voice_idx: usize, frame_pos: usize, out_scope: &mut [f32]) -> bool {
+    get_voice_scope_impl(voice_idx, Some(frame_pos), out_scope)
+}
+
+fn get_voice_scope_impl(voice_idx: usize, explicit_pos: Option<usize>, out_scope: &mut [f32]) -> bool {
     out_scope.fill(0.0);
     if out_scope.is_empty() || voice_idx >= MAX_SCOPE_VOICES {
         return false;
@@ -2725,10 +2735,16 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
     }
 
     let buf_len = data.voice_len(voice_idx, avail);
-    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(buf_len);
-    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= total) {
-        return true;
-    }
+    let pos = match explicit_pos {
+        Some(p) => p.min(buf_len),
+        None => {
+            let p = PLAYER.frame_pos.load(Ordering::Relaxed).min(buf_len);
+            if !PLAYER.is_playing.load(Ordering::Relaxed) && (p == 0 || p >= total) {
+                return true;
+            }
+            p
+        }
+    };
     if buf_len == 0 {
         return true;
     }
@@ -2775,6 +2791,15 @@ pub fn get_voice_scope(voice_idx: usize, out_scope: &mut [f32]) -> bool {
 /// Returns the live SID hardware voice control register (`$D404/$D40B/$D412`) at the current
 /// playback position for `voice_idx`, or `-1` when per-tick control telemetry is unavailable.
 pub fn get_voice_ctrl(voice_idx: usize) -> i32 {
+    get_voice_ctrl_impl(voice_idx, None)
+}
+
+/// Returns the SID hardware voice control register (`$D404/$D40B/$D412`) at an explicit `frame_pos`.
+pub fn get_voice_ctrl_at(voice_idx: usize, frame_pos: usize) -> i32 {
+    get_voice_ctrl_impl(voice_idx, Some(frame_pos))
+}
+
+fn get_voice_ctrl_impl(voice_idx: usize, explicit_pos: Option<usize>) -> i32 {
     if voice_idx >= MAX_SCOPE_VOICES {
         return -1;
     }
@@ -2795,16 +2820,31 @@ pub fn get_voice_ctrl(voice_idx: usize) -> i32 {
     if avail == 0 {
         return 0;
     }
-    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(avail.saturating_sub(1));
-    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= p.total_frames.saturating_sub(1)) {
-        return 0;
-    }
+    let pos = match explicit_pos {
+        Some(fp) => fp.min(avail.saturating_sub(1)),
+        None => {
+            let fp = PLAYER.frame_pos.load(Ordering::Relaxed).min(avail.saturating_sub(1));
+            if !PLAYER.is_playing.load(Ordering::Relaxed) && (fp == 0 || fp >= p.total_frames.saturating_sub(1)) {
+                return 0;
+            }
+            fp
+        }
+    };
     let blk = (pos / CTRL_STRIDE).min(ctrls.len().saturating_sub(1));
     ctrls[blk].load(Ordering::Relaxed) as i32
 }
 
 /// Extracts a zero-crossing-aligned post-filter mono scope window for a SID chip (voices chip*3..chip*3+3).
 pub fn get_chip_scope(chip_idx: usize, out_scope: &mut [f32]) -> bool {
+    get_chip_scope_impl(chip_idx, None, out_scope)
+}
+
+/// Extracts a zero-crossing-aligned post-filter mono scope window for a SID chip at an explicit `frame_pos`.
+pub fn get_chip_scope_at(chip_idx: usize, frame_pos: usize, out_scope: &mut [f32]) -> bool {
+    get_chip_scope_impl(chip_idx, Some(frame_pos), out_scope)
+}
+
+fn get_chip_scope_impl(chip_idx: usize, explicit_pos: Option<usize>, out_scope: &mut [f32]) -> bool {
     out_scope.fill(0.0);
     if out_scope.is_empty() || chip_idx >= MAX_SCOPE_VOICES / 3 {
         return false;
@@ -2838,10 +2878,16 @@ pub fn get_chip_scope(chip_idx: usize, out_scope: &mut [f32]) -> bool {
         return true;
     }
 
-    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(max_len);
-    if !PLAYER.is_playing.load(Ordering::Relaxed) && (pos == 0 || pos >= total) {
-        return true;
-    }
+    let pos = match explicit_pos {
+        Some(p) => p.min(max_len),
+        None => {
+            let p = PLAYER.frame_pos.load(Ordering::Relaxed).min(max_len);
+            if !PLAYER.is_playing.load(Ordering::Relaxed) && (p == 0 || p >= total) {
+                return true;
+            }
+            p
+        }
+    };
 
     const STRIDE: usize = 4;
     let chip_gain = 1.0 / (active_cnt as f32).sqrt();
