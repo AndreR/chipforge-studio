@@ -2228,6 +2228,37 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static bool TryGetVoiceScopeAt(int voiceIdx, ulong framePos, float[] outScope)
+    {
+        if (voiceIdx < 0 || outScope is null || outScope.Length == 0)
+            return false;
+        fixed (float* pScope = outScope)
+        {
+            return NativeDsp.chipforge_audio_get_voice_scope_at((uint)voiceIdx, (nuint)framePos, pScope, (nuint)outScope.Length) != 0;
+        }
+    }
+
+    public static bool TryGetVoiceCtrlAt(int voiceIdx, ulong framePos, out byte ctrl)
+    {
+        ctrl = 0;
+        if (voiceIdx < 0)
+            return false;
+        int raw = NativeDsp.chipforge_audio_get_voice_ctrl_at((uint)voiceIdx, (nuint)framePos);
+        if (raw < 0) return false;
+        ctrl = (byte)raw;
+        return true;
+    }
+
+    public static bool TryGetChipScopeAt(int chipIdx, ulong framePos, float[] outScope)
+    {
+        if (chipIdx < 0 || outScope is null || outScope.Length == 0)
+            return false;
+        fixed (float* pScope = outScope)
+        {
+            return NativeDsp.chipforge_audio_get_chip_scope_at((uint)chipIdx, (nuint)framePos, pScope, (nuint)outScope.Length) != 0;
+        }
+    }
+
     public static bool Play() => NativeDsp.chipforge_audio_play() != 0;
     public static void Pause() => NativeDsp.chipforge_audio_pause();
     public static void Stop() => NativeDsp.chipforge_audio_stop();

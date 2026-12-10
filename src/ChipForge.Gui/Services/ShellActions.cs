@@ -394,17 +394,11 @@ public sealed class ShellActions
 
     public async Task ExportMp4Async()
     {
-        var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
-        {
-            Title = Loc.Instance["DlgExportMp4"],
-            SuggestedFileName = _vm.Preview.SuggestedExportName("mp4"),
-            DefaultExtension = "mp4",
-            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "export", Session.InputPath),
-        });
-        var path = file?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(path)) return;
-        PickerFolderHelper.Remember("export", path);
-        await _vm.Preview.ExportMp4Async(path);
+        var dlg = new Shell.Mp4ExportWindow(_vm);
+        if (_top is Window owner)
+            await dlg.ShowDialog(owner);
+        else
+            dlg.Show();
     }
 
     // ───────────────────────────── Clipboard ─────────────────────────────

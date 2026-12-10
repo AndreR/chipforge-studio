@@ -39,7 +39,7 @@
     <Grid RowDefinitions="Auto,Auto,Auto,*">
 
       <!-- Stage Header Bar -->
-      <Border Grid.Row="0" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
+      <Border Grid.Row="0" x:Name="StageHeaderBar" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
         <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="5">
           <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
             <TextBlock Classes="section" Text="{l:T MonitorStageTitle}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
@@ -108,8 +108,8 @@
       </Border>
 
       <!-- Global Hardware Telemetry Strip (DAW / VFD Style) -->
-      <Panel Grid.Row="1" IsVisible="{Binding #HudToggle.IsChecked}">
-        <Border Classes="stageHud" BorderThickness="0,0,0,1" Padding="14,5"
+      <Panel Grid.Row="1" x:Name="HudPanel" IsVisible="{Binding #HudToggle.IsChecked}">
+        <Border Classes="stageHud" x:Name="StdHudBorder" BorderThickness="0,0,0,1" Padding="14,5"
                 IsVisible="{Binding !StageVfdMode}">
           <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="14" RowSpacing="4">
             <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">

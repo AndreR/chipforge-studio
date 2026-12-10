@@ -1,0 +1,183 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:ChipForge.Gui"
+        x:Class="ChipForge.Gui.Shell.Mp4ExportWindow"
+        Title="{l:T DlgExportMp4}"
+        Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
+        Width="560" Height="600"
+        CanResize="False"
+        CanMaximize="False"
+        WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="40"
+        Background="{DynamicResource BgBaseBrush}">
+  <Window.Styles>
+    <Style Selector="ToggleButton.modeCard">
+      <Setter Property="Background" Value="{DynamicResource BgPanelBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ToggleButton.modeCard:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource TextMutedBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.modeCard:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1A2436" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource BgBaseBrush}">
+
+    <!-- Integrated Studio Titlebar (left reserved for native OS title, right for caption buttons) -->
+    <Border Grid.Row="0" Height="40" Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="220,0,148,0" PointerPressed="OnTitleBarPointerPressed" />
+
+    <!-- Main Configuration Body -->
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="18,14">
+      <StackPanel Spacing="14">
+
+        <!-- 1. Display Mode (Compact Visualizer vs. Scope Stage) -->
+        <StackPanel Spacing="6">
+          <TextBlock Classes="label" Text="{l:T Mp4ExportModeLabel}" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <ToggleButton Grid.Column="0" Name="ModeCompactBtn" Classes="modeCard" IsChecked="True"
+                          Click="OnModeCompactClick">
+              <StackPanel Spacing="3">
+                <TextBlock Text="{l:T Mp4ModeCompactTitle}" FontWeight="SemiBold" FontSize="12.5" />
+                <TextBlock Text="{l:T Mp4ModeCompactDesc}" FontSize="10.5"
+                           Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+            </ToggleButton>
+            <ToggleButton Grid.Column="1" Name="ModeStageBtn" Classes="modeCard"
+                          Click="OnModeStageClick">
+              <StackPanel Spacing="3">
+                <TextBlock Text="{l:T Mp4ModeStageTitle}" FontWeight="SemiBold" FontSize="12.5" />
+                <TextBlock Text="{l:T Mp4ModeStageDesc}" FontSize="10.5"
+                           Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+            </ToggleButton>
+          </Grid>
+        </StackPanel>
+
+        <!-- 2. Video Parameters (Resolution, FPS, Quality) -->
+        <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                BorderThickness="1" CornerRadius="6" Padding="12">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+              <!-- Resolution Preset -->
+              <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Mp4ResolutionLabel}" />
+                <ComboBox Name="ResolutionCombo" Classes="dense" HorizontalAlignment="Stretch"
+                          SelectionChanged="OnResolutionSelectionChanged">
+                  <ComboBoxItem Content="1280×720 (HD 720p)" />
+                  <ComboBoxItem Content="1920×1080 (Full HD)" />
+                  <ComboBoxItem Content="2560×1440 (QHD)" />
+                  <ComboBoxItem Content="3840×2160 (4K UHD)" />
+                  <ComboBoxItem Content="1080×1920 (9:16)" />
+                  <ComboBoxItem Content="720×1280 (9:16 HD)" />
+                  <ComboBoxItem Content="{l:T Mp4ResCustom}" />
+                </ComboBox>
+              </StackPanel>
+
+              <!-- Frame Rate -->
+              <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Mp4FpsLabel}" />
+                <ComboBox Name="FpsCombo" Classes="dense" HorizontalAlignment="Stretch" SelectedIndex="1">
+                  <ComboBoxItem Content="24 fps" />
+                  <ComboBoxItem Content="30 fps" />
+                  <ComboBoxItem Content="50 fps (PAL)" />
+                  <ComboBoxItem Content="60 fps (NTSC)" />
+                </ComboBox>
+              </StackPanel>
+
+              <!-- Quality CRF / CQ -->
+              <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Spacing="4">
+                <TextBlock Classes="label" Text="{l:T Mp4QualityLabel}" />
+                <ComboBox Name="QualityCombo" Classes="dense" HorizontalAlignment="Stretch" SelectedIndex="1">
+                  <ComboBoxItem Content="{l:T Mp4QualHigh}" />
+                  <ComboBoxItem Content="{l:T Mp4QualStandard}" />
+                  <ComboBoxItem Content="{l:T Mp4QualCompact}" />
+                </ComboBox>
+              </StackPanel>
+
+              <!-- Custom Width / Height (only when Custom selected) -->
+              <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,*" ColumnSpacing="12"
+                    Name="CustomSizePanel" IsVisible="False">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T Mp4WidthLabel}" />
+                  <NumericUpDown Name="CustomWidthBox" Minimum="320" Maximum="3840" Increment="2"
+                                 FormatString="0" Value="1920" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Classes="label" Text="{l:T Mp4HeightLabel}" />
+                  <NumericUpDown Name="CustomHeightBox" Minimum="240" Maximum="2160" Increment="2"
+                                 FormatString="0" Value="1080" />
+                </StackPanel>
+              </Grid>
+            </Grid>
+
+            <!-- CUDA / NVENC Toggle -->
+            <FlexPanel Wrap="Wrap" AlignItems="Center" JustifyContent="SpaceBetween" ColumnSpacing="8" RowSpacing="4">
+              <CheckBox Name="CudaNvencCheck" IsChecked="True">
+                <TextBlock Text="{l:T Mp4CudaToggle}" />
+              </CheckBox>
+              <Border Name="NvencBadge" Background="#151B26" BorderBrush="#263146" BorderThickness="1"
+                      CornerRadius="4" Padding="7,2">
+                <TextBlock Name="NvencStatusText" Classes="mono" FontSize="10.5" Text="..." />
+              </Border>
+            </FlexPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 3. Stage Options (only visible when Scope Stage mode is active) -->
+        <Border Name="StageOptionsPanel" IsVisible="False"
+                Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                BorderThickness="1" CornerRadius="6" Padding="12">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="label" Text="{l:T Mp4StageOptionsLabel}" FontWeight="SemiBold" />
+            <FlexPanel Wrap="Wrap" ColumnSpacing="6" RowSpacing="6">
+              <ToggleButton Name="StageHudToggle" Classes="chip" Content="{l:T MonitorStageHud}" />
+              <ToggleButton Name="StageGlowToggle" Classes="chip" Content="{l:T MonitorStageGlow}" />
+              <ToggleButton Name="StageVfdToggle" Classes="chip" Content="{l:T MonitorStageVfd}" />
+              <ToggleButton Name="StageVfdL10nToggle" Classes="chip" Content="{l:T MonitorStageVfdL10n}"
+                            IsVisible="{Binding #StageVfdToggle.IsChecked}" />
+              <ToggleButton Name="StageChipBusToggle" Classes="chip" Content="{l:T MonitorChipBus}" />
+              <ToggleButton Name="StageRollToggle" Classes="chip" Content="{l:T MonitorRoll}" />
+              <ToggleButton Name="StageSpecToggle" Classes="chip" Content="{l:T MonitorSpectrum}" />
+              <ToggleButton Name="StageSwapSid23Toggle" Classes="chip" Content="SID 2↔3" />
+            </FlexPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 4. Progress & Status -->
+        <StackPanel Spacing="6">
+          <ProgressBar Name="ExportProgress" Minimum="0" Maximum="100" Value="0" Height="6" />
+          <TextBlock Name="StatusText" Classes="mono" FontSize="11"
+                     Foreground="{DynamicResource TextMutedBrush}" Text="{l:T Mp4StatusReady}" />
+        </StackPanel>
+
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Footer Buttons -->
+    <Border Grid.Row="2" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+            BorderThickness="0,1,0,0" Padding="16,10">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Name="CancelBtn" Classes="ghost" Content="{l:T Mp4CancelBtn}" Click="OnCancelClick" />
+        <Button Name="ExportBtn" Classes="accent" Content="{l:T Mp4ExportBtn}" Click="OnExportClick" />
+      </StackPanel>
+    </Border>
+
+  </Grid>
+</Window>
