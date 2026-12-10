@@ -33,6 +33,7 @@ internal sealed class ScopeFrame
     public bool EnhancedGlow { get; init; }
     public bool ExpandedVfd { get; init; }
     public bool VfdMode { get; init; }
+    public required int ChipCount { get; init; }
     public StageChipTelemetry[]? ChipTelemetry { get; init; }
     public ModBridge[]? ModBridges { get; init; }
     public float MasterRms { get; init; }
@@ -601,8 +602,8 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             if (_f.StageMode && _f.VfdMode)
             {
                 var rh = new SKRect(rr.Left + 1f, rr.Top + 1f, rr.Right - 1f, rr.Top + 21f);
-                bool singleSid = _f.Cells.Length <= 5;
-                int chipCnt = _f.ChipTelemetry is { Length: > 0 } ct ? ct.Length : (singleSid ? 1 : 2);
+                int chipCnt = Math.Clamp(_f.ChipCount, 1, 3);
+                bool singleSid = chipCnt == 1;
                 VfdAnnunciator[] rollAnns =
                 [
                     new("SID1", true, VfdDisplayControl.VfdCyan),
@@ -760,9 +761,13 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
 
                 foreach (var n in notes)
                 {
-                    int c0 = Math.Clamp((int)((n.X0 - bodyLeft) / cellW), 0, maxCols - 1);
-                    int c1 = Math.Clamp((int)MathF.Ceiling((n.X1 - bodyLeft) / cellW), c0, maxCols - 1);
-                    int r = Math.Clamp((int)((n.Y - bodyTop) / cellH), 0, maxRows - 1);
+                    if (n.X1 <= bodyLeft || n.X0 >= bodyRight) continue;
+                    int g0 = (int)MathF.Round((n.X0 - bodyLeft) / cellW);
+                    int g1 = Math.Max(g0 + 1, (int)MathF.Round((n.X1 - bodyLeft) / cellW));
+                    if (g1 <= 0 || g0 >= maxCols) continue;
+                    int c0 = Math.Clamp(g0, 0, maxCols - 1);
+                    int c1 = Math.Clamp(g1 - 1, c0, maxCols - 1);
+                    int r = Math.Clamp((int)MathF.Floor((n.Y - bodyTop) / cellH), 0, maxRows - 1);
                     byte ci = (byte)(n.ChipIndex % 3);
                     byte val = (byte)((ci + 1) | (n.Playing ? 4 : 0));
                     int rowBase = r * maxCols;
@@ -815,7 +820,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 fill.IsAntialias = true;
 
                 // Quantized VFD playhead column
-                int pCol = Math.Clamp((int)((_f.PlayheadX - bodyLeft) / cellW), 0, maxCols - 1);
+                int pCol = Math.Clamp((int)Math.Round((_f.PlayheadX - bodyLeft) / cellW), 0, maxCols - 1);
                 float pX = bodyLeft + 1f + pCol * cellW;
                 fill.Color = new SKColor(255, 170, 59, 220);
                 canvas.DrawRect(new SKRect(pX, bodyTop, pX + 2.5f, bodyBottom), fill);

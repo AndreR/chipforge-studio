@@ -2496,7 +2496,7 @@ pub fn load_sid_preview_chips_progressive_slices(
         .collect();
 
     let chip_scale = if n_sids == 1 {
-        0.45
+        0.32
     } else {
         0.45 / (n_sids as f32).sqrt()
     };
@@ -3059,7 +3059,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
         let search_half = half_win.min(512);
         let sample_mono = |f: usize| -> f32 {
             let (l, r) = data.sample_lr(f);
-            0.65 * (l + r)
+            0.5 * (l + r)
         };
         let mut center = pos;
         let max_idx = avail.saturating_sub(2);
@@ -3081,7 +3081,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
         for (i, dst) in out_scope.iter_mut().enumerate() {
             let f = start + i * STRIDE;
             if f < avail {
-                *dst = (sample_mono(f) * 1.65).clamp(-1.0, 1.0);
+                *dst = sample_mono(f).clamp(-1.0, 1.0);
             }
         }
     }
@@ -3096,7 +3096,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
             if f < avail {
                 let (l, r) = data.sample_lr(f);
                 let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
-                *dst = 0.65 * (l + r) * win;
+                *dst = 0.5 * (l + r) * win;
             }
         }
         compute_log_spectrum_bins(&mut input, sr, out_bins);

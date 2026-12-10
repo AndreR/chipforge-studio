@@ -167,7 +167,6 @@ public partial class VoiceScopeStrip : WidgetBase
 
     private static readonly IImmutableSolidColorBrush FallbackMute = new ImmutableSolidColorBrush(Color.Parse("#E8C547"));
     private static readonly IImmutableSolidColorBrush OnBadge = new ImmutableSolidColorBrush(Color.Parse("#14100A"));
-    private static readonly Color ModulatorTraceColor = Color.Parse("#FFAA3B");
     private static readonly IImmutableSolidColorBrush ModulatorBadgeBg = new ImmutableSolidColorBrush(Color.FromArgb(36, 255, 178, 87));
     private static readonly IImmutableSolidColorBrush ModulatorBadgeFg = new ImmutableSolidColorBrush(Color.Parse("#FFB257"));
 
@@ -195,6 +194,7 @@ public partial class VoiceScopeStrip : WidgetBase
     private PreviewTrackerSnapshot? _cachedStageFilterSnap;
     private int _cachedStageFilterRow = -1;
     private readonly ChipFilterState[] _cachedStageFilterStates = new ChipFilterState[MaxChips];
+    private readonly (byte Vol, bool HasExplicitCmd)[] _cachedStageMasterVols = new (byte, bool)[MaxChips];
     private readonly bool[] _cachedStageFilterValid = new bool[MaxChips];
     private string _stageSid2Address = "$D420";
     private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
@@ -555,9 +555,8 @@ public partial class VoiceScopeStrip : WidgetBase
             sumSq += master[i] * master[i];
         }
         float rms = master.Length > 0 ? MathF.Sqrt((float)(sumSq / master.Length)) : 0f;
-        // Compensate 1.65x Master scope display gain so Peak dB readout stays referenced to 0 dBFS
-        float truePeak = Math.Clamp(masterPeak / 1.65f, 0f, 1f);
-        float trueRms = Math.Clamp(rms / 1.65f, 0f, 1f);
+        float truePeak = Math.Clamp(masterPeak, 0f, 1f);
+        float trueRms = Math.Clamp(rms, 0f, 1f);
         _masterRms = _masterRms * 0.55f + trueRms * 0.45f;
         _masterPeakHold = truePeak >= _masterPeakHold ? truePeak : MathF.Max(0f, _masterPeakHold - 0.022f * decayScale);
 
@@ -1011,7 +1010,7 @@ public partial class VoiceScopeStrip : WidgetBase
             {
                 Frame = fr,
                 Body = new Rect(fr.X + 1, fr.Y + headerH, fr.Width - 2, Math.Max(4, fr.Height - headerH - 2)),
-                Color = isModOnly ? ModulatorTraceColor : TraceColor(v),
+                Color = TraceColor(v),
                 Samples = st.Samples,
                 Led = st.Sounding ? 1f : st.Led * 0.5f,
                 LedPos = new Point(fr.X + 8, fr.Y + headerH / 2 + 0.5),
@@ -1064,6 +1063,7 @@ public partial class VoiceScopeStrip : WidgetBase
             SpecPeaks = showSpec ? _specPeaks : null,
             SpecLow = TraceColor(5),
             SpecHigh = TraceColor(1),
+            ChipCount = _sid ? Math.Clamp((n + 2) / 3, 1, 3) : 1,
         };
         _lastChipTelemetry = [];
         if (_lastUpdateSlot >= 0)
@@ -1168,9 +1168,18 @@ public partial class VoiceScopeStrip : WidgetBase
         if (!_cachedStageFilterValid[chipIdx])
         {
             _cachedStageFilterStates[chipIdx] = snap.GetChipFilterStateAt(chipIdx, curRow);
+            _cachedStageMasterVols[chipIdx] = snap.GetChipMasterVolAt(chipIdx, curRow);
             _cachedStageFilterValid[chipIdx] = true;
         }
         return _cachedStageFilterStates[chipIdx];
+    }
+
+    private (byte Vol, bool HasExplicitCmd) GetCachedStageMasterVol(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)
+    {
+        if (snap is null || chipIdx < 0 || chipIdx >= MaxChips)
+            return (15, false);
+        _ = GetCachedStageFilterState(snap, chipIdx, curRow);
+        return _cachedStageMasterVols[chipIdx];
     }
 
     private void RenderStage(DrawingContext context, double w, double h)
@@ -1252,6 +1261,8 @@ public partial class VoiceScopeStrip : WidgetBase
                     busLevel = cs.Length > 0 ? MathF.Sqrt(sumSqBus / cs.Length) : 0f;
                 }
 
+                var (masterVol, hasVolCmd) = GetCachedStageMasterVol(snap, c, curRow);
+                string volLabel = (_stageNoMasterVol && !hasVolCmd) ? "VOL —" : $"VOL ${masterVol:X1}";
                 chipTelemetry.Add(new StageChipTelemetry(
                     hr,
                     chipLbl,
@@ -1265,7 +1276,7 @@ public partial class VoiceScopeStrip : WidgetBase
                     TraceColor(c * 3),
                     TraceColor(c * 3 + 1),
                     TraceColor(c * 3 + 2),
-                    _stageNoMasterVol ? "VOL —" : "VOL $F",
+                    volLabel,
                     vNotes,
                     busLevel));
             }
@@ -1346,7 +1357,7 @@ public partial class VoiceScopeStrip : WidgetBase
             {
                 Frame = fr,
                 Body = new Rect(fr.X + 2, fr.Y + headerH, fr.Width - 4, Math.Max(8, fr.Height - headerH - 3)),
-                Color = isModOnly ? ModulatorTraceColor : TraceColor(v),
+                Color = TraceColor(v),
                 Samples = st.Samples,
                 Led = st.Sounding ? 1f : st.Led * 0.5f,
                 LedPos = new Point(fr.X + 13, fr.Y + headerH / 2 + 0.5),
@@ -1514,6 +1525,7 @@ public partial class VoiceScopeStrip : WidgetBase
             EnhancedGlow = StageGlow,
             ExpandedVfd = false,
             VfdMode = vfdMode,
+            ChipCount = _sid ? cols : 1,
             ChipTelemetry = chipTelemetry.Count > 0 ? chipTelemetry.ToArray() : null,
             ModBridges = modBridges is { Count: > 0 } ? [.. modBridges] : null,
             MasterRms = _masterRms,
@@ -1720,7 +1732,13 @@ public partial class VoiceScopeStrip : WidgetBase
     private RollNote[] BuildRoll(Rect r, out double playX)
     {
         EnsureTimelineIndexed();
-        double tMin = _t - RollWindowSec * RollPlayheadFrac, tMax = tMin + RollWindowSec;
+        double tPivot = _t;
+        if (StageMode && _sid && VfdMode && r.Width > 0)
+        {
+            double secPerCell = RollWindowSec * 4.0 / r.Width;
+            tPivot = Math.Floor(_t / secPerCell) * secPerCell;
+        }
+        double tMin = tPivot - RollWindowSec * RollPlayheadFrac, tMax = tMin + RollWindowSec;
         playX = r.X + r.Width * RollPlayheadFrac;
         double top = r.Y + 17, bottom = r.Bottom - 4;
         double span = Math.Max(1, _pitchHi - _pitchLo);

@@ -197,7 +197,7 @@
             </FlexPanel>
           </FlexPanel>
         </Border>
-        <c:VfdTelemetryBarControl x:Name="VfdTelemetryBar" Height="28" IsVisible="{Binding StageVfdMode}" />
+        <c:VfdTelemetryBarControl x:Name="VfdTelemetryBar" MinHeight="28" IsVisible="{Binding StageVfdMode}" />
       </Panel>
 
       <!-- Expandable Hardware VFD Display Strip (1..3 SID Tubes) -->

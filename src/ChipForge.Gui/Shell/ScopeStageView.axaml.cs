@@ -31,7 +31,7 @@ public partial class ScopeStageView : UserControl
         int BusLit,
         int BusPeak,
         string DotText,
-        bool NoMasterVol,
+        string VolChar,
         string Language);
 
     private static readonly ChipFilterState OffFilterState = new("OFF", 0, 0, 0, false);
@@ -45,6 +45,7 @@ public partial class ScopeStageView : UserControl
     private PreviewTrackerSnapshot? _cachedVfdFilterSnap;
     private int _cachedVfdFilterRow = -1;
     private readonly ChipFilterState[] _cachedVfdFilterStates = new ChipFilterState[3];
+    private readonly (byte Vol, bool HasExplicitCmd)[] _cachedVfdMasterVols = new (byte, bool)[3];
     private readonly bool[] _cachedVfdFilterValid = new bool[3];
     private readonly VfdTubeState[] _lastVfdTubeStates = new VfdTubeState[3];
 
@@ -368,9 +369,18 @@ public partial class ScopeStageView : UserControl
         if (!_cachedVfdFilterValid[chipIdx])
         {
             _cachedVfdFilterStates[chipIdx] = snap.GetChipFilterStateAt(chipIdx, curRow);
+            _cachedVfdMasterVols[chipIdx] = snap.GetChipMasterVolAt(chipIdx, curRow);
             _cachedVfdFilterValid[chipIdx] = true;
         }
         return _cachedVfdFilterStates[chipIdx];
+    }
+
+    private (byte Vol, bool HasExplicitCmd) GetCachedVfdMasterVol(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)
+    {
+        if (snap is null || chipIdx < 0 || chipIdx >= 3)
+            return (15, false);
+        _ = GetCachedVfdFilterState(snap, chipIdx, curRow);
+        return _cachedVfdMasterVols[chipIdx];
     }
 
     private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec) =>
@@ -412,6 +422,8 @@ public partial class ScopeStageView : UserControl
             bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
             var filt = GetCachedVfdFilterState(snap, c, curRow);
+            var (masterVol, hasVolCmd) = GetCachedVfdMasterVol(snap, c, curRow);
+            string volChar = (noMasterVol && !hasVolCmd) ? "-" : $"{masterVol:X1}";
 
             bool fltOn = filt.FilterPtr > 0;
             int baseVoice = c * 3;
@@ -433,7 +445,7 @@ public partial class ScopeStageView : UserControl
             var nextState = new VfdTubeState(
                 true, c, addr, is6581, stereo, filt,
                 vOn0, vOn1, vOn2, vNote0, vNote1, vNote2,
-                cutSegs, resSegs, busLit, busPeak, dotText, noMasterVol, lang);
+                cutSegs, resSegs, busLit, busPeak, dotText, volChar, lang);
 
             if (_lastVfdTubeStates[visCol] == nextState)
                 continue;
@@ -472,7 +484,7 @@ public partial class ScopeStageView : UserControl
                 new("ADDR", addrHex, VfdDisplayControl.VfdCyan, 4, FixedPrefix: "$"),
                 new("CUT", cutHex, cutCol, 2, FixedPrefix: "$"),
                 new("RES", resHex, VfdDisplayControl.VfdAmber, 1),
-                new("VOL", noMasterVol ? "-" : "F", VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
+                new("VOL", volChar, VfdDisplayControl.VfdAmber, 1, FixedPrefix: "$"),
             ];
             vfd.DotMatrixText = dotText;
             vfd.DotMatrixColor = filt.HasConflict ? VfdDisplayControl.VfdRed : (fltOn ? VfdDisplayControl.VfdAmber : VfdDisplayControl.VfdCyan);
@@ -668,7 +680,10 @@ public partial class ScopeStageView : UserControl
                 ramText,
                 ramStatus,
                 rasterText,
-                rasterStatus);
+                rasterStatus,
+                s.SongTitle ?? "",
+                s.Author ?? "",
+                s.Copyright ?? "");
             return;
         }
 
