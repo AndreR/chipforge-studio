@@ -11,7 +11,15 @@ public sealed record DiscoverBucketEntry(
     bool IsRingModOrSync,
     byte[] GenomeBytes,
     byte[] FilterBytes,
-    bool Consumed = false);
+    bool Consumed = false,
+    float TrueLoss = float.NaN)
+{
+    /// <summary>True when the real multi-pitch loss has been measured (otherwise only the coarse Discover proxy <see cref="Score"/> exists).</summary>
+    public bool IsEvaluated => float.IsFinite(TrueLoss);
+
+    /// <summary>Real loss when known, else the proxy score.</summary>
+    public float EffectiveScore => IsEvaluated ? TrueLoss : Score;
+}
 
 public sealed record DiscoverMultiBucketEntry(
     byte Voices,
@@ -87,7 +95,7 @@ public sealed record DiscoverInstrumentDetail(
 public sealed class SidFontBucketStore
 {
     private const uint Magic = 0x4B424643; // "CFBK"
-    private const uint FormatVersion = 4;
+    private const uint FormatVersion = 5;
     private const int MaxElitesPerBucket = 8;
     private const int MaxRecordCount = 1_000_000;
     private const int MaxPayloadBytes = 1_000_000;
@@ -232,8 +240,8 @@ public sealed class SidFontBucketStore
                 {
                     if (e.Consumed || IsConsumedLocked(key, e.PatchHash))
                         continue;
-                    if (e.Score < best)
-                        best = e.Score;
+                    if (e.EffectiveScore < best)
+                        best = e.EffectiveScore;
                     any = true;
                 }
             }
@@ -252,6 +260,131 @@ public sealed class SidFontBucketStore
         }
     }
 
+    /// <summary>Evaluated entries (real loss) first by ascending real loss, then proxy-only entries by proxy score.</summary>
+    private static int CompareBucketEntries(DiscoverBucketEntry a, DiscoverBucketEntry b)
+    {
+        if (a.IsEvaluated != b.IsEvaluated)
+            return a.IsEvaluated ? -1 : 1;
+        int c = a.EffectiveScore.CompareTo(b.EffectiveScore);
+        return c != 0 ? c : a.PatchHash.CompareTo(b.PatchHash);
+    }
+
+    /// <summary>Bucket keys that hold at least <paramref name="minUnevaluated"/> entries without a measured real loss.</summary>
+    public bool IsBucketFull(string bucketKey)
+    {
+        string key = NormalizeBucketKey(bucketKey);
+        lock (_lock)
+            return _buckets.TryGetValue(key, out var list) && list.Count >= BucketCapacity;
+    }
+
+    public List<string> GetBucketKeysNeedingEvaluation(int minUnevaluated)
+    {
+        var keys = new List<string>();
+        lock (_lock)
+        {
+            foreach (var (key, list) in _buckets)
+            {
+                int n = 0;
+                foreach (var e in list)
+                {
+                    if (!e.IsEvaluated)
+                        n++;
+                }
+                if (n > 0 && n >= minUnevaluated)
+                    keys.Add(key);
+            }
+        }
+        return keys;
+    }
+
+    public List<(NativeSidGenome Genome, NativeFilterSpec Filter, ulong PatchHash)> GetUnevaluated(string bucketKey)
+    {
+        string key = NormalizeBucketKey(bucketKey);
+        var result = new List<(NativeSidGenome, NativeFilterSpec, ulong)>();
+        lock (_lock)
+        {
+            if (!_buckets.TryGetValue(key, out var list))
+                return result;
+            foreach (var e in list)
+            {
+                if (e.IsEvaluated)
+                    continue;
+                if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
+                    BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
+                    result.Add((g, f, e.PatchHash));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Stores measured real losses, re-sorts the bucket (real loss first) and retires statistically
+    /// unpromising entries: everything above the lower quartile (P25) of all measured losses of the bucket
+    /// is marked consumed (hash only), so the freed slots can be refilled by new Discover hits.
+    /// The best measured entry is always kept. Non-finite measurements retire the entry immediately
+    /// (the patch cannot be rendered/evaluated).
+    /// </summary>
+    public (int Kept, int Retired) ApplyTrueLossesAndPrune(string bucketKey, IReadOnlyList<(ulong PatchHash, float Loss)> measured)
+    {
+        string key = NormalizeBucketKey(bucketKey);
+        lock (_lock)
+        {
+            if (!_buckets.TryGetValue(key, out var list))
+                return (0, 0);
+
+            var byHash = new Dictionary<ulong, float>(measured.Count);
+            foreach (var (h, l) in measured)
+                byHash[h] = l;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (byHash.TryGetValue(list[i].PatchHash, out float loss) && float.IsFinite(loss) && loss >= 0f)
+                    list[i] = list[i] with { TrueLoss = loss };
+            }
+
+            var known = new List<float>(list.Count);
+            foreach (var e in list)
+            {
+                if (e.IsEvaluated)
+                    known.Add(e.TrueLoss);
+            }
+
+            var retireHashes = new List<ulong>();
+            foreach (var (h, l) in measured)
+            {
+                if (!float.IsFinite(l) || l < 0f)
+                    retireHashes.Add(h);
+            }
+
+            if (known.Count >= 4)
+            {
+                known.Sort();
+                float p25 = known[(known.Count - 1) / 4];
+                foreach (var e in list)
+                {
+                    if (e.IsEvaluated && e.TrueLoss > p25)
+                        retireHashes.Add(e.PatchHash);
+                }
+            }
+
+            if (!_consumedByBucket.TryGetValue(key, out var consumedSet))
+            {
+                consumedSet = [];
+                _consumedByBucket[key] = consumedSet;
+            }
+            var retireSet = new HashSet<ulong>(retireHashes);
+            int retired = list.RemoveAll(e => retireSet.Contains(e.PatchHash));
+            foreach (ulong h in retireSet)
+                consumedSet.Add(h);
+
+            list.Sort(CompareBucketEntries);
+            int kept = list.Count;
+            if (kept == 0)
+                _buckets.Remove(key);
+            _dirty = true;
+            return (kept, retired);
+        }
+    }
     public bool TryAddHit(string bucketKey, in NativeDsp.NativeDiscoverHit hit)
     {
         if (!float.IsFinite(hit.Score))
@@ -293,12 +426,13 @@ public sealed class SidFontBucketStore
                     binCounts[b]++;
                 }
 
+                // Entries with a measured real loss are never displaced by a mere proxy hit.
                 int victimIdx = -1;
                 if (binCounts[hitBin] >= perBinCap)
                 {
                     for (int i = list.Count - 1; i >= 0; i--)
                     {
-                        if (entryBins[i] == hitBin)
+                        if (entryBins[i] == hitBin && !list[i].IsEvaluated)
                         {
                             victimIdx = i;
                             break;
@@ -311,7 +445,7 @@ public sealed class SidFontBucketStore
                 {
                     for (int i = list.Count - 1; i >= 0; i--)
                     {
-                        if (binCounts[entryBins[i]] > perBinCap)
+                        if (binCounts[entryBins[i]] > perBinCap && !list[i].IsEvaluated)
                         {
                             victimIdx = i;
                             break;
@@ -319,9 +453,10 @@ public sealed class SidFontBucketStore
                     }
                     if (victimIdx < 0)
                     {
-                        if (hit.Score >= list[^1].Score)
+                        int lastProxy = list.FindLastIndex(e => !e.IsEvaluated);
+                        if (lastProxy < 0 || hit.Score >= list[lastProxy].Score)
                             return false;
-                        victimIdx = list.Count - 1;
+                        victimIdx = lastProxy;
                     }
                 }
 
@@ -339,8 +474,9 @@ public sealed class SidFontBucketStore
                 fBytes,
                 Consumed: false);
 
+            // Evaluated entries (real loss) come first, proxy-only entries follow ordered by proxy score.
             float hitScore = hit.Score;
-            int ins = list.FindIndex(e => hitScore < e.Score);
+            int ins = list.FindIndex(e => !e.IsEvaluated && hitScore < e.Score);
             if (ins < 0)
                 list.Add(entry);
             else
@@ -449,7 +585,7 @@ public sealed class SidFontBucketStore
                 if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
                     BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
                 {
-                    result.Add((g, f, e.PatchHash, e.Score, e.IsRingModOrSync));
+                    result.Add((g, f, e.PatchHash, e.EffectiveScore, e.IsRingModOrSync));
                     if (result.Count >= cap)
                         break;
                 }
@@ -524,7 +660,7 @@ public sealed class SidFontBucketStore
                 if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
                     BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
                 {
-                    result.Add((g, f, e.PatchHash, e.Score, e.IsRingModOrSync));
+                    result.Add((g, f, e.PatchHash, e.EffectiveScore, e.IsRingModOrSync));
                     if (result.Count >= maxCount)
                         break;
                 }
@@ -569,13 +705,13 @@ public sealed class SidFontBucketStore
                 }
             }
 
-            candidates.Sort((a, b) => a.Score.CompareTo(b.Score));
+            candidates.Sort((a, b) => a.EffectiveScore.CompareTo(b.EffectiveScore));
             foreach (var e in candidates)
             {
                 if (BytesToStruct<NativeSidGenome>(e.GenomeBytes, out var g) &&
                     BytesToStruct<NativeFilterSpec>(e.FilterBytes, out var f))
                 {
-                    result.Add((g, f, e.PatchHash, e.Score, e.IsRingModOrSync));
+                    result.Add((g, f, e.PatchHash, e.EffectiveScore, e.IsRingModOrSync));
                     if (result.Count >= maxCount)
                         break;
                 }
@@ -970,8 +1106,8 @@ public sealed class SidFontBucketStore
                     active++;
                     if (e.IsRingModOrSync)
                         rm++;
-                    if (e.Score < best)
-                        best = e.Score;
+                    if (e.EffectiveScore < best)
+                        best = e.EffectiveScore;
                 }
                 if (active == 0)
                     continue;
@@ -1519,6 +1655,7 @@ public sealed class SidFontBucketStore
                 bw.Write(e.PatchHash);
                 bw.Write(e.IsRingModOrSync);
                 bw.Write(e.Consumed);
+                bw.Write(e.TrueLoss);
                 bw.Write(e.GenomeBytes.Length);
                 bw.Write(e.GenomeBytes);
                 bw.Write(e.FilterBytes.Length);
@@ -1549,7 +1686,7 @@ public sealed class SidFontBucketStore
             if (!TryReadString(br, fs, out string rawKey))
                 return false;
             string key = NormalizeBucketKey(rawKey);
-            if (!TryReadCount(br, fs, minBytesPerItem: 22, out int entryCount))
+            if (!TryReadCount(br, fs, minBytesPerItem: 26, out int entryCount))
                 return false;
 
             if (!map.TryGetValue(key, out var list))
@@ -1564,12 +1701,13 @@ public sealed class SidFontBucketStore
 
             for (int j = 0; j < entryCount; j++)
             {
-                if (fs.Length - fs.Position < 22)
+                if (fs.Length - fs.Position < 26)
                     return false;
                 float score = br.ReadSingle();
                 ulong hash = br.ReadUInt64();
                 bool isRm = br.ReadBoolean();
                 bool consumed = br.ReadBoolean();
+                float trueLoss = br.ReadSingle();
 
                 if (!TryReadPayload(br, fs, out int gLen, out byte[] gBytes))
                     return false;
@@ -1579,7 +1717,7 @@ public sealed class SidFontBucketStore
                     return false;
 
                 if (!filterConsumed || (!consumed && (consumedSet is null || !consumedSet.Contains(hash))))
-                    list.Add(new DiscoverBucketEntry(score, hash, isRm, gBytes, fBytes, false));
+                    list.Add(new DiscoverBucketEntry(score, hash, isRm, gBytes, fBytes, false, trueLoss));
             }
         }
 
@@ -1591,11 +1729,7 @@ public sealed class SidFontBucketStore
                 emptyKeys.Add(key);
                 continue;
             }
-            list.Sort((a, b) =>
-            {
-                int c = a.Score.CompareTo(b.Score);
-                return c != 0 ? c : a.PatchHash.CompareTo(b.PatchHash);
-            });
+            list.Sort(CompareBucketEntries);
             var seenHashes = new HashSet<ulong>(list.Count);
             int writeIdx = 0;
             for (int i = 0; i < list.Count; i++)

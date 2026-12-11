@@ -84,6 +84,8 @@ public sealed record SidFontBuildOptions
     public int DiscoverBucketTarget { get; init; } = 128;
     public float DiscoverScoreThreshold { get; init; } = 8.0f;
     public bool DiscoverContinueWhenFull { get; init; } = false;
+    /// <summary>Skip patch generation and only measure the real loss of all proxy-only bucket entries.</summary>
+    public bool DiscoverEvaluateOnly { get; init; } = false;
     public bool BucketDrainOnly { get; init; } = false;
     public bool UseNeuralSeeds { get; init; } = true;
 }

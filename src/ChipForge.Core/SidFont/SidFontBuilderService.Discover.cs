@@ -19,7 +19,9 @@ public sealed partial class SidFontBuilderService
         float GateSec,
         string Velocity,
         int MidiVel,
-        float[] Sig444);
+        float[] Sig444,
+        int[]? Pitches = null,
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
 
     private SidFontBuildSummary RunDiscoverCore(SidFontBuildOptions options, CancellationToken ct)
     {
@@ -98,7 +100,7 @@ public sealed partial class SidFontBuilderService
             {
                 int[] regPitches = entryPitches[reg];
                 int anchorPitch = regPitches[regPitches.Length / 2];
-                int anchorPitchBucket = ((anchorPitch + 1) / 3) * 3;
+                int anchorPitchBucket = anchorPitch; // render candidates at the exact target pitch (no 3-semitone bucketing)
                 foreach (string dur in durs)
                 {
                     float gateSec = dur switch
@@ -134,7 +136,7 @@ public sealed partial class SidFontBuilderService
                                     byGroup[groupKey] = groupList;
                                 }
                                 groupList.Add(new DiscoverTargetSlot(
-                                    bucketKey, prog, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                                    bucketKey, prog, reg, anchorPitch, dur, gateSec, vel, midiVel, sig, regPitches));
                             }
                         }
                         prepared++;
@@ -166,7 +168,7 @@ public sealed partial class SidFontBuilderService
             {
                 int[] regPitches = entryPitches[reg];
                 int anchorPitch = regPitches[regPitches.Length / 2];
-                int anchorPitchBucket = ((anchorPitch + 1) / 3) * 3;
+                int anchorPitchBucket = anchorPitch; // render candidates at the exact target pitch (no 3-semitone bucketing)
                 foreach (string dur in durs)
                 {
                     float gateSec = dur switch
@@ -202,7 +204,7 @@ public sealed partial class SidFontBuilderService
                                     byGroup[groupKey] = groupList;
                                 }
                                 groupList.Add(new DiscoverTargetSlot(
-                                    bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig));
+                                    bucketKey, baseProg, reg, anchorPitch, dur, gateSec, vel, midiVel, sig, regPitches, comboLayers));
                             }
                         }
                         prepared++;
@@ -294,8 +296,16 @@ public sealed partial class SidFontBuilderService
             regFlat.Add((anchorPitchBucket, dur, slots[0].GateSec, slots[0].GateSec + 0.25f, dominantReg, slots, flat));
         }
 
+        uint trueEvalRate = SearchOptionsPresets.Get(options.Effort).SampleRateHint;
+        var slotByBucket = new Dictionary<string, DiscoverTargetSlot>(StringComparer.Ordinal);
+        foreach (var list in byGroup.Values)
+            foreach (var s in list)
+                slotByBucket[s.BucketKey] = s;
+
         const int BatchSize = 1024;
-        int maxBatchesPerReg = (options.LimitMinutes > 0 || options.DiscoverPatchesPerRegister <= 0)
+        int maxBatchesPerReg = options.DiscoverEvaluateOnly
+            ? 0
+            : (options.LimitMinutes > 0 || options.DiscoverPatchesPerRegister <= 0)
             ? int.MaxValue
             : Math.Max(1, (options.DiscoverPatchesPerRegister + BatchSize - 1) / BatchSize);
         int maxSlotsInGroup = Math.Max(regFlat.Count > 0 ? regFlat.Max(g => g.Slots.Count) : 0, drumSlots.Count);
@@ -352,6 +362,14 @@ public sealed partial class SidFontBuilderService
                     int ti = (int)hit.TargetIdx;
                     if ((uint)ti < (uint)slots.Count)
                         store.TryAddHit(slots[ti].BucketKey, in hit);
+                }
+
+                // A full bucket is full of proxy-scored patches: measure their real loss now, keep only the
+                // statistically promising ones and free the rest for new hits.
+                foreach (var slot in slots)
+                {
+                    if (store.IsBucketFull(slot.BucketKey))
+                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path);
                 }
 
                 // Throttle UI updates to every ~2.0 seconds so GPU throughput isn't slowed down
@@ -466,6 +484,22 @@ public sealed partial class SidFontBuilderService
                 break;
         }
 
+        // Final pass: measure the real loss of everything that is still proxy-only (also covers --evaluate-only).
+        var pendingKeys = store.GetBucketKeysNeedingEvaluation(1);
+        int evalDone = 0;
+        foreach (string pk in pendingKeys)
+        {
+            if (ct.IsCancellationRequested)
+                break;
+            if (slotByBucket.TryGetValue(pk, out var pslot))
+                EvaluateBucketTrueLoss(store, pslot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+            if (++evalDone % 50 == 0)
+            {
+                OnLog?.Invoke($"[sidfont-discover] true-loss evaluation {evalDone}/{pendingKeys.Count} buckets");
+                store.SaveIfDirty();
+            }
+        }
+
         store.Save();
         var finalStats = store.GetStats(totalTargetBuckets);
         double finalPps = totalPatches / Math.Max(0.05, swTotal.Elapsed.TotalSeconds);
@@ -491,5 +525,55 @@ public sealed partial class SidFontBuilderService
             swTotal.Elapsed.TotalSeconds,
             stoppedByTime,
             ct.IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// Measures the real multi-pitch loss (same references, pitches, velocity band and loss settings as the
+    /// forward search) of all proxy-only entries of one bucket and prunes the bucket statistically.
+    /// </summary>
+    private void EvaluateBucketTrueLoss(
+        SidFontBucketStore store,
+        DiscoverTargetSlot slot,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        string sf2Path)
+    {
+        if (slot.Pitches is not { Length: > 0 } pitches)
+            return;
+        var pending = store.GetUnevaluated(slot.BucketKey);
+        if (pending.Count == 0)
+            return;
+
+        float totalSec = slot.GateSec + 0.25f;
+        float dyn = VelocityBandToDyn(slot.Velocity);
+        var samples = new NativeNoteSample[pitches.Length];
+        var refs = new float[pitches.Length][];
+        bool anyAudible = false;
+        for (int k = 0; k < pitches.Length; k++)
+        {
+            samples[k] = new NativeNoteSample { MidiPitch = pitches[k], GateSec = slot.GateSec, VelocityDyn = dyn };
+            refs[k] = slot.ComboLayers is { Count: >= 2 } layers
+                ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, totalSec, sampleRate, slot.MidiVel)
+                : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: false, slot.MidiVel);
+            if (!IsWavSilent(refs[k]))
+                anyAudible = true;
+        }
+        if (!anyAudible || refs.Any(r => r.Length == 0))
+            return;
+
+        var genomes = new NativeSidGenome[pending.Count];
+        var filters = new NativeFilterSpec[pending.Count];
+        for (int i = 0; i < pending.Count; i++)
+        {
+            genomes[i] = pending[i].Genome;
+            filters[i] = pending[i].Filter;
+        }
+
+        float[] losses = NativeDsp.EvalGenomeLossBatch(refs, samples, genomes, filters, sampleRate, is6581, multispeed, 1, 0f);
+        var measured = new (ulong PatchHash, float Loss)[pending.Count];
+        for (int i = 0; i < pending.Count; i++)
+            measured[i] = (pending[i].PatchHash, i < losses.Length ? losses[i] : float.NaN);
+        store.ApplyTrueLossesAndPrune(slot.BucketKey, measured);
     }
 }

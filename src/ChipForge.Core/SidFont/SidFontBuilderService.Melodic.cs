@@ -1485,7 +1485,21 @@ public sealed partial class SidFontBuilderService
                         or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
                         && cand.Layers.Any(l => l.HasModBits()))
                     {
+                        // Ring/Sync exist in hardware only for same-chip tiers. The search loss was measured with the
+                        // emulated modulator, so the recorded loss belongs to a sound that no longer exists after
+                        // stripping: re-measure the stripped tier so that records stay reproducible.
                         cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                        float strippedLoss = EvalMelodicTierLossEx(
+                            refs, samples, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                            ResolveTierVoicesMode(cand.Kind), enableAaDecimation: 1, enableOnsetAlign: 1);
+                        cand = cand with
+                        {
+                            Loss = float.IsFinite(strippedLoss) ? strippedLoss : float.PositiveInfinity,
+                            LoudnessDb = null,
+                            SpecDeltaDb = null,
+                            SpecCorr2D = null,
+                            CrossEvalMatrix = null,
+                        };
                     }
                     if (cand.Origin is null)
                     {
@@ -1619,6 +1633,8 @@ public sealed partial class SidFontBuilderService
                     s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
                         "Legato", 50, 1, 1, prunedBestLoss);
                     NativeNoteSample centerSample = samples[centerIdx];
+                    // Legato refinement must start from the hardware-realizable (Ring/Sync-free) winner.
+                    NativeSidGenome legatoBaseGenome = SidFontLayer.FromNative(in winner1vG, in winner1vF, ctx.ModelNorm).WithoutModBits().ResolveGenome();
                     int legatoRc;
                     NativeSidGenome legatoGenome;
                     unsafe
@@ -1629,7 +1645,7 @@ public sealed partial class SidFontBuilderService
                                 pCenter,
                                 (nuint)centerRef.Length,
                                 in centerSample,
-                                in winner1vG,
+                                in legatoBaseGenome,
                                 in winner1vF,
                                 ctx.SampleRate,
                                 ctx.Is6581 ? (byte)1 : (byte)0,
@@ -1641,12 +1657,14 @@ public sealed partial class SidFontBuilderService
 
                     if (legatoRc == 0)
                     {
-                        if (!GenomesEqual(in winner1vG, in legatoGenome))
+                        if (!GenomesEqual(in legatoBaseGenome, in legatoGenome))
                         {
+                            // Evaluate the genome that is actually stored (no hardware Ring/Sync on a single voice).
+                            var legLayer = SidFontLayer.FromNative(in legatoGenome, in winner1vF, ctx.ModelNorm).WithoutModBits();
+                            NativeSidGenome legatoStoredGenome = legLayer.ResolveGenome();
                             float legatoLoss = EvalGenomeLoss(
-                                refs, samples, in legatoGenome, in winner1vF,
+                                refs, samples, in legatoStoredGenome, in winner1vF,
                                 ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                            var legLayer = SidFontLayer.FromNative(in legatoGenome, in winner1vF, ctx.ModelNorm);
                             bool legFiltered = winner1vF.FiltEnabled != 0;
                             var rawLegTier = new SidFontTier
                             {
@@ -1668,7 +1686,7 @@ public sealed partial class SidFontBuilderService
                         {
                             legatoIdentical = true;
                             float evalRetrig = EvalGenomeLoss(
-                                [centerRef], [centerSample], in winner1vG, in winner1vF,
+                                [centerRef], [centerSample], in legatoBaseGenome, in winner1vF,
                                 ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
                             legatoIdenticalEvalLoss = float.IsFinite(evalRetrig) ? evalRetrig : currentBest;
                         }
