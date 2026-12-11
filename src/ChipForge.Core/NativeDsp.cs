@@ -1298,6 +1298,10 @@ public static unsafe partial class NativeDsp
         }
     }
 
+    /// <summary>
+    /// Single-genome loss with the same canonical settings as tier evaluation, search and <c>--reevaluate</c>
+    /// (anti-aliased decimation and onset pre-roll alignment enabled by default).
+    /// </summary>
     public static float EvalGenomeLoss(
         IReadOnlyList<float[]> refWavs,
         NativeNoteSample[] samples,
@@ -1307,18 +1311,20 @@ public static unsafe partial class NativeDsp
         bool is6581,
         int multispeed,
         int voicesMode = 1,
-        float brightness = 0f)
+        float brightness = 0f,
+        byte enableAaDecimation = 1,
+        byte enableOnsetAlign = 1)
     {
         using var batch = new PinnedWaveBatch(refWavs);
         fixed (float** ppWavs = batch.Ptrs)
         fixed (nuint* pLens = batch.Lens)
         fixed (NativeNoteSample* pSamples = samples)
         {
-            return chipforge_eval_loss(
+            return chipforge_eval_loss_ex(
                 ppWavs, pLens, pSamples, (nuint)batch.Count,
                 in genome, in filter, sampleRate,
                 is6581 ? (byte)1 : (byte)0, multispeed,
-                voicesMode, brightness);
+                voicesMode, brightness, enableAaDecimation, enableOnsetAlign);
         }
     }
 

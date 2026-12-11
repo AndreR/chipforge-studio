@@ -505,7 +505,7 @@ public static class SidFontBuildCommand
 
     public static int RunDiscover(string[] args)
     {
-        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "evaluate-only" });
         string? outPath = ap.GetString("out");
         if (string.IsNullOrWhiteSpace(outPath))
         {
@@ -534,6 +534,9 @@ public static class SidFontBuildCommand
         int targetPerBucket = Math.Clamp(rawTarget, 1, capacity);
         float threshold = (float)ap.GetDouble("threshold", 8.0);
         double limitMin = ap.GetDouble("limit-minutes", 0.0);
+        string? discoverEffortArg = ap.GetString("effort");
+        AutotuneEffort discoverEffort = discoverEffortArg is not null ? SearchOptionsPresets.Parse(discoverEffortArg) : AutotuneEffort.Studio;
+        bool evaluateOnly = ap.HasFlag("evaluate-only");
 
         int[] progs = ParsePrograms(ap.GetString("programs") ?? "all");
         int[] drumNotes = ParseDrums(ap.GetString("drums") ?? "all");
@@ -569,6 +572,8 @@ public static class SidFontBuildCommand
             DiscoverBucketCapacity = capacity,
             DiscoverBucketTarget = targetPerBucket,
             DiscoverScoreThreshold = threshold,
+            DiscoverEvaluateOnly = evaluateOnly,
+            Effort = discoverEffort,
             LimitMinutes = limitMin,
         }).GetAwaiter().GetResult();
 
