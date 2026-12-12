@@ -127,12 +127,12 @@
               </StackPanel>
             </Border>
 
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsImproveMode}">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding ShowPrefilterLoss}">
               <StackPanel Grid.Column="0" Spacing="2">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeImproveAboveLbl}" />
                 <TextBox Classes="dense mono" Text="{Binding ImproveAboveText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="2"
+              <StackPanel Grid.Column="1" Spacing="2" IsVisible="{Binding IsImproveMode}"
                           ToolTip.Tip="{l:T ForgeMaxRestartsTip}">
                 <TextBlock Classes="muted" FontSize="10" Text="{l:T ForgeMaxRestartsLbl}" />
                 <ComboBox Classes="dense" HorizontalAlignment="Stretch" ItemsSource="{Binding MaxRestartChoices}" SelectedItem="{Binding SelectedMaxRestartChoice}" IsEnabled="{Binding CanStart}" />

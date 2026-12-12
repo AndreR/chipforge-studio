@@ -552,6 +552,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         Loc.Instance["ForgeDeviationOptOutlier"],
     ];
     public bool ShowDeviationFilter => IsImproveMode || IsAutoTrainerMode;
+    public bool ShowPrefilterLoss => IsImproveMode || IsAutoTrainerMode;
     public bool ShowAutoTrainerStats => IsAutoTrainerMode && IsRunning;
     public bool ShowClusterMap => !IsDiscoverMode && !ShowAuditLog;
     public bool ShowAuditView => !IsDiscoverMode && ShowAuditLog;
@@ -947,6 +948,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowPrefilterLoss));
         OnPropertyChanged(nameof(ShowBucketDrainOption));
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
@@ -969,6 +971,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowPrefilterLoss));
         OnPropertyChanged(nameof(ShowBucketDrainOption));
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
@@ -991,6 +994,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowPrefilterLoss));
         OnPropertyChanged(nameof(ShowBucketDrainOption));
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowWorkerPanel));
@@ -1013,6 +1017,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowPrefilterLoss));
         OnPropertyChanged(nameof(ShowBucketDrainOption));
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
@@ -1040,6 +1045,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChipAndSpeedOptions));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowDeviationFilter));
+        OnPropertyChanged(nameof(ShowPrefilterLoss));
         OnPropertyChanged(nameof(ShowBucketDrainOption));
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
@@ -1778,7 +1784,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             DetectMelodicGhostHits = DetectMelodicGhostHits,
             Improve = IsImproveMode || IsMultiVoiceMode || IsAutoTrainerMode,
             Reevaluate = IsReevaluateMode,
-            ImproveAbove = IsImproveMode ? improveAbove : 0f,
+            ImproveAbove = (IsImproveMode || IsAutoTrainerMode) ? improveAbove : 0f,
             DeviationMin = ShowDeviationFilter ? ParseDeviationMin() : 0f,
             DeviationMetric = Math.Clamp(DeviationMetricIndex, 0, 2),
             AutoTrainer = IsAutoTrainerMode,
