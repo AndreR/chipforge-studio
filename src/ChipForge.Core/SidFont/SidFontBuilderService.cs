@@ -668,7 +668,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                             float oldBest = existingCell.Tiers.Min(t => t.Loss);
                             bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
                             bool skipCell = options.AutoTrainer
-                                ? (deviationFiltered && cellDeviation <= deviationMin)
+                                ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
                                 : (!improve
                                     ? resume
                                     : ((!hasInheritedTier && oldBest <= improveAbove)
@@ -882,7 +882,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 float oldBest = existingCell.Tiers.Min(t => t.Loss);
                                 bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
                                 bool skipCell = options.AutoTrainer
-                                    ? (deviationFiltered && cellDeviation <= deviationMin)
+                                    ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
                                     : (!improve
                                         ? resume
                                         : ((!hasInheritedTier && oldBest <= improveAbove)
@@ -996,7 +996,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                 {
                     bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
                     bool skipDrum = options.AutoTrainer
-                        ? (options.DeviationMin > 0f && existingLoss!.Value <= options.DeviationMin)
+                        ? ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove) || (options.DeviationMin > 0f && existingLoss!.Value <= options.DeviationMin))
                         : (!improve
                             ? resume
                             : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)

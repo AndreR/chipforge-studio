@@ -146,6 +146,8 @@ public sealed partial class SidFontBuilderService
                             foreach (var job in jobs)
                             {
                                 if (job.InFlight) continue;
+                                if (ctx.TargetLoss > 0f && job.BestLoss <= ctx.TargetLoss)
+                                    continue;
                                 if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } bs &&
                                     bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null)
                                     continue;
@@ -190,18 +192,27 @@ public sealed partial class SidFontBuilderService
                             {
                                 chosen.InFlight = true;
                             }
-                            else if (ctx.Options.BucketDrainOnly && inFlightEntries is null && ctx.BucketStore is { } drainBs)
+                            else if (inFlightEntries is null)
                             {
-                                bool allNull = true;
-                                foreach (var j in jobs)
+                                if (ctx.TargetLoss > 0f && jobs.All(j => j.BestLoss <= ctx.TargetLoss))
                                 {
-                                    if (drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is not null)
-                                    {
-                                        allNull = false;
-                                        break;
-                                    }
+                                    drainExhausted = true;
                                 }
-                                drainExhausted = allNull;
+                                else if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } drainBs)
+                                {
+                                    bool allNull = true;
+                                    foreach (var j in jobs)
+                                    {
+                                        if (ctx.TargetLoss > 0f && j.BestLoss <= ctx.TargetLoss)
+                                            continue;
+                                        if (drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is not null)
+                                        {
+                                            allNull = false;
+                                            break;
+                                        }
+                                    }
+                                    drainExhausted = allNull;
+                                }
                             }
                         }
 
