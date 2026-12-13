@@ -427,7 +427,7 @@ public sealed class ShellAndNavigationTests
             win.ViewModel.StageVfdMode = true;
             Dispatcher.UIThread.RunJobs();
             updateMethod.Invoke(stage, [win.ViewModel.Preview, win.ViewModel.Session, null, 1, 0.0]);
-            vfdBar.UpdateTelemetry("T001 $000", 2, "PAL 1X", "1/3", true, "-12.0DB", 0.5f, false, 60, " 95 BPM", false, true, "1.2/32.0K", 0, "32/312  10%", 0);
+            vfdBar.UpdateTelemetry("T001 $000", 2, "PAL 1X", "1/3", true, "-12.0DB", 0.5f, false, 60, " 95 BPM", false, true, "1.2/32.0K", 0, "32/312  10%", 0, "", "", "");
             Dispatcher.UIThread.RunJobs();
 
             // VFD voice header always reserves all 10 annunciator etchings (including fixed SUB and MOD flags)

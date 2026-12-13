@@ -223,6 +223,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
                     Groups = [],
                     StageMode = true,
                     VfdMode = true,
+                    ChipCount = 1,
                 };
                 surface.Canvas.Clear(SKColors.Black);
                 new ScopeDrawOperation(frame).RenderSkia(surface.Canvas);
