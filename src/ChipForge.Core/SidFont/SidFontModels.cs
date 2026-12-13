@@ -710,21 +710,6 @@ public sealed record SidFontTier
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceUpdatedUtc { get; init; }
 
-    /// <summary>
-    /// Optional secondary ghost-hit delay in milliseconds (&gt; 60 ms) for percussion with a distinct
-    /// delayed re-attack (e.g. Vibraslap, Tambourine, Guiro), scheduled in the pattern when a voice is free.
-    /// </summary>
-    [JsonPropertyName("ghost_delay_ms")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public int? GhostDelayMs { get; init; }
-
-    /// <summary>
-    /// Optional relative velocity/gain (<c>0.25..0.85</c>) for the secondary ghost hit.
-    /// </summary>
-    [JsonPropertyName("ghost_gain")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public float? GhostGain { get; init; }
-
     [JsonIgnore]
     public bool IsInherited => string.Equals(Origin, SidFontTierOrigins.Inherited, StringComparison.OrdinalIgnoreCase);
 

@@ -2296,33 +2296,108 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void DetectSecondaryGhostAttack_DetectsDelayedReattackAndIgnoresSmoothDecay()
+    public void SidFontLayer_SilentDelayWavetableRoundtrip_PreservesMultiFrameDelay()
     {
-        const uint sr = 22050;
-        int len = (int)(0.30 * sr);
-
-        // 1. Smooth exponential decay -> no ghost attack
-        var smooth = new float[len];
-        for (int i = 0; i < len; i++)
+        var g = new NativeSidGenome
         {
-            double t = i / (double)sr;
-            smooth[i] = (float)(Math.Exp(-t * 18.0) * Math.Sin(2.0 * Math.PI * 220.0 * t));
-        }
-        Assert.Null(SidFontBuilderService.DetectSecondaryGhostAttack(smooth, sr));
-
-        // 2. Primary hit at 0 ms + secondary ghost hit at 110 ms -> detected around 110 ms
-        var twoHit = new float[len];
-        for (int i = 0; i < len; i++)
+            Ad = 0x09,
+            Sr = 0x98,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = 0xFF,
+            WtLen = 4,
+            WtLoop = -1,
+            PtInit = 0x0400,
+            RingModRatio = 1.498f,
+            MaxGateSec = -1f,
+            DurRows = -1,
+        };
+        unsafe
         {
-            double t = i / (double)sr;
-            double env1 = Math.Exp(-t * 45.0);
-            double env2 = t >= 0.110 ? 0.55 * Math.Exp(-(t - 0.110) * 35.0) : 0.0;
-            twoHit[i] = (float)((env1 + env2) * Math.Sin(2.0 * Math.PI * 330.0 * t));
+            g.WtWave[0] = 0xE0; g.WtNote[0] = 0x80;
+            g.WtWave[1] = 0x0F; g.WtNote[1] = 0x80;
+            g.WtWave[2] = 0x00; g.WtNote[2] = 0x80;
+            g.WtWave[3] = 0x41; g.WtNote[3] = 0x00;
         }
-        var detected = SidFontBuilderService.DetectSecondaryGhostAttack(twoHit, sr);
-        Assert.NotNull(detected);
-        Assert.InRange(detected!.Value.DelayMs, 100, 130);
-        Assert.InRange(detected.Value.Gain, 0.25f, 0.85f);
+        var layer = SidFontLayer.FromNative(in g, default, "8580");
+        var roundtrip = layer.ResolveGenome();
+        Assert.Equal(4, roundtrip.WtLen);
+        unsafe
+        {
+            Assert.Equal(0xE0, roundtrip.WtWave[0]);
+            Assert.Equal(0x0F, roundtrip.WtWave[1]);
+            Assert.Equal(0x00, roundtrip.WtWave[2]);
+            Assert.Equal(0x41, roundtrip.WtWave[3]);
+        }
+    }
+
+    [Fact]
+    public void NeedsCompanionLegatoRepair_TriggersOnZeroLossOrWorseLegato_AndRespectsMaxRestarts()
+    {
+        var layer = SidFontLayer.FromNative(MakeSampleGenome(0x09, 0x98, 0x0400, 0x41, 0x00, 0x41, 0x00), default, "8580");
+        var tc = layer.ComputeTableCost();
+        var entry = new SidFontEntry
+        {
+            Id = "gm:040",
+            Name = "Violin",
+            Category = "Strings",
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "legato",
+                    TotalRestarts = 2,
+                    Tiers =
+                    [
+                        new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], NeedsFilter = false,
+                            Loss = 1.95f, TableCost = tc, Layers = [layer]
+                        }
+                    ]
+                },
+                new SidFontCell
+                {
+                    Register = "mid", Duration = "short", VelocityBand = "hard", Articulation = "legato",
+                    TotalRestarts = 4,
+                    Tiers =
+                    [
+                        new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], NeedsFilter = false,
+                            Loss = 0f, TableCost = tc, Layers = [layer]
+                        }
+                    ]
+                }
+            ]
+        };
+
+        // Case 1: legato (loss 1.95) is worse than retrigger (0.80) under Improve -> triggers repair
+        Assert.True(SidFontBuilderService.NeedsCompanionLegatoRepair(
+            entry, "mid", "long", "mid", retriggerLoss: 0.80f,
+            improve: true, improveAbove: 0.50f, autoTrainer: false, maxRestarts: 4,
+            out _, out float legLoss));
+        Assert.Equal(1.95f, legLoss, 3);
+
+        // Case 2: legato hits maxRestarts with normal finite >0 loss -> respects maxRestarts (returns false)
+        Assert.False(SidFontBuilderService.NeedsCompanionLegatoRepair(
+            entry, "mid", "long", "mid", retriggerLoss: 0.80f,
+            improve: true, improveAbove: 0.50f, autoTrainer: false, maxRestarts: 2,
+            out _, out _));
+
+        // Case 3: legato hits maxRestarts with corrupt <=0 loss -> bypasses maxRestarts and triggers repair.
+        Assert.True(SidFontBuilderService.NeedsCompanionLegatoRepair(
+            entry, "mid", "short", "hard", retriggerLoss: 0.90f,
+            improve: false, improveAbove: 0f, autoTrainer: false, maxRestarts: 4,
+            out _, out float zeroLoss));
+        Assert.Equal(0f, zeroLoss, 3);
+    }
+
+    [Fact]
+    public void ComputeDrumPassBudget_PreservesRemainingCapWithoutDraining()
+    {
+        Assert.Equal(2, SidFontBuilderService.ComputeDrumPassBudget(requestedRestarts: 2, maxRestarts: 0, prevRestarts: 5));
+        Assert.Equal(3, SidFontBuilderService.ComputeDrumPassBudget(requestedRestarts: 4, maxRestarts: 5, prevRestarts: 2));
+        Assert.Equal(0, SidFontBuilderService.ComputeDrumPassBudget(requestedRestarts: 4, maxRestarts: 5, prevRestarts: 5));
     }
 
     private sealed class SynchronousProgress(Action<SidFontProgressSnapshot> onReport) : IProgress<SidFontProgressSnapshot>

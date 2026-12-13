@@ -303,7 +303,11 @@ mod win_mb {
                 sum_l += note_losses[base + s] as f64;
                 sum_w += note_weights[base + s] as f64;
             }
-            out.push((sum_l / sum_w.max(1e-6)) as f32);
+            if sum_w <= 1e-6 {
+                out.push(if n_samples > 0 { 10.0 } else { 0.0 });
+            } else {
+                out.push((sum_l / sum_w) as f32);
+            }
         }
         out
     }

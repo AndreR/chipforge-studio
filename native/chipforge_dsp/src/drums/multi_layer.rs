@@ -52,6 +52,64 @@ pub(super) fn render_drum_wav_for_gate(
     render_drum_wav_for_gate_detuned(g, filter, eff_pitch, gate_sec, 0.0, n_target, renderer)
 }
 
+fn detect_drum_signal_delay_frames(ref_wav: &[f32], sr: u32, multispeed: i32) -> Vec<u8> {
+    let mut delays: Vec<u8> = vec![1, 2, 3];
+    if ref_wav.is_empty() || sr < 4000 {
+        return delays;
+    }
+    let hop = ((0.010 * (sr as f64)).round() as usize).max(1);
+    let n_frames = ref_wav.len() / hop;
+    if n_frames < 10 {
+        return delays;
+    }
+    let mut rms = Vec::with_capacity(n_frames);
+    for f in 0..n_frames {
+        let start = f * hop;
+        let end = (start + hop).min(ref_wav.len());
+        let sum_sq: f64 = ref_wav[start..end].iter().map(|&v| (v as f64) * (v as f64)).sum();
+        rms.push((sum_sq / ((end - start).max(1) as f64)).sqrt() as f32);
+    }
+    let early_end = n_frames.min(5);
+    let mut peak_idx = 0usize;
+    let mut early_peak = 0.0f32;
+    for (f, &v) in rms[..early_end].iter().enumerate() {
+        if v > early_peak {
+            early_peak = v;
+            peak_idx = f;
+        }
+    }
+    if early_peak <= 1e-5 {
+        return delays;
+    }
+    let search_start = (peak_idx + 2).max(6);
+    let search_end = (n_frames - 1).min(24);
+    if search_start >= search_end {
+        return delays;
+    }
+    let mut pre_dip = rms[peak_idx];
+    for &v in &rms[(peak_idx + 1)..search_start] {
+        pre_dip = pre_dip.min(v);
+    }
+    // Multispeed 0 encodes 0.5x (25 Hz) in FastGt2SidRenderer.
+    let ms = if multispeed <= 0 { 0.5f32 } else { multispeed as f32 };
+    for f in search_start..search_end {
+        pre_dip = pre_dip.min(rms[f - 1]);
+        let cur = rms[f];
+        if cur >= rms[f - 1]
+            && cur >= rms[f + 1]
+            && cur >= 0.25 * early_peak
+            && cur >= 1.35 * pre_dip.max(1e-6)
+        {
+            // Each rms frame is 10 ms (= 0.5 ticks at 1x 50 Hz, 2.0 ticks at 4x 200 Hz).
+            let df = ((f as f32) * 0.5 * ms).round().clamp(1.0, 49.0) as u8;
+            if !delays.contains(&df) {
+                delays.push(df);
+            }
+        }
+    }
+    delays
+}
+
 fn eval_2sid_layer2_loss_opt(
     y1_long: &[f32],
     y1_short: Option<&[f32]>,
@@ -718,9 +776,11 @@ fn optimize_drum_cross_sid_2v_from_1v(
             }
         }
 
-        // 3c. delay_frames (0..=3 via 0xE0) for multi-hit flams / delayed shimmer (Clap, Vibraslap, Snare)
-        let delay_cands: Vec<SidGenome> = (1u8..=3u8)
-            .map(|df| {
+        // 3c. Signal-driven delay_frames (1..=3 fine flams + 60..=230 ms secondary re-attacks via 0xE0)
+        let sig_delays = detect_drum_signal_delay_frames(ref_wav, sr, ms);
+        let delay_cands: Vec<SidGenome> = sig_delays
+            .iter()
+            .map(|&df| {
                 let mut tg = crate::sid_model::with_silent_delay(&cg2, df);
                 sanitize_drum_genome(&mut tg, eff_pitch, ms);
                 tg
@@ -1087,7 +1147,8 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     if lv < p_loss { p_loss = lv; p_g1 = tg; }
                 }
             }
-            let delay1_cands: Vec<SidGenome> = (1u8..=3u8)
+            let delay1_cands: Vec<SidGenome> = detect_drum_signal_delay_frames(ref_wav, sr, ms)
+                .into_iter()
                 .map(|df| {
                     let mut tg = crate::sid_model::with_silent_delay(&p_g1, df);
                     sanitize_drum_genome(&mut tg, eff_pitch, ms);
@@ -1335,6 +1396,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         };
         let j_steps = (iterations as usize / 2).clamp(48, 140);
         let j_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+        let sa_sig_delays = detect_drum_signal_delay_frames(ref_wav, sr, ms);
         for s_idx in 0..j_steps {
             let mut nxt = cur_j;
             let layer_pick = rng_j.random_range(0..2);
@@ -1403,7 +1465,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                 }
                 6 => {
-                    let df = rng_j.random_range(1u8..=3u8);
+                    let df = sa_sig_delays[rng_j.random_range(0..sa_sig_delays.len())];
                     *g_mut = crate::sid_model::with_silent_delay(g_mut, df);
                 }
                 _ => {
@@ -1819,7 +1881,8 @@ fn optimize_drum_cross_sid_3v_with_feat(
                 if vl < best_l { best_l = vl; bv3 = vv; }
             }
         }
-        let df_cands: Vec<SidGenome> = (1u8..=3u8)
+        let df_cands: Vec<SidGenome> = detect_drum_signal_delay_frames(ref_wav, sr, ms)
+            .into_iter()
             .map(|df| {
                 let mut tg = crate::sid_model::with_silent_delay(&bg3, df);
                 sanitize_drum_genome(&mut tg, eff_pitch, ms);

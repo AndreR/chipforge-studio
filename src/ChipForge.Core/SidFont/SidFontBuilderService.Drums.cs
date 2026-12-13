@@ -43,87 +43,9 @@ public sealed partial class SidFontBuilderService
         return seedP;
     }
 
-    /// <summary>
-    /// Detects a genuine secondary re-attack (&gt; 60 ms) in a drum probe WAV (e.g. Vibraslap, Tambourine, Guiro)
-    /// by finding a valley-then-peak in 10 ms RMS frames between 60 ms and 240 ms.
-    /// </summary>
-    public static (int DelayMs, float Gain)? DetectSecondaryGhostAttack(ReadOnlySpan<float> wav, uint sampleRate)
-    {
-        if (wav.IsEmpty || sampleRate < 4000)
-            return null;
-
-        int hop = Math.Max(1, (int)Math.Round(0.010 * sampleRate)); // 10 ms frames
-        int nFrames = wav.Length / hop;
-        if (nFrames < 10)
-            return null;
-
-        var rms = new float[nFrames];
-        for (int f = 0; f < nFrames; f++)
-        {
-            int start = f * hop;
-            int end = Math.Min(wav.Length, start + hop);
-            double sumSq = 0.0;
-            for (int i = start; i < end; i++)
-            {
-                double v = wav[i];
-                sumSq += v * v;
-            }
-            rms[f] = (float)Math.Sqrt(sumSq / Math.Max(1, end - start));
-        }
-
-        int earlyEnd = Math.Min(nFrames, 5); // 0..50 ms
-        int peakIdx = 0;
-        float earlyPeak = 0f;
-        for (int f = 0; f < earlyEnd; f++)
-        {
-            if (rms[f] > earlyPeak)
-            {
-                earlyPeak = rms[f];
-                peakIdx = f;
-            }
-        }
-        if (earlyPeak <= 1e-5f)
-            return null;
-
-        int searchStart = Math.Max(peakIdx + 2, 6); // >= 60 ms
-        int searchEnd = Math.Min(nFrames - 1, 24); // <= 240 ms
-        if (searchStart >= searchEnd)
-            return null;
-
-        float bestRatio = 0f;
-        int bestFrame = -1;
-        float preDipMin = rms[peakIdx];
-        for (int f = peakIdx + 1; f < searchStart; f++)
-            preDipMin = Math.Min(preDipMin, rms[f]);
-
-        for (int f = searchStart; f < searchEnd; f++)
-        {
-            preDipMin = Math.Min(preDipMin, rms[f - 1]);
-            float cur = rms[f];
-            if (cur >= rms[f - 1] && cur >= rms[f + 1]
-                && cur >= 0.25f * earlyPeak
-                && cur >= 1.35f * Math.Max(preDipMin, 1e-6f))
-            {
-                float ratio = cur / earlyPeak;
-                if (ratio > bestRatio)
-                {
-                    bestRatio = ratio;
-                    bestFrame = f;
-                }
-            }
-        }
-
-        if (bestFrame < 0)
-            return null;
-
-        int delayMs = bestFrame * 10;
-        float gain = Math.Clamp(bestRatio, 0.25f, 0.85f);
-        return (delayMs, gain);
-    }
-
     private void RunDrumWorkerLoop(BuildRunContext ctx, List<DrumWorkItem> drumWork)
     {
-            var drumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
+        var drumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
             int drumWorkerCount = Math.Min(ctx.Workers, drumWork.Count);
             var drumTasks = new Task[drumWorkerCount];
             for (int dw = 0; dw < drumWorkerCount; dw++)
@@ -287,17 +209,17 @@ public sealed partial class SidFontBuilderService
                     List<NativeDsp.NativeDiscoverMultiHit>? dMultiSeeds = (ctx.Options.CrossSid && ctx.BucketStore is { } drumMultiStorePre)
                         ? drumMultiStorePre.GetTopMultiSeeds(dMultiKey, max2v: 4, max3v: 2)
                         : null;
-                    byte enableDrumCross2v3v = (ctx.Options.CrossSid && !(ctx.Options.BucketDrainOnly && dMultiSeeds is { Count: > 0 }))
-                        ? (byte)1
-                        : (byte)0;
+                    byte enableDrumCross2v3v = ctx.Options.CrossSid ? (byte)1 : (byte)0;
 
                     int executedPasses = 1;
                     unsafe
                     {
                         fixed (float* pWav = wav)
                         {
-                            int dPolishCount = (ctx.Options.BucketDrainOnly && drumTopSeeds.Count > 1)
-                                ? Math.Min(Math.Max(1, drumPasses), drumTopSeeds.Count)
+                            int dPolishCount = drumTopSeeds.Count > 1
+                                ? Math.Min(
+                                    Math.Max(1, drumPasses),
+                                    ctx.Options.BucketDrainOnly ? drumTopSeeds.Count : Math.Min(4, drumTopSeeds.Count))
                                 : 1;
                             executedPasses = dPolishCount;
                             for (int di = 0; di < dPolishCount; di++)
@@ -484,7 +406,7 @@ public sealed partial class SidFontBuilderService
                                     Layers = [ml0, ml1],
                                 };
                                 float mLoss = EvalDrumTierLossEx(wav, in dSample, cand2, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                                if (float.IsFinite(mLoss) && mLoss < (bestCross2vTier?.Loss ?? float.PositiveInfinity))
+                                if (float.IsFinite(mLoss) && mLoss > 0f && mLoss < (bestCross2vTier?.Loss ?? float.PositiveInfinity))
                                 {
                                     bestCross2vTier = cand2 with { Loss = mLoss };
                                     currentBestDrumLoss = Math.Min(currentBestDrumLoss, mLoss);
@@ -506,7 +428,7 @@ public sealed partial class SidFontBuilderService
                                     Layers = [ml0, ml1, ml2],
                                 };
                                 float mLoss = EvalDrumTierLossEx(wav, in dSample, cand3, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                                if (float.IsFinite(mLoss) && mLoss < (bestCross3vTier?.Loss ?? float.PositiveInfinity))
+                                if (float.IsFinite(mLoss) && mLoss > 0f && mLoss < (bestCross3vTier?.Loss ?? float.PositiveInfinity))
                                 {
                                     bestCross3vTier = cand3 with { Loss = mLoss };
                                     currentBestDrumLoss = Math.Min(currentBestDrumLoss, mLoss);
@@ -534,12 +456,11 @@ public sealed partial class SidFontBuilderService
                             Layers = [bLayer],
                         };
                         float fLoss = EvalDrumTierLossEx(wav, in dSampleFilt, candFilt, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                        if (float.IsFinite(fLoss) && fLoss < (bestFiltTier?.Loss ?? float.PositiveInfinity))
+                        if (float.IsFinite(fLoss) && fLoss > 0f && fLoss < (bestFiltTier?.Loss ?? float.PositiveInfinity))
                         {
                             bestFiltTier = candFilt with { Loss = fLoss };
                             currentBestDrumLoss = Math.Min(currentBestDrumLoss, fLoss);
                         }
-                        break;
                     }
 
                     var drumCandidates = new List<SidFontTier>(6);
@@ -553,7 +474,6 @@ public sealed partial class SidFontBuilderService
                         drumCandidates.Add(bestCross2vTier);
                     if (bestCross3vTier is not null)
                         drumCandidates.Add(bestCross3vTier);
-                    var ghostHint = DetectSecondaryGhostAttack(wav, ctx.SampleRate);
                     for (int ci = 0; ci < drumCandidates.Count; ci++)
                     {
                         var cand = drumCandidates[ci];
@@ -570,14 +490,6 @@ public sealed partial class SidFontBuilderService
                             {
                                 Origin = SidFontTierOrigins.Native,
                                 SourceMultispeed = ctx.Multispeed,
-                            };
-                        }
-                        if (ghostHint is { } gh && !cand.GhostDelayMs.HasValue)
-                        {
-                            cand = cand with
-                            {
-                                GhostDelayMs = gh.DelayMs,
-                                GhostGain = gh.Gain,
                             };
                         }
                         drumCandidates[ci] = cand;

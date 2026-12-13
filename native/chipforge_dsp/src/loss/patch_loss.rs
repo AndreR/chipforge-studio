@@ -224,7 +224,7 @@ pub fn compute_patch_loss_ms(
         };
         let eff_gate_ms = (raw_gate_ms - gt_cut_ms).max(25.0);
         let att_lag_ex = ((cand_att_ms / eff_gate_ms) - 0.30).max(0.0);
-        let att_lag_w = 4.5 / dur_weight.max(0.40);
+        let att_lag_w = 4.5;
         let peak_deficit = (0.25 / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
 
         let sust_rms_scale = ((ref_f.sust_late_rms as f64) / 0.35).clamp(0.0, 1.0);
@@ -862,7 +862,10 @@ pub fn compute_patch_loss_ms(
         total_weight += dur_weight;
     }
 
-    (total_loss / total_weight.max(1e-6)) as f32
+    if total_weight <= 1e-6 {
+        return if ref_feats_list.is_empty() { 0.0 } else { 10.0 };
+    }
+    (total_loss / total_weight) as f32
 }
 
 /// Stage-2 Coarse-to-Fine Top-K rescore penalty:

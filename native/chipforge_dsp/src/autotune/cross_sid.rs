@@ -252,7 +252,130 @@ pub(super) fn build_cross_sid_candidate_library(
         }
     }
 
+    // Role D — Inharmonic / Metallic / Bell / Wood Partial Stacks (non-octave intervals & resonant BP/HP)
+    let mut role_d_filters = Vec::with_capacity(8);
+    for &cut in &[0x38u8, 0x60, 0x88, 0xB8] {
+        role_d_filters.push(make_cross_filter(0xA0, cut, 9));
+        role_d_filters.push(make_cross_filter(0xA0, cut, 13));
+    }
+    for &cut in &[0x50u8, 0x90] {
+        role_d_filters.push(make_cross_filter(0xC0, cut, 8));
+    }
+    let role_d_adsrs: [(u8, u8); 3] = [(0x03u8, 0x05u8), (0x06, 0x09), (0x08, 0x48)];
+    for &(ad, sr) in &role_d_adsrs {
+        for &w in &[0x11u8, 0x41, 0x51] {
+            // Generic non-octave / inharmonic relative semitone offsets (`wt_note` in GT2, not MIDI program numbers)
+            for &wt_n in &[7u8, 10, 14, 17, 22, 27] {
+                let mut g = SidGenome::default();
+                g.ad = ad;
+                g.sr = sr;
+                g.gatetimer = base_g1.gatetimer;
+                g.firstwave = 0xFF;
+                g.role_ch = 0;
+                g.pt_init = 0x0400;
+                set_wt_rows_with_loop(&mut g, &[(w, wt_n)], -1);
+                sanitize_pulsetable(&mut g);
+                enforce_nohr_noise_invariant(&mut g, ms);
+                clamp_cmd_setsr_invariant(&mut g);
+                strip_ringmod_sync_bits(&mut g);
+                library.push(CrossSidCandGroup {
+                    genome: g,
+                    detune_cents: 10.0,
+                    role: 4,
+                    filters: role_d_filters.clone(),
+                    cand_vols: &[3, 6, 10, 15],
+                });
+            }
+        }
+    }
+
+    // Role E — Resonant Formant & Rapid Pitch-Sweep SFX Stacks (Bird/Rotor/Wood/Organ)
+    let mut role_e_filters = Vec::with_capacity(6);
+    for &cut in &[0x48u8, 0x78, 0xB0] {
+        role_e_filters.push(make_cross_filter(0xA0, cut, 14));
+        role_e_filters.push(make_cross_filter(0xB0, cut, 8));
+    }
+    let mut g_sweep_up = SidGenome::default();
+    g_sweep_up.ad = 0x04;
+    g_sweep_up.sr = 0x86;
+    g_sweep_up.gatetimer = base_g1.gatetimer;
+    g_sweep_up.firstwave = 0xFF;
+    g_sweep_up.pt_init = base_pt;
+    set_wt_rows_with_loop(&mut g_sweep_up, &[(0x11, 0x00), (0xF1, 0x0A), (0x00, 0x80)], 2);
+    sanitize_pulsetable(&mut g_sweep_up);
+    enforce_nohr_noise_invariant(&mut g_sweep_up, ms);
+    clamp_cmd_setsr_invariant(&mut g_sweep_up);
+    strip_ringmod_sync_bits(&mut g_sweep_up);
+
+    let mut g_sweep_dn = g_sweep_up;
+    set_wt_rows_with_loop(&mut g_sweep_dn, &[(0x41, 0x0C), (0xF2, 0x0C), (0x00, 0x80)], 2);
+    sanitize_pulsetable(&mut g_sweep_dn);
+    enforce_nohr_noise_invariant(&mut g_sweep_dn, ms);
+    clamp_cmd_setsr_invariant(&mut g_sweep_dn);
+    strip_ringmod_sync_bits(&mut g_sweep_dn);
+
+    for g in [g_sweep_up, g_sweep_dn] {
+        library.push(CrossSidCandGroup {
+            genome: g,
+            detune_cents: 0.0,
+            role: 5,
+            filters: role_e_filters.clone(),
+            cand_vols: &[4, 8, 12, 15],
+        });
+    }
+
     library
+}
+
+/// Detects genuine secondary re-attack / delayed swell onset delays in frames (`1..=49`)
+/// directly from `ref_feats` (`rms`, `gate_frames`) scaled by `multispeed`, always keeping
+/// fine `1..=3` flam delays plus any signal-driven secondary attack offset (`50..=240 ms`).
+pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeatures], multispeed: i32) -> Vec<u8> {
+    let mut delays: Vec<u8> = vec![1, 2, 3];
+    // Multispeed 0 encodes 0.5x (25 Hz) in FastGt2SidRenderer.
+    let ms = if multispeed <= 0 { 0.5f32 } else { multispeed as f32 };
+    for rf in ref_feats {
+        if rf.rms.len() < 6 {
+            continue;
+        }
+        // Frame rate in `AudioFeatures` is 50 Hz (20 ms hop).
+        let early_end = rf.rms.len().min(4);
+        let mut peak_idx = 0usize;
+        let mut early_peak = 0.0f32;
+        for f in 0..early_end {
+            if rf.rms[f] > early_peak {
+                early_peak = rf.rms[f];
+                peak_idx = f;
+            }
+        }
+        if early_peak <= 1e-4 {
+            continue;
+        }
+        let search_start = (peak_idx + 2).max(3);
+        let search_end = rf.rms.len().saturating_sub(1).min(13); // up to ~260 ms
+        if search_start >= search_end {
+            continue;
+        }
+        let mut pre_dip = rf.rms[peak_idx];
+        for f in (peak_idx + 1)..search_start {
+            pre_dip = pre_dip.min(rf.rms[f]);
+        }
+        for f in search_start..search_end {
+            pre_dip = pre_dip.min(rf.rms[f - 1]);
+            let cur = rf.rms[f];
+            if cur >= rf.rms[f - 1]
+                && cur >= rf.rms[f + 1]
+                && cur >= 0.25 * early_peak
+                && cur >= 1.30 * pre_dip.max(1e-5)
+            {
+                let d_frames = ((f as f32) * ms).round().clamp(1.0, 49.0) as u8;
+                if !delays.contains(&d_frames) {
+                    delays.push(d_frames);
+                }
+            }
+        }
+    }
+    delays
 }
 
 #[inline]
@@ -1517,10 +1640,12 @@ pub(super) fn polish_cross_sid_layer_capped(
         }
     }
 
-    // 4c. Signal-driven Layer Start Delay (delay_frames 1..=3) for Cross-SID Layer 2/3
+    // 4c. Signal-driven Layer Start Delay (1..=3 fine flams + signal secondary attacks up to 49 frames)
     if primary_g1_if_fixed.is_some() {
         let prev_l = best_l;
-        let delay_cands: Vec<SidGenome> = (1u8..=3u8)
+        let signal_delays = detect_signal_delay_frames_from_features(ref_feats, multispeed);
+        let delay_cands: Vec<SidGenome> = signal_delays
+            .into_iter()
             .map(|d| with_silent_delay(&best_g, d))
             .collect();
         eval_g_cands(delay_cands, &best_f, best_detune, best_vol, &mut best_g, &mut best_l);
@@ -3602,6 +3727,65 @@ pub(super) fn build_fixed_sums_for_layers<const K: usize>(
     })
 }
 
+#[inline]
+fn cross_layers_cache_key<const K: usize>(layers: &[CrossSidLayerSpec; K]) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for l in layers {
+        for &b in &[
+            l.genome.ad,
+            l.genome.sr,
+            l.genome.gatetimer,
+            l.genome.firstwave,
+            l.genome.wt_len,
+            l.genome.wt_wave[0],
+            l.genome.wt_note[0],
+            l.genome.wt_wave[1],
+            l.genome.wt_note[1],
+            (l.genome.pt_init & 0xFF) as u8,
+            (l.genome.pt_init >> 8) as u8,
+            l.filter.filt_enabled,
+            l.filter.filt_mode,
+            l.filter.filt_cutoff,
+            l.filter.filt_res,
+            l.vol,
+            (l.detune_cents * 10.0).round() as i32 as u8,
+        ] {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01B3);
+        }
+    }
+    h
+}
+
+#[inline]
+fn record_top_cross_layers<const K: usize>(
+    top: &mut Vec<(f32, [CrossSidLayerSpec; K])>,
+    loss: f32,
+    layers: [CrossSidLayerSpec; K],
+    max_k: usize,
+) {
+    if !loss.is_finite() {
+        return;
+    }
+    let key = cross_layers_cache_key(&layers);
+    if let Some(pos) = top.iter().position(|(_, l)| cross_layers_cache_key(l) == key) {
+        if loss < top[pos].0 {
+            top[pos] = (loss, layers);
+        }
+    } else if top.len() < max_k {
+        top.push((loss, layers));
+    } else if let Some((w_i, w_l)) = top
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+        .map(|(i, x)| (i, x.0))
+    {
+        if loss < w_l {
+            top[w_i] = (loss, layers);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
     starts: &[([CrossSidLayerSpec; K], u64)],
@@ -3629,8 +3813,15 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         fixed_for_layer: [(Vec<Vec<f32>>, Vec<f32>, f32); K],
         cur_loss: f32,
         best_loss: f32,
+        plateau_best_loss: f32,
+        sig_best_loss: f32,
         best_layers: [CrossSidLayerSpec; K],
-        no_improve_rounds: usize,
+        no_improve_steps: usize,
+        no_sig_steps: usize,
+        last_reanchor_no_improve: usize,
+        reanchor_count: usize,
+        top_local: Vec<(f32, [CrossSidLayerSpec; K])>,
+        active: bool,
         rng: SmallRng,
     }
 
@@ -3722,8 +3913,15 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
             fixed_for_layer,
             cur_loss,
             best_loss: cur_loss,
+            plateau_best_loss: cur_loss,
+            sig_best_loss: cur_loss,
             best_layers: cur_layers,
-            no_improve_rounds: 0,
+            no_improve_steps: 0,
+            no_sig_steps: 0,
+            last_reanchor_no_improve: 0,
+            reanchor_count: 0,
+            top_local: vec![(cur_loss, cur_layers)],
+            active: true,
             rng: SmallRng::seed_from_u64(seed_u64),
         });
     }
@@ -3737,11 +3935,102 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
     let denom = (n_steps.saturating_sub(1)).max(1) as f32;
     let m_props = 24usize;
     let step_adv = 12usize;
+    let (plateau_patience, explore_steps, sig_patience) = sa_patience_params(n_steps);
+    let funnel_enabled = n_seeds >= 4;
+    let (cp_steps, recent_improve_grace) = funnel_checkpoints(n_steps);
+    let mut next_cp = 0usize;
 
     let mut step = 0usize;
-    let mut zero_accept_batches = 0usize;
     while step < n_steps {
-        if states.iter().all(|s| s.no_improve_rounds >= 4) || zero_accept_batches >= 3 {
+        let hit_cp = funnel_enabled && next_cp < cp_steps.len() && step >= cp_steps[next_cp];
+        if hit_cp {
+            let active_losses: Vec<(usize, f32, usize)> = states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.active)
+                .map(|(i, s)| (i, s.best_loss, s.no_improve_steps))
+                .collect();
+            let (donors, laggards) = select_funnel_laggards(&active_losses, recent_improve_grace);
+            if next_cp < 2 && !donors.is_empty() && !laggards.is_empty() {
+                let donor_snaps: Vec<[CrossSidLayerSpec; K]> =
+                    donors.iter().map(|&di| states[di].best_layers).collect();
+                for (li_pos, &idx) in laggards.iter().enumerate() {
+                    let base_d = donor_snaps[li_pos % donor_snaps.len()];
+                    let other_d = donor_snaps[(li_pos + 1) % donor_snaps.len()];
+                    let st = &mut states[idx];
+                    let mut new_layers = base_d;
+                    for k in 0..K {
+                        if donor_snaps.len() >= 2 && st.rng.random_bool(0.5) {
+                            new_layers[k] = other_d[k];
+                        }
+                    }
+                    if let Some((mk, mc, _, followers)) = propose_joint_layer_mutation(&new_layers, &mut st.rng, ms) {
+                        new_layers[mk] = mc;
+                        for &j in &followers {
+                            sync_vibrato_from_primary(&mut new_layers[j].genome, &mc.genome);
+                        }
+                    }
+                    new_layers[0].detune_cents = 0.0;
+                    for k in 1..K {
+                        strip_ringmod_sync_bits(&mut new_layers[k].genome);
+                        new_layers[k].vol = new_layers[k].vol.clamp(1, 15);
+                    }
+                    let mut nw_arr: [Vec<Vec<f32>>; K] = std::array::from_fn(|_| Vec::new());
+                    let mut np_arr: [Vec<f32>; K] = std::array::from_fn(|_| Vec::new());
+                    for k in 0..K {
+                        let (nw, np) = render_layer_wavs(
+                            &new_layers[k].genome,
+                            &new_layers[k].filter,
+                            new_layers[k].detune_cents,
+                            samples,
+                            ref_feats,
+                            renderer,
+                            aa_decim,
+                        );
+                        nw_arr[k] = nw;
+                        np_arr[k] = np;
+                    }
+                    let new_l = eval_joint_layers_with_cache(
+                        &nw_arr,
+                        &np_arr,
+                        &new_layers,
+                        None,
+                        samples,
+                        ref_feats,
+                        &dyns,
+                        renderer.sr,
+                        multispeed,
+                        brightness,
+                    );
+                    st.cur_layers = new_layers;
+                    st.layer_wavs = nw_arr;
+                    st.layer_peaks = np_arr;
+                    st.fixed_for_layer =
+                        build_fixed_sums_for_layers(&st.cur_layers, &st.layer_wavs, &st.layer_peaks, n_s);
+                    st.cur_loss = new_l;
+                    if new_l.is_finite() {
+                        st.plateau_best_loss = new_l;
+                        st.sig_best_loss = new_l;
+                        if new_l < st.best_loss {
+                            st.best_loss = new_l;
+                            st.best_layers = new_layers;
+                        }
+                        record_top_cross_layers(&mut st.top_local, new_l, new_layers, 6);
+                    }
+                    st.no_improve_steps = 0;
+                    st.no_sig_steps = 0;
+                    st.last_reanchor_no_improve = 0;
+                }
+            } else {
+                for idx in laggards {
+                    states[idx].active = false;
+                }
+            }
+            next_cp += 1;
+        }
+
+        let active_cnt = states.iter().filter(|s| s.active).count();
+        if active_cnt == 0 {
             break;
         }
         let j_stage = if K == 2 { SUBSTAGE_CROSS_2V } else { SUBSTAGE_CROSS_3V };
@@ -3749,12 +4038,18 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         let j_best = states.iter().map(|s| s.best_loss).fold(f32::INFINITY, f32::min);
         let frac = (step as f32) / denom;
         let temp = t_start * (t_end / t_start).powf(frac);
-        report_subprogress(j_stage, j_pct, n_seeds.min(255) as u8, n_seeds.min(255) as u8, j_best);
+        report_subprogress(
+            j_stage,
+            j_pct,
+            active_cnt.min(255) as u8,
+            n_seeds.min(255) as u8,
+            j_best,
+        );
         super::search_1v::report_worker_top_losses(
             step + 1,
             n_steps,
             temp as f64,
-            states.iter().map(|s| s.best_loss),
+            states.iter().filter(|s| s.active).map(|s| s.best_loss),
         );
 
         // Track best evaluated proposal per seed
@@ -3777,7 +4072,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         let mut n_gpu_layer_groups = 0usize;
 
         for (s_i, st) in states.iter_mut().enumerate() {
-            if st.no_improve_rounds >= 4 {
+            if !st.active {
                 continue;
             }
             for _ in 0..m_props {
@@ -4000,15 +4295,15 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
 
         // Apply Metropolis accept & batch-render winning synth updates to keep layer_wavs current
         let mut accepted_renders: Vec<(usize, usize)> = Vec::new();
-        let mut any_accepted = false;
         for prop_opt in per_seed_best {
             let Some(prop) = prop_opt else { continue };
             let st = &mut states[prop.seed_idx];
-            let mut improved_best = false;
+            if !st.active {
+                continue;
+            }
             let accept = prop.loss <= st.cur_loss
                 || (temp > 1e-6 && st.rng.random::<f32>() < ((st.cur_loss - prop.loss) / temp).exp());
             if accept {
-                any_accepted = true;
                 st.cur_loss = prop.loss;
                 st.cur_layers[prop.k] = prop.cand;
                 for &j in &prop.followers {
@@ -4021,24 +4316,52 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                     st.fixed_for_layer =
                         build_fixed_sums_for_layers(&st.cur_layers, &st.layer_wavs, &st.layer_peaks, n_s);
                 }
-                if prop.loss < st.best_loss - 1e-4 {
-                    improved_best = true;
+                if prop.loss.is_finite() {
+                    record_top_cross_layers(&mut st.top_local, prop.loss, st.cur_layers, 6);
                 }
                 if prop.loss < st.best_loss {
                     st.best_loss = prop.loss;
                     st.best_layers = st.cur_layers;
                 }
             }
-            if improved_best {
-                st.no_improve_rounds = 0;
+            if prop.loss.is_finite() && prop.loss < st.plateau_best_loss - 1e-4 {
+                st.plateau_best_loss = prop.loss;
+                st.no_improve_steps = 0;
             } else {
-                st.no_improve_rounds += 1;
+                st.no_improve_steps += step_adv;
             }
-        }
-        if any_accepted {
-            zero_accept_batches = 0;
-        } else {
-            zero_accept_batches += 1;
+            if prop.loss.is_finite() && prop.loss < st.sig_best_loss - 0.002 {
+                st.sig_best_loss = prop.loss;
+                st.no_sig_steps = 0;
+            } else {
+                st.no_sig_steps += step_adv;
+            }
+
+            let reanchor_interval = (plateau_patience / 2).max(step_adv);
+            if st.no_improve_steps >= plateau_patience
+                || (step >= explore_steps && st.no_sig_steps >= sig_patience)
+            {
+                st.active = false;
+            } else if st.no_improve_steps == 0 {
+                st.last_reanchor_no_improve = 0;
+            } else if st.no_improve_steps >= st.last_reanchor_no_improve + reanchor_interval {
+                st.last_reanchor_no_improve = st.no_improve_steps;
+                if let Some((ra_loss, ra_layers)) = select_reanchor_candidate(
+                    &st.cur_layers,
+                    st.best_loss,
+                    &st.best_layers,
+                    &st.top_local,
+                    st.reanchor_count,
+                    cross_layers_cache_key,
+                ) {
+                    st.cur_layers = ra_layers;
+                    st.cur_loss = ra_loss;
+                    for lk in 0..K {
+                        accepted_renders.push((prop.seed_idx, lk));
+                    }
+                }
+                st.reanchor_count += 1;
+            }
         }
 
         if !accepted_renders.is_empty() {
@@ -4186,8 +4509,48 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
     let t_start = 0.040f32;
     let t_end = 0.0015f32;
     let denom = (n_steps.saturating_sub(1)).max(1) as f32;
+    let (plateau_patience, explore_steps, sig_patience) = sa_patience_params(n_steps);
+    let mut plateau_best_loss = best_loss;
+    let mut sig_best_loss = best_loss;
+    let mut no_improve = 0usize;
+    let mut no_sig_improve = 0usize;
+    let mut last_reanchor_no_improve = 0usize;
+    let mut reanchor_count = 0usize;
+    let mut top_local: Vec<(f32, [CrossSidLayerSpec; K])> = vec![(best_loss, cur_layers)];
 
     for step in 0..n_steps {
+        if no_improve >= plateau_patience || (step >= explore_steps && no_sig_improve >= sig_patience) {
+            break;
+        }
+        let reanchor_interval = (plateau_patience / 2).max(6);
+        if no_improve > 0 && no_improve >= last_reanchor_no_improve + reanchor_interval {
+            last_reanchor_no_improve = no_improve;
+            if let Some((ra_loss, ra_layers)) = select_reanchor_candidate(
+                &cur_layers,
+                best_loss,
+                &best_layers,
+                &top_local,
+                reanchor_count,
+                cross_layers_cache_key,
+            ) {
+                cur_layers = ra_layers;
+                cur_loss = ra_loss;
+                for lk in 0..K {
+                    let (nw, np) = render_layer_wavs(
+                        &cur_layers[lk].genome,
+                        &cur_layers[lk].filter,
+                        cur_layers[lk].detune_cents,
+                        samples,
+                        ref_feats,
+                        renderer,
+                        aa_decim,
+                    );
+                    layer_wavs[lk] = nw;
+                    layer_peaks[lk] = np;
+                }
+            }
+            reanchor_count += 1;
+        }
         let frac = (step as f32) / denom;
         let temp = t_start * (t_end / t_start).powf(frac);
 
@@ -4250,6 +4613,9 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
                 || (temp > 1e-6 && rng.random::<f32>() < ((cur_loss - cand_loss) / temp).exp());
             if accept {
                 cur_loss = cand_loss;
+                if cand_loss.is_finite() {
+                    record_top_cross_layers(&mut top_local, cand_loss, cur_layers, 6);
+                }
                 if cand_loss < best_loss {
                     best_loss = cand_loss;
                     best_layers = cur_layers;
@@ -4260,6 +4626,19 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
                     layer_wavs[j] = ow;
                     layer_peaks[j] = op;
                 }
+            }
+            if cand_loss.is_finite() && cand_loss < plateau_best_loss - 1e-4 {
+                plateau_best_loss = cand_loss;
+                no_improve = 0;
+                last_reanchor_no_improve = 0;
+            } else {
+                no_improve += 1;
+            }
+            if cand_loss.is_finite() && cand_loss < sig_best_loss - 0.002 {
+                sig_best_loss = cand_loss;
+                no_sig_improve = 0;
+            } else {
+                no_sig_improve += 1;
             }
             continue;
         }
@@ -4313,12 +4692,28 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
                 layer_wavs[k] = nw;
                 layer_peaks[k] = np;
             }
+            if cand_loss.is_finite() {
+                record_top_cross_layers(&mut top_local, cand_loss, cur_layers, 6);
+            }
             if cand_loss < best_loss {
                 best_loss = cand_loss;
                 best_layers = cur_layers;
             }
         } else {
             cur_layers[k] = orig;
+        }
+        if cand_loss.is_finite() && cand_loss < plateau_best_loss - 1e-4 {
+            plateau_best_loss = cand_loss;
+            no_improve = 0;
+            last_reanchor_no_improve = 0;
+        } else {
+            no_improve += 1;
+        }
+        if cand_loss.is_finite() && cand_loss < sig_best_loss - 0.002 {
+            sig_best_loss = cand_loss;
+            no_sig_improve = 0;
+        } else {
+            no_sig_improve += 1;
         }
     }
 
@@ -4834,6 +5229,151 @@ pub(super) fn build_blue_island_layer_seeds(
     out
 }
 
+/// Signal-driven SF2 partial extractor: inspects the actual spectral residual between SF2 `ref_feats`
+/// (`sust_fine_spec` + `tonal_pitch_st`) and the current SID layer mix `cand_feats` relative to each
+/// sample's fundamental frequency `f0`, and emits bandpass/highpass Layer seeds tuned directly to the
+/// dominant unmatched inharmonic/overtone frequencies of the loaded SF2 sample.
+pub(super) fn build_sf2_inharmonic_peak_seeds(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    cand_feats: &[AudioFeatures],
+    base_g1: &SidGenome,
+    multispeed: i32,
+    sr: u32,
+    is_6581: bool,
+) -> Vec<CrossSidCandGroup> {
+    let n = samples.len().min(ref_feats.len()).min(cand_feats.len());
+    if n == 0 || sr < 8000 {
+        return Vec::new();
+    }
+
+    let ms = multispeed.max(0);
+    let base_pt = if base_g1.pt_init != 0 {
+        base_g1.pt_init
+    } else {
+        0x0580
+    };
+
+    let fine_lo = 60.0f64;
+    let fine_hi = (sr as f64 * 0.45).max(fine_lo * 2.0);
+    let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
+
+    const MAX_ST: usize = 60;
+    let mut scores = [0.0f64; MAX_ST + 1];
+    let mut cents_num = [0.0f64; MAX_ST + 1];
+    let mut fc_num = [0.0f64; MAX_ST + 1];
+    let mut w_den = [0.0f64; MAX_ST + 1];
+
+    for i in 0..n {
+        let s = &samples[i];
+        let rf = &ref_feats[i];
+        let cf = &cand_feats[i];
+        let f0 = 440.0f64 * 2.0f64.powf((s.midi_pitch as f64 - 69.0) / 12.0);
+        if !f0.is_finite() || f0 < 20.0 {
+            continue;
+        }
+        let dur_w = (s.gate_sec as f64).clamp(0.15, 2.0);
+
+        if rf.tonal_pitch_st.is_finite() && rf.tonal_pitch_st.abs() >= 1.5 {
+            let st = rf.tonal_pitch_st as f64;
+            let st_i = st.round() as i32;
+            if st_i >= 1 && st_i <= MAX_ST as i32 {
+                let idx = st_i as usize;
+                let w = 0.6 * dur_w;
+                let fc = f0 * 2.0f64.powf(st / 12.0);
+                scores[idx] += w;
+                cents_num[idx] += w * ((st - st_i as f64) * 100.0);
+                fc_num[idx] += w * fc;
+                w_den[idx] += w;
+            }
+        }
+
+        for bi in 0..48usize {
+            let r_lvl = rf.sust_fine_spec[bi] as f64;
+            if r_lvl <= 0.25 {
+                continue;
+            }
+            let deficit = (r_lvl - cf.sust_fine_spec[bi] as f64).max(0.0);
+            if deficit <= 0.03 {
+                continue;
+            }
+            let fc = fine_lo * (fine_log_span * ((bi as f64 + 0.5) / 48.0)).exp();
+            if fc >= fine_hi {
+                continue;
+            }
+            let st = 12.0 * (fc / f0).log2();
+            let st_round = st.round() as i32;
+            if st_round < 1 || st_round > MAX_ST as i32 {
+                continue;
+            }
+            let idx = st_round as usize;
+            // Prioritize non-octave partials while still capturing exact missing partials
+            let non_oct_boost = if st_round % 12 != 0 { 1.35 } else { 0.85 };
+            let w = deficit * (0.5 + r_lvl) * dur_w * non_oct_boost;
+            scores[idx] += w;
+            cents_num[idx] += w * ((st - st_round as f64) * 100.0);
+            fc_num[idx] += w * fc;
+            w_den[idx] += w;
+        }
+    }
+
+    let mut ranked: Vec<(usize, f64)> = (1..=MAX_ST)
+        .filter(|&st| scores[st] > 0.02 && w_den[st] > 0.0)
+        .map(|st| (st, scores[st]))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut chosen: Vec<(u8, f32, u8)> = Vec::with_capacity(4);
+    for (st, _) in ranked {
+        if chosen.iter().any(|&(c_st, _, _)| (c_st as i32 - st as i32).abs() <= 1) {
+            continue;
+        }
+        let w = w_den[st].max(1e-9);
+        let det = (cents_num[st] / w).clamp(-12.0, 12.0) as f32;
+        let peak_hz = (fc_num[st] / w).clamp(80.0, 10000.0) as f32;
+        let peak_cut = hz_to_gt2_cutoff_byte(peak_hz, is_6581);
+        chosen.push((st.clamp(1, 95) as u8, det, peak_cut));
+        if chosen.len() >= 4 {
+            break;
+        }
+    }
+
+    let mut out = Vec::with_capacity(chosen.len() * 6);
+    let adsrs: [(u8, u8); 2] = [(base_g1.ad, base_g1.sr), (0x04, 0x06)];
+    for (wt_n, det, peak_cut) in chosen {
+        let mut peak_filters = Vec::with_capacity(9);
+        for &dc in &[-8i32, 0, 8] {
+            let c = ((peak_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
+            for &res in &[6u8, 11] {
+                peak_filters.push(make_cross_filter(0xA0, c, res));
+            }
+            peak_filters.push(make_cross_filter(0xC0, c, 8));
+        }
+        for &(ad, sr_b) in &adsrs {
+            for &w in &[0x11u8, 0x41] {
+                out.push(CrossSidCandGroup {
+                    genome: make_clean_cross_genome_synced(
+                        ad,
+                        sr_b,
+                        base_g1.gatetimer,
+                        base_pt,
+                        w,
+                        wt_n,
+                        ms,
+                        base_g1,
+                    ),
+                    detune_cents: det,
+                    role: 4,
+                    filters: peak_filters.clone(),
+                    cand_vols: &[3, 6, 10, 15],
+                });
+            }
+        }
+    }
+
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refine_cross_sid_variants_with_buckets_ex(
     base_g1: &SidGenome,
@@ -4911,14 +5451,31 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         brightness,
         ms_u8(multispeed),
     );
+    let final_aa = renderer.sr >= 44100 && opts.enable_aa_decimation != 0;
+    let canonical_1v_loss = if final_aa && !aa_decim {
+        eval_single_genome_ms_ex(
+            base_g1,
+            samples,
+            ref_feats,
+            base_f1_opt,
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            true,
+            false,
+        )
+    } else {
+        base_1v_loss
+    };
 
     let mut res = CrossSidVariantsResult {
-        cross_2v_loss: base_1v_loss,
+        cross_2v_loss: canonical_1v_loss,
         cross_2v_genomes: [*base_g1, SidGenome::default()],
         cross_2v_filters: [*base_f1, FilterSpec::default()],
         cross_2v_detune_cents: [0.0, 0.0],
         cross_2v_layer_vol: [15, 15],
-        cross_3v_loss: base_1v_loss,
+        cross_3v_loss: canonical_1v_loss,
         cross_3v_genomes: [*base_g1, SidGenome::default(), SidGenome::default()],
         cross_3v_filters: [*base_f1, FilterSpec::default(), FilterSpec::default()],
         cross_3v_detune_cents: [0.0, 0.0, 0.0],
@@ -4929,11 +5486,21 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     let (fixed_1_base, peaks_1_base, gain_1_base) = scale_layer_wavs(&y1_base, &ep1_base, 15);
     let library = build_cross_sid_candidate_library(base_g1, multispeed);
 
-    // Compass-guided Blue-Island seeds targeting 1-SID's biggest spectral deficit
+    // Compass-guided Blue-Island seeds + signal-driven SF2 peak extraction targeting 1-SID's spectral deficit
     let compass_1v = compute_tonal_diff_compass(ref_feats, &feats_1v, renderer.is_6581);
     let blue_2v_seeds = build_blue_island_layer_seeds(&compass_1v, base_g1, multispeed);
+    let sf2_peak_2v_seeds = build_sf2_inharmonic_peak_seeds(
+        samples,
+        ref_feats,
+        &feats_1v,
+        base_g1,
+        multispeed,
+        renderer.sr,
+        renderer.is_6581,
+    );
     let mut lib_2v = library.clone();
     lib_2v.extend(blue_2v_seeds.iter().cloned());
+    lib_2v.extend(sf2_peak_2v_seeds.iter().cloned());
 
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) + Multi-Anchor (shared STFT bank!) ---
     report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, base_1v_loss);
@@ -5301,10 +5868,27 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         opts,
         SUBSTAGE_CROSS_2V,
     );
-    let (loss_2v, final_2v) = if greedy_2v_loss < pol2_loss {
-        (greedy_2v_loss, greedy_2v)
+    let eval_2v_canon = |layers: &[CrossSidLayerSpec; 2]| -> f32 {
+        let l_args = [
+            (&layers[0].genome, active_filter_opt(&layers[0].filter), layers[0].detune_cents, layers[0].vol),
+            (&layers[1].genome, active_filter_opt(&layers[1].filter), layers[1].detune_cents, layers[1].vol),
+        ];
+        eval_cross_sid_layers_ms_ex(&l_args, samples, ref_feats, multispeed, brightness, renderer, final_aa)
+    };
+    let (mut final_2v, loss_2v) = if final_aa && !aa_decim {
+        let l_g = eval_2v_canon(&greedy_2v);
+        let l_p = eval_2v_canon(&pol2_layers);
+        if l_g <= l_p { (greedy_2v, l_g) } else { (pol2_layers, l_p) }
+    } else if greedy_2v_loss < pol2_loss {
+        (greedy_2v, greedy_2v_loss)
     } else {
-        (pol2_loss, pol2_layers)
+        (pol2_layers, pol2_loss)
+    };
+    strip_ringmod_sync_bits(&mut final_2v[1].genome);
+    let loss_2v_final = if final_2v[1].genome != pol2_layers[1].genome && final_2v[1].genome != greedy_2v[1].genome {
+        eval_2v_canon(&final_2v)
+    } else {
+        loss_2v
     };
     let (g1_2v, f1_2v, d1_2v, v1_2v) = (
         final_2v[0].genome,
@@ -5312,34 +5896,43 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         final_2v[0].detune_cents,
         final_2v[0].vol,
     );
-    let (mut g2_2v, f2_2v, d2_2v, v2_2v) = (
+    let (g2_2v, f2_2v, d2_2v, v2_2v) = (
         final_2v[1].genome,
         final_2v[1].filter,
         final_2v[1].detune_cents,
         final_2v[1].vol,
     );
-    strip_ringmod_sync_bits(&mut g2_2v);
 
-    if loss_2v <= base_1v_loss - 0.015 {
+    if loss_2v_final.is_finite() && loss_2v_final < canonical_1v_loss {
         res.has_cross_2v = 1;
-        res.cross_2v_loss = loss_2v;
+        res.cross_2v_loss = loss_2v_final;
         res.cross_2v_genomes = [g1_2v, g2_2v];
         res.cross_2v_filters = [f1_2v, f2_2v];
         res.cross_2v_detune_cents = [d1_2v, d2_2v];
         res.cross_2v_layer_vol = [v1_2v, v2_2v];
     }
 
-    if opts.target_loss > 0.0 && loss_2v.is_finite() && loss_2v <= opts.target_loss {
+    if opts.target_loss > 0.0 && loss_2v_final.is_finite() && loss_2v_final <= opts.target_loss {
         return res;
     }
 
     // --- Stage C: Multi-Seed Layer 3 Screening + Compass Blue-Island Targeting + Joint 3-Chip SA ---
-    report_subprogress(SUBSTAGE_CROSS_3V, 5, 1, 1, loss_2v.min(base_1v_loss));
+    report_subprogress(SUBSTAGE_CROSS_3V, 5, 1, 1, loss_2v_final.min(canonical_1v_loss));
     let feats_2v_post = render_mix_feats(&final_2v, samples, ref_feats, renderer, aa_decim);
     let compass_2v = compute_tonal_diff_compass(ref_feats, &feats_2v_post, renderer.is_6581);
     let blue_3v_seeds = build_blue_island_layer_seeds(&compass_2v, &g1_2v, multispeed);
+    let sf2_peak_3v_seeds = build_sf2_inharmonic_peak_seeds(
+        samples,
+        ref_feats,
+        &feats_2v_post,
+        &g1_2v,
+        multispeed,
+        renderer.sr,
+        renderer.is_6581,
+    );
     let mut lib_3v = library.clone();
     lib_3v.extend(blue_3v_seeds.iter().cloned());
+    lib_3v.extend(sf2_peak_3v_seeds.iter().cloned());
 
     let prep_2v_fixed = |base_2v: [CrossSidLayerSpec; 2]| {
         let [l1_2, l2_2] = base_2v;
@@ -5720,18 +6313,37 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         opts,
         SUBSTAGE_CROSS_3V,
     );
-    let (loss_3v, final_3v) = if greedy_best_loss < pol3_loss {
-        (greedy_best_loss, greedy_best_3v)
-    } else {
-        (pol3_loss, pol3_layers)
+    let eval_3v_canon = |layers: &[CrossSidLayerSpec; 3]| -> f32 {
+        let l_args = [
+            (&layers[0].genome, active_filter_opt(&layers[0].filter), layers[0].detune_cents, layers[0].vol),
+            (&layers[1].genome, active_filter_opt(&layers[1].filter), layers[1].detune_cents, layers[1].vol),
+            (&layers[2].genome, active_filter_opt(&layers[2].filter), layers[2].detune_cents, layers[2].vol),
+        ];
+        eval_cross_sid_layers_ms_ex(&l_args, samples, ref_feats, multispeed, brightness, renderer, final_aa)
     };
-    let [l1_f, mut l2_f, mut l3_f] = final_3v;
-    strip_ringmod_sync_bits(&mut l2_f.genome);
-    strip_ringmod_sync_bits(&mut l3_f.genome);
+    let (mut final_3v, loss_3v) = if final_aa && !aa_decim {
+        let l_g = eval_3v_canon(&greedy_best_3v);
+        let l_p = eval_3v_canon(&pol3_layers);
+        if l_g <= l_p { (greedy_best_3v, l_g) } else { (pol3_layers, l_p) }
+    } else if greedy_best_loss < pol3_loss {
+        (greedy_best_3v, greedy_best_loss)
+    } else {
+        (pol3_layers, pol3_loss)
+    };
+    let orig_l2 = final_3v[1].genome;
+    let orig_l3 = final_3v[2].genome;
+    strip_ringmod_sync_bits(&mut final_3v[1].genome);
+    strip_ringmod_sync_bits(&mut final_3v[2].genome);
+    let loss_3v_final = if final_3v[1].genome != orig_l2 || final_3v[2].genome != orig_l3 {
+        eval_3v_canon(&final_3v)
+    } else {
+        loss_3v
+    };
+    let [l1_f, l2_f, l3_f] = final_3v;
 
-    if loss_3v <= loss_2v.min(base_1v_loss) - 0.015 && loss_3v <= base_1v_loss - 0.025 {
+    if loss_3v_final.is_finite() && loss_3v_final < loss_2v_final.min(canonical_1v_loss) {
         res.has_cross_3v = 1;
-        res.cross_3v_loss = loss_3v;
+        res.cross_3v_loss = loss_3v_final;
         res.cross_3v_genomes = [l1_f.genome, l2_f.genome, l3_f.genome];
         res.cross_3v_filters = [l1_f.filter, l2_f.filter, l3_f.filter];
         res.cross_3v_detune_cents = [l1_f.detune_cents, l2_f.detune_cents, l3_f.detune_cents];

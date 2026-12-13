@@ -1168,7 +1168,8 @@ pub(super) fn optimize_drum_patch_core(
             );
         }
 
-        // R4. Joint (Genome, FilterSpec) Simulated Annealing with structural WT mutations (parallel restarts)
+        // R4. Joint (Genome, FilterSpec) Simulated Annealing with structural WT mutations
+        // Unified PBT funnel + branch re-anchoring + scaled patience (mirrors 1V search)
         let filt_modes: [u8; 7] = [0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
         let sa_restarts: u64 = if iterations >= 240 { 8 } else if iterations >= 120 { 6 } else { 4 };
         let sa_steps: usize = (iterations as usize).clamp(80, 260);
@@ -1182,7 +1183,84 @@ pub(super) fn optimize_drum_patch_core(
         let init_r4_loss = cur_loss;
         let init_r4_g = cur_g;
         let init_r4_f = cur_f;
-        let run_r4_restart = |restart_k: u64| -> (f32, u64, SidGenome, FilterSpec) {
+
+        #[inline]
+        fn drum_pair_key(p: &(SidGenome, FilterSpec)) -> u64 {
+            let (ref g, ref f) = *p;
+            let mut h = 0xCBF2_9CE4_8422_2325u64;
+            for &b in &[
+                g.ad,
+                g.sr,
+                g.wt_len,
+                g.wt_wave[0],
+                g.wt_note[0],
+                g.wt_wave[1],
+                g.wt_note[1],
+                (g.pt_init & 0xFF) as u8,
+                (g.pt_init >> 8) as u8,
+                f.filt_enabled,
+                f.filt_mode,
+                f.filt_cutoff,
+                f.filt_res,
+                f.filt_env_start,
+                f.filt_env_ticks,
+                f.filt_stage2_delay,
+                f.filt_stage2_cutoff,
+            ] {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01B3);
+            }
+            h
+        }
+
+        #[inline]
+        fn record_top_drum_pair(
+            top: &mut Vec<(f32, (SidGenome, FilterSpec))>,
+            loss: f32,
+            pair: (SidGenome, FilterSpec),
+        ) {
+            if !loss.is_finite() {
+                return;
+            }
+            let key = drum_pair_key(&pair);
+            if let Some(pos) = top.iter().position(|(_, p)| drum_pair_key(p) == key) {
+                if loss < top[pos].0 {
+                    top[pos] = (loss, pair);
+                }
+            } else if top.len() < 6 {
+                top.push((loss, pair));
+            } else if let Some((wi, &wl)) = top
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+                .map(|(i, x)| (i, &x.0))
+            {
+                if loss < wl {
+                    top[wi] = (loss, pair);
+                }
+            }
+        }
+
+        struct DrumR4State {
+            restart_k: u64,
+            rg: SidGenome,
+            rf: FilterSpec,
+            r_loss: f32,
+            local_best_loss: f32,
+            plateau_best_loss: f32,
+            sig_best_loss: f32,
+            local_best_g: SidGenome,
+            local_best_f: FilterSpec,
+            no_improve: usize,
+            no_sig_improve: usize,
+            last_reanchor_no_improve: usize,
+            reanchor_count: usize,
+            top_local: Vec<(f32, (SidGenome, FilterSpec))>,
+            active: bool,
+            rng: SmallRng,
+        }
+
+        let init_drum_state = |restart_k: u64| -> DrumR4State {
             let mut rng =
                 SmallRng::seed_from_u64(task_seed.wrapping_add(restart_k.wrapping_mul(0x9E37_79B9)));
             // Diversify restarts across top filter_bases instead of all starting from cur_g
@@ -1240,184 +1318,351 @@ pub(super) fn optimize_drum_patch_core(
                 }
             }
             let rf_opt = if rf.filt_enabled != 0 { Some(&rf) } else { None };
-            let mut r_loss = eval_drum_dual_gate(
+            let r_loss = eval_drum_dual_gate(
                 &rg, rf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
             );
             let mut local_best_loss = init_r4_loss;
             let mut local_best_g = init_r4_g;
             let mut local_best_f = init_r4_f;
-            if r_loss < local_best_loss {
+            if r_loss.is_finite() && r_loss < local_best_loss {
                 local_best_loss = r_loss;
                 local_best_g = rg;
                 local_best_f = rf;
             }
+            DrumR4State {
+                restart_k,
+                rg,
+                rf,
+                r_loss,
+                local_best_loss,
+                plateau_best_loss: local_best_loss,
+                sig_best_loss: local_best_loss,
+                local_best_g,
+                local_best_f,
+                no_improve: 0,
+                no_sig_improve: 0,
+                last_reanchor_no_improve: 0,
+                reanchor_count: 0,
+                top_local: vec![(local_best_loss, (local_best_g, local_best_f))],
+                active: true,
+                rng,
+            }
+        };
 
-            let mut no_imp = 0usize;
-            for step_idx in 0..sa_steps {
-                let mut tg = rg;
-                let mut tf = rf;
-                let op = rng.random_range(0..7);
-                if op == 0 {
-                    let a = ((tg.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 8) as u8;
-                    let d = ((tg.ad & 0x0F) as i32 + rng.random_range(-2..=2)).clamp(0, 15) as u8;
-                    let s = (((tg.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
-                    let r = ((tg.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
-                    tg.ad = (a << 4) | d;
-                    tg.sr = (s << 4) | r;
-                } else if op == 1 {
-                    let n = (tg.wt_len as usize).min(16);
-                    if n > 0 {
-                        let row_i = rng.random_range(0..n);
-                        let wb = tg.wt_wave[row_i];
-                        let nb = tg.wt_note[row_i];
-                        if (0x10..0xF0).contains(&wb) && nb != 0x80 {
-                            let delta = rng.random_range(-6..=6);
-                            if nb > 0x80 {
-                                tg.wt_note[row_i] =
-                                    0x80 | (((nb & 0x7F) as i32 + delta).clamp(6, 95) as u8);
-                            } else {
-                                tg.wt_note[row_i] = (nb as i32 + delta).clamp(0, 36) as u8;
-                            }
-                        } else if wb >= 0xF0 && ((wb & 0x0F) == 0x01 || (wb & 0x0F) == 0x02) {
-                            tg.wt_note[row_i] =
-                                (nb as i32 + rng.random_range(-20..=20)).clamp(0, 240) as u8;
-                        }
-                    }
-                } else if op == 2 {
-                    if tf.filt_enabled == 0 {
-                        tf = FilterSpec {
-                            filt_enabled: 1,
-                            filt_mode: filt_modes[rng.random_range(0..filt_modes.len())],
-                            filt_cutoff: rng.random_range(0x18u8..=0xE0u8),
-                            filt_res: rng.random_range(0u8..=14u8),
-                            filt_voice_mask: 0x07,
-                            ..FilterSpec::default()
-                        };
-                    } else {
-                        if rng.random_range(0..4) == 0 {
-                            tf.filt_mode = filt_modes[rng.random_range(0..filt_modes.len())];
-                        }
-                        if rng.random_range(0..5) == 0 {
-                            if tf.filt_lfo_speed > 0 {
-                                tf.filt_lfo_ticks = 0;
-                                tf.filt_lfo_speed = 0;
-                            } else {
-                                tf.filt_lfo_ticks = rng.random_range(4..=10);
-                                tf.filt_lfo_speed = rng.random_range(2..=6);
-                            }
-                        }
-                        if rng.random_range(0..5) == 0 {
-                            // Transition between static, filt_env, and filt_stage2
-                            let mode_t = rng.random_range(0..3);
-                            if mode_t == 0 {
-                                tf.filt_env_ticks = 0;
-                                tf.filt_env_step = 0;
-                                tf.filt_stage2_delay = 0;
-                            } else if mode_t == 1 {
-                                tf.filt_stage2_delay = 0;
-                                tf.filt_env_ticks = rng.random_range(4..=12);
-                                tf.filt_env_start = rng.random_range(0x20u8..=0xD8u8);
-                                tf.filt_env_step = rng.random_range(-16i8..=16i8);
-                                if tf.filt_env_step == 0 { tf.filt_env_step = -10; }
-                            } else {
-                                tf.filt_env_ticks = 0;
-                                tf.filt_env_step = 0;
-                                tf.filt_stage2_delay = rng.random_range(1u8..=3u8);
-                                tf.filt_stage2_mode = filt_modes[rng.random_range(0..filt_modes.len())];
-                                tf.filt_stage2_cutoff = rng.random_range(0x24u8..=0xD0u8);
-                                tf.filt_stage2_res_mask = (rng.random_range(1u8..=12u8) << 4) | 0x07;
-                                if rng.random_range(0..3) == 0 { tf.filt_mode = 0x00; }
-                            }
-                        }
-                        if tf.filt_stage2_delay > 0 {
-                            tf.filt_stage2_cutoff =
-                                ((tf.filt_stage2_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
-                        } else if tf.filt_env_ticks > 0 {
-                            tf.filt_env_start =
-                                ((tf.filt_env_start as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
-                            tf.filt_env_step =
-                                ((tf.filt_env_step as i32) + rng.random_range(-3..=3)).clamp(-16, 16) as i8;
-                            if tf.filt_env_step == 0 {
-                                tf.filt_env_step = -2;
-                            }
+        let mut r4_states: Vec<DrumR4State> = if use_par {
+            (1..=sa_restarts).into_par_iter().map(init_drum_state).collect()
+        } else {
+            (1..=sa_restarts).map(init_drum_state).collect()
+        };
+
+        let (plateau_patience, explore_steps, sig_patience) =
+            crate::autotune::sa_patience_params(sa_steps);
+        let (cp_steps, recent_improve_grace) = crate::autotune::funnel_checkpoints(sa_steps);
+        let funnel_enabled = r4_states.len() >= 4;
+        let round_span = 12usize;
+        let mut next_cp = 0usize;
+        let mut step_base = 0usize;
+
+        while step_base < sa_steps {
+            let hit_cp = funnel_enabled && next_cp < cp_steps.len() && step_base >= cp_steps[next_cp];
+            if hit_cp {
+                let active_losses: Vec<(usize, f32, usize)> = r4_states
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.active)
+                    .map(|(i, s)| (i, s.local_best_loss, s.no_improve))
+                    .collect();
+                let (donors, laggards) =
+                    crate::autotune::select_funnel_laggards(&active_losses, recent_improve_grace);
+                if next_cp < 2 && !donors.is_empty() && !laggards.is_empty() {
+                    let donor_snaps: Vec<(SidGenome, FilterSpec)> = donors
+                        .iter()
+                        .map(|&di| (r4_states[di].local_best_g, r4_states[di].local_best_f))
+                        .collect();
+                    for (li_pos, &idx) in laggards.iter().enumerate() {
+                        let (base_g, base_f) = donor_snaps[li_pos % donor_snaps.len()];
+                        let (_, other_f) = donor_snaps[(li_pos + 1) % donor_snaps.len()];
+                        let st = &mut r4_states[idx];
+                        let mut new_g = base_g;
+                        let mut new_f = if donor_snaps.len() >= 2 && st.rng.random_bool(0.5) {
+                            other_f
                         } else {
-                            tf.filt_cutoff =
-                                ((tf.filt_cutoff as i32) + rng.random_range(-16..=16)).clamp(0x04, 0xFF) as u8;
+                            base_f
+                        };
+                        mutate_drum_wt_structural(&mut new_g, &mut st.rng, eff_pitch, ms);
+                        sanitize_drum_genome(&mut new_g, eff_pitch, ms);
+                        sanitize_drum_filter(&mut new_f);
+                        let nf_opt = if new_f.filt_enabled != 0 { Some(&new_f) } else { None };
+                        let new_l = eval_drum_dual_gate(
+                            &new_g, nf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                        );
+                        st.rg = new_g;
+                        st.rf = new_f;
+                        st.r_loss = new_l;
+                        st.top_local.clear();
+                        if new_l.is_finite() {
+                            st.local_best_loss = new_l;
+                            st.plateau_best_loss = new_l;
+                            st.sig_best_loss = new_l;
+                            st.local_best_g = new_g;
+                            st.local_best_f = new_f;
+                            record_top_drum_pair(&mut st.top_local, new_l, (new_g, new_f));
                         }
-                        tf.filt_res =
-                            ((tf.filt_res as i32) + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                        st.no_improve = 0;
+                        st.no_sig_improve = 0;
+                        st.last_reanchor_no_improve = 0;
                     }
-                    sanitize_drum_filter(&mut tf);
-                } else if op == 3 {
-                    mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
-                } else if op == 4 && genome_uses_pulse(&tg) {
-                    if rng.random_range(0..3) == 0 {
-                        tg.pt_att_ticks = rng.random_range(0..=12);
-                        tg.pt_att_delta = rng.random_range(-30..=30);
-                    } else {
-                        tg.pt_init =
-                            (tg.pt_init as i32 + rng.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
-                    }
-                } else if op == 5 && genome_uses_mod_flag(&tg) {
-                    let step = rng.random_range(-6i32..=6);
-                    tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                 } else {
-                    mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
+                    for idx in laggards {
+                        r4_states[idx].active = false;
+                    }
                 }
-                sanitize_drum_genome(&mut tg, eff_pitch, ms);
-                if tg == rg && tf == rf {
-                    no_imp += 1;
-                    if no_imp >= 48 {
+                next_cp += 1;
+            }
+
+            let active_cnt = r4_states.iter().filter(|s| s.active).count();
+            if active_cnt == 0 {
+                break;
+            }
+            let r_best = r4_states
+                .iter()
+                .map(|s| s.local_best_loss)
+                .fold(f32::INFINITY, f32::min)
+                .min(cur_loss);
+            let r_pct = (50 + (step_base * 37) / sa_steps.max(1)).min(87) as u8;
+            report_subprogress(
+                SUBSTAGE_LOCAL_POLISH,
+                r_pct,
+                active_cnt.min(255) as u8,
+                sa_restarts as u8,
+                r_best,
+            );
+
+            let mut round_end = (step_base + round_span).min(sa_steps);
+            if funnel_enabled && next_cp < cp_steps.len() && cp_steps[next_cp] > step_base {
+                round_end = round_end.min(cp_steps[next_cp]);
+            }
+
+            let run_round = |st: &mut DrumR4State| {
+                if !st.active {
+                    return;
+                }
+                let reanchor_interval = (plateau_patience / 2).max(6);
+                for step_idx in step_base..round_end {
+                    if !st.active {
                         break;
                     }
-                    continue;
-                }
-                let tf_opt = if tf.filt_enabled != 0 { Some(&tf) } else { None };
-                let lv = eval_drum_dual_gate(
-                    &tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
-                );
-                let frac = (step_idx as f32) / (sa_steps.max(1) as f32);
-                let temp_start = (local_best_loss * 0.08).clamp(0.14, 0.28);
-                let temp = (temp_start * (1.0 - frac)).max(0.015);
-                let delta = lv - r_loss;
-                let accept = delta < -1e-4
-                    || (delta > 0.0 && rng.random::<f32>() < (-delta / temp).exp());
-                if accept {
-                    r_loss = lv;
-                    rg = tg;
-                    rf = tf;
-                    if lv < local_best_loss - 1e-4 {
-                        local_best_loss = lv;
-                        local_best_g = tg;
-                        local_best_f = tf;
-                        no_imp = 0;
+                    let mut tg = st.rg;
+                    let mut tf = st.rf;
+                    let op = st.rng.random_range(0..7);
+                    if op == 0 {
+                        let a = ((tg.ad >> 4) as i32 + st.rng.random_range(-2..=2)).clamp(0, 8) as u8;
+                        let d = ((tg.ad & 0x0F) as i32 + st.rng.random_range(-2..=2)).clamp(0, 15) as u8;
+                        let s = (((tg.sr >> 4) & 0x0F) as i32 + st.rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                        let r = ((tg.sr & 0x0F) as i32 + st.rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                        tg.ad = (a << 4) | d;
+                        tg.sr = (s << 4) | r;
+                    } else if op == 1 {
+                        let n = (tg.wt_len as usize).min(16);
+                        if n > 0 {
+                            let row_i = st.rng.random_range(0..n);
+                            let wb = tg.wt_wave[row_i];
+                            let nb = tg.wt_note[row_i];
+                            if (0x10..0xF0).contains(&wb) && nb != 0x80 {
+                                let delta = st.rng.random_range(-6..=6);
+                                if nb > 0x80 {
+                                    tg.wt_note[row_i] =
+                                        0x80 | (((nb & 0x7F) as i32 + delta).clamp(6, 95) as u8);
+                                } else {
+                                    tg.wt_note[row_i] = (nb as i32 + delta).clamp(0, 36) as u8;
+                                }
+                            } else if wb >= 0xF0 && ((wb & 0x0F) == 0x01 || (wb & 0x0F) == 0x02) {
+                                tg.wt_note[row_i] =
+                                    (nb as i32 + st.rng.random_range(-20..=20)).clamp(0, 240) as u8;
+                            }
+                        }
+                    } else if op == 2 {
+                        if tf.filt_enabled == 0 {
+                            tf = FilterSpec {
+                                filt_enabled: 1,
+                                filt_mode: filt_modes[st.rng.random_range(0..filt_modes.len())],
+                                filt_cutoff: st.rng.random_range(0x18u8..=0xE0u8),
+                                filt_res: st.rng.random_range(0u8..=14u8),
+                                filt_voice_mask: 0x07,
+                                ..FilterSpec::default()
+                            };
+                        } else {
+                            if st.rng.random_range(0..4) == 0 {
+                                tf.filt_mode = filt_modes[st.rng.random_range(0..filt_modes.len())];
+                            }
+                            if st.rng.random_range(0..5) == 0 {
+                                if tf.filt_lfo_speed > 0 {
+                                    tf.filt_lfo_ticks = 0;
+                                    tf.filt_lfo_speed = 0;
+                                } else {
+                                    tf.filt_lfo_ticks = st.rng.random_range(4..=10);
+                                    tf.filt_lfo_speed = st.rng.random_range(2..=6);
+                                }
+                            }
+                            if st.rng.random_range(0..5) == 0 {
+                                // Transition between static, filt_env, and filt_stage2
+                                let mode_t = st.rng.random_range(0..3);
+                                if mode_t == 0 {
+                                    tf.filt_env_ticks = 0;
+                                    tf.filt_env_step = 0;
+                                    tf.filt_stage2_delay = 0;
+                                } else if mode_t == 1 {
+                                    tf.filt_stage2_delay = 0;
+                                    tf.filt_env_ticks = st.rng.random_range(4..=12);
+                                    tf.filt_env_start = st.rng.random_range(0x20u8..=0xD8u8);
+                                    tf.filt_env_step = st.rng.random_range(-16i8..=16i8);
+                                    if tf.filt_env_step == 0 {
+                                        tf.filt_env_step = -10;
+                                    }
+                                } else {
+                                    tf.filt_env_ticks = 0;
+                                    tf.filt_env_step = 0;
+                                    tf.filt_stage2_delay = st.rng.random_range(1u8..=3u8);
+                                    tf.filt_stage2_mode = filt_modes[st.rng.random_range(0..filt_modes.len())];
+                                    tf.filt_stage2_cutoff = st.rng.random_range(0x24u8..=0xD0u8);
+                                    tf.filt_stage2_res_mask = (st.rng.random_range(1u8..=12u8) << 4) | 0x07;
+                                    if st.rng.random_range(0..3) == 0 {
+                                        tf.filt_mode = 0x00;
+                                    }
+                                }
+                            }
+                            if tf.filt_stage2_delay > 0 {
+                                tf.filt_stage2_cutoff = ((tf.filt_stage2_cutoff as i32)
+                                    + st.rng.random_range(-16..=16))
+                                    .clamp(0x04, 0xFF) as u8;
+                            } else if tf.filt_env_ticks > 0 {
+                                tf.filt_env_start = ((tf.filt_env_start as i32)
+                                    + st.rng.random_range(-16..=16))
+                                    .clamp(0x04, 0xFF) as u8;
+                                tf.filt_env_step = ((tf.filt_env_step as i32)
+                                    + st.rng.random_range(-3..=3))
+                                    .clamp(-16, 16) as i8;
+                                if tf.filt_env_step == 0 {
+                                    tf.filt_env_step = -2;
+                                }
+                            } else {
+                                tf.filt_cutoff = ((tf.filt_cutoff as i32)
+                                    + st.rng.random_range(-16..=16))
+                                    .clamp(0x04, 0xFF) as u8;
+                            }
+                            tf.filt_res = ((tf.filt_res as i32)
+                                + st.rng.random_range(-3..=3))
+                                .clamp(0, 15) as u8;
+                        }
+                        sanitize_drum_filter(&mut tf);
+                    } else if op == 3 {
+                        mutate_drum_wt_structural(&mut tg, &mut st.rng, eff_pitch, ms);
+                    } else if op == 4 && genome_uses_pulse(&tg) {
+                        if st.rng.random_range(0..3) == 0 {
+                            tg.pt_att_ticks = st.rng.random_range(0..=12);
+                            tg.pt_att_delta = st.rng.random_range(-30..=30);
+                        } else {
+                            tg.pt_init = (tg.pt_init as i32 + st.rng.random_range(-128..=128))
+                                .clamp(0x0018, 0x0FC0) as u16;
+                        }
+                    } else if op == 5 && genome_uses_mod_flag(&tg) {
+                        let step = st.rng.random_range(-6i32..=6);
+                        tg.ring_mod_ratio =
+                            (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                     } else {
-                        no_imp += 1;
+                        mutate_drum_wt_structural(&mut tg, &mut st.rng, eff_pitch, ms);
                     }
-                } else {
-                    no_imp += 1;
-                }
-                if no_imp >= 48 {
-                    break;
-                }
-            }
-            (local_best_loss, restart_k, local_best_g, local_best_f)
-        };
+                    sanitize_drum_genome(&mut tg, eff_pitch, ms);
+                    if tg == st.rg && tf == st.rf {
+                        st.no_improve += 1;
+                        st.no_sig_improve += 1;
+                    } else {
+                        let tf_opt = if tf.filt_enabled != 0 { Some(&tf) } else { None };
+                        let lv = eval_drum_dual_gate(
+                            &tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                        );
+                        let frac = (step_idx as f32) / (sa_steps.max(1) as f32);
+                        let temp_start = (st.local_best_loss * 0.08).clamp(0.14, 0.28);
+                        let temp = (temp_start * (1.0 - frac)).max(0.015);
+                        let delta = lv - st.r_loss;
+                        let accept = delta < -1e-4
+                            || (delta > 0.0 && st.rng.random::<f32>() < (-delta / temp).exp());
+                        if accept {
+                            st.r_loss = lv;
+                            st.rg = tg;
+                            st.rf = tf;
+                        }
+                        if lv.is_finite() {
+                            record_top_drum_pair(&mut st.top_local, lv, (tg, tf));
+                            if lv < st.local_best_loss {
+                                st.local_best_loss = lv;
+                                st.local_best_g = tg;
+                                st.local_best_f = tf;
+                            }
+                            if lv < st.plateau_best_loss - 1e-4 {
+                                st.plateau_best_loss = lv;
+                                st.no_improve = 0;
+                                st.last_reanchor_no_improve = 0;
+                            } else {
+                                st.no_improve += 1;
+                            }
+                            if lv < st.sig_best_loss - 0.002 {
+                                st.sig_best_loss = lv;
+                                st.no_sig_improve = 0;
+                            } else {
+                                st.no_sig_improve += 1;
+                            }
+                        } else {
+                            st.no_improve += 1;
+                            st.no_sig_improve += 1;
+                        }
+                    }
 
-        let restart_results: Vec<(f32, u64, SidGenome, FilterSpec)> = if use_par {
-            (1..=sa_restarts).into_par_iter().map(run_r4_restart).collect()
-        } else {
-            (1..=sa_restarts).map(run_r4_restart).collect()
-        };
-        if let Some((rl, _, rg_best, rf_best)) = restart_results
+                    if st.no_improve >= plateau_patience
+                        || (step_idx >= explore_steps && st.no_sig_improve >= sig_patience)
+                    {
+                        st.active = false;
+                    } else if st.no_improve > 0
+                        && st.no_improve >= st.last_reanchor_no_improve + reanchor_interval
+                    {
+                        st.last_reanchor_no_improve = st.no_improve;
+                        let cur_pair = (st.rg, st.rf);
+                        let best_pair = (st.local_best_g, st.local_best_f);
+                        if let Some((ra_loss, (ra_g, ra_f))) =
+                            crate::autotune::select_reanchor_candidate(
+                                &cur_pair,
+                                st.local_best_loss,
+                                &best_pair,
+                                &st.top_local,
+                                st.reanchor_count,
+                                drum_pair_key,
+                            )
+                        {
+                            st.rg = ra_g;
+                            st.rf = ra_f;
+                            st.r_loss = ra_loss;
+                        }
+                        st.reanchor_count += 1;
+                    }
+                }
+            };
+
+            if use_par {
+                r4_states.par_iter_mut().for_each(run_round);
+            } else {
+                r4_states.iter_mut().for_each(run_round);
+            }
+            step_base = round_end;
+        }
+
+        if let Some(best_st) = r4_states
             .into_iter()
-            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+            .min_by(|a, b| a.local_best_loss.total_cmp(&b.local_best_loss).then_with(|| a.restart_k.cmp(&b.restart_k)))
         {
-            if rl < cur_loss {
-                cur_loss = rl;
-                cur_g = rg_best;
-                cur_f = rf_best;
+            if best_st.local_best_loss < cur_loss {
+                cur_loss = best_st.local_best_loss;
+                cur_g = best_st.local_best_g;
+                cur_f = best_st.local_best_f;
             }
         }
         report_subprogress(SUBSTAGE_LOCAL_POLISH, 88, 1, 1, cur_loss);
