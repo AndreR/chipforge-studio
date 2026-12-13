@@ -21,7 +21,8 @@ public sealed partial class SidFontBuilderService
         int MidiVel,
         float[] Sig444,
         int[]? Pitches = null,
-        IReadOnlyList<SidFontComboLayer>? ComboLayers = null);
+        IReadOnlyList<SidFontComboLayer>? ComboLayers = null,
+        bool IsPerc = false);
 
     private SidFontBuildSummary RunDiscoverCore(SidFontBuildOptions options, CancellationToken ct)
     {
@@ -243,7 +244,9 @@ public sealed partial class SidFontBuilderService
                 if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, 48, 0.14f, sig))
                 {
                     string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format("any", "short", "mid", "retrigger"));
-                    drumSlots.Add(new DiscoverTargetSlot(bucketKey, note, "drums", 48, "short", 0.14f, "mid", 100, sig));
+                    // Keep the drum's own key note as its probe pitch so the final true-loss pass can
+                    // re-render an identical perc reference (gate 0.14 s / total 0.32 s) at this note.
+                    drumSlots.Add(new DiscoverTargetSlot(bucketKey, note, "drums", 48, "short", 0.14f, "mid", 100, sig, [note], ComboLayers: null, IsPerc: true));
                 }
             }
             prepared++;
@@ -301,6 +304,9 @@ public sealed partial class SidFontBuilderService
         foreach (var list in byGroup.Values)
             foreach (var s in list)
                 slotByBucket[s.BucketKey] = s;
+        // Drum buckets must be resolvable here too, otherwise their proxy-only entries never get real losses.
+        foreach (var s in drumSlots)
+            slotByBucket[s.BucketKey] = s;
 
         const int BatchSize = 1024;
         int maxBatchesPerReg = options.DiscoverEvaluateOnly
@@ -456,6 +462,13 @@ public sealed partial class SidFontBuilderService
                         store.TryAddHit(drumSlots[ti].BucketKey, in hit);
                 }
 
+                // Drum buckets fill up the same way: measure their real loss as soon as they are full.
+                foreach (var slot in drumSlots)
+                {
+                    if (store.IsBucketFull(slot.BucketKey))
+                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+                }
+
                 if (round % 16 == 0 || round == maxBatchesPerReg - 1)
                 {
                     var drumPoolSeeds = store.GetSamplePoolSeedsForRegister("any", maxTotal: 48);
@@ -493,6 +506,8 @@ public sealed partial class SidFontBuilderService
                 break;
             if (slotByBucket.TryGetValue(pk, out var pslot))
                 EvaluateBucketTrueLoss(store, pslot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+            else
+                OnLog?.Invoke($"[sidfont-discover] Bucket {pk}: no target slot in this run, true-loss skipped (bucket {evalDone + 1}/{pendingKeys.Count}).");
             if (++evalDone % 50 == 0)
             {
                 OnLog?.Invoke($"[sidfont-discover] true-loss evaluation {evalDone}/{pendingKeys.Count} buckets");
@@ -540,40 +555,77 @@ public sealed partial class SidFontBuilderService
         string sf2Path)
     {
         if (slot.Pitches is not { Length: > 0 } pitches)
+        {
+            OnLog?.Invoke($"[sidfont-discover] Bucket {slot.BucketKey}: no probe pitches recorded, true-loss skipped.");
             return;
+        }
         var pending = store.GetUnevaluated(slot.BucketKey);
         if (pending.Count == 0)
             return;
 
-        float totalSec = slot.GateSec + 0.25f;
-        float dyn = VelocityBandToDyn(slot.Velocity);
+        // Drum probes are rendered as perc one-shots with their own fixed envelope (gate 0.14 s, total 0.32 s),
+        // mirroring the prep-time reference exactly; melodic slots keep gate + release tail.
+        float totalSec = slot.IsPerc ? 0.32f : slot.GateSec + 0.25f;
+        float dyn = slot.IsPerc ? 1.0f : VelocityBandToDyn(slot.Velocity);
         var samples = new NativeNoteSample[pitches.Length];
         var refs = new float[pitches.Length][];
         bool anyAudible = false;
         for (int k = 0; k < pitches.Length; k++)
         {
             samples[k] = new NativeNoteSample { MidiPitch = pitches[k], GateSec = slot.GateSec, VelocityDyn = dyn };
-            refs[k] = slot.ComboLayers is { Count: >= 2 } layers
-                ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, totalSec, sampleRate, slot.MidiVel)
-                : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: false, slot.MidiVel);
+            refs[k] = slot.IsPerc
+                ? RenderSf2Probe(sf2Path, [0], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: true)
+                : slot.ComboLayers is { Count: >= 2 } layers
+                    ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, totalSec, sampleRate, slot.MidiVel)
+                    : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: false, slot.MidiVel);
             if (!IsWavSilent(refs[k]))
                 anyAudible = true;
         }
         if (!anyAudible || refs.Any(r => r.Length == 0))
-            return;
-
-        var genomes = new NativeSidGenome[pending.Count];
-        var filters = new NativeFilterSpec[pending.Count];
-        for (int i = 0; i < pending.Count; i++)
         {
-            genomes[i] = pending[i].Genome;
-            filters[i] = pending[i].Filter;
+            OnLog?.Invoke($"[sidfont-discover] Bucket {slot.BucketKey}: no audible SF2 reference, true-loss skipped.");
+            return;
         }
 
-        float[] losses = NativeDsp.EvalGenomeLossBatch(refs, samples, genomes, filters, sampleRate, is6581, multispeed, 1, 0f);
         var measured = new (ulong PatchHash, float Loss)[pending.Count];
-        for (int i = 0; i < pending.Count; i++)
-            measured[i] = (pending[i].PatchHash, i < losses.Length ? losses[i] : float.NaN);
+        if (slot.IsPerc)
+        {
+            // Drum buckets must be pruned using drum loss (`compute_drum_patch_loss`),
+            // never melodic `EvalGenomeLossBatch`, so P25 preserves drum-optimal seeds.
+            string modelNorm = is6581 ? "6581" : "8580";
+            byte aaFlag = sampleRate >= 44100 ? (byte)1 : (byte)0;
+            System.Threading.Tasks.Parallel.For(0, pending.Count, i =>
+            {
+                var (dG, dF, dHash) = pending[i];
+                var dLayer = SidFontLayer.FromNative(in dG, in dF, modelNorm);
+                var dTier = new SidFontTier
+                {
+                    Kind = dF.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = [modelNorm],
+                    NeedsFilter = dF.FiltEnabled != 0,
+                    Loss = float.PositiveInfinity,
+                    TableCost = dLayer.ComputeTableCost(),
+                    Layers = [dLayer],
+                };
+                float dLoss = EvalDrumTierLossEx(refs[0], in samples[0], dTier, sampleRate, is6581, multispeed, aaFlag);
+                measured[i] = (dHash, float.IsFinite(dLoss) && dLoss > 0f ? dLoss : float.NaN);
+            });
+        }
+        else
+        {
+            var genomes = new NativeSidGenome[pending.Count];
+            var filters = new NativeFilterSpec[pending.Count];
+            for (int i = 0; i < pending.Count; i++)
+            {
+                genomes[i] = pending[i].Genome;
+                filters[i] = pending[i].Filter;
+            }
+
+            float[] losses = NativeDsp.EvalGenomeLossBatch(refs, samples, genomes, filters, sampleRate, is6581, multispeed, 1, 0f);
+            for (int i = 0; i < pending.Count; i++)
+                measured[i] = (pending[i].PatchHash, i < losses.Length && float.IsFinite(losses[i]) && losses[i] > 0f ? losses[i] : float.NaN);
+        }
         store.ApplyTrueLossesAndPrune(slot.BucketKey, measured);
     }
 }

@@ -388,3 +388,72 @@ fn test_diff_spec_compass_and_blue_island_targeting() {
     assert!(pitched_synced, "Pitched Cross-SID candidates should inherit Chip 0 vibrato");
     assert!(noise_unsynced, "Noise Cross-SID candidates must not inherit Chip 0 vibrato");
 }
+
+#[test]
+fn test_with_silent_delay_multiframe_and_non_zero_empty_loss() {
+    let mut g = SidGenome::default();
+    g.ad = 0x09;
+    g.sr = 0x98;
+    set_wt_rows(&mut g, &[(0x41, 0x00)]);
+
+    let d18 = crate::sid_model::with_silent_delay(&g, 18);
+    assert_eq!(d18.wt_wave[0], 0xE0);
+    assert_eq!(d18.wt_wave[1], 0x0F); // 1 + 16 = 17
+    assert_eq!(d18.wt_wave[2], 0x00); // + 1 = 18
+    assert_eq!(d18.wt_wave[3], 0x41);
+    assert_eq!(d18.wt_len, 4);
+
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4);
+    let (wav_d18, _) = renderer.synthesize_genome_with_len_exact_ex(
+        &d18, 60, 0.30, 1.0, 1, None, true, false, None, Some(0.40),
+    );
+    // At 4x (200 Hz, 5 ms/frame), 18 frames = 90 ms of leading silence before attack.
+    let silent_samples = ((0.080 * sr as f64) as usize).min(wav_d18.len());
+    let early_peak = wav_d18[..silent_samples].iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+    let late_peak = wav_d18[silent_samples..].iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+    assert!(early_peak < 1e-4, "Expected leading silence for 18-frame delay, got {early_peak}");
+    assert!(late_peak > 0.05, "Expected audible note after 18-frame delay, got {late_peak}");
+
+    // Empty / truncated candidate features must never return 0.0 loss for an audible reference.
+    let ref_feat = compute_audio_features(&wav_d18, sr, 60, Some(0.30), 1.0);
+    let empty_feat = compute_audio_features(&[], sr, 60, Some(0.30), 1.0);
+    let loss_empty = crate::loss::compute_patch_loss_ms(&[ref_feat], &[empty_feat], &g, &[1.0], 0.0, 4);
+    assert!(loss_empty >= 9.9, "Expected high fallback loss when cand has <2 frames, got {loss_empty}");
+}
+
+#[test]
+fn test_unified_pbt_funnel_and_reanchor_helpers() {
+    let (cp, grace) = funnel_checkpoints(100);
+    assert_eq!(cp, [30, 50, 70]);
+    assert_eq!(grace, 5);
+
+    let (plateau, explore, sig) = sa_patience_params(100);
+    assert_eq!((plateau, explore, sig), (50, 50, 25));
+
+    // 6 restarts: indices 0,1 are donors; index 5 is stagnant & >1.15x behind -> kicked;
+    // index 4 is behind but still improving (no_improve < grace) -> spared.
+    let active = vec![
+        (0usize, 0.20f32, 0usize),
+        (1, 0.22, 1),
+        (2, 0.24, 10),
+        (3, 0.26, 2),
+        (4, 0.50, 2),
+        (5, 0.80, 7),
+    ];
+    let (donors, laggards) = select_funnel_laggards(&active, grace);
+    assert_eq!(donors, vec![0, 1]);
+    assert_eq!(laggards, vec![5]);
+
+    // When <= 3 restarts remain, funnel never shrinks below 3 active.
+    let small = vec![(0, 0.20, 0), (1, 0.25, 10), (2, 0.90, 20)];
+    let (_, small_laggards) = select_funnel_laggards(&small, grace);
+    assert!(small_laggards.is_empty());
+
+    // Branch re-anchoring picks distinct top candidates in round-robin order.
+    let top = vec![(0.15f32, 10u32), (0.18, 20u32), (0.21, 30u32)];
+    let r0 = select_reanchor_candidate(&10u32, 0.15, &10u32, &top, 0, |x| *x as u64);
+    let r1 = select_reanchor_candidate(&10u32, 0.15, &10u32, &top, 1, |x| *x as u64);
+    assert_eq!(r0, Some((0.18, 20)));
+    assert_eq!(r1, Some((0.21, 30)));
+}

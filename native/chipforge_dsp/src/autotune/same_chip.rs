@@ -554,7 +554,7 @@ pub fn optimize_melodic_same_chip_ex(
                 36,
                 0x5C20_0001 ^ (base_l0.genome.ad as u64),
             );
-            if fin_l <= base_1v_loss - 0.015 {
+            if fin_l.is_finite() && fin_l < base_1v_loss {
                 out.has_cross_2v = 1;
                 out.cross_2v_loss = fin_l;
                 out.cross_2v_genomes = [fin_layers[0].genome, fin_layers[1].genome];
@@ -679,7 +679,7 @@ pub fn optimize_melodic_same_chip_ex(
                 36,
                 0x5C30_0002 ^ (base3[0].genome.ad as u64),
             );
-            if fin_l <= best_2v_loss.min(base_1v_loss) - 0.015 {
+            if fin_l.is_finite() && fin_l < best_2v_loss.min(base_1v_loss) {
                 out.has_cross_3v = 1;
                 out.cross_3v_loss = fin_l;
                 out.cross_3v_genomes = [fin_layers[0].genome, fin_layers[1].genome, fin_layers[2].genome];

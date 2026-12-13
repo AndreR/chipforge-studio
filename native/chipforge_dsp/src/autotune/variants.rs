@@ -3194,6 +3194,22 @@ pub(crate) fn refine_filtered_1v_ex(
     best_ff = kt_ff;
     best_fl = kt_fl;
 
+    let final_aa = renderer.sr >= 44100 && opts.enable_aa_decimation != 0;
+    if final_aa && !aa_decim && best_ff.filt_enabled != 0 && best_fl.is_finite() {
+        best_fl = eval_single_genome_ms_ex(
+            &best_fg,
+            samples,
+            ref_feats,
+            active_filter_opt(&best_ff),
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            true,
+            false,
+        );
+    }
+
     (best_ff.filt_enabled != 0 && best_fl.is_finite(), best_fg, best_ff, best_fl)
 }
 
@@ -3527,7 +3543,43 @@ pub fn refine_instrument_variants_ex(
     );
     best_ff = kt_ff;
     best_fl = kt_fl;
-    if best_ff.filt_enabled != 0 && best_fl <= dry_1v_loss - 0.015 {
+    let final_aa = renderer.sr >= 44100 && opts.enable_aa_decimation != 0;
+    let canon_dry_1v_loss = if final_aa && !aa_decim {
+        eval_single_genome_ms_ex(
+            dry_winner,
+            samples,
+            ref_feats,
+            None,
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            true,
+            false,
+        )
+    } else {
+        dry_1v_loss
+    };
+    res.dry_1v_loss = canon_dry_1v_loss;
+    res.filtered_1v_loss = canon_dry_1v_loss;
+    res.v2_loss = canon_dry_1v_loss;
+    res.v3_loss = canon_dry_1v_loss;
+
+    if final_aa && !aa_decim && best_ff.filt_enabled != 0 && best_fl.is_finite() {
+        best_fl = eval_single_genome_ms_ex(
+            &best_fg,
+            samples,
+            ref_feats,
+            active_filter_opt(&best_ff),
+            1,
+            multispeed,
+            brightness,
+            renderer,
+            true,
+            false,
+        );
+    }
+    if best_ff.filt_enabled != 0 && best_fl.is_finite() && best_fl < canon_dry_1v_loss {
         res.has_filtered_1v = 1;
         res.filtered_1v_genome = best_fg;
         res.filtered_1v_filter = best_ff;
@@ -3537,7 +3589,7 @@ pub fn refine_instrument_variants_ex(
     let best_1v_loss = if res.has_filtered_1v != 0 {
         res.filtered_1v_loss
     } else {
-        dry_1v_loss
+        canon_dry_1v_loss
     };
 
     // --- Phase 4b: 2-Voice Variants (Track A: Ringmod/Sync, Track B: Detuned Ensemble) ---
@@ -4025,12 +4077,34 @@ pub fn refine_instrument_variants_ex(
         best_ens2_f = pf;
     }
 
-    let (win2_l, win2_g, win2_f, win2_rm) = if best_rm_l <= best_ens2_l {
+    let (win2_l, win2_g, win2_f, win2_rm) = if final_aa && !aa_decim {
+        let rm_canon = if best_rm_l.is_finite() {
+            eval_single_genome_ms_ex(
+                &best_rm_g, samples, ref_feats, active_filter_opt(&best_rm_f),
+                1, multispeed, brightness, renderer, true, false,
+            )
+        } else {
+            best_rm_l
+        };
+        let ens_canon = if best_ens2_l.is_finite() {
+            eval_single_genome_ms_ex(
+                &best_ens2_g, samples, ref_feats, active_filter_opt(&best_ens2_f),
+                2, multispeed, brightness, renderer, true, false,
+            )
+        } else {
+            best_ens2_l
+        };
+        if rm_canon <= ens_canon {
+            (rm_canon, best_rm_g, best_rm_f, 1u8)
+        } else {
+            (ens_canon, best_ens2_g, best_ens2_f, 0u8)
+        }
+    } else if best_rm_l <= best_ens2_l {
         (best_rm_l, best_rm_g, best_rm_f, 1u8)
     } else {
         (best_ens2_l, best_ens2_g, best_ens2_f, 0u8)
     };
-    if win2_l <= best_1v_loss - 0.020 {
+    if win2_l.is_finite() && win2_l < best_1v_loss {
         res.has_2v = 1;
         res.v2_loss = win2_l;
         res.v2_genome = win2_g;
@@ -4085,12 +4159,26 @@ pub fn refine_instrument_variants_ex(
         best_3_g = pg;
         best_3_f = pf;
     }
+    if final_aa && !aa_decim && best_3_l.is_finite() {
+        best_3_l = eval_single_genome_ms_ex(
+            &best_3_g,
+            samples,
+            ref_feats,
+            active_filter_opt(&best_3_f),
+            3,
+            multispeed,
+            brightness,
+            renderer,
+            true,
+            false,
+        );
+    }
     let threshold_3v = if res.has_2v != 0 {
-        res.v2_loss.min(best_1v_loss) - 0.015
+        res.v2_loss.min(best_1v_loss)
     } else {
-        best_1v_loss - 0.020
+        best_1v_loss
     };
-    if best_3_l <= threshold_3v && best_3_l <= best_1v_loss - 0.020 {
+    if best_3_l.is_finite() && best_3_l < threshold_3v {
         res.has_3v = 1;
         res.v3_loss = best_3_l;
         res.v3_genome = best_3_g;

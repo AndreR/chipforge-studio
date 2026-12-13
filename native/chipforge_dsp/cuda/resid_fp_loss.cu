@@ -2744,7 +2744,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         : fminf((float)(job.genome_gatetimer & 0x3Fu) * tick_ms, 35.0f);
     const float eff_gate_ms = fmaxf(raw_gate_ms - gt_cut_ms, 25.0f);
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - 0.30f, 0.0f);
-    const float att_lag_w = 4.5f / fmaxf(dur_weight, 0.40f);
+    const float att_lag_w = 4.5f;
     const float peak_deficit = fmaxf(logf(0.25f / fmaxf(cf->raw_peak, 1e-4f)), 0.0f);
 
     const float sust_rms_scale = fminf(fmaxf(rf->sust_late_rms / 0.35f, 0.0f), 1.0f);
@@ -4320,7 +4320,7 @@ __device__ float stft_eval_finalize_loss(
         : fminf((float)(genome_gatetimer & 0x3Fu) * tick_ms, 35.0f);
     const float eff_gate_ms = fmaxf(raw_gate_ms - gt_cut_ms, 25.0f);
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - 0.30f, 0.0f);
-    const float att_lag_w = 4.5f / fmaxf(dur_weight, 0.40f);
+    const float att_lag_w = 4.5f;
     const float peak_deficit = fmaxf(logf(0.25f / fmaxf(cand_raw_peak, 1e-4f)), 0.0f);
     const float sust_rms_scale = fminf(fmaxf(rf->sust_late_rms / 0.35f, 0.0f), 1.0f);
     const float target_rms = fmaxf(rf->raw_rms, 0.24f * sust_rms_scale) * fminf(fmaxf(vel_dyn, 0.20f), 1.0f);

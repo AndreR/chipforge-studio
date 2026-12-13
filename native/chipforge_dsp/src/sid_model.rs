@@ -480,10 +480,10 @@ pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
     g.firstwave = 0xFF;
 }
 
-/// Encodes `delay_frames` (`0..=3`) as a leading silent delay step (`0xE0`, optional `0x00`/`0x01`)
+/// Encodes `delay_frames` (`0..=49`) as a leading silent delay step (`0xE0`, plus up to 3 wait rows `0x00..=0x0F`)
 /// at the start of `g`'s GT2 wavetable so the GT2/SidFont format remains 100% compatible.
 pub fn with_silent_delay(g: &SidGenome, delay_frames: u8) -> SidGenome {
-    let d = delay_frames.min(3);
+    let d = delay_frames.min(49);
     if d == 0 {
         return *g;
     }
@@ -493,19 +493,22 @@ pub fn with_silent_delay(g: &SidGenome, delay_frames: u8) -> SidGenome {
     if orig_len > 0 && out.wt_wave[0] == 0xE0 {
         return out;
     }
-    let prepend_len = if d == 1 { 1usize } else { 2usize };
+    let mut delay_rows: Vec<u8> = Vec::with_capacity(4);
+    delay_rows.push(0xE0); // 1 frame silent gate-off
+    let mut rem = d - 1;
+    while rem > 0 && delay_rows.len() < 4 {
+        let chunk = rem.min(16);
+        delay_rows.push(chunk - 1); // 0x00 waits 1 frame, 0x0F waits 16 frames
+        rem -= chunk;
+    }
+    let prepend_len = delay_rows.len();
     let max_orig = 16usize - prepend_len;
     let keep_len = if orig_len == 0 { 1 } else { orig_len.min(max_orig) };
     let mut new_wave = [0u8; 16];
     let mut new_note = [0u8; 16];
-    new_wave[0] = 0xE0;
-    new_note[0] = 0x80;
-    if d == 2 {
-        new_wave[1] = 0x00;
-        new_note[1] = 0x80;
-    } else if d == 3 {
-        new_wave[1] = 0x01;
-        new_note[1] = 0x80;
+    for (i, &w) in delay_rows.iter().enumerate() {
+        new_wave[i] = w;
+        new_note[i] = 0x80;
     }
     if orig_len == 0 {
         new_wave[prepend_len] = 0x41;

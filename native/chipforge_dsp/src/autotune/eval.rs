@@ -773,7 +773,7 @@ pub(crate) fn eval_genome_filter_pairs_ms_ex(
     fast_f1: bool,
 ) -> Vec<f32> {
     if pairs.is_empty() || samples.is_empty() {
-        return vec![0.0; pairs.len()];
+        return vec![f32::INFINITY; pairs.len()];
     }
     let n_s = samples.len();
     let total_jobs = pairs.len().saturating_mul(n_s);

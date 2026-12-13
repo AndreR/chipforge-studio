@@ -162,6 +162,83 @@ pub(crate) fn should_use_rayon(max_inner_threads: u8) -> bool {
     max_inner_threads != 1 && use_rayon_parallel()
 }
 
+/// Generic branch re-anchoring across top distinct candidates (or fallback to best candidate).
+#[inline]
+pub(crate) fn select_reanchor_candidate<T: Clone, K: PartialEq, F: Fn(&T) -> K>(
+    cur: &T,
+    best_loss: f32,
+    best_val: &T,
+    top_branches: &[(f32, T)],
+    reanchor_idx: usize,
+    key_fn: F,
+) -> Option<(f32, T)> {
+    let cur_key = key_fn(cur);
+    let mut sorted: Vec<(f32, T)> = top_branches.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let distinct: Vec<(f32, T)> = sorted
+        .into_iter()
+        .filter(|(_, item)| key_fn(item) != cur_key)
+        .take(4)
+        .collect();
+    if !distinct.is_empty() {
+        Some(distinct[reanchor_idx % distinct.len()].clone())
+    } else if key_fn(best_val) != cur_key {
+        Some((best_loss, best_val.clone()))
+    } else {
+        None
+    }
+}
+
+/// Selects up to the worst 20% of active restarts that are clearly behind the best
+/// restart (relatively `> best * 1.15` and absolutely `> best + 0.025`) and stagnant
+/// (`no_improve >= recent_improve_grace`). Never shrinks below 3 active restarts.
+#[inline]
+pub(crate) fn select_funnel_laggards(
+    active_losses: &[(usize, f32, usize)],
+    recent_improve_grace: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    if active_losses.len() <= 3 {
+        let mut sorted = active_losses.to_vec();
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let donors = sorted.iter().take(2).map(|x| x.0).collect();
+        return (donors, Vec::new());
+    }
+    let mut sorted = active_losses.to_vec();
+    sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let best_loss = sorted[0].1;
+    let donors: Vec<usize> = sorted.iter().take(2).map(|x| x.0).collect();
+    let max_kick = (sorted.len() / 5).max(1).min(sorted.len().saturating_sub(3));
+    let mut laggards = Vec::with_capacity(max_kick);
+    for &(idx, loss, no_imp) in sorted.iter().rev().take(max_kick) {
+        let clearly_behind = !loss.is_finite()
+            || (best_loss.is_finite() && loss > best_loss * 1.15 && (loss - best_loss) > 0.025);
+        if clearly_behind && no_imp >= recent_improve_grace {
+            laggards.push(idx);
+        }
+    }
+    (donors, laggards)
+}
+
+#[inline]
+pub(crate) fn sa_patience_params(steps_per_restart: usize) -> (usize, usize, usize) {
+    let plateau_patience = (steps_per_restart / 2).max(10);
+    // Allow hot exploration + initial cooling (down to T=0.50) before sig_patience can stop restarts.
+    let explore_steps = (steps_per_restart / 2).max(8);
+    let sig_patience = ((steps_per_restart * 25) / 100).max(10);
+    (plateau_patience, explore_steps, sig_patience)
+}
+
+#[inline]
+pub(crate) fn funnel_checkpoints(total_steps: usize) -> ([usize; 3], usize) {
+    let cp_steps = [
+        ((total_steps * 30) / 100).max(1),
+        ((total_steps * 50) / 100).max(2),
+        ((total_steps * 70) / 100).max(3),
+    ];
+    let recent_improve_grace = (total_steps / 20).max(3);
+    (cp_steps, recent_improve_grace)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NoteSample {

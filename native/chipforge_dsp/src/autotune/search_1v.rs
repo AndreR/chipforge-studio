@@ -10,61 +10,14 @@ fn select_reanchor_branch(
     voices_mode: i32,
     multispeed: i32,
 ) -> Option<(f32, SidGenome)> {
-    let cur_key = genome_cache_key(cur_genome, voices_mode, multispeed);
-    let mut sorted: Vec<(f32, SidGenome)> = top_branches.to_vec();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let distinct: Vec<(f32, SidGenome)> = sorted
-        .iter()
-        .copied()
-        .filter(|(_, g)| genome_cache_key(g, voices_mode, multispeed) != cur_key)
-        .take(4)
-        .collect();
-    if !distinct.is_empty() {
-        Some(distinct[reanchor_idx % distinct.len()])
-    } else if genome_cache_key(&restart_best_genome, voices_mode, multispeed) != cur_key {
-        Some((restart_best_loss, restart_best_genome))
-    } else {
-        None
-    }
-}
-
-/// Selects up to the worst 20% of active restarts that are clearly behind the best
-/// restart (relatively `> best * 1.15` and absolutely `> best + 0.025`) and stagnant
-/// (`no_improve >= recent_improve_grace`). Never shrinks below 3 active restarts.
-#[inline]
-fn select_funnel_laggards(
-    active_losses: &[(usize, f32, usize)],
-    recent_improve_grace: usize,
-) -> (Vec<usize>, Vec<usize>) {
-    if active_losses.len() <= 3 {
-        let mut sorted = active_losses.to_vec();
-        sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let donors = sorted.iter().take(2).map(|x| x.0).collect();
-        return (donors, Vec::new());
-    }
-    let mut sorted = active_losses.to_vec();
-    sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    let best_loss = sorted[0].1;
-    let donors: Vec<usize> = sorted.iter().take(2).map(|x| x.0).collect();
-    let max_kick = (sorted.len() / 5).max(1).min(sorted.len().saturating_sub(3));
-    let mut laggards = Vec::with_capacity(max_kick);
-    for &(idx, loss, no_imp) in sorted.iter().rev().take(max_kick) {
-        let clearly_behind = !loss.is_finite()
-            || (best_loss.is_finite() && loss > best_loss * 1.15 && (loss - best_loss) > 0.025);
-        if clearly_behind && no_imp >= recent_improve_grace {
-            laggards.push(idx);
-        }
-    }
-    (donors, laggards)
-}
-
-#[inline]
-pub(super) fn sa_patience_params(steps_per_restart: usize) -> (usize, usize, usize) {
-    let plateau_patience = (steps_per_restart / 2).max(10);
-    // Allow hot exploration + initial cooling (down to T=0.50) before sig_patience can stop restarts.
-    let explore_steps = (steps_per_restart / 2).max(8);
-    let sig_patience = ((steps_per_restart * 25) / 100).max(10);
-    (plateau_patience, explore_steps, sig_patience)
+    select_reanchor_candidate(
+        cur_genome,
+        restart_best_loss,
+        &restart_best_genome,
+        top_branches,
+        reanchor_idx,
+        |g| genome_cache_key(g, voices_mode, multispeed),
+    )
 }
 
 #[inline]
@@ -2789,6 +2742,9 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         filter: FilterSpec,
         no_improve: usize,
         no_sig_improve: usize,
+        last_reanchor_no_improve: usize,
+        reanchor_count: usize,
+        top_local: Vec<(f32, SidGenome)>,
         active: bool,
         rng: SmallRng,
     }
@@ -2815,6 +2771,9 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                 filter: r_filter,
                 no_improve: 0,
                 no_sig_improve: 0,
+                last_reanchor_no_improve: 0,
+                reanchor_count: 0,
+                top_local: Vec::with_capacity(6),
                 active: true,
                 rng,
             }
@@ -2822,12 +2781,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
         .collect();
 
     let funnel_enabled = n_r >= 6;
-    let cp_steps = [
-        ((steps_per_restart * 30) / 100).max(1),
-        ((steps_per_restart * 50) / 100).max(2),
-        ((steps_per_restart * 70) / 100).max(3),
-    ];
-    let recent_improve_grace = (steps_per_restart / 20).max(3);
+    let (cp_steps, recent_improve_grace) = funnel_checkpoints(steps_per_restart);
     let mut next_cp = 0usize;
 
     let (_, explore_steps, sig_patience) = sa_patience_params(steps_per_restart);
@@ -2878,6 +2832,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                         if best_l < st.plateau_best_loss - 1e-4 {
                             st.plateau_best_loss = best_l;
                             st.no_improve = 0;
+                            st.last_reanchor_no_improve = 0;
                         }
                         if best_l < st.sig_best_loss - 0.002 {
                             st.sig_best_loss = best_l;
@@ -2949,6 +2904,11 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                         st.sig_best_loss = new_l;
                         st.no_improve = 0;
                         st.no_sig_improve = 0;
+                        st.last_reanchor_no_improve = 0;
+                        st.top_local.clear();
+                        if new_l.is_finite() {
+                            record_top_candidate(&mut st.top_local, new_l, new_g, 6, voices_mode, multispeed);
+                        }
                     }
                 }
             } else {
@@ -3140,6 +3100,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                     }
                 }
                 if loss.is_finite() {
+                    record_top_candidate(&mut st.top_local, loss, cand_genome, 6, voices_mode, multispeed);
                     if loss < st.restart_best_loss {
                         st.restart_best_loss = loss;
                         st.restart_best_genome = cand_genome;
@@ -3147,6 +3108,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                     if loss < st.plateau_best_loss - 1e-4 {
                         st.plateau_best_loss = loss;
                         st.no_improve = 0;
+                        st.last_reanchor_no_improve = 0;
                     } else {
                         st.no_improve += step_advance;
                     }
@@ -3208,10 +3170,34 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                 st.no_improve += step_advance;
                 st.no_sig_improve += step_advance;
             }
+            let reanchor_interval = (plateau_patience / 2).max(6);
             if st.no_improve >= plateau_patience
                 || (step_i >= explore_steps && st.no_sig_improve >= sig_patience)
             {
                 st.active = false;
+            } else if st.no_improve == 0 {
+                st.last_reanchor_no_improve = 0;
+            } else if st.no_improve >= st.last_reanchor_no_improve + reanchor_interval {
+                st.last_reanchor_no_improve = st.no_improve;
+                if let Some((ra_loss, ra_genome)) = select_reanchor_branch(
+                    &st.cur_genome,
+                    st.restart_best_loss,
+                    st.restart_best_genome,
+                    &st.top_local,
+                    st.reanchor_count,
+                    voices_mode,
+                    multispeed,
+                ) {
+                    st.cur_genome = ra_genome;
+                    st.cur_loss = ra_loss;
+                } else {
+                    let m1 = mutate_genome_ex(&st.cur_genome, &mut st.rng, 1.0, multispeed, opts);
+                    st.cur_genome = mutate_genome_ex(&m1, &mut st.rng, 1.0, multispeed, opts);
+                    st.cur_loss = f32::INFINITY;
+                }
+                st.cur_f1_loss = None;
+                st.best_f1_cand = None;
+                st.reanchor_count += 1;
             }
         }
 

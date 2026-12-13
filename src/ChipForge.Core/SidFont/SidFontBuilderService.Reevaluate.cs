@@ -33,29 +33,40 @@ public sealed partial class SidFontBuilderService
                 foreach (var m in melodicWork)
                 {
                     ctx.EntryMap.TryGetValue(m.EntryId, out var e);
+                    string trackedCellKey = m.LegatoRepairOnly
+                        ? SidFontCellKey.Format(m.Reg, m.Dur, m.Vel, "legato")
+                        : m.CellKey;
+                    SidFontCell? trackedCell = e?.Cells.FirstOrDefault(c =>
+                        string.Equals(
+                            SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                            trackedCellKey,
+                            StringComparison.OrdinalIgnoreCase)
+                        && c.Tiers.Count > 0);
+                    SidFontCellAlias? trackedAlias = null;
+                    e?.Aliases?.TryGetValue(trackedCellKey, out trackedAlias);
                     float? med = e is not null ? SidFontDeviationHelper.ComputeEntryMedianLoss(e) : null;
                     float dev = e is not null
-                        ? SidFontDeviationHelper.ComputeCellDeviation(e, m.ExistingCell, m.ExistingAlias, ctx.Options.DeviationMetric, med, m.CellKey)
+                        ? SidFontDeviationHelper.ComputeCellDeviation(e, trackedCell, trackedAlias, ctx.Options.DeviationMetric, med, trackedCellKey)
                         : m.DeviationDelta;
-                    SidFontTier? bt = m.ExistingCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                    float? crossEstimate = (bt is null && m.ExistingAlias is null && e is not null)
-                        ? SidFontDeviationHelper.ComputeCrossMatrixForTarget(e, m.CellKey, med).BestCrossLoss
+                    SidFontTier? bt = trackedCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                    float? crossEstimate = (bt is null && trackedAlias is null && e is not null)
+                        ? SidFontDeviationHelper.ComputeCrossMatrixForTarget(e, trackedCellKey, med).BestCrossLoss
                         : null;
-                    float bestLoss = bt?.Loss ?? m.ExistingAlias?.EvalLoss ?? crossEstimate ?? 4.0f;
+                    float bestLoss = bt?.Loss ?? trackedAlias?.EvalLoss ?? crossEstimate ?? 4.0f;
                     jobs.Add(new AutoTrainerJob
                     {
                         Melodic = m,
                         EntryId = m.EntryId,
                         EntryName = m.EntryName,
-                        CellKey = m.CellKey,
+                        CellKey = trackedCellKey,
                         SlotIndex = m.SlotIndex,
                         BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
                         SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
                         SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
                         DeviationDelta = dev,
-                        HasMultiVoice = m.ExistingCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
-                        IsAlias = m.ExistingCell is null && m.ExistingAlias is not null,
-                        HistoricalRestarts = m.ExistingCell?.TotalRestarts ?? m.ExistingAlias?.TotalRestarts ?? 0,
+                        HasMultiVoice = trackedCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
+                        IsAlias = trackedCell is null && trackedAlias is not null,
+                        HistoricalRestarts = trackedCell?.TotalRestarts ?? trackedAlias?.TotalRestarts ?? 0,
                     });
                 }
                 foreach (var d in drumWork)
@@ -148,8 +159,9 @@ public sealed partial class SidFontBuilderService
                                 if (job.InFlight) continue;
                                 if (ctx.TargetLoss > 0f && job.BestLoss <= ctx.TargetLoss)
                                     continue;
-                                if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } bs &&
-                                    bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null)
+                                if (ctx.Options.BucketDrainOnly && (job.Melodic is { LegatoRepairOnly: true }
+                                    ? job.SessionAttempts >= 1
+                                    : ctx.BucketStore is { } bs && bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null))
                                     continue;
                                 bool isDrum = job.Drum is not null;
                                 var (veryCloseMax, goodMax, compromiseMax) = SidFontLossScale.GetThresholds(isDrum);
@@ -205,6 +217,11 @@ public sealed partial class SidFontBuilderService
                                     {
                                         if (ctx.TargetLoss > 0f && j.BestLoss <= ctx.TargetLoss)
                                             continue;
+                                        if (j.Melodic is { LegatoRepairOnly: true } && j.SessionAttempts == 0)
+                                        {
+                                            allNull = false;
+                                            break;
+                                        }
                                         if (drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is not null)
                                         {
                                             allNull = false;
@@ -247,6 +264,7 @@ public sealed partial class SidFontBuilderService
                                 bool mvOnly = chosen.EscalationStage >= 2
                                     && !chosen.IsAlias
                                     && !chosen.HasMultiVoice
+                                    && !m.LegatoRepairOnly
                                     && m.ExistingCell is not null
                                     && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid);
                                 var updatedM = m with
@@ -290,29 +308,55 @@ public sealed partial class SidFontBuilderService
                                         SidFontCellAlias? curA = null;
                                         curE.Aliases?.TryGetValue(chosen.CellKey, out curA);
 
-                                        if (curC is not null)
-                                        {
-                                            SidFontTier? bt = curC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                                            newLoss = bt?.Loss ?? oldLoss;
-                                            chosen.BestLoss = newLoss;
-                                            chosen.SpecCorr2D = bt?.SpecCorr2D ?? chosen.SpecCorr2D;
-                                            chosen.SpecDeltaDb = bt?.SpecDeltaDb ?? chosen.SpecDeltaDb;
-                                            chosen.HasMultiVoice = curC.Tiers.Any(t => t.Voices >= 2);
-                                            chosen.IsAlias = false;
-                                            chosen.HistoricalRestarts = curC.TotalRestarts;
-                                            if (chosen.Melodic is not null)
-                                                chosen.Melodic = chosen.Melodic with { ExistingCell = curC, ExistingAlias = null };
-                                            else if (chosen.Drum is not null)
-                                                chosen.Drum = chosen.Drum with { ExistingCell = curC };
-                                        }
-                                        else if (curA is not null)
-                                        {
-                                            newLoss = curA.EvalLoss ?? oldLoss;
-                                            chosen.BestLoss = newLoss;
-                                            chosen.IsAlias = true;
-                                            if (chosen.Melodic is not null)
-                                                chosen.Melodic = chosen.Melodic with { ExistingCell = null, ExistingAlias = curA };
-                                        }
+                                            SidFontCell? curBaseRetrigC = chosen.Melodic is { LegatoRepairOnly: true }
+                                                ? curE.Cells.FirstOrDefault(c =>
+                                                    string.Equals(
+                                                        SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                                                        chosen.Melodic.CellKey,
+                                                        StringComparison.OrdinalIgnoreCase)
+                                                    && c.Tiers.Count > 0)
+                                                : curC;
+                                            SidFontCellAlias? curBaseRetrigA = null;
+                                            if (chosen.Melodic is { LegatoRepairOnly: true } && curBaseRetrigC is null)
+                                                curE.Aliases?.TryGetValue(chosen.Melodic.CellKey, out curBaseRetrigA);
+
+                                            if (curC is not null)
+                                            {
+                                                SidFontTier? bt = curC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                                                newLoss = bt?.Loss ?? oldLoss;
+                                                chosen.BestLoss = newLoss;
+                                                chosen.SpecCorr2D = bt?.SpecCorr2D ?? chosen.SpecCorr2D;
+                                                chosen.SpecDeltaDb = bt?.SpecDeltaDb ?? chosen.SpecDeltaDb;
+                                                chosen.HasMultiVoice = curC.Tiers.Any(t => t.Voices >= 2);
+                                                chosen.IsAlias = false;
+                                                chosen.HistoricalRestarts = curC.TotalRestarts;
+                                                if (chosen.Melodic is not null)
+                                                {
+                                                    chosen.Melodic = chosen.Melodic with
+                                                    {
+                                                        ExistingCell = curBaseRetrigC,
+                                                        ExistingAlias = curBaseRetrigC is null ? curBaseRetrigA : null
+                                                    };
+                                                }
+                                                else if (chosen.Drum is not null)
+                                                {
+                                                    chosen.Drum = chosen.Drum with { ExistingCell = curC };
+                                                }
+                                            }
+                                            else if (curA is not null)
+                                            {
+                                                newLoss = curA.EvalLoss ?? oldLoss;
+                                                chosen.BestLoss = newLoss;
+                                                chosen.IsAlias = true;
+                                                if (chosen.Melodic is not null)
+                                                {
+                                                    chosen.Melodic = chosen.Melodic with
+                                                    {
+                                                        ExistingCell = curBaseRetrigC,
+                                                        ExistingAlias = curBaseRetrigC is null ? curBaseRetrigA : null
+                                                    };
+                                                }
+                                            }
 
                                         // Sync sibling jobs of the same EntryId after FinalizeEntryAliases
                                         foreach (var sib in jobs)
@@ -327,6 +371,17 @@ public sealed partial class SidFontBuilderService
                                                 && c.Tiers.Count > 0);
                                             SidFontCellAlias? sibA = null;
                                             curE.Aliases?.TryGetValue(sib.CellKey, out sibA);
+                                            SidFontCell? sibBaseC = sib.Melodic is { LegatoRepairOnly: true }
+                                                ? curE.Cells.FirstOrDefault(c =>
+                                                    string.Equals(
+                                                        SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                                                        sib.Melodic.CellKey,
+                                                        StringComparison.OrdinalIgnoreCase)
+                                                    && c.Tiers.Count > 0)
+                                                : sibC;
+                                            SidFontCellAlias? sibBaseA = null;
+                                            if (sib.Melodic is { LegatoRepairOnly: true } && sibBaseC is null)
+                                                curE.Aliases?.TryGetValue(sib.Melodic.CellKey, out sibBaseA);
                                             if (sibC is not null)
                                             {
                                                 SidFontTier? sibBt = sibC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
@@ -335,14 +390,14 @@ public sealed partial class SidFontBuilderService
                                                 sib.HasMultiVoice = sibC.Tiers.Any(t => t.Voices >= 2);
                                                 sib.HistoricalRestarts = sibC.TotalRestarts;
                                                 if (sib.Melodic is not null)
-                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibC, ExistingAlias = null };
+                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibBaseC, ExistingAlias = sibBaseC is null ? sibBaseA : null };
                                             }
                                             else if (sibA is not null)
                                             {
                                                 sib.IsAlias = true;
                                                 sib.BestLoss = sibA.EvalLoss ?? sib.BestLoss;
                                                 if (sib.Melodic is not null)
-                                                    sib.Melodic = sib.Melodic with { ExistingCell = null, ExistingAlias = sibA };
+                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibBaseC, ExistingAlias = sibBaseC is null ? sibBaseA : null };
                                             }
                                         }
                                         float? med = SidFontDeviationHelper.ComputeEntryMedianLoss(curE);
@@ -857,7 +912,7 @@ public sealed partial class SidFontBuilderService
                                 EmitProgress(tracker.GetSnapshot());
                                 float evalLoss = EvalDrumTierLossEx(
                                     wav, in sample, tier, sampleRate, is6581, multispeed, enableAaDecimation: 1);
-                                float finalLoss = float.IsFinite(evalLoss) && evalLoss >= 0f ? evalLoss : tier.Loss;
+                                float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
                                     tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true);
                                 float gainDb = SidFontVisuals.ComputeGainDb(wav, tierMonoWav);
@@ -923,7 +978,7 @@ public sealed partial class SidFontBuilderService
                                 float evalLoss = EvalMelodicTierLossEx(
                                     refs, samples, tier, sampleRate, is6581, multispeed, voicesMode,
                                     enableAaDecimation: 1, enableOnsetAlign: 1);
-                                float finalLoss = float.IsFinite(evalLoss) && evalLoss >= 0f ? evalLoss : tier.Loss;
+                                float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
                                     tier, pitches[centerIdx], gateSec, velDyn, multispeed, sampleRate, is6581, aaDecimation: true);
                                 float gainDb = SidFontVisuals.ComputeGainDb(refs[centerIdx], tierMonoWav);
