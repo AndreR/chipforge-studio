@@ -140,23 +140,27 @@
             },
             {
               "key": "7xy",
-              "description": "Wavetable-pointer naar xy"
+              "description": "Wave Ctrl-register instellen ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Pulsetable-pointer naar xy"
+              "description": "Wavetable-pointer naar xy zetten"
             },
             {
               "key": "9xy",
-              "description": "Filtertable-pointer naar xy"
+              "description": "Pulsetable-pointer naar xy zetten"
             },
             {
               "key": "Axy",
-              "description": "Filterrouting & resonantie instellen"
+              "description": "Filtertable-pointer naar xy zetten"
             },
             {
               "key": "Bxy",
-              "description": "Filter-cutoff instellen ($00–$FF)"
+              "description": "Filterrouting & resonantie instellen (B00 = filter stoppen)"
+            },
+            {
+              "key": "Cxy",
+              "description": "Filter cutoff instellen ($00–$FF)"
             },
             {
               "key": "Dxy",
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Diagnoseconsole tonen / verbergen"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Nieuw leeg SID-nummer"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Nummer vanaf het begin afspelen"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Paniek: afspelen stoppen & alle live noten uit"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Selectie wissen / overlay sluiten"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Gefocust patroon herhalen"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Actieve stem dempen / solo schakelen"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Stem 1–9 dempen / solo schakelen"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Opdrachtenpalet / Zoeken & vervangen"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Selectiecyclus: kolom / patroon / song"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Mix-plakken / selectie herhalen"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Rij invoegen / verwijderen over alle stemmen"
             }
           ]
         },

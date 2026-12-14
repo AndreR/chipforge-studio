@@ -89,6 +89,20 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (e.PropertyName == nameof(ProjectSession.Multispeed) && !_loadingSettings)
                 SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
+            if (e.PropertyName is nameof(ProjectSession.HasMidi) or nameof(ProjectSession.IsBatch))
+            {
+                OnPropertyChanged(nameof(ShowCliPreview));
+                OnPropertyChanged(nameof(StatusBarContextText));
+                OnPropertyChanged(nameof(StatusBarContextTip));
+            }
+        };
+        Tracker.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(TrackerViewModel.SelectedSubColumn))
+            {
+                OnPropertyChanged(nameof(StatusBarContextText));
+                OnPropertyChanged(nameof(StatusBarContextTip));
+            }
         };
         Session.StrophePlanReplaced += Preview.NotifySectionsChanged;
         Synth.InstrumentsChanged += Arrangement.RefreshInstrumentItems;
@@ -231,6 +245,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stageSwapSid23;
     [ObservableProperty] private bool _stageVfdLocalizeFilters;
     [ObservableProperty] private bool _autoCheckUpdates = true;
+    [ObservableProperty] private bool _autoCreateBlankSongOnLaunch = true;
     [ObservableProperty] private bool _hasAvailableUpdate;
     [ObservableProperty] private string _availableUpdateVersion = "";
     [ObservableProperty] private string _availableUpdateUrl = "";
@@ -285,6 +300,37 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnStageSwapSid23Changed(bool value) => ScheduleSave();
     partial void OnStageVfdLocalizeFiltersChanged(bool value) => ScheduleSave();
     partial void OnAutoCheckUpdatesChanged(bool value) => ScheduleSave();
+    partial void OnAutoCreateBlankSongOnLaunchChanged(bool value) => ScheduleSave();
+
+    /// <summary>True when StatusBar should show the CLI converter command instead of standalone tracker hints.</summary>
+    public bool ShowCliPreview => Session.HasMidi || Session.IsBatch;
+
+    private bool IsTrackerFxColumnActive =>
+        !ShowCliPreview
+        && ActiveWorkspace == Workspace.Tracker
+        && Tracker.SelectedSubColumn is TrackerSubColumn.FxCmd or TrackerSubColumn.FxDataHi or TrackerSubColumn.FxDataLo;
+
+    public string StatusBarContextText => ShowCliPreview
+        ? CliPreview
+        : (IsTrackerFxColumnActive
+            ? Loc.Instance["StatusBarTrackerFxHint"]
+            : Loc.Instance["StatusBarStandaloneHint"]);
+
+    public string StatusBarContextTip => ShowCliPreview
+        ? CliPreview
+        : (IsTrackerFxColumnActive
+            ? Loc.Instance["StatusBarTrackerFxHintTip"]
+            : Loc.Instance["StatusBarStandaloneHintTip"]);
+
+    /// <summary>Creates a blank playable SID song on interactive startup when enabled and no song/recovery is active.</summary>
+    public async Task InitializeDefaultPlayableLaunchAsync()
+    {
+        if (!AutoCreateBlankSongOnLaunch || Session.HasActiveSong || Session.IsBatch)
+            return;
+        await Tracker.CreateNewStandaloneSongAsync();
+        if (!_settings.Workspace.HasValue)
+            ActiveWorkspace = Workspace.Tracker;
+    }
 
     public string UpdatePillText => string.IsNullOrWhiteSpace(AvailableUpdateVersion)
         ? ""
@@ -472,6 +518,8 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSidFont));
         OnPropertyChanged(nameof(IsTools));
         OnPropertyChanged(nameof(WorkspaceTitle));
+        OnPropertyChanged(nameof(StatusBarContextText));
+        OnPropertyChanged(nameof(StatusBarContextTip));
         if (value != Workspace.Synth)
             CanReturnToTracker = false;
         if (value == Workspace.Timeline)
@@ -519,7 +567,13 @@ public sealed partial class MainViewModel : ObservableObject
         ScheduleSave();
     }
 
-    public void UpdateCliPreview() => CliPreview = Session.BuildCliPreview();
+    public void UpdateCliPreview()
+    {
+        CliPreview = Session.BuildCliPreview();
+        OnPropertyChanged(nameof(ShowCliPreview));
+        OnPropertyChanged(nameof(StatusBarContextText));
+        OnPropertyChanged(nameof(StatusBarContextTip));
+    }
 
     private bool _syncingPreset;
 
@@ -592,6 +646,8 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(WorkspaceTitle));
         OnPropertyChanged(nameof(UndoTip));
         OnPropertyChanged(nameof(RedoTip));
+        OnPropertyChanged(nameof(StatusBarContextText));
+        OnPropertyChanged(nameof(StatusBarContextTip));
         SyncPresetIndex();
     }
 
@@ -631,6 +687,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.StageSwapSid23 is bool s23) StageSwapSid23 = s23;
                 if (s.StageVfdLocalizeFilters is bool svl) StageVfdLocalizeFilters = svl;
                 if (s.AutoCheckUpdates is bool acu) AutoCheckUpdates = acu;
+                if (s.AutoCreateBlankSongOnLaunch is bool acb) AutoCreateBlankSongOnLaunch = acb;
                 _lastUpdateCheckUtc = s.LastUpdateCheckUtc;
                 RecentFiles.Clear();
                 if (s.RecentFiles is { Count: > 0 })
@@ -694,6 +751,7 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.StageSwapSid23 = StageSwapSid23;
         _settings.StageVfdLocalizeFilters = StageVfdLocalizeFilters;
         _settings.AutoCheckUpdates = AutoCheckUpdates;
+        _settings.AutoCreateBlankSongOnLaunch = AutoCreateBlankSongOnLaunch;
         _settings.LastUpdateCheckUtc = _lastUpdateCheckUtc;
         _settings.RecentFiles = RecentFiles.ToList();
         _settings.SidFontPaths = SidFont.LoadedPacks

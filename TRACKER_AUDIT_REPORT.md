@@ -72,19 +72,19 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 
 ### Domain A: Time-to-First-Note & Project Initialization
 
-#### [ ] A-01: No Default Blank Project or Audio Engine Ready at Launch
+#### [x] A-01: No Default Blank Project or Audio Engine Ready at Launch
 - **Severity:** High | **Category:** A (Project Initialization)
 - **Current State:** `App.OnFrameworkInitializationCompleted` (`src/ChipForge.Gui/App.axaml.cs:19-58`) opens `MainWindow` on `Workspace.Project` (`MainViewModel.cs:197`) with `HasActiveSong == false` (`ProjectSession.cs:243`) and empty `LastSidInstruments`. Meanwhile, `PreviewAudioService.EnsureDefaultSidInstrumentsLoaded` (`src/ChipForge.Core/PreviewAudioService.cs:2450-2463`) exists with zero callers.
 - **Composer Impact:** Opening the app and pressing a key produces silence; all composition views (`TrackerView`, `SynthView`, `TimelineView`) show empty-state placeholders.
 - **Concrete Improvement Proposal:** Add a user setting (`AutoCreateBlankSongOnLaunch`, default `true` when no startup file arg is passed) in `MainViewModel` that calls `StartNewStandaloneSong()` or `EnsureDefaultSidInstrumentsLoaded()` so the Tracker/Synth are immediately playable, or land first-time users on a clean choice card (*New Blank SID Song* / *Open Project* / *Import MIDI or SNG*).
 
-#### [ ] A-02: No Global `Ctrl+N` Shortcut or Header/Project "New Song" Action
+#### [x] A-02: No Global `Ctrl+N` Shortcut or Header/Project "New Song" Action
 - **Severity:** High | **Category:** A (Project Initialization)
 - **Current State:** `MainWindow.OnWindowKeyDown` (`src/ChipForge.Gui/Shell/MainWindow.axaml.cs:329-385`), `HeaderBar.axaml:81-101`, and `ProjectView.axaml` have no "New Song" button or `Ctrl+N` binding. Users must navigate to `TrackerView` (`Ctrl+5`) to click `+ New Empty SID Song` (`TrackerView.axaml:360`) or `Song ▾ → + New` (`TrackerView.axaml:85`).
 - **Composer Impact:** Violates standard desktop DAW/tracker muscle memory (`Ctrl+N` = New Project) and hides blank-song creation behind a secondary tab.
 - **Concrete Improvement Proposal:** Bind `Ctrl+N` in `MainWindow.OnWindowKeyDown` to `ShellActions.NewStandaloneSongAsync()` (with dirty-state confirmation), add a `+ New Song` button to `HeaderBar.axaml` and `ProjectView.axaml`, and switch workspace to `Workspace.Tracker` on creation.
 
-#### [ ] A-03: Empty Standalone Song Cannot Start Transport Playback
+#### [x] A-03: Empty Standalone Song Cannot Start Transport Playback
 - **Severity:** Low | **Category:** A (Project Initialization)
 - **Current State:** `LoadStandaloneSidPreview` (`src/ChipForge.Core/PreviewAudioService.cs:2104-2111`) receives 0 timeline events for a blank 256-row song, calls `chipforge_audio_stop()`, and returns `0` events, leaving Transport Play inactive until at least one note is entered.
 - **Composer Impact:** Minor confusion if a composer presses Play to watch the playhead scroll or record live MIDI/step notes on a blank pattern.
@@ -112,13 +112,13 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 - **Composer Impact:** Triplets (`3`, `6`), dotted rhythms, or larger steps (`12`, `16`) cannot be selected, and composers must reach for the mouse to change step size.
 - **Concrete Improvement Proposal:** Expand `StepChoices` to `0..16` (or `NumericUpDown`/stepper) and bind `Ctrl+Up`/`Ctrl+Down` or `[`/`]` (or `Alt+0..9`) to adjust `EditStep` directly from the keyboard.
 
-#### [ ] B-04: `Ins` / `Shift+Back` Ripple-Shift Entire Song Instead of Respecting Pattern Bounds
+#### [x] B-04: `Ins` / `Shift+Back` Ripple-Shift Entire Song Instead of Respecting Pattern Bounds
 - **Severity:** High | **Category:** B (Row & Block Operations)
 - **Current State:** `InsertRowOnCurrentVoice` and `DeleteRowOnCurrentVoice` (`src/ChipForge.Gui/ViewModels/TrackerViewModel.Editing.cs:359-407`) shift rows across `0..snap.TotalRows - 1` on a single voice, ignoring pattern boundaries even in `SinglePattern` mode, and offer no all-voice insert/delete.
 - **Composer Impact:** Inserting a row in Pattern 01 shifts every downstream bar/pattern in the entire song out of phase on that voice.
 - **Concrete Improvement Proposal:** Scope `Ins` / `Shift+Back` to the active pattern's `[patStart .. patStart + patLen - 1]` range (using `FocusedPatternStartRow` / `FocusedPatternLength` or `PatternAt(ch, row)`), and add `Ctrl+Ins` / `Ctrl+Shift+Back` for all-voice row insert/delete within the pattern.
 
-#### [ ] B-05: Missing Sub-Column Selection, `Ctrl+A`, Mix-Paste, Flood/Fill, Shrink/Expand & Real Find/Replace
+#### [x] B-05: Missing Sub-Column Selection, `Ctrl+A`, Mix-Paste, Flood/Fill, Shrink/Expand & Real Find/Replace
 - **Severity:** High | **Category:** B (Row & Block Operations)
 - **Current State:**
   - Selection (`TrackerViewModel.Editing.cs:150-185`) always selects entire cells `(Note+Inst+Cmd+Data)`—no single sub-column selection (e.g., FX-only).
@@ -133,19 +133,19 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
   3. Add `Ctrl+Shift+V` (Mix-Paste), `Ctrl+F` (Flood selection), and `Ctrl+Shift+E` / `Ctrl+Shift+S` (Expand/Shrink ×2 / ÷2).
   4. Make `InterpolateFxInSelection` support nibble-wise interpolation for nibbled commands (`6xy`, `5xy`, `Bxy`) and optional exponential curve.
 
-#### [ ] B-06: Wide-Mode Sub-Column Hit-Testing & Highlighting Bug
+#### [x] B-06: Wide-Mode Sub-Column Hit-Testing & Highlighting Bug
 - **Severity:** Medium | **Category:** B (Navigation & Modes)
 - **Current State:** In `IsWideMode`, `GetSubColumnRect` and `HitTestSubColumn` (`src/ChipForge.Gui/Controls/TrackerGridControl.cs:1104-1142`) highlight the entire `INSTR`/`EFFEKT` field and only hit-test `InstHi`/`FxCmd`, even though `Left`/`Right` still step through `InstHi→InstLo` and `FxCmd→FxDataHi→FxDataLo`.
 - **Composer Impact:** Clicking the second hex digit of an instrument or FX parameter places the cursor on the first digit, causing accidental overwrites.
 - **Concrete Improvement Proposal:** Measure exact glyph offsets for `InstHi`/`InstLo` and `FxCmd`/`FxDataHi`/`FxDataLo` in `IsWideMode` just like compact mode.
 
-#### [ ] B-07: Quick Instrument Re-assignment Fails Unless Cursor Is on `InstHi`/`InstLo`
+#### [x] B-07: Quick Instrument Re-assignment Fails Unless Cursor Is on `InstHi`/`InstLo`
 - **Severity:** Medium | **Category:** B (Row & Block Operations)
 - **Current State:** `ApplyInstrumentFromDock` (`src/ChipForge.Gui/ViewModels/TrackerViewModel.Editing.cs:409-432`) only writes the instrument to the grid if `IsEditMode && SelectedSubColumn is InstHi or InstLo`.
 - **Composer Impact:** Clicking an instrument in the dock while on the `Note` column (the default) does not update the current note or selection.
 - **Concrete Improvement Proposal:** Add double-click (or `Ctrl+Click` / `"Apply to Selection"` button) in the Instrument Dock to assign `FocusedInstrumentId` to all note-bearing rows in the current selection (or cursor cell) regardless of `SelectedSubColumn`.
 
-#### [ ] B-08: Keyboard Layout Label Mismatch & No Keymap Remapping
+#### [x] B-08: Keyboard Layout Label Mismatch & No Keymap Remapping
 - **Severity:** Low | **Category:** B (Note Entry)
 - **Current State:** `TrackerGridControl.TryMapPianoKey` (`L1144-1182`) and `SynthView.OnGlobalKeyDown` (`SynthView.axaml.cs:114-124`) use `e.PhysicalKey` (good: works on QWERTY & QWERTZ), but `PianoKeyboard.KeyHints` (`src/ChipForge.Gui/Controls/PianoKeyboard.cs:21-24`) hardcodes German QWERTZ labels (`Y, S, X...`) while `Locales/Help/en.json:345` documents QWERTY (`Z–M / Q–P`). Base octave keys `,`/`.` (`TrackerGridControl.cs:1062-1073`) use logical `e.Key` instead of `PhysicalKey`. No remapping exists in `SettingsStore.cs`.
 - **Composer Impact:** Non-German users see wrong key hints on the on-screen piano; international layouts with different `,`/`.` positions may have awkward octave keys.
@@ -184,7 +184,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 - **Composer Impact:** Game soundtrack composers cannot organize or clean up subtunes (Title, Level 1, Game Over) or export multi-subtune 3-SID packs.
 - **Concrete Improvement Proposal:** Add subtune Rename/Duplicate/Delete/Move actions next to the subtune selector, and warn explicitly (or implement 3-SID subtune triplet packing in `DualSid.SerializeMultiSubtuneSng`) instead of silently dropping subtunes.
 
-#### [ ] C-05: NTSC (60 Hz) Hardcoded to PAL (50 Hz) in Multiple Core Paths
+#### [x] C-05: NTSC (60 Hz) Hardcoded to PAL (50 Hz) in Multiple Core Paths
 - **Severity:** Medium | **Category:** C (Timing)
 - **Current State:** While `ProjectSession.VideoStandardIndex` (`ProjectSession.cs:116`) updates preview playback and PSID header byte `0x77` (`Pipeline.cs:473-478`), `SngReader.ReadBytes` (`SngReader.cs:161`) and `ChannelAllocator.ApplyExpressiveMidiTempos` (`ChannelAllocator.Tempo.cs:312`) hardcode `50.0` Hz, and `DualSid.WriteSngBodyAfterOrders` (`DualSid.cs:417`) hardcodes `sng.Add(0); // ntsc (0 = PAL)` in the GTUltra footer.
 - **Composer Impact:** NTSC `.sng` exports lose their NTSC flag when reopened, and imported NTSC `.sng` files display wrong BPM/duration estimates.
@@ -230,7 +230,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 - **Composer Impact:** Saving and reloading an instrument bank destroys all Pulse, Filter, and Vibrato design; composers cannot exchange standard GoatTracker `.ins` patches in `SynthView`.
 - **Concrete Improvement Proposal:** Extend `SavedPatchEntry` to serialize full `SidInstrument` + referenced `PTBL`/`FTBL`/`STBL` slices (or reuse `ProjectInstrumentEntry`), and add `Import .ins` / `Export .ins` buttons to `SynthView` using `SidFontInsCodec`.
 
-#### [ ] D-05: Hard-Restart, RingMod/Sync & Combined Waveforms Buried or Incomplete
+#### [x] D-05: Hard-Restart, RingMod/Sync & Combined Waveforms Buried or Incomplete
 - **Severity:** Medium | **Category:** D (SID Hardware Semantics)
 - **Current State:**
   - `GateTimer` (`NoHR 0x80`, `NoGateOff 0x40`, HR ticks `0x00–0x3F`) and `FirstWave` (`0x09` Test+Gate, `0xFE/0xFF` Legato) are raw hex boxes inside a collapsed `"Expert"` expander (`SynthView.axaml:652-666`).
@@ -244,7 +244,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 
 ### Domain E: Playback, Live Feedback & Debugging Tools
 
-#### [ ] E-01: No Keyboard Shortcuts for Channel Mute/Solo, Panic, or Play-from-Start
+#### [x] E-01: No Keyboard Shortcuts for Channel Mute/Solo, Panic, or Play-from-Start
 - **Severity:** High | **Category:** E (Transport & Monitoring)
 - **Current State:**
   - Mute and Solo work via mouse clicks in `TrackerGridControl`, `MonitorDock`, and `ScopeStageView`, triggering a full `RenderAndLoadAsync` re-render (`TrackerViewModel.Tools.cs:143-163`), **but zero keyboard shortcuts** exist for Mute or Solo.
@@ -300,7 +300,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 - **Composer Impact:** Reopening a saved project loses workspace/loop context and Audio2Sid links, and CLI project exports lose custom patches.
 - **Concrete Improvement Proposal:** Populate/restore `ActiveWorkspace`, `LoopStartSec`/`LoopEndSec`, `CreatedUtc`, and `AudioRefMapPath`; show an explicit error toast if an external source file is missing; and map `project.Instruments` in `ApplyToOptions`.
 
-#### [ ] F-04: Silent Export Failures & Missing Pre-Export Validation (`.sid`, `.prg`, `.mid`, `TablePruner`)
+#### [x] F-04: Silent Export Failures & Missing Pre-Export Validation (`.sid`, `.prg`, `.mid`, `TablePruner`)
 - **Severity:** High | **Category:** F (Export & Validation)
 - **Current State:**
   - `Pipeline.RelocateSngBytes` (`Pipeline.cs:979-1022`) returns `Ok = true` even when `binSize > maxRamBytes` prevents writing the `.sid` file.
@@ -316,7 +316,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
 
 ### Domain G: Converter-Bias Anti-Patterns & Public-Release Discoverability
 
-#### [ ] G-01: Converter-First Chrome, Empty States & Read-Only Composer Views
+#### [x] G-01: Converter-First Chrome, Empty States & Read-Only Composer Views
 - **Severity:** High | **Category:** G (Converter-Bias)
 - **Current State:**
   - Default startup workspace is `Project & Conversion` (`MainViewModel.cs:197`), `HeaderBar` prioritizes `"Open MIDI..."` and `"Convert (F5)"`, and `StatusBar` permanently shows `chipforge <input.mid> --score` (`StatusBar.axaml:81-84`).
@@ -330,7 +330,7 @@ Below is an end-to-end trace of a composer launching ChipForge Studio to write a
   2. Put `+ Freehand` alongside `+ From SidFont…` in `SynthView`'s empty state.
   3. Make the Drum Sequencer map to user-tagged Kick/Snare/Hat instruments (or auto-create standard SID drum patches on scratch songs) instead of hardcoded German medieval names.
 
-#### [ ] G-02: Zero Bundled Example Songs & Incomplete Shortcut/FX Discoverability
+#### [x] G-02: Zero Bundled Example Songs & Incomplete Shortcut/FX Discoverability
 - **Severity:** Medium | **Category:** G (Discoverability)
 - **Current State:**
   - Neither `src/ChipForge.Gui`, `packaging/`, nor `.github/workflows/release.yml:108-130` bundles any example `.sng` or `.chipforge` songs.
@@ -362,12 +362,12 @@ Effort estimates reflect **AI-agent implementation scope**: **S** (localized edi
 
 | Done | ID | Task | Effort | Dependencies | Target Files |
 | :-: | :-: | :--- | :---: | :--- | :--- |
-| [ ] | **P2-1** | **Global `Ctrl+N`, Default Playable State & De-biased Standalone UI (A-01, A-02, G-01):** Add `Ctrl+N` / Header `+ New Song`, hide MIDI `Variant Routing` & SF2 ERB hints when `!HasMidi`, add `+ Freehand` to `SynthView` empty state, and show Tracker FX hints in `StatusBar` instead of CLI command. | **M** | None | `MainWindow.axaml.cs`, `HeaderBar.axaml`, `StatusBar.axaml`, `SynthView.axaml` |
-| [ ] | **P2-2** | **Pattern-Scoped Row Insert/Delete, `Ctrl+A`, Sub-Column Selection & Mix-Paste/Flood (B-04, B-05, B-06, B-07):** Scope `Ins`/`Shift+Back` to pattern bounds, add `Ctrl+A`, sub-column selection mask, `Ctrl+Shift+V` Mix-Paste, `Ctrl+F` Flood, nibble-aware `Ctrl+I`, wide-mode hit-test fix, and double-click instrument assignment. | **M** | P1-2 | `TrackerGridControl.cs`, `TrackerViewModel.Editing.cs` |
-| [ ] | **P2-3** | **Fast Transport, Mute/Solo & Panic Shortcuts (E-01):** Bind Mute/Solo hotkeys (without full re-render), `Shift+Escape` Panic, `Ctrl+F5` Play-from-Start, and `Ctrl+L` Loop Pattern; support playing empty scratch buffers (A-03). | **M** | None | `TrackerGridControl.cs`, `MainWindow.axaml.cs`, `PreviewAudioService.cs`, `audio_player.rs` |
-| [ ] | **P2-4** | **Readable Hard-Restart, Plain Patch Duplicate & Synth Drum Kit (D-05, G-01):** Replace raw `GateTimer`/`FirstWave` hex boxes with labeled toggles, add plain `Duplicate` patch button, and replace hardcoded German drum keywords with generic/tagged SID drum patches. | **M** | P1-3 | `SynthView.axaml`, `SynthViewModel.cs`, `TrackerViewModel.Tools.cs` |
-| [ ] | **P2-5** | **NTSC Timing & Export Validation Warnings (C-05, F-04):** Thread `isNtsc` through `SngReader`/`DualSid`/`ChannelAllocator.Tempo`, restrict `Sid2Address` to `$D420`, add `.prg` multispeed/multi-SID/NTSC warnings, and color-code `TABLES` at `>= 220`/`255`. | **M** | None | `SngReader.cs`, `DualSid.cs`, `SidToPrgExporter.cs`, `TrackerView.axaml` |
-| [ ] | **P2-6** | **Bundled Example Tracks & Synced Docs/Hints (B-08, G-02):** Bundle 2–3 CC0 `.chipforge`/`.sng` demo songs, align `PianoKeyboard.KeyHints` with locale keyboard layout, and update `Shift+F1` + `Help/*.json`. | **S** | None | `packaging/`, `PianoKeyboard.cs`, `TrackerView.axaml`, `Locales/Help/*.json` |
+| [x] | **P2-1** | **Global `Ctrl+N`, Default Playable State & De-biased Standalone UI (A-01, A-02, G-01):** Add `Ctrl+N` / Header `+ New Song`, hide MIDI `Variant Routing` & SF2 ERB hints when `!HasMidi`, add `+ Freehand` to `SynthView` empty state, and show Tracker FX hints in `StatusBar` instead of CLI command. | **M** | None | `MainWindow.axaml.cs`, `HeaderBar.axaml`, `StatusBar.axaml`, `SynthView.axaml` |
+| [x] | **P2-2** | **Pattern-Scoped Row Insert/Delete, `Ctrl+A`, Sub-Column Selection & Mix-Paste/Flood (B-04, B-05, B-06, B-07):** Scope `Ins`/`Shift+Back` to pattern bounds, add `Ctrl+A`, sub-column selection mask, `Ctrl+Shift+V` Mix-Paste, `Ctrl+F` Flood, nibble-aware `Ctrl+I`, wide-mode hit-test fix, and double-click instrument assignment. | **M** | P1-2 | `TrackerGridControl.cs`, `TrackerViewModel.Editing.cs` |
+| [x] | **P2-3** | **Fast Transport, Mute/Solo & Panic Shortcuts (E-01):** Bind Mute/Solo hotkeys (without full re-render), `Shift+Escape` Panic, `Ctrl+F5` Play-from-Start, and `Ctrl+L` Loop Pattern; support playing empty scratch buffers (A-03). | **M** | None | `TrackerGridControl.cs`, `MainWindow.axaml.cs`, `PreviewAudioService.cs`, `audio_player.rs` |
+| [x] | **P2-4** | **Readable Hard-Restart, Plain Patch Duplicate & Synth Drum Kit (D-05, G-01):** Replace raw `GateTimer`/`FirstWave` hex boxes with labeled toggles, add plain `Duplicate` patch button, and replace hardcoded German drum keywords with generic/tagged SID drum patches. | **M** | P1-3 | `SynthView.axaml`, `SynthViewModel.cs`, `TrackerViewModel.Tools.cs` |
+| [x] | **P2-5** | **NTSC Timing & Export Validation Warnings (C-05, F-04):** Thread `isNtsc` through `SngReader`/`DualSid`/`ChannelAllocator.Tempo`, restrict `Sid2Address` to `$D420`, add `.prg` multispeed/multi-SID/NTSC warnings, and color-code `TABLES` at `>= 220`/`255`. | **M** | None | `SngReader.cs`, `DualSid.cs`, `SidToPrgExporter.cs`, `TrackerView.axaml` |
+| [x] | **P2-6** | **Bundled Example Tracks & Synced Docs/Hints (B-08, G-02):** Bundle 2–3 CC0 `.chipforge`/`.sng` demo songs, align `PianoKeyboard.KeyHints` with locale keyboard layout, and update `Shift+F1` + `Help/*.json`. | **S** | None | `packaging/`, `PianoKeyboard.cs`, `TrackerView.axaml`, `Locales/Help/*.json` |
 
 ### Phase 3 — Pro Chiptune / SID Power Features (Future Releases)
 

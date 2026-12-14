@@ -140,23 +140,27 @@
             },
             {
               "key": "7xy",
-              "description": "Aseta Wavetable-osoitin kohtaan xy"
+              "description": "Aseta Wave Ctrl -rekisteri ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Aseta Pulsetable-osoitin kohtaan xy"
+              "description": "Aseta Wavetable-osoitin kohtaan xy"
             },
             {
               "key": "9xy",
-              "description": "Aseta Filtertable-osoitin kohtaan xy"
+              "description": "Aseta Pulsetable-osoitin kohtaan xy"
             },
             {
               "key": "Axy",
-              "description": "Suotimen reititys & resonanssi"
+              "description": "Aseta Filtertable-osoitin kohtaan xy"
             },
             {
               "key": "Bxy",
-              "description": "Suotimen rajataajuus ($00–$FF)"
+              "description": "Aseta suotimen reititys ja resonanssi (B00 = pysäytä suodin)"
+            },
+            {
+              "key": "Cxy",
+              "description": "Aseta suotimen cutoff ($00–$FF)"
             },
             {
               "key": "Dxy",
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Näytä / piilota diagnostiikkakonsoli"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Uusi tyhjä SID-kappale"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Toista kappale alusta"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Paniikki: pysäytä toisto ja katkaise kaikki äänet"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Poista valinta / sulje peittokuva"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Silmukoi valittu patterni"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Mykistä / Soolo aktiivinen ääni"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Mykistä / Soolo ääni 1–9"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Avaa komentovalikko / Etsi ja korvaa"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Valintasykli: sarake / patterni / kappale"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Sekoitusliitä / täytä valinta"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Lisää / poista rivi kaikilta ääniltä"
             }
           ]
         },

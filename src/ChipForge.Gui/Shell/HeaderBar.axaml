@@ -79,6 +79,10 @@
           </StackPanel>
           <Button.Flyout>
             <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="OnProjectMenuOpening">
+              <MenuItem Header="{l:T TrackerNewSong}" InputGesture="Ctrl+N" Click="OnNewSongClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconPlus}" /></MenuItem.Icon>
+              </MenuItem>
+              <Separator />
               <MenuItem Header="{l:T BrowseMidi}" InputGesture="Ctrl+O" Click="OnOpenMidiClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconNote}" /></MenuItem.Icon>
               </MenuItem>
@@ -90,6 +94,7 @@
               </MenuItem>
               <Separator />
               <MenuItem Name="RecentFilesMenu" Header="{l:T RecentFilesMenu}" />
+              <MenuItem Name="ExamplesMenu" Header="{l:T ExamplesMenu}" />
               <Separator />
               <MenuItem Header="{l:T LoadProject}" InputGesture="Ctrl+Shift+O" Click="OnLoadProjectClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconFolderOpen}" /></MenuItem.Icon>
@@ -266,7 +271,7 @@
             <Flyout Placement="BottomEdgeAlignedRight">
               <StackPanel Spacing="10" MinWidth="260" Margin="4">
                 <TextBlock Classes="section" Text="{l:T SectionAppearance}" />
-                <Grid ColumnDefinitions="72,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                <Grid ColumnDefinitions="72,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
                   <TextBlock Classes="label" Text="{l:T Theme}" />
                   <Border Grid.Column="1" Classes="segGroup">
                     <StackPanel Orientation="Horizontal">
@@ -277,6 +282,8 @@
                   </Border>
                   <TextBlock Grid.Row="1" Classes="label" Text="{l:T LanguageLabel}" />
                   <ComboBox Grid.Row="1" Grid.Column="1" Classes="dense" Width="80" ItemsSource="{Binding Languages}" SelectedIndex="{Binding LanguageIndex}" />
+                  <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Classes="switch" Margin="0,4,0,0"
+                            Content="{l:T SettingsAutoBlankLaunch}" IsChecked="{Binding AutoCreateBlankSongOnLaunch}" />
                 </Grid>
               </StackPanel>
             </Flyout>

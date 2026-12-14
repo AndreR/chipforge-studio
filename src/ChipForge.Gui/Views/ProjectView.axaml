@@ -38,6 +38,43 @@
   <ScrollViewer Padding="16,14">
     <StackPanel Spacing="14" MaxWidth="1480" HorizontalAlignment="Stretch">
 
+      <!-- Quick-Start Mode Bar (Compose from scratch vs. Import MIDI / Audio / SNG) -->
+      <Border Classes="card" Padding="12,10">
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="8">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="6">
+            <TextBlock Classes="section" Text="{l:T ProjectQuickStartTitle}" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <Button Name="ProjectNewSongBtn" Classes="primary dense" Click="OnNewSongClick" ToolTip.Tip="Ctrl+N">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconPlus}" />
+                <TextBlock Text="{l:T TrackerNewSong}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="dense" Click="OnBrowseMidiClick" ToolTip.Tip="Ctrl+O">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconNote}" />
+                <TextBlock Text="{l:T BrowseMidi}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="dense" Click="OnOpenSngClick">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconTracker}" />
+                <TextBlock Text="{l:T TrackerOpenSng}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button Classes="dense" Click="OnLoadProjectClick" ToolTip.Tip="Ctrl+Shift+O">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconFolderOpen}" />
+                <TextBlock Text="{l:T LoadProject}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Separator Classes="v" />
+            <TextBlock Classes="label" Text="{l:T ProjectExamplesLabel}" VerticalAlignment="Center" />
+            <WrapPanel Name="QuickExamplesPanel" Orientation="Horizontal" ItemSpacing="6" LineSpacing="4" VerticalAlignment="Center" />
+          </FlexPanel>
+          <CheckBox Classes="switch" Content="{l:T ProjectAutoBlankStartup}" IsChecked="{Binding AutoCreateBlankSongOnLaunch}" />
+        </FlexPanel>
+      </Border>
+
       <!-- Workspace title + preset strip -->
       <StackPanel Spacing="8">
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -251,7 +288,7 @@
               <Grid ColumnDefinitions="120,*" ColumnSpacing="10" IsVisible="{Binding Session.IsMultiSid}">
                 <StackPanel Grid.Column="0" Spacing="4">
                   <TextBlock Classes="label" Text="{l:T Sid2Addr}" />
-                  <TextBox Classes="mono" Text="{Binding Session.Sid2Address}" PlaceholderText="$D420" />
+                  <TextBox Classes="mono muted" Text="{Binding Session.Sid2Address}" IsReadOnly="True" PlaceholderText="$D420" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Spacing="4">
                   <TextBlock Classes="label" Text="{l:T StereoStage}" />

@@ -140,22 +140,26 @@
             },
             {
               "key": "7xy",
-              "description": "Wavetable mutató beállítása: xy"
+              "description": "Wave Ctrl regiszter beállítása ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Pulsetable mutató beállítása: xy"
+              "description": "Wavetable mutató beállítása (xy)"
             },
             {
               "key": "9xy",
-              "description": "Filtertable mutató beállítása: xy"
+              "description": "Pulsetable mutató beállítása (xy)"
             },
             {
               "key": "Axy",
-              "description": "Szűrő útvonal és rezonancia"
+              "description": "Filtertable mutató beállítása (xy)"
             },
             {
               "key": "Bxy",
+              "description": "Szűrő útválasztás és rezonancia (B00 = szűrő leállítása)"
+            },
+            {
+              "key": "Cxy",
               "description": "Szűrő vágási frekvencia ($00–$FF)"
             },
             {
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Diagnosztikai konzol be/ki"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Új üres SID-dal"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Dal lejátszása az elejétől"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Pánik: lejátszás leállítása és minden hang kikapcsolása"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Kijelölés törlése / panel bezárása"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Fókuszált pattern loopolása"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Aktív hang némítása / szólózása"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Hang 1–9 némítása / szólózása"
             }
           ]
         },
@@ -342,7 +370,7 @@
           "body": "Szerkesztési mód és blokkműveletek:",
           "rows": [
             {
-              "key": "Z–M / Q–P",
+              "key": "Y–M / Q–Z / Q–P",
               "description": "Hangjegyek bevitele 2+ oktávon (0–F hex Inst/FX)"
             },
             {
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Parancspaletta / Keresés és csere"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Kijelölési ciklus: oszlop / pattern / dal"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Mix-beillesztés / kijelölés kitöltése"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Sor beszúrása / törlése minden hangon"
             }
           ]
         },
@@ -396,7 +436,7 @@
           "body": "A kiválasztott SID hangszer élő meghallgatása:",
           "rows": [
             {
-              "key": "Z–M / Q–I",
+              "key": "Y–M / Q–I",
               "description": "Hangszer megszólaltatása 2 oktávon PC-billentyűzettel"
             },
             {

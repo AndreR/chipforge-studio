@@ -178,6 +178,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _instBudgetText = "—";
     [ObservableProperty] private IBrush _instStatusBrush = StatusNeutralBrush;
     [ObservableProperty] private string _tablesBudgetText = "—";
+    [ObservableProperty] private IBrush _tablesStatusBrush = StatusNeutralBrush;
     [ObservableProperty] private string _orderPeakText = "—";
     [ObservableProperty] private IBrush _orderStatusBrush = StatusNeutralBrush;
     [ObservableProperty] private string _rasterBudgetText = "—";
@@ -237,6 +238,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             var before = _session.CaptureTrackerState();
             _session.ChannelPatternLens[ch] = next;
             OnPropertyChanged();
+            ApplyChannelPatternLengthToArrangement(ch, next);
             _session.MarkDirty();
             _session.NotifyTrackerOverridesChanged();
             var after = _session.CaptureTrackerState();
@@ -331,7 +333,9 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         SyncBypassEditsFromSession(clearCachedArrangement: false);
         SyncSubtunesFromSession();
         Snapshot = PreviewAudioService.LastTrackerSnapshot;
-        if (Snapshot is null && (GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } fallbackArr)
+        if (Snapshot is null
+            && PreviewAudioService.LastSidInstruments.Count > 0
+            && (GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } fallbackArr)
         {
             RebuildSnapshotImmediate(fallbackArr);
             return;

@@ -278,6 +278,19 @@ public sealed partial class PreviewController : ObservableObject
     public int MonitorVoiceCount => IsSidPreview ? _session.VoiceCount : Math.Clamp(_session.TrackSummaries.Count, 1, 9);
     public IReadOnlySet<int> MutedChannelPositions => _mutedPositionsCache;
 
+    public ushort GetSidVoiceMuteMask()
+    {
+        if (!IsSidPreview) return 0;
+        ushort mask = 0;
+        for (int i = 0; i < Channels.Count; i++)
+        {
+            int idx = Channels[i].Index;
+            if (!Channels[i].IsEnabled && idx >= 0 && idx < 16)
+                mask |= (ushort)(1 << idx);
+        }
+        return mask;
+    }
+
     private void RebuildMutedPositionsCache()
     {
         var next = new HashSet<int>();
@@ -355,6 +368,7 @@ public sealed partial class PreviewController : ObservableObject
             }
         }
         RebuildMutedPositionsCache();
+        PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
         OnPropertyChanged(nameof(MonitorVoiceCount));
     }
 
@@ -363,12 +377,17 @@ public sealed partial class PreviewController : ObservableObject
         if (e.PropertyName != nameof(MonitorChannel.IsEnabled))
             return;
         RebuildMutedPositionsCache();
+        if (IsSidPreview)
+        {
+            PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
+            return;
+        }
         _previewDirty = true;
         _channelMuteDirty = true;
         if (_session.HasActiveSong && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
         {
             var st = PreviewAudioService.GetStatus();
-            if (st.IsPlaying || (IsSidPreview && _session.IsStandaloneMode))
+            if (st.IsPlaying)
             {
                 _reRenderTimer.Stop();
                 _reRenderTimer.Start();
@@ -469,6 +488,24 @@ public sealed partial class PreviewController : ObservableObject
         await RenderAndLoadAsync(resumeSec, autoPlay: true);
     }
 
+    public async Task RestartFromStartAsync()
+    {
+        var st = PreviewAudioService.GetStatus();
+        if (!_previewDirty && !_sidCountDirty && !_channelMuteDirty
+            && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead
+            && st.TotalFrames > 0)
+        {
+            Seek(0.0);
+            if (!st.IsPlaying)
+            {
+                PreviewAudioService.Play();
+                IsPlaying = true;
+            }
+            return;
+        }
+        await RenderAndLoadAsync(0.0, autoPlay: true);
+    }
+
     public async Task TogglePlayAsync()
     {
         if (PreviewAudioService.GetStatus().IsPlaying) Pause();
@@ -484,6 +521,12 @@ public sealed partial class PreviewController : ObservableObject
         AuditioningSlot = null;
         _auditioningLead = false;
         PositionSec = 0;
+    }
+
+    public void Panic()
+    {
+        Stop();
+        PreviewAudioService.StopAudition();
     }
 
     public void Seek(double sec)
@@ -728,7 +771,6 @@ public sealed partial class PreviewController : ObservableObject
             var opts = _session.BuildPreviewOptions();
             bool sidMode = IsSidPreview;
             var muted = Channels.Where(c => !c.IsEnabled).Select(c => c.Index).ToHashSet();
-            int voiceCount = _session.VoiceCount;
             var trackIdx = _session.TrackSummaries.Select(t => t.TrackIndex).ToList();
 
             if (sidMode && !_session.IsStandaloneMode)
@@ -744,10 +786,7 @@ public sealed partial class PreviewController : ObservableObject
             ulong totalFrames = await Task.Run(() =>
             {
                 if (sidMode)
-                {
-                    var activeVoices = Enumerable.Range(0, voiceCount).Where(v => !muted.Contains(v)).ToHashSet();
-                    return PreviewAudioService.LoadSidPreview(opts, activeVoices).TotalFrames;
-                }
+                    return PreviewAudioService.LoadSidPreview(opts, activeVoices: null).TotalFrames;
                 var activeTracks = trackIdx.Where(t => !muted.Contains(t)).ToHashSet();
                 return PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, opts.TrackOverrides, activeTracks);
             });
@@ -757,6 +796,8 @@ public sealed partial class PreviewController : ObservableObject
             _auditioningLead = false;
             if (totalFrames > 0)
             {
+                if (sidMode)
+                    PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
                 ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
                 PreviewAudioService.Seek(seekFrame);
                 if (_loopEndFrame > _loopStartFrame)

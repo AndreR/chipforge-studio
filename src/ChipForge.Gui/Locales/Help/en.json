@@ -140,22 +140,26 @@
             },
             {
               "key": "7xy",
-              "description": "Set Wavetable pointer to xy"
+              "description": "Set Wave Ctrl register ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Set Pulsetable pointer to xy"
+              "description": "Set Wavetable pointer to xy"
             },
             {
               "key": "9xy",
-              "description": "Set Filtertable pointer to xy"
+              "description": "Set Pulsetable pointer to xy"
             },
             {
               "key": "Axy",
-              "description": "Set Filter routing & resonance"
+              "description": "Set Filtertable pointer to xy"
             },
             {
               "key": "Bxy",
+              "description": "Set filter voice routing & resonance (B00 = stop filter)"
+            },
+            {
+              "key": "Cxy",
               "description": "Set Filter cutoff ($00–$FF)"
             },
             {
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Toggle diagnostic console"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "New blank SID song"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Play song from start"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Panic: stop playback & all live notes off"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Clear selection / close active overlay"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Loop focused pattern"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Mute / Solo active voice"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Mute / Solo voice 1–9"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Open Command Palette / Find & Replace"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Select cycle: column / pattern / song"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Mix-paste / flood selection"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Insert / delete row across all voices"
             }
           ]
         },

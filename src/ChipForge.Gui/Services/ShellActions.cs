@@ -38,6 +38,14 @@ public sealed class ShellActions
 
     // ───────────────────────────── Input / output ─────────────────────────────
 
+    public async Task NewStandaloneSongAsync()
+    {
+        if (!await ConfirmReplaceActiveAsync()) return;
+        _vm.ActiveWorkspace = Workspace.Tracker;
+        await _vm.Tracker.CreateNewStandaloneSongAsync();
+        _vm.ShowToast(Loc.Instance["ToastNewBlankSong"]);
+    }
+
     public async Task OpenMidiAsync()
     {
         if (!await ConfirmReplaceActiveAsync()) return;
@@ -187,6 +195,46 @@ public sealed class ShellActions
         catch (Exception ex)
         {
             _vm.Log.Append($"ERROR importing .sng: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
+        }
+    }
+
+    public async Task OpenExampleAsync(string path)
+    {
+        if (!await ConfirmReplaceActiveAsync()) return;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            _vm.ShowToast(Loc.Format("ToastFileNotFound", Path.GetFileName(path ?? "")));
+            return;
+        }
+        try
+        {
+            string ext = Path.GetExtension(path);
+            if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
+            {
+                await _vm.Tracker.ImportSngFileAsync(path);
+                Session.ClearDirty();
+                _vm.ActiveWorkspace = Workspace.Tracker;
+                _vm.ShowToast(Loc.Format("ToastExampleLoaded", ProjectSession.FormatExampleDisplayName(path)));
+            }
+            else if (IsProjectFile(path))
+            {
+                Session.LoadProject(path);
+                Session.ActiveProjectPath = null;
+                Session.ClearDirty();
+                _vm.ActiveWorkspace = Workspace.Tracker;
+                await _vm.Tracker.EnsureSnapshotAsync();
+                _vm.ShowToast(Loc.Format("ToastExampleLoaded", ProjectSession.FormatExampleDisplayName(path)));
+            }
+            else
+            {
+                _vm.Log.Append($"ERROR loading example '{path}': unsupported extension '{ext}'");
+                _vm.ShowToast(Loc.Format("ToastUnsupportedFile", Path.GetFileName(path)), 4000);
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR loading example '{path}': {ex.Message}");
             _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
         }
     }
@@ -406,6 +454,15 @@ public sealed class ShellActions
     {
         var sid = _vm.Conversion.LastSidPath;
         if (string.IsNullOrWhiteSpace(sid) || !File.Exists(sid)) return;
+        var precheck = ChipForge.Core.SidToPrgExporter.InspectSidForPrg(sid, Session.Multispeed);
+        if (!precheck.IsValidPsid || precheck.IsTooLarge || precheck.ErrorKey is not null)
+        {
+            string errKey = precheck.ErrorKey ?? "PrgErrInvalidPsid";
+            string msg = Loc.Instance[errKey];
+            _vm.Log.Append($"ERROR exporting PRG: {msg}");
+            _vm.ShowToast(msg, 5000);
+            return;
+        }
         var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.Instance["DlgExportPrg"],
@@ -416,7 +473,11 @@ public sealed class ShellActions
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return;
         PickerFolderHelper.Remember("export", path);
-        _vm.Conversion.ExportPrg(path);
+        var res = _vm.Conversion.ExportPrg(path);
+        if (!res.Ok)
+            _vm.ShowToast(Loc.Instance[res.ErrorKey ?? "PrgErrInvalidPsid"], 5000);
+        else if (res.WarningKeys.Count > 0)
+            _vm.ShowToast(string.Join(" | ", res.WarningKeys.Select(k => Loc.Instance[k])), 5000);
     }
 
     public async Task ExportWavAsync()

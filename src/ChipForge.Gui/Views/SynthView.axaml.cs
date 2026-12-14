@@ -91,17 +91,20 @@ public partial class SynthView : UserControl
         _hookedTop.AddHandler(KeyUpEvent, OnGlobalKeyUp, RoutingStrategies.Tunnel);
     }
 
-    private void UnhookTopLevel()
+    public void ReleaseAllHeldKeys()
     {
         if (_heldKeys.Count > 0)
         {
-            foreach (var kv in _heldKeys)
-            {
-                Keyboard.SetHeld(kv.Value, false);
-                SynthViewModel.ReleaseAuditionNote(kv.Value);
-            }
+            foreach (int midi in _heldKeys.Values)
+                SynthViewModel.ReleaseAuditionNote(midi);
             _heldKeys.Clear();
         }
+        Keyboard.ClearHeld();
+    }
+
+    private void UnhookTopLevel()
+    {
+        ReleaseAllHeldKeys();
         if (_hookedTop is null) return;
         _hookedTop.RemoveHandler(KeyDownEvent, OnGlobalKeyDown);
         _hookedTop.RemoveHandler(KeyUpEvent, OnGlobalKeyUp);
@@ -398,6 +401,8 @@ public partial class SynthView : UserControl
 
     private void OnNewFreeClick(object? sender, RoutedEventArgs e) => Vm?.Synth.CreateFreeInstrument();
 
+    private void OnDuplicateInstrumentClick(object? sender, RoutedEventArgs e) => Vm?.Synth.DuplicateSelectedInstrument();
+
     private void OnDeleteInstrumentClick(object? sender, RoutedEventArgs e) => Vm?.Synth.DeleteSelectedInstrument();
 
     private void OnResetBaselineClick(object? sender, RoutedEventArgs e) => Vm?.Synth.ResetSelectedToBaseline();
@@ -422,8 +427,21 @@ public partial class SynthView : UserControl
         Sf2BuilderToggle.IsChecked = false;
     }
 
-    private void OnNameLostFocus(object? sender, RoutedEventArgs e) => Vm?.Synth.CommitName();
-    private void OnNameKeyDown(object? sender, KeyEventArgs e) => HandleHexEnter(e, () => Vm?.Synth.CommitName());
+    private void OnNameLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is TextBox tb && tb.Text is not null)
+            Vm.Synth.InstName = tb.Text;
+        Vm?.Synth.CommitName();
+    }
+
+    private void OnNameKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        if (Vm is not null && sender is TextBox tb && tb.Text is not null)
+            Vm.Synth.InstName = tb.Text;
+        Vm?.Synth.CommitName();
+        e.Handled = true;
+    }
     private void OnRegisterLostFocus(object? sender, RoutedEventArgs e) => Vm?.Synth.CommitRegisters();
     private void OnRegisterKeyDown(object? sender, KeyEventArgs e) => HandleHexEnter(e, () => Vm?.Synth.CommitRegisters());
     private void OnAuditionC4Click(object? sender, RoutedEventArgs e) => Vm?.Synth.Audition(60, 0.75f);

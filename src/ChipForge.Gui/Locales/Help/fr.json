@@ -140,22 +140,26 @@
             },
             {
               "key": "7xy",
-              "description": "Pointeur Wavetable vers xy"
+              "description": "Définir registre Wave Ctrl ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Pointeur Pulsetable vers xy"
+              "description": "Pointeur Wavetable vers xy"
             },
             {
               "key": "9xy",
-              "description": "Pointeur Filtertable vers xy"
+              "description": "Pointeur Pulsetable vers xy"
             },
             {
               "key": "Axy",
-              "description": "Routage du filtre & résonance"
+              "description": "Pointeur Filtertable vers xy"
             },
             {
               "key": "Bxy",
+              "description": "Routage du filtre & résonance (B00 = couper filtre)"
+            },
+            {
+              "key": "Cxy",
               "description": "Fréquence de coupure du filtre ($00–$FF)"
             },
             {
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Afficher / masquer la console de diagnostic"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Nouveau morceau SID vierge"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Lire le morceau depuis le début"
+            },
+            {
+              "key": "Maj+Échap",
+              "description": "Panique : arrêter la lecture et couper toutes les notes"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Échap",
               "description": "Effacer la sélection / fermer le panneau"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Boucler le motif sélectionné"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Muter / Solo voix active"
+            },
+            {
+              "key": "Alt+1..9 / Maj+Alt+1..9",
+              "description": "Muter / Solo voix 1–9"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Palette de commandes / Rechercher et remplacer"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Cycle de sélection : colonne / motif / morceau"
+            },
+            {
+              "key": "Ctrl+Maj+V / Ctrl+F",
+              "description": "Collage mixte / remplir la sélection"
+            },
+            {
+              "key": "Ctrl+Inser / Ctrl+Maj+Retour",
+              "description": "Insérer / supprimer une ligne sur toutes les voix"
             }
           ]
         },

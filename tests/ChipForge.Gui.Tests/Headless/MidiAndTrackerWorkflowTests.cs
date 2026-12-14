@@ -17,6 +17,7 @@ using ChipForge.Gui.Views;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class MidiAndTrackerWorkflowTests : IDisposable
 {
     private readonly string _tempDir;
@@ -93,6 +94,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -122,6 +126,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -186,6 +193,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -321,6 +331,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -368,6 +381,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -414,6 +430,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win1.ViewModel.Session.ClearDirty();
             win1.Close();
             Dispatcher.UIThread.RunJobs();
@@ -513,6 +532,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -664,6 +686,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -918,6 +943,9 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
@@ -1027,6 +1055,7 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
             PreviewAudioService.ResetInstrumentCustomizations();
             PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
@@ -1105,6 +1134,791 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task CtrlN_DefaultPlayableLaunch_AndDeBiasedStandaloneUi_WorkCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        PreviewAudioService.ResetInstrumentCustomizations();
+        PreviewAudioService.ClearSidInstruments();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            Assert.True(vm.AutoCreateBlankSongOnLaunch);
+            Assert.False(vm.ShowCliPreview);
+            Assert.Equal(Loc.Instance["StatusBarStandaloneHint"], vm.StatusBarContextText);
+
+            // Empty SynthView exposes + Freehand CTA directly
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            var emptyFreeBtn = synthView.FindControl<Button>("EmptyNewFreeBtn");
+            Assert.NotNull(emptyFreeBtn);
+            Assert.True(vm.Synth.ShowEmptyState);
+            Assert.False(vm.Synth.ShowVariantRouting);
+            Assert.False(vm.Synth.ShowSf2SpectrogramHint);
+
+            // Interactive launch initializer creates playable song + switches to Tracker
+            await vm.InitializeDefaultPlayableLaunchAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Session.HasActiveSong);
+            Assert.True(vm.Session.IsStandaloneMode);
+            Assert.False(vm.Session.HasUnsavedChanges);
+            Assert.False(vm.ShowCliPreview);
+            Assert.False(vm.Synth.ShowVariantRouting);
+            Assert.NotEmpty(PreviewAudioService.LastSidInstruments);
+
+            // Ctrl+N honors ConfirmDiscardChangesAsync when dirty
+            vm.Session.MarkDirty();
+            bool confirmCalled = false;
+            vm.Actions.ConfirmDiscardChangesAsync = () =>
+            {
+                confirmCalled = true;
+                return Task.FromResult(false);
+            };
+            var ctrlNCancel = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.N,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            win.RaiseEvent(ctrlNCancel);
+            await Task.Yield();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(ctrlNCancel.Handled);
+            Assert.True(confirmCalled);
+
+            // Confirming Ctrl+N creates a fresh standalone song and activates Tracker
+            vm.ActiveWorkspace = Workspace.Project;
+            vm.Actions.ConfirmDiscardChangesAsync = () => Task.FromResult(true);
+            var ctrlNOk = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.N,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            win.RaiseEvent(ctrlNOk);
+            Dispatcher.UIThread.RunJobs();
+            for (int i = 0; i < 100 && !(vm.Session.IsStandaloneMode && vm.ActiveWorkspace == Workspace.Tracker); i++)
+            {
+                await Task.Delay(20);
+                Dispatcher.UIThread.RunJobs();
+            }
+            Assert.True(ctrlNOk.Handled);
+            Assert.Equal(Workspace.Tracker, vm.ActiveWorkspace);
+            Assert.True(vm.Session.IsStandaloneMode);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task PatternScopedEdit_SubColumnSelection_WideModeHitTest_AndDockAssign_Work()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 4, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trk = vm.Tracker;
+            trk.IsEditMode = true;
+            trk.EditStep = 0;
+            var view = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var grid = view.FindControl<TrackerGridControl>("TrackerGrid")!;
+
+            Assert.NotNull(trk.Snapshot);
+            var orders0 = trk.Snapshot!.ChannelOrders[0];
+            Assert.True(orders0.Count >= 2);
+            int pat1Start = orders0[1].StartRow;
+            Assert.True(pat1Start >= 4);
+
+            void SeedCell(int ch, int row, int semitone, byte inst, byte cmd, byte data)
+            {
+                trk.FocusedInstrumentId = inst;
+                trk.SelectCell(row, ch, TrackerSubColumn.Note);
+                trk.EditSetNote((byte)(Gt2Constants.NoteMin + semitone), applyCurrentInst: true);
+                trk.SelectCell(row, ch, TrackerSubColumn.FxCmd);
+                trk.EditSetFx(cmd, data);
+            }
+
+            // Seed notes across pat0 (rows 0..2) and pat1 (pat1Start)
+            SeedCell(0, 0, 36, 1, 0x06, 0x0F); // C-3 inst 1, SR=0F
+            SeedCell(0, 1, 38, 1, 0, 0);
+            SeedCell(0, 2, 40, 1, 0x06, 0xF0); // E-3 inst 1, SR=F0
+            SeedCell(0, pat1Start, 48, 2, 0, 0); // Next pattern row 0
+            SeedCell(1, 0, 43, 1, 0, 0);
+            SeedCell(1, pat1Start, 55, 2, 0, 0);
+
+            // 1. Pattern-bounded Ins / Shift+Back / Ctrl+Ins / Ctrl+Shift+Back must NOT touch pat1Start (next pattern)
+            trk.SelectCell(0, 0, TrackerSubColumn.Note);
+            grid.Focus();
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Insert });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), trk.Snapshot.ChannelRows[0][1].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), trk.Snapshot.ChannelRows[0][pat1Start].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 43), trk.Snapshot.ChannelRows[1][0].Note); // ch1 untouched
+
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Back,
+                KeyModifiers = KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), trk.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), trk.Snapshot.ChannelRows[0][pat1Start].Note);
+
+            // Ctrl+Insert shifts ch0..ch2 within pattern 0 only, leaving pat1Start untouched
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Insert,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot.ChannelRows[1][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 43), trk.Snapshot.ChannelRows[1][1].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 55), trk.Snapshot.ChannelRows[1][pat1Start].Note);
+
+            // Restore with Ctrl+Shift+Back
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Back,
+                KeyModifiers = KeyModifiers.Control | KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), trk.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 43), trk.Snapshot.ChannelRows[1][0].Note);
+
+            // 2. Nibble-aware FX Interpolation (Ctrl+I) on 6xy SR: 60F -> 6F0
+            trk.SelectCell(0, 0, TrackerSubColumn.FxCmd);
+            trk.SelectCell(2, 0, TrackerSubColumn.FxDataLo, extendSelection: true);
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.I,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            var mid = trk.Snapshot!.ChannelRows[0][1];
+            Assert.Equal(Gt2Constants.CmdSetSr, mid.Cmd);
+            Assert.Equal(0x88, mid.Data);
+
+            // 3. Sub-column selection (FX-only) Copy + Clear + Mix-Paste preserves Note & Inst
+            trk.SelectCell(0, 0, TrackerSubColumn.FxCmd);
+            trk.SelectCell(2, 0, TrackerSubColumn.FxDataLo, extendSelection: true);
+            Assert.Equal(TrackerSelectionColumns.Fx, trk.SelectionColumnMask);
+            trk.CopySelection();
+            trk.ClearSelectionBlock();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), trk.Snapshot!.ChannelRows[0][0].Note); // Note intact!
+            Assert.Equal((byte)1, trk.Snapshot.ChannelRows[0][0].Inst); // Inst intact!
+            Assert.Equal((byte)0, trk.Snapshot.ChannelRows[0][0].Cmd); // FX cleared!
+
+            // Mix-Paste FX back onto ch1 (preserving existing FX on row 1 and filling row 2)
+            SeedCell(1, 1, 45, 2, 0x0C, 0x40);
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot!.ChannelRows[1][2].Note);
+            Assert.Equal((byte)0, trk.Snapshot.ChannelRows[1][2].Cmd);
+            trk.SelectCell(0, 1, TrackerSubColumn.Note);
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.V,
+                KeyModifiers = KeyModifiers.Control | KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.CmdSetSr, trk.Snapshot!.ChannelRows[1][0].Cmd);
+            Assert.Equal(0x0C, trk.Snapshot.ChannelRows[1][1].Cmd);
+            Assert.Equal(0x40, trk.Snapshot.ChannelRows[1][1].Data);
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot.ChannelRows[1][2].Note);
+            Assert.Equal(Gt2Constants.CmdSetSr, trk.Snapshot.ChannelRows[1][2].Cmd);
+            Assert.Equal((byte)0xF0, trk.Snapshot.ChannelRows[1][2].Data);
+
+            // Full-cell Mix-Paste onto truly fresh unedited cell in pattern 1 (ch1, pat1Start+1, HasCellOverride == false)
+            int untouchedRow = pat1Start + 1;
+            Assert.False(trk.HasCellOverride(1, untouchedRow));
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot.ChannelRows[1][untouchedRow].Note);
+            trk.SelectCell(0, 0, TrackerSubColumn.Note);
+            trk.SelectCell(0, 0, TrackerSubColumn.FxDataLo, extendSelection: true);
+            trk.CopySelection();
+            trk.ClearBlockSelection();
+            trk.SelectCell(untouchedRow, 1, TrackerSubColumn.Note);
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.V,
+                KeyModifiers = KeyModifiers.Control | KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), trk.Snapshot!.ChannelRows[1][untouchedRow].Note);
+            Assert.Equal((byte)1, trk.Snapshot.ChannelRows[1][untouchedRow].Inst);
+            // Reset untouchedRow cleanly so subsequent assertions remain isolated
+            trk.SelectCell(untouchedRow, 1, TrackerSubColumn.Note);
+            trk.EditClearCurrentSubColumn();
+            trk.SelectCell(untouchedRow, 1, TrackerSubColumn.InstHi);
+            trk.EditClearCurrentSubColumn();
+
+            // 4. Ctrl+F: block fill when HasBlockSelection + clipboard flood inside pattern bounds (NOT touching pat1Start)
+            SeedCell(2, 0, 60, 1, 0, 0);
+            trk.SelectCell(0, 2, TrackerSubColumn.Note);
+            trk.SelectCell(1, 2, TrackerSubColumn.FxDataLo, extendSelection: true);
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.F,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 60), trk.Snapshot!.ChannelRows[2][1].Note);
+
+            // Reset row 1 to rest, copy rows 0..1, move to row 2 without block selection, Ctrl+F floods through pat1Start-1
+            trk.SelectCell(1, 2, TrackerSubColumn.Note);
+            trk.EditClearCurrentSubColumn();
+            trk.SelectCell(0, 2, TrackerSubColumn.Note);
+            trk.SelectCell(1, 2, TrackerSubColumn.FxDataLo, extendSelection: true);
+            trk.CopySelection();
+            trk.SelectCell(2, 2, TrackerSubColumn.Note); // clears block selection
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.F,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 60), trk.Snapshot!.ChannelRows[2][2].Note);
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot.ChannelRows[2][3].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 60), trk.Snapshot.ChannelRows[2][pat1Start - 2].Note);
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot.ChannelRows[2][pat1Start].Note);
+
+            // 5. Ctrl+A 3-step cycle: active voice pattern -> all voices pattern -> current voice full song
+            trk.SelectCell(0, 0, TrackerSubColumn.InstHi);
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.A, KeyModifiers = KeyModifiers.Control });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(TrackerSelectionColumns.All, trk.SelectionColumnMask);
+            Assert.Equal(0, trk.SelectionAnchorChannel);
+            Assert.Equal(0, trk.SelectedChannel);
+            Assert.Equal(pat1Start - 1, trk.SelectedRow);
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.A, KeyModifiers = KeyModifiers.Control });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0, trk.SelectionAnchorChannel);
+            Assert.Equal(trk.Snapshot.TotalVoices - 1, trk.SelectedChannel);
+            Assert.Equal(pat1Start - 1, trk.SelectedRow);
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.A, KeyModifiers = KeyModifiers.Control });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(trk.Snapshot.TotalRows - 1, trk.SelectedRow);
+
+            // 6. IsWideMode HitTestSubColumn & GetSubColumnRect alignment
+            grid.IsWideMode = true;
+            var allSubs = new[]
+            {
+                TrackerSubColumn.Note, TrackerSubColumn.InstHi, TrackerSubColumn.InstLo,
+                TrackerSubColumn.FxCmd, TrackerSubColumn.FxDataHi, TrackerSubColumn.FxDataLo
+            };
+            var rects = allSubs.Select(s => grid.GetSubColumnRect(0, 0, s)).ToArray();
+            for (int i = 0; i < rects.Length - 1; i++)
+                Assert.True(rects[i].Right <= rects[i + 1].Left + 0.01);
+            foreach (var s in allSubs)
+            {
+                var r = grid.GetSubColumnRect(0, 0, s);
+                Assert.Equal(s, grid.HitTestSubColumn((r.Left + r.Right) * 0.5));
+            }
+
+            // 7. ApplyInstToSelBtn / ApplyInstrumentFromDock(forceAssign: true) on Note column & block selection
+            trk.SelectCell(0, 0, TrackerSubColumn.Note);
+            trk.SelectCell(2, 0, TrackerSubColumn.Note, extendSelection: true);
+            trk.FocusedInstrumentId = 2;
+            var applyBtn = view.FindControl<Button>("ApplyInstToSelBtn")!;
+            applyBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)2, trk.Snapshot!.ChannelRows[0][0].Inst);
+            Assert.Equal((byte)2, trk.Snapshot.ChannelRows[0][1].Inst);
+            Assert.Equal((byte)2, trk.Snapshot.ChannelRows[0][2].Inst);
+
+            // 8. GetActivePatternBounds & Ins/Del stay within a single patLen repetition when RepeatCount > 1
+            trk.SetOrderSlotRepeat(0, 0, 2);
+            Dispatcher.UIThread.RunJobs();
+            int patLen = trk.Snapshot!.ChannelOrders[0][0].PatternLength;
+            int nextSlotStart = trk.Snapshot.ChannelOrders[0][1].StartRow;
+            Assert.Equal(patLen * 2, nextSlotStart);
+            Assert.Equal((0, patLen - 1), TrackerViewModel.GetActivePatternBounds(trk.Snapshot, 0, 0));
+            Assert.Equal((patLen, patLen * 2 - 1), TrackerViewModel.GetActivePatternBounds(trk.Snapshot, 0, patLen));
+
+            SeedCell(0, nextSlotStart, 62, 2, 0, 0);
+            trk.SelectCell(patLen, 0, TrackerSubColumn.Note);
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Insert });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.NoteRest, trk.Snapshot!.ChannelRows[0][patLen].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 62), trk.Snapshot.ChannelRows[0][nextSlotStart].Note);
+
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Back,
+                KeyModifiers = KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 62), trk.Snapshot!.ChannelRows[0][nextSlotStart].Note);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerTransportAndLiveMuteShortcuts_OperateWithoutRerender_AndSupportEmptyPlayback()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            await vm.Preview.SetSourceAsync(false, triggerRender: false);
+            Assert.False(vm.Preview.IsSidPreview);
+            var nonSidAlt = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D2,
+                KeyModifiers = KeyModifiers.Alt,
+            };
+            win.RaiseEvent(nonSidAlt);
+            Assert.False(nonSidAlt.Handled);
+
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 4, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trk = vm.Tracker;
+            var view = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var grid = view.FindControl<TrackerGridControl>("TrackerGrid")!;
+            var orderMatrix = view.FindControl<TrackerOrderMatrixControl>("OrderMatrix")!;
+
+            // 1. A-03 + Ctrl+F5: empty blank song renders silent buffer & starts playback from start
+            vm.Preview.Stop();
+            var ctrlF5 = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.F5,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            win.RaiseEvent(ctrlF5);
+            Assert.True(ctrlF5.Handled);
+            for (int i = 0; i < 100 && (vm.Preview.IsRendering || PreviewAudioService.GetStatus().TotalFrames == 0); i++)
+            {
+                await Task.Delay(20);
+                Dispatcher.UIThread.RunJobs();
+            }
+            Assert.True(PreviewAudioService.GetStatus().TotalFrames > 0);
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+
+            // 2. F9 / F10 / Alt+1..9 / Shift+Alt+1..9 toggle live mute mask instantaneously without re-render
+            grid.Focus();
+            Dispatcher.UIThread.RunJobs();
+            trk.SelectCell(0, 0, TrackerSubColumn.Note);
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F9 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.Channels[0].IsEnabled);
+            Assert.Equal((ushort)0b001, vm.Preview.GetSidVoiceMuteMask());
+            Assert.False(vm.Preview.IsRendering);
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F9 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.Channels[0].IsEnabled);
+            Assert.Equal((ushort)0, vm.Preview.GetSidVoiceMuteMask());
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F10 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.Channels.Count >= 3);
+            Assert.True(vm.Preview.Channels[0].IsEnabled);
+            Assert.False(vm.Preview.Channels[1].IsEnabled);
+            Assert.False(vm.Preview.Channels[2].IsEnabled);
+            ushort allVoicesMask = (ushort)((1 << vm.Preview.Channels.Count) - 1);
+            Assert.Equal((ushort)(allVoicesMask & ~1), vm.Preview.GetSidVoiceMuteMask());
+            Assert.False(vm.Preview.IsRendering);
+
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F10 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((ushort)0, vm.Preview.GetSidVoiceMuteMask());
+
+            // Alt+2 mutes V2 (index 1); Shift+Alt+3 solos V3 (index 2) globally from MainWindow
+            win.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D2,
+                KeyModifiers = KeyModifiers.Alt,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.Channels[1].IsEnabled);
+            Assert.Equal((ushort)0b010, vm.Preview.GetSidVoiceMuteMask());
+
+            win.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D3,
+                KeyModifiers = KeyModifiers.Alt | KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Preview.Channels[0].IsEnabled);
+            Assert.False(vm.Preview.Channels[1].IsEnabled);
+            Assert.True(vm.Preview.Channels[2].IsEnabled);
+            Assert.Equal((ushort)(allVoicesMask & ~(1 << 2)), vm.Preview.GetSidVoiceMuteMask());
+
+            win.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D3,
+                KeyModifiers = KeyModifiers.Alt | KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((ushort)0, vm.Preview.GetSidVoiceMuteMask());
+
+            // 3. Ctrl+L on TrackerGrid loops focused pattern in Patterns mode while OrderMatrix Ctrl+L still sets order loop point
+            trk.ViewMode = TrackerViewMode.Patterns;
+            trk.SelectCell(0, 0, TrackerSubColumn.Note);
+            vm.Preview.ClearLoop();
+            grid.Focus();
+            Dispatcher.UIThread.RunJobs();
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.L,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.LoopEndSec > vm.Preview.LoopStartSec);
+
+            orderMatrix.Focus();
+            orderMatrix.FocusedOrderChannel = 0;
+            orderMatrix.FocusedOrderSlotIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            orderMatrix.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.L,
+                KeyModifiers = KeyModifiers.Control,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, trk.Snapshot!.ChannelLoopOrderIndices[0]);
+
+            // 4. Shift+Escape Panic stops playback and releases held jam keys (and works across workspaces)
+            var jamOffs = new List<int>();
+            grid.JamNoteOffRequested += p => jamOffs.Add(p);
+            trk.IsEditMode = false;
+            grid.Focus();
+            Dispatcher.UIThread.RunJobs();
+            grid.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Z,
+                PhysicalKey = PhysicalKey.Z,
+            });
+            var shiftEsc = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Escape,
+                KeyModifiers = KeyModifiers.Shift,
+            };
+            win.RaiseEvent(shiftEsc);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(shiftEsc.Handled);
+            Assert.False(PreviewAudioService.GetStatus().IsPlaying);
+            Assert.Contains(60, jamOffs);
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            await vm.Preview.PlayAsync();
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+            win.RaiseEvent(new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Escape,
+                KeyModifiers = KeyModifiers.Shift,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(PreviewAudioService.GetStatus().IsPlaying);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Sid2AddressLock_TablesBudgetColorThresholds_AndPrgWarnings_Work()
+    {
+        using var scope = new SettingsBackupScope();
+        var win = new MainWindow();
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"ChipForge_P2_5_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+
+            // 1. Sid2Address is clamped to $D420 cleanly on TryBuildOptions & SettingsStore load boundary
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+            vm.Session.NumSidsIndex = 1;
+            vm.Session.Sid2Address = "$D500";
+            Assert.True(vm.Session.TryBuildOptions(out var builtOpts, out _));
+            Assert.NotNull(builtOpts);
+            Assert.Equal(DualSid.DefaultSid2Address, builtOpts!.Sid2Address);
+            Assert.Equal("$D500", vm.Session.Sid2Address); // no re-entrant mutation inside TryBuildOptions
+            ChipForge.Gui.State.SettingsStore.ApplyTo(
+                new ChipForge.Gui.State.GuiToolSettings { Sid2Address = "0xD420" },
+                vm.Session);
+            Assert.Equal("$D420", vm.Session.Sid2Address);
+
+            // 2. TABLES budget text includes ST and color-codes Amber (>=220) and Red (>=255)
+            var neutralBrush = vm.Tracker.TablesStatusBrush;
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 36), applyCurrentInst: true);
+            int stPtr = PreviewAudioService.EnsureSpeedTableRow(0x04, 0x12);
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.FxCmd);
+            vm.Tracker.EditSetFx(Gt2Constants.CmdVibrato, (byte)stPtr);
+            var inst1 = PreviewAudioService.LastSidInstruments.First(i => i.Id == 1);
+            inst1.StPtr = (byte)stPtr;
+            PreviewAudioService.MarkInstrumentCustomized(inst1);
+            var amberSteps = Enumerable.Repeat(((byte)0x41, (byte)0x00), 224).Append(((byte)0xFF, (byte)0x00)).ToList();
+            PreviewAudioService.SetInstrumentWavetableSteps(inst1, amberSteps);
+            await vm.Preview.RenderAndLoadAsync(0.0, autoPlay: false);
+            vm.Tracker.RefreshFromPreview();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Contains("ST 1", vm.Tracker.TablesBudgetText, StringComparison.Ordinal);
+            Assert.Contains("WT 225", vm.Tracker.TablesBudgetText, StringComparison.Ordinal);
+            var amberBrush = vm.Tracker.TablesStatusBrush;
+            Assert.NotEqual(neutralBrush, amberBrush);
+
+            var redSteps = Enumerable.Repeat(((byte)0x41, (byte)0x00), 10).Append(((byte)0xFF, (byte)0x00)).ToList();
+            PreviewAudioService.SetInstrumentWavetableSteps(inst1, redSteps);
+            vm.Tracker.EditStep = 0;
+            for (int k = 0; k < 85; k++)
+            {
+                int fPtr = PreviewAudioService.EnsureFilterTableEntry(false, Gt2Constants.FilterLp, (byte)(0x10 + k));
+                Assert.True(fPtr > 0);
+                vm.Tracker.SelectCell(k / 3, k % 3, TrackerSubColumn.FxCmd);
+                vm.Tracker.EditSetFx(Gt2Constants.CmdSetFilterPtr, (byte)fPtr);
+            }
+            await vm.Preview.RenderAndLoadAsync(0.0, autoPlay: false);
+            vm.Tracker.RefreshFromPreview();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Contains("FT 255", vm.Tracker.TablesBudgetText, StringComparison.Ordinal);
+            var redBrush = vm.Tracker.TablesStatusBrush;
+            Assert.NotEqual(neutralBrush, redBrush);
+            Assert.NotEqual(amberBrush, redBrush);
+
+            // 3. ConversionController.ExportPrg surfaces multi-SID + multispeed + NTSC warnings
+            string sidPath = Path.Combine(tmpDir, "warn.sid");
+            string prgPath = Path.Combine(tmpDir, "warn.prg");
+            byte[] psid = new byte[124 + 32];
+            "PSID"u8.CopyTo(psid);
+            psid[5] = 3; // version 3
+            psid[7] = 124; // dataOffset
+            psid[0x08] = 0x10; // initAddr = $1000
+            psid[0x0A] = 0x10;
+            psid[0x0B] = 0x03; // playAddr = $1003
+            psid[0x77] = 0x08; // NTSC flag bit
+            psid[0x7A] = 0x42; // 2nd SID @ $D420
+            File.WriteAllBytes(sidPath, psid);
+
+            vm.Conversion.LastSidPath = sidPath;
+            vm.Session.Multispeed = 2;
+            var res = vm.Conversion.ExportPrg(prgPath);
+            Assert.True(res.Ok);
+            Assert.True(File.Exists(prgPath));
+            Assert.Contains("PrgWarnMultiSid", res.WarningKeys);
+            Assert.Contains("PrgWarnMultispeed", res.WarningKeys);
+            Assert.Contains("PrgWarnNtsc", res.WarningKeys);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task PianoKeyboard_DynamicKeyHints_SwitchWithLanguage_AndInvalidate()
+    {
+        using var _ = new SettingsBackupScope();
+        string origLang = Loc.Instance.CurrentLanguage;
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            var kb = synthView.FindControl<PianoKeyboard>("Keyboard");
+            Assert.NotNull(kb);
+            Assert.NotNull(kb!.GetVisualParent());
+            Assert.True(kb.IsEffectivelyVisible);
+
+            byte[] CaptureControlPixels(Control ctrl)
+            {
+                using var frame = win.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                Avalonia.Point origin = default;
+                for (Avalonia.Visual? cur = ctrl; cur is not null && !ReferenceEquals(cur, win); cur = cur.GetVisualParent())
+                    origin += cur.Bounds.Position;
+                using var fb = frame!.Lock();
+                byte[] full = new byte[fb.RowBytes * fb.Size.Height];
+                System.Runtime.InteropServices.Marshal.Copy(fb.Address, full, 0, full.Length);
+                int x = Math.Clamp((int)Math.Floor(origin.X), 0, Math.Max(0, fb.Size.Width - 1));
+                int y = Math.Clamp((int)Math.Floor(origin.Y), 0, Math.Max(0, fb.Size.Height - 1));
+                int w = Math.Clamp((int)Math.Floor(ctrl.Bounds.Width), 1, Math.Max(1, fb.Size.Width - x));
+                int h = Math.Clamp((int)Math.Floor(ctrl.Bounds.Height), 1, Math.Max(1, fb.Size.Height - y));
+                int rowBytes = w * 4;
+                var px = new byte[rowBytes * h];
+                for (int r = 0; r < h; r++)
+                    Array.Copy(full, (y + r) * fb.RowBytes + x * 4, px, r * rowBytes, rowBytes);
+                return px;
+            }
+
+            Loc.Instance.SetLanguage("de");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PianoKeyboard.UsesQwertzLayout("de"));
+            Assert.Equal("Y", PianoKeyboard.KeyHints[0]);
+            Assert.Equal("Z", PianoKeyboard.KeyHints[21]);
+            byte[] pxDe = CaptureControlPixels(kb);
+
+            Loc.Instance.SetLanguage("hu");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PianoKeyboard.UsesQwertzLayout("hu"));
+            Assert.Equal("Y", PianoKeyboard.KeyHints[0]);
+            Assert.Equal("Z", PianoKeyboard.KeyHints[21]);
+
+            Loc.Instance.SetLanguage("en");
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(PianoKeyboard.UsesQwertzLayout("en"));
+            Assert.Equal("Z", PianoKeyboard.KeyHints[0]);
+            Assert.Equal("Y", PianoKeyboard.KeyHints[21]);
+            Assert.True(kb.IsEffectivelyVisible);
+            byte[] pxEn = CaptureControlPixels(kb);
+            Assert.False(pxDe.SequenceEqual(pxEn));
+
+            Loc.Instance.SetLanguage("fr");
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(PianoKeyboard.UsesQwertzLayout("fr"));
+            Assert.Equal("Z", PianoKeyboard.KeyHints[0]);
+            Assert.Equal("Y", PianoKeyboard.KeyHints[21]);
+        }
+        finally
+        {
+            Loc.Instance.SetLanguage(origLang);
+            Dispatcher.UIThread.RunJobs();
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task BundledExamples_LoadCleanly_AndFxStatusBarHintShowsOnFxColumn()
+    {
+        using var scope = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+            var vm = win.ViewModel;
+
+            var examples = ChipForge.Gui.State.ProjectSession.GetBundledExamplePaths();
+            Assert.Equal(3, examples.Count);
+            Assert.Contains(examples, p => Path.GetFileName(p) == "cyber_arp_1sid.chipforge");
+            Assert.Contains(examples, p => Path.GetFileName(p) == "midnight_pulse_2sid.chipforge");
+            Assert.Contains(examples, p => Path.GetFileName(p) == "chiptune_march.sng");
+
+            var projectView = win.GetVisualDescendants().OfType<ProjectView>().Single();
+            var quickPanel = projectView.FindControl<WrapPanel>("QuickExamplesPanel");
+            Assert.NotNull(quickPanel);
+            Assert.Equal(3, quickPanel!.Children.Count);
+
+            foreach (string exPath in examples)
+            {
+                await vm.Actions.OpenExampleAsync(exPath);
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(vm.Session.HasActiveSong, $"HasActiveSong false after loading {exPath}");
+                Assert.True(vm.Tracker.HasSnapshot, $"HasSnapshot false after loading {exPath}");
+                Assert.NotNull(vm.Tracker.Snapshot);
+                Assert.True(vm.Tracker.Snapshot!.TotalRows > 0, $"Empty snapshot for {exPath}");
+                Assert.Equal(Workspace.Tracker, vm.ActiveWorkspace);
+                vm.Session.ClearDirty();
+            }
+
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.FxCmd);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Loc.Instance["StatusBarTrackerFxHint"], vm.StatusBarContextText);
+
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Loc.Instance["StatusBarStandaloneHint"], vm.StatusBarContextText);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
             PreviewAudioService.ResetInstrumentCustomizations();
             PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();

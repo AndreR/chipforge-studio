@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Input;
 using Avalonia.Media;
@@ -18,10 +19,25 @@ public partial class PianoKeyboard : WidgetBase
     private static readonly bool[] IsBlackSemitone = [false, true, false, true, false, false, true, false, true, false, true, false];
     private static readonly int[] WhiteSemitones = [0, 2, 4, 5, 7, 9, 11];
 
-    /// <summary>PC key hint labels (German QWERTZ) for semitones 0..24 relative to <see cref="BaseMidi"/>.</summary>
-    public static readonly string[] KeyHints =
+    /// <summary>PC key hint labels (QWERTZ: German/Hungarian) for semitones 0..24 relative to <see cref="BaseMidi"/>.</summary>
+    public static readonly string[] KeyHintsQwertz =
         ["Y", "S", "X", "D", "C", "V", "G", "B", "H", "N", "J", "M",
          "Q", "2", "W", "3", "E", "R", "5", "T", "6", "Z", "7", "U", "I"];
+
+    /// <summary>PC key hint labels (QWERTY: English/International) for semitones 0..24 relative to <see cref="BaseMidi"/>.</summary>
+    public static readonly string[] KeyHintsQwerty =
+        ["Z", "S", "X", "D", "C", "V", "G", "B", "H", "N", "J", "M",
+         "Q", "2", "W", "3", "E", "R", "5", "T", "6", "Y", "7", "U", "I"];
+
+    public static bool UsesQwertzLayout(string? lang) =>
+        !string.IsNullOrWhiteSpace(lang)
+        && lang.Trim().ToLowerInvariant() is "de" or "hu";
+
+    public static string[] KeyHintsForLanguage(string? lang) =>
+        UsesQwertzLayout(lang) ? KeyHintsQwertz : KeyHintsQwerty;
+
+    /// <summary>Active PC key hint labels matching the current UI language.</summary>
+    public static string[] KeyHints => KeyHintsForLanguage(Loc.Instance.CurrentLanguage);
 
     private static readonly IBrush FallbackWhite = new ImmutableLinearGradientBrush(
         [new ImmutableGradientStop(0, Color.Parse("#F6F7F9")), new ImmutableGradientStop(1, Color.Parse("#D9DDE3"))],
@@ -154,12 +170,17 @@ public partial class PianoKeyboard : WidgetBase
             InvalidateVisual();
     }
 
-    /// <summary>Releases all held-key highlights.</summary>
+    /// <summary>Releases all held-key highlights and any active pointer press.</summary>
     public void ClearHeld()
     {
-        if (_held.Count == 0) return;
+        bool anyHeld = _held.Count > 0;
         _held.Clear();
-        InvalidateVisual();
+        bool anyHighlight = _activeMidi is not null;
+        ClearHighlight();
+        bool anyPressed = _pressedMidi is not null;
+        ReleasePressed();
+        if (anyHeld && !anyHighlight && !anyPressed)
+            InvalidateVisual();
     }
 
     private bool IsActive(int midi) => _activeMidi == midi || _held.Contains(midi);
@@ -178,6 +199,25 @@ public partial class PianoKeyboard : WidgetBase
             _octaves = o;
             OctavesChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+        InvalidateVisual();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Loc.CurrentLanguage) or "Item[]")
+            Dispatcher.UIThread.Post(InvalidateVisual);
     }
 
     /// <inheritdoc />

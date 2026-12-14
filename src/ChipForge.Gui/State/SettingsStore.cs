@@ -59,6 +59,7 @@ internal sealed class GuiToolSettings
     public bool? StageSwapSid23 { get; set; }
     public bool? StageVfdLocalizeFilters { get; set; }
     public bool? AutoCheckUpdates { get; set; }
+    public bool? AutoCreateBlankSongOnLaunch { get; set; }
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
     public ForgeToolSettings? Forge { get; set; }
 }

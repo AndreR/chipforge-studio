@@ -140,23 +140,27 @@
             },
             {
               "key": "7xy",
-              "description": "Ustaw wskaźnik Wavetable na xy"
+              "description": "Ustaw rejestr Wave Ctrl ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Ustaw wskaźnik Pulsetable na xy"
+              "description": "Ustaw wskaźnik Wavetable na xy"
             },
             {
               "key": "9xy",
-              "description": "Ustaw wskaźnik Filtertable na xy"
+              "description": "Ustaw wskaźnik Pulsetable na xy"
             },
             {
               "key": "Axy",
-              "description": "Routing filtra i rezonans"
+              "description": "Ustaw wskaźnik Filtertable na xy"
             },
             {
               "key": "Bxy",
-              "description": "Cutoff filtra ($00–$FF)"
+              "description": "Routing filtra i rezonans (B00 = wyłącz filtr)"
+            },
+            {
+              "key": "Cxy",
+              "description": "Częstotliwość odcięcia filtra ($00–$FF)"
             },
             {
               "key": "Dxy",
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Pokaż / ukryj konsolę diagnostyczną"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Nowy pusty utwór SID"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Odtwarzaj utwór od początku"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Panika: zatrzymaj odtwarzanie i wyłącz dźwięki"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Wyczyść zaznaczenie / zamknij nakładkę"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Zapętl wybrany pattern"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Wycisz / Solo aktywny głos"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Wycisz / Solo głos 1–9"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Paleta poleceń / Znajdź i zamień"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Cykl zaznaczenia: kolumna / pattern / utwór"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Wklejanie mieszane / wypełnij zaznaczenie"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Wstaw / usuń wiersz we wszystkich głosach"
             }
           ]
         },

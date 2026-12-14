@@ -2,11 +2,16 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ChipForge.Core;
 using ChipForge.Core.SidFont;
 using ChipForge.Gui.ViewModels;
+using ChipForge.Gui.Views;
 
 namespace ChipForge.Gui.Tests.Headless;
 
@@ -349,6 +354,118 @@ public sealed class SynthTableEditorsTests : IDisposable
             wt0.CommitWaveHex();
             Assert.Equal((byte)0xF5, wt0.Wave);
             Assert.True(vm.Session.UndoHistory.CanUndo);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task DuplicateInstrument_HardRestartToggles_WaveChoices_AndNameBoxEnter_WorkWithUndo()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            Assert.NotNull(synthView.FindControl<Button>("DuplicatePatchBtn"));
+            Assert.NotNull(synthView.FindControl<ToggleButton>("HardRestartToggle"));
+            Assert.NotNull(synthView.FindControl<ToggleButton>("GateOffToggle"));
+            Assert.NotNull(synthView.FindControl<NumericUpDown>("HrTicksUpDown"));
+            Assert.NotNull(synthView.FindControl<ToggleButton>("FirstWaveTestGateToggle"));
+            Assert.NotNull(synthView.FindControl<ToggleButton>("FirstWaveLegatoToggle"));
+
+            vm.Synth.CreateFreeInstrument();
+            var src = vm.Synth.Current!;
+            vm.Synth.Attack = 3;
+            vm.Synth.PulseWidth = 1024;
+            vm.Synth.PulseLfo = 8;
+            Dispatcher.UIThread.RunJobs();
+
+            // 1. Plain Duplicate without VariantRule + Undo/Redo
+            vm.Session.UndoHistory.Clear();
+            vm.Synth.DuplicateSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+
+            var dup = vm.Synth.Current!;
+            Assert.NotEqual(src.Id, dup.Id);
+            Assert.Equal($"{src.Name} (Copy)", dup.Name);
+            Assert.Null(dup.AutoVariantRule);
+            Assert.Null(PreviewAudioService.GetVariantRule(dup.Id));
+            Assert.False(vm.Synth.ShowVariantRouting);
+            Assert.Equal(src.Ad, dup.Ad);
+            Assert.Equal(src.Sr, dup.Sr);
+            Assert.Equal(src.GateTimer, dup.GateTimer);
+            Assert.Equal(src.FirstWave, dup.FirstWave);
+            Assert.True(vm.Session.UndoHistory.CanUndo);
+
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(PreviewAudioService.LastSidInstruments, i => i.Id == dup.Id);
+            Assert.Equal(src.Id, vm.Synth.Current!.Id);
+
+            vm.Session.UndoHistory.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(PreviewAudioService.LastSidInstruments, i => i.Id == dup.Id);
+            Assert.Equal(dup.Id, vm.Synth.Current!.Id);
+
+            // 2. Hard-Restart & FirstWave toggles <-> Expert Register hex bidirectional sync
+            vm.Synth.HardRestartEnabled = false;
+            Assert.Equal((byte)0x82, vm.Synth.Current!.GateTimer);
+            Assert.Equal("0x82", vm.Synth.GateTimerText);
+
+            vm.Synth.GateOffEnabled = false;
+            Assert.Equal((byte)0xC2, vm.Synth.Current!.GateTimer);
+            Assert.Equal("0xC2", vm.Synth.GateTimerText);
+
+            vm.Synth.HardRestartTicks = 5;
+            Assert.Equal((byte)0xC5, vm.Synth.Current!.GateTimer);
+            Assert.Equal("0xC5", vm.Synth.GateTimerText);
+
+            vm.Synth.GateTimerText = "0x04";
+            vm.Synth.CommitRegisters();
+            Assert.True(vm.Synth.HardRestartEnabled);
+            Assert.True(vm.Synth.GateOffEnabled);
+            Assert.Equal(4, vm.Synth.HardRestartTicks);
+
+            vm.Synth.FirstWaveLegatoNoReset = true;
+            Assert.Equal((byte)0xFE, vm.Synth.Current!.FirstWave);
+            Assert.Equal("0xFE", vm.Synth.FirstWaveText);
+            Assert.False(vm.Synth.FirstWaveTestGate);
+
+            vm.Synth.FirstWaveText = "0x09";
+            vm.Synth.CommitRegisters();
+            Assert.True(vm.Synth.FirstWaveTestGate);
+            Assert.False(vm.Synth.FirstWaveLegatoNoReset);
+
+            // 3. WaveChoices completeness
+            var waves = SynthViewModel.WaveChoices.Select(w => w.Wave).ToHashSet();
+            foreach (byte expectedWave in new byte[] { 0x00, 0x05, 0x07, 0x0A, 0x0C, 0x13, 0x15, 0x17, 0x35, 0x55, 0xE0, 0xE1, 0xE8, 0xE9 })
+                Assert.Contains(expectedWave, waves);
+
+            // 4. NameBox Enter commits rename immediately
+            var nameBox = synthView.FindControl<TextBox>("NameBox")!;
+            nameBox.Focus();
+            nameBox.Text = "Renamed Lead";
+            nameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Renamed Lead", vm.Synth.Current!.Name);
         }
         finally
         {

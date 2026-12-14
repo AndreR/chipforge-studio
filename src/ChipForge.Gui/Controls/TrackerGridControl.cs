@@ -204,6 +204,7 @@ public sealed class TrackerGridControl : Control
     public int SelectedChannel { get; set; }
     public int SelectionAnchorRow { get; set; } = -1;
     public int SelectionAnchorChannel { get; set; } = -1;
+    public TrackerSelectionColumns SelectionColumnMask { get; set; } = TrackerSelectionColumns.All;
     public int HoveredPatternId { get; set; } = -1;
     public int SinglePatternStartRow { get; set; }
     public int SinglePatternLength { get; set; } = 16;
@@ -254,11 +255,17 @@ public sealed class TrackerGridControl : Control
     public event Action? CopyRequested;
     public event Action? CutRequested;
     public event Action? PasteRequested;
+    public event Action? MixPasteRequested;
+    public event Action? FloodRequested;
+    public event Action? SelectAllRequested;
     public event Action<int>? TransposeRequested;
     public event Action? InterpolateFxRequested;
     public event Action? InsertRowRequested;
+    public event Action? InsertRowAllVoicesRequested;
     public event Action? DeleteRowRequested;
+    public event Action? DeleteRowAllVoicesRequested;
     public event Action? PlayFromCursorRequested;
+    public event Action? LoopFocusedPatternRequested;
     public event Action? ClearSelectionRequested;
     public event Action? RowAuditionRequested;
     public event Action? CommandPaletteRequested;
@@ -532,15 +539,21 @@ public sealed class TrackerGridControl : Control
                 if (HasCellOverrideProvider?.Invoke(ch, r) == true)
                     ctx.FillRectangle(AmberBrush, new Rect(colX + 2, y + 3, 3, RowHeight - 6));
 
-                // Multi-cell block selection highlight
+                // Multi-cell / sub-column block selection highlight
                 if (SelectionAnchorRow >= 0 && SelectionAnchorChannel >= 0)
                 {
                     int bMinR = Math.Min(SelectionAnchorRow, SelectedRow);
                     int bMaxR = Math.Max(SelectionAnchorRow, SelectedRow);
                     int bMinC = Math.Min(SelectionAnchorChannel, SelectedChannel);
                     int bMaxC = Math.Max(SelectionAnchorChannel, SelectedChannel);
-                    if (r >= bMinR && r <= bMaxR && ch >= bMinC && ch <= bMaxC && (bMinR != bMaxR || bMinC != bMaxC))
-                        ctx.FillRectangle(BlockSelBrush, new Rect(colX + 1, y, colW - 2, RowHeight));
+                    if (r >= bMinR && r <= bMaxR && ch >= bMinC && ch <= bMaxC
+                        && (bMinR != bMaxR || bMinC != bMaxC || SelectionColumnMask != TrackerSelectionColumns.All))
+                    {
+                        if (bMinC == bMaxC && SelectionColumnMask != TrackerSelectionColumns.All)
+                            ctx.FillRectangle(BlockSelBrush, GetBlockColumnRect(colX, y, colW, SelectionColumnMask));
+                        else
+                            ctx.FillRectangle(BlockSelBrush, new Rect(colX + 1, y, colW - 2, RowHeight));
+                    }
                 }
 
                 if (r == SelectedRow && ch == SelectedChannel)
@@ -885,9 +898,11 @@ public sealed class TrackerGridControl : Control
         int songRow = Math.Clamp(startRow + localRow, 0, snap.TotalRows - 1);
         int vcIdx = Math.Clamp((int)((pos.X - GutterWidth) / colW), 0, Math.Max(0, visVoices - 1));
         int ch = firstCh + vcIdx;
+        double inColX = (pos.X - GutterWidth) - vcIdx * colW;
+        var dragSub = HitTestSubColumn(inColX);
 
-        if (songRow != SelectedRow || ch != SelectedChannel)
-            CellClicked?.Invoke(songRow, ch, SelectedSubColumn, false, true);
+        if (songRow != SelectedRow || ch != SelectedChannel || dragSub != SelectedSubColumn)
+            CellClicked?.Invoke(songRow, ch, dragSub, false, true);
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -989,14 +1004,20 @@ public sealed class TrackerGridControl : Control
 
         if (ctrl)
         {
+            if (e.Key == Key.A) { SelectAllRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.Z) { UndoRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.Y) { RedoRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.R) { ResetCellRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.C) { CopyRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.X) { CutRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.V && shift) { MixPasteRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.V) { PasteRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.F) { FloodRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.I) { InterpolateFxRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.L && !alt && !shift) { LoopFocusedPatternRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.H) { FindReplaceRequested?.Invoke(); e.Handled = true; return; }
+            if (IsEditMode && e.Key == Key.Insert) { InsertRowAllVoicesRequested?.Invoke(); e.Handled = true; return; }
+            if (IsEditMode && shift && e.Key == Key.Back) { DeleteRowAllVoicesRequested?.Invoke(); e.Handled = true; return; }
             return;
         }
 
@@ -1045,7 +1066,7 @@ public sealed class TrackerGridControl : Control
                 shift = false; // Tab switches voice without extending block
                 break;
             case Key.Left:
-                if (IsEditMode && !shift)
+                if (IsEditMode)
                 {
                     if ((int)sub > 0) sub = (TrackerSubColumn)((int)sub - 1);
                     else if (ch > minCh) { ch--; sub = TrackerSubColumn.FxDataLo; }
@@ -1056,7 +1077,7 @@ public sealed class TrackerGridControl : Control
                 }
                 break;
             case Key.Right:
-                if (IsEditMode && !shift)
+                if (IsEditMode)
                 {
                     if ((int)sub < (int)TrackerSubColumn.FxDataLo) sub = (TrackerSubColumn)((int)sub + 1);
                     else if (ch < maxCh) { ch++; sub = TrackerSubColumn.Note; }
@@ -1179,7 +1200,7 @@ public sealed class TrackerGridControl : Control
         ReleaseAllHeldJamKeys();
     }
 
-    private void ReleaseAllHeldJamKeys()
+    public void ReleaseAllHeldJamKeys()
     {
         if (_heldJamKeys.Count == 0)
             return;
@@ -1188,15 +1209,45 @@ public sealed class TrackerGridControl : Control
         _heldJamKeys.Clear();
     }
 
-    private Rect GetSubColumnRect(double colX, double y, TrackerSubColumn sub)
+    private Rect GetBlockColumnRect(double colX, double y, double colW, TrackerSelectionColumns mask)
+    {
+        if (mask == TrackerSelectionColumns.All)
+            return new Rect(colX + 1, y, colW - 2, RowHeight);
+
+        double startX = colX + colW;
+        double endX = colX;
+        if (mask.HasFlag(TrackerSelectionColumns.Note))
+        {
+            startX = Math.Min(startX, colX + 5);
+            endX = Math.Max(endX, colX + 35);
+        }
+        if (mask.HasFlag(TrackerSelectionColumns.Inst))
+        {
+            startX = Math.Min(startX, IsWideMode ? colX + 39 : colX + 38);
+            endX = Math.Max(endX, IsWideMode ? colX + 108 : colX + 58);
+        }
+        if (mask.HasFlag(TrackerSelectionColumns.Fx))
+        {
+            startX = Math.Min(startX, IsWideMode ? colX + 111 : colX + 62);
+            endX = Math.Max(endX, IsWideMode ? colX + 180 : colX + 90);
+        }
+        if (endX <= startX)
+            return new Rect(colX + 1, y, colW - 2, RowHeight);
+        return new Rect(startX, y, endX - startX, RowHeight);
+    }
+
+    internal Rect GetSubColumnRect(double colX, double y, TrackerSubColumn sub)
     {
         if (IsWideMode)
         {
             return sub switch
             {
                 TrackerSubColumn.Note => new Rect(colX + 6, y + 2, 28, RowHeight - 4),
-                TrackerSubColumn.InstHi or TrackerSubColumn.InstLo => new Rect(colX + 40, y + 2, 66, RowHeight - 4),
-                _ => new Rect(colX + 112, y + 2, 66, RowHeight - 4),
+                TrackerSubColumn.InstHi => new Rect(colX + 40, y + 2, 33, RowHeight - 4),
+                TrackerSubColumn.InstLo => new Rect(colX + 73, y + 2, 33, RowHeight - 4),
+                TrackerSubColumn.FxCmd => new Rect(colX + 112, y + 2, 22, RowHeight - 4),
+                TrackerSubColumn.FxDataHi => new Rect(colX + 134, y + 2, 22, RowHeight - 4),
+                _ => new Rect(colX + 156, y + 2, 22, RowHeight - 4),
             };
         }
 
@@ -1211,13 +1262,16 @@ public sealed class TrackerGridControl : Control
         };
     }
 
-    private TrackerSubColumn HitTestSubColumn(double inColX)
+    internal TrackerSubColumn HitTestSubColumn(double inColX)
     {
         if (IsWideMode)
         {
             if (inColX < 38) return TrackerSubColumn.Note;
-            if (inColX < 108) return TrackerSubColumn.InstHi;
-            return TrackerSubColumn.FxCmd;
+            if (inColX < 73) return TrackerSubColumn.InstHi;
+            if (inColX < 110) return TrackerSubColumn.InstLo;
+            if (inColX < 134) return TrackerSubColumn.FxCmd;
+            if (inColX < 156) return TrackerSubColumn.FxDataHi;
+            return TrackerSubColumn.FxDataLo;
         }
 
         if (inColX < 36) return TrackerSubColumn.Note;

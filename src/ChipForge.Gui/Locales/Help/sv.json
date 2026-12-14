@@ -140,23 +140,27 @@
             },
             {
               "key": "7xy",
-              "description": "Sätt Wavetable-pekare till xy"
+              "description": "Sätt Wave Ctrl-register ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Sätt Pulsetable-pekare till xy"
+              "description": "Sätt Wavetable-pekare till xy"
             },
             {
               "key": "9xy",
-              "description": "Sätt Filtertable-pekare till xy"
+              "description": "Sätt Pulsetable-pekare till xy"
             },
             {
               "key": "Axy",
-              "description": "Filterrouting & resonans"
+              "description": "Sätt Filtertable-pekare till xy"
             },
             {
               "key": "Bxy",
-              "description": "Filter-cutoff ($00–$FF)"
+              "description": "Filterrouting & resonans (B00 = stoppa filter)"
+            },
+            {
+              "key": "Cxy",
+              "description": "Filter cutoff ($00–$FF)"
             },
             {
               "key": "Dxy",
@@ -266,7 +270,7 @@
               "description": "Öppna MIDI-fil"
             },
             {
-              "key": "Ctrl+Skift+O",
+              "key": "Ctrl+Shift+O",
               "description": "Ladda projekt (.chipforge)"
             },
             {
@@ -284,15 +288,27 @@
             {
               "key": "Ctrl+~",
               "description": "Visa / dölj diagnoskonsol"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Ny tom SID-låt"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Spela låt från början"
+            },
+            {
+              "key": "Shift+Esc",
+              "description": "Panik: stoppa uppspelning & stäng av alla toner"
             }
           ]
         },
         {
           "heading": "SID Tracker — Navigering & Uppspelning",
-          "body": "I mönsterredigeraren (Skift+F1 öppnar snabböversikten):",
+          "body": "I mönsterredigeraren (Shift+F1 öppnar snabböversikten):",
           "rows": [
             {
-              "key": "Skift+F1",
+              "key": "Shift+F1",
               "description": "Visa / dölj Tracker-kortkommandon"
             },
             {
@@ -313,7 +329,7 @@
             },
             {
               "key": "Piltangenter",
-              "description": "Navigera cell/underkolumn (Skift markerar block)"
+              "description": "Navigera cell/underkolumn (Shift markerar block)"
             },
             {
               "key": "PageUp / PageDown",
@@ -324,7 +340,7 @@
               "description": "Hoppa till början / slutet av mönstret"
             },
             {
-              "key": "Tab / Skift+Tab",
+              "key": "Tab / Shift+Tab",
               "description": "Byt till nästa / föregående röst"
             },
             {
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Rensa markering / stäng överlägg"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Loopa fokuserat mönster"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Tysta / Solo aktiv röst"
+            },
+            {
+              "key": "Alt+1..9 / Shift+Alt+1..9",
+              "description": "Tysta / Solo röst 1–9"
             }
           ]
         },
@@ -362,7 +390,7 @@
               "description": "Rensa aktuell underkolumn"
             },
             {
-              "key": "Ins / Skift+Back",
+              "key": "Ins / Shift+Back",
               "description": "Infoga rad / ta bort rad"
             },
             {
@@ -382,12 +410,24 @@
               "description": "Transponera markering ±1 halvton"
             },
             {
-              "key": "Skift+Alt+↑ / ↓",
+              "key": "Shift+Alt+↑ / ↓",
               "description": "Transponera markering ±1 oktav"
             },
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Öppna kommandopalett / Sök & ersätt"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Markeringscykel: kolumn / mönster / låt"
+            },
+            {
+              "key": "Ctrl+Shift+V / Ctrl+F",
+              "description": "Mix-klistra in / fyll markering"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Shift+Back",
+              "description": "Infoga / radera rad över alla röster"
             }
           ]
         },
@@ -410,7 +450,7 @@
           "body": "Modifierare för rattar, transport, oscilloskop och tidslinje:",
           "rows": [
             {
-              "key": "Skift+Dra",
+              "key": "Shift+Dra",
               "description": "Finjustering (×0,1) · A/B-loop i transportfältet"
             },
             {
@@ -418,8 +458,8 @@
               "description": "Solo röst på Scen / Scope (Vänster: Mute)"
             },
             {
-              "key": "Skift+ / Dubbelklick",
-              "description": "Tidslinje: intervall (Skift) · öppna mönster (Dubbel) · tysta (Höger)"
+              "key": "Shift+ / Dubbelklick",
+              "description": "Tidslinje: intervall (Shift) · öppna mönster (Dubbel) · tysta (Höger)"
             }
           ]
         }

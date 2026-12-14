@@ -308,7 +308,10 @@ public sealed partial class TrackerViewModel
 
         int beatsPerBar = Math.Max(1, Math.Max(1, snap.BarRows) / beatRows);
         bool isDownbeat = (beatIdx % beatsPerBar) == 0;
-        int clickInstId = ResolveDrumInst(snap, ["tamburin", "tamb", "schell", "hat", "hi-hat", "hihat", "kick", "snare"]);
+        int clickInstId = ResolveDrumInst(
+            snap,
+            ["tamb", "perc", "clap", "cowbell", "hat", "hi-hat", "hihat", "cymb", "kick", "snare"],
+            static bp => GmPrograms.AllPercProgs.Contains(bp));
         var clickInst = snap.FindInstrument(clickInstId) ?? snap.Instruments.FirstOrDefault();
         if (clickInst is not null)
             PreviewAudioService.AuditionSidInstrument(clickInst, isDownbeat ? 84 : 72, _session.Is6581, _session.Multispeed, 0.035f);

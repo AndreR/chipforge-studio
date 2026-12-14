@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using ChipForge.Gui.Services;
 using ChipForge.Gui.State;
 using ChipForge.Gui.ViewModels;
@@ -419,10 +420,16 @@ public partial class MainWindow : Window
     private async void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         bool inText = FocusManager?.GetFocusedElement() is TextBox;
 
         switch (e.Key)
         {
+            case Key.N when ctrl && !alt && !shift:
+                e.Handled = true;
+                await _vm.Actions.NewStandaloneSongAsync();
+                break;
             case Key.O when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift):
                 e.Handled = true;
                 await _vm.Actions.LoadProjectAsync();
@@ -459,13 +466,36 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await new Shell.HelpWindow(_vm.ActiveWorkspace).ShowDialog(this);
                 break;
+            case Key.F5 when ctrl:
+                e.Handled = true;
+                await _vm.Preview.RestartFromStartAsync();
+                break;
             case Key.F5:
                 e.Handled = true;
                 await _vm.Conversion.ConvertAsync();
                 break;
+            case Key.F9 when !inText && !ctrl && !alt && !shift && _vm.Preview.IsSidPreview:
+                e.Handled = true;
+                await _vm.Tracker.ToggleVoiceMuteAsync(_vm.Tracker.SelectedChannel);
+                break;
+            case Key.F10 when !inText && !ctrl && !alt && !shift && _vm.Preview.IsSidPreview:
+                e.Handled = true;
+                await _vm.Tracker.SoloVoiceAsync(_vm.Tracker.SelectedChannel);
+                break;
             case Key.F11:
                 e.Handled = true;
                 _vm.MonitorStageOpen = !_vm.MonitorStageOpen;
+                break;
+            case Key.Escape when shift:
+                e.Handled = true;
+                foreach (var tg in this.GetVisualDescendants().OfType<Controls.TrackerGridControl>())
+                    tg.ReleaseAllHeldJamKeys();
+                foreach (var sv in this.GetVisualDescendants().OfType<Views.SynthView>())
+                    sv.ReleaseAllHeldKeys();
+                foreach (var pk in this.GetVisualDescendants().OfType<Controls.PianoKeyboard>())
+                    pk.ClearHeld();
+                SynthViewModel.ReleaseAudition();
+                _vm.Preview.Panic();
                 break;
             case Key.Escape when _vm.MonitorStageOpen:
                 e.Handled = true;
@@ -475,6 +505,26 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 _vm.Conversion.Cancel();
                 break;
+            case >= Key.D1 and <= Key.D9 when !inText && !ctrl && alt && _vm.Preview.IsSidPreview:
+            {
+                e.Handled = true;
+                int ch = e.Key - Key.D1;
+                if (shift)
+                    await _vm.Tracker.SoloVoiceAsync(ch);
+                else
+                    await _vm.Tracker.ToggleVoiceMuteAsync(ch);
+                break;
+            }
+            case >= Key.NumPad1 and <= Key.NumPad9 when !inText && !ctrl && alt && _vm.Preview.IsSidPreview:
+            {
+                e.Handled = true;
+                int ch = e.Key - Key.NumPad1;
+                if (shift)
+                    await _vm.Tracker.SoloVoiceAsync(ch);
+                else
+                    await _vm.Tracker.ToggleVoiceMuteAsync(ch);
+                break;
+            }
             case >= Key.D1 and <= Key.D8 when ctrl:
                 e.Handled = true;
                 _vm.ActiveWorkspace = (Workspace)(e.Key - Key.D1);
