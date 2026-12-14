@@ -94,8 +94,11 @@ public static class ArrangementTrellisOptimizer
 
     private static readonly string[] CandidateTierOrder =
     [
+        SidFontTierKinds.CrossSid6v,
+        SidFontTierKinds.CrossSid4v,
         SidFontTierKinds.CrossSid3v,
         SidFontTierKinds.CrossSid2v,
+        SidFontTierKinds.SameChip3v,
         SidFontTierKinds.SameChip2v,
         SidFontTierKinds.Filtered1v,
         SidFontTierKinds.Dry1v,
@@ -127,7 +130,7 @@ public static class ArrangementTrellisOptimizer
 
         double safeSecPerRow = Math.Clamp(secPerRow, 0.002, 1.0);
         string[] effChips = chipModels is { Length: > 0 } ? chipModels : ["8580"];
-        int maxVoices = Math.Clamp(numSids, 1, 3) >= 3 ? 3 : 2;
+        int maxVoices = Math.Clamp(numSids, 1, 3) * 3;
         var overrideByTrack = trackOverrides?
             .Where(o => !string.IsNullOrWhiteSpace(o.SidFontEntryId)
                 || !string.IsNullOrWhiteSpace(o.SidFontTierKind)
@@ -649,6 +652,7 @@ public static class ArrangementTrellisOptimizer
         bool[] LayerHasActiveSweep,
         byte[] LayerVols,
         int[] LayerBaseS,
+        int[] LayerVoiceCosts,
         string[] RequiredLayerChips,
         string CellKey)
     {
@@ -846,6 +850,7 @@ public static class ArrangementTrellisOptimizer
                         LayerHasActiveSweep: hasSweep,
                         LayerVols: vols,
                         LayerBaseS: baseS,
+                        LayerVoiceCosts: [.. Enumerable.Repeat(1, totalVoices)],
                         RequiredLayerChips: new string[totalVoices],
                         CellKey: $"loaded:{bi.Id}"));
                 }
@@ -887,8 +892,8 @@ public static class ArrangementTrellisOptimizer
                     if (!layering && !hasPreferredCompatibleTier && kind is not (SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v))
                         continue;
 
-                    if (kind == SidFontTierKinds.CrossSid3v && numSids < 3) continue;
-                    if (kind == SidFontTierKinds.CrossSid2v && numSids < 2) continue;
+                    if (kind is SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid6v && numSids < 3) continue;
+                    if (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid4v && numSids < 2) continue;
                     if (kind == SidFontTierKinds.Filtered1v && !filterAllowed) continue;
 
                     var tier = cell.Tiers
@@ -901,7 +906,7 @@ public static class ArrangementTrellisOptimizer
                         continue;
 
                     int voices = Math.Max(1, tier.Voices);
-                    int spread = (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v)
+                    int spread = (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v)
                         ? Math.Min(numSids, tier.Layers.Count)
                         : 1;
                     if (spread == 1 && voices > 3)
@@ -913,6 +918,7 @@ public static class ArrangementTrellisOptimizer
                     var layerSweeps = new bool[layerCount];
                     var vols = new byte[layerCount];
                     var baseSs = new int[layerCount];
+                    var layerVoiceCosts = new int[layerCount];
                     var reqChips = new string[layerCount];
 
                     for (int li = 0; li < layerCount; li++)
@@ -926,6 +932,7 @@ public static class ArrangementTrellisOptimizer
                         layerSweeps[li] = lNeedsFilt && (lf.FiltEnvTicks > 0 || lf.FiltLfoTicks > 0 || lf.FiltStage2Delay > 0 || lf.FtLen > 2);
                         vols[li] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
                         baseSs[li] = (g.Sr >> 4) & 0x0F;
+                        layerVoiceCosts[li] = (spread > 1 && layer.HasModBits()) ? 2 : 1;
                         reqChips[li] = !string.IsNullOrWhiteSpace(layer.Chip)
                             ? layer.Chip
                             : (li < tier.Chips.Count ? tier.Chips[li] : string.Empty);
@@ -950,6 +957,7 @@ public static class ArrangementTrellisOptimizer
                         LayerHasActiveSweep: layerSweeps,
                         LayerVols: vols,
                         LayerBaseS: baseSs,
+                        LayerVoiceCosts: layerVoiceCosts,
                         RequiredLayerChips: reqChips,
                         CellKey: resolvedCellKey));
                 }
@@ -981,6 +989,7 @@ public static class ArrangementTrellisOptimizer
                         LayerHasActiveSweep: [false],
                         LayerVols: [fbVol],
                         LayerBaseS: [fbBaseS],
+                        LayerVoiceCosts: [1],
                         RequiredLayerChips: [fbChip],
                         CellKey: resolvedCellKey));
                 }
@@ -1014,6 +1023,7 @@ public static class ArrangementTrellisOptimizer
                     LayerHasActiveSweep: [needsFilt && fSpec.FiltEnabled != 0 && (fSpec.FiltEnvTicks > 0 || fSpec.FiltLfoTicks > 0 || fSpec.FiltStage2Delay > 0 || fSpec.FtLen > 2)],
                     LayerVols: [pVol],
                     LayerBaseS: [baseS],
+                    LayerVoiceCosts: [1],
                     RequiredLayerChips: [string.Empty],
                     CellKey: resolvedCellKey));
 
@@ -1033,6 +1043,7 @@ public static class ArrangementTrellisOptimizer
                         LayerHasActiveSweep: [false],
                         LayerVols: [pVol],
                         LayerBaseS: [baseS],
+                        LayerVoiceCosts: [1],
                         RequiredLayerChips: [string.Empty],
                         CellKey: resolvedCellKey));
                 }
@@ -1138,12 +1149,12 @@ public static class ArrangementTrellisOptimizer
                             }
                         }
                         for (int li = 0; li < layerChips.Length; li++)
-                            chipVoicesUsed[layerChips[li]]++;
+                            chipVoicesUsed[layerChips[li]] += li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
                         chosenOpt[tIdx] = opt;
                         chosenLayerChips[tIdx] = layerChips;
                         Recurse(tIdx + 1);
                         for (int li = 0; li < layerChips.Length; li++)
-                            chipVoicesUsed[layerChips[li]]--;
+                            chipVoicesUsed[layerChips[li]] -= li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
                     }
                 }
                 else
@@ -1212,7 +1223,10 @@ public static class ArrangementTrellisOptimizer
             {
                 var layerChips = PickGreedyCrossChipPlacement(opt, chipVoices, numSids, chipModels);
                 for (int li = 0; li < layerChips.Length; li++)
-                    chipVoices[layerChips[li]] = Math.Min(3, chipVoices[layerChips[li]] + 1);
+                {
+                    int vc = li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
+                    chipVoices[layerChips[li]] = Math.Min(3, chipVoices[layerChips[li]] + vc);
+                }
                 chosenOpt[i] = opt;
                 chosenLayerChips[i] = layerChips;
             }
@@ -1266,7 +1280,10 @@ public static class ArrangementTrellisOptimizer
             {
                 var layerChips = PickGreedyCrossChipPlacement(opt, chipVoices, numSids, chipModels);
                 for (int li = 0; li < layerChips.Length; li++)
-                    chipVoices[layerChips[li]] = Math.Min(3, chipVoices[layerChips[li]] + 1);
+                {
+                    int vc = li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
+                    chipVoices[layerChips[li]] = Math.Min(3, chipVoices[layerChips[li]] + vc);
+                }
                 chosenLayerChips[i] = layerChips;
             }
             else
@@ -1750,7 +1767,7 @@ public static class ArrangementTrellisOptimizer
         if (chipModels.Length == 0)
             return false;
 
-        bool isCross = tier.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v;
+        bool isCross = tier.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v;
         if (isCross)
         {
             int spread = Math.Min(chipModels.Length, tier.Layers.Count > 0 ? tier.Layers.Count : tier.Chips.Count);
@@ -1847,12 +1864,13 @@ public static class ArrangementTrellisOptimizer
             }
 
             string reqChip = li < opt.RequiredLayerChips.Length ? opt.RequiredLayerChips[li] : string.Empty;
+            int vc = li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
             for (int c = 0; c < numSids; c++)
             {
                 if (used[c])
                     continue;
                 int cap = (strictPercReserve && c == lastChip) ? 2 : 3;
-                if (chipVoicesUsed[c] + 1 > cap)
+                if (chipVoicesUsed[c] + vc > cap)
                     continue;
                 if (!ChipsMatch(reqChip, chipModels[c]))
                     continue;
@@ -1937,6 +1955,8 @@ public static class ArrangementTrellisOptimizer
 
     private static int TierVoiceCount(string tierKind) => tierKind switch
     {
+        SidFontTierKinds.CrossSid6v => 6,
+        SidFontTierKinds.CrossSid4v => 4,
         SidFontTierKinds.CrossSid3v => 3,
         SidFontTierKinds.SameChip3v => 3,
         SidFontTierKinds.CrossSid2v => 2,

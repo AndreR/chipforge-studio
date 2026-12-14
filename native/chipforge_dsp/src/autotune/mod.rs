@@ -646,9 +646,24 @@ pub(crate) use search_1v::{
 pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, polish_ringmod_seeds_ex, refine_instrument_variants_ex};
 #[allow(unused_imports)]
 pub(crate) use variants::{build_preferred_filter_grid, refine_filtered_1v_ex};
+pub(super) fn effective_adsr(g: &SidGenome) -> (u8, u8) {
+    let mut ad = g.ad;
+    let mut sr = g.sr;
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        if g.wt_wave[i] == 0xF5 {
+            ad = g.wt_note[i];
+        } else if g.wt_wave[i] == 0xF6 {
+            sr = g.wt_note[i];
+        }
+    }
+    (ad, sr)
+}
+
 #[allow(unused_imports)]
 pub use cross_sid::{
-    CrossSidVariantsResult, refine_cross_sid_variants_with_buckets_ex,
+    CrossSidVariantsResult, refine_cross_sid_mod_variants_ex,
+    refine_cross_sid_variants_with_buckets_ex,
 };
 #[allow(unused_imports)]
 pub use same_chip::{optimize_melodic_same_chip_ex};

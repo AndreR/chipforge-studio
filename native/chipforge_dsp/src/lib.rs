@@ -25,7 +25,8 @@ use autotune::{
     eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
     ms_u8, optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
     optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_top_k,
-    optimize_melodic_same_chip_ex, refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
+    optimize_melodic_same_chip_ex, refine_cross_sid_mod_variants_ex,
+    refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
     refine_instrument_variants_ex, refine_legato_retrigger, render_cross_sid_mix,
     render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence, CrossSidVariantsResult,
     InstrumentVariantsResult, NoteSample, SearchOptions,
@@ -1322,6 +1323,9 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                     res.filtered_1v_loss = res.dry_1v_loss;
                 }
                 let best_1v_full = res.dry_1v_loss.min(res.filtered_1v_loss);
+                if res.has_rm_cand != 0 {
+                    res.rm_cand_loss = rescore(&res.rm_cand_genome, active_filter_opt(&res.rm_cand_filter), 1);
+                }
                 if res.has_2v != 0 {
                     let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
                     res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
@@ -1477,6 +1481,70 @@ pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
     )
 }
 
+/// Optimizes `CrossSid4v` (2 SIDs, RingMod/Sync + 1V) and `CrossSid6v` (3 SIDs) melodic tiers.
+/// Returns `0` on success, `-1` on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_refine_cross_sid_mod_variants_ex(
+    in_cross: *const CrossSidVariantsResult,
+    base_1v_loss: f32,
+    rm_2v_genome: *const SidGenome,
+    rm_2v_filter: *const FilterSpec,
+    rm_2v_loss: f32,
+    ref_wav_ptrs: *const *const f32,
+    ref_wav_lens: *const usize,
+    samples: *const NoteSample,
+    num_samples: usize,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    brightness: f32,
+    opts: *const SearchOptions,
+    out_res: *mut CrossSidVariantsResult,
+) -> i32 {
+    ffi_guard(
+        -1,
+        AssertUnwindSafe(|| {
+            if in_cross.is_null() || rm_2v_genome.is_null() || rm_2v_filter.is_null() || out_res.is_null() {
+                return -1;
+            }
+            let Some(wav_ptrs) = slice_from_raw_checked(ref_wav_ptrs, num_samples) else {
+                return -1;
+            };
+            let Some(lens) = slice_from_raw_checked(ref_wav_lens, num_samples) else {
+                return -1;
+            };
+            let Some(samp_slice) = slice_from_raw_checked(samples, num_samples) else {
+                return -1;
+            };
+            let search_opts = decode_search_options(opts);
+            let Some((_trimmed, ref_feats)) = prepare_trimmed_refs(
+                wav_ptrs,
+                lens,
+                samp_slice,
+                sample_rate,
+                search_opts.enable_onset_align != 0,
+            ) else {
+                return -1;
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            *out_res = refine_cross_sid_mod_variants_ex(
+                &*in_cross,
+                base_1v_loss,
+                &*rm_2v_genome,
+                &*rm_2v_filter,
+                rm_2v_loss,
+                samp_slice,
+                &ref_feats,
+                multispeed,
+                brightness,
+                &renderer,
+                &search_opts,
+            );
+            0
+        }),
+    )
+}
+
 /// Optimizes independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
 /// with per-Voice `$D417` filter routing on top of a `CrossSidVariantsResult`.
 /// Returns `0` on success, `-1` on invalid arguments.
@@ -1484,6 +1552,10 @@ pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
 pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
     in_cross: *const CrossSidVariantsResult,
     base_1v_loss: f32,
+    has_rm_2v: u8,
+    rm_2v_genome: *const SidGenome,
+    rm_2v_filter: *const FilterSpec,
+    rm_2v_loss: f32,
     ref_wav_ptrs: *const *const f32,
     ref_wav_lens: *const usize,
     samples: *const NoteSample,
@@ -1501,6 +1573,11 @@ pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
             if in_cross.is_null() || out_res.is_null() {
                 return -1;
             }
+            let rm_seed = if has_rm_2v != 0 && !rm_2v_genome.is_null() && !rm_2v_filter.is_null() {
+                Some((&*rm_2v_genome, &*rm_2v_filter, rm_2v_loss))
+            } else {
+                None
+            };
             let Some(wav_ptrs) = slice_from_raw_checked(ref_wav_ptrs, num_samples) else {
                 return -1;
             };
@@ -1530,6 +1607,7 @@ pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
                 brightness,
                 &renderer,
                 &search_opts,
+                rm_seed,
             );
             0
         }),
