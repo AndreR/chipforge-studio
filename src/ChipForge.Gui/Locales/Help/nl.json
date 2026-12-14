@@ -290,6 +290,14 @@
               "description": "Project opslaan (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Project opslaan als (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Ongedaan maken / Opnieuw"
+            },
+            {
               "key": "Ctrl+Spatie",
               "description": "Voorvertoning afspelen / pauzeren"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Gefocust patroon herhalen"
+              "description": "Gefocust patroon herhalen (Raster) · Order-luspunt 0xFF instellen (Volgordematrix)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Regel invoegen / regel verwijderen"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Ongedaan maken / Opnieuw"
             },
             {
               "key": "Ctrl+C / X / V",

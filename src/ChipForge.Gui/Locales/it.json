@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Clona / duplica subtune attivo",
   "TrackerCmdDeleteSubtune": "Elimina subtune attivo",
   "TrackerCmdMoveSubtuneUp": "Sposta in alto il subtune attivo",
-  "TrackerCmdMoveSubtuneDown": "Sposta in basso il subtune attivo"
+  "TrackerCmdMoveSubtuneDown": "Sposta in basso il subtune attivo",
+  "TripleSidSubtuneLimitBlocked": "3-SID supporta al massimo {0} subtune (attualmente {1}). Rimuovi i subtune in eccesso prima di cambiare.",
+  "SynthImportBankBtn": "Importa banco…",
+  "SynthExportBankBtn": "Esporta banco…",
+  "SynthDuplicateCapReached": "Impossibile duplicare: raggiunto il limite massimo di {0} strumenti SID.",
+  "TrackerImportBankCapReached": "Importati {0} strumenti (fermato al limite SID di {1} strumenti).",
+  "TrackerOrdPatternLimitNew": "Limite pattern raggiunto ({0}/{0}) — impossibile creare un nuovo pattern.",
+  "TrackerOrdPatternLimitUnique": "Limite pattern raggiunto ({0}/{0}) — impossibile rendere unico lo slot.",
+  "TrackerOrdInvalidPatternId": "ID pattern non valido {0:X2} (il limite GoatTracker 2 è 00–CF / {1} pattern).",
+  "TrackerOrdPatternMissing": "Il pattern {0:X2} non esiste ancora (il prossimo nuovo pattern è {1:X2}; max {2}).",
+  "TrackerGridInvalidPatternId": "ID pattern non valido {0:X2} sulla voce {1} (valido: 00–{2:X2}, max {3}).",
+  "TrackerGridPatternLimitExtend": "Limite pattern ({0}/{0}) raggiunto — impossibile estendere la lista ordini della voce {1}.",
+  "TrackerGridTrailingRowBlocked": "Impossibile modificare la riga finale di riempimento {0:X2} oltre la lista ordini della voce {1}."
 }

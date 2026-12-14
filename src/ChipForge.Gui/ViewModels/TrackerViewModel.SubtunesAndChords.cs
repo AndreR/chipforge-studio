@@ -547,12 +547,12 @@ public sealed partial class TrackerViewModel
 
     // ───────────────────────────── Standalone Song, Templates, .sng & .mid ─────────────────────────────
 
-    public async Task CreateNewStandaloneSongAsync(double bpm = 120.0, int bars = 16, int tsNum = 4)
+    public async Task CreateNewStandaloneSongAsync(double bpm = 120.0, int bars = 16, int tsNum = 4, int? numSidsIndex = null)
     {
         ResetBypassEditsQuietly();
         _pendingEditedCells.Clear();
         _pendingUndoBefore = null;
-        _session.StartNewStandaloneSong(bpm, bars, tsNum);
+        _session.StartNewStandaloneSong(bpm, bars, tsNum, numSidsIndex: numSidsIndex);
         ShowAllInstruments = true;
         IsEditMode = true;
         if (!_preview.IsSidPreview)
@@ -560,6 +560,7 @@ public sealed partial class TrackerViewModel
         await _preview.RenderAndLoadAsync(0.0, autoPlay: false);
         RefreshFromPreview();
         OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
         _session.ClearDirty();
     }
 
@@ -568,19 +569,16 @@ public sealed partial class TrackerViewModel
         switch ((templateId ?? "").Trim().ToLowerInvariant())
         {
             case "c64_game":
-                _session.NumSidsIndex = 0;
                 _session.MaxRamBytesText = "6138";
-                await CreateNewStandaloneSongAsync(bpm: 125, bars: 16, tsNum: 4);
+                await CreateNewStandaloneSongAsync(bpm: 125, bars: 16, tsNum: 4, numSidsIndex: 0);
                 break;
             case "orchestral_3sid":
-                _session.NumSidsIndex = 2;
                 _session.MaxRamBytesText = "";
-                await CreateNewStandaloneSongAsync(bpm: 108, bars: 16, tsNum: 4);
+                await CreateNewStandaloneSongAsync(bpm: 108, bars: 16, tsNum: 4, numSidsIndex: 2);
                 break;
             case "medieval_waltz":
-                _session.NumSidsIndex = 1;
                 ScaleIndex = 3; // D-Dorisch
-                await CreateNewStandaloneSongAsync(bpm: 132, bars: 16, tsNum: 3);
+                await CreateNewStandaloneSongAsync(bpm: 132, bars: 16, tsNum: 3, numSidsIndex: 1);
                 break;
         }
     }

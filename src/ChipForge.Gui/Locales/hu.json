@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Aktív aldal klónozása / kettőzése",
   "TrackerCmdDeleteSubtune": "Aktív aldal törlése",
   "TrackerCmdMoveSubtuneUp": "Aktív aldal mozgatása fel",
-  "TrackerCmdMoveSubtuneDown": "Aktív aldal mozgatása le"
+  "TrackerCmdMoveSubtuneDown": "Aktív aldal mozgatása le",
+  "TripleSidSubtuneLimitBlocked": "A 3-SID legfeljebb {0} aldalt támogat (jelenleg {1}). Váltás előtt törölje a felesleges aldalokat.",
+  "SynthImportBankBtn": "Bank importálása…",
+  "SynthExportBankBtn": "Bank exportálása…",
+  "SynthDuplicateCapReached": "Nem duplikálható: elérte a legfeljebb {0} SID-hangszert.",
+  "TrackerImportBankCapReached": "{0} hangszer importálva (megállva a {1} hangszeres SID-korlátnál).",
+  "TrackerOrdPatternLimitNew": "Elérte a minta-korlátot ({0}/{0}) — nem hozható létre új minta.",
+  "TrackerOrdPatternLimitUnique": "Elérte a minta-korlátot ({0}/{0}) — a hely nem tehető egyedivé.",
+  "TrackerOrdInvalidPatternId": "Érvénytelen mintaazonosító: {0:X2} (a GoatTracker 2 korlátja 00–CF / {1} minta).",
+  "TrackerOrdPatternMissing": "A(z) {0:X2} minta még nem létezik (a következő új minta {1:X2}; max. {2}).",
+  "TrackerGridInvalidPatternId": "Érvénytelen mintaazonosító ({0:X2}) a(z) {1}. szólamban (érvényes: 00–{2:X2}, max. {3}).",
+  "TrackerGridPatternLimitExtend": "Elérte a minta-korlátot ({0}/{0}) — a(z) {1}. szólam sorrendlistája nem bővíthető.",
+  "TrackerGridTrailingRowBlocked": "A(z) {1}. szólam sorrendlistáján túli {0:X2} kitöltősor nem szerkeszthető."
 }

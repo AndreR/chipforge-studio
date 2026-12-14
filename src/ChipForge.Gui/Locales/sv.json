@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Klona / duplicera aktiv subtune",
   "TrackerCmdDeleteSubtune": "Ta bort aktiv subtune",
   "TrackerCmdMoveSubtuneUp": "Flytta upp aktiv subtune",
-  "TrackerCmdMoveSubtuneDown": "Flytta ned aktiv subtune"
+  "TrackerCmdMoveSubtuneDown": "Flytta ned aktiv subtune",
+  "TripleSidSubtuneLimitBlocked": "3-SID stöder högst {0} subtunes (för närvarande {1}). Ta bort överflödiga subtunes innan du byter.",
+  "SynthImportBankBtn": "Importera bank…",
+  "SynthExportBankBtn": "Exportera bank…",
+  "SynthDuplicateCapReached": "Kan inte duplicera: maxgränsen på {0} SID-instrument har nåtts.",
+  "TrackerImportBankCapReached": "Importerade {0} instrument (stoppade vid SID-gränsen på {1} instrument).",
+  "TrackerOrdPatternLimitNew": "Mönstergräns nådd ({0}/{0}) — kan inte skapa ett nytt mönster.",
+  "TrackerOrdPatternLimitUnique": "Mönstergräns nådd ({0}/{0}) — kan inte göra platsen unik.",
+  "TrackerOrdInvalidPatternId": "Ogiltigt mönster-ID {0:X2} (GoatTracker 2-gränsen är 00–CF / {1} mönster).",
+  "TrackerOrdPatternMissing": "Mönster {0:X2} finns inte ännu (nästa nya mönster är {1:X2}; max {2}).",
+  "TrackerGridInvalidPatternId": "Ogiltigt mönster-ID {0:X2} på röst {1} (giltigt: 00–{2:X2}, max {3}).",
+  "TrackerGridPatternLimitExtend": "Mönstergräns ({0}/{0}) nådd — kan inte utöka röst {1}:s orderlista.",
+  "TrackerGridTrailingRowBlocked": "Kan inte redigera avslutande utfyllnadsrad {0:X2} bortom röst {1}:s orderlista."
 }

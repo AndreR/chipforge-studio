@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Clonar / duplicar la subcanción activa",
   "TrackerCmdDeleteSubtune": "Eliminar la subcanción activa",
   "TrackerCmdMoveSubtuneUp": "Mover la subcanción activa hacia arriba",
-  "TrackerCmdMoveSubtuneDown": "Mover la subcanción activa hacia abajo"
+  "TrackerCmdMoveSubtuneDown": "Mover la subcanción activa hacia abajo",
+  "TripleSidSubtuneLimitBlocked": "3-SID admite un máximo de {0} subcanciones (actualmente {1}). Elimina las sobrantes antes de cambiar.",
+  "SynthImportBankBtn": "Importar banco…",
+  "SynthExportBankBtn": "Exportar banco…",
+  "SynthDuplicateCapReached": "No se puede duplicar: se alcanzó el máximo de {0} instrumentos SID.",
+  "TrackerImportBankCapReached": "Se importaron {0} instrumento(s) (detenido en el límite SID de {1} instrumentos).",
+  "TrackerOrdPatternLimitNew": "Límite de patrones alcanzado ({0}/{0}) — no se puede crear un patrón nuevo.",
+  "TrackerOrdPatternLimitUnique": "Límite de patrones alcanzado ({0}/{0}) — no se puede hacer única la ranura.",
+  "TrackerOrdInvalidPatternId": "ID de patrón no válido {0:X2} (el límite de GoatTracker 2 es 00–CF / {1} patrones).",
+  "TrackerOrdPatternMissing": "El patrón {0:X2} aún no existe (el siguiente patrón nuevo es {1:X2}; máx. {2}).",
+  "TrackerGridInvalidPatternId": "ID de patrón no válido {0:X2} en la voz {1} (válido: 00–{2:X2}, máx. {3}).",
+  "TrackerGridPatternLimitExtend": "Límite de patrones ({0}/{0}) alcanzado — no se puede ampliar la lista de orden de la voz {1}.",
+  "TrackerGridTrailingRowBlocked": "No se puede editar la fila de relleno final {0:X2} más allá de la lista de orden de la voz {1}."
 }

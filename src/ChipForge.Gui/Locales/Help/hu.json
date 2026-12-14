@@ -290,6 +290,14 @@
               "description": "Projekt mentése (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Projekt mentése másként (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Visszavonás / Újra"
+            },
+            {
               "key": "Ctrl+Szóköz",
               "description": "Lejátszás indítása / szüneteltetése"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Fókuszált pattern loopolása"
+              "description": "Fókuszált pattern loopolása (Rács) · 0xFF cikluspont beállítása (Sorrend-mátrix)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Sor beszúrása / sor törlése"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Visszavonás / Újra"
             },
             {
               "key": "Ctrl+C / X / V",

@@ -290,6 +290,14 @@
               "description": "Guardar proyecto (.chipforge)"
             },
             {
+              "key": "Ctrl+Mayús+S",
+              "description": "Guardar proyecto como (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Mayús+Z",
+              "description": "Deshacer / Rehacer"
+            },
+            {
               "key": "Ctrl+Espacio",
               "description": "Reproducir / Pausar vista previa"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Repetir patrón enfocado en bucle"
+              "description": "Repetir patrón enfocado en bucle (Grid) · Fijar punto de bucle 0xFF (Matriz de orden)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Mayús+Retr.",
               "description": "Insertar fila / eliminar fila"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Deshacer / Rehacer"
             },
             {
               "key": "Ctrl+C / X / V",

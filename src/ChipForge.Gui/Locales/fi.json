@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Kloonaa / monista aktiivinen subtune",
   "TrackerCmdDeleteSubtune": "Poista aktiivinen subtune",
   "TrackerCmdMoveSubtuneUp": "Siirrä aktiivinen subtune ylös",
-  "TrackerCmdMoveSubtuneDown": "Siirrä aktiivinen subtune alas"
+  "TrackerCmdMoveSubtuneDown": "Siirrä aktiivinen subtune alas",
+  "TripleSidSubtuneLimitBlocked": "3-SID tukee enintään {0} subtunea (nykyisin {1}). Poista ylimääräiset ennen vaihtamista.",
+  "SynthImportBankBtn": "Tuo pankki…",
+  "SynthExportBankBtn": "Vie pankki…",
+  "SynthDuplicateCapReached": "Monistus epäonnistui: enintään {0} SID-soitinta saavutettu.",
+  "TrackerImportBankCapReached": "Tuotiin {0} soitinta (pysäytetty {1} soittimen SID-rajaan).",
+  "TrackerOrdPatternLimitNew": "Pattern-raja saavutettu ({0}/{0}) — uutta patternia ei voi luoda.",
+  "TrackerOrdPatternLimitUnique": "Pattern-raja saavutettu ({0}/{0}) — paikkaa ei voi tehdä yksilölliseksi.",
+  "TrackerOrdInvalidPatternId": "Virheellinen pattern-ID {0:X2} (GoatTracker 2 -raja on 00–CF / {1} patternia).",
+  "TrackerOrdPatternMissing": "Patternia {0:X2} ei ole vielä olemassa (seuraava uusi pattern on {1:X2}; enintään {2}).",
+  "TrackerGridInvalidPatternId": "Virheellinen pattern-ID {0:X2} äänessä {1} (kelvollinen: 00–{2:X2}, enintään {3}).",
+  "TrackerGridPatternLimitExtend": "Pattern-raja ({0}/{0}) saavutettu — äänen {1} järjestyslistaa ei voi laajentaa.",
+  "TrackerGridTrailingRowBlocked": "Täyteriviä {0:X2} äänen {1} järjestyslistan ulkopuolella ei voi muokata."
 }

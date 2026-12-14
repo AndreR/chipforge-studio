@@ -221,9 +221,9 @@
       <Border Grid.Row="3" x:Name="StageRegsBorder" Classes="stageHud" BorderThickness="0,1,0,1" Padding="14,5"
               Margin="0,6,0,0" IsVisible="{Binding #RegsToggle.IsChecked}">
         <StackPanel Spacing="2">
-          <TextBlock Name="StageRegChip0" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" />
-          <TextBlock Name="StageRegChip1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" IsVisible="False" />
-          <TextBlock Name="StageRegChip2" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" IsVisible="False" />
+          <TextBlock Name="StageRegChip0" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" />
+          <TextBlock Name="StageRegChip1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" IsVisible="False" />
+          <TextBlock Name="StageRegChip2" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" IsVisible="False" />
         </StackPanel>
       </Border>
 

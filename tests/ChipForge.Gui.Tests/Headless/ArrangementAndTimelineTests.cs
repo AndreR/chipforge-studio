@@ -1,12 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ChipForge.Core;
 using ChipForge.Gui.Controls;
 using ChipForge.Gui.ViewModels;
+using ChipForge.Gui.Views;
 
 namespace ChipForge.Gui.Tests.Headless;
 
@@ -114,6 +120,143 @@ public sealed class ArrangementAndTimelineTests : IDisposable
         }
         finally
         {
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Tracker_TrailingPaddedRowEdit_AutoExtendsOrderList_AndBlocksAtPatternCapWithNotice()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            // Shorten Ch1 to 1 slot (16 rows) while Ch0/Ch2 remain 2 slots (32 rows) -> rows 16..31 on Ch1 are padded
+            vm.Tracker.DeleteOrderSlot(1, 1);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(32, vm.Tracker.Snapshot!.TotalRows);
+            Assert.Single(vm.Tracker.Snapshot.ChannelOrders[1]);
+
+            // Editing trailing padded row 20 on Ch1 auto-extends Ch1's orderlist and persists in arrangement
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 20, channel: 1, TrackerSubColumn.Note);
+            byte noteC4 = (byte)(Gt2Constants.NoteMin + 48);
+            vm.Tracker.EditSetNote(noteC4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, vm.Tracker.Snapshot.ChannelOrders[1].Count);
+            var arr = vm.Session.StandaloneSong!.Arrangement!;
+            Assert.Equal(2, arr.ChannelOrders[1].Slots.Count);
+            var expanded = arr.ExpandToChannelRows(3, out int _);
+            Assert.Equal(noteC4, expanded[1][20].Note);
+
+            // Shorten Ch1 again and fill all 208 patterns as non-empty -> trailing edit must block cleanly & notify
+            vm.Tracker.DeleteOrderSlot(1, 1);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(arr.ChannelOrders[1].Slots);
+
+            var nonEmptyRows = Enumerable.Repeat(TrackerRow.Empty, 16).ToArray();
+            nonEmptyRows[0] = new TrackerRow { Note = noteC4, Inst = 1 };
+            while (arr.Patterns.Count < Gt2Constants.MaxPatterns)
+                arr.Patterns.Add(MutablePatternData.FromTrackerRows(nonEmptyRows));
+            for (int pid = 0; pid < arr.Patterns.Count; pid++)
+                arr.SetPatternRow(pid, 0, nonEmptyRows[0]);
+
+            var notices = new List<string>();
+            vm.Session.StatusNoticeRequested += msg => notices.Add(msg);
+
+            vm.Tracker.SelectCell(row: 20, channel: 1, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteC4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Single(arr.ChannelOrders[1].Slots);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][20].Note);
+            Assert.DoesNotContain(vm.Session.TrackerOverrides, o => o.Channel == 1 && o.Row == 20);
+            Assert.NotEmpty(notices);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task OrderMatrix_ViewportHeightRowCount_Supports4K_AndSurfacesInvalidPatternIdNotice()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 100, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var orderMatrix = trackerView.FindControl<TrackerOrderMatrixControl>("OrderMatrix");
+            Assert.NotNull(orderMatrix);
+
+            // Simulate a 4K viewport height (2160 px -> > 100 rows at 21 px/row, well past old +64 cap)
+            orderMatrix!.ViewportOffsetY = 0;
+            orderMatrix.ViewportHeight = 2160;
+            var (firstIdx, lastIdx) = orderMatrix.GetVisibleRowRange();
+            Assert.Equal(0, firstIdx);
+            Assert.Equal(99, lastIdx);
+
+            // Typing invalid pattern ID D0 (208 >= MaxPatterns) in OrderMatrix must raise StatusNoticeRequested
+            var notices = new List<string>();
+            vm.Session.StatusNoticeRequested += msg => notices.Add(msg);
+
+            orderMatrix.SetFocusedSlot(0, 0);
+            orderMatrix.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            var keyD = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D,
+                KeyModifiers = KeyModifiers.None,
+            };
+            var key0 = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D0,
+                PhysicalKey = PhysicalKey.Digit0,
+                KeyModifiers = KeyModifiers.None,
+            };
+            orderMatrix.RaiseEvent(keyD);
+            orderMatrix.RaiseEvent(key0);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(keyD.Handled);
+            Assert.True(key0.Handled);
+            Assert.NotEmpty(notices);
+            Assert.Contains("208", notices[^1]);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();

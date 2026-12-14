@@ -141,6 +141,11 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     private void OnSessionOptionsChanged()
     {
+        if (ShowGt2Patterns)
+        {
+            Rebuild();
+            return;
+        }
         RefreshMetaFromCacheOrEstimate();
         DataChanged?.Invoke();
     }
@@ -424,8 +429,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         existing.Inst = instId;
 
         _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
-        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
-            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+        PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
@@ -453,8 +457,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         existing.Inst = 0;
 
         _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
-        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
-            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+        PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         var after = _session.CaptureTrackerState();
         _session.UndoHistory.Push(new DelegateUndoCommand(
@@ -501,8 +504,7 @@ public sealed partial class TimelineViewModel : ObservableObject
             return;
 
         _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
-        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
-            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+        PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         var after = _session.CaptureTrackerState();
         _session.UndoHistory.Push(new DelegateUndoCommand(
@@ -527,8 +529,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         ov.Note = gt2Note;
 
         _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
-        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
-            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+        PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         byte instId = snap.ChannelRows[ch][row].Inst;
         if (instId == 0) instId = 1;
@@ -696,6 +697,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         List<BarOverride>? list = sel.LaneIndex == 0 ? entry.LeadBarOverrides : ResolveSlot(sel.LaneIndex, sel.StropheIndex)?.BarOverrides;
         if (list is null) return;
 
+        bool beforeEdited = _session.IsArrangementEdited;
         var beforePlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
         bool removed = false;
         for (int b = sel.StartBar; b <= sel.EndBar; b++)
@@ -711,14 +713,15 @@ public sealed partial class TimelineViewModel : ObservableObject
         {
             _session.UndoHistory.Push(new DelegateUndoCommand(
                 "Reset Bars",
-                undo: () => _session.RestoreStrophePlan(beforePlan),
-                redo: () => _session.RestoreStrophePlan(afterPlan)));
+                undo: () => _session.RestoreStrophePlan(beforePlan, beforeEdited),
+                redo: () => _session.RestoreStrophePlan(afterPlan, markEdited: true)));
         }
     }
 
     private void ApplyBarMutation(int laneIdx, int stropheIdx, int startBar, int endBar, Action<BarOverride, bool> mutate)
     {
         if (stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count) return;
+        bool beforeEdited = _session.IsArrangementEdited;
         var beforePlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
         var entry = _session.StrophePlan[stropheIdx];
         List<BarOverride> list;
@@ -758,8 +761,8 @@ public sealed partial class TimelineViewModel : ObservableObject
         {
             _session.UndoHistory.Push(new DelegateUndoCommand(
                 "Timeline Clip Edit",
-                undo: () => _session.RestoreStrophePlan(beforePlan),
-                redo: () => _session.RestoreStrophePlan(afterPlan)));
+                undo: () => _session.RestoreStrophePlan(beforePlan, beforeEdited),
+                redo: () => _session.RestoreStrophePlan(afterPlan, markEdited: true)));
         }
     }
 

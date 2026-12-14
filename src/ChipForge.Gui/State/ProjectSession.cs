@@ -115,16 +115,48 @@ public sealed partial class ProjectSession : ObservableObject
     public event Action? TracksChanged;
     /// <summary>Informational messages for the console (e.g. preset applied, drop handled).</summary>
     public event Action<string>? Message;
+    /// <summary>Toast/status notice raised for user-facing warnings or blocked actions.</summary>
+    public event Action<string>? StatusNoticeRequested;
     /// <summary>Raised after a <c>.chipforge</c> project has been loaded.</summary>
     public event Action? ProjectLoaded;
     /// <summary>Raised after a tracker state snapshot is restored by Undo/Redo.</summary>
     public event Action<TrackerStateSnapshot>? TrackerStateRestored;
     internal void NotifyMessage(string text) => Message?.Invoke(text);
 
+    /// <summary>Raises a user-facing status/toast notice and logs it to the session message stream.</summary>
+    public void NotifyStatus(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        Message?.Invoke(text);
+        StatusNoticeRequested?.Invoke(text);
+    }
+
     public UndoHistoryService UndoHistory { get; } = new();
     internal Func<(int Row, int Channel)>? CaptureTrackerCursor { get; set; }
     internal Func<bool>? ShouldDeferChannelShrink { get; set; }
     internal MutableArrangementData? TrackerBaselineArrangement { get; set; }
+
+    private int _sidReductionPromptSuppressDepth;
+    internal bool IsSidReductionPromptSuppressed => _sidReductionPromptSuppressDepth > 0;
+
+    /// <summary>Temporarily suppresses destructive SID-count reduction prompts while replacing the active song.</summary>
+    internal IDisposable SuppressSidReductionPrompt()
+    {
+        _sidReductionPromptSuppressDepth++;
+        return new SidReductionPromptSuppressionScope(this);
+    }
+
+    private sealed class SidReductionPromptSuppressionScope(ProjectSession owner) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            owner._sidReductionPromptSuppressDepth = Math.Max(0, owner._sidReductionPromptSuppressDepth - 1);
+        }
+    }
 
     // ───────────────────────────── Input / Output ─────────────────────────────
 
@@ -143,7 +175,29 @@ public sealed partial class ProjectSession : ObservableObject
     internal Func<(int ActiveWorkspace, double LoopStartSec, double LoopEndSec)>? CaptureUiState { get; set; }
 
     // ───────────────────────────── Hardware ─────────────────────────────
-    [ObservableProperty] private int _numSidsIndex;          // 0..2 → 1..3 SIDs
+    private static readonly PropertyChangedEventArgs NumSidsIndexChangedArgs = new(nameof(NumSidsIndex));
+    private int _numSidsIndex;          // 0..2 → 1..3 SIDs
+    public int NumSidsIndex
+    {
+        get => _numSidsIndex;
+        set
+        {
+            int clamped = Math.Clamp(value, 0, 2);
+            if (clamped == _numSidsIndex)
+                return;
+            if (clamped == 2 && !_loadingProject && Subtunes.Count > Gt2Constants.MaxSubtunes / 2)
+            {
+                string msg = Loc.Format("TripleSidSubtuneLimitBlocked", Gt2Constants.MaxSubtunes / 2, Subtunes.Count);
+                NotifyMessage(msg);
+                StatusNoticeRequested?.Invoke(msg);
+                // Notify UI bindings directly without re-entering ProjectSession.OnPropertyChanged (avoids SyncArrangementChannelsForNumSids / RegenerateDefaultPlanAsync / OptionsChanged).
+                base.OnPropertyChanged(NumSidsIndexChangedArgs);
+                Dispatcher.UIThread.Post(() => base.OnPropertyChanged(NumSidsIndexChangedArgs));
+                return;
+            }
+            SetProperty(ref _numSidsIndex, clamped);
+        }
+    }
     [ObservableProperty] private int _sid1ModelIndex;        // 0 = 8580, 1 = 6581
     [ObservableProperty] private int _sid2ModelIndex;
     [ObservableProperty] private int _sid3ModelIndex;
@@ -252,12 +306,18 @@ public sealed partial class ProjectSession : ObservableObject
         SaveCurrentToActiveSubtune();
         int idx = Subtunes.Count;
         string label = string.IsNullOrWhiteSpace(name) ? $"{idx:D2} Subtune {idx + 1}" : $"{idx:D2} {name.Trim()}";
+        double bpm = StandaloneSong?.Bpm
+            ?? (MidiStats is { Bpm: > 0 } ms ? Math.Clamp(Math.Round(ms.Bpm, 1), 40.0, 240.0) : 120.0);
+        int tsNum = StandaloneSong?.TsNum
+            ?? (MidiStats is { TimeSigNum: > 0 } msNum ? Math.Clamp(msNum.TimeSigNum, 2, 12) : 4);
+        int tsDen = StandaloneSong?.TsDen
+            ?? (MidiStats is { TimeSigDen: > 0 } msDen ? msDen.TimeSigDen : 4);
         var newSpec = new StandaloneSongSpec
         {
-            Bpm = StandaloneSong?.Bpm ?? 120.0,
+            Bpm = bpm,
             Bars = 8,
-            TsNum = StandaloneSong?.TsNum ?? 4,
-            TsDen = StandaloneSong?.TsDen ?? 4,
+            TsNum = tsNum,
+            TsDen = tsDen,
             RowsPerBeat = StandaloneSong?.RowsPerBeat ?? 4,
         };
         newSpec.Arrangement = MutableArrangementData.CreateDefault(NumSids * 3, newSpec.Bars, newSpec.BarRows);
@@ -297,7 +357,7 @@ public sealed partial class ProjectSession : ObservableObject
 
         MutableArrangementData? cachedArr = _subtuneMutableArrangements.TryGetValue(src, out var foundArr)
             ? foundArr.Clone()
-            : null;
+            : src.MutableArrangement?.Clone();
 
         if (clone.StandaloneSong is null)
         {
@@ -335,10 +395,7 @@ public sealed partial class ProjectSession : ObservableObject
                     RowsPerBeat = rowsPerBeat,
                     Arrangement = materializedArr,
                 };
-            }
-            else if (cachedArr is not null)
-            {
-                _subtuneMutableArrangements.AddOrUpdate(clone, cachedArr);
+                clone.MutableArrangement = null;
             }
         }
         else
@@ -354,8 +411,7 @@ public sealed partial class ProjectSession : ObservableObject
                         fallbackSnapshot.ChannelOrders,
                         fallbackSnapshot.ChannelLoopOrderIndices);
             }
-            if (cachedArr is not null)
-                _subtuneMutableArrangements.AddOrUpdate(clone, cachedArr);
+            clone.MutableArrangement = null;
         }
 
         int insertIndex = index + 1;
@@ -446,7 +502,10 @@ public sealed partial class ProjectSession : ObservableObject
         foreach (var (idx, arr) in state.SubtuneMutableArrangements)
         {
             if (idx >= 0 && idx < Subtunes.Count && arr is not null)
+            {
+                Subtunes[idx].MutableArrangement = arr.Clone();
                 _subtuneMutableArrangements.AddOrUpdate(Subtunes[idx], arr.Clone());
+            }
         }
 
         ActiveSubtuneIndex = Math.Clamp(state.ActiveSubtuneIndex, 0, Subtunes.Count - 1);
@@ -454,7 +513,10 @@ public sealed partial class ProjectSession : ObservableObject
         StandaloneSong = state.StandaloneSong?.Clone();
         MutableArrangement = state.MutableArrangement?.Clone();
         if (MutableArrangement is not null)
+        {
+            Subtunes[ActiveSubtuneIndex].MutableArrangement = MutableArrangement.Clone();
             _subtuneMutableArrangements.AddOrUpdate(Subtunes[ActiveSubtuneIndex], MutableArrangement.Clone());
+        }
         TrackerOverrides = state.TrackerOverrides.Select(o => o.Clone()).ToList();
         TrackerBookmarks = state.Bookmarks.Select(b => b.Clone()).ToList();
         ChordTrack = state.ChordTrack.Select(c => c.Clone()).ToList();
@@ -474,7 +536,9 @@ public sealed partial class ProjectSession : ObservableObject
         StandaloneSong = next.StandaloneSong?.Clone();
         MutableArrangement = _subtuneMutableArrangements.TryGetValue(next, out var cachedArr)
             ? cachedArr.Clone()
-            : null;
+            : next.MutableArrangement?.Clone();
+        if (MutableArrangement is not null && cachedArr is null)
+            _subtuneMutableArrangements.AddOrUpdate(next, MutableArrangement.Clone());
         TrackerOverrides = next.TrackerOverrides.Select(o => o.Clone()).ToList();
         TrackerBookmarks = next.Bookmarks.Select(b => b.Clone()).ToList();
         ChordTrack = next.Chords.Select(c => c.Clone()).ToList();
@@ -517,6 +581,7 @@ public sealed partial class ProjectSession : ObservableObject
         if (ActiveSubtuneIndex < 0 || ActiveSubtuneIndex >= Subtunes.Count) return;
         var cur = Subtunes[ActiveSubtuneIndex];
         cur.StandaloneSong = StandaloneSong?.Clone();
+        cur.MutableArrangement = MutableArrangement?.Clone();
         if (MutableArrangement is not null)
             _subtuneMutableArrangements.AddOrUpdate(cur, MutableArrangement.Clone());
         else
@@ -641,26 +706,56 @@ public sealed partial class ProjectSession : ObservableObject
         if (arr is not { Patterns.Count: > 0 })
             return false;
 
-        foreach (var (ch, row) in editedCells)
+        string? notice = null;
+        foreach (var (ch, row) in editedCells.OrderBy(c => c.Ch).ThenBy(c => c.Row))
         {
             if (ch < 0 || ch >= snap.ChannelRows.Length || row < 0 || row >= snap.ChannelRows[ch].Length)
                 continue;
+
+            int patternId;
+            int patRow;
+            int transpose;
             var entry = snap.FindOrderEntryAtRow(ch, row);
-            if (entry is null || row < entry.StartRow || row >= entry.EndRow
-                || entry.PatternId < 0 || entry.PatternId >= arr.Patterns.Count)
+            if (entry is not null && row >= entry.StartRow && row < entry.EndRow)
+            {
+                if (entry.PatternId < 0 || entry.PatternId >= arr.Patterns.Count)
+                {
+                    TrackerOverrides.RemoveAll(o => o.Channel == ch && o.Row == row);
+                    snap.ChannelRows[ch][row] = TrackerRow.Empty;
+                    notice ??= Loc.Format("TrackerGridInvalidPatternId", entry.PatternId, ch + 1, Math.Max(0, arr.Patterns.Count - 1), Gt2Constants.MaxPatterns);
+                    continue;
+                }
+                int patLen = Math.Max(1, entry.PatternLength);
+                patternId = entry.PatternId;
+                patRow = (row - entry.StartRow) % patLen;
+                transpose = entry.Transpose;
+            }
+            else if (!arr.TryResolveOrExtendRow(
+                ch, row, snap.BarRows,
+                out patternId, out patRow, out transpose, out _, out bool hitPatternCap))
+            {
+                TrackerOverrides.RemoveAll(o => o.Channel == ch && o.Row == row);
+                snap.ChannelRows[ch][row] = TrackerRow.Empty;
+                notice ??= hitPatternCap
+                    ? Loc.Format("TrackerGridPatternLimitExtend", Gt2Constants.MaxPatterns, ch + 1)
+                    : Loc.Format("TrackerGridTrailingRowBlocked", row, ch + 1);
                 continue;
-            int patLen = Math.Max(1, entry.PatternLength);
-            int patRow = (row - entry.StartRow) % patLen;
-            if (patRow < 0 || patRow >= arr.Patterns[entry.PatternId].RowCount)
+            }
+
+            if (patRow < 0 || patRow >= arr.Patterns[patternId].RowCount)
                 continue;
 
             var patCell = snap.ChannelRows[ch][row];
-            if (entry.Transpose != 0 && patCell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
-                patCell.Note = (byte)Math.Clamp(patCell.Note - entry.Transpose, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+            if (transpose != 0 && patCell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                patCell.Note = (byte)Math.Clamp(patCell.Note - transpose, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
 
-            arr.SetPatternRow(entry.PatternId, patRow, patCell);
-            PropagatePatternRowToSnapshot(snap, entry.PatternId, patRow, patCell, ch, row);
+            arr.SetPatternRow(patternId, patRow, patCell);
+            PropagatePatternRowToSnapshot(snap, patternId, patRow, patCell, ch, row);
         }
+
+        if (notice is not null)
+            NotifyStatus(notice);
+
         return true;
     }
 
@@ -928,6 +1023,13 @@ public sealed partial class ProjectSession : ObservableObject
                     MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetMulti3:
+                    if (Subtunes.Count > Gt2Constants.MaxSubtunes / 2)
+                    {
+                        string msg = Loc.Format("TripleSidSubtuneLimitBlocked", Gt2Constants.MaxSubtunes / 2, Subtunes.Count);
+                        NotifyMessage(msg);
+                        StatusNoticeRequested?.Invoke(msg);
+                        return;
+                    }
                     Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "$D420";
                     Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
@@ -1045,7 +1147,7 @@ public sealed partial class ProjectSession : ObservableObject
         LoadMidiData(path);
     }
 
-    public void StartNewStandaloneSong(double bpm = 120.0, int bars = 16, int tsNum = 4, int tsDen = 4, int rowsPerBeat = 4)
+    public void StartNewStandaloneSong(double bpm = 120.0, int bars = 16, int tsNum = 4, int tsDen = 4, int rowsPerBeat = 4, int? numSidsIndex = null)
     {
         UndoHistory.Clear();
         TrackerBaselineArrangement = null;
@@ -1055,6 +1157,18 @@ public sealed partial class ProjectSession : ObservableObject
         InputPath = "";
         OutputPath = "";
         IsBatch = false;
+        StandaloneSong = null;
+        MutableArrangement = null;
+        Subtunes = [];
+        _subtuneMutableArrangements.Clear();
+        ActiveSubtuneIndex = 0;
+
+        if (numSidsIndex is { } sidIdx)
+        {
+            using (SuppressSidReductionPrompt())
+                NumSidsIndex = sidIdx;
+        }
+
         StandaloneSong = new StandaloneSongSpec
         {
             Bpm = Math.Clamp(bpm, 40.0, 240.0),
@@ -1200,7 +1314,13 @@ public sealed partial class ProjectSession : ObservableObject
         InputPath = "";
         OutputPath = "";
         IsBatch = false;
-        NumSidsIndex = Math.Clamp(parsed.NumSids - 1, 0, 2);
+        StandaloneSong = null;
+        MutableArrangement = null;
+        Subtunes = [];
+        _subtuneMutableArrangements.Clear();
+        ActiveSubtuneIndex = 0;
+        using (SuppressSidReductionPrompt())
+            NumSidsIndex = Math.Clamp(parsed.NumSids - 1, 0, 2);
         Multispeed = Math.Clamp(parsed.DetectedMultispeed, 0, 16);
         SongTitle = parsed.Title;
         Author = parsed.Author;
@@ -1720,6 +1840,11 @@ public sealed partial class ProjectSession : ObservableObject
         Subtunes = proj.Tracker.Subtunes.Count > 0
             ? proj.Tracker.Subtunes.Select(s => s.Clone()).ToList()
             : [new SubtuneEntry { Name = "00 Main" }];
+        foreach (var sub in Subtunes)
+        {
+            if (sub.MutableArrangement is not null)
+                _subtuneMutableArrangements.AddOrUpdate(sub, sub.MutableArrangement.Clone());
+        }
         if (!string.IsNullOrWhiteSpace(resolvedSngPath))
         {
             foreach (var sub in Subtunes)
@@ -1747,9 +1872,13 @@ public sealed partial class ProjectSession : ObservableObject
         }
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         BypassTrackerEdits = proj.Tracker.BypassTrackerEdits;
-        MutableArrangement = proj.Tracker.MutableArrangement?.Clone();
+        MutableArrangement = proj.Tracker.MutableArrangement?.Clone()
+            ?? (ActiveSubtuneIndex < Subtunes.Count ? Subtunes[ActiveSubtuneIndex].MutableArrangement?.Clone() : null);
         if (MutableArrangement is not null && ActiveSubtuneIndex < Subtunes.Count)
+        {
+            Subtunes[ActiveSubtuneIndex].MutableArrangement = MutableArrangement.Clone();
             _subtuneMutableArrangements.AddOrUpdate(Subtunes[ActiveSubtuneIndex], MutableArrangement.Clone());
+        }
         if (proj.Tracker.StandaloneSong is not null)
         {
             StandaloneSong = proj.Tracker.StandaloneSong.Clone();
@@ -1785,6 +1914,15 @@ public sealed partial class ProjectSession : ObservableObject
     public void SaveProject(string path)
     {
         SaveCurrentToActiveSubtune();
+        foreach (var sub in Subtunes)
+        {
+            if (sub.StandaloneSong is null
+                && sub.MutableArrangement is null
+                && _subtuneMutableArrangements.TryGetValue(sub, out var cachedArr))
+            {
+                sub.MutableArrangement = cachedArr.Clone();
+            }
+        }
         string fullPath = Path.GetFullPath(path);
         string? projectDir = Path.GetDirectoryName(fullPath);
 
@@ -1806,14 +1944,18 @@ public sealed partial class ProjectSession : ObservableObject
             ActiveProjectPath = fullPath;
         }
 
-        string inputKind = IsStandaloneMode
-            ? (!string.IsNullOrWhiteSpace(StandaloneSong?.ImportedSngPath) ? "sng" : "standalone")
-            : (HasMidi ? "midi" : "none");
+        string? primarySngPath = StandaloneSong?.ImportedSngPath
+            ?? Subtunes.Select(s => s.StandaloneSong?.ImportedSngPath).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+        string inputKind = HasMidi
+            ? "midi"
+            : (!string.IsNullOrWhiteSpace(primarySngPath)
+                ? "sng"
+                : (IsStandaloneMode || Subtunes.Any(s => s.StandaloneSong is not null) ? "standalone" : "none"));
 
         string? srcFilePath = inputKind switch
         {
             "midi" when !string.IsNullOrWhiteSpace(InputPath) && File.Exists(InputPath) => InputPath,
-            "sng" when !string.IsNullOrWhiteSpace(StandaloneSong?.ImportedSngPath) && File.Exists(StandaloneSong.ImportedSngPath) => StandaloneSong.ImportedSngPath,
+            "sng" when !string.IsNullOrWhiteSpace(primarySngPath) && File.Exists(primarySngPath) => primarySngPath,
             _ => null,
         };
 

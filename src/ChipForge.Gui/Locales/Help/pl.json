@@ -290,6 +290,14 @@
               "description": "Zapisz projekt (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Zapisz projekt jako (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Cofnij / Ponów"
+            },
+            {
               "key": "Ctrl+Spacja",
               "description": "Odtwórz / Wstrzymaj podgląd"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Zapętl wybrany pattern"
+              "description": "Zapętl wybrany pattern (Siatka) · Ustaw punkt pętli 0xFF (Macierz kolejności)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Wstaw wiersz / usuń wiersz"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Cofnij / Ponów"
             },
             {
               "key": "Ctrl+C / X / V",

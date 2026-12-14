@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -681,6 +683,103 @@ public sealed class ShellAndNavigationTests
         {
             win.Close();
             Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ApplySongTemplateAndLoadSng_From3SidWithSid3Notes_NeverPromptsSidReductionOrLosesTemplateState()
+    {
+        using var _ = new SettingsBackupScope();
+        string tempDir = Path.Combine(Path.GetTempPath(), $"cf_p47_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            int confirmCalls = 0;
+            vm.ConfirmReduceSidCountAsync = (_, _) =>
+            {
+                confirmCalls++;
+                return Task.FromResult(false);
+            };
+
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.ApplySongTemplateAsync("orchestral_3sid");
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(0, confirmCalls);
+            Assert.Equal(3, vm.Session.NumSids);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            Assert.Equal(9, vm.Tracker.Snapshot!.TotalVoices);
+
+            byte sid3Note = (byte)(Gt2Constants.NoteMin + 48);
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 0, channel: 6, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(sid3Note, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(sid3Note, vm.Tracker.Snapshot!.ChannelRows[6][0].Note);
+
+            await vm.Tracker.ApplySongTemplateAsync("c64_game");
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(0, confirmCalls);
+            Assert.Equal(0, vm.Session.NumSidsIndex);
+            Assert.Equal(1, vm.Session.NumSids);
+            Assert.Equal("6138", vm.Session.MaxRamBytesText);
+            Assert.NotNull(vm.Session.StandaloneSong);
+            Assert.Equal(125.0, vm.Session.StandaloneSong!.Bpm);
+            Assert.Equal(4, vm.Session.StandaloneSong.TsNum);
+            Assert.Equal(3, vm.Session.StandaloneSong.Arrangement!.ChannelOrders.Count);
+            Assert.Equal(3, vm.Session.Subtunes[0].StandaloneSong!.Arrangement!.ChannelOrders.Count);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            Assert.Equal(3, vm.Tracker.Snapshot!.TotalVoices);
+
+            await vm.Tracker.ApplySongTemplateAsync("orchestral_3sid");
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, vm.Session.NumSids);
+            vm.Tracker.SelectCell(row: 0, channel: 6, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(sid3Note, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+
+            var tbl = SidTables.BuildTablesAndInstruments(new List<List<int>>(), "8580", 1);
+            var pat = new List<TrackerRow>
+            {
+                new() { Note = (byte)(Gt2Constants.NoteMin + 36), Inst = 1, Cmd = 0, Data = 0 },
+                new() { Note = Gt2Constants.NoteKeyOff, Inst = 0, Cmd = 0, Data = 0 },
+            };
+            var (prunedInsts, prunedPats, prunedTbl) = TablePruner.PruneUnusedInstrumentsAndTables(
+                tbl.Instruments, new List<List<TrackerRow>> { pat }, tbl.Tables, 1);
+            byte[] sng1 = DualSid.SerializeSng(
+                "OneSidTest", "Tester", "CC0",
+                prunedInsts, prunedPats,
+                [[0, 0xFF, 0], [0, 0xFF, 0], [0, 0xFF, 0]],
+                prunedTbl, numSids: 1);
+            string sngPath = Path.Combine(tempDir, "one_sid.sng");
+            File.WriteAllBytes(sngPath, sng1);
+
+            await vm.Tracker.ImportSngFileAsync(sngPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(0, confirmCalls);
+            Assert.Equal(0, vm.Session.NumSidsIndex);
+            Assert.Equal(1, vm.Session.NumSids);
+            Assert.Equal(sngPath, vm.Session.StandaloneSong?.ImportedSngPath);
+            Assert.Equal(3, vm.Session.StandaloneSong!.Arrangement!.ChannelOrders.Count);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            Assert.Equal(3, vm.Tracker.Snapshot!.TotalVoices);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 }

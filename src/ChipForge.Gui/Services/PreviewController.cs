@@ -862,11 +862,17 @@ public sealed partial class PreviewController : ObservableObject
             {
                 _previewDirty = true;
                 if (sidMode && PlayingTrackIndex is null
-                    && AuditioningSlot is null && !_auditioningLead
-                    && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+                    && AuditioningSlot is null && !_auditioningLead)
                 {
-                    _reRenderTimer.Stop();
-                    _reRenderTimer.Start();
+                    if (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode)
+                    {
+                        _reRenderTimer.Stop();
+                        _reRenderTimer.Start();
+                    }
+                    else if (_session.HasMidi)
+                    {
+                        SchedulePrewarmSnapshot();
+                    }
                 }
                 return false;
             }
