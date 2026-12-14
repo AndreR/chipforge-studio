@@ -192,6 +192,23 @@ public static class SidFontInsCodec
         ReadTable(data, ref pos, tables.StL, tables.StR, "ST");
 
         var (genome, filter, approx, readNotes) = GenomeTables.ReadGenomeDetailed(ins, tables, multispeed);
+        if (ins.WtPtr == 0 && genome.WtLen == 0 && ins.FirstWave is >= 0x10 and <= 0xDF)
+        {
+            unsafe
+            {
+                genome.WtWave[0] = (byte)(ins.FirstWave | Gt2Constants.WaveGate);
+                genome.WtNote[0] = 0x00;
+            }
+            genome.WtLen = 1;
+            genome.WtLoop = -1;
+            if (string.Equals(readNotes, "Missing or invalid WtPtr=0", StringComparison.Ordinal))
+            {
+                approx = false;
+                readNotes = "";
+            }
+        }
+        if (ins.PtPtr == 0 && genome.PtLen == 0 && !GenomeTables.GenomeUsesPulse(in genome))
+            genome.PtInit = 0;
         approximate = approx;
         notes = readNotes;
 

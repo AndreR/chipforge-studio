@@ -998,4 +998,108 @@ public sealed class AdvancedArrangementTests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void MidiExporter_UsesBaseProgPerChannelAndInstrument_AndMultiTempoFromRowTimesSec()
+    {
+        var tables = new SongTables();
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "CustomA", BaseProg = 73 }, // Flute
+            new() { Id = 2, Name = "CustomB", BaseProg = 40 }, // Violin
+            new() { Id = 3, Name = "CustomC", BaseProg = 52 }, // Choir Aahs
+        };
+
+        var rows = new TrackerRow[3][];
+        for (int ch = 0; ch < 3; ch++)
+            rows[ch] = Enumerable.Repeat(TrackerRow.Empty, 16).ToArray();
+
+        rows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 }; // C4 -> MIDI 60
+        rows[0][4] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+        rows[0][8] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 2 }; // E4 -> MIDI 64
+        rows[0][12] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+        rows[1][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 43), Inst = 3 }; // G3 -> MIDI 55
+        rows[1][8] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+
+        var rowTimes = new double[17];
+        for (int r = 0; r <= 8; r++)
+            rowTimes[r] = r * 0.125; // 120 BPM (500_000 us/quarter)
+        for (int r = 9; r <= 16; r++)
+            rowTimes[r] = 1.0 + (r - 8) * 0.250; // 60 BPM (1_000_000 us/quarter)
+
+        var snap = PreviewTrackerSnapshot.Build(
+            rows, 16, 0.125, 16, 4, 16, 1, 4, 4, 1, [SidChipModel.Mos8580], insts, tables, rowTimesSec: rowTimes);
+
+        string tmpMid = Path.Combine(Path.GetTempPath(), $"cf_midiexp_{Guid.NewGuid():N}.mid");
+        try
+        {
+            MidiExporter.ExportToFile(snap, tmpMid, "BaseProg TempoMap");
+            var parsed = MidiParser.ParseMidiFull(tmpMid);
+
+            Assert.Equal(2, parsed.Tempos.Count);
+            Assert.Equal(0, parsed.Tempos[0].Tick);
+            Assert.InRange(parsed.Tempos[0].TempoUs, 499_950, 500_050);
+            Assert.Equal(960, parsed.Tempos[1].Tick);
+            Assert.InRange(parsed.Tempos[1].TempoUs, 999_950, 1_000_050);
+
+            var allNotes = parsed.Tracks.SelectMany(t => t).ToList();
+            var noteC4 = Assert.Single(allNotes, n => n.Pitch == 60);
+            var noteE4 = Assert.Single(allNotes, n => n.Pitch == 64);
+            var noteG3 = Assert.Single(allNotes, n => n.Pitch == 55);
+            Assert.Equal(73, noteC4.Program);
+            Assert.Equal(40, noteE4.Program);
+            Assert.Equal(52, noteG3.Program);
+        }
+        finally
+        {
+            if (File.Exists(tmpMid)) File.Delete(tmpMid);
+        }
+    }
+
+    [Fact]
+    public void MutableArrangementData_TryResolveOrExtendRow_ExtendsTrailingPaddedRowAndBlocksAt208Cap()
+    {
+        var arr = MutableArrangementData.CreateDefault(numChannels: 3, bars: 2, patternLen: 16);
+        arr.ChannelOrders[1].Slots.RemoveAt(1); // Ch1: 16 rows; Ch0/Ch2: 32 rows
+        arr.ChannelOrders[2].Slots.RemoveAt(1); // Ch2: 16 rows
+
+        Assert.True(arr.TryResolveOrExtendRow(
+            channel: 1,
+            targetRow: 20,
+            fallbackPatternLen: 16,
+            out int pid,
+            out int patRow,
+            out int transpose,
+            out bool extended,
+            out bool hitPatternCap));
+        Assert.True(extended);
+        Assert.False(hitPatternCap);
+        Assert.Equal(4, patRow);
+        Assert.Equal(0, transpose);
+        Assert.Equal(2, arr.ChannelOrders[1].Slots.Count);
+        Assert.Equal(32, arr.GetChannelRowLength(1));
+        Assert.Equal(pid, arr.ChannelOrders[1].Slots[1].PatternId);
+
+        // Fill up to 208 non-empty patterns so Ch2 trailing extension is blocked atomically.
+        var nonEmptyRows = Enumerable.Repeat(TrackerRow.Empty, 16).ToArray();
+        nonEmptyRows[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 36), Inst = 1 };
+        while (arr.Patterns.Count < Gt2Constants.MaxPatterns)
+            arr.Patterns.Add(MutablePatternData.FromTrackerRows(nonEmptyRows));
+
+        for (int i = 0; i < arr.Patterns.Count; i++)
+            arr.SetPatternRow(i, 0, nonEmptyRows[0]);
+
+        Assert.False(arr.TryResolveOrExtendRow(
+            channel: 2,
+            targetRow: 20,
+            fallbackPatternLen: 16,
+            out _,
+            out _,
+            out _,
+            out bool extBlocked,
+            out bool capBlocked));
+        Assert.False(extBlocked);
+        Assert.True(capBlocked);
+        Assert.Single(arr.ChannelOrders[2].Slots);
+    }
 }

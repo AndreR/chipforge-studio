@@ -532,7 +532,7 @@ public class SidFontBucketStoreTests
             using (var bw = new BinaryWriter(fs))
             {
                 bw.Write(0x4B424643u); // Magic
-                bw.Write(4u);          // FormatVersion
+                bw.Write(5u);          // FormatVersion
                 bw.Write(0UL);         // NextSeedOffset
                 bw.Write(0);           // consumedBucketCount
                 bw.Write(0);           // bucketCount
@@ -583,6 +583,7 @@ public class SidFontBucketStoreTests
                 bw.Write(hash);
                 bw.Write(false); // IsRingModOrSync
                 bw.Write(false); // Consumed
+                bw.Write(float.NaN); // TrueLoss
                 bw.Write(gSize);
                 bw.Write(new byte[gSize]);
                 bw.Write(fSize);
@@ -593,7 +594,7 @@ public class SidFontBucketStoreTests
             using (var bw = new BinaryWriter(fs))
             {
                 bw.Write(0x4B424643u); // Magic
-                bw.Write(4u);          // FormatVersion
+                bw.Write(5u);          // FormatVersion
                 bw.Write(42UL);        // NextSeedOffset
 
                 // Two colliding consumed keys -> merged

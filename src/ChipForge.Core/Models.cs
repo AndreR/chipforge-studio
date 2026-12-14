@@ -251,6 +251,20 @@ public sealed class SongTables
     public List<byte> FtR { get; } = [];
     public List<byte> StL { get; } = [];
     public List<byte> StR { get; } = [];
+
+    public SongTables Clone()
+    {
+        var copy = new SongTables();
+        copy.WtL.AddRange(WtL);
+        copy.WtR.AddRange(WtR);
+        copy.PtL.AddRange(PtL);
+        copy.PtR.AddRange(PtR);
+        copy.FtL.AddRange(FtL);
+        copy.FtR.AddRange(FtR);
+        copy.StL.AddRange(StL);
+        copy.StR.AddRange(StR);
+        return copy;
+    }
 }
 
 public enum AccompanimentMode
@@ -729,24 +743,173 @@ public sealed class MutableArrangementData
         };
     }
 
+    private int GetSlotPatternLength(MutableOrderSlot slot) =>
+        slot.PatternId >= 0 && slot.PatternId < Patterns.Count
+            ? Math.Clamp(Patterns[slot.PatternId].RowCount, 1, Gt2Constants.MaxPatternRows)
+            : 16;
+
+    /// <summary>Returns the total expanded row length of <paramref name="channel"/>'s orderlist.</summary>
+    public int GetChannelRowLength(int channel)
+    {
+        if (channel < 0 || channel >= ChannelOrders.Count)
+            return 0;
+        int chLen = 0;
+        var slots = ChannelOrders[channel].Slots;
+        for (int s = 0; s < slots.Count; s++)
+        {
+            var slot = slots[s];
+            chLen += GetSlotPatternLength(slot) * Math.Clamp(slot.RepeatCount, 1, 16);
+        }
+        return chLen;
+    }
+
+    private List<int> FindUnreferencedEmptyPatternIds(int extLen)
+    {
+        var referenced = new HashSet<int>();
+        for (int c = 0; c < ChannelOrders.Count; c++)
+        {
+            var slots = ChannelOrders[c].Slots;
+            for (int s = 0; s < slots.Count; s++)
+                referenced.Add(slots[s].PatternId);
+        }
+
+        var free = new List<int>();
+        for (int pid = 0; pid < Patterns.Count; pid++)
+        {
+            if (referenced.Contains(pid))
+                continue;
+            var pat = Patterns[pid];
+            if (Math.Clamp(pat.RowCount, 1, Gt2Constants.MaxPatternRows) != extLen)
+                continue;
+            var rows = pat.ToTrackerRows();
+            bool allEmpty = true;
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var cell = rows[r];
+                if (cell.Note != Gt2Constants.NoteRest || cell.Inst != 0 || cell.Cmd != 0 || cell.Data != 0)
+                {
+                    allEmpty = false;
+                    break;
+                }
+            }
+            if (allEmpty)
+                free.Add(pid);
+        }
+        return free;
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="targetRow"/> within <paramref name="channel"/>'s orderlist,
+    /// auto-extending its trailing slots when <paramref name="targetRow"/> falls in padded
+    /// rows beyond the channel's current orderlist length. Returns <see langword="false"/>
+    /// if extension is blocked by the 208-pattern GoatTracker 2 limit or invalid indices.
+    /// </summary>
+    public bool TryResolveOrExtendRow(
+        int channel,
+        int targetRow,
+        int fallbackPatternLen,
+        out int patternId,
+        out int patternRow,
+        out int transpose,
+        out bool extended,
+        out bool hitPatternCap)
+    {
+        patternId = -1;
+        patternRow = 0;
+        transpose = 0;
+        extended = false;
+        hitPatternCap = false;
+
+        if (channel < 0 || channel >= ChannelOrders.Count || targetRow < 0)
+            return false;
+
+        var slots = ChannelOrders[channel].Slots;
+        int cursor = 0;
+        for (int s = 0; s < slots.Count; s++)
+        {
+            var slot = slots[s];
+            int patLen = GetSlotPatternLength(slot);
+            int rep = Math.Clamp(slot.RepeatCount, 1, 16);
+            int span = patLen * rep;
+            if (targetRow < cursor + span)
+            {
+                if (slot.PatternId < 0 || slot.PatternId >= Patterns.Count)
+                    return false;
+                patternId = slot.PatternId;
+                patternRow = (targetRow - cursor) % patLen;
+                transpose = Math.Clamp(slot.Transpose, -16, 14);
+                return true;
+            }
+            cursor += span;
+        }
+
+        int extLen = slots.Count > 0
+            ? GetSlotPatternLength(slots[^1])
+            : Math.Clamp(fallbackPatternLen, 1, Gt2Constants.MaxPatternRows);
+        int remaining = targetRow - cursor;
+        int slotsNeeded = (remaining / extLen) + 1;
+
+        var freeEmptyPids = FindUnreferencedEmptyPatternIds(extLen);
+        int patternsToAllocate = slotsNeeded > 1 ? 2 : 1;
+        int reusableCount = Math.Min(patternsToAllocate, freeEmptyPids.Count);
+        int newNeeded = patternsToAllocate - reusableCount;
+        if (Patterns.Count + newNeeded > Gt2Constants.MaxPatterns)
+        {
+            hitPatternCap = true;
+            return false;
+        }
+
+        int nextFree = 0;
+        int AcquireEmptyPatternId()
+        {
+            if (nextFree < freeEmptyPids.Count)
+                return freeEmptyPids[nextFree++];
+            var emptyRows = new TrackerRow[extLen];
+            Array.Fill(emptyRows, TrackerRow.Empty);
+            int pid = Patterns.Count;
+            Patterns.Add(MutablePatternData.FromTrackerRows(emptyRows));
+            return pid;
+        }
+
+        if (slotsNeeded > 1)
+        {
+            int padPid = AcquireEmptyPatternId();
+            int remIntermediate = slotsNeeded - 1;
+            while (remIntermediate > 0)
+            {
+                int rep = Math.Min(16, remIntermediate);
+                slots.Add(new MutableOrderSlot
+                {
+                    PatternId = padPid,
+                    RepeatCount = rep,
+                    Transpose = 0,
+                });
+                remIntermediate -= rep;
+            }
+        }
+
+        int targetPid = AcquireEmptyPatternId();
+        slots.Add(new MutableOrderSlot
+        {
+            PatternId = targetPid,
+            RepeatCount = 1,
+            Transpose = 0,
+        });
+
+        patternId = targetPid;
+        patternRow = remaining % extLen;
+        transpose = 0;
+        extended = true;
+        return true;
+    }
+
     public TrackerRow[][] ExpandToChannelRows(int numChannels, out int totalRows)
     {
         int voices = Math.Max(1, numChannels);
         int maxRows = 0;
         for (int ch = 0; ch < voices; ch++)
         {
-            if (ch >= ChannelOrders.Count) continue;
-            int chLen = 0;
-            var slots = ChannelOrders[ch].Slots;
-            for (int s = 0; s < slots.Count; s++)
-            {
-                var slot = slots[s];
-                int patLen = slot.PatternId >= 0 && slot.PatternId < Patterns.Count
-                    ? Math.Clamp(Patterns[slot.PatternId].RowCount, 1, Gt2Constants.MaxPatternRows)
-                    : 16;
-                int rep = Math.Clamp(slot.RepeatCount, 1, 16);
-                chLen += patLen * rep;
-            }
+            int chLen = GetChannelRowLength(ch);
             if (chLen > maxRows)
                 maxRows = chLen;
         }
@@ -884,6 +1047,7 @@ public sealed class SubtuneEntry
 {
     public string Name { get; set; } = "Main";
     public StandaloneSongSpec? StandaloneSong { get; set; }
+    public MutableArrangementData? MutableArrangement { get; set; }
     public List<TrackerCellOverride> TrackerOverrides { get; set; } = [];
     public List<TrackerBookmark> Bookmarks { get; set; } = [];
     public List<ChordTrackEntry> Chords { get; set; } = [];
@@ -893,6 +1057,7 @@ public sealed class SubtuneEntry
     {
         Name = Name,
         StandaloneSong = StandaloneSong?.Clone(),
+        MutableArrangement = MutableArrangement?.Clone(),
         TrackerOverrides = TrackerOverrides.Select(o => o.Clone()).ToList(),
         Bookmarks = Bookmarks.Select(b => b.Clone()).ToList(),
         Chords = Chords.Select(c => c.Clone()).ToList(),

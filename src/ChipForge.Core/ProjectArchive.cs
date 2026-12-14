@@ -509,7 +509,8 @@ public static class ProjectArchive
             ? project.Tracker.Subtunes.Select(s => s.Clone()).ToList()
             : null;
         options.StandaloneSong = project.Tracker.StandaloneSong?.Clone();
-        options.MutableArrangement = project.Tracker.MutableArrangement?.Clone();
+        options.MutableArrangement = project.Tracker.MutableArrangement?.Clone()
+            ?? activeSub?.MutableArrangement?.Clone();
         options.CustomInstruments = project.Instruments.Entries.Count > 0
             || project.Instruments.ManualInstrumentMode
             || project.Instruments.SpeedTable is { Count: > 0 }

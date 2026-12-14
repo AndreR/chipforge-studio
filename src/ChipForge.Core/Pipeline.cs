@@ -194,6 +194,14 @@ public sealed class ConversionPipeline
         if (opts.StandaloneSong is { } standalone)
             return ConvertStandaloneSong(opts, standalone, sngPath, numSids, numCh, sidModel, chipModels, multispeed, log);
 
+        if (opts.Subtunes is { Count: > 1 })
+        {
+            var (multiTitle, multiAuthor, multiCopy) = ResolveSongMetadata(opts);
+            return ConvertStandaloneMultiSubtune(
+                opts, fallbackSpec: null, sngPath, multiTitle, multiAuthor, multiCopy,
+                numSids, numCh, sidModel, chipModels, multispeed, importedSng: null, log);
+        }
+
         var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
         ct.ThrowIfCancellationRequested();
         var tracks = ApplyTrackOverridesToRawTracks(parsed.Tracks, opts.TrackOverrides);
@@ -386,7 +394,8 @@ public sealed class ConversionPipeline
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
                 alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
-            var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(pInsts, pPats, pTables);
+            var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
+                pInsts, pPats, pTables, [chOrders], log);
 
             return new PipelineRunOutput(
                 qEvs, totRows, chRowsList, alloc.Instruments, lowInsts, lowPats, chOrders, lowTables,
@@ -522,10 +531,7 @@ public sealed class ConversionPipeline
         int multispeed,
         Action<string> log)
     {
-        string songTitle = string.IsNullOrWhiteSpace(opts.SongTitle) ? "Untitled SID" : opts.SongTitle.Trim();
-        if (songTitle.Length > 31) songTitle = songTitle[..31];
-        string author = opts.Author ?? "";
-        string copyright = opts.Copyright ?? "";
+        var (songTitle, author, copyright) = ResolveSongMetadata(opts);
 
         List<InstrumentDef> baseInstruments;
         SongTables baseTables;
@@ -615,7 +621,8 @@ public sealed class ConversionPipeline
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
             baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
-        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(pInsts, pPats, pTables);
+        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
+            pInsts, pPats, pTables, [chOrders], log);
 
         double estSec = totRows * secPerRow;
         var runOut = new PipelineRunOutput(
@@ -649,9 +656,93 @@ public sealed class ConversionPipeline
         };
     }
 
+    private static (string SongTitle, string Author, string Copyright) ResolveSongMetadata(ConversionOptions opts)
+    {
+        bool hasMidi = !string.IsNullOrWhiteSpace(opts.MidiPath) && File.Exists(opts.MidiPath);
+        string songTitle = opts.SongTitle ?? "";
+        if (string.IsNullOrWhiteSpace(songTitle))
+        {
+            if (hasMidi)
+            {
+                string fname = Path.GetFileName(opts.MidiPath);
+                songTitle = System.Globalization.CultureInfo.InvariantCulture.TextInfo
+                    .ToTitleCase(Path.GetFileNameWithoutExtension(fname).Replace('_', ' '))
+                    .Trim();
+            }
+            else
+            {
+                songTitle = "Untitled SID";
+            }
+        }
+        else
+        {
+            songTitle = songTitle.Trim();
+        }
+        if (songTitle.Length > 31) songTitle = songTitle[..31];
+
+        string author = opts.Author ?? "";
+        string copyright = opts.Copyright ?? "";
+        if (hasMidi && (string.IsNullOrWhiteSpace(author) || string.IsNullOrWhiteSpace(copyright)))
+        {
+            var (autoAuthor, autoCopy) = MidiParser.ExtractMidiAuthorship(opts.MidiPath);
+            if (string.IsNullOrWhiteSpace(author)) author = autoAuthor;
+            if (string.IsNullOrWhiteSpace(copyright)) copyright = autoCopy;
+        }
+        return (songTitle, author, copyright);
+    }
+
+    internal static ConversionOptions BuildMidiSubtune0Options(
+        ConversionOptions opts,
+        SubtuneEntry sub,
+        int numSids,
+        int multispeed,
+        MutableArrangementData? subMutArr) => new()
+    {
+        MidiPath = opts.MidiPath,
+        SongTitle = opts.SongTitle,
+        Author = opts.Author,
+        Copyright = opts.Copyright,
+        SidModel = opts.SidModel,
+        SidModels = opts.SidModels,
+        NumSids = numSids,
+        Sid2Address = opts.Sid2Address,
+        StereoStage = opts.StereoStage,
+        Multispeed = multispeed,
+        TrackerTempo = opts.TrackerTempo,
+        PatternLen = opts.PatternLen,
+        ChannelPatternLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens,
+        VoiceAlloc = opts.VoiceAlloc,
+        Reverb = opts.Reverb,
+        AudibilityMode = opts.AudibilityMode,
+        Accompany = opts.Accompany,
+        AccompanyStyle = opts.AccompanyStyle,
+        Strophes = opts.Strophes,
+        StrophePlan = opts.StrophePlan,
+        Autotune = opts.Autotune,
+        AutotuneAlways = opts.AutotuneAlways,
+        AutotuneEffort = opts.AutotuneEffort,
+        AutotuneIterations = opts.AutotuneIterations,
+        AutotuneSeed = opts.AutotuneSeed,
+        SidFontStack = opts.SidFontStack,
+        SidFontPath = opts.SidFontPath,
+        AudioRefMap = opts.AudioRefMap,
+        AudioRefMapPath = opts.AudioRefMapPath,
+        SoundFontPath = opts.SoundFontPath,
+        Brightness = opts.Brightness,
+        FilterRouting = opts.FilterRouting,
+        Layering = opts.Layering,
+        MaxRamBytes = opts.MaxRamBytes,
+        NoMasterVol = opts.NoMasterVol,
+        VideoStandard = opts.VideoStandard,
+        CustomInstruments = opts.CustomInstruments,
+        TrackOverrides = opts.TrackOverrides,
+        TrackerOverrides = sub.TrackerOverrides.Count > 0 ? sub.TrackerOverrides : null,
+        MutableArrangement = subMutArr,
+    };
+
     private static ConversionResult ConvertStandaloneMultiSubtune(
         ConversionOptions opts,
-        StandaloneSongSpec fallbackSpec,
+        StandaloneSongSpec? fallbackSpec,
         string sngPath,
         string songTitle,
         string author,
@@ -664,27 +755,45 @@ public sealed class ConversionPipeline
         ParsedSngSong? importedSng,
         Action<string> log)
     {
+        bool hasMidiSubtune0 = importedSng is null
+            && opts.Subtunes!.Count > 0
+            && opts.Subtunes[0].StandaloneSong is null
+            && !string.IsNullOrWhiteSpace(opts.MidiPath)
+            && File.Exists(opts.MidiPath);
+
         List<InstrumentDef> baseInstruments;
         SongTables baseTables;
+        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        HashSet<int>? manualIds = null;
+
         if (importedSng is not null)
         {
             baseInstruments = importedSng.Instruments;
             baseTables = importedSng.Tables;
+            if (opts.CustomInstruments is { } customInstData)
+            {
+                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                    baseInstruments, baseTables, customInstData,
+                    is6581: is6581, standaloneMode: true, isImportedSng: true);
+            }
+        }
+        else if (hasMidiSubtune0)
+        {
+            // Seeded from MIDI Subtune 0 allocation on subIdx == 0 below so MIDI instruments & tables stay authoritative.
+            baseInstruments = [];
+            baseTables = new SongTables();
         }
         else
         {
             var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
             baseInstruments = built.Instruments;
             baseTables = built.Tables;
-        }
-
-        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
-        HashSet<int>? manualIds = null;
-        if (opts.CustomInstruments is { } customInstData)
-        {
-            manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
-                baseInstruments, baseTables, customInstData,
-                is6581: is6581, standaloneMode: true, isImportedSng: importedSng is not null);
+            if (opts.CustomInstruments is { } customInstData)
+            {
+                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                    baseInstruments, baseTables, customInstData,
+                    is6581: is6581, standaloneMode: true, isImportedSng: false);
+            }
         }
 
         bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
@@ -704,12 +813,16 @@ public sealed class ConversionPipeline
         for (int subIdx = 0; subIdx < opts.Subtunes.Count; subIdx++)
         {
             var sub = opts.Subtunes[subIdx];
-            bool useMidiSourceForSub0 = sub.StandaloneSong is null
-                && subIdx == 0
+            bool isMidiSub0 = subIdx == 0
+                && sub.StandaloneSong is null
                 && importedSng is null
-                && !string.IsNullOrWhiteSpace(opts.MidiPath)
-                && File.Exists(opts.MidiPath);
-            var subSpec = sub.StandaloneSong ?? fallbackSpec;
+                && !string.IsNullOrWhiteSpace(opts.MidiPath);
+            bool useMidiSourceForSub0 = isMidiSub0 && File.Exists(opts.MidiPath);
+            MutableArrangementData? subMutArr = sub.MutableArrangement is { Patterns.Count: > 0 } subArr0
+                ? subArr0
+                : (subIdx == 0 && opts.StandaloneSong is null && opts.MutableArrangement is { Patterns.Count: > 0 } rootMutArr
+                    ? rootMutArr
+                    : null);
 
             int totRows;
             double secPerRow;
@@ -717,12 +830,87 @@ public sealed class ConversionPipeline
             List<byte[]> remappedOrders;
             IReadOnlySet<int>? referencedPids = null;
 
-            if (!useMidiSourceForSub0 && subSpec.Arrangement is { Patterns.Count: > 0 } subArr)
+            if (useMidiSourceForSub0)
             {
-                secPerRow = (subIdx == 0 && importedSng is not null) ? importedSng.SecPerRow : subSpec.SecPerRow;
+                var midiSubOpts = BuildMidiSubtune0Options(opts, sub, numSids, multispeed, subMutArr);
+                var midiPrep = PreviewAudioService.PrepareSidAllocation(midiSubOpts);
+                baseInstruments = midiPrep.Alloc.Instruments.Select(i => i.Clone()).ToList();
+                baseTables = midiPrep.Alloc.Tables.Clone();
+                if (opts.CustomInstruments is { } midiCustom)
+                {
+                    manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                        baseInstruments, baseTables, midiCustom,
+                        is6581: is6581, standaloneMode: false);
+                }
+                if (!baseInstruments.Any(i => i.Id == 1))
+                {
+                    int initWtPtr = 0;
+                    byte firstWave = 0x41;
+                    if (baseTables.WtL.Count + 2 <= Gt2Constants.MaxTableRows)
+                    {
+                        initWtPtr = baseTables.WtL.Count + 1;
+                        baseTables.WtL.Add(0x41); baseTables.WtR.Add(0x00);
+                        baseTables.WtL.Add(Gt2Constants.TableEndJump); baseTables.WtR.Add((byte)initWtPtr);
+                        firstWave = 0x09;
+                    }
+                    baseInstruments.Add(new InstrumentDef
+                    {
+                        Id = 1,
+                        Name = "Init SID",
+                        Ad = 0x1A,
+                        Sr = 0xA6,
+                        FirstWave = firstWave,
+                        GateTimer = 0x02,
+                        VibDelay = 0x14,
+                        WtPtr = initWtPtr,
+                    });
+                    baseInstruments.Sort((a, b) => a.Id.CompareTo(b.Id));
+                }
+
+                secPerRow = midiPrep.SecPerRow;
+                if (subMutArr is not null)
+                {
+                    List<MutableChannelOrderList> workingOrders;
+                    (subPatterns, workingOrders, _, totRows) = BuildFromMutableArrangement(
+                        subMutArr, numCh, secPerRow, opts.VideoStandard, multispeed, sub.TrackerOverrides, injectInitialTempo: false);
+                    referencedPids = CollectReferencedPatternIds(workingOrders);
+                    remappedOrders = PoolAndRemapMutableOrders(
+                        subPatterns, workingOrders, pooledPatterns, patLookup, referencedPids,
+                        maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx,
+                        reserveEmptyForTripleSid: numSids == 3);
+                }
+                else
+                {
+                    totRows = midiPrep.TotRows;
+                    var chRowsList = midiPrep.Alloc.ChRows.Select(c => c.ToList()).ToList();
+                    var patLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens;
+                    List<byte[]> subOrders;
+                    (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                        chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, patLens);
+                    remappedOrders = PoolAndRemapPatterns(
+                        subPatterns, subOrders, pooledPatterns, patLookup, referencedPids: null,
+                        maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx,
+                        reserveEmptyForTripleSid: numSids == 3);
+                }
+            }
+            else if (isMidiSub0)
+            {
+                if (subMutArr is null)
+                    throw new FileNotFoundException($"MIDI source file for Subtune 0 not found: '{opts.MidiPath}'.", opts.MidiPath);
+
+                var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
+                baseInstruments = built.Instruments;
+                baseTables = built.Tables;
+                if (opts.CustomInstruments is { } midiCustom)
+                {
+                    manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                        baseInstruments, baseTables, midiCustom,
+                        is6581: is6581, standaloneMode: false);
+                }
+                secPerRow = opts.VideoStandard == VideoStandard.Ntsc ? 0.10 : 0.12;
                 List<MutableChannelOrderList> workingOrders;
                 (subPatterns, workingOrders, _, totRows) = BuildFromMutableArrangement(
-                    subArr, numCh, secPerRow, opts.VideoStandard, multispeed, sub.TrackerOverrides, injectInitialTempo: true);
+                    subMutArr, numCh, secPerRow, opts.VideoStandard, multispeed, sub.TrackerOverrides, injectInitialTempo: false);
                 referencedPids = CollectReferencedPatternIds(workingOrders);
                 remappedOrders = PoolAndRemapMutableOrders(
                     subPatterns, workingOrders, pooledPatterns, patLookup, referencedPids,
@@ -731,55 +919,27 @@ public sealed class ConversionPipeline
             }
             else
             {
-                TrackerRow[][] chRows;
-                if (useMidiSourceForSub0)
+                var subSpec = sub.StandaloneSong ?? fallbackSpec
+                    ?? throw new InvalidOperationException($"Subtune {subIdx + 1} has no StandaloneSong or MIDI source.");
+                MutableArrangementData? effectiveSubArr = subSpec.Arrangement is { Patterns.Count: > 0 } sArr
+                    ? sArr
+                    : subMutArr;
+
+                if (effectiveSubArr is not null)
                 {
-                    var midiSubOpts = new ConversionOptions
-                    {
-                        MidiPath = opts.MidiPath,
-                        SongTitle = opts.SongTitle,
-                        Author = opts.Author,
-                        Copyright = opts.Copyright,
-                        SidModel = opts.SidModel,
-                        SidModels = opts.SidModels,
-                        NumSids = numSids,
-                        Sid2Address = opts.Sid2Address,
-                        Multispeed = multispeed,
-                        TrackerTempo = opts.TrackerTempo,
-                        PatternLen = opts.PatternLen,
-                        ChannelPatternLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens,
-                        VoiceAlloc = opts.VoiceAlloc,
-                        Reverb = opts.Reverb,
-                        AudibilityMode = opts.AudibilityMode,
-                        Accompany = opts.Accompany,
-                        AccompanyStyle = opts.AccompanyStyle,
-                        Strophes = opts.Strophes,
-                        StrophePlan = opts.StrophePlan,
-                        Autotune = opts.Autotune,
-                        SoundFontPath = opts.SoundFontPath,
-                        Brightness = opts.Brightness,
-                        FilterRouting = opts.FilterRouting,
-                        VideoStandard = opts.VideoStandard,
-                        CustomInstruments = opts.CustomInstruments,
-                        TrackOverrides = opts.TrackOverrides,
-                        TrackerOverrides = sub.TrackerOverrides.Count > 0 ? sub.TrackerOverrides : null,
-                    };
-                    var midiPrep = PreviewAudioService.PrepareSidAllocation(midiSubOpts);
-                    totRows = midiPrep.TotRows;
-                    secPerRow = midiPrep.SecPerRow;
-                    chRows = midiPrep.Alloc.ChRows;
-                    var existingIds = baseInstruments.Select(i => i.Id).ToHashSet();
-                    foreach (var ins in midiPrep.Alloc.Instruments)
-                    {
-                        if (existingIds.Add(ins.Id))
-                            baseInstruments.Add(ins);
-                    }
-                    if (baseTables.WtL.Count == 0 && midiPrep.Alloc.Tables.WtL.Count > 0)
-                        baseTables = midiPrep.Alloc.Tables;
+                    secPerRow = (subIdx == 0 && importedSng is not null) ? importedSng.SecPerRow : subSpec.SecPerRow;
+                    List<MutableChannelOrderList> workingOrders;
+                    (subPatterns, workingOrders, _, totRows) = BuildFromMutableArrangement(
+                        effectiveSubArr, numCh, secPerRow, opts.VideoStandard, multispeed, sub.TrackerOverrides, injectInitialTempo: true);
+                    referencedPids = CollectReferencedPatternIds(workingOrders);
+                    remappedOrders = PoolAndRemapMutableOrders(
+                        subPatterns, workingOrders, pooledPatterns, patLookup, referencedPids,
+                        maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx,
+                        reserveEmptyForTripleSid: numSids == 3);
                 }
                 else
                 {
-                    chRows = new TrackerRow[numCh][];
+                    var chRows = new TrackerRow[numCh][];
                     ParsedSngSong? subImported = subIdx == 0
                         ? importedSng
                         : (!string.IsNullOrWhiteSpace(subSpec.ImportedSngPath) && File.Exists(subSpec.ImportedSngPath)
@@ -813,17 +973,17 @@ public sealed class ConversionPipeline
 
                     TrackerCellOverride.ApplyTo(chRows, sub.TrackerOverrides);
                     InjectInitialTempoIfMissing(chRows, numCh, totRows, secPerRow, opts.VideoStandard, multispeed);
-                }
 
-                var chRowsList = chRows.Select(c => c.ToList()).ToList();
-                var patLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens;
-                List<byte[]> subOrders;
-                (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                    chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, patLens);
-                remappedOrders = PoolAndRemapPatterns(
-                    subPatterns, subOrders, pooledPatterns, patLookup, referencedPids: null,
-                    maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx,
-                    reserveEmptyForTripleSid: numSids == 3);
+                    var chRowsList = chRows.Select(c => c.ToList()).ToList();
+                    var patLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens;
+                    List<byte[]> subOrders;
+                    (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                        chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, patLens);
+                    remappedOrders = PoolAndRemapPatterns(
+                        subPatterns, subOrders, pooledPatterns, patLookup, referencedPids: null,
+                        maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx,
+                        reserveEmptyForTripleSid: numSids == 3);
+                }
             }
 
             subtuneOrders.Add(remappedOrders);
@@ -832,7 +992,8 @@ public sealed class ConversionPipeline
 
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
             baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
-        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(pInsts, pPats, pTables);
+        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
+            pInsts, pPats, pTables, subtuneOrders, log);
         var pPatsRo = lowPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
 
         byte[] sngBytes = DualSid.SerializeMultiSubtuneSng(

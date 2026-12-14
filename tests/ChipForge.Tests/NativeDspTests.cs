@@ -268,7 +268,7 @@ public class NativeDspTests
     [Fact]
     public unsafe void RefineInstrumentVariantsEx_StructLayout252AndPreferredFilterSmokeTest()
     {
-        Assert.Equal(504, sizeof(NativeInstrumentVariantsResult));
+        Assert.Equal(668, sizeof(NativeInstrumentVariantsResult));
 
         var targetG = MakeGenome(0x21, ad: 0x26, sr: 0xA6);
         var targetF = new NativeFilterSpec
