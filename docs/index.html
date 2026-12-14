@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChipForge Studio — C64 Multi-SID &amp; GoatTracker 2 Workstation</title>
+  <meta name="description" content="Open-source C64 Multi-SID workstation and MIDI-to-SID converter built with .NET 10, Avalonia, SkiaSharp, and native Rust + CUDA reSIDfp DSP.">
+  <meta property="og:title" content="ChipForge Studio">
+  <meta property="og:description" content="C64 Multi-SID &amp; GoatTracker 2 Workstation with reSIDfp synthesis, .sidfont autotuning, and VFD Oscilloscope Stage.">
+  <meta property="og:image" content="screenshots/stage_vfd.png">
+  <link rel="icon" type="image/png" href="assets/chipforge_icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="studio-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img src="assets/chipforge_icon.png" alt="ChipForge Studio icon">
+        <span>ChipForge Studio</span>
+      </a>
+
+      <div class="header-specs" aria-label="Release status">
+        <span class="spec-chip">1–3 SID · 6581 / 8580</span>
+        <span id="release-version-chip" class="spec-chip muted">GitHub Releases</span>
+      </div>
+
+      <nav class="header-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="#workspace">Workspace</a>
+        <a class="nav-link" href="#features">Architecture</a>
+        <a class="nav-link" href="#downloads">Downloads</a>
+        <a class="btn-graphite nav-gh" href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn-amber" href="#downloads">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div>
+            <p class="eyebrow">C64 Multi-SID · .sidfont v1 · GTS5</p>
+            <h1>Multi-SID workstation, MIDI converter &amp; GT2 tracker.</h1>
+            <p class="hero-sub">
+              Convert Standard MIDI Files or edit GoatTracker 2 (<code>.sng</code>) songs across 1–3 SID chips,
+              autotune patches against SoundFonts with a Rust + CUDA <code>reSIDfp</code> DSP engine, and inspect
+              every register on a VFD oscilloscope stage.
+            </p>
+            <div class="hero-actions">
+              <a id="hero-download-btn" class="btn-amber lg" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">Browse Releases</a>
+              <a class="btn-graphite lg" href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+            </div>
+          </div>
+
+          <aside class="vfd-rack" aria-label="DSP and hardware specification">
+            <div class="vfd-rack-head">
+              <span>SID HARDWARE SPEC</span>
+              <span class="vfd-status-live">MOS 6581 / 8580</span>
+            </div>
+            <div class="vfd-grid">
+              <div>
+                <span class="vfd-cell-label">Chips &amp; Voices</span>
+                <span class="vfd-cell-val">1–3 SID · 3–9 VOICES</span>
+              </div>
+              <div>
+                <span class="vfd-cell-label">Export Formats</span>
+                <span class="vfd-cell-val">.SNG · .SID · .PRG · WAV</span>
+              </div>
+              <div>
+                <span class="vfd-cell-label">Perceptual Loss</span>
+                <span class="vfd-cell-val">ERB · MR-STFT</span>
+              </div>
+              <div>
+                <span class="vfd-cell-label">Release Tag</span>
+                <span id="vfd-release-val" class="vfd-cell-val amber">GITHUB RELEASES</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div id="workspace" class="stage-frame">
+          <div class="stage-toolbar">
+            <div class="stage-tabs" role="tablist" aria-label="Workspace views">
+              <button id="tab-stage" class="stage-tab active" type="button" role="tab" aria-selected="true" aria-controls="stage-panel" tabindex="0" data-view="stage">1 · Scope Stage</button>
+              <button id="tab-timeline" class="stage-tab" type="button" role="tab" aria-selected="false" aria-controls="stage-panel" tabindex="-1" data-view="timeline">2 · Timeline &amp; Roll</button>
+              <button id="tab-tracker" class="stage-tab" type="button" role="tab" aria-selected="false" aria-controls="stage-panel" tabindex="-1" data-view="tracker">3 · SID Tracker</button>
+              <button id="tab-sidfont" class="stage-tab" type="button" role="tab" aria-selected="false" aria-controls="stage-panel" tabindex="-1" data-view="sidfont">4 · .sidfont Tester</button>
+              <button id="tab-forge" class="stage-tab" type="button" role="tab" aria-selected="false" aria-controls="stage-panel" tabindex="-1" data-view="forge">5 · Cluster Forge</button>
+            </div>
+            <span class="section-note">Keys 1–5 switch views</span>
+          </div>
+
+          <div id="stage-panel" class="stage-viewport" role="tabpanel" aria-labelledby="tab-stage">
+            <img id="stage-img" src="screenshots/stage_vfd.png" alt="ChipForge Studio SID Oscilloscope Stage in VFD mode showing live PWM waveforms, $D400 registers, Piano Roll, and 32-band Spectrum RTA">
+          </div>
+
+          <div class="stage-caption">
+            <span id="stage-caption-text">SID Oscilloscope Stage (F11) — live per-voice waveforms, $D400/$D420 register telemetry, Piano Roll, and 32-band Spectrum RTA.</span>
+            <span id="stage-caption-code" class="stage-caption-code">VIEW: STAGE · VFD</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Architecture &amp; Modules</h2>
+          <span class="section-note">.NET 10 · Avalonia 12 · SkiaSharp · Rust DSP</span>
+        </div>
+
+        <div class="feature-grid">
+          <div class="feature-cell">
+            <div class="feature-kicker">01 · Conversion</div>
+            <h3>MIDI &amp; Multi-SID Mapping</h3>
+            <p>Parses Format 0/1 MIDI, tracks tempo/meter shifts, generates modular accompaniments, and compacts patterns to fit exact C64 RAM budgets.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-kicker">02 · Native DSP</div>
+            <h3>reSIDfp + CUDA Autotuner</h3>
+            <p>MOS 6581/8580 <code>reSIDfp</code> synthesis paired with Rust <code>rayon</code> and optional CUDA Simulated Annealing against SoundFont ERB targets.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-kicker">03 · SoundBanks</div>
+            <h3>.sidfont v1 &amp; Stackable Packs</h3>
+            <p>Includes MOS 8580 <code>1×/2×/4×</code> GM, Medieval &amp; HVSC packs. Stack packs by priority, audition 27-cell matrices, and edit multi-voice instruments.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-kicker">04 · Sequencing</div>
+            <h3>GT2 Tracker &amp; Timeline</h3>
+            <p>3/6/9-channel pattern editor, USB MIDI-In step recording, bar-level Timeline + Piano Roll, and live Wave/Pulse/Filter table editing.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-kicker">05 · Telemetry</div>
+            <h3>VFD Scope Stage &amp; Stems</h3>
+            <p>Real-time oscilloscope stage (<code>F11</code>) with VFD toggle, <code>$D400–$D440</code> register inspector, MP4 video export, WAV stems, and Ultimate 64 HTTP <code>.sid</code>/<code>.prg</code> upload.</p>
+          </div>
+
+          <div class="feature-cell">
+            <div class="feature-kicker">06 · Cross-Platform</div>
+            <h3>5 Targets &amp; 10 UI Languages</h3>
+            <p>Self-contained builds for Windows &amp; Linux (x64 / ARM64) and macOS Apple Silicon (ARM64), with live switching across 10 languages and an offline <code>F1</code> manual.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Downloads &amp; CLI Workflow</h2>
+          <span id="release-meta" class="section-note">Prebuilt archives bundle GUI, CLI, and .sidfont packs</span>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel-box">
+            <div class="panel-title">
+              <span>Prebuilt Platform Packages</span>
+              <a href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">All Releases &amp; SHA-256 →</a>
+            </div>
+            <div class="table-scroll">
+              <table class="release-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Package / Archive</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Windows x64 (Installer)</td>
+                    <td><a id="dl-winSetupX64" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">ChipForgeStudio-Setup-win-x64.exe</a></td>
+                    <td id="sz-winSetupX64" class="mono">Installer</td>
+                  </tr>
+                  <tr>
+                    <td>Windows x64 (Portable)</td>
+                    <td><a id="dl-winZipX64" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-win-x64.zip</a></td>
+                    <td id="sz-winZipX64" class="mono">Portable</td>
+                  </tr>
+                  <tr>
+                    <td>Windows ARM64 (Installer)</td>
+                    <td><a id="dl-winSetupArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">ChipForgeStudio-Setup-win-arm64.exe</a></td>
+                    <td id="sz-winSetupArm" class="mono">Installer</td>
+                  </tr>
+                  <tr>
+                    <td>Windows ARM64 (Portable)</td>
+                    <td><a id="dl-winZipArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-win-arm64.zip</a></td>
+                    <td id="sz-winZipArm" class="mono">Portable</td>
+                  </tr>
+                  <tr>
+                    <td>Linux x64 (.deb)</td>
+                    <td><a id="dl-linuxDebX64" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-studio_amd64.deb</a></td>
+                    <td id="sz-linuxDebX64" class="mono">Package</td>
+                  </tr>
+                  <tr>
+                    <td>Linux x64 (Portable)</td>
+                    <td><a id="dl-linuxTarX64" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-linux-x64.tar.gz</a></td>
+                    <td id="sz-linuxTarX64" class="mono">Tarball</td>
+                  </tr>
+                  <tr>
+                    <td>Linux ARM64 (.deb)</td>
+                    <td><a id="dl-linuxDebArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-studio_arm64.deb</a></td>
+                    <td id="sz-linuxDebArm" class="mono">Package</td>
+                  </tr>
+                  <tr>
+                    <td>Linux ARM64 (Portable)</td>
+                    <td><a id="dl-linuxTarArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-linux-arm64.tar.gz</a></td>
+                    <td id="sz-linuxTarArm" class="mono">Tarball</td>
+                  </tr>
+                  <tr>
+                    <td>macOS ARM64 (.dmg)</td>
+                    <td><a id="dl-macDmgArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">ChipForgeStudio-osx-arm64.dmg</a></td>
+                    <td id="sz-macDmgArm" class="mono">DMG</td>
+                  </tr>
+                  <tr>
+                    <td>macOS ARM64 (Portable)</td>
+                    <td><a id="dl-macTarArm" href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">chipforge-osx-arm64.tar.gz</a></td>
+                    <td id="sz-macTarArm" class="mono">Tarball</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-box">
+            <div class="panel-title">
+              <span>Headless CLI Batch &amp; Autotune</span>
+              <button id="copy-cli-btn" class="copy-btn" type="button">Copy</button>
+            </div>
+            <div class="cli-body">
+              <pre id="cli-snippet" class="cli-block"><code><span class="cli-comment"># Dual-SID (6581 + 8580) with SoundFont autotune &amp; score</span>
+ChipForge.Cli song.mid <span class="cli-flag">--num-sids</span> 2 <span class="cli-flag">--sid-models</span> 6581,8580 \
+  <span class="cli-flag">--autotune</span> <span class="cli-flag">--sf2</span> MuseScore_General.sf2 <span class="cli-flag">--score</span>
+
+<span class="cli-comment"># Fit strictly inside a 5120-byte C64 RAM budget</span>
+ChipForge.Cli song.mid <span class="cli-flag">--max-ram-bytes</span> 5120 <span class="cli-flag">--no-master-vol</span>
+
+<span class="cli-comment"># Backport 2x .sidfont tier down to 1x</span>
+ChipForge.Cli sidfont-backport \
+  <span class="cli-flag">--source</span> sidfonts/Default_GM_8580_2x.sidfont \
+  <span class="cli-flag">--target</span> sidfonts/Default_GM_8580_1x.sidfont \
+  <span class="cli-flag">--sf2</span> MuseScore_General.sf2</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="studio-footer">
+    <div class="container footer-inner">
+      <div>
+        <div><strong>ChipForge Studio</strong> — Copyright © 2026 André Reichelt (von Blankenburg).</div>
+        <div>C# GUI, CLI &amp; <code>.sidfont</code> tools under <strong>MIT License</strong> · Compiled bundles &amp; native <code>reSIDfp</code>/GT2 emulation under <strong>GPLv2+</strong>.</div>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/AndreR/chipforge-studio/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/AndreR/chipforge-studio/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
