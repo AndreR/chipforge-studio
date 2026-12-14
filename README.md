@@ -2,6 +2,8 @@
 
 C64 Multi-SID / GoatTracker 2 (`.sng`, `.sid`, `.prg`, `.zx02`) workstation and MIDI-to-SID converter built with .NET 10, Avalonia, SkiaSharp, and a native Rust DSP/autotuner library (`chipforge_dsp`).
 
+![ChipForge Studio — SID Oscilloscope Stage (VFD Mode)](docs/screenshots/stage_vfd.png)
+
 ## Quick Start (Prebuilt Releases)
 
 1. Download the archive for your platform (`win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`) from [Releases](../../releases).
@@ -10,7 +12,7 @@ C64 Multi-SID / GoatTracker 2 (`.sng`, `.sid`, `.prg`, `.zx02`) workstation and 
 
 ### Included `.sidfont` Packs (`sidfonts/`)
 
-- `Default_GM_8580_1x.sidfont` / `Default_GM_8580_2x.sidfont` — General MIDI + Drum banks optimized for MOS 8580 (`1×` and `2×`).
+- `Default_GM_8580_1x.sidfont` / `2x` / `4x` — General MIDI + Drum banks optimized for MOS 8580 across `1×`, `2×`, and `4×` multispeeds.
 - `Medieval_Classics_8580_1x.sidfont` — Classic & medieval presets including Bass+Drum `combo:` instruments.
 - `HVSC_Classics_8580_1x.sidfont` — Curated C64 instruments extracted from HVSC SID register traces and GoatTracker 2 presets.
 
@@ -20,9 +22,19 @@ You can stack multiple `.sidfont` packs in the SidFont workspace (`+ Stack Pack`
 
 - **MIDI & `.sng` Conversion:** Parses Standard MIDI Files (Format 0/1), detects grid/tempo changes, and maps tracks onto 1–3 SID chips (3–9 voices, PSID v2/v3/v4, PAL 50 Hz / NTSC 60 Hz, multispeed `1×`–`4×`).
 - **Native SID Engine (`chipforge_dsp`):** Cycle-accurate MOS 6581 / 8580 emulation, `realfft` ERB/MR-STFT perceptual loss, `rayon` Simulated Annealing autotuner (plus optional CUDA acceleration), and direct in-memory `.sf2` playback via `rustysynth` (no external `fluidsynth` required).
-- **Interactive Tracker, Piano Roll & Scope Stage:** 3/6/9-channel GoatTracker 2 pattern editor, live USB MIDI input, 8-tier `.sidfont` inspector with `128×96` ERB spectrograms, fullscreen oscilloscope stage (`F11`), and Ultimate 64 LAN streaming.
+- **Interactive Tracker, Timeline & Scope Stage:** 3/6/9-channel GoatTracker 2 pattern editor and bar-level Timeline + Piano Roll (`GT2-Patterns` view), live USB MIDI input in Tracker & Synth, 8-tier `.sidfont` inspector with `128×96` ERB spectrograms, fullscreen oscilloscope stage (`F11` with VFD telemetry toggle), offline `F1` manual / `Shift+F1` shortcut overlay, live 10-language & theme switching, and Ultimate 64 LAN streaming.
 - **Modular Accompaniment (`IAccompanimentStyle`):** `none`, `bordun`, `discantus`, `estampie`, `organum`, and `arpeggio`.
 - **C64 Export & Compaction:** Exports `.sng` (GTS5), `.sid`, `.prg` (via `gt2reloc`), stereo WAV, per-voice WAV stems, and oscilloscope MP4 videos; optional RAM budget compaction (`--max-ram-bytes`).
+
+## Workspace Overview
+
+| Timeline & Piano Roll | SID Tracker & Synth-Dock |
+| :---: | :---: |
+| ![Timeline and Piano Roll](docs/screenshots/timeline_pianoroll.png) | ![SID Tracker and Synth-Dock](docs/screenshots/tracker_editor.png) |
+
+| SidFont Visualizer & Tester | SidFont Forge (Batch & Combo Optimizer) |
+| :---: | :---: |
+| ![SidFont Visualizer and Tester](docs/screenshots/sidfont_tester.png) | ![SidFont Forge Cluster Map](docs/screenshots/sidfont_forge.png) |
 
 ## Build and Test from Source
 
