@@ -671,10 +671,7 @@ impl FastGt2SidRenderer {
             f_mode |= 0x80;
         }
         let f_res = fs.filt_res & 0x0F;
-        let mut f_mask = fs.filt_voice_mask & 0x07;
-        if f_mask == 0 {
-            f_mask = 0x03;
-        }
+        let f_mask = fs.filt_voice_mask & 0x0F;
         let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
         let f_cut = apply_filter_keytrack(
             fs.filt_cutoff.clamp(cut_floor, 0xFF),
@@ -728,7 +725,7 @@ impl FastGt2SidRenderer {
                     0xFF,
                 ],
                 vec![
-                    ((f_res & 0x0F) << 4) | (f_mask & 0x07),
+                    ((f_res & 0x0F) << 4) | f_mask,
                     env_start,
                     fs.filt_env_step as u8,
                     f_cut,

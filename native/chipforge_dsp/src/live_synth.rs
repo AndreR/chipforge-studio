@@ -10,7 +10,9 @@
 //!   23-bit LFSR noise, kinked DACs, reSID-fp combined wavetables, cycle-exact ADSR,
 //!   Type 3 / Type 4 filter at 492.6 kHz, and C64 ExternalFilter).
 
-use crate::audio_player::SidPreviewNote;
+use crate::audio_player::{
+    calc_gt2_stbl_speed, calc_gt2_vibrato_speed, step_gt2_vibrato_freq, SidPreviewNote,
+};
 use crate::resid_fp::{EnvState, SidFpSingleVoice};
 use crate::sid_model::{
     apply_filter_keytrack, filter_keytrack_factor, genome_uses_pulse, gt2_note_to_freq_word,
@@ -21,6 +23,7 @@ use crate::sid_model::FastGt2SidRenderer;
 
 const MAX_VOICES: usize = 6;
 const MAX_MOD_TBL_LEN: usize = 17;
+const MAX_STBL_LEN: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +34,20 @@ pub struct SidSynthPatch {
 }
 
 fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &mut [u8; MAX_MOD_TBL_LEN]) -> usize {
+    if genome.pt_len > 0 {
+        let len = (genome.pt_len as usize).min(16);
+        pt_l[..len].copy_from_slice(&genome.pt_l[..len]);
+        pt_r[..len].copy_from_slice(&genome.pt_r[..len]);
+        let loop_target = if genome.pt_loop >= 0 && (genome.pt_loop as usize) < len {
+            (genome.pt_loop as u8) + 1
+        } else {
+            0
+        };
+        pt_l[len] = 0xFF;
+        pt_r[len] = loop_target;
+        return len + 1;
+    }
+
     let mut len = 0usize;
     let pw_init = genome.pt_init & 0x0FFF;
     pt_l[len] = 0x80 | (((pw_init >> 8) & 0x0F) as u8);
@@ -110,10 +127,7 @@ fn build_ftbl_into(
         f_mode |= 0x80;
     }
     let f_res = fs.filt_res & 0x0F;
-    let mut f_mask = fs.filt_voice_mask & 0x07;
-    if f_mask == 0 {
-        f_mask = 0x03;
-    }
+    let f_mask = fs.filt_voice_mask & 0x0F;
     let f_cut = apply_filter_keytrack(
         fs.filt_cutoff.clamp(cut_floor, 0xFF),
         midi_pitch,
@@ -131,7 +145,7 @@ fn build_ftbl_into(
         )
         .clamp(cut_floor, 0xFF);
         ft_l[0] = 0x80 | (f_mode & 0x70);
-        ft_r[0] = ((f_res & 0x0F) << 4) | (f_mask & 0x07);
+        ft_r[0] = ((f_res & 0x0F) << 4) | f_mask;
         ft_l[1] = 0x00;
         ft_r[1] = env_start;
         ft_l[2] = fs.filt_env_ticks.clamp(1, 127) & 0x7F;
@@ -202,6 +216,7 @@ struct LiveVoice {
     base_c_note: i32,
     last_note: i32,
     cur_freq_word: i32,
+    target_freq_word: i32,
     cur_wave: u8,
     cur_gate: u8,
     cur_ad: u8,
@@ -228,7 +243,12 @@ struct LiveVoice {
     cur_filt_cutoff: u8,
     cur_filt_res: u8,
     cur_filt_mode: u8,
+    cur_filt_mask: u8,
     cur_master_vol: u8,
+
+    st_l: [u8; MAX_STBL_LEN],
+    st_r: [u8; MAX_STBL_LEN],
+    st_len: usize,
 
     vib_delay: u8,
     vib_cmp: u8,
@@ -264,6 +284,7 @@ impl LiveVoice {
             base_c_note: 48,
             last_note: 48,
             cur_freq_word: 0,
+            target_freq_word: 0,
             cur_wave: 0x41,
             cur_gate: 0xFE,
             cur_ad: 0x09,
@@ -287,7 +308,11 @@ impl LiveVoice {
             cur_filt_cutoff: 0xFF,
             cur_filt_res: 0,
             cur_filt_mode: 0x90,
+            cur_filt_mask: 0x00,
             cur_master_vol: 0x0F,
+            st_l: [0; MAX_STBL_LEN],
+            st_r: [0; MAX_STBL_LEN],
+            st_len: 0,
             vib_delay: 0,
             vib_cmp: 4,
             vib_shift: 4,
@@ -380,7 +405,9 @@ impl LiveVoice {
         let c_note = (self.midi_pitch - 12).clamp(0, 95);
         self.base_c_note = c_note;
         self.last_note = c_note;
-        self.cur_freq_word = gt2_note_to_freq_word(c_note) as i32;
+        let freq_w = gt2_note_to_freq_word(c_note) as i32;
+        self.cur_freq_word = freq_w;
+        self.target_freq_word = freq_w;
 
         self.wt_len = (self.genome.wt_len as usize).min(16);
         self.wt_loop = if self.genome.wt_loop >= 0 && (self.genome.wt_loop as usize) < self.wt_len {
@@ -407,15 +434,21 @@ impl LiveVoice {
         self.cur_ad = self.genome.ad;
         self.cur_sr = self.genome.sr;
 
-        let init_pw = (self.genome.pt_init & 0x0FFF) as i32;
+        let init_pw = if self.genome.pt_len > 0 && self.genome.pt_l[0] >= 0x80 && self.genome.pt_l[0] != 0xFF {
+            (((self.genome.pt_l[0] & 0x0F) as i32) << 8) | (self.genome.pt_r[0] as i32)
+        } else {
+            (self.genome.pt_init & 0x0FFF) as i32
+        };
         self.cur_pulse = if init_pw == 0 { 0x0800 } else { init_pw };
         let wt_uses_pulse = (0..self.wt_len).any(|i| {
             let w = self.genome.wt_wave[i];
             let n = self.genome.wt_note[i];
             (w == 0xF7 && (0x40..0xE0).contains(&n) && (n & 0x40) != 0)
+                || (w == 0xF9 && n > 0)
                 || ((0x10..0xE0).contains(&w) && (w & 0x40) != 0)
         });
         self.run_pulse_exec = genome_uses_pulse(&self.genome)
+            || self.genome.pt_len > 0
             || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
             || wt_uses_pulse;
         if self.run_pulse_exec {
@@ -451,11 +484,13 @@ impl LiveVoice {
             self.cur_filt_res = self.filter.filt_res & 0x0F;
             let fm = self.filter.filt_mode & 0xF0;
             self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
+            self.cur_filt_mask = self.filter.filt_voice_mask & 0x0F;
         } else {
             self.ft_ptr = 0;
             self.cur_filt_cutoff = 0xFF;
             self.cur_filt_res = 0;
             self.cur_filt_mode = 0x90;
+            self.cur_filt_mask = 0x00;
         }
         self.ft_time = 0;
         self.cur_master_vol = 0x0F;
@@ -463,7 +498,8 @@ impl LiveVoice {
         self.vib_delay = self.genome.vibdelay;
         self.vib_cmp = self.genome.vib_cmp & 0x7F;
         self.vib_shift = self.genome.vib_shift.clamp(2, 7);
-        self.has_stbl = self.vib_delay > 0 || self.genome.has_vib != 0;
+        self.has_stbl = self.genome.has_vib != 0
+            || (self.vib_delay > 0 && self.vib_cmp > 0 && self.genome.vib_shift > 0);
         self.vib_time = 0;
         self.porta_speed = 0;
 
@@ -480,16 +516,31 @@ impl LiveVoice {
         }
     }
 
+    fn set_speed_table(&mut self, st_l: &[u8], st_r: &[u8]) {
+        let len = st_l.len().min(st_r.len()).min(MAX_STBL_LEN);
+        self.st_l[..len].copy_from_slice(&st_l[..len]);
+        self.st_r[..len].copy_from_slice(&st_r[..len]);
+        self.st_len = len;
+    }
+
     fn update_params(&mut self, patch: &SidSynthPatch) {
         if !self.active {
             return;
         }
         let prev_pt_init = self.genome.pt_init;
+        let prev_pt_len = self.genome.pt_len;
+        let prev_pt_loop = self.genome.pt_loop;
+        let prev_pt_l = self.genome.pt_l;
+        let prev_pt_r = self.genome.pt_r;
         let prev_vibdelay = self.genome.vibdelay;
         let prev_run_pulse_exec = self.run_pulse_exec;
         let prev_has_filter = self.has_filter;
         let prev_filt_cutoff = self.filter.filt_cutoff;
         let prev_filt_res = self.filter.filt_res;
+        let prev_ft_len = self.filter.ft_len;
+        let prev_ft_loop = self.filter.ft_loop;
+        let prev_ft_l = self.filter.ft_l;
+        let prev_ft_r = self.filter.ft_r;
         self.genome = patch.genome;
         self.filter = patch.filter;
         self.has_filter = patch.has_filter != 0 && patch.filter.filt_enabled != 0;
@@ -522,9 +573,11 @@ impl LiveVoice {
             let w = self.genome.wt_wave[i];
             let n = self.genome.wt_note[i];
             (w == 0xF7 && (0x40..0xE0).contains(&n) && (n & 0x40) != 0)
+                || (w == 0xF9 && n > 0)
                 || ((0x10..0xE0).contains(&w) && (w & 0x40) != 0)
         });
         self.run_pulse_exec = genome_uses_pulse(&self.genome)
+            || self.genome.pt_len > 0
             || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
             || wt_uses_pulse;
         if self.run_pulse_exec {
@@ -532,11 +585,24 @@ impl LiveVoice {
             let is_static_pw = self.genome.pt_lfo_speed == 0
                 && self.genome.pt_att_ticks == 0
                 && self.genome.pt_len == 0;
-            if is_static_pw || self.genome.pt_init != prev_pt_init {
-                let init_pw = (self.genome.pt_init & 0x0FFF) as i32;
+            let raw_pt_changed = (prev_pt_len > 0 && self.genome.pt_len == 0)
+                || (self.genome.pt_len > 0
+                    && (self.genome.pt_len != prev_pt_len
+                        || self.genome.pt_loop != prev_pt_loop
+                        || self.genome.pt_l != prev_pt_l
+                        || self.genome.pt_r != prev_pt_r));
+            if is_static_pw || raw_pt_changed || self.genome.pt_init != prev_pt_init {
+                let init_pw = if self.genome.pt_len > 0
+                    && self.genome.pt_l[0] >= 0x80
+                    && self.genome.pt_l[0] != 0xFF
+                {
+                    (((self.genome.pt_l[0] & 0x0F) as i32) << 8) | (self.genome.pt_r[0] as i32)
+                } else {
+                    (self.genome.pt_init & 0x0FFF) as i32
+                };
                 self.cur_pulse = if init_pw == 0 { 0x0800 } else { init_pw };
             }
-            if !prev_run_pulse_exec || is_static_pw || self.pt_ptr > self.pt_len {
+            if !prev_run_pulse_exec || is_static_pw || raw_pt_changed || self.pt_ptr > self.pt_len {
                 self.pt_ptr = if self.pt_len > 0 { 1 } else { 0 };
                 self.pt_time = 0;
             }
@@ -561,7 +627,14 @@ impl LiveVoice {
         };
         if self.has_filter {
             let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x04 };
+            let raw_ft_changed = (prev_ft_len > 0 && self.filter.ft_len == 0)
+                || (self.filter.ft_len > 0
+                    && (self.filter.ft_len != prev_ft_len
+                        || self.filter.ft_loop != prev_ft_loop
+                        || self.filter.ft_l != prev_ft_l
+                        || self.filter.ft_r != prev_ft_r));
             if !prev_has_filter
+                || raw_ft_changed
                 || self.filter.filt_cutoff != prev_filt_cutoff
                 || self.filter.filt_res != prev_filt_res
             {
@@ -576,7 +649,8 @@ impl LiveVoice {
             self.cur_filt_res = self.filter.filt_res & 0x0F;
             let fm = self.filter.filt_mode & 0xF0;
             self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
-            if !prev_has_filter || self.ft_ptr > self.ft_len {
+            self.cur_filt_mask = self.filter.filt_voice_mask & 0x0F;
+            if !prev_has_filter || raw_ft_changed || self.ft_ptr > self.ft_len {
                 self.ft_ptr = if self.ft_len > 0 { 1 } else { 0 };
                 self.ft_time = 0;
             }
@@ -586,6 +660,7 @@ impl LiveVoice {
             self.cur_filt_cutoff = 0xFF;
             self.cur_filt_res = 0;
             self.cur_filt_mode = 0x90;
+            self.cur_filt_mask = 0x00;
         }
 
         if self.genome.vibdelay != prev_vibdelay {
@@ -593,7 +668,8 @@ impl LiveVoice {
         }
         self.vib_cmp = self.genome.vib_cmp & 0x7F;
         self.vib_shift = self.genome.vib_shift.clamp(2, 7);
-        self.has_stbl = self.vib_delay > 0 || self.genome.has_vib != 0;
+        self.has_stbl = self.genome.has_vib != 0
+            || (self.vib_delay > 0 && self.vib_cmp > 0 && self.genome.vib_shift > 0);
         let firstwave = self.genome.firstwave;
         self.need_mod = (0..self.wt_len).any(|i| (self.genome.wt_wave[i] & 0x06) != 0)
             || (firstwave < 0xFE && (firstwave & 0x06) != 0);
@@ -641,7 +717,7 @@ impl LiveVoice {
         if self.has_filter {
             self.sid.filter.write_fc_lo(0x00);
             self.sid.filter.write_fc_hi(self.cur_filt_cutoff);
-            self.sid.filter.write_res_filt(((self.cur_filt_res & 0x0F) << 4) | 0x01);
+            self.sid.filter.write_res_filt(((self.cur_filt_res & 0x0F) << 4) | (self.cur_filt_mask & 0x0F));
             self.sid.filter.write_mode_vol((self.cur_filt_mode & 0x70) | (self.cur_master_vol & 0x0F));
         } else {
             self.sid.filter.write_res_filt(0x00);
@@ -661,6 +737,7 @@ impl LiveVoice {
                     if b_l >= 0x80 && b_l != 0xFF {
                         self.cur_filt_mode = b_l & 0xF0;
                         self.cur_filt_res = (self.ft_r[self.ft_ptr - 1] >> 4) & 0x0F;
+                        self.cur_filt_mask = self.ft_r[self.ft_ptr - 1] & 0x0F;
                         self.ft_ptr += 1;
                         if self.ft_ptr <= self.ft_len && self.ft_l[self.ft_ptr - 1] == 0x00 {
                             self.cur_filt_cutoff = self.ft_r[self.ft_ptr - 1];
@@ -707,11 +784,70 @@ impl LiveVoice {
             if wave_b >= 0xF0 {
                 let cmd_num = wave_b & 0x0F;
                 match cmd_num {
-                    0x01 => self.porta_speed = note_b as i32,
-                    0x02 => self.porta_speed = -(note_b as i32),
+                    0x01 => {
+                        self.porta_speed = if self.st_len > 0 {
+                            calc_gt2_stbl_speed(
+                                note_b,
+                                self.last_note,
+                                &self.st_l[..self.st_len],
+                                &self.st_r[..self.st_len],
+                            )
+                        } else {
+                            note_b as i32
+                        };
+                    }
+                    0x02 => {
+                        self.porta_speed = if self.st_len > 0 {
+                            -calc_gt2_stbl_speed(
+                                note_b,
+                                self.last_note,
+                                &self.st_l[..self.st_len],
+                                &self.st_r[..self.st_len],
+                            )
+                        } else {
+                            -(note_b as i32)
+                        };
+                    }
+                    0x03 if note_b > 0 => {
+                        let spd = if self.st_len > 0 {
+                            calc_gt2_stbl_speed(
+                                note_b,
+                                self.last_note,
+                                &self.st_l[..self.st_len],
+                                &self.st_r[..self.st_len],
+                            )
+                        } else {
+                            note_b as i32
+                        };
+                        if self.cur_freq_word < self.target_freq_word {
+                            self.cur_freq_word = (self.cur_freq_word + spd)
+                                .min(self.target_freq_word)
+                                .clamp(0, 0xFFFF);
+                        } else if self.cur_freq_word > self.target_freq_word {
+                            self.cur_freq_word = (self.cur_freq_word - spd)
+                                .max(self.target_freq_word)
+                                .clamp(0, 0xFFFF);
+                        }
+                    }
                     0x04 => {
                         if note_b == 0 {
                             self.has_stbl = false;
+                        } else if self.st_len > 0 {
+                            let idx = (note_b as usize) - 1;
+                            if idx < self.st_len {
+                                let (vib_cmp, speed) = calc_gt2_vibrato_speed(
+                                    self.last_note,
+                                    self.st_l[idx],
+                                    self.st_r[idx],
+                                );
+                                self.cur_freq_word = step_gt2_vibrato_freq(
+                                    self.cur_freq_word,
+                                    &mut self.vib_time,
+                                    vib_cmp,
+                                    speed,
+                                );
+                                skip_tickn_effects = true;
+                            }
                         } else {
                             self.has_stbl = true;
                         }
@@ -756,9 +892,11 @@ impl LiveVoice {
                             self.ft_time = 0;
                             self.has_filter = false;
                             self.cur_filt_res = 0;
+                            self.cur_filt_mask = 0;
                         } else {
                             self.cur_filt_res = (note_b >> 4) & 0x0F;
-                            self.has_filter = (note_b & 0x07) != 0;
+                            self.cur_filt_mask = note_b & 0x0F;
+                            self.has_filter = (note_b & 0x0F) != 0;
                         }
                     }
                     0x0C => {
@@ -819,19 +957,17 @@ impl LiveVoice {
                 if self.vib_delay > 1 {
                     self.vib_delay -= 1;
                 } else {
-                    let next_ln = (self.last_note + 1).min(95);
-                    let speed = (gt2_note_to_freq_word(next_ln) as i32
-                        - gt2_note_to_freq_word(self.last_note) as i32)
-                        >> self.vib_shift;
-                    if self.vib_time < 0x80 && self.vib_time > self.vib_cmp {
-                        self.vib_time ^= 0xFF;
-                    }
-                    self.vib_time = self.vib_time.wrapping_add(0x02);
-                    if (self.vib_time & 0x01) != 0 {
-                        self.cur_freq_word = (self.cur_freq_word - speed).max(0);
-                    } else {
-                        self.cur_freq_word = (self.cur_freq_word + speed).min(0xFFFF);
-                    }
+                    let (_, speed) = calc_gt2_vibrato_speed(
+                        self.last_note,
+                        0x80 | self.vib_cmp,
+                        self.vib_shift,
+                    );
+                    self.cur_freq_word = step_gt2_vibrato_freq(
+                        self.cur_freq_word,
+                        &mut self.vib_time,
+                        self.vib_cmp,
+                        speed,
+                    );
                 }
             }
         }
@@ -906,6 +1042,9 @@ pub struct LiveSidSynth {
     voices: [LiveVoice; MAX_VOICES],
     age_counter: u64,
     sample_rate: u32,
+    st_l: [u8; MAX_STBL_LEN],
+    st_r: [u8; MAX_STBL_LEN],
+    st_len: usize,
 }
 
 impl LiveSidSynth {
@@ -914,11 +1053,26 @@ impl LiveSidSynth {
             voices: std::array::from_fn(|_| LiveVoice::new()),
             age_counter: 0,
             sample_rate: 44100,
+            st_l: [0; MAX_STBL_LEN],
+            st_r: [0; MAX_STBL_LEN],
+            st_len: 0,
         }
     }
 
     pub fn set_sample_rate(&mut self, sr: u32) {
         self.sample_rate = sr.max(8000);
+    }
+
+    pub fn set_speed_table(&mut self, st_l: &[u8], st_r: &[u8]) {
+        let len = st_l.len().min(st_r.len()).min(MAX_STBL_LEN);
+        self.st_l[..len].copy_from_slice(&st_l[..len]);
+        self.st_r[..len].copy_from_slice(&st_r[..len]);
+        self.st_len = len;
+        for v in &mut self.voices {
+            if v.active {
+                v.set_speed_table(&self.st_l[..len], &self.st_r[..len]);
+            }
+        }
     }
 
     pub fn note_on(
@@ -986,6 +1140,7 @@ impl LiveSidSynth {
                 });
 
             let inst_id = inst_ids.get(idx).copied().unwrap_or(0);
+            self.voices[slot].set_speed_table(&self.st_l[..self.st_len], &self.st_r[..self.st_len]);
             self.voices[slot].trigger(
                 note,
                 inst_id,
@@ -1688,6 +1843,411 @@ mod tests {
         assert_eq!(
             v_after.vib_delay, 1,
             "update_params must NOT reset vib_delay when unrelated params are tweaked"
+        );
+    }
+
+    #[test]
+    fn ptbl_explicit_pt_len_overrides_parametric_fields_and_loops() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        // Stale legacy parametric fields that MUST be ignored when pt_len > 0
+        note.genome.pt_init = 0x0900;
+        note.genome.pt_att_ticks = 5;
+        note.genome.pt_att_delta = 30;
+        note.genome.pt_lfo_ticks = 20;
+        note.genome.pt_lfo_speed = 12;
+        // Explicit PTBL: init 0x0200, +16 for 2 ticks, -16 for 2 ticks, loop to row 2 (0-based 1)
+        note.genome.pt_len = 3;
+        note.genome.pt_loop = 1;
+        note.genome.pt_l[0] = 0x82;
+        note.genome.pt_r[0] = 0x00;
+        note.genome.pt_l[1] = 0x02;
+        note.genome.pt_r[1] = 0x10;
+        note.genome.pt_l[2] = 0x02;
+        note.genome.pt_r[2] = 0xF0;
+
+        let mut pt_l = [0u8; MAX_MOD_TBL_LEN];
+        let mut pt_r = [0u8; MAX_MOD_TBL_LEN];
+        let len = build_ptbl_into(&note.genome, &mut pt_l, &mut pt_r);
+        assert_eq!(len, 4);
+        assert_eq!(&pt_l[..4], &[0x82, 0x02, 0x02, 0xFF]);
+        assert_eq!(&pt_r[..4], &[0x00, 0x10, 0xF0, 0x02]);
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+        assert_eq!(synth.voices[0].cur_pulse, 0x0200);
+        synth.voices[0].step_frame(); // row 1: 0x82 0x00 -> cur_pulse=0x0200, pt_ptr=2
+        assert_eq!(synth.voices[0].cur_pulse, 0x0200);
+        synth.voices[0].step_frame(); // row 2 tick 1: +0x10
+        assert_eq!(synth.voices[0].cur_pulse, 0x0210);
+        synth.voices[0].step_frame(); // row 2 tick 2: +0x10 -> pt_ptr=3
+        assert_eq!(synth.voices[0].cur_pulse, 0x0220);
+        synth.voices[0].step_frame(); // row 3 tick 1: -0x10
+        assert_eq!(synth.voices[0].cur_pulse, 0x0210);
+        synth.voices[0].step_frame(); // row 3 tick 2: -0x10 -> pt_ptr=4 (0xFF 0x02 -> 2)
+        assert_eq!(synth.voices[0].cur_pulse, 0x0200);
+        synth.voices[0].step_frame(); // loops back to row 2 -> +0x10
+        assert_eq!(synth.voices[0].cur_pulse, 0x0210);
+    }
+
+    #[test]
+    fn filter_voice_mask_d417_preserves_zero_and_non_v1_masks_without_forcing_bit0() {
+        // 1. ft_len == 0 with explicit VoiceMask == 0x00 must stay 0x00 (not 0x03 or 0x01)
+        let mut note_zero = make_test_note(0x00, 0xF0, 0x21);
+        note_zero.genome.firstwave = 0x21;
+        note_zero.has_filter = 1;
+        note_zero.filter.filt_enabled = 1;
+        note_zero.filter.filt_mode = 0x90;
+        note_zero.filter.filt_cutoff = 0x60;
+        note_zero.filter.filt_res = 5;
+        note_zero.filter.filt_voice_mask = 0x00;
+
+        let (_, static_ft_r) = FastGt2SidRenderer::build_temp_ftbl_static(&note_zero.filter, false, 60);
+        assert_eq!(static_ft_r[0] & 0x0F, 0x00, "build_temp_ftbl_static must preserve VoiceMask == 0");
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note_zero, 1, 1.0, false, 1, 0.0);
+        assert_eq!(synth.voices[0].cur_filt_mask, 0x00);
+        assert_eq!(synth.voices[0].sid.filter.filt_mask(), 0x00);
+
+        // 2. ft_len == 0 with 0x02 and 0x04 must preserve exact bits without forced | 0x01
+        for mask in [0x02u8, 0x04u8] {
+            let mut note_m = note_zero;
+            note_m.filter.filt_voice_mask = mask;
+            synth.note_on(&note_m, 1, 1.0, false, 1, 0.0);
+            let active_v = synth.voices.iter().find(|v| v.active && v.gate_held).unwrap();
+            assert_eq!(active_v.cur_filt_mask, mask);
+            assert_eq!(active_v.sid.filter.filt_mask(), mask);
+        }
+
+        // 3. Explicit ft_len > 0 updates $D417 mask from ft_r & 0x0F, and WTBL $FB updates it too
+        let mut note_ft = make_test_note(0x00, 0xF0, 0x21);
+        note_ft.genome.firstwave = 0x21;
+        note_ft.genome.wt_len = 3;
+        note_ft.genome.wt_wave[0] = 0x02;
+        note_ft.genome.wt_note[0] = 0x80;
+        note_ft.genome.wt_wave[1] = 0xFB;
+        note_ft.genome.wt_note[1] = 0xA2; // res=0xA, mask=0x02
+        note_ft.genome.wt_wave[2] = 0xFE;
+        note_ft.genome.wt_note[2] = 0x00;
+        note_ft.has_filter = 1;
+        note_ft.filter.filt_enabled = 1;
+        note_ft.filter.ft_len = 4;
+        note_ft.filter.ft_loop = -1;
+        note_ft.filter.ft_l[0] = 0x90;
+        note_ft.filter.ft_r[0] = 0x54; // res=5, mask=0x04
+        note_ft.filter.ft_l[1] = 0x00;
+        note_ft.filter.ft_r[1] = 0x60;
+        note_ft.filter.ft_l[2] = 0xA0;
+        note_ft.filter.ft_r[2] = 0x30; // res=3, mask=0x00
+        note_ft.filter.ft_l[3] = 0x00;
+        note_ft.filter.ft_r[3] = 0x70;
+
+        let mut synth_ft = LiveSidSynth::new();
+        synth_ft.set_sample_rate(44100);
+        synth_ft.note_on(&note_ft, 2, 1.0, false, 1, 0.0);
+        // Tick 0 executed FTBL row 0 (mask=0x04)
+        assert_eq!(synth_ft.voices[0].sid.filter.filt_mask(), 0x04);
+        synth_ft.voices[0].step_frame(); // FTBL row 2 (mask=0x00), WTBL delay tick 1
+        assert_eq!(synth_ft.voices[0].sid.filter.filt_mask(), 0x00);
+        synth_ft.voices[0].step_frame(); // WTBL delay tick 2
+        synth_ft.voices[0].step_frame(); // WTBL delay completes -> advances to 0xFB
+        synth_ft.voices[0].step_frame(); // WTBL 0xFB 0xA2 -> mask=0x02
+        assert_eq!(synth_ft.voices[0].cur_filt_res, 0x0A);
+        assert_eq!(synth_ft.voices[0].sid.filter.filt_mask(), 0x02);
+    }
+
+    #[test]
+    fn wtbl_f1_to_f4_read_stbl_and_f8_to_fa_index_consistently_with_audio_player() {
+        // STBL: #1 = 0x0030 (fixed porta speed 48), #2 = 0x82,0x03 (calc vib: cmp=2, shift=3)
+        let st_l = [0x00u8, 0x82u8];
+        let st_r = [0x30u8, 0x03u8];
+
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        note.genome.pt_len = 3;
+        note.genome.pt_loop = -1;
+        note.genome.pt_l[0] = 0x88;
+        note.genome.pt_r[0] = 0x00;
+        note.genome.pt_l[1] = 0x82;
+        note.genome.pt_r[1] = 0x34;
+        note.genome.pt_l[2] = 0x84;
+        note.genome.pt_r[2] = 0x56;
+
+        note.has_filter = 1;
+        note.filter.filt_enabled = 1;
+        note.filter.ft_len = 4;
+        note.filter.ft_loop = -1;
+        note.filter.ft_l[0] = 0x90;
+        note.filter.ft_r[0] = 0x21;
+        note.filter.ft_l[1] = 0x00;
+        note.filter.ft_r[1] = 0x40;
+        note.filter.ft_l[2] = 0xA0;
+        note.filter.ft_r[2] = 0x44;
+        note.filter.ft_l[3] = 0x00;
+        note.filter.ft_r[3] = 0x90;
+
+        // WTBL:
+        // 1: F1 01 (porta up from STBL #1 -> +0x30)
+        // 2: F2 01 (porta down from STBL #1 -> -0x30)
+        // 3: F1 00 (clear porta_speed to 0 so F3/F4 can be observed cleanly)
+        // 4: F3 01 (toneporta toward target_freq_word by STBL #1 -> +0x30)
+        // 5: F4 02 (vibrato step using STBL #2)
+        // 6: F9 03 (jump PTBL -> row 3: 0x84 0x56 => pulse 0x0456)
+        // 7: FB 00 (stop filter)
+        // 8: F8 10 (jump WTBL -> row 10, skipping row 9)
+        // 9: F5 99 (must be skipped!)
+        // 10: FA 03 (restart FTBL at row 3 -> mode 0xA0, res=4, mask=4, cutoff=0x90)
+        // 11: FE 00 (stop WTBL)
+        note.genome.wt_len = 11;
+        note.genome.wt_wave[..11].copy_from_slice(&[0xF1, 0xF2, 0xF1, 0xF3, 0xF4, 0xF9, 0xFB, 0xF8, 0xF5, 0xFA, 0xFE]);
+        note.genome.wt_note[..11].copy_from_slice(&[0x01, 0x01, 0x00, 0x01, 0x02, 0x03, 0x00, 0x0A, 0x99, 0x03, 0x00]);
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.set_speed_table(&st_l, &st_r);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+
+        let base_freq = synth.voices[0].cur_freq_word;
+        // 1: F1 01 -> porta_speed = +0x30
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].porta_speed, 0x30);
+        assert_eq!(synth.voices[0].cur_freq_word, base_freq + 0x30);
+
+        // 2: F2 01 -> porta_speed = -0x30
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].porta_speed, -0x30);
+        assert_eq!(synth.voices[0].cur_freq_word, base_freq);
+
+        // 3: F1 00 -> porta_speed = 0
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].porta_speed, 0);
+
+        // 4: F3 01 -> toneporta toward target_freq_word by STBL #1 (+0x30)
+        synth.voices[0].cur_freq_word = base_freq - 100;
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].cur_freq_word, base_freq - 100 + 0x30);
+
+        // 5: F4 02 -> vibrato using STBL #2 (calc vib: diff >> 3)
+        let pre_vib_freq = synth.voices[0].cur_freq_word;
+        let expected_vib_spd = calc_gt2_stbl_speed(2, synth.voices[0].last_note, &st_l, &st_r);
+        assert!(expected_vib_spd > 0);
+        synth.voices[0].step_frame();
+        assert_eq!(
+            (synth.voices[0].cur_freq_word - pre_vib_freq).abs(),
+            expected_vib_spd,
+            "0xF4 must step vibrato by STBL #2 speed"
+        );
+
+        // 6: F9 03 -> PTBL jumps to row 3 (0x84, 0x56) -> cur_pulse = 0x0456
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].cur_pulse, 0x0456);
+
+        // 7: FB 00 -> stops filter
+        synth.voices[0].step_frame();
+        assert!(!synth.voices[0].has_filter);
+
+        // 8: F8 10 -> jumps to row 10 without advancing over row 9
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].wt_ptr, 10);
+
+        // 10: FA 03 -> re-enables filter and sets ft_ptr = 3; row 9 (0xF5 0x99) was skipped
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].cur_ad, 0x00);
+        assert!(synth.voices[0].has_filter);
+        assert_eq!(synth.voices[0].ft_ptr, 3);
+        assert_eq!(synth.voices[0].wt_ptr, 11);
+
+        // 11: FE 00 -> stops WTBL, and FILTEREXEC runs FTBL row 3 (mode 0xA0, res=4, mask=4, cut=0x90)
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].wt_ptr, 0);
+        assert_eq!(synth.voices[0].cur_filt_mode, 0xA0);
+        assert_eq!(synth.voices[0].cur_filt_res, 0x04);
+        assert_eq!(synth.voices[0].cur_filt_mask, 0x04);
+        assert_eq!(synth.voices[0].cur_filt_cutoff, 0x90);
+        assert_eq!(synth.voices[0].sid.filter.filt_mask(), 0x04);
+    }
+
+    #[test]
+    fn has_stbl_vibdelay_fallback_requires_valid_vibrato_params() {
+        // 1. Leftover vibdelay > 0 with has_vib == 0 and zero vib_cmp/vib_shift must NOT enable has_stbl
+        let mut no_vib = make_test_note(0x00, 0xF0, 0x41);
+        no_vib.genome.has_vib = 0;
+        no_vib.genome.vibdelay = 3;
+        no_vib.genome.vib_cmp = 0;
+        no_vib.genome.vib_shift = 0;
+
+        let mut synth_off = LiveSidSynth::new();
+        synth_off.set_sample_rate(44100);
+        synth_off.note_on(&no_vib, 1, 1.0, false, 1, 0.0);
+        assert!(!synth_off.voices[0].has_stbl);
+        let base_freq = synth_off.voices[0].cur_freq_word;
+        for _ in 0..8 {
+            synth_off.voices[0].step_frame();
+            assert_eq!(
+                synth_off.voices[0].cur_freq_word, base_freq,
+                "vibdelay without has_vib or vibrato params must not wobble pitch"
+            );
+        }
+
+        // update_params with vibdelay > 0 and cleared vib params must also keep has_stbl = false
+        let mut tweaked = no_vib.genome;
+        tweaked.ad = 0x15;
+        synth_off.update_params(
+            1,
+            &SidSynthPatch {
+                genome: tweaked,
+                filter: no_vib.filter,
+                has_filter: 0,
+            },
+        );
+        assert!(!synth_off.voices[0].has_stbl);
+
+        // 2. Fallback activates when has_vib == 0 but vibdelay > 0 AND vib_cmp/vib_shift are non-zero
+        let mut fallback_vib = make_test_note(0x00, 0xF0, 0x41);
+        fallback_vib.genome.has_vib = 0;
+        fallback_vib.genome.vibdelay = 2;
+        fallback_vib.genome.vib_cmp = 4;
+        fallback_vib.genome.vib_shift = 4;
+
+        let mut synth_fb = LiveSidSynth::new();
+        synth_fb.set_sample_rate(44100);
+        synth_fb.note_on(&fallback_vib, 2, 1.0, false, 1, 0.0);
+        assert!(synth_fb.voices[0].has_stbl);
+        let fb_base = synth_fb.voices[0].cur_freq_word;
+        // Tick 0 ran wt_wave[0] (skip_tickn_effects = true); frame 1 decrements vib_delay 2 -> 1
+        synth_fb.voices[0].step_frame();
+        assert_eq!(synth_fb.voices[0].vib_delay, 1);
+        assert_eq!(synth_fb.voices[0].cur_freq_word, fb_base);
+        // Frame 2 engages vibrato
+        synth_fb.voices[0].step_frame();
+        assert_ne!(
+            synth_fb.voices[0].cur_freq_word, fb_base,
+            "valid vibdelay + vib_cmp/vib_shift fallback must modulate pitch after delay"
+        );
+    }
+
+    #[test]
+    fn update_params_resets_pt_and_ft_cursors_when_switching_explicit_table_to_parametric() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        note.genome.pt_init = 0x0500;
+        note.genome.pt_att_ticks = 3;
+        note.genome.pt_att_delta = 16;
+        note.genome.pt_lfo_ticks = 8;
+        note.genome.pt_lfo_speed = 4;
+        note.genome.pt_len = 3;
+        note.genome.pt_loop = 1;
+        note.genome.pt_l[0] = 0x82;
+        note.genome.pt_r[0] = 0x00;
+        note.genome.pt_l[1] = 0x04;
+        note.genome.pt_r[1] = 0x10;
+        note.genome.pt_l[2] = 0x04;
+        note.genome.pt_r[2] = 0xF0;
+
+        note.has_filter = 1;
+        note.filter.filt_enabled = 1;
+        note.filter.filt_mode = 0x90;
+        note.filter.filt_cutoff = 0x60;
+        note.filter.filt_res = 4;
+        note.filter.filt_voice_mask = 0x01;
+        note.filter.filt_env_ticks = 4;
+        note.filter.filt_env_delta = 8;
+        note.filter.ft_len = 3;
+        note.filter.ft_loop = -1;
+        note.filter.ft_l[0] = 0x90;
+        note.filter.ft_r[0] = 0x41;
+        note.filter.ft_l[1] = 0x00;
+        note.filter.ft_r[1] = 0x40;
+        note.filter.ft_l[2] = 0x04;
+        note.filter.ft_r[2] = 0x08;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+
+        // Advance so both PTBL and FTBL are mid-table with non-zero ptr > 1 and time > 0
+        synth.voices[0].step_frame();
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].pt_ptr, 2);
+        assert_eq!(synth.voices[0].pt_time, 3);
+        assert_eq!(synth.voices[0].ft_ptr, 3);
+        assert_eq!(synth.voices[0].ft_time, 2);
+
+        // Switch both PTBL and FTBL from explicit tables back to parametric curves
+        let mut param_genome = note.genome;
+        param_genome.pt_len = 0;
+        let mut param_filter = note.filter;
+        param_filter.ft_len = 0;
+        synth.update_params(
+            1,
+            &SidSynthPatch {
+                genome: param_genome,
+                filter: param_filter,
+                has_filter: 1,
+            },
+        );
+
+        let v = &synth.voices[0];
+        assert_eq!(v.pt_ptr, 1, "switching pt_len>0 -> pt_len==0 must reset pt_ptr to 1");
+        assert_eq!(v.pt_time, 0, "switching pt_len>0 -> pt_len==0 must reset pt_time to 0");
+        assert_eq!(v.cur_pulse, 0x0500, "switching to parametric must reset cur_pulse to pt_init");
+        assert_eq!(v.sid.wave.pw, 0x0500, "SID PW register must reflect parametric pt_init");
+        assert_eq!(v.ft_ptr, 1, "switching ft_len>0 -> ft_len==0 must reset ft_ptr to 1");
+        assert_eq!(v.ft_time, 0, "switching ft_len>0 -> ft_len==0 must reset ft_time to 0");
+        assert_eq!(
+            v.cur_filt_cutoff, 0x60,
+            "switching to parametric must reset cur_filt_cutoff to filt_cutoff"
+        );
+    }
+
+    #[test]
+    fn update_params_refreshes_cur_pulse_when_explicit_ptbl_row0_changes_with_unchanged_pt_init() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        note.genome.pt_init = 0x0400;
+        note.genome.pt_len = 2;
+        note.genome.pt_loop = -1;
+        note.genome.pt_l[0] = 0x82;
+        note.genome.pt_r[0] = 0x00;
+        note.genome.pt_l[1] = 0x04;
+        note.genome.pt_r[1] = 0x10;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+        assert_eq!(synth.voices[0].cur_pulse, 0x0200);
+        assert_eq!(synth.voices[0].sid.wave.pw, 0x0200);
+
+        synth.voices[0].step_frame(); // row 1 -> pt_ptr=2
+        synth.voices[0].step_frame(); // row 2 tick 1 -> cur_pulse=0x0210, pt_time=3
+        assert_eq!(synth.voices[0].cur_pulse, 0x0210);
+
+        // Update pt_l[0]/pt_r[0] while keeping pt_init identical (0x0400)
+        let mut updated_genome = note.genome;
+        updated_genome.pt_l[0] = 0x86;
+        updated_genome.pt_r[0] = 0x54;
+        synth.update_params(
+            1,
+            &SidSynthPatch {
+                genome: updated_genome,
+                filter: note.filter,
+                has_filter: 0,
+            },
+        );
+
+        let v = &synth.voices[0];
+        assert_eq!(v.pt_ptr, 1);
+        assert_eq!(v.pt_time, 0);
+        assert_eq!(
+            v.cur_pulse, 0x0654,
+            "cur_pulse must refresh immediately when pt_l[0]/pt_r[0] change with unchanged pt_init"
+        );
+        assert_eq!(
+            v.sid.wave.pw, 0x0654,
+            "SID PW register must be updated before returning from update_params"
         );
     }
 }

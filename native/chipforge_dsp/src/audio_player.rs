@@ -815,6 +815,10 @@ enum LiveSynthCmd {
         inst_id: u16,
         patch: SidSynthPatch,
     },
+    SetSpeedTable {
+        st_l: Vec<u8>,
+        st_r: Vec<u8>,
+    },
     NoteOff {
         pitch: i32,
     },
@@ -856,6 +860,9 @@ fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynthCmd) {
         }
         LiveSynthCmd::UpdateParams { inst_id, patch } => {
             live_synth.update_params(inst_id, &patch);
+        }
+        LiveSynthCmd::SetSpeedTable { st_l, st_r } => {
+            live_synth.set_speed_table(&st_l, &st_r);
         }
         LiveSynthCmd::NoteOff { pitch } => {
             live_synth.note_off(pitch);
@@ -950,6 +957,15 @@ pub fn live_update_params(inst_id: u16, patch: &SidSynthPatch) {
     let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::UpdateParams {
         inst_id,
         patch: *patch,
+    });
+}
+
+pub fn live_set_speed_table(st_l: &[u8], st_r: &[u8]) {
+    ensure_audio_thread_started();
+    let len = st_l.len().min(st_r.len()).min(256);
+    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::SetSpeedTable {
+        st_l: st_l[..len].to_vec(),
+        st_r: st_r[..len].to_vec(),
     });
 }
 
@@ -2055,7 +2071,7 @@ struct ChipChunkRenderState {
 }
 
 #[inline]
-fn calc_gt2_stbl_speed(ptr_1based: u8, last_note: i32, st_l: &[u8], st_r: &[u8]) -> i32 {
+pub(crate) fn calc_gt2_stbl_speed(ptr_1based: u8, last_note: i32, st_l: &[u8], st_r: &[u8]) -> i32 {
     if ptr_1based == 0 {
         return 0;
     }
@@ -2076,30 +2092,46 @@ fn calc_gt2_stbl_speed(ptr_1based: u8, last_note: i32, st_l: &[u8], st_r: &[u8])
 }
 
 #[inline]
-fn step_gt2_vibrato(ch: &mut ChannelPlayerState, ptr_1based: usize, st_l: &[u8], st_r: &[u8]) {
-    if ptr_1based == 0 || ptr_1based > st_l.len() || ptr_1based > st_r.len() {
-        return;
-    }
-    let l = st_l[ptr_1based - 1];
-    let r = st_r[ptr_1based - 1];
+pub(crate) fn calc_gt2_vibrato_speed(last_note: i32, l: u8, r: u8) -> (u8, i32) {
     let vib_cmp = l & 0x7F;
     let speed = if (l & 0x80) != 0 {
-        let n0 = ch.last_note.clamp(0, 95);
+        let n0 = last_note.clamp(0, 95);
         let n1 = (n0 + 1).clamp(0, 95);
         let diff = (gt2_note_to_freq_word(n1) as i32 - gt2_note_to_freq_word(n0) as i32).max(0) as u32;
         diff.checked_shr(r as u32).unwrap_or(0) as i32
     } else {
         r as i32
     };
-    if ch.vibtime < 0x80 && ch.vibtime > vib_cmp {
-        ch.vibtime ^= 0xFF;
+    (vib_cmp, speed)
+}
+
+#[inline]
+pub(crate) fn step_gt2_vibrato_freq(
+    freq: i32,
+    vib_time: &mut u8,
+    vib_cmp: u8,
+    speed: i32,
+) -> i32 {
+    if *vib_time < 0x80 && *vib_time > vib_cmp {
+        *vib_time ^= 0xFF;
     }
-    ch.vibtime = ch.vibtime.wrapping_add(0x02);
-    if (ch.vibtime & 0x01) != 0 {
-        ch.freq = (ch.freq as i32 - speed).clamp(0, 0xFFFF) as u16;
+    *vib_time = vib_time.wrapping_add(0x02);
+    if (*vib_time & 0x01) != 0 {
+        (freq - speed).clamp(0, 0xFFFF)
     } else {
-        ch.freq = (ch.freq as i32 + speed).clamp(0, 0xFFFF) as u16;
+        (freq + speed).clamp(0, 0xFFFF)
     }
+}
+
+#[inline]
+fn step_gt2_vibrato(ch: &mut ChannelPlayerState, ptr_1based: usize, st_l: &[u8], st_r: &[u8]) {
+    if ptr_1based == 0 || ptr_1based > st_l.len() || ptr_1based > st_r.len() {
+        return;
+    }
+    let l = st_l[ptr_1based - 1];
+    let r = st_r[ptr_1based - 1];
+    let (vib_cmp, speed) = calc_gt2_vibrato_speed(ch.last_note, l, r);
+    ch.freq = step_gt2_vibrato_freq(ch.freq as i32, &mut ch.vibtime, vib_cmp, speed) as u16;
 }
 
 #[inline]
@@ -2501,7 +2533,6 @@ impl ChipChunkRenderState {
                     match row.cmd {
                         GT2_CMD_SET_AD => self.chips[c_idx].channels[v_idx].ad = row.data,
                         GT2_CMD_SET_SR => self.chips[c_idx].channels[v_idx].sr = row.data,
-                        GT2_CMD_SET_WAVE => self.chips[c_idx].channels[v_idx].wave = row.data,
                         GT2_CMD_SET_WAVE_PTR => {
                             let ch = &mut self.chips[c_idx].channels[v_idx];
                             ch.wt_ptr = row.data as usize;
@@ -2580,6 +2611,10 @@ impl ChipChunkRenderState {
                 } else {
                     false
                 };
+                if tick_in_row == 0 && row.cmd == GT2_CMD_SET_WAVE {
+                    // Explicit 7xx waveform on tick 0 takes precedence over tick-0 exec_wtbl wave writes
+                    self.chips[c_idx].channels[v_idx].wave = row.data;
+                }
 
                 let is_inline_arp = self.chips[c_idx].channels[v_idx].cmd == GT2_CMD_NONE
                     && self.chips[c_idx].channels[v_idx].cmd_data != 0;
@@ -5358,6 +5393,56 @@ mod tests {
             gt2_note_to_freq_word(60),
             "V1 tick 3 (%3==0) must preserve WTBL +12 (C-5) rather than clobbering to C-4"
         );
+
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn pattern_cmd_0x07_set_wave_not_clobbered_by_tick0_exec_wtbl() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100u32;
+        let chip_is_6581 = [false];
+        let row_times = [0.0f64, 0.12];
+        // V0: Inst 1 (FirstWave=0, WtPtr=1 -> [0x41/0x00, 0x81/0x03, 0xFF/0x00]) + 721 on tick 0
+        // V1: Inst 2 (FirstWave=0, WtPtr=4 -> [0x41/0x00, 0xFF/0x00]) + 711 on tick 0
+        let wt_l = [0x41u8, 0x81, 0xFF, 0x41, 0xFF];
+        let wt_r = [0x00u8, 0x03, 0x00, 0x00, 0x00];
+        let insts = [
+            NativeTrackerPreviewInst {
+                ad: 0x00, sr: 0xF0, gate_timer: 0x02, first_wave: 0x00,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+            NativeTrackerPreviewInst {
+                ad: 0x00, sr: 0xF0, gate_timer: 0x02, first_wave: 0x00,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 4, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+        ];
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: GT2_CMD_SET_WAVE, data: 0x21 },
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 2, cmd: GT2_CMD_SET_WAVE, data: 0x11 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
+            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(total > 0);
+        wait_for_progressive_done(total);
+
+        let f_tick0 = (0.01 * sr as f64).round() as usize;
+        let f_tick1 = (0.03 * sr as f64).round() as usize;
+        let regs_t0 = get_chip_regs_at(0, f_tick0).expect("tick 0 regs");
+        let regs_t1 = get_chip_regs_at(0, f_tick1).expect("tick 1 regs");
+
+        assert_eq!(regs_t0[4], 0x21, "Tick-0 721 must not be overwritten by FirstWave=0 WTBL step 1 (0x41)");
+        assert_eq!(regs_t1[4], 0x81, "Tick-1 WTBL step 2 (0x81) should still advance after tick-0 721");
+        assert_eq!(u16::from_le_bytes([regs_t1[0], regs_t1[1]]), gt2_note_to_freq_word(51), "WTBL step 2 +3 offset");
+
+        assert_eq!(regs_t0[11], 0x11, "V1 tick-0 711 must not be overwritten by 1-step WTBL (0x41)");
+        assert_eq!(regs_t1[11], 0x11, "V1 tick-1 must remain 0x11 because WTBL step 1 already consumed on tick 0");
 
         crate::chipforge_audio_stop();
     }
